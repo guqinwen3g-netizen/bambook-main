@@ -87,7 +87,9 @@ export const HIGH_RISK_COMMANDS: ReadonlySet<string> = new Set(['cost.expense.pa
   // Wave U2 安全加固：不可逆离港扣库、仓库出库交运、报关改单/退关与免审批直接结案订单条目均须 ai:write:high + 密码复验。
   'fulfillment.shipments.depart', 'fulfillment.shipments.warehouseIssue', 'fulfillment.customs.amend', 'order.governance.closeLine',
   // Wave V2 安全加固：拆分/合并正式订单重写合同金额行（连同移除 MEDIUM_RISK 的 payable.bill.classify 与 rebate.rate.save 及 seal.* 前缀）均须 ai:write:high + 密码复验。
-  'order.split', 'order.merge']);
+  'order.split', 'order.merge',
+  // Wave AT2 安全加固：提单电放/海运单放货、归档外部正本物权单据与取消整票出运均须 ai:write:high + 密码复验。
+  'fulfillment.documents.bl', 'fulfillment.documents.archiveExternal', 'fulfillment.shipments.cancel']);
 /** 审批、决定、驳回、减免、核销、放行、冲销、作废、退款、结清、分配、对账、清除。 */
 export const HIGH_RISK_VERB = /(^|\.)(approve|decide|reject|waive|writeoff|release|reverse|void|refund|settle|allocate|reconcile|purge)/i;
 export const agentCommandRisk = (type: string | undefined): AgentCommandRisk => {

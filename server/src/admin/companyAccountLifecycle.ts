@@ -11,7 +11,7 @@ export class CompanyAccountError extends Error {
 
 /** Company access changes must not enable or disable an identity in another company. */
 export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
-  companyId: string; userId: string; actorId: string; enabled: boolean; isPlatformCompany?: boolean;
+  companyId: string; userId: string; actorId: string; enabled: boolean; isPlatformCompany?: boolean; actorIsOwner?: boolean;
 }) {
   if (!input.enabled && input.userId === input.actorId) throw new CompanyAccountError('不能停用自己。', 400, 'SELF_DISABLE');
   const changed = await prisma.$transaction(async tx => {
@@ -26,6 +26,20 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
       include: { company: true, user: true },
     });
     if (!member || !['active', 'suspended'].includes(member.status)) throw new CompanyAccountError('账号不存在。', 404, 'NOT_FOUND');
+    if (!input.isPlatformCompany) {
+      if ((member.user as any)?.platformRole === 'platform_admin') {
+        throw new CompanyAccountError('平台管理员账号只能由平台管理员维护。', 403, 'FORBIDDEN');
+      }
+      if (input.actorIsOwner === false && typeof tx.userRole?.findMany === 'function') {
+        const currentTargetRoles = await tx.userRole.findMany({
+          where: { userId: input.userId, role: { companyId: input.companyId } },
+          include: { role: true },
+        });
+        if (currentTargetRoles.some((ur: any) => ur.role && (ur.role.code === SYSTEM_ROLE_IDS.SUPER_ADMIN || ur.role.id === `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}`))) {
+          throw new CompanyAccountError('老板账号只能由老板本人维护。', 403, 'FORBIDDEN');
+        }
+      }
+    }
     if (input.enabled && (member.company.status !== 'active' || member.user.status !== 'active' || member.user.deletedAt !== null)) {
       throw new CompanyAccountError('账号或公司已停用，无法恢复公司访问。', 409, 'ACCOUNT_UNAVAILABLE');
     }
@@ -44,7 +58,7 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
           where: { companyId_userId: { companyId: input.companyId, userId: input.actorId } },
           include: { user: true },
         });
-        if (actorMember && (actorMember.status !== 'active' || (actorMember.user && (actorMember.user.status !== 'active' || actorMember.user.deletedAt !== null)))) {
+        if (!actorMember || actorMember.status !== 'active' || (actorMember.user && (actorMember.user.status !== 'active' || actorMember.user.deletedAt !== null))) {
           throw new CompanyAccountError('当前账号已无权操作该公司成员。', 401, 'SESSION_REVOKED');
         }
       }

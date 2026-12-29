@@ -283,10 +283,25 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const input = React.useMemo(() => ({ teamId, conditions: conditions.map(compact), picks, exclusions }), [teamId, conditions, picks, exclusions]);
   // 即时预览：停顿 300ms 后在服务端最新完整数据上匹配（不写库）。
   React.useEffect(() => {
-    if (!id || !teamId) return; let live = true; setPreview(null); setPreviewError('');
-    const timer = setTimeout(() => { void mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(id)}/team-scopes/preview`, { method: 'POST', body: JSON.stringify(input) })
-      .then(data => { if (live) { setPreview(data.preview); setPreviewError(''); } }).catch(failure => { if (live) { setPreview(null); setPreviewError(failure instanceof Error ? failure.message : '预览失败'); } }); }, 300);
-    return () => { live = false; clearTimeout(timer); };
+    if (!id || !teamId) return;
+    let live = true;
+    const controller = new AbortController();
+    setPreview(null); setPreviewError('');
+    const timer = setTimeout(() => {
+      void mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(id)}/team-scopes/preview`, {
+        method: 'POST',
+        body: JSON.stringify(input),
+        signal: controller.signal,
+      })
+        .then(data => { if (live && !controller.signal.aborted) { setPreview(data.preview); setPreviewError(''); } })
+        .catch(failure => {
+          if (live && !controller.signal.aborted && (failure as { name?: string })?.name !== 'AbortError') {
+            setPreview(null);
+            setPreviewError(failure instanceof Error ? failure.message : '预览失败');
+          }
+        });
+    }, 300);
+    return () => { live = false; clearTimeout(timer); controller.abort(); };
   }, [id, input, workspace.workspace?.revision]);
   const canEditRef = React.useRef(canEdit);
   canEditRef.current = canEdit;
@@ -299,16 +314,18 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     ...(state.devs ?? []).map(d => ({ kind: 'development' as const, id: d.id, label: `${ui`开发 ${d.code}`} · ${d.name}` })),
     ...(state.crm?.opportunities ?? []).map(o => ({ kind: 'opportunity' as const, id: o.id, label: `${uiText('商机')} ${o.title}` })),
   ];
+  const wsLocked = Boolean(workspace.saving || workspace.pending || workspace.pendingCreate);
+  const formLocked = !canEdit || busy || wsLocked || !!conflict;
   const refKey = (r: TeamScopeRef) => `${r.kind}:${r.id}`, labelOf = (r: TeamScopeRef) => records.find(x => refKey(x) === refKey(r))?.label ?? `${uiText(KIND_LABEL[r.kind])} ${r.id}`;
   const refPicker = (label: string, list: TeamScopeRef[], set: (next: TeamScopeRef[]) => void) => <Field label={uiText(label)}>
     <div className="mist-col" style={{ gap: 6 }}>
-      {list.map(r => <span key={refKey(r)} className="mist-row"><span>{labelOf(r)}</span>{canEdit && <Button size="sm" variant="quiet" icon={Trash2} disabled={busy} aria-label={ui`移出 ${labelOf(r)}`} onClick={() => { ensureEditRevision(); set(list.filter(x => refKey(x) !== refKey(r))); }} />}</span>)}
-      {canEdit && <Select aria-label={ui`添加${uiText(label)}`} value="" disabled={busy} placeholder={ui`添加${uiText(label)}`} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label, preserveLabel: true }))}
+      {list.map(r => <span key={refKey(r)} className="mist-row"><span>{labelOf(r)}</span>{canEdit && <Button size="sm" variant="quiet" icon={Trash2} disabled={formLocked} aria-label={ui`移出 ${labelOf(r)}`} onClick={() => { ensureEditRevision(); set(list.filter(x => refKey(x) !== refKey(r))); }} />}</span>)}
+      {canEdit && <Select aria-label={ui`添加${uiText(label)}`} value="" disabled={formLocked} placeholder={ui`添加${uiText(label)}`} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label, preserveLabel: true }))}
         onChange={event => { const r = records.find(x => refKey(x) === event.target.value); if (r) { ensureEditRevision(); set([...list, { kind: r.kind, id: r.id }]); } }} />}
     </div>
   </Field>;
   const save = async () => {
-    if (!canEditRef.current || busy || savingRef.current || !id || !teamId) return;
+    if (!canEditRef.current || busy || savingRef.current || wsLocked || !id || !teamId) return;
     if (conflict) {
       setSaveError('');
       return;
@@ -369,16 +386,18 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       <div className="mist-col" style={{gap:20}}>
       {conflict && <Banner tone="warn" title={uiText(conflict)} preserveTitle actions={<Button size="sm" variant="quiet" disabled={busy} onClick={() => unsaved.guard(() => edit(team))}>{uiText('重新读取')}</Button>} />}
       {saveError && !conflict && <Banner tone="bad" title={uiText(saveError)} preserveTitle />}
+      <fieldset className="mist-form-lock" disabled={formLocked}><div className="mist-col" style={{gap:20}}>
       {conditions.map((c, index) => <FormGrid key={conditionKeys.keys[index]} cols={3}>
-        <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={!canEdit || busy} options={customers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x)); }} /></Field>
-        <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={!canEdit || busy} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x)); }} /></Field>
-        <Field label={uiText('季节')}><TextInput aria-label={uiText(`条件 ${index + 1} 季节`)} value={c.season} placeholder="SS27" disabled={!canEdit || busy} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, season: event.target.value } : x)); }} /></Field>
-        <Field label={uiText('供应商 / 工厂')}><Select aria-label={uiText(`条件 ${index + 1} 供应商`)} value={c.supplierId} disabled={!canEdit || busy} options={suppliers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, supplierId: event.target.value } : x)); }} /></Field>
-        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={busy} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); conditionKeys.removeAt(index); setConditions(list => list.filter((_, i) => i !== index)); }}>{uiText('删除条件')}</Button></Field>}
+        <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={formLocked} options={customers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x)); }} /></Field>
+        <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={formLocked} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x)); }} /></Field>
+        <Field label={uiText('季节')}><TextInput aria-label={uiText(`条件 ${index + 1} 季节`)} value={c.season} placeholder="SS27" disabled={formLocked} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, season: event.target.value } : x)); }} /></Field>
+        <Field label={uiText('供应商 / 工厂')}><Select aria-label={uiText(`条件 ${index + 1} 供应商`)} value={c.supplierId} disabled={formLocked} options={suppliers} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, supplierId: event.target.value } : x)); }} /></Field>
+        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={formLocked} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); conditionKeys.removeAt(index); setConditions(list => list.filter((_, i) => i !== index)); }}>{uiText('删除条件')}</Button></Field>}
       </FormGrid>)}
-      {canEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} disabled={busy} data-ai-guide="team-scopes.add-condition" data-ai-guide-label={uiText('添加条件')} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); setConditions(list => [...list, blank()]); }}>{uiText('添加条件')}</Button>}
+      {canEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} disabled={formLocked} data-ai-guide="team-scopes.add-condition" data-ai-guide-label={uiText('添加条件')} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); setConditions(list => [...list, blank()]); }}>{uiText('添加条件')}</Button>}
       {refPicker('手选业务', picks, setPicks)}
       {refPicker('排除', exclusions, setExclusions)}
+      </div></fieldset>
       <div className="mist-col" aria-live="polite" style={{ gap: 6 }}>
         <b>{uiText('当前匹配')}</b>
         {preview ? <><span>{countText(preview.counts)}</span>
@@ -387,10 +406,10 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
           <span className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{preview.items.slice(0, 30).map(item => <Pill key={item.kind + item.id} preserveLabel tone={item.access === 'readonly' ? 'neutral' : 'accent'}>{`${uiText(KIND_LABEL[item.kind])} ${item.code || item.name}`}</Pill>)}{preview.items.length > 30 && <small className="mist-muted">{uiText(`等 ${preview.items.length} 项`)}</small>}</span>
         </> : <small className="mist-muted">{uiText(previewError || '正在匹配')}</small>}
       </div>
-      {canEdit && <div className="mist-row" style={{alignItems:'end'}}>
-        <Field label={uiText('调整说明')}><TextInput aria-label={uiText('调整说明')} value={note} disabled={busy} onChange={event => { ensureEditRevision(); setNote(event.target.value); }} /></Field>
-        <Button variant="primary" loading={busy} disabled={busy || !!workspace.pending || !!conflict} data-ai-sensitive="true" onClick={() => void save()}>{uiText('保存范围')}</Button>
-      </div>}
+      {canEdit && <fieldset className="mist-form-lock" disabled={formLocked}><div className="mist-row" style={{alignItems:'end'}}>
+        <Field label={uiText('调整说明')}><TextInput aria-label={uiText('调整说明')} value={note} disabled={formLocked} onChange={event => { ensureEditRevision(); setNote(event.target.value); }} /></Field>
+        <Button variant="primary" loading={busy} disabled={formLocked} data-ai-sensitive="true" onClick={() => void save()}>{uiText('保存范围')}</Button>
+      </div></fieldset>}
       {!!team.scope?.history.length && <div className="mist-col"><b>{uiText('调整记录')}</b>{team.scope.history.slice(0, 20).map(h => <small key={h.at + h.summary}>{businessWhen(h.at)} · {h.actorName} · {uiText(h.summary)}{h.note ? ' · ' + h.note : ''}</small>)}</div>}
       </div>
     </FormSection>}

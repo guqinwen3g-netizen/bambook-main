@@ -271,7 +271,7 @@ export function customsAmendRebateImpact(
   }
   return { blocking, drafts };
 }
-export const rebateBillTaxableMinor = (bill: Pick<SupplierBill, 'amount' | 'taxAmount'>) => mistMoneyMinor(bill.amount) - mistMoneyMinor(bill.taxAmount);
+export const rebateBillTaxableMinor = (bill: Pick<SupplierBill, 'amount' | 'taxAmount' | 'opening'>) => Math.max(0, mistMoneyMinor(bill.opening?.originalAmount ?? bill.amount) - mistMoneyMinor(bill.taxAmount));
 const shipmentOrderIds = (root: Pick<MistState, 'fulfillment'>, shipmentId: string) => [...new Set((root.fulfillment?.shipments.find(s => s.id === shipmentId)?.lines || []).map(l => l.orderId))];
 
 /** 统计某张专票已被其他有效退税申报占用的计税额与进项税上限（单位：分；已撤回申报自动释放不计入）。 */

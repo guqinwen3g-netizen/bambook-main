@@ -2835,12 +2835,13 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         documents: o.documents.map(maskDocParagraphs),
       } : o);
     }
-    if (next.fulfillment?.documents?.some(d => d.generated?.some(g => g.snapshot?.paragraphs?.length))) {
+    if (next.fulfillment?.documents?.some(d => typeof d.content === 'string' || d.generated?.some(g => g.snapshot?.paragraphs?.length))) {
       next.fulfillment = {
         ...next.fulfillment,
-        documents: next.fulfillment.documents.map(d => d.generated?.some(g => g.snapshot?.paragraphs?.length) ? {
+        documents: next.fulfillment.documents.map(d => (typeof d.content === 'string' || d.generated?.some(g => g.snapshot?.paragraphs?.length)) ? {
           ...d,
-          generated: d.generated.map(maskDocParagraphs),
+          ...(typeof d.content === 'string' ? { content: maskSupplierBankTextWithHints(d.content, companyAccountNos, companySwifts) } : {}),
+          ...(d.generated?.some(g => g.snapshot?.paragraphs?.length) ? { generated: d.generated.map(maskDocParagraphs) } : {}),
         } : d),
       };
     }

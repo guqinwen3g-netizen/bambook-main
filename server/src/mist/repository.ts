@@ -287,7 +287,7 @@ const retryableTransaction = (error: any) => RETRYABLE_TRANSACTION_CODES.include
 // A physical count must retain the book balance inspected by its requester.
 // Reapplying its writes to a newer stock snapshot would silently invent a variance.
 // 快照签发、过账、结账与退税申报均依赖提交时所见全局快照，禁止落后版本静默自动合并。
-const NON_REBASABLE_COMMAND = /\.(issue|document)$|^fulfillment\.stock\.count$|^fulfillment\.claimInventory\.warehouse\.save$|^market\.relation\.(status|linkSupplier|linkCustomer|unlinkSupplier)$|^development\.notice\.generate$|^finance\.statement\.generate$|^order\.document\.generate$|^fulfillment\.documents\.generate$|^development\.trimTask\.notice$|^fxrate\.reval\.(post|void)$|^finance\.period\.(close|reopen)$|^finance\.importReceipts$|^opening\.(receivable|payable)\.import$|^rebate\.claim\.file$|^sample\.request\.invoice$|^handover\.account$|^handover\.customer$|^order\.split$|^order\.merge$|^market\.import$/;
+const NON_REBASABLE_COMMAND = /\.(issue|document)$|^fulfillment\.documents\.bl$|^fulfillment\.stock\.count$|^fulfillment\.claimInventory\.warehouse\.save$|^market\.relation\.(status|linkSupplier|linkCustomer|unlinkSupplier)$|^development\.notice\.generate$|^finance\.statement\.generate$|^order\.document\.generate$|^fulfillment\.documents\.generate$|^development\.trimTask\.notice$|^fxrate\.reval\.(post|void)$|^finance\.period\.(close|reopen)$|^finance\.importReceipts$|^opening\.(receivable|payable)\.import$|^rebate\.claim\.file$|^sample\.request\.invoice$|^handover\.account$|^handover\.customer$|^order\.split$|^order\.merge$|^market\.import$/;
 const inferReviewCommandType = (reviewId: string): string | undefined => {
   if (reviewId.startsWith('order:')) return 'order.governance.decide';
   if (reviewId.startsWith('procurement-amend:') || reviewId.startsWith('amend:')) return 'fulfillment.procurement.amend.decide';
@@ -1294,6 +1294,7 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     const keys: string[][] = [
       ...(id ? [['k:fxRecords', 'i:' + id]] : []),
       ...bankAccountLedgerReadKeys(state, rec?.fromAccountId),
+      ...bankAccountLedgerReadKeys(state, rec?.toAccountId),
     ];
     if (Array.isArray(p.receipts)) {
       for (const item of p.receipts) {
@@ -1833,9 +1834,12 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     return keys;
   }
   if (command.type === 'platform.pricing.apply') {
+    const pid = typeof p.id === 'string' ? p.id : '';
+    const pricing = pid ? (state.platform?.pricing || []).find(x => x.id === pid) : undefined;
+    const qid = (typeof p.quotationId === 'string' && p.quotationId) || pricing?.quotationId || '';
     const keys: string[][] = [];
-    if (typeof p.id === 'string' && p.id) keys.push(['k:platform', 'k:pricing', 'i:' + p.id]);
-    if (typeof p.quotationId === 'string' && p.quotationId) keys.push(['k:market', 'k:quotations', 'i:' + p.quotationId]);
+    if (pid) keys.push(['k:platform', 'k:pricing', 'i:' + pid]);
+    if (qid) keys.push(['k:market', 'k:quotations', 'i:' + qid]);
     return keys;
   }
   if (command.type === 'platform.claim.close') {
@@ -2218,10 +2222,16 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     command.type === 'platform.claim.create'
     || command.type === 'platform.claim.disposition'
     || command.type === 'platform.claim.submit'
+    || command.type === 'platform.claim.updateDraft'
     || command.type === 'platform.claim.cancel'
   ) {
-    const cid = typeof p.id === 'string' ? p.id : '';
-    const claim = cid ? (state.platform?.claims || []).find(c => c.id === cid) : undefined;
+    const rawId = typeof p.id === 'string' ? p.id : '';
+    const explicitClaimId = typeof p.claimId === 'string' ? p.claimId : '';
+    const claim = (explicitClaimId ? (state.platform?.claims || []).find(c => c.id === explicitClaimId) : undefined)
+      || (command.type === 'platform.claim.submit' && rawId
+        ? (state.platform?.claims || []).find(c => (c.dispositions || []).some(d => d.id === rawId) || c.id === rawId)
+        : (rawId ? (state.platform?.claims || []).find(c => c.id === rawId) : undefined));
+    const cid = claim?.id || explicitClaimId || (command.type === 'platform.claim.submit' ? '' : rawId);
     const oid = (typeof p.orderId === 'string' && p.orderId) || claim?.orderId || '';
     const invId = (typeof p.invoiceId === 'string' && p.invoiceId) || claim?.invoiceId || '';
     const keys: string[][] = [
@@ -2232,6 +2242,8 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     ];
     if (oid) {
       keys.push(['k:orders', 'i:' + oid]);
+      const ord = (state.orders || []).find(o => o.id === oid);
+      if (ord?.customerId) keys.push(['k:customers', 'i:' + ord.customerId]);
       for (const sh of state.fulfillment?.shipments || []) if ((sh.lines || []).some(l => l.orderId === oid)) keys.push(['k:fulfillment', 'k:shipments', 'i:' + sh.id]);
     }
     if (invId) keys.push(['k:invoices', 'i:' + invId]);
@@ -2545,11 +2557,17 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     || command.type === 'fulfillment.procurement.withdraw'
     || command.type === 'fulfillment.procurement.amend.withdraw'
   ) {
-    const pid = typeof p.id === 'string' ? p.id : '';
-    const po = pid ? (state.fulfillment?.purchases || []).find(x => x.id === pid) : undefined;
+    const rawId = typeof p.id === 'string' ? p.id : '';
+    const po = rawId
+      ? (command.type === 'fulfillment.procurement.amend.withdraw'
+        ? (state.fulfillment?.purchases || []).find(x => (x.amendments || []).some(a => a.id === rawId) || x.id === rawId)
+        : (state.fulfillment?.purchases || []).find(x => x.id === rawId))
+      : undefined;
+    const pid = po?.id || (command.type === 'fulfillment.procurement.amend.withdraw' ? '' : rawId);
     const purchaseIds = new Set<string>(pid ? [pid] : []);
     const keys: string[][] = [...payableLedgerReadKeys(state, { purchaseIds })];
     if (pid) {
+      keys.push(['k:fulfillment', 'k:purchases', 'i:' + pid]);
       for (const r of state.fulfillment?.receipts || []) if (r.purchaseId === pid) keys.push(['k:fulfillment', 'k:receipts', 'i:' + r.id]);
       for (const pr of state.productions || []) if (pr.sourcePurchaseId === pid) keys.push(['k:productions', 'i:' + pr.id], ['k:fulfillment', 'k:productionFacts', 'i:' + pr.id]);
     }
@@ -2628,8 +2646,17 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     }
     if (command.type === 'market.quotation.costing.save') {
       keys.push(['k:market', 'k:marginFloors'], ['k:platform', 'k:pricingParams'], ['k:fxPeriodRates']);
-      if (typeof p.supplierId === 'string' && p.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + p.supplierId]);
-      if (typeof p.fabricCostSnapshotId === 'string' && p.fabricCostSnapshotId) keys.push(['k:platform', 'k:fabricCostSnapshots', 'i:' + p.fabricCostSnapshotId]);
+      const inp = p.input && typeof p.input === 'object' ? p.input as Record<string, unknown> : undefined;
+      const supplierId = (typeof inp?.supplierId === 'string' && inp.supplierId) || (typeof p.supplierId === 'string' ? p.supplierId : '');
+      if (supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + supplierId]);
+      const snapId = (typeof inp?.fabricCostSnapshotId === 'string' && inp.fabricCostSnapshotId) || (typeof p.fabricCostSnapshotId === 'string' ? p.fabricCostSnapshotId : '');
+      if (snapId) keys.push(['k:platform', 'k:fabricCostSnapshots', 'i:' + snapId]);
+      if (Array.isArray(inp?.fileIds)) {
+        for (const fid of inp.fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+      }
+      const histRef = (inp?.historyReference && typeof inp.historyReference === 'object' ? inp.historyReference : p.historyReference && typeof p.historyReference === 'object' ? p.historyReference : undefined) as Record<string, unknown> | undefined;
+      if (typeof histRef?.quotationId === 'string' && histRef.quotationId) keys.push(['k:market', 'k:quotations', 'i:' + histRef.quotationId]);
+      if (typeof histRef?.orderId === 'string' && histRef.orderId) keys.push(['k:orders', 'i:' + histRef.orderId]);
     }
     return keys;
   }
@@ -2642,9 +2669,18 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     || command.type === 'platform.claim.recovery.withdraw'
     || command.type === 'platform.claim.recovery.waive'
   ) {
-    const cid = typeof p.claimId === 'string' && p.claimId ? p.claimId : (typeof p.id === 'string' ? p.id : '');
-    const claim = cid ? (state.platform?.claims || []).find(c => c.id === cid) : undefined;
-    const keys: string[][] = cid ? [['k:platform', 'k:claims', 'i:' + cid]] : [];
+    const rawId = typeof p.id === 'string' ? p.id : '';
+    const explicitClaimId = typeof p.claimId === 'string' ? p.claimId : '';
+    const isRecoveryById = command.type === 'platform.claim.recovery.agree'
+      || command.type === 'platform.claim.recovery.method'
+      || command.type === 'platform.claim.recovery.withdraw'
+      || command.type === 'platform.claim.recovery.waive';
+    const claim = (explicitClaimId ? (state.platform?.claims || []).find(c => c.id === explicitClaimId) : undefined)
+      || (isRecoveryById && rawId
+        ? (state.platform?.claims || []).find(c => (c.coordination?.recoveries || []).some(r => r.id === rawId) || c.id === rawId)
+        : (rawId ? (state.platform?.claims || []).find(c => c.id === rawId) : undefined));
+    const cid = claim?.id || explicitClaimId || (isRecoveryById ? '' : rawId);
+    const keys: string[][] = cid ? [['k:platform', 'k:claims', 'i:' + cid]] : [['k:platform', 'k:claims']];
     if (claim?.orderId) {
       keys.push(['k:orders', 'i:' + claim.orderId]);
       const claimOrd = (state.orders || []).find(o => o.id === claim.orderId);
@@ -2723,15 +2759,18 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
   }
   if (command.type === 'platform.invoice.save') {
     const keys: string[][] = [['k:market', 'k:relations']];
-    const oid = typeof p.orderId === 'string' ? p.orderId : '';
+    const draftId = typeof p.id === 'string' ? p.id : '';
+    const existingDraft = draftId ? (state.platform?.invoiceDrafts || []).find(d => d.id === draftId) : undefined;
+    const oid = (typeof p.orderId === 'string' && p.orderId) || existingDraft?.orderId || '';
     if (oid) {
       keys.push(['k:orders', 'i:' + oid]);
       const ord = (state.orders || []).find(o => o.id === oid);
       if (ord?.customerId) keys.push(['k:customers', 'i:' + ord.customerId]);
       for (const ol of state.orderLines || []) if (ol.orderId === oid) keys.push(['k:orderLines', 'i:' + ol.id]);
       for (const inv of state.invoices || []) if (inv.orderId === oid) keys.push(['k:invoices', 'i:' + inv.id]);
+      for (const d of state.platform?.invoiceDrafts || []) if (d.orderId === oid) keys.push(['k:platform', 'k:invoiceDrafts', 'i:' + d.id]);
     }
-    if (typeof p.id === 'string' && p.id) keys.push(['k:invoices', 'i:' + p.id]);
+    if (draftId) keys.push(['k:platform', 'k:invoiceDrafts', 'i:' + draftId]);
     return keys;
   }
   if (command.type === 'platform.bom.save' || command.type === 'platform.bom.transition') {
@@ -2782,17 +2821,66 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     const risk = rid ? (state.platform?.risks || []).find(r => r.id === rid) : undefined;
     const keys: string[][] = [['k:market', 'k:relations']];
     if (rid) keys.push(['k:platform', 'k:risks', 'i:' + rid]);
-    const kind = typeof p.sourceKind === 'string' ? p.sourceKind : risk?.source?.kind;
-    const sid = typeof p.sourceId === 'string' ? p.sourceId : risk?.source?.id;
+    const srcObj = p.source && typeof p.source === 'object' ? p.source as Record<string, unknown> : undefined;
+    const kind = (typeof srcObj?.kind === 'string' && srcObj.kind) || (typeof p.sourceKind === 'string' && p.sourceKind) || risk?.source?.kind;
+    const sid = (typeof srcObj?.id === 'string' && srcObj.id) || (typeof p.sourceId === 'string' && p.sourceId) || risk?.source?.id;
     if (kind === 'order' && sid) keys.push(['k:orders', 'i:' + sid]);
     else if (kind === 'invoice' && sid) keys.push(['k:invoices', 'i:' + sid]);
     else if (kind === 'production' && sid) keys.push(['k:productions', 'i:' + sid]);
     else if (kind === 'customer' && sid) keys.push(['k:customers', 'i:' + sid]);
     else if (kind === 'supplier' && sid) keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
+    const oid = (typeof p.orderId === 'string' && p.orderId) || risk?.orderId || '';
+    if (oid) keys.push(['k:orders', 'i:' + oid]);
+    return keys;
+  }
+  if (command.type === 'fulfillment.documents.bl') {
+    const sid = typeof p.shipmentId === 'string' ? p.shipmentId : '';
+    const sh = sid ? (state.fulfillment?.shipments || []).find(s => s.id === sid) : undefined;
+    const keys: string[][] = sid ? [['k:fulfillment', 'k:shipments', 'i:' + sid]] : [];
+    if (typeof p.siDocumentId === 'string' && p.siDocumentId) keys.push(['k:fulfillment', 'k:documents', 'i:' + p.siDocumentId]);
+    if (sid) {
+      for (const d of state.fulfillment?.documents || []) if (d.shipmentId === sid) keys.push(['k:fulfillment', 'k:documents', 'i:' + d.id]);
+    }
+    for (const sl of sh?.lines || []) keys.push(['k:orders', 'i:' + sl.orderId], ['k:orderLines', 'i:' + sl.lineId]);
+    if (Array.isArray(p.fileIds)) {
+      for (const fid of p.fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    }
     return keys;
   }
   if (
-    command.type === 'development.billing.withdraw'
+    command.type === 'fulfillment.production.plan'
+    || command.type === 'fulfillment.production.hold'
+    || command.type === 'production.move'
+    || command.type === 'production.update'
+  ) {
+    const pid = (typeof p.productionId === 'string' && p.productionId) || (typeof p.id === 'string' ? p.id : '');
+    const prod = pid ? (state.productions || []).find(pr => pr.id === pid) : undefined;
+    const keys: string[][] = pid ? [['k:productions', 'i:' + pid], ['k:fulfillment', 'k:productionFacts', 'i:' + pid]] : [];
+    if (prod?.orderId) keys.push(['k:orders', 'i:' + prod.orderId]);
+    if (prod?.lineId) keys.push(['k:orderLines', 'i:' + prod.lineId]);
+    if (prod?.sourcePurchaseId) keys.push(['k:fulfillment', 'k:purchases', 'i:' + prod.sourcePurchaseId]);
+    return keys;
+  }
+  if (command.type === 'order.update' || command.type === 'order.handoff') {
+    const oid = (typeof p.orderId === 'string' && p.orderId) || (typeof p.id === 'string' ? p.id : '');
+    const ord = oid ? (state.orders || []).find(o => o.id === oid) : undefined;
+    const keys: string[][] = [['k:market', 'k:relations']];
+    if (oid) {
+      keys.push(['k:orders', 'i:' + oid]);
+      for (const ol of state.orderLines || []) if (ol.orderId === oid) keys.push(['k:orderLines', 'i:' + ol.id]);
+      for (const pr of state.productions || []) if (pr.orderId === oid) keys.push(['k:productions', 'i:' + pr.id]);
+      for (const po of state.fulfillment?.purchases || []) if (po.orderId === oid) keys.push(['k:fulfillment', 'k:purchases', 'i:' + po.id]);
+      for (const sh of state.fulfillment?.shipments || []) if ((sh.lines || []).some(l => l.orderId === oid)) keys.push(['k:fulfillment', 'k:shipments', 'i:' + sh.id]);
+    }
+    const cid = (typeof p.customerId === 'string' && p.customerId) || ord?.customerId || '';
+    if (cid) keys.push(['k:customers', 'i:' + cid]);
+    return keys;
+  }
+  if (
+    command.type === 'development.submit'
+    || command.type === 'development.expense.add'
+    || command.type === 'development.fee.recordMaking'
+    || command.type === 'development.billing.withdraw'
     || command.type === 'development.charge.add'
     || command.type === 'development.charge.void'
     || command.type === 'development.update'
@@ -2813,11 +2901,24 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
       for (const sm of state.fulfillment?.samples || []) if (sm.source?.kind === 'version' && sm.source.devId === did) keys.push(['k:fulfillment', 'k:samples', 'i:' + sm.id]);
       for (const qt of state.fulfillment?.qcTasks || []) if (qt.source?.kind === 'version' && qt.source.devId === did) keys.push(['k:fulfillment', 'k:qcTasks', 'i:' + qt.id]);
     }
+    if (typeof p.draftId === 'string' && p.draftId) keys.push(['k:drafts', 'i:' + p.draftId]);
     if (typeof p.versionId === 'string' && p.versionId) keys.push(['k:versions', 'i:' + p.versionId]);
     if (dev?.customerId) keys.push(['k:customers', 'i:' + dev.customerId]);
     if (typeof p.factoryId === 'string' && p.factoryId) keys.push(['k:market', 'k:suppliers', 'i:' + p.factoryId]);
     if (Array.isArray(p.factories)) {
       for (const fid of p.factories) if (typeof fid === 'string' && fid) keys.push(['k:market', 'k:suppliers', 'i:' + fid]);
+    }
+    if (Array.isArray(p.fileIds)) {
+      for (const fid of p.fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    }
+    if (p.values && typeof p.values === 'object') {
+      const vals = p.values as Record<string, unknown>;
+      if (typeof vals.customer === 'string' && vals.customer) keys.push(['k:customers', 'i:' + vals.customer]);
+      if (typeof vals.sourceDevId === 'string' && vals.sourceDevId) keys.push(['k:devs', 'i:' + vals.sourceDevId]);
+      if (typeof vals.sourceProductId === 'string' && vals.sourceProductId) keys.push(['k:market', 'k:products', 'i:' + vals.sourceProductId]);
+      if (Array.isArray(vals.factories)) {
+        for (const fid of vals.factories) if (typeof fid === 'string' && fid) keys.push(['k:market', 'k:suppliers', 'i:' + fid]);
+      }
     }
     if (p.patch && typeof p.patch === 'object') {
       if (typeof p.patch.sourceDevId === 'string' && p.patch.sourceDevId) keys.push(['k:devs', 'i:' + p.patch.sourceDevId]);

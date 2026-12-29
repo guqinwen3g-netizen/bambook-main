@@ -1299,6 +1299,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         : (p.taxAmount === undefined || p.taxAmount === null ? 0 : minor(p.taxAmount, '税额', true));
       if (currency !== 'CNY' && tax > 0) fail('仅人民币票据可登记中国增值税进项税额，外币票据税额须为 0');
       if (tax > amount) fail('税额不能大于价税合计');
+      if (tax === amount) fail('税额必须小于价税合计');
       if (s.bills.some(b => b.state === 'open' && b.supplierId === supplierId && key(b.invoiceNo) === key(invoiceNo))) fail(`该供应商的发票号 ${invoiceNo} 已登记过，请核对是否重复`, 'CONFLICT');
       if (!Array.isArray(p.lines) || !p.lines.length || p.lines.length > 50) fail('请至少选择一张来源合同，并写明本票对应金额');
       const purchases = root.fulfillment?.purchases || [], seen = new Set<string>(); let sum = 0; let supplier = '';
@@ -1350,7 +1351,9 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (invoiceType === 'vat-special') {
         if (typeof bill.taxAmount !== 'number' || !Number.isFinite(bill.taxAmount)) fail('增值税专票须明确填写税额');
         const taxMinor = minor(bill.taxAmount, '税额', true);
-        if (taxMinor > mistMoneyMinor(bill.opening?.originalAmount ?? bill.amount)) fail('税额不能大于价税合计');
+        const grossMinor = mistMoneyMinor(bill.opening?.originalAmount ?? bill.amount);
+        if (taxMinor > grossMinor) fail('税额不能大于价税合计');
+        if (taxMinor === grossMinor) fail('税额必须小于价税合计');
       }
       invoiceOriginals(invoiceType,bill.currency,fileIds);
       bill.invoiceTypeHistory||=[];bill.invoiceTypeHistory.push({previousType:bill.invoiceType,invoiceType,fileIds,reason,at:c.now,actor:c.actorName,actorId:c.actorId});

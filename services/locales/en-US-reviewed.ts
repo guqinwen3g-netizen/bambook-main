@@ -7287,4 +7287,8 @@ export const reviewedEnglish: Record<string, string> = {
   "共同要求没有变化": "No changes to shared requirements",
   "请填写本轮共同要求": "Please enter shared requirements for this round",
   "要求": "Required",
+  "找到，属于你的样子": "Find a look that feels like you",
+  "按住头像，让颜色流转": "Press and hold the avatar to cycle colors",
+  "保持按住，拖动探索不同风格": "Keep holding and drag to explore styles",
+  "松开，留下喜欢的这一刻": "Release to keep the moment you like",
 };

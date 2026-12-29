@@ -33,15 +33,6 @@ export function InternalFabricPanel({ order, line, go }: Props) {
   const live = React.useRef(true), lock = React.useRef(false), currentScope = React.useRef(scope); currentScope.current = scope;
   const [editing, setEditing] = React.useState(false), [cancelling, setCancelling] = React.useState(false), [fabricLineId, setFabricLineId] = React.useState(''), [metres, setMetres] = React.useState(''), [failure, setFailure] = React.useState(''), [busy, setBusy] = React.useState(false);
   const [shortClosing,setShortClosing]=React.useState(false),[shortReason,setShortReason]=React.useState('');
-  const shortUnsaved = useUnsavedGuard({ dirty: shortClosing && shortReason.trim() !== '' && !busy });
-  const requestShortClose = () => {
-    if (busy || lock.current) return;
-    shortUnsaved.guard(() => {
-      setShortClosing(false);
-      setShortReason('');
-      setFailure('');
-    });
-  };
   React.useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
   const allocation = state?.internalFabricAllocations?.find(row => row.orderId === order.id && row.lineId === line.id), activeAllocation = allocation?.status === 'active' ? allocation : undefined;
   const hasFinished = !!state?.fulfillment.purchases.some(p => p.lineId === line.id && p.kind === 'finished' && p.state !== 'cancelled');
@@ -51,9 +42,8 @@ export function InternalFabricPanel({ order, line, go }: Props) {
   const rows = state?.internalFabricAllocations?.filter(row => row.fabricOrderId === order.id && row.fabricLineId === line.id && row.status === 'active') || [];
   const blocked = busy || workspace.loading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate || orderLocked(order) || order.governance?.status === 'pending' || order.governance?.changeDraft?.status === 'pending' || (line as ClosableLine).closure?.status === 'closed' || (line as ClosableLine).closure?.status === 'pending';
   const canWrite = !!session?.hasPermission('orders:write') && members.some(member => member.id === session?.user?.id);
-  const editDirty = editing && canWrite && !busy && !workspace.pending && (fabricLineId !== (activeAllocation?.fabricLineId || '') || metres !== (activeAllocation?.metres || ''));
+  const editDirty = editing && canWrite && !busy && !workspace.pending && !workspace.pendingCreate && (fabricLineId !== (activeAllocation?.fabricLineId || '') || metres !== (activeAllocation?.metres || ''));
   const editUnsaved = useUnsavedGuard({ dirty: editDirty });
-  React.useEffect(() => { lock.current = false; setBusy(false); editUnsaved.release(); setEditing(false); setCancelling(false); shortUnsaved.release(); setShortClosing(false); setShortReason(''); setFailure(''); setFabricLineId(''); setMetres(''); }, [scope]);
   let candidates: InternalFabricCandidate[] = [], candidateError = '', materialBlocker = '', remaining = '', sourceError = '';
   if (state && isGarment) {
     materialBlocker = garmentMaterialBlocker(state, order.id, line.id, context);
@@ -67,6 +57,16 @@ export function InternalFabricPanel({ order, line, go }: Props) {
   const allocationDeliveries=deliveries.filter(row=>row.delivery.allocationId===activeAllocation?.id&&row.delivery.allocationRevision===activeAllocation?.revision);
   const accepted = Number(sumMetres(allocationDeliveries.map(row => row.accepted))), shortReady = !!state && !!activeAllocation && allocationDeliveries.length > 0 && allocationDeliveries.every(row => row.pending === '0' && row.outstanding === row.accepted) && accepted < Number(activeAllocation.shortClosure?.accepted ?? activeAllocation.metres);
   const canShortClose = canWrite && shortReady && order.ownerId === session?.user?.id;
+  const shortUnsaved = useUnsavedGuard({ dirty: shortClosing && canShortClose && !workspace.pending && !workspace.pendingCreate && shortReason.trim() !== '' && !busy });
+  const requestShortClose = () => {
+    if (busy || lock.current || workspace.saving) return;
+    shortUnsaved.guard(() => {
+      setShortClosing(false);
+      setShortReason('');
+      setFailure('');
+    });
+  };
+  React.useEffect(() => { lock.current = false; setBusy(false); editUnsaved.release(); setEditing(false); setCancelling(false); shortUnsaved.release(); setShortClosing(false); setShortReason(''); setFailure(''); setFabricLineId(''); setMetres(''); }, [scope]);
   React.useEffect(() => {
     if (!canWrite && !busy && !lock.current) {
       editUnsaved.release();
@@ -126,8 +126,8 @@ export function InternalFabricPanel({ order, line, go }: Props) {
       <Dialog open={cancelling} title={uiText('取消面料分配')} onClose={() => { if (!busy) setCancelling(false); }} footer={<><Button disabled={busy} onClick={() => setCancelling(false)}>{uiText('返回')}</Button><Button variant="danger" disabled={blocked || !canWrite} loading={busy} onClick={() => void apply(true)}>{uiText('确认取消分配')}</Button></>}>
         {failure && <Banner tone="bad" title={uiText('取消未完成')}>{failure}</Banner>}{activeAllocation && <Facts items={[{ label: '面料', value: `${sourceOrder?.code || ''} · ${sourceLine?.style || ''}` }, { label: '释放米数', value: `${activeAllocation.metres} 米` }]} />}
       </Dialog>
-      <Dialog open={shortClosing} title={uiText('确认短料不补发')} onClose={requestShortClose} footer={<><Button disabled={busy} onClick={requestShortClose}>{uiText('返回')}</Button><Button variant="primary" disabled={blocked||!canShortClose||!shortReason.trim()} loading={busy} onClick={()=>{if(blocked||!canShortClose||!activeAllocation||!shortReason.trim()||lock.current)return;const bound=scope;lock.current=true;setBusy(true);setFailure('');void workspace.run({type:'order.fabric.shortClose',payload:{id:activeAllocation.id,expectedRevision:activeAllocation.revision,reason:shortReason}}).then(()=>{if(live.current&&currentScope.current===bound){shortUnsaved.release();setShortClosing(false);setShortReason('');toast('已登记不补发');}}).catch(error=>{if(live.current&&currentScope.current===bound)setFailure(error instanceof Error?error.message:'短料未结案');}).finally(()=>{if(live.current&&currentScope.current===bound){lock.current=false;setBusy(false);}});}}>{uiText('确认结案')}</Button></>}>
-        {failure&&<Banner tone="bad" title={uiText('短料未结案')}>{failure}</Banner>}<Facts cols={2} items={[{label:'原分配',value:`${activeAllocation?.metres || 0} 米`},{label:'已接收',value:`${accepted} 米`},{label:'不补发',value:`${Math.round((Number(activeAllocation?.metres || 0)-accepted)*10000)/10000} 米`}]}/><Field label={uiText('不补发依据')} required><TextArea aria-label={uiText('不补发依据')} disabled={busy} value={shortReason} onChange={event=>setShortReason(event.target.value)} /></Field>
+      <Dialog open={shortClosing} title={uiText('确认短料不补发')} onClose={requestShortClose} footer={<><Button disabled={busy || workspace.saving} onClick={requestShortClose}>{uiText('返回')}</Button><Button variant="primary" disabled={blocked||!canShortClose||!shortReason.trim()} loading={busy} onClick={()=>{if(blocked||!canShortClose||!activeAllocation||!shortReason.trim()||lock.current)return;const bound=scope;lock.current=true;setBusy(true);setFailure('');void workspace.run({type:'order.fabric.shortClose',payload:{id:activeAllocation.id,expectedRevision:activeAllocation.revision,reason:shortReason}}).then(()=>{if(live.current&&currentScope.current===bound){shortUnsaved.release();setShortClosing(false);setShortReason('');toast('已登记不补发');}}).catch(error=>{if(live.current&&currentScope.current===bound)setFailure(error instanceof Error?error.message:'短料未结案');}).finally(()=>{if(live.current&&currentScope.current===bound){lock.current=false;setBusy(false);}});}}>{uiText('确认结案')}</Button></>}>
+        {failure&&<Banner tone="bad" title={uiText('短料未结案')}>{failure}</Banner>}<Facts cols={2} items={[{label:'原分配',value:`${activeAllocation?.metres || 0} 米`},{label:'已接收',value:`${accepted} 米`},{label:'不补发',value:`${Math.round((Number(activeAllocation?.metres || 0)-accepted)*10000)/10000} 米`}]}/><fieldset className="mist-form-lock" disabled={blocked || !canShortClose}><Field label={uiText('不补发依据')} required><TextArea aria-label={uiText('不补发依据')} disabled={blocked || !canShortClose} value={shortReason} onChange={event=>setShortReason(event.target.value)} /></Field></fieldset>
       </Dialog>
       {shortUnsaved.dialog}
       {editUnsaved.dialog}

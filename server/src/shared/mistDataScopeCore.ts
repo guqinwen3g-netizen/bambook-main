@@ -555,11 +555,19 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
   if (Array.isArray(next.market?.relations)) {
     next.market = {
       ...next.market,
-      relations: next.market.relations.map((rel: any) =>
-        rel?.customerId && !scopedCustomerIds.has(rel.customerId)
-          ? { ...rel, contacts: [] }
-          : rel,
-      ),
+      relations: next.market.relations.map((rel: any) => {
+        if (!rel?.customerId || scopedCustomerIds.has(rel.customerId)) return rel;
+        if (rel.supplierId) return { ...rel, contacts: [] };
+        return {
+          ...rel,
+          contacts: [],
+          fileIds: [],
+          screenings: [],
+          note: '',
+          holdHistory: [],
+          ...(rel.hold ? { hold: { ...rel.hold, reason: rel.hold.active ? '往来已冻结' : '', fileIds: [] } } : {}),
+        };
+      }),
     };
   }
   const targetOk = (target?: { view?: string; id?: string;section?:string }) => {
@@ -1267,8 +1275,13 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
         for (const line of payload.lines) {
           const vp = checkPurchase(line?.purchaseId);
           if (vp) return vp;
-          if (typeof line?.settlementId === 'string' && line.settlementId && !visible.get('payables.settlements')?.has(line.settlementId)) {
-            return { path: 'payables.settlements', id: line.settlementId };
+          if (typeof line?.settlementId === 'string' && line.settlementId) {
+            if (!visible.get('payables.settlements')?.has(line.settlementId)) {
+              return { path: 'payables.settlements', id: line.settlementId };
+            }
+            const st = (payables.settlements ?? []).find((row: any) => row?.id === line.settlementId);
+            const vs = checkPurchase(st?.purchaseId);
+            if (vs) return vs;
           }
         }
       }

@@ -39,7 +39,7 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
     // 采购须挂订单条目，这里先发向该供应商的询价（索样 / 报价），中选后从订单发起采购。
     { key: 'go', header: '', render: r => r.id === confirmedId && canOpenRfq && !r.supplierMasked && Boolean(r.supplierId) ? <Button size="sm" onClick={() => go('procurement', undefined, { section: 'rfq:' + r.supplierId })}>{uiText('向供应商询价')}</Button> : null },
   ]} /> : null;
-  const chosenPicker = saved.length > 0 ? <div className="mist-row"><span className="mist-note">{uiText('确认采用')}</span><Select aria-label={uiText('确认采用的候选')} value={chosen} options={saved.map(c => ({ value: c.id, label: `${c.supplier} · ${c.article}${c.priceMasked ? ` · ${uiText('已隐藏')}` : c.price ? ` · ${c.price} ${c.currency}` : ''}`, preserveLabel: true }))} onChange={e => onChoose(e.target.value)} /></div> : null;
+  const chosenPicker = saved.length > 0 ? <div className="mist-row"><span className="mist-note">{uiText('确认采用')}</span><Select aria-label={uiText('确认采用的候选')} value={chosen} options={saved.map(c => ({ value: c.id, label: `${c.supplierMasked ? uiText('已隐藏') : c.supplier} · ${c.article}${c.priceMasked ? ` · ${uiText('已隐藏')}` : c.price ? ` · ${c.price} ${c.currency}` : ''}`, preserveLabel: true }))} onChange={e => onChoose(e.target.value)} /></div> : null;
   if (readOnly) {
     return candidateTable;
   }

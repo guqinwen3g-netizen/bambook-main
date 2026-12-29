@@ -17,6 +17,7 @@
 import { PrismaClient } from '@prisma/client';
 import { publishBusinessEvent } from '../events/businessEventBus';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
+import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { logger } from '../lib/logger';
 // ★ 口径 C1：服务端工作日源（副本，真源 = utils/chinaHolidays.ts，同步守卫在 __tests__/chinaHolidaysSync）
@@ -484,7 +485,7 @@ export function createHrService(prisma: PrismaClient) {
     }
     assertDate(input.effectiveDate, 'effectiveDate');
 
-    const { event, accountDisabled, accountReenabled, leftTeams, profileId, displayName, fromStatus, toStatus } = await prisma.$transaction(async (tx: any) => {
+    const { event, accountDisabled, accountReenabled, deptChanged, leftTeams, profileId, displayName, fromStatus, toStatus } = await prisma.$transaction(async (tx: any) => {
       const user = await tx.userAccount.findUnique({ where: { id: input.userId } });
       if (!user) throw new HrError('USER_NOT_FOUND', `用户 ${input.userId} 不存在`);
 
@@ -556,17 +557,52 @@ export function createHrService(prisma: PrismaClient) {
       if (Object.keys(profilePatch).length > 0) {
         await tx.employeeProfile.update({ where: { id: profile.id }, data: profilePatch });
       }
-      // 部门异动落 UserAccount.primaryDeptId；小组须与部门一致，换部门即退出原部门的小组。
+      // 部门异动落 UserAccount.primaryDeptId；小组须与部门一致，换部门即退出原部门的小组并卸任原部门/原小组负责人。
       let removedTeamCount = 0;
+      let deptChanged = false;
       if (targetDeptId) {
-        await tx.userAccount.update({ where: { id: input.userId }, data: { primaryDeptId: targetDeptId } });
+        const prevDeptId = profile.primaryDeptId ?? null;
+        deptChanged = prevDeptId !== targetDeptId;
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+        }
+        const freshDeptUser = typeof tx.userAccount.findUnique === 'function'
+          ? await tx.userAccount.findUnique({ where: { id: input.userId }, select: { metadata: true } })
+          : user;
+        await tx.userAccount.update({
+          where: { id: input.userId },
+          data: {
+            primaryDeptId: targetDeptId,
+            ...(deptChanged ? { metadata: revokeAllSessions(freshDeptUser?.metadata ?? user.metadata) as any } : {}),
+          },
+        });
         const active = await tx.teamMember.findMany({ where: { userId: input.userId, leftAt: null }, include: { team: true } });
         const stale = active.filter((m: any) => m.team && m.team.departmentId !== targetDeptId).map((m: any) => m.id);
         if (stale.length) removedTeamCount = (await tx.teamMember.updateMany({ where: { id: { in: stale } }, data: { leftAt: new Date() } })).count;
+        if (deptChanged) {
+          if (typeof (tx as any).team?.updateMany === 'function') {
+            await (tx as any).team.updateMany({ where: { leaderId: input.userId, departmentId: { not: targetDeptId } }, data: { leaderId: null } });
+          }
+          if (typeof (tx as any).department?.updateMany === 'function') {
+            await (tx as any).department.updateMany({ where: { headId: input.userId, id: { not: targetDeptId } }, data: { headId: null } });
+          }
+        }
       }
 
-      // K2 离职自动停账号（批次二）：进入终态（Resigned/Terminated）即停用系统账号。
+      // K2 离职自动停账号（批次二）：进入终态（Resigned/Terminated）即停用系统账号、退出小组并卸任负责人。
       let disabled = false;
+      if (targetStatus === 'Resigned' || targetStatus === 'Terminated') {
+        if (typeof (tx as any).teamMember?.updateMany === 'function') {
+          const leftRes = await (tx as any).teamMember.updateMany({ where: { userId: input.userId, leftAt: null }, data: { leftAt: new Date() } });
+          if (typeof leftRes?.count === 'number') removedTeamCount += leftRes.count;
+        }
+        if (typeof (tx as any).team?.updateMany === 'function') {
+          await (tx as any).team.updateMany({ where: { leaderId: input.userId }, data: { leaderId: null } });
+        }
+        if (typeof (tx as any).department?.updateMany === 'function') {
+          await (tx as any).department.updateMany({ where: { headId: input.userId }, data: { headId: null } });
+        }
+      }
       if ((targetStatus === 'Resigned' || targetStatus === 'Terminated') && user.status !== 'disabled') {
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
@@ -622,6 +658,7 @@ export function createHrService(prisma: PrismaClient) {
         event: createdEvent,
         accountDisabled: disabled,
         accountReenabled: reenabled,
+        deptChanged,
         leftTeams: removedTeamCount,
         profileId: profile.id,
         displayName: user.displayName,
@@ -647,8 +684,9 @@ export function createHrService(prisma: PrismaClient) {
       actorId,
     }).catch(e => logger.warn('[HrService] publish EmployeeStatusChanged failed', { error: e?.message }));
 
-    // 账号状态变更落库后即时失效账号状态缓存（同进程；跨进程由守卫 30s TTL 兜底）
-    if (accountDisabled || accountReenabled) invalidateAccountStatusCache(input.userId);
+    // 账号状态或部门归属变更落库后即时失效缓存（同进程；跨进程由守卫 TTL 兜底）
+    if (accountDisabled || accountReenabled || deptChanged) invalidateAccountStatusCache(input.userId);
+    if (leftTeams > 0 || deptChanged || accountDisabled) invalidateTeamMembershipCache();
 
     return { event, accountDisabled, accountReenabled, leftTeams };
   }

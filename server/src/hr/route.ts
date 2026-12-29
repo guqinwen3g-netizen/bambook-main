@@ -887,6 +887,22 @@ export function createHRRouter(options: HRRouterOptions) {
         select: { id: true, name: true, description: true, leaderId: true, departmentId: true },
       });
       if (!team) return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在、已停用或已解散' });
+      if (requireAuth && actor && !isGlobalTeamAdmin(actor)) {
+        const isLeader = Boolean(team.leaderId && team.leaderId === actor.userId);
+        const isManagedDept = hasScope(actor, 'hr:write')
+          && Boolean(team.departmentId)
+          && (await managedDepartmentIdsOf(actor, prisma)).has(team.departmentId!);
+        let isActiveMember = false;
+        if (!isLeader && !isManagedDept && typeof (prisma as any).teamMember?.findFirst === 'function') {
+          isActiveMember = Boolean(await prisma.teamMember.findFirst({
+            where: { teamId: team.id, userId: actor.userId, leftAt: null },
+            select: { id: true },
+          }));
+        }
+        if (!isLeader && !isManagedDept && !isActiveMember) {
+          return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '无权查看非本人所在或管辖部门小组的经营概况。' });
+        }
+      }
 
       const grants = await teamShareSvc.listTeamGrants(teamId, true, {
         companyId: companyId || undefined,
@@ -974,7 +990,26 @@ export function createHRRouter(options: HRRouterOptions) {
 
   // Team members
   router.get('/teams/:id/member-candidates', async (req, res) => {
-    try { res.json({ ok: true, users: await listTeamMemberCandidates(prisma, req.params.id) }); }
+    try {
+      const actor = extractActorFromRequest(req);
+      if (requireAuth && actor && !hasScope(actor, 'hr:write')) {
+        return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '查看可添加成员需要人事管理权限。' });
+      }
+      if (requireAuth && actor && !isGlobalTeamAdmin(actor)) {
+        const team = await prisma.team.findFirst({
+          where: { id: req.params.id, deletedAt: null },
+          select: { id: true, departmentId: true },
+        });
+        if (!team) {
+          return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+        }
+        const allowed = await managedDepartmentIdsOf(actor, prisma);
+        if (allowed.size === 0 || !team.departmentId || !allowed.has(team.departmentId)) {
+          return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '无权查看非本人所辖部门小组的候选成员。' });
+        }
+      }
+      res.json({ ok: true, users: await listTeamMemberCandidates(prisma, req.params.id) });
+    }
     catch (error) {
       if (error instanceof OrganizationError) return res.status(error.status).json({ ok: false, message: error.message });
       const r = safeRouteError(error, { fallbackCode: 'HR_MEMBER_CANDIDATES_FAILED' });

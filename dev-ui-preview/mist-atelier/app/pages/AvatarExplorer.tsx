@@ -190,7 +190,7 @@ export function AvatarExplorer({ value, disabled, active=true, palette, onPalett
     <div className="mist-avatar-explore-foot">
       <AnimatePresence mode="wait" initial={false}>{showGuide
         ? <motion.div key="guide" className="mist-avatar-guide" exit={{ opacity: 0 }} initial={reduced ? false : { opacity: 0 }} animate={{ opacity: 1 }}>
-          <motion.span key={guideStep} data-welcome={guideStep === 0 || undefined} initial={reduced ? false : { opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }}>{GUIDE[guideStep]}</motion.span>
+          <motion.span key={guideStep} data-welcome={guideStep === 0 || undefined} initial={reduced ? false : { opacity: 0, y: 5 }} animate={{ opacity: 1, y: 0 }}>{uiText(GUIDE[guideStep])}</motion.span>
           <div className="mist-avatar-guide-progress" aria-hidden="true">{[0, 1, 2].map(step => <i key={step} data-active={step === guideStep - 1 || undefined} />)}</div>
           <button type="button" className="mist-avatar-link" onClick={() => setShowGuide(false)}>{uiText("开始探索 ↗")}</button>
         </motion.div>

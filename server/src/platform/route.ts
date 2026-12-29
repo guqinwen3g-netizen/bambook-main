@@ -598,9 +598,10 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         if (membership.status === 'left') return 'already_left';
         const ownerRole = await tx.userRole.findFirst({ where: { userId, role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } });
         if (ownerRole && await tx.companyMember.count({ where: { companyId, status: 'active', userId: { not: userId }, user: { status: 'active', deletedAt: null, roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } } } }) === 0) return 'last_owner';
+        const adminRole = await tx.userRole.findFirst({ where: { userId, role: { companyId, code: SYSTEM_ROLE_IDS.ADMIN } } });
         const company = await tx.company.findUnique({ where: { id: companyId }, select: { settings: true } });
         const administrators = companyAdministratorIds(company?.settings);
-        if (administrators.includes(userId) && await tx.companyMember.count({ where: { companyId, status: 'active', userId: { not: userId }, user: { status: 'active', deletedAt: null }, OR: [{ userId: { in: administrators } }, { user: { roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } } }] } }) === 0) return 'last_owner';
+        if ((administrators.includes(userId) || Boolean(adminRole)) && await tx.companyMember.count({ where: { companyId, status: 'active', userId: { not: userId }, user: { status: 'active', deletedAt: null }, OR: [{ userId: { in: administrators } }, { user: { roles: { some: { role: { companyId, code: { in: [SYSTEM_ROLE_IDS.SUPER_ADMIN, SYSTEM_ROLE_IDS.ADMIN] } } } } } }] } }) === 0) return 'last_owner';
         const account = await tx.userAccount.findUnique({
           where: { id: userId },
           select: { metadata: true, primaryDeptId: true, primaryDepartment: { select: { companyId: true } } },

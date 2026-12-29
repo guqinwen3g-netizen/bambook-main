@@ -12,6 +12,7 @@ import { useOptionalMistSession } from '../runtime/auth';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runtime/members';
 import { useNav } from '../nav';
 import { formatMoneyCodeAfter } from '../../../../lib/moneyFormat';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 const ROW: React.CSSProperties = { flexDirection: 'row', alignItems: 'center', gap: 12, width: '100%' };
 type Kind = 'manual' | 'quotation' | 'version' | 'product';
@@ -42,6 +43,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const state = w.state as (typeof w.state & { market?: MarketState }) | null;
   const session = useOptionalMistSession(), members = workspaceMembers(w.workspace, w.state, session?.user);
   const canConvertQuotation = canWrite && (typeof session?.hasPermission === 'function' ? session.hasPermission('quotations:convert') : true);
+  const wsLocked = Boolean(w.saving || w.pending || w.pendingCreate);
   const sessionKey = session?.sessionKey ?? '';
   const userId = session?.user?.id != null ? String(session.user.id) : '';
   const workspaceId = w.workspace?.id ?? '';
@@ -137,13 +139,24 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
     }
   }, [scopeKey, renderedRevision, open]);
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; epochRef.current += 1; lock.current = null; }; }, []);
-  React.useEffect(() => { if (open) { setKind(null); setQ(''); setPicked(''); setDue(''); setOwner(defaultMemberId(members, session?.user?.id)); setFailure(''); } }, [open]);
+  const locked = busy || wsLocked;
+  const hasDraft = Boolean(open && canWrite && !locked && kind === 'quotation' && canConvertQuotation && (picked || due || q.trim()));
+  const unsaved = useUnsavedGuard({ dirty: hasDraft });
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  unsavedReleaseRef.current = unsaved.release;
+  React.useEffect(() => { if (open) { unsavedReleaseRef.current(); setKind(null); setQ(''); setPicked(''); setDue(''); setOwner(defaultMemberId(members, session?.user?.id)); setFailure(''); } else { unsavedReleaseRef.current(); } }, [open, scopeKey]);
   React.useEffect(() => {
+    if (open && !canWrite && !busy && !lock.current && !wsLocked) {
+      unsavedReleaseRef.current();
+      onClose();
+      return;
+    }
     if (kind === 'quotation' && !canConvertQuotation && !busy && !lock.current) {
+      unsavedReleaseRef.current();
       setKind(null);
       setFailure('');
     }
-  }, [kind, canConvertQuotation, busy]);
+  }, [open, canWrite, kind, canConvertQuotation, busy, wsLocked, onClose]);
   const domainLabel = type === 'fabric' ? '面料' : '成衣';
   const quotes = convertibleQuotations(state, type).filter(quote => !customerId || quote.customerId === customerId);
   const versions = (state?.versions || []).filter(version => !version.archivedAt && version.confirmations.at(-1)?.result === 'approved').map(version => ({ version, dev: state!.devs.find(dev => dev.id === version.devId) })).filter(row => row.dev && (developmentDomain(row.dev.values) === 'fabric' ? 'fabric' : 'garment') === type && (!customerId || row.dev.customerId === customerId));
@@ -165,7 +178,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   ];
   const choose = (next: Kind) => { setFailure(''); setPicked(''); setQ(''); if (next === 'quotation' && !canConvertQuotation) return; if (next === 'manual') { onClose(); go('orders/new', undefined, { customerId, section: type }); } else setKind(next); };
   const convert = async () => {
-    if (lock.current || busy) return;
+    if (lock.current || locked) return;
     if (!canConvertQuotation) { setFailure('当前账号没有报价转单权限'); return; }
     if (!picked) { setFailure('请选择一份报价'); return; }
     if (!chosen.length) { setFailure('请至少勾选一个条目'); return; }
@@ -183,28 +196,33 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
       const orderId = (receipt.result as { orderId?: string }).orderId;
       if (!orderId) throw new Error('报价已转单，但回执缺少订单编号。请到报价详情核对，勿重复转单。');
       openedRevisionRef.current = undefined;
+      unsavedReleaseRef.current();
       toast('已从报价生成订单草稿，待补合同依据后提交主单审批'); onClose(); go('orders/detail', orderId, { customerId, section: type });
     } catch (problem) { if (alive.current && activeScopeRef.current === boundScope && epochRef.current === boundEpoch) setFailure(problem instanceof Error ? problem.message : '报价未能转单，请重试'); }
     finally { if (lock.current === token) lock.current = null; if (alive.current && activeScopeRef.current === boundScope && epochRef.current === boundEpoch) setBusy(false); }
   };
   const continueDraft = () => {
     if (!picked) { setFailure(kind === 'version' ? '请选择一个开发版本' : '请选择一份数字档案'); return; }
+    unsavedReleaseRef.current();
     onClose();
     if (kind === 'version') go('orders/new', undefined, { customerId, section: type, versionId: picked });
     else go('orders/new', 'product:' + picked, { customerId, section: type });
   };
-  const row = (id: string, title: React.ReactNode, sub: React.ReactNode, meta: string) => <button key={id} type="button" role="radio" aria-checked={picked === id} disabled={busy} className="mist-choice" style={ROW} data-selected={picked === id || undefined} onClick={() => { if (busy) return; setPicked(id); setFailure(''); if (kind === 'quotation') { const quote = quotes.find(x => x.id === id); const lines = quote ? convertibleQuoteLines(state, quote, type) : []; const blocked = quote && state ? quotationConversionBlockers(state, { lines }) : []; setLineIds(lines.filter(line => !blocked.some(b => b.lineId === line.id)).map(line => line.id)); } }}>
+  const requestClose = () => { if (busy || lock.current || w.saving) return; unsaved.guard(() => { setKind(null); setFailure(''); onClose(); }); };
+  const requestBackToKind = () => { if (busy || lock.current || w.saving) return; unsaved.guard(() => { setKind(null); setFailure(''); }); };
+  const formLocked = locked || !canWrite || (kind === 'quotation' && !canConvertQuotation);
+  const row = (id: string, title: React.ReactNode, sub: React.ReactNode, meta: string) => <button key={id} type="button" role="radio" aria-checked={picked === id} disabled={formLocked} className="mist-choice" style={ROW} data-selected={picked === id || undefined} onClick={() => { if (formLocked) return; setPicked(id); setFailure(''); if (kind === 'quotation') { const quote = quotes.find(x => x.id === id); const lines = quote ? convertibleQuoteLines(state, quote, type) : []; const blocked = quote && state ? quotationConversionBlockers(state, { lines }) : []; setLineIds(lines.filter(line => !blocked.some(b => b.lineId === line.id)).map(line => line.id)); } }}>
     <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start', textAlign: 'left' }}><b>{title}</b><small className="mist-muted">{sub}</small></span><span className="mist-spacer" /><small className="mist-muted">{meta}</small></button>;
   const list = kind === 'quotation' ? quotes.filter(quote => match(`${quote.code} ${customerName(quote.customerId)} ${quote.season}`)).map(quote => row(quote.id, <Mono preserve>{quote.code}</Mono>, `${customerName(quote.customerId)} · ${quote.season || uiText('未填季节')} · ${convertibleQuoteLines(state, quote, type).length === quote.lines.length ? ui`${quote.lines.length} 个条目` : ui`${convertibleQuoteLines(state, quote, type).length}/${quote.lines.length} 个条目可转`}`, formatMoneyCodeAfter(quote.total, quote.currency)))
     : kind === 'version' ? versions.filter(({ version, dev }) => match(`${dev!.code} ${dev!.name} ${dev!.style} ${version.label}`)).map(({ version, dev }) => row(version.id, <><Mono preserve>{dev!.code}</Mono> · {uiText(version.label)}</>, `${dev!.name} · ${dev!.style} · ${version.factory || uiText('工厂未填')}`, dev!.customer || uiText('未关联客户')))
     : kind === 'product' ? products.filter(product => match(`${product.sku} ${product.name} ${product.specification}`)).map(product => row(product.id, <Mono preserve>{product.sku}</Mono>, `${product.name} · ${product.specification || uiText('规格未填')}`, product.unit ? uiText(product.unit) : uiText('单位未填')))
     : [];
   const title = kind ? options.find(option => option.kind === kind)!.title : `新建${domainLabel}订单`;
-  const footer = !kind ? <Button onClick={onClose}>{uiText("取消")}</Button>
-    : <><Button variant="quiet" icon={ArrowLeft} disabled={busy} onClick={() => { setKind(null); setFailure(''); }}>{uiText("换一种来源")}</Button><span className="mist-spacer" />
-      {kind === 'quotation' ? <Button variant="primary" loading={busy} disabled={!canConvertQuotation || busy || !!w.pending || !!blockReason || (!!pickedQuote && !chosen.length)} title={uiText(!canWrite ? '当前账号没有订单写权限' : !canConvertQuotation ? '当前账号没有报价转单权限' : blockReason || (pickedQuote && !chosen.length ? '请至少勾选一个条目' : undefined))} data-ai-guide="order-source.convert-submit" data-ai-guide-label={uiText("转为订单草稿")} onClick={() => void convert()}>{uiText("转为订单草稿")}</Button>
-        : <Button variant="primary" disabled={!canWrite} data-ai-guide="order-source.continue-draft" data-ai-guide-label={uiText("带入订单草稿")} onClick={continueDraft}>{uiText("带入订单草稿")}</Button>}</>;
-  return <Dialog open={open} onClose={() => { if (!busy) onClose(); }} title={uiText(title)} width={720} footer={footer}>
+  const footer = !kind ? <Button disabled={busy || w.saving} onClick={requestClose}>{uiText("取消")}</Button>
+    : <><Button variant="quiet" icon={ArrowLeft} disabled={busy || w.saving} onClick={requestBackToKind}>{uiText("换一种来源")}</Button><span className="mist-spacer" />
+      {kind === 'quotation' ? <Button variant="primary" loading={busy} disabled={!canConvertQuotation || locked || !!blockReason || (!!pickedQuote && !chosen.length)} title={uiText(!canWrite ? '当前账号没有订单写权限' : !canConvertQuotation ? '当前账号没有报价转单权限' : blockReason || (pickedQuote && !chosen.length ? '请至少勾选一个条目' : undefined))} data-ai-guide="order-source.convert-submit" data-ai-guide-label={uiText("转为订单草稿")} onClick={() => void convert()}>{uiText("转为订单草稿")}</Button>
+        : <Button variant="primary" disabled={!canWrite || locked} data-ai-guide="order-source.continue-draft" data-ai-guide-label={uiText("带入订单草稿")} onClick={continueDraft}>{uiText("带入订单草稿")}</Button>}</>;
+  return <><Dialog open={open} onClose={requestClose} title={uiText(title)} width={720} footer={footer}>
     {!canWrite && <Banner variant="notice" tone="neutral" title={uiText("只读")}>{uiText("当前账号没有订单写权限，可以查看来源但不能建立订单。")}</Banner>}
     {failure && <Banner tone="bad" title={uiText("尚未建立订单")}>{failure}</Banner>}
     {blockers.length > 0 && <Banner variant="notice" tone="warn" title={uiText(allBlocked ? '暂不能转订单' : '部分条目暂不能转')}><span data-convert-blockers>{blockers.map(b => <span key={b.lineId} style={{ display: 'block' }}>{quotationConversionBlockerText(b)}</span>)}{uiText("请先在开发模块记录需求方认可。")}</span></Banner>}
@@ -216,16 +234,16 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
       return <button key={option.kind} type="button" className="mist-choice" style={ROW} disabled={!optionAllowed || empty} title={uiText(disabledReason)} data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText(option.title) : undefined} data-ai-guide-disabled-reason={guideKey && disabledReason ? uiText(disabledReason) : undefined} onClick={() => choose(option.kind)}>
         <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start', textAlign: 'left' }}><b>{uiText(option.title)}</b><small className="mist-muted">{uiText(option.detail)}</small></span><span className="mist-spacer" />{option.count !== undefined && <small className="mist-muted">{uiText(empty ? '暂无可用' : `${option.count} 项可用`)}</small>}</button>;
     })}</div>}
-    {kind && <fieldset className="mist-form-lock" disabled={busy}><div className="mist-col" style={{ gap: 12 }}>
+    {kind && <fieldset className="mist-form-lock" disabled={formLocked}><div className="mist-col" style={{ gap: 12 }}>
       <SearchField value={q} onChange={setQ} placeholder={uiText(kind === 'quotation' ? '报价号、客户或季节' : kind === 'version' ? '开发案号、款名或版本' : '产品码、品名或规格')} />
       <div className="mist-col" role="radiogroup" aria-label={uiText("来源记录")} style={{ gap: 6, maxHeight: 320, overflow: 'auto' }}>{list.length ? list : <EmptyState compact title={uiText("没有匹配的来源记录")} />}</div>
       {pickedQuote && <div className="mist-col" role="group" aria-label={uiText("本次转单条目")} style={{ gap: 6 }} data-convert-lines>
         <small className="mist-muted">{uiText("勾选本次转单的条目；未勾选的条目之后可再转另一张订单，或在报价详情标记不再转。")}</small>
-        {pickedLines.map(line => { const blocked = blockers.find(b => b.lineId === line.id); return <Checkbox key={line.id} checked={chosen.includes(line.id)} disabled={!!blocked || busy} onChange={on => setLineIds(ids => on ? [...ids, line.id] : ids.filter(id => id !== line.id))} label={<span>{line.name} · <span className="mist-num">{line.qty} {uiText(line.unit)} × {line.price}</span>{blocked && <small className="mist-tone-warn">{uiText(" · 未获认可，暂不能转")}</small>}</span>} />; })}
+        {pickedLines.map(line => { const blocked = blockers.find(b => b.lineId === line.id); return <Checkbox key={line.id} checked={chosen.includes(line.id)} disabled={!!blocked || formLocked} onChange={on => setLineIds(ids => on ? [...ids, line.id] : ids.filter(id => id !== line.id))} label={<span>{line.name} · <span className="mist-num">{line.qty} {uiText(line.unit)} × {line.price}</span>{blocked && <small className="mist-tone-warn">{uiText(" · 未获认可，暂不能转")}</small>}</span>} />; })}
       </div>}
-      {kind === 'quotation' ? <FormGrid><Field label={uiText("订单交期")} required><TextInput disabled={busy} aria-label={uiText("订单交期")} type="date" value={due} onChange={event => setDue(event.target.value)} /></Field><Field label={uiText("负责人")} required><Select disabled={busy} aria-label={uiText("负责人")} value={owner} placeholder={uiText("选择负责人")} onChange={event => setOwner(event.target.value)} options={memberSelectOptions(members)} /></Field></FormGrid>
+      {kind === 'quotation' ? <FormGrid><Field label={uiText("订单交期")} required><TextInput disabled={formLocked} aria-label={uiText("订单交期")} type="date" value={due} onChange={event => setDue(event.target.value)} /></Field><Field label={uiText("负责人")} required><Select disabled={formLocked} aria-label={uiText("负责人")} value={owner} placeholder={uiText("选择负责人")} onChange={event => setOwner(event.target.value)} options={memberSelectOptions(members)} /></Field></FormGrid>
         : <p className="mist-note">{uiText("将带入品名、款号 / 品号与单位；数量、销售单价、交期在草稿中填写，来源会随条目一起保存。")}</p>}
       {kind === 'quotation' && <p className="mist-note">{uiText("报价的条目、数量、单价与币种原样承接；转单后订单为草稿，仍需上传客户 PO / 书面确认并提交主单审批。")}</p>}
     </div></fieldset>}
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }

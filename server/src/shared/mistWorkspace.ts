@@ -1814,7 +1814,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       result={id,invoiceId:i.id};break;
     }
     case 'finance.receivable.bankCharge.reverse': {
-      const i=find(state.invoices,text(p.invoiceId,'应收'),'应收'),charge=(i.bankCharges||[]).find(c=>c.id===text(p.chargeId,'银行扣费'));
+      const i=find(state.invoices,text(p.invoiceId,'应收'),'应收');
+      if(!isRecognizedMistInvoice(i))throw new MistCommandError('PRECONDITION','已作废或未确认应收的发票不能冲回银行扣费');
+      const charge=(i.bankCharges||[]).find(c=>c.id===text(p.chargeId,'银行扣费'));
       if(!charge)throw new MistCommandError('NOT_FOUND','银行扣费记录不存在',404);
       if(charge.reversed)throw new MistCommandError('PRECONDITION','该银行扣费已冲回');
       const reason=text(p.reason,'冲回原因',true,500);charge.reversed={at:context.now,actor:context.actorName,reason};recalculate(state);
@@ -2025,8 +2027,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'finance.fx.allocate': {
       const r=find(state.fxRecords||[],text(p.id,'结汇记录'),'结汇记录');
       if(r.kind!=='settlement'||r.reversed)throw new MistCommandError('PRECONDITION','只能为未冲回的结汇补登对应到账');
-      const from=find(state.bankAccounts||[],r.fromAccountId||'','卖出账户'),existing=r.receipts||[];
+      const from=find(state.bankAccounts||[],r.fromAccountId||'','卖出账户'),to=(state.bankAccounts||[]).find(a=>a.id===r.toAccountId),existing=r.receipts||[];
       if(from.closed)throw new MistCommandError('PRECONDITION','卖出账户 '+from.code+' 已销户，不能调整结汇到账分配');
+      if(to?.closed)throw new MistCommandError('PRECONDITION','入账账户 '+to.code+' 已销户，不能调整结汇到账分配');
       const links=settlementLinks(state,from,r.date,p.receipts,mistMoneyMinor(r.amount),existing);
       for(const l of links){const same=existing.find(x=>x.receiptId===l.receiptId);if(same)same.amount=(mistMoneyMinor(same.amount)+mistMoneyMinor(l.amount))/100;else existing.push(l);}
       r.receipts=existing;

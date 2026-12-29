@@ -102,14 +102,50 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
     }
     return out.length ? JSON.stringify(out) : undefined;
   })();
-  const visible = open && !disabled && !readOnly && values.length > 0;
+  const isFieldsetDisabled = () => {
+    const el = input.current;
+    if (!el) return false;
+    try { if (el.matches(':disabled')) return true; } catch { /* ignore */ }
+    let cur: HTMLElement | null = el.parentElement;
+    while (cur) {
+      if (cur.tagName === 'FIELDSET' && (cur as HTMLFieldSetElement).disabled) {
+        const firstLegend = Array.from(cur.children).find(child => child.tagName === 'LEGEND');
+        if (!firstLegend || !firstLegend.contains(el)) return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  };
+  const isEffectivelyDisabled = () => Boolean(disabled || readOnly || isFieldsetDisabled());
+  const visible = open && !disabled && !readOnly && !isFieldsetDisabled() && values.length > 0;
   const safeActive = active >= 0 && active < values.length ? active : -1;
   const activeValue = safeActive >= 0 ? values[safeActive]?.value : undefined;
   const choose = (index: number) => {
+    if (isEffectivelyDisabled()) { setOpen(false); setActive(-1); return; }
     const node = input.current, value = values[index]?.value; if (!node || value === undefined) return;
     if (node.value !== value) { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(node, value); node.dispatchEvent(new Event('input', { bubbles: true })); }
     setQuery(value); setOpen(false); setActive(-1); node.focus();
   };
+  React.useEffect(() => {
+    if (!open) return;
+    const node = input.current;
+    if (!node) return;
+    if (disabled || readOnly || isFieldsetDisabled()) { setOpen(false); setActive(-1); return; }
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => {
+      if (isFieldsetDisabled()) { setOpen(false); setActive(-1); }
+    });
+    let cur: HTMLElement | null = node.parentElement;
+    let observed = false;
+    while (cur) {
+      if (cur.tagName === 'FIELDSET') {
+        observer.observe(cur, { attributes: true, attributeFilter: ['disabled'] });
+        observed = true;
+      }
+      cur = cur.parentElement;
+    }
+    return observed ? () => observer.disconnect() : undefined;
+  }, [open, disabled, readOnly]);
   React.useLayoutEffect(() => {
     if (!visible) return;
     const place = () => {
@@ -177,11 +213,11 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
   return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>
     {icon && <Icon icon={icon} size="sm" />}
     <input {...rest} id={inputId} ref={setInput} disabled={disabled} readOnly={readOnly} autoComplete={rest.autoComplete ?? 'off'} role="combobox" aria-autocomplete="list" aria-expanded={visible} aria-controls={visible ? menuId : undefined} aria-activedescendant={visible && safeActive >= 0 ? `${menuId}-${safeActive}` : undefined} data-ai-guide-options={aiGuideOptions} data-ai-free-text={freeTextAttr}
-      onFocus={event => { onFocus?.(event); if (!disabled && !readOnly) { setDatalistVersion(v => v + 1); setQuery(event.currentTarget.value); setOpen(true); setActive(-1); } }}
+      onFocus={event => { onFocus?.(event); if (!isEffectivelyDisabled()) { setDatalistVersion(v => v + 1); setQuery(event.currentTarget.value); setOpen(true); setActive(-1); } }}
       onBlur={event => { composingRef.current = false; onBlur?.(event); if (!menu.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}
       onCompositionStart={event => { composingRef.current = true; onCompositionStart?.(event); }}
       onCompositionEnd={event => { composingRef.current = false; compositionEndAtRef.current = typeof performance !== 'undefined' ? performance.now() : Date.now(); onCompositionEnd?.(event); }}
-      onChange={event => { onChange?.(event); setQuery(event.currentTarget.value); setOpen(true); setActive(-1); }}
+      onChange={event => { onChange?.(event); setQuery(event.currentTarget.value); if (!isEffectivelyDisabled()) { setOpen(true); setActive(-1); } }}
       onKeyDown={event => {
         const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
         const afterComposition = compositionEndAtRef.current !== null && now - compositionEndAtRef.current >= 0 && now - compositionEndAtRef.current < 120;

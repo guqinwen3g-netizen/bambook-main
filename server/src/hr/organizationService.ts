@@ -318,5 +318,6 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
     await options.audit?.(tx,current,result);return result;
   });
   for (const uid of revokedUserIds) invalidateAccountStatusCache(uid);
+  invalidateTeamMembershipCache();
   return outcome;
 }

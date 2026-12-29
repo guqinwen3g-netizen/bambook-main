@@ -278,7 +278,7 @@ export function FabricCostCalculatorPanel({
 
   const canWrite = session.hasPermission('pricing:write');
   const canAdmin = session.hasPermission('pricing:admin');
-  const disabled = w.loading || w.saving || !!w.pending;
+  const disabled = w.loading || w.saving || !!w.pending || !!w.pendingCreate;
 
   const [standardId, setStandardId] = React.useState(() => activeStandards[0]?.id || '');
   React.useEffect(() => {
@@ -307,7 +307,7 @@ export function FabricCostCalculatorPanel({
   const [savedSnapshot, setSavedSnapshot] = React.useState<{ id: string; code: string } | null>(null);
   const [viewingSnapshotId, setViewingSnapshotId] = React.useState<string>('');
   const [calcDirty, setCalcDirty] = React.useState(false);
-  const calcUnsaved = useUnsavedGuard({ dirty: activeStandards.length > 0 && calcDirty && !savedSnapshot && !w.pending });
+  const calcUnsaved = useUnsavedGuard({ dirty: activeStandards.length > 0 && calcDirty && !savedSnapshot && !w.pending && !w.pendingCreate });
   React.useEffect(() => {
     if (!activeStandards.length) calcUnsaved.release();
   }, [activeStandards.length, calcUnsaved.release]);
@@ -1591,7 +1591,7 @@ export function FabricCostStandardsPanel() {
   useInterfaceLanguage();
   const today = platformBusinessDate(businessNow());
   const canAdmin = session.hasPermission('pricing:admin');
-  const disabled = w.loading || w.saving || !!w.pending;
+  const disabled = w.loading || w.saving || !!w.pending || !!w.pendingCreate;
 
   const materials = w.state?.platform.fabricCostMaterials ?? [];
   const standards = w.state?.platform.fabricCostStandards ?? [];
@@ -1688,12 +1688,18 @@ export function FabricCostStandardsPanel() {
     setMatImportOpen(true);
   };
 
-  const closeMatImport = () => {
-    if (matImporting || matImportRunning.current) return;
+  const matImportReleaseRef = React.useRef<() => void>(() => {});
+  const closeMatImportNow = () => {
+    matImportReleaseRef.current();
     matImportEpochRef.current += 1;
     matImportRevisionRef.current = undefined;
     setMatImportOpen(false);
   };
+  const closeMatImport = () => {
+    if (matImporting || matImportRunning.current) return;
+    matImportGuardRef.current(closeMatImportNow);
+  };
+  const matImportGuardRef = React.useRef<(next: () => void) => void>(next => next());
 
   const applyMatImportMatrix = (matrix: unknown[][]) => {
     const next = parseFabricMaterialImportRows(matrix, materials);
@@ -1840,6 +1846,7 @@ export function FabricCostStandardsPanel() {
         }
       }
       if (!isCurrent()) return;
+      matImportReleaseRef.current();
       setMatImportResults(out);
       const okCount = out.filter(r => r.status === 'success').length;
       const failCount = out.length - okCount;
@@ -1874,10 +1881,16 @@ export function FabricCostStandardsPanel() {
   const [stdDraft, setStdDraft] = React.useState<StandardEditorDraft>(() => blankStandardDraft(today));
   const [stdInitialSnapshot, setStdInitialSnapshot] = React.useState('');
 
-  const matDirty = matOpen && !w.pending && JSON.stringify(matDraft) !== matInitialSnapshot;
-  const stdDirty = stdOpen && !w.pending && JSON.stringify(stdDraft) !== stdInitialSnapshot;
+  const matDirty = matOpen && canAdmin && !w.pending && !w.pendingCreate && JSON.stringify(matDraft) !== matInitialSnapshot;
+  const stdDirty = stdOpen && canAdmin && !w.pending && !w.pendingCreate && JSON.stringify(stdDraft) !== stdInitialSnapshot;
+  const matImportDirty = matImportOpen && canAdmin && !w.pending && !w.pendingCreate && !matImporting && !!matImportParsed && !matImportResults;
   const matUnsaved = useUnsavedGuard({ dirty: matDirty });
   const stdUnsaved = useUnsavedGuard({ dirty: stdDirty });
+  const matImportUnsaved = useUnsavedGuard({ dirty: matImportDirty });
+  matImportReleaseRef.current = matImportUnsaved.release;
+  matImportGuardRef.current = matImportUnsaved.guard;
+  const matDialogLocked = busy || disabled || !canAdmin;
+  const matImportLocked = matImporting || disabled || !canAdmin;
 
   React.useEffect(() => {
     if (canAdmin) return;
@@ -1892,6 +1905,7 @@ export function FabricCostStandardsPanel() {
       setStdOpen(false);
     }
     if (matImportOpen && !matImporting && !matImportRunning.current) {
+      matImportUnsaved.release();
       matImportEpochRef.current += 1;
       matImportRevisionRef.current = undefined;
       setMatImportOpen(false);
@@ -1900,7 +1914,7 @@ export function FabricCostStandardsPanel() {
       matDeleteRevisionRef.current = undefined;
       setMatDeleteTarget(null);
     }
-  }, [canAdmin, matOpen, stdOpen, matImportOpen, matDeleteTarget, busy, matImporting, matUnsaved.release, stdUnsaved.release]);
+  }, [canAdmin, matOpen, stdOpen, matImportOpen, matDeleteTarget, busy, matImporting, matUnsaved.release, stdUnsaved.release, matImportUnsaved.release]);
 
   const requestCloseMat = () => {
     if (busy) return;
@@ -2271,11 +2285,12 @@ export function FabricCostStandardsPanel() {
       >
         <div className="mist-col">
           {error && <FailureNotice title={uiText('未能保存')} detail={error} />}
+          <fieldset className="mist-form-lock" disabled={matDialogLocked}>
           <FormGrid>
             <Field label={uiText('原料名称')} required>
               <TextInput
                 aria-label={uiText('原料名称')}
-                disabled={busy}
+                disabled={matDialogLocked}
                 value={matDraft.name}
                 onChange={e => setMatDraft(d => ({ ...d, name: e.target.value }))}
               />
@@ -2283,7 +2298,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('纤维归类键')} required>
               <TextInput
                 aria-label={uiText('纤维归类键')}
-                disabled={busy}
+                disabled={matDialogLocked}
                 value={matDraft.fiberKey}
                 placeholder={uiText('如 wool / polyester')}
                 onChange={e => setMatDraft(d => ({ ...d, fiberKey: e.target.value }))}
@@ -2292,7 +2307,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('规格 / 支数 / 等级')}>
               <TextInput
                 aria-label={uiText('规格 / 支数 / 等级')}
-                disabled={busy}
+                disabled={matDialogLocked}
                 value={matDraft.spec}
                 onChange={e => setMatDraft(d => ({ ...d, spec: e.target.value }))}
               />
@@ -2300,7 +2315,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('含税单价（CNY/kg）')} required>
               <TextInput
                 aria-label={uiText('含税单价（CNY/kg）')}
-                disabled={busy}
+                disabled={matDialogLocked}
                 type="number"
                 min="0.01"
                 step="0.01"
@@ -2310,7 +2325,7 @@ export function FabricCostStandardsPanel() {
             </Field>
             <Field label={uiText('用毛分类')} group full>
               <Checkbox
-                disabled={busy}
+                disabled={matDialogLocked}
                 checked={matDraft.isSpecialFiber}
                 label={uiText('按特种纤维用毛率核算')}
                 onChange={checked => setMatDraft(d => ({ ...d, isSpecialFiber: checked }))}
@@ -2319,12 +2334,13 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('备注')} full>
               <TextArea
                 aria-label={uiText('原料备注')}
-                disabled={busy}
+                disabled={matDialogLocked}
                 value={matDraft.note}
                 onChange={e => setMatDraft(d => ({ ...d, note: e.target.value }))}
               />
             </Field>
           </FormGrid>
+          </fieldset>
         </div>
       </Dialog>
 
@@ -2390,13 +2406,13 @@ export function FabricCostStandardsPanel() {
                 <Select
                   aria-label={uiText('切换工作表')}
                   value={matImportActiveSheet}
-                  disabled={matImporting}
+                  disabled={matImportLocked}
                   options={matImportWorkbook.sheetNames.map(name => ({ value: name, label: name, preserveLabel: true }))}
                   onChange={e => handleMatImportSheetChange(e.target.value)}
                 />
               </div>
               <span className="mist-spacer" />
-              <Button size="sm" variant="quiet" icon={RotateCcw} disabled={matImporting} onClick={resetMatImport}>
+              <Button size="sm" variant="quiet" icon={RotateCcw} disabled={matImportLocked} onClick={resetMatImport}>
                 {uiText('重新选择文件')}
               </Button>
             </div>
@@ -2405,10 +2421,11 @@ export function FabricCostStandardsPanel() {
           {!matImportResults && !matImportParsed && (
             <UploadZone
               key={matImportPickerKey}
+              disabled={matImportLocked}
               title={uiText('选择或拖入 .xlsx / .xls / .csv 原料参考价表')}
               accept=".xlsx,.xls,.csv,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
               multiple={false}
-              onFiles={files => void handleMatImportFiles(files)}
+              onFiles={files => { if (!matImportLocked) void handleMatImportFiles(files); }}
             />
           )}
 
@@ -2457,7 +2474,7 @@ export function FabricCostStandardsPanel() {
                     <Select
                       aria-label={uiText('切换工作表')}
                       value={matImportActiveSheet}
-                      disabled={matImporting}
+                      disabled={matImportLocked}
                       options={matImportWorkbook.sheetNames.map(name => ({ value: name, label: name, preserveLabel: true }))}
                       onChange={e => handleMatImportSheetChange(e.target.value)}
                     />
@@ -2471,7 +2488,7 @@ export function FabricCostStandardsPanel() {
                   <Pill tone="neutral">{ui`已自动跳过 ${matImportParsed.skippedSummaryRows} 行合计/小计行`}</Pill>
                 )}
                 <span className="mist-spacer" />
-                <Button size="sm" variant="quiet" icon={RotateCcw} disabled={matImporting} onClick={resetMatImport}>
+                <Button size="sm" variant="quiet" icon={RotateCcw} disabled={matImportLocked} onClick={resetMatImport}>
                   {uiText('重新选择文件')}
                 </Button>
               </div>
@@ -2629,7 +2646,8 @@ export function FabricCostStandardsPanel() {
       >
         <div className="mist-col" style={{ gap: 16 }}>
           {error && <FailureNotice title={uiText('未能保存')} detail={error} />}
-
+          <fieldset className="mist-form-lock" disabled={matDialogLocked}>
+          <div className="mist-col" style={{ gap: 16 }}>
           <FormGrid>
             <Field label={uiText('标准名称 / 工厂名')} required>
               <TextInput
@@ -3347,11 +3365,13 @@ export function FabricCostStandardsPanel() {
           <Field label={uiText('标准备注')} full>
             <TextArea
               aria-label={uiText('标准备注')}
-              disabled={busy}
+              disabled={matDialogLocked}
               value={stdDraft.note}
               onChange={e => setStdDraft(d => ({ ...d, note: e.target.value }))}
             />
           </Field>
+          </div>
+          </fieldset>
         </div>
       </Dialog>
       <Dialog
@@ -3380,6 +3400,7 @@ export function FabricCostStandardsPanel() {
       </Dialog>
       {matUnsaved.dialog}
       {stdUnsaved.dialog}
+      {matImportUnsaved.dialog}
     </div>
   );
 }

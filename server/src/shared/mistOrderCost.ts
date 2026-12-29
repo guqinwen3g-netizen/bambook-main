@@ -260,6 +260,7 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
     if (due < e!.date) fail('到期日不能早于费用日期');
     const taxMinor = p.taxAmount === undefined || p.taxAmount === '' ? 0 : mistMoneyMinor(p.taxAmount as number);
     if (taxMinor < 0 || taxMinor > mistMoneyMinor(e!.amount)) fail('税额须在 0 与费用金额之间');
+    if (taxMinor === mistMoneyMinor(e!.amount)) fail('税额必须小于费用金额');
     if (taxMinor > 0 && e!.currency !== 'CNY') fail('仅人民币费用票据可登记中国增值税进项税额，外币费用税额须为 0');
     const id = c.id();
     const bill: SupplierBill = { id, code: nextPayableCode('AP', payables.bills, c.now), supplierId: supplier!.id, supplier: supplier!.name, invoiceNo, invoiceDate: e!.date, currency: e!.currency, amount: e!.amount, taxAmount: major(taxMinor), taxRate: '', ...(taxMinor === 0 ? { invoiceType: 'other' as const } : {}), lines: [], terms: [], due, dueBasis: `费用台账 ${e!.code}（${EXPENSE_CATEGORIES[e!.category]}）`, fileIds: [], note: text(p.note, '备注', 500), state: 'open', registeredAt: c.now, registeredBy: c.actorName, expenseId: e!.id };

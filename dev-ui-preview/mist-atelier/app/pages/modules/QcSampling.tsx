@@ -143,7 +143,7 @@ export function FabricInspectionCard({ value, onChange, disabled = false }: { va
       { label: '分/100 平方码', value: `${outcome.pointsPer100}` },
       { label: '验布判定', value: <Pill tone={outcome.result === 'pass' ? 'ok' : 'bad'}>{uiText(outcome.result === 'pass' ? '允收' : '拒收')}</Pill> },
     ]} />}
-    {outcome?.reasons.length ? <Banner tone="bad" title={uiText('验布拒收')}>{outcome.reasons.join('；')}</Banner> : null}
+    {outcome?.reasons.length ? <Banner tone="bad" title={uiText('验布拒收')}>{outcome.reasons.map(r => uiText(r)).join(interfaceLocale() === 'en-US' ? '; ' : '；')}</Banner> : null}
     </CardBody></Card>;
 }
 export type GarmentChecksDraft = { packaging: '' | GarmentCheckStatus; labelling: '' | GarmentCheckStatus; needleDetection: '' | GarmentCheckStatus; note: string };

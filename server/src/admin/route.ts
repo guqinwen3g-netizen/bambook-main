@@ -347,6 +347,35 @@ export function createAdminRouter(options: AdminRouterOptions) {
     return false;
   }
 
+  /** 事务内复核老板/平台管理员防线（防并发提权 TOCTOU 绕过事务外预检）。 */
+  async function assertNotSuperAdminTargetInTx(
+    tx: any,
+    req: Request,
+    userId: string,
+    preloadedTarget?: { platformRole?: string | null } | null,
+  ): Promise<void> {
+    const actor = (req as any).actor;
+    const target = preloadedTarget !== undefined
+      ? preloadedTarget
+      : (typeof tx.userAccount?.findUnique === 'function'
+        ? await tx.userAccount.findUnique({ where: { id: userId }, select: { platformRole: true } })
+        : null);
+    if (target?.platformRole === 'platform_admin' && actor?.platformRole !== 'platform_admin' && !actor?.platformOnly) {
+      throw new RoleWriteRejectedError('平台管理员账号只能由平台管理员维护。', 403, 'FORBIDDEN');
+    }
+    if (actorIsOwner(req)) return;
+    if (typeof tx.userRole?.findMany === 'function') {
+      const companyId = actorCompanyId(req);
+      const links = await tx.userRole.findMany({
+        where: companyId ? { userId, role: { companyId } } : { userId },
+        include: { role: true },
+      });
+      if (links.some((link: any) => link.role && isSuperAdminRole(link.role))) {
+        throw new RoleWriteRejectedError('老板账号只能由老板本人维护。', 403, 'FORBIDDEN');
+      }
+    }
+  }
+
   /** 取本公司角色；别家公司的角色一律当作不存在（404），不暴露其存在。 */
   async function roleInCompany(req: Request, roleId: string) {
     const companyId = actorCompanyId(req);
@@ -904,7 +933,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const companyId = actorCompanyId(req);
     if (companyId && status !== undefined) {
       if (status !== 'active' || displayName !== undefined || email !== undefined || departmentId !== undefined) return res.status(400).json({ ok: false, error: 'INVALID_STATUS_CHANGE', message: '请单独办理账号启用或停用。' });
-      await setCompanyAccountAccess(options.prisma, { companyId, userId: id, actorId: (req as any).actor.userId, enabled: true });
+      await setCompanyAccountAccess(options.prisma, { companyId, userId: id, actorId: (req as any).actor.userId, enabled: true, isPlatformCompany: Boolean((req as any).actor?.platformCompany), actorIsOwner: actorIsOwner(req) });
       return res.json({ ok: true });
     }
     if (companyId) {
@@ -1032,11 +1061,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
       }
-      const current = await tx.userAccount.findUnique({ where: { id }, select: { metadata: true, email: true, status: true, deletedAt: true } });
+      const current = await tx.userAccount.findUnique({ where: { id }, select: { metadata: true, email: true, status: true, deletedAt: true, platformRole: true } });
       if (!current) {
         notFound = true;
         return;
       }
+      await assertNotSuperAdminTargetInTx(tx, req, id, current);
       if (current.deletedAt !== null && current.deletedAt !== undefined) {
         throw new RoleWriteRejectedError('该账号已删除或已抹除，无法重置密码。', 404, 'NOT_FOUND');
       }
@@ -1126,6 +1156,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
         actorId: (req as any).actor.userId,
         enabled: false,
         isPlatformCompany: Boolean((req as any).actor?.platformCompany),
+        actorIsOwner: actorIsOwner(req),
       });
       return res.json({ ok: true });
     }
@@ -1146,6 +1177,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
         notFound = true;
         return;
       }
+      await assertNotSuperAdminTargetInTx(tx, req, id, target);
       await tx.userAccount.update({
         where: { id },
         data: {
@@ -1203,6 +1235,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
         }
+        await assertNotSuperAdminTargetInTx(tx, req, id);
         // 公司最后管理员 / 总经理保护：锁定 Company 行后再计数，防并发抹除最后一位总经理或管理员账号
         if (companyId) {
           // 事务内复核多公司归属（防中间件竞态或守卫漂移）：严禁公司会话抹除仍在他司有效/待审/暂停的账号。
@@ -1728,7 +1761,16 @@ export function createAdminRouter(options: AdminRouterOptions) {
         if (typeof (tx as any).userAccount?.update === 'function') {
           await tx.userAccount.update({
             where: { id },
-            data: { metadata: revokeAllSessions((current as any).metadata) as any },
+            data: {
+              metadata: revokeAllSessions((current as any).metadata) as any,
+              ...(normalizedDeptId !== undefined ? { primaryDeptId: normalizedDeptId } : {}),
+            },
+          });
+        }
+        if (normalizedDeptId !== undefined && typeof (tx as any).employeeProfile?.updateMany === 'function') {
+          await (tx as any).employeeProfile.updateMany({
+            where: { userId: id, deletedAt: null },
+            data: { primaryDeptId: normalizedDeptId },
           });
         }
         await createAdminAuditLog(tx, req, {

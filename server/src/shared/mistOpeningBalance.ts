@@ -145,6 +145,7 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
       const taxAmount = text(row, 'taxAmount') ? amountOf(text(row, 'taxAmount'), '税额') : 0;
       if (currency !== 'CNY' && mistMoneyMinor(taxAmount) > 0) throw new Error('仅人民币期初应付可登记中国增值税税额，外币期初应付税额须为 0');
       if (mistMoneyMinor(taxAmount) > mistMoneyMinor(originalAmount)) throw new Error('税额不能大于价税合计');
+      if (mistMoneyMinor(taxAmount) === mistMoneyMinor(originalAmount)) throw new Error('税额必须小于价税合计');
       const id = context.id(), note = text(row, 'note').slice(0, 500);
       const bill: SupplierBill = { id, code: nextPayableCode('AP', bills, context.now), supplierId: supplier.id, supplier: supplier.name, invoiceNo, invoiceDate, currency, amount, taxAmount, taxRate: '', lines: [], terms: [], due, dueBasis: '期初登记（启用前已收票）', fileIds: [], note: `期初未结应付${note ? '：' + note : ''}`, state: 'open', registeredAt: context.now, registeredBy: context.actorName, opening: { originalAmount } };
       bills.push(bill); created.push(id);

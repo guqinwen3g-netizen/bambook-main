@@ -68,10 +68,11 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
   const products=(w.state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='trimming');
   const confirmedTasks=(dev.trimTasks ?? []).filter(task=>task.confirmed);
   const allowed=session.hasPermission('products:write'),stop=w.state?materialChangeBlocker(w.state,dev,version):'正在读取';
+  const wsBusy=Boolean(w.saving||w.pending||w.pendingCreate);
   const canEditMaterials=allowed&&!stop;
   const canEditMaterialsRef=React.useRef(canEditMaterials);
   canEditMaterialsRef.current=canEditMaterials;
-  React.useEffect(()=>{if(!canEditMaterials&&!w.saving&&!w.pending)setEditor(null);},[canEditMaterials,w.saving,w.pending]);
+  React.useEffect(()=>{if(!canEditMaterials&&!wsBusy)setEditor(null);},[canEditMaterials,wsBusy]);
   const write=(use?:GarmentMaterialUse)=>{
     const snap=lock.capture(),base={devId:dev.id,versionId:version.id};
     const fields:ModuleField[]=use?[]:[
@@ -120,9 +121,9 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
       if(!canEditMaterialsRef.current)throw new Error('当前不能移除本版辅料');
       return runLocked({type:'development.material.remove',payload:{devId:dev.id,versionId:version.id,useId:use.id}},snap);
     }});};
-  if(!version.materialUses?.length&&(!allowed||stop)&&!editor&&!w.saving&&!w.pending)return null;
-  return <Card><CardHeader title={uiText('本版辅料')} tools={allowed?<Button size="sm" disabled={!!stop} title={stop?uiText(stop):undefined} onClick={()=>write()}>{uiText('选用辅料')}</Button>:undefined}/>
-    <GarmentMaterialRows rows={version.materialUses||[]} edit={allowed&&!stop?write:undefined} remove={allowed&&!stop?remove:undefined}/>
-    <ModuleEditorDialog spec={(canEditMaterials||w.saving||!!w.pending)?editor:null} onClose={()=>setEditor(null)}/>
+  if(!version.materialUses?.length&&(!allowed||stop)&&!editor&&!wsBusy)return null;
+  return <Card><CardHeader title={uiText('本版辅料')} tools={allowed?<Button size="sm" disabled={!!stop||wsBusy} title={stop?uiText(stop):wsBusy?uiText('正在保存，请稍候'):undefined} onClick={()=>write()}>{uiText('选用辅料')}</Button>:undefined}/>
+    <GarmentMaterialRows rows={version.materialUses||[]} edit={allowed&&!stop&&!wsBusy?write:undefined} remove={allowed&&!stop&&!wsBusy?remove:undefined}/>
+    <ModuleEditorDialog spec={(canEditMaterials||wsBusy)?editor:null} onClose={()=>setEditor(null)}/>
   </Card>;
 }

@@ -509,6 +509,9 @@ export function AgentProposalDialog(props: {
   // Agent 起草的合同与资金类批准，由确认人本人当场签字；Agent 不能代签。
   const signing = commandRequiresSignature(proposal.command);
   const awaitingReceipt=pendingFailure||!!pendingRequestId;
+  const externalLocked=Boolean(ws?.saving||ws?.pendingCreate||(ws?.pending&&!pendingRequestId));
+  const recoveryLocked=busy||Boolean(ws?.saving||ws?.pendingCreate);
+  const inputsLocked=busy||awaitingReceipt||externalLocked;
   const confirmBlocked=!!mail?.reason||!!reopening?.reason||!!incoming?.reason||incomingChanged||!!sourceReview?.reason
     ||sourceChanged||!!proposal.taskBlocked||!!proposal.unavailable||!!draftSourceMissing||quoteSourceMissing||rfqSourceUnavailable
     ||orderSourceUnavailable||incomplete||(risk==='high'&&!password)||(signing&&!signature);
@@ -516,7 +519,7 @@ export function AgentProposalDialog(props: {
     &&(pendingDecision==='reject'||pendingDecision==='confirm'&&risk!=='high'&&!signing&&!confirmBlocked);
   const recoverOriginal=async(replay=false)=>{
     const action=replay?onReplayOriginal:onRecoverOriginal;
-    if(!pendingRequestId||!action||busyLockRef.current||busy||replay&&!canReplay)return;
+    if(!pendingRequestId||!action||busyLockRef.current||recoveryLocked||replay&&!canReplay)return;
     const operation=active.current;
     const boundScope=activeScopeRef.current;
     const boundEpoch=scopeEpochRef.current;
@@ -535,7 +538,7 @@ export function AgentProposalDialog(props: {
     } finally { if(busyLockRef.current===token)busyLockRef.current=null; if(current())setBusy(false); }
   };
   const decide = async (command: MistCommand, message: string, reauth?: { password: string }, signed?: { svg: string }) => {
-    if (busyLockRef.current||busy||awaitingReceipt) return;
+    if (busyLockRef.current||busy||awaitingReceipt||externalLocked) return;
     const operation=active.current;
     const boundScope=activeScopeRef.current;
     const boundEpoch=scopeEpochRef.current;
@@ -565,10 +568,10 @@ export function AgentProposalDialog(props: {
   const closeDialog=()=>{if(!busyLockRef.current&&!busy){openRevisionRef.current=undefined;hasCapturedOpenRef.current=false;onClose();}};
   return <Dialog open onClose={closeDialog} width={560} title={uiText('确认 Agent 提议')}
     footer={<><Button disabled={busy} onClick={closeDialog}>{uiText('稍后')}</Button>
-      {pendingRequestId&&onRecoverOriginal&&<Button loading={busy} disabled={busy} onClick={()=>void recoverOriginal()}>{uiText('核对原请求')}</Button>}
-      {canReplay&&<Button variant="primary" disabled={busy} onClick={()=>void recoverOriginal(true)}>{uiText('重试原操作')}</Button>}
-      <Button data-ai-guide="agent-proposal.reject" data-ai-guide-label={uiText('拒绝')} disabled={busy||awaitingReceipt} onClick={() => void decide({ type: 'agent.proposal.reject', payload: { id: proposal.id, ...(note.trim() ? { note: note.trim() } : {}) } }, '已拒绝提议')}>{uiText('拒绝')}</Button>
-      <Button data-ai-guide="agent-proposal.confirm" data-ai-guide-label={uiText('确认执行')} variant={canReplay?'quiet':'primary'} loading={busy&&!awaitingReceipt} disabled={busy||awaitingReceipt||confirmBlocked} onClick={() => void decide({ type: 'agent.proposal.confirm', payload: { id: proposal.id } }, '已确认并执行', risk === 'high' ? { password } : undefined, signing && signature ? { svg: signature.svg } : undefined)}>{uiText('确认执行')}</Button></>}>
+      {pendingRequestId&&onRecoverOriginal&&<Button loading={busy} disabled={recoveryLocked} onClick={()=>void recoverOriginal()}>{uiText('核对原请求')}</Button>}
+      {canReplay&&<Button variant="primary" disabled={recoveryLocked} onClick={()=>void recoverOriginal(true)}>{uiText('重试原操作')}</Button>}
+      <Button data-ai-guide="agent-proposal.reject" data-ai-guide-label={uiText('拒绝')} disabled={inputsLocked} onClick={() => void decide({ type: 'agent.proposal.reject', payload: { id: proposal.id, ...(note.trim() ? { note: note.trim() } : {}) } }, '已拒绝提议')}>{uiText('拒绝')}</Button>
+      <Button data-ai-guide="agent-proposal.confirm" data-ai-guide-label={uiText('确认执行')} variant={canReplay?'quiet':'primary'} loading={busy&&!awaitingReceipt} disabled={inputsLocked||confirmBlocked} onClick={() => void decide({ type: 'agent.proposal.confirm', payload: { id: proposal.id } }, '已确认并执行', risk === 'high' ? { password } : undefined, signing && signature ? { svg: signature.svg } : undefined)}>{uiText('确认执行')}</Button></>}>
     <div className="mist-col" data-agent-proposal-dialog data-ai-guide="agent-proposal.dialog" data-ai-guide-label={uiText('确认 Agent 提议')}>
       {(failure||awaitingReceipt) && <div ref={failureRef}><Banner tone={awaitingReceipt?'warn':'bad'} title={uiText(awaitingReceipt?'结果待核对':'没有执行')}>{uiText(failure)}</Banner></div>}
       {draftSourceMissing&&<Banner tone="warn" title={uiText('草稿或附件已不可见，请重新核对')} />}
@@ -599,9 +602,11 @@ export function AgentProposalDialog(props: {
           {mail.note && <span className="mist-sub">{mail.note}</span>}
         </>}
       </div>}
-      {risk === 'high' && <Field label={uiText('本人登录密码')} required><PasswordInput data-ai-guide="agent-proposal.password" data-ai-guide-label={uiText('本人登录密码')} aria-label={uiText('本人登录密码')} autoComplete="current-password" value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></Field>}
-      {signing && <Field label={uiText('确认签字')} required group><div data-ai-guide="agent-proposal.signature" data-ai-guide-label={uiText('确认签字')}><SignaturePad key={effectiveScopeKey + ':' + proposal.id} ariaLabel="确认签字" disabled={busy} onChange={setSignature} /></div></Field>}
-      <Field label={uiText('拒绝原因')}><TextArea aria-label={uiText('拒绝原因')} rows={2} value={note} disabled={busy} onChange={event => setNote(event.target.value)} /></Field>
+      <fieldset className="mist-form-lock" disabled={inputsLocked}>
+        {risk === 'high' && <Field label={uiText('本人登录密码')} required><PasswordInput data-ai-guide="agent-proposal.password" data-ai-guide-label={uiText('本人登录密码')} aria-label={uiText('本人登录密码')} autoComplete="current-password" value={password} disabled={inputsLocked} onChange={event => setPassword(event.target.value)} /></Field>}
+        {signing && <Field label={uiText('确认签字')} required group><div data-ai-guide="agent-proposal.signature" data-ai-guide-label={uiText('确认签字')}><SignaturePad key={effectiveScopeKey + ':' + proposal.id} ariaLabel="确认签字" disabled={inputsLocked} onChange={setSignature} /></div></Field>}
+        <Field label={uiText('拒绝原因')}><TextArea aria-label={uiText('拒绝原因')} rows={2} value={note} disabled={inputsLocked} onChange={event => setNote(event.target.value)} /></Field>
+      </fieldset>
     </div>
   </Dialog>;
 }

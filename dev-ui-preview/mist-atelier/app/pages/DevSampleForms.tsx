@@ -95,7 +95,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, pending, can
   const ws = useWorkspaceHook();
   const session = useSessionHook();
   const effectivePending = Boolean(pending || ws?.pending || ws?.pendingCreate);
-  const effectiveCanWrite = canWrite ?? (typeof session?.hasPermission === 'function' ? session.hasPermission('development:write') : true);
+  const effectiveCanWrite = canWrite ?? (typeof session?.hasPermission === 'function' ? session.hasPermission('products:write') : true);
   const workspaceScopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', session?.user?.companyId ?? '', ws?.workspace?.id ?? '']);
   const scopeKey = JSON.stringify([workspaceScopeKey, dev.id, version.id]);
   const workspaceRevision = validRevision(ws?.workspace?.revision);

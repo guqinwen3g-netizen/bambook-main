@@ -664,19 +664,15 @@ export function ShippingPlansPanel({
   };
 
   const cancelUnsaved = useUnsavedGuard({ dirty: Boolean(state) && canPlan && !hasPending && !!cancelTarget && cancelReason.trim().length > 0 });
-  const prevCanPlanRef = React.useRef(canPlan);
   React.useEffect(() => {
-    if (cancelBusy || cancelBusyRef.current || saving) return;
-    const hadPerm = prevCanPlanRef.current;
-    prevCanPlanRef.current = canPlan;
-    if (!hadPerm || canPlan) return;
+    if (canPlan || cancelBusy || cancelBusyRef.current || saving || hasPending) return;
     cancelUnsaved.release();
     cancelRevisionRef.current = undefined;
     setEditorState(null);
     setCancelTarget(null);
     setCancelReason('');
     setCancelError('');
-  }, [canPlan, cancelBusy, saving]);
+  }, [canPlan, cancelBusy, saving, hasPending]);
   React.useEffect(() => {
     if (state || cancelBusy || cancelBusyRef.current || saving) return;
     cancelUnsaved.release();
@@ -1179,7 +1175,7 @@ export function ShippingPlansPanel({
           </>
         }
       >
-        <fieldset className="mist-form-lock" disabled={cancelBusy}>
+        <fieldset className="mist-form-lock" disabled={cancelBusy || locked || !canPlan}>
           {cancelError && <FailureNotice title="取消失败" detail={cancelError} />}
           <Field label={uiText('取消原因')} required>
             <TextArea
@@ -1301,6 +1297,12 @@ function ShippingPlanEditorDialog({
   const initialSnapshotRef = React.useRef<string | null>(null);
   if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
   const unsaved = useUnsavedGuard({ dirty: canPlan && !hasPending && currentSnapshot !== initialSnapshotRef.current });
+  const formLocked = busy || saving || hasPending || !canPlan;
+  React.useEffect(() => {
+    if (canPlan || busy || busyRef.current || saving || hasPending) return;
+    unsaved.release();
+    onClose();
+  }, [canPlan, busy, saving, hasPending, onClose, unsaved.release]);
   const requestClose = () => {
     if (!busy && !busyRef.current) unsaved.guard(onClose);
   };
@@ -1553,13 +1555,13 @@ function ShippingPlanEditorDialog({
         footer={
           <>
             <Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button>
-            <Button variant="primary" loading={busy} disabled={busy || saving || hasPending || !canPlan} title={saving || hasPending ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
+            <Button variant="primary" loading={busy} disabled={formLocked} title={saving || hasPending ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
               {uiText(plan ? '保存修改' : '保存计划')}
             </Button>
           </>
         }
       >
-      <fieldset className="mist-form-lock" disabled={busy}>
+      <fieldset className="mist-form-lock" disabled={formLocked}>
       <div className="mist-col" style={{ gap: 14 }}>
         {failure && <FailureNotice title="出运计划未保存" detail={failure} />}
         <FormGrid>
@@ -1637,7 +1639,7 @@ function ShippingPlanEditorDialog({
                 </FormGrid>
                 {lines.length > 1 && (
                   <div>
-                    <Button size="sm" variant="quiet" disabled={busy} aria-label={ui`移除第 ${idx + 1} 条`} onClick={() => setLines(all => all.filter((_, i) => i !== idx))}>
+                    <Button size="sm" variant="quiet" disabled={formLocked} aria-label={ui`移除第 ${idx + 1} 条`} onClick={() => setLines(all => all.filter((_, i) => i !== idx))}>
                       {uiText('移除条目')}
                     </Button>
                   </div>
@@ -1649,7 +1651,7 @@ function ShippingPlanEditorDialog({
             <Button
               size="sm"
               icon={Plus}
-              disabled={busy}
+              disabled={formLocked}
               onClick={() => setLines(all => [...all, { key: crypto.randomUUID(), orderId: '', lineId: '', quantity: '', note: '' }])}
             >
               {uiText('增加条目')}

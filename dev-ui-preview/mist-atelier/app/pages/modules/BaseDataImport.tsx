@@ -354,12 +354,13 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const revLock = useRevisionLock(aiScope, validRevision(workspace.workspace?.revision), () => {
     importLockRef.current = null;
   });
-  const unsaved = useUnsavedGuard({ dirty: open && !!parsed && doneCount === null && !busy && !workspace.pending });
-  const aiStorageScope = stableAssistantStorageScope(session?.user?.id != null ? String(session.user.id) : '', workspaceId);
-  const conversation = useAssistantConversation(aiScope, aiStorageScope);
   const canImport = !session || session.hasPermission(mistImportPermission(kind));
   const canImportRef = React.useRef(canImport);
   canImportRef.current = canImport;
+  const wsLocked = Boolean(workspace.saving || workspace.pending || workspace.pendingCreate);
+  const unsaved = useUnsavedGuard({ dirty: open && canImport && !!parsed && doneCount === null && !busy && !wsLocked });
+  const aiStorageScope = stableAssistantStorageScope(session?.user?.id != null ? String(session.user.id) : '', workspaceId);
+  const conversation = useAssistantConversation(aiScope, aiStorageScope);
   const canAiChat = Boolean(session?.hasPermission?.('ai:chat') && (!session.canAccessView || session.canAccessView(View.Assistant)) && nav?.go);
   React.useEffect(() => {
     if (!canImport && !busy && !submitRef.current && !workspace.saving) {
@@ -496,7 +497,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
               ? ui`一次最多 ${MIST_IMPORT_MAX_ROWS} 行，请分批`
               : parsed.invalidDates.length > 0
                 ? ui`存在 ${parsed.invalidDates.length} 处无效日期，请修正后重新导入`
-                : busy || workspace.pending
+                : busy || wsLocked
                   ? uiText('正在处理')
                   : '';
   const submit = async () => {
@@ -550,7 +551,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       footer={<><Button onClick={close} disabled={busy}>{uiText("关闭")}</Button><Button variant="primary" disabled={!!blocked} title={blocked || undefined} onClick={() => void submit()}>{parsed?.rows.length ? ui`导入 ${parsed.rows.length} 行` : uiText('导入')}</Button></>}>
       <ol className="mist-import-steps" style={{ display: 'grid', gap: 12, margin: 0, paddingLeft: 18 }}>
         <li>{uiText("下载模板，按“填写说明”逐行填写（带 * 的列必填）。也可直接用已有表格，只要表头与模板列名一致。")}<div style={{ marginTop: 6 }}><Button icon={FileSpreadsheet} disabled={downloading} onClick={() => void handleDownloadTemplate()}>{ui`下载${uiText(label)}模板`}</Button></div></li>
-        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div className="mist-row" style={{ marginTop: 6, gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><Button icon={Upload} disabled={busy} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{parsed.file} · <span style={{ whiteSpace: 'nowrap' }}>{ui`共 ${parsed.rows.length} 行`}</span></span>}{canAiChat && lastFile && !busy && !showStructuredDiagnostics && !error && <Button size="sm" variant="ai" icon={Sparkles} data-base-import-xiaozhu onClick={handoffToXiaozhu}>{uiText('交给小竹 AI 解析此表格')}</Button>}</div>
+        <li>{uiText("选择填好的 Excel（.xlsx / .xls）或 CSV 文件。")}<div className="mist-row" style={{ marginTop: 6, gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><Button icon={Upload} disabled={busy || wsLocked || !canImport} onClick={() => input.current?.click()}>{uiText("选择文件")}</Button>{parsed && <span style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{parsed.file} · <span style={{ whiteSpace: 'nowrap' }}>{ui`共 ${parsed.rows.length} 行`}</span></span>}{canAiChat && canImport && lastFile && !busy && !wsLocked && !showStructuredDiagnostics && !error && <Button size="sm" variant="ai" icon={Sparkles} data-base-import-xiaozhu onClick={handoffToXiaozhu}>{uiText('交给小竹 AI 解析此表格')}</Button>}</div>
           {parsed && parsed.sheetNames && parsed.sheetNames.length >= 2 && (
             <div className="mist-row" style={{ gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }} data-base-import-sheet-picker>
               <span className="mist-cell-sub">{uiText('工作表')}</span>
@@ -558,7 +559,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
                 <Select
                   aria-label={uiText('切换工作表')}
                   value={parsed.activeSheet ?? parsed.sheetNames[0]}
-                  disabled={busy}
+                  disabled={busy || wsLocked || !canImport}
                   options={parsed.sheetNames.map(name => ({ value: name, label: name, preserveLabel: true }))}
                   onChange={e => {
                     const nextSheet = e.target.value;

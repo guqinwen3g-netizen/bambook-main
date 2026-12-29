@@ -1265,6 +1265,23 @@ export function receiptRejectionBlocker(root: MistState, receipt: FulfillmentRec
     if (directBlocker) return directBlocker;
     return null;
 }
+function factoryHandoverCoverageBlocker(root: MistState, s: FulfillmentShipment): string | null {
+    const f = root.fulfillment;
+    const factoryLines = s.lines.filter(line => line.sources?.some(src => src.kind === 'factory'));
+    if (!factoryLines.length) return null;
+    for (const productionId of new Set(factoryLines.map(line => line.productionId).filter(Boolean) as string[])) {
+        const branch = root.productions.find(row => row.id === productionId);
+        const purchase = branch?.sourcePurchaseId ? f.purchases.find(row => row.id === branch.sourcePurchaseId) : undefined;
+        if (!purchase) continue;
+        const delivered = sum(f.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.destination === 'supplier').map(r => r.quantity));
+        const prior = sum(f.shipments.filter(row => row.id !== s.id && (row.state === 'departed' || (row.state !== 'cancelled' && !!row.factoryHandover))).flatMap(row => row.lines.filter(item => item.productionId === productionId).map(shipmentLineFactoryQuantity)));
+        const current = sum(factoryLines.filter(item => item.productionId === productionId).map(shipmentLineFactoryQuantity));
+        const required = sum([prior, current]);
+        if (delivered < required) return `${purchase.code} 工厂直发交付尚未完成：已交接 ${delivered}，累计需 ${required} ${purchase.unit}`;
+    }
+    return null;
+}
+
 /** 误登记收货冲回的前置条件校验：须未最终完工、未结算、未开票、无未冲回退换、且入库批次或下道交接未被后续动用。 */
 export function receiptReversalBlocker(root: MistState, receipt: FulfillmentReceipt): string | null {
     if (receipt.reversed) return '该收货记录已冲回';
@@ -1295,6 +1312,26 @@ export function receiptReversalBlocker(root: MistState, receipt: FulfillmentRece
         if (contributes > 0) {
             const directBlocker = directFabricShipmentBlocker(root, purchase, contributes);
             if (directBlocker) return directBlocker;
+        }
+    }
+    if (receipt.destination === 'supplier' && receipt.quantity > 0) {
+        const branchIds = new Set(root.productions.filter(row => row.sourcePurchaseId === purchase.id).map(row => row.id));
+        if (branchIds.size > 0) {
+            const required = sum(
+                root.fulfillment.shipments
+                    .filter(row => row.state === 'departed' || (row.state !== 'cancelled' && !!row.factoryHandover))
+                    .flatMap(row => row.lines.filter(item => item.productionId && branchIds.has(item.productionId)).map(shipmentLineFactoryQuantity)),
+            );
+            if (required > 0) {
+                const remainingDelivered = sum(
+                    root.fulfillment.receipts
+                        .filter(r => r.purchaseId === purchase.id && !r.reversed && r.id !== receipt.id && r.destination === 'supplier')
+                        .map(r => r.quantity),
+                );
+                if (remainingDelivered < required) {
+                    return '本次工厂直发收货已被已交运或已离港出运占用，请先撤回工厂交运或核对出运后再冲回';
+                }
+            }
         }
     }
     return null;
@@ -3755,16 +3792,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (s.factoryHandover) fail('本票已登记工厂交运', 'CONFLICT');
             const factoryLines = s.lines.filter(line => line.sources?.some(src => src.kind === 'factory'));
             if (!factoryLines.length) fail('本票没有工厂直发来源', 'PRECONDITION');
-            for (const productionId of new Set(factoryLines.map(line => line.productionId).filter(Boolean) as string[])) {
-                const branch = root.productions.find(row => row.id === productionId);
-                const purchase = branch?.sourcePurchaseId ? f.purchases.find(row => row.id === branch.sourcePurchaseId) : undefined;
-                if (!purchase) continue;
-                const delivered = sum(f.receipts.filter(r => r.purchaseId === purchase.id && !r.reversed && r.destination === 'supplier').map(r => r.quantity));
-                const prior = sum(f.shipments.filter(row => row.id !== s.id && (row.state === 'departed' || (row.state !== 'cancelled' && !!row.factoryHandover))).flatMap(row => row.lines.filter(item => item.productionId === productionId).map(shipmentLineFactoryQuantity)));
-                const current = sum(factoryLines.filter(item => item.productionId === productionId).map(shipmentLineFactoryQuantity));
-                const required = sum([prior, current]);
-                if (delivered < required) fail(`${purchase.code} 工厂直发交付尚未完成：已交接 ${delivered}，累计需 ${required} ${purchase.unit}`, 'PRECONDITION');
-            }
+            const factoryBlocker = factoryHandoverCoverageBlocker(root, s);
+            if (factoryBlocker) fail(factoryBlocker, 'PRECONDITION');
             const at = instant(p.at, ctx, '工厂交运时间'), evidence = text(p.evidence, '工厂交运依据');
             s.factoryHandover = { at, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}), evidence };
             audit(root, ctx, 'shipment', s.id, `登记工厂交运：${evidence}`, { view: 'shipments', id: s.id }, notificationOwners(root, 'shipment', s.id));
@@ -3963,7 +3992,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             }
             if (s.handoff) {
                 if (!s.accepted) fail('请先由后勤接手本票', 'PRECONDITION');
-                if (s.lines.some(line => line.sources?.some(src => src.kind === 'factory')) && !s.factoryHandover) fail('请先登记工厂交运', 'PRECONDITION');
+                if (s.lines.some(line => line.sources?.some(src => src.kind === 'factory'))) {
+                    if (!s.factoryHandover) fail('请先登记工厂交运', 'PRECONDITION');
+                    const factoryBlocker = factoryHandoverCoverageBlocker(root, s);
+                    if (factoryBlocker) fail(factoryBlocker, 'PRECONDITION');
+                }
                 const whBlocker = warehouseShipmentIssueBlocker(root, s);
                 if (whBlocker) fail(whBlocker, 'PRECONDITION');
             } else {

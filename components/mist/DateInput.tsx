@@ -36,6 +36,20 @@ function normalizeTime(raw: string): string {
   return trimmed;
 }
 
+function isDateInputDisabledByFieldset(el: HTMLInputElement | null): boolean {
+  if (!el) return false;
+  try { if (el.matches(':disabled')) return true; } catch { /* ignore */ }
+  let cur: HTMLElement | null = el.parentElement;
+  while (cur) {
+    if (cur.tagName === 'FIELDSET' && (cur as HTMLFieldSetElement).disabled) {
+      const firstLegend = Array.from(cur.children).find(child => child.tagName === 'LEGEND');
+      if (!firstLegend || !firstLegend.contains(el)) return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 /** A themed calendar while the real input remains responsible for form validation. */
 export const DateInput = React.forwardRef<HTMLInputElement, Props>(function DateInput({ type = 'date', icon, suffix, className, disabled, readOnly, onPointerDown, onPointerMove, onPointerCancel, onClick, onChange, onKeyDown, ...rest }, forwardedRef) {
   const input = React.useRef<HTMLInputElement>(null), picker = React.useRef<HTMLDivElement>(null), portal = useMistPortalTarget();
@@ -53,9 +67,10 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
   const pointerStartRef = React.useRef<{ x: number; y: number; pointerType: string; moved: boolean } | null>(null);
   const displayValue = rest.value !== undefined ? String(rest.value) : internalValue;
   const setInput = React.useCallback((node: HTMLInputElement | null) => { input.current = node; if (typeof forwardedRef === 'function') forwardedRef(node); else if (forwardedRef) forwardedRef.current = node; }, [forwardedRef]);
-  const close = (restore = true) => { setOpen(false); if (restore) input.current?.focus(); };
+  const isEffectivelyDisabled = () => Boolean(disabled || readOnly || isDateInputDisabledByFieldset(input.current));
+  const close = (restore = true) => { setOpen(false); if (restore && !isEffectivelyDisabled()) input.current?.focus(); };
   const show = () => {
-    if (disabled || readOnly) return;
+    if (isEffectivelyDisabled()) return;
     const current = rest.value !== undefined ? String(rest.value) : (input.current?.value ?? internalValue);
     setInternalValue(current);
     const today = isoDay(new Date()), precision = type === 'month' ? 7 : 10, reference = today.slice(0, precision);
@@ -63,14 +78,34 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
     setMonth(monthFor(initial)); setSelected(current.slice(0, precision)); setActive((initial || today).slice(0, precision)); setTime(type === 'time' ? current.slice(0, 5) : current.match(/T(\d{2}:\d{2})/)?.[1] ?? ''); setOpen(true);
   };
   const setNativeValue = (value: string) => {
-    const node = input.current; if (!node) return;
+    const node = input.current; if (!node || isEffectivelyDisabled()) return;
     setInternalValue(value);
     if (node.value === value) return;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set?.call(node, value);
     node.dispatchEvent(new Event('input', { bubbles: true })); node.dispatchEvent(new Event('change', { bubbles: true }));
   };
-  const apply = (day: string) => { setNativeValue(day); close(); };
-  React.useEffect(() => { if (disabled || readOnly) setOpen(false); }, [disabled, readOnly]);
+  const apply = (day: string) => { if (isEffectivelyDisabled()) { setOpen(false); return; } setNativeValue(day); close(); };
+  React.useEffect(() => { if (disabled || readOnly || isDateInputDisabledByFieldset(input.current)) setOpen(false); }, [disabled, readOnly]);
+  React.useEffect(() => {
+    if (!open) return;
+    const node = input.current;
+    if (!node) return;
+    if (isDateInputDisabledByFieldset(node)) { setOpen(false); return; }
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(() => {
+      if (isDateInputDisabledByFieldset(input.current)) setOpen(false);
+    });
+    let cur: HTMLElement | null = node.parentElement;
+    let observed = false;
+    while (cur) {
+      if (cur.tagName === 'FIELDSET') {
+        observer.observe(cur, { attributes: true, attributeFilter: ['disabled'] });
+        observed = true;
+      }
+      cur = cur.parentElement;
+    }
+    return observed ? () => observer.disconnect() : undefined;
+  }, [open]);
   React.useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
@@ -230,7 +265,7 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
         onClick?.(event);
         const start = pointerStartRef.current;
         pointerStartRef.current = null;
-        if (disabled || readOnly) return;
+        if (isEffectivelyDisabled()) return;
         if (start?.moved) return;
         event.preventDefault();
         if (start?.pointerType === 'touch') input.current?.focus();

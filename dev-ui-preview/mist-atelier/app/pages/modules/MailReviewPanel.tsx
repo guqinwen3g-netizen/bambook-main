@@ -142,6 +142,25 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
   const showSubmitPicker = (reviewed || m.example) && m.extracted.length > 0 && can;
   React.useEffect(() => { if (!showSubmitPicker) setSubmitFailure(''); }, [showSubmitPicker]);
   const disabled = locked || busy || !can || m.folder === 'trash';
+  const handlingDirty = Boolean(handling && can && m.folder !== 'trash' && !locked && !busy && (handlingNote.trim() !== '' || outcome !== 'handled'));
+  const handlingUnsaved = useUnsavedGuard({ dirty: handlingDirty });
+  const handlingReleaseRef = React.useRef(handlingUnsaved.release);
+  handlingReleaseRef.current = handlingUnsaved.release;
+  React.useEffect(() => {
+    if ((!can || m.folder === 'trash') && !busy && !busyRef.current && !locked) {
+      if (editing) {
+        initialReviewRef.current = null;
+        reviewRevisionRef.current = undefined;
+        unsaved.release();
+        setEditing(false);
+      }
+      if (handling) {
+        handlingRevisionRef.current = undefined;
+        handlingReleaseRef.current();
+        setHandling(null);
+      }
+    }
+  }, [can, m.folder, busy, locked, editing, handling, unsaved.release]);
   const disabledReason = m.folder === 'trash' ? '回收站邮件不可操作' : !can ? '无操作权限' : busy ? '正在处理' : locked ? '操作暂不可用，请稍候' : '';
   const cancelAnalyze = () => {
     const ctrl = analyzeControllerRef.current;
@@ -218,7 +237,7 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
     setEditing(true);
   };
   const closeReviewDrawer = () => { if (busyRef.current) return; unsaved.guard(() => { initialReviewRef.current = null; reviewRevisionRef.current = undefined; setReviewFailure(''); setEditing(false); }); };
-  const closeHandlingDialog = () => { if (busyRef.current) return; handlingRevisionRef.current = undefined; setHandlingFailure(''); setHandling(null); };
+  const closeHandlingDialog = () => { if (busyRef.current) return; handlingUnsaved.guard(() => { handlingRevisionRef.current = undefined; setHandlingFailure(''); setHandling(null); }); };
   const save = async () => {
     if (!editingAnalysis || busyRef.current || locked || !can || maskedReadOnly || m.folder === 'trash') return;
     const epoch = generation.current;
@@ -277,14 +296,16 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
     busyRef.current = true;
     setBusy(true);
     setHandlingFailure('');
+    handlingUnsaved.release();
     try {
       const result = await runExec({ type: 'email.extraction.resolve', payload: { id: m.id, taskId: handling, outcome, note: handlingNote } }, '已记录处理结果', usedRevision);
       if (epoch !== generation.current) return;
       if (result) { noteReceiptRevision(result, usedRevision); handlingRevisionRef.current = undefined; setHandlingFailure(''); if (target) submitRevisionRef.current = liveRevision(); setHandling(null); }
-      else setHandlingFailure(captureExecFailure(failureSeqBefore, '处理结果未保存'));
+      else { handlingUnsaved.restore(); setHandlingFailure(captureExecFailure(failureSeqBefore, '处理结果未保存')); }
     } catch (problem) {
       if (epoch === generation.current) {
         const message = problem instanceof Error ? problem.message : '处理结果未保存';
+        handlingUnsaved.restore();
         setHandlingFailure(message);
         toast(message, 'bad');
       }
@@ -330,18 +351,21 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
     </Dialog>
     <Drawer open={editing} title={uiText('复核邮件资料')} onClose={closeReviewDrawer} footer={<><Button disabled={busy} onClick={closeReviewDrawer}>{uiText('取消')}</Button><Button variant="primary" disabled={disabled || maskedReadOnly || picked.some(id => !values[id]?.trim())} title={saveReviewReason ? uiText(saveReviewReason) : undefined} onClick={() => void save()}>{uiText('保存复核')}</Button></>}>
       {reviewFailure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(reviewFailure)}</Banner>}
-      <FormGrid><Field label={uiText('分类')} full><Select aria-label={uiText('分类')} disabled={busy} value={category} onChange={e => setCategory(e.target.value)} options={EMAIL_CATEGORIES.map(c => ({ value: c, label: uiText(c) }))} /></Field></FormGrid>
-      {editingAnalysis?.fields.map(f => <div className="mist-col" key={f.id}>
-        <Checkbox label={f.field} preserveLabel disabled={busy} checked={picked.includes(f.id)} onChange={checked => setPicked(ids => checked ? [...ids, f.id] : ids.filter(id => id !== f.id))} />
-        <TextInput aria-label={f.field} value={values[f.id] || ''} disabled={busy || !picked.includes(f.id)} onChange={e => setValues(v => ({ ...v, [f.id]: e.target.value }))} />
-        <span className="mist-sub">{uiText('原文依据')} · {f.quote}</span>
-      </div>)}
-      <Field label={uiText('复核备注')}><TextArea aria-label={uiText('复核备注')} disabled={busy} value={note} onChange={e => setNote(e.target.value)} maxLength={1000} /></Field>
+      <fieldset className="mist-form-lock" disabled={disabled || maskedReadOnly}>
+        <FormGrid><Field label={uiText('分类')} full><Select aria-label={uiText('分类')} disabled={disabled || maskedReadOnly} value={category} onChange={e => setCategory(e.target.value)} options={EMAIL_CATEGORIES.map(c => ({ value: c, label: uiText(c) }))} /></Field></FormGrid>
+        {editingAnalysis?.fields.map(f => <div className="mist-col" key={f.id}>
+          <Checkbox label={f.field} preserveLabel disabled={disabled || maskedReadOnly} checked={picked.includes(f.id)} onChange={checked => setPicked(ids => checked ? [...ids, f.id] : ids.filter(id => id !== f.id))} />
+          <TextInput aria-label={f.field} value={values[f.id] || ''} disabled={disabled || maskedReadOnly || !picked.includes(f.id)} onChange={e => setValues(v => ({ ...v, [f.id]: e.target.value }))} />
+          <span className="mist-sub">{uiText('原文依据')} · {f.quote}</span>
+        </div>)}
+        <Field label={uiText('复核备注')}><TextArea aria-label={uiText('复核备注')} disabled={disabled || maskedReadOnly} value={note} onChange={e => setNote(e.target.value)} maxLength={1000} /></Field>
+      </fieldset>
     </Drawer>
     <Dialog open={!!handling} title={uiText('记录处理结果')} onClose={closeHandlingDialog} footer={<><Button disabled={busy} onClick={closeHandlingDialog}>{uiText('取消')}</Button><Button disabled={disabled || !handlingNote.trim()} title={resolveReason ? uiText(resolveReason) : undefined} data-ai-sensitive="true" onClick={() => void resolve()}>{uiText('保存结果')}</Button></>}>
       {handlingFailure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(handlingFailure)}</Banner>}
-      <FormGrid><Field label={uiText('处理结果')} full><Select aria-label={uiText('处理结果')} disabled={busy} value={outcome} onChange={e => setOutcome(e.target.value as typeof outcome)} options={[{ value: 'handled', label: uiText('已处理') }, { value: 'not_applicable', label: uiText('不适用') }]} /></Field><Field label={uiText('处理说明')} required full><TextArea aria-label={uiText('处理说明')} disabled={busy} value={handlingNote} onChange={e => setHandlingNote(e.target.value)} maxLength={1000} /></Field></FormGrid>
+      <fieldset className="mist-form-lock" disabled={disabled}><FormGrid><Field label={uiText('处理结果')} full><Select aria-label={uiText('处理结果')} disabled={disabled} value={outcome} onChange={e => setOutcome(e.target.value as typeof outcome)} options={[{ value: 'handled', label: uiText('已处理') }, { value: 'not_applicable', label: uiText('不适用') }]} /></Field><Field label={uiText('处理说明')} required full><TextArea aria-label={uiText('处理说明')} disabled={disabled} value={handlingNote} onChange={e => setHandlingNote(e.target.value)} maxLength={1000} /></Field></FormGrid></fieldset>
     </Dialog>
     {unsaved.dialog}
+    {handlingUnsaved.dialog}
   </DetailBlock>;
 }
