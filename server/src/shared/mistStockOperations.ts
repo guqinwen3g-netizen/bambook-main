@@ -100,6 +100,12 @@ const ordinary = (stock: FulfillmentStock) => { if (stock.sourceKind === 'claimR
 export const MAX_STOCK_COUNTS = 5000;
 export const MAX_STOCK_TRANSFERS = 5000;
 export const MAX_STOCK_MOVEMENTS = 50000;
+export function assertStockMovementCapacity(root: MistState, needed = 1): void {
+  const count = root.fulfillment?.stockMovements?.length ?? 0;
+  if (count + Math.max(0, needed) > MAX_STOCK_MOVEMENTS) {
+    fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
+  }
+}
 /** Count reviewers: the company's order reviewers for the lot's business line, excluding the counter. */
 const countReviewers = (root: MistState, ctx: Pick<MistContext, 'authority' | 'actorId'>, stockIds: string[]) => {
   const actorId = ctx.actorId?.trim() || '';

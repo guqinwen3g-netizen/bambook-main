@@ -2000,14 +2000,26 @@ export function scopedTargetViolation(state: MistState, scope: MistDataScope, co
       oldSourceDevId = existingDraft?.values?.sourceDevId || '';
       oldSourceVersionId = existingDraft?.values?.sourceVersionId || '';
     }
-    const vals = payload.values && typeof payload.values === 'object' ? payload.values : payload;
-    const sDevId = typeof vals?.sourceDevId === 'string' ? vals.sourceDevId.trim() : '';
-    if (sDevId && sDevId !== oldSourceDevId && !visibleRead.get('devs')?.has(sDevId)) {
-      return { path: 'devs', id: sDevId };
+    const sources = type === 'development.update'
+      ? [payload.patch, payload.values, payload].filter((v): v is Record<string, unknown> => Boolean(v && typeof v === 'object'))
+      : [payload.values && typeof payload.values === 'object' ? payload.values : payload];
+    for (const vals of sources) {
+      const sDevId = typeof vals?.sourceDevId === 'string' ? vals.sourceDevId.trim() : '';
+      if (sDevId && sDevId !== oldSourceDevId && !visibleRead.get('devs')?.has(sDevId)) {
+        return { path: 'devs', id: sDevId };
+      }
+      const sVerId = typeof vals?.sourceVersionId === 'string' ? vals.sourceVersionId.trim() : '';
+      if (sVerId && sVerId !== oldSourceVersionId && !visibleRead.get('versions')?.has(sVerId)) {
+        return { path: 'versions', id: sVerId };
+      }
     }
-    const sVerId = typeof vals?.sourceVersionId === 'string' ? vals.sourceVersionId.trim() : '';
-    if (sVerId && sVerId !== oldSourceVersionId && !visibleRead.get('versions')?.has(sVerId)) {
-      return { path: 'versions', id: sVerId };
+    return null;
+  }
+  if (type === 'platform.assistant.saveDraft') {
+    const orderId = typeof payload.orderId === 'string' ? payload.orderId.trim() : '';
+    if (orderId) {
+      const visible = scopedVisibility(state, scope, false);
+      if (!visible.get('orders')?.has(orderId)) return { path: 'orders', id: orderId };
     }
     return null;
   }

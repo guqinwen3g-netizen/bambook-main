@@ -18,14 +18,15 @@ const bridge = vi.hoisted(() => ({
 vi.mock("../../runtime/workspace", () => ({
   useMistWorkspace: () => bridge.w,
 }));
-vi.mock("../../runtime/auth", () => ({
-  useMistSession: () => ({
+vi.mock("../../runtime/auth", () => {
+  const session = () => ({
     user: { id: "sales" },
     hasPermission: () => bridge.write,
     hasRole: () => false,
     canAccessView: () => true,
-  }),
-}));
+  });
+  return { useMistSession: session, useOptionalMistSession: session };
+});
 vi.mock("./ModuleWorkbench", async (importOriginal) => ({
   ...(await importOriginal<any>()),
   downloadModuleCsv: bridge.csv,

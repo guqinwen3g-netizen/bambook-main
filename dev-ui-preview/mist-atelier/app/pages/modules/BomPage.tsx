@@ -205,7 +205,7 @@ function ReferenceCostPage() {
   };
 
   const transition = async () => {
-    if (!confirm || busy || lock.current || w.saving || w.pending || !w.isCurrent() || !w.session.hasPermission('bom:admin')) return;
+    if (!confirm || busy || lock.current || w.saving || w.pending || w.pendingCreate || !w.isCurrent() || !w.session.hasPermission('bom:admin')) return;
     if (!isLockCurrent(confirm.scope, confirm.epoch)) {
       setError(uiText('当前账号或公司已变化，请重新打开操作'));
       return;
@@ -349,7 +349,7 @@ function ReferenceCostPage() {
       open={!!confirm}
       onClose={() => { if (!busy) setConfirm(null); }}
       title={uiText(confirm?.state === 'Confirmed' ? '确认单位参考成本' : '归档参考成本')}
-      footer={<><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || w.saving || !!w.pending} onClick={() => void transition()}>{uiText("确认处理")}</Button></>}
+      footer={<><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText(w.pending || w.pendingCreate ? "关闭" : "取消")}</Button><Button variant="primary" loading={busy} disabled={busy || w.saving || !!w.pending || !!w.pendingCreate} onClick={() => void transition()}>{uiText("确认处理")}</Button></>}
     >
       <p>{uiText(confirm?.state === 'Confirmed' ? '确认后本条参考不可编辑；不等于批准报价或确认整单实际成本。' : '归档保留原始依据与历史，不删除记录，也不自动替换报价引用。')}</p>
       {error && <Banner tone="bad" title={uiText("操作未完成")}><span>{error}</span></Banner>}

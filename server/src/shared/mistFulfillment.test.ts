@@ -433,7 +433,8 @@ describe('往来冻结的下单与在途边界', () => {
  });
  it('供应商冻结拒绝新增采购，但已有合同仍可按既定规则收货；解冻恢复新增', () => {
   const f=setup(),purchaseId=purchase(f);approve(f,purchaseId);
-  const apply=(command:Parameters<typeof applyMistCommand>[1])=>{const next=applyMistCommand(f.root,command,f.ctx);f.root=next.state;return next.result;};
+  const supCtx={...f.ctx,can:(scope:string)=>scope==='products:write'||scope==='sample:room:write'||scope==='suppliers:write'};
+  const apply=(command:Parameters<typeof applyMistCommand>[1])=>{const next=applyMistCommand(f.root,command,supCtx);f.root=next.state;return next.result;};
   const id=String(apply({type:'market.relation.save',payload:{input:{name:'',category:'Supplier',customerId:'',supplierId:'supplier',country:'',address:'',aliases:[]}}}).id);
   apply({type:'market.relation.hold',payload:{id,frozen:true,reason:'新增采购待核实'}});
   expect(()=>purchase(f)).toThrow(/往来已冻结/);

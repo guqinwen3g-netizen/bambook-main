@@ -132,7 +132,7 @@ export function CustomsPage() {
   useInterfaceLanguage();
   const presentedError = React.useContext(MistPresentedErrorContext);
   const attachFiles=useRecordAttachment();
-  const { state, run, error, refresh, loading, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
+  const { state, run, error, refresh, loading, saving, pending, pendingCreate, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
   const canOpenView = (view: View) => (session.canAccessView ? session.canAccessView(view) : true);
   const can = session.hasPermission('customs:write'), canClear = session.hasPermission('customs:clear'), canInvoices = session.hasPermission('invoices:read'), canShipments = session.hasPermission('shipments:read') && canOpenView(View.Shipments);
   const canVouchers = canOpenView(View.PaymentVouchers), canInvoicesView = canInvoices && canOpenView(View.Invoices), canOrdersView = canOpenView(View.Orders);
@@ -200,7 +200,7 @@ export function CustomsPage() {
     setDialog(null);
     setLcLinkDialog(null);
   }, [curWorkspaceId, curUserId, curSessionKey]);
-  const f = state?.fulfillment, day = today(), locked = saving || !!pending;
+  const f = state?.fulfillment, day = today(), locked = saving || !!pending || !!pendingCreate;
   const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,scopeKey});liveCustoms.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,scopeKey};
   const wrapDialogSpec = <T extends ModuleEditorSpec>(spec: T, openedRevision: number | undefined): T => {
     const boundScopeKey = scopeKey;

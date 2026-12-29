@@ -19,7 +19,7 @@ export class MemoryMistDatabase {
   /** 公司注册资料：仅需要公司名称 / 抬头的测试登记。 */
   companies: Array<{ id: string; name: string; legalName?: string | null; englishName?: string | null }> = [];
   /** 人事小组（经部门归属公司）：仅小组范围测试需要登记。 */
-  teams: Array<{ id: string; name: string; companyId: string; status?: string; deletedAt?: bigint | null }> = [];
+  teams: Array<{ id: string; name: string; companyId: string; departmentId?: string | null; status?: string; deletedAt?: bigint | null }> = [];
   /** 小组成员、部门（负责人与上下级）与账号所属部门：仅行级范围测试需要登记。 */
   teamMembers: Array<{ teamId: string; userId: string; leftAt?: Date | null }> = [];
   departments: Array<{ id: string; companyId: string; parentId: string | null; headId: string | null; status?: string }> = [];
@@ -29,7 +29,7 @@ export class MemoryMistDatabase {
     return {
       $queryRawUnsafe: async () => [],
       team: {
-        findMany: async ({ where }: any) => this.teams.filter(t => t.companyId === where.department?.companyId && (t.status ?? 'active') === where.status && !t.deletedAt).map(t => ({ id: t.id, name: t.name })),
+        findMany: async ({ where }: any) => this.teams.filter(t => t.companyId === where.department?.companyId && (t.status ?? 'active') === where.status && !t.deletedAt).map(t => ({ id: t.id, name: t.name, ...(t.departmentId !== undefined ? { departmentId: t.departmentId } : {}) })),
       },
       teamMember: {
         findMany: async ({ where }: any) => this.teamMembers.filter(m => m.userId === where.userId && !m.leftAt && this.teams.some(t => t.id === m.teamId && t.companyId === where.team?.department?.companyId && !t.deletedAt && (t.status ?? 'active') === 'active')).map(m => ({ teamId: m.teamId })),

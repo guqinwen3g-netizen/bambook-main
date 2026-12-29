@@ -36,8 +36,8 @@ describe('Agent audit is part of the business receipt transaction', () => {
     expect(replay.replayed).toBe(true); expect(audits()).toHaveLength(1);
     expect(replay.receipt).toEqual(first.receipt);
     const read = await repo.receipt(agent(), workspace.id, 'one');
-    const alternateRead = await repo.reviewReceipt(agent(), workspace.id, 'one');
-    for (const value of [first, replay, read, alternateRead]) expect(JSON.stringify(value)).not.toContain(AGENT_AUDIT_FIELD);
+    await expect(repo.reviewReceipt(agent(), workspace.id, 'one')).rejects.toMatchObject({ status: 404 });
+    for (const value of [first, replay, read]) expect(JSON.stringify(value)).not.toContain(AGENT_AUDIT_FIELD);
     expect(audits()[0].result[AGENT_AUDIT_FIELD]).toEqual(audit);
     expect(audits()[0].requestId).toBe(agentAuditReceiptId('one'));
     expect(db.receipts.get(workspace.id + ':one').result).not.toHaveProperty(AGENT_AUDIT_FIELD);

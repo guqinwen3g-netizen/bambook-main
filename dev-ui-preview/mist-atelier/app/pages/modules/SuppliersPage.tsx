@@ -95,7 +95,7 @@ const supplierCertificateSource=(c:SupplierCertificate)=>stableJson({id:c.id,nam
 const supplierBankSource=(a?:NonNullable<MarketSupplier['bankAccounts']>[number])=>a?stableJson(a):'';
 
 export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchProps) {
-  const work=useMistWorkspace(),{ state, error, refresh, loading, saving, pending, workspace } = work, session = useMistSession(), { go, route } = useNav();
+  const work=useMistWorkspace(),{ state, error, refresh, loading, saving, pending, pendingCreate, workspace } = work, session = useMistSession(), { go, route } = useNav();
   const routeScope=useRouteScope(),live=React.useRef({work,session});React.useLayoutEffect(()=>{live.current={work,session};},[work,session]);
   const [dialog, setDialog] = useRouteDraft<(ModuleEditorSpec & { requiredPerm?: 'write' | 'admin' | 'bank' }) | null>(null);
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
@@ -166,7 +166,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   const canReadProcurement = session.canAccessView(View.Procurement);
   const canReadPayables = session.canAccessView(View.PaymentVouchers);
   const canReadProducts = session.canAccessView?.(View.Products) !== false;
-  const unavailable=loading||!state,locked = unavailable || saving || !!pending;
+  const unavailable=loading||!state,locked = unavailable || saving || !!pending || !!pendingCreate;
   const pick = (s: MarketSupplier) => { setPicked(s.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, s.id, target, { keepScroll: true }); };
   const typeOptions = (current = '') => [...SUPPLIER_TYPES, ...(current && !(SUPPLIER_TYPES as readonly string[]).includes(current) ? [current] : [])].map(t => ({ value: t, label: t }));
   const productionWhen = (s?:MarketSupplier) => ({key:'type',values:typeOptions(s?.type).map(t=>t.value).filter(t=>t!=='服务商')});
@@ -302,7 +302,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   ];
   const empty = !state ? <EmptyState icon={Building2} title={uiText("供应商资料未读取")} /> : all.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的供应商")} action={<Button onClick={clearFilters}>{uiText("清除筛选")}</Button>} />
-    : <EmptyState icon={Building2} title={uiText("还没有供应商")} action={can ? <Button icon={Plus} onClick={() => setDialog(profileSpec())}>{uiText("新增供应商")}</Button> : undefined} />;
+    : <EmptyState icon={Building2} title={uiText("还没有供应商")} action={can ? <Button icon={Plus} disabled={locked} onClick={() => setDialog(profileSpec())}>{uiText("新增供应商")}</Button> : undefined} />;
   const canReadBankAccount = session.hasPermission('invoices:write') || session.hasPermission('vouchers:read') || session.hasPermission('vouchers:write');
   const detail = selected && state
     ? <SupplierDetail s={selected} state={state} day={day} can={can} canAdmin={canAdmin} canContacts={canContacts} locked={locked} perf={perf.get(selected.id)!} canProcure={session.hasPermission('procurement:write')} canReadProcurement={canReadProcurement} canReadPayables={canReadPayables} canReadProducts={canReadProducts} canBank={session.hasPermission('invoices:write')} canReadBankAccount={canReadBankAccount} onBank={currency => setDialog(bankSpec(selected, currency))} onBankDisable={a => setDialog(bankDisableSpec(selected, a))} onRfq={() => go('procurement', undefined, { section: 'rfq:' + selected.id })}

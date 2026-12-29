@@ -178,7 +178,7 @@ const PAGE_SIZE = 20;
 
 export function ProcurementPage() {
   useInterfaceLanguage();
-  const { state, workspace, run, recover, error, refresh, loading, saving, pending, downloadFile } = useMistWorkspace(), session = useMistSession(), reviews = useOptionalMistReviews(), editor = useEditor(), { go, route } = useNav();
+  const { state, workspace, run, recover, error, refresh, loading, saving, pending, pendingCreate, downloadFile } = useMistWorkspace(), session = useMistSession(), reviews = useOptionalMistReviews(), editor = useEditor(), { go, route } = useNav();
   const toast = useToast();
   const attachExecRef = React.useRef<RecordAttachmentRun | null>(null);
   const attachFiles = useRecordAttachment((command, options) =>
@@ -390,7 +390,7 @@ export function ProcurementPage() {
   const can = session.hasPermission('procurement:write'), canSettle = session.hasPermission(SETTLEMENT_SCOPES.submit as any), canApprove = session.hasPermission('procurement:approve'), me = session.user?.id || '';
   const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
   const canProduction = canOpenView(AppView.ProductionBoard), canQc = canOpenView(AppView.QcWorkbench), canShipments = canOpenView(AppView.Shipments), canSuppliers = canOpenView(AppView.Suppliers), canInventory = canOpenView(AppView.Inventory), canOrders = canOpenView(AppView.Orders);
-  const locked = !state || saving || !!pending;
+  const locked = !state || saving || !!pending || !!pendingCreate;
   const dialogApproval = dialog?.approvalFor ? all.find(p=>p.id===dialog.approvalFor) : undefined;
   const canDialog = dialog?.approvalFor ? canApprove && !!dialogApproval && dialogApproval.state==='pending' && dialogApproval.reviewerIds.includes(me) : can;
   React.useEffect(()=>{if(saving||settleWorking||busyRef.current)return;if(!can){editor.open(null);setBatchOpen(false);}if(!canSettle){settleLockRef.current=null;setSettlePurchaseId(null);setSettleFailure('');}if(dialog&&!canDialog)setDialog(null);},[saving,settleWorking,can,canSettle,canDialog,dialog]);

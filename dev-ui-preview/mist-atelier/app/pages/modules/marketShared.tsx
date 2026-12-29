@@ -176,8 +176,9 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
   };
   const upload = useRecordFileUpload(row.fileIds, locked ? undefined : added => save([...new Set([...row.fileIds, ...added])]));
   const staged = upload.staged.map(file => file.id), ids = [...new Set([...row.fileIds, ...staged])];
-  const busy = op.busy || upload.busy || w.saving, canChange = !locked && !busy && !w.pending;
-  const retry = staged.length > 0 && !locked && !w.pending;
+  const hasPending = Boolean(w.pending || w.pendingCreate);
+  const busy = op.busy || upload.busy || w.saving, canChange = !locked && !busy && !hasPending;
+  const retry = staged.length > 0 && !locked && !hasPending;
   const replace = async (fileIds: string[]) => { await save(fileIds); upload.clearStaged(); };
   const content = <>
     {upload.owned && !w.saving && <Banner tone="warn" title={uiText('附件上传结果待核对')} actions={<Button disabled={busy || locked} onClick={() => void op.execute(upload.verify)}>{uiText('核对并关联')}</Button>} />}
@@ -252,8 +253,9 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
   const allowed = w.market.products.filter(p => (kind !== 'trend' || p.category === 'fabric') && (p.status === 'active' || row.productIds.includes(p.id)));
   const canWriteRef = React.useRef(canWrite);
   canWriteRef.current = canWrite;
+  const hasPending = Boolean(w.pending || w.pendingCreate);
   const canOpenProducts = !w.session?.canAccessView || w.session.canAccessView(View.Products);
-  const dirty = canWrite && open && stableJson([...selected].sort()) !== stableJson([...row.productIds].sort());
+  const dirty = canWrite && !hasPending && open && stableJson([...selected].sort()) !== stableJson([...row.productIds].sort());
   const unsaved = useUnsavedGuard({ dirty });
   const closeDialogNow = () => {
     unsaved.release();
@@ -282,7 +284,7 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
     setOpen(true);
   };
   const save = async () => {
-    if (!canWriteRef.current || op.busy || w.saving || !!w.pending) return;
+    if (!canWriteRef.current || op.busy || w.saving || hasPending) return;
     const boundWsScope = activeWorkspaceScopeRef.current;
     const boundScope = activeScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
@@ -302,5 +304,5 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
       throw error;
     }
   };
-  return <><div className="mist-row mist-module-actions">{row.productIds.map(id => { const label = w.market.products.find(p => p.id === id)?.name || uiText('产品档案'); return canOpenProducts ? <Button key={id} onClick={() => w.go('products', id)}>{label}</Button> : <Pill key={id} tone="neutral" preserveLabel>{label}</Pill>; })}{canWrite && <Button onClick={openDialog}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open && canWrite} title={uiText("管理关联产品")} onClose={requestCloseDialog} footer={<><Button disabled={op.busy} onClick={requestCloseDialog}>{uiText(w.pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={op.busy} disabled={!canWrite || op.busy || w.saving || !!w.pending} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")} preserveText>{uiText(op.error)}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={`${p.sku} · ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}`} preserveLabel checked={selected.includes(p.id)} disabled={!canWrite || op.busy || w.saving || !!w.pending || p.status === 'archived' && !selected.includes(p.id)} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog>{unsaved.dialog}</>;
+  return <><div className="mist-row mist-module-actions">{row.productIds.map(id => { const label = w.market.products.find(p => p.id === id)?.name || uiText('产品档案'); return canOpenProducts ? <Button key={id} onClick={() => w.go('products', id)}>{label}</Button> : <Pill key={id} tone="neutral" preserveLabel>{label}</Pill>; })}{canWrite && <Button onClick={openDialog}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open && canWrite} title={uiText("管理关联产品")} onClose={requestCloseDialog} footer={<><Button disabled={op.busy} onClick={requestCloseDialog}>{uiText(hasPending ? "关闭" : "取消")}</Button><Button variant="primary" loading={op.busy} disabled={!canWrite || op.busy || w.saving || hasPending} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")} preserveText>{uiText(op.error)}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={`${p.sku} · ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}`} preserveLabel checked={selected.includes(p.id)} disabled={!canWrite || op.busy || w.saving || hasPending || (p.status === 'archived' && !selected.includes(p.id))} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog>{unsaved.dialog}</>;
 }

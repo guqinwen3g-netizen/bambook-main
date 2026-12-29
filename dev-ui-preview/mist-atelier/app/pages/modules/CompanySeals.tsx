@@ -49,13 +49,14 @@ function SealImage({ fileId, state }: { fileId?: string; state: MistState }) {
 }
 
 export function CompanySealsSection({ canManage }: { canManage: boolean }) {
-  const workspace = useMistWorkspace(), { state, run, uploadFile, saving, pending } = workspace, toast = useToast(), session = useOptionalMistSession();
+  const workspace = useMistWorkspace(), { state, run, uploadFile, saving, pending, pendingCreate } = workspace, toast = useToast(), session = useOptionalMistSession();
+  const hasPending = Boolean(pending || pendingCreate);
   const [draft, setDraft] = React.useState<Draft | null>(null), [disable, setDisable] = React.useState<MistSealView | null>(null), [reason, setReason] = React.useState('');
   const [initialDraftSnapshot, setInitialDraftSnapshot] = React.useState<string | null>(null);
   const [initialDisableSnapshot, setInitialDisableSnapshot] = React.useState<string | null>(null);
   const [failure, setFailure] = React.useState(''), [uploading, setUploading] = React.useState(false);
-  const draftDirty = Boolean(state) && !pending && !!draft && (uploading || (initialDraftSnapshot !== null && sealDraftSnapshot(draft) !== initialDraftSnapshot));
-  const disableDirty = Boolean(state) && !pending && !!disable && initialDisableSnapshot !== null && reason !== initialDisableSnapshot;
+  const draftDirty = Boolean(state) && !hasPending && !!draft && (uploading || (initialDraftSnapshot !== null && sealDraftSnapshot(draft) !== initialDraftSnapshot));
+  const disableDirty = Boolean(state) && !hasPending && !!disable && initialDisableSnapshot !== null && reason !== initialDisableSnapshot;
   const dirty = draftDirty || disableDirty;
   const unsaved = useUnsavedGuard({ dirty });
   const dirtyRef = React.useRef(dirty);
@@ -177,7 +178,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   // 与负责人选择同一份公司名册（含公司库创建人），只能从在册成员中指定用印人。
   const seals = sealsOf(state), uses = sealUsesOf(state), members = workspaceMembers(workspace.workspace, state, session?.user);
   const inFlight = saving || uploading;
-  const busy = inFlight || !!pending;
+  const busy = inFlight || hasPending;
   const nameOf = (id: string) => {
     const active = members.find(m => m.id === id);
     if (active) return active.name;
@@ -305,7 +306,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       <DataTable ariaLabel={uiText('用印记录')} rows={[...uses].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 200)} rowKey={u => u.id} columns={useColumns} empty={<EmptyState compact title={uiText('暂无用印记录')} />} />
     </FormSection>
     <Dialog open={!!draft} onClose={closeDraft} title={uiText(draft?.id ? '编辑印章' : '登记印章')} icon={Stamp} width={620}
-      footer={<><Button disabled={inFlight} onClick={closeDraft}>{uiText(pending ? '关闭' : '取消')}</Button><Button variant="primary" loading={saving} disabled={busy} onClick={() => void save()}>{uiText('保存')}</Button></>}>
+      footer={<><Button disabled={inFlight} onClick={closeDraft}>{uiText(hasPending ? '关闭' : '取消')}</Button><Button variant="primary" loading={saving} disabled={busy} onClick={() => void save()}>{uiText('保存')}</Button></>}>
       {draft && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(failure)}</Banner>}
         <FormGrid>
@@ -328,7 +329,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       </div>}
     </Dialog>
     <Dialog open={!!disable} onClose={closeDisableDialog} title={uiText('停用印章')} tone="bad" width={520}
-      footer={<><Button disabled={inFlight} onClick={closeDisableDialog}>{uiText(pending ? '关闭' : '取消')}</Button><Button variant="danger" loading={saving} disabled={busy} onClick={() => void confirmDisable()}>{uiText('停用')}</Button></>}>
+      footer={<><Button disabled={inFlight} onClick={closeDisableDialog}>{uiText(hasPending ? '关闭' : '取消')}</Button><Button variant="danger" loading={saving} disabled={busy} onClick={() => void confirmDisable()}>{uiText('停用')}</Button></>}>
       {disable && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText('未能停用')} preserveText>{uiText(failure)}</Banner>}
         <Field label={uiText('停用原因')} required><TextArea aria-label={uiText('停用原因')} rows={3} maxLength={200} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>

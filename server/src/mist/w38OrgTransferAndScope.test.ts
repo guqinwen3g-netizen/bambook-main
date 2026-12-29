@@ -1072,12 +1072,8 @@ describe('Wave 38 Track 1: 组织人事调岗与多部门数据范围隔离 (W38
         // 他司部门 headId 与小组 leaderId 100% 保留
         expect(store.departments.find(d => d.id === 'dept-b-foreign')?.headId).toBe('head-a');
         expect(store.teams.find(t => t.id === 'team-foreign')?.leaderId).toBe('head-a');
-        // Suspend 保留小组历史成员记录，Resign/Terminate 退出小组
-        if (eventType === 'Suspend') {
-          expect(store.teamMembers.find(tm => tm.id === 'tm-heada')?.leftAt).toBeNull();
-        } else {
-          expect(store.teamMembers.find(tm => tm.id === 'tm-heada')?.leftAt).toBeInstanceOf(Date);
-        }
+        // AS2-06：Suspend / Resign / Terminate 均退出活跃小组（防止 Resume 静默复活停职前小组数据范围）
+        expect(store.teamMembers.find(tm => tm.id === 'tm-heada')?.leftAt).toBeInstanceOf(Date);
         expect(store.companyMembers.find(m => m.companyId === COMPANY_A && m.userId === 'head-a')?.status).toBe('suspended');
         expect(invalidateStatus).toHaveBeenCalledWith('head-a');
         expect(invalidateTeams).toHaveBeenCalled();

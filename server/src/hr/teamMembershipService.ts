@@ -38,13 +38,15 @@ export async function listTeamMemberCandidates(prisma: PrismaClient, teamId: str
   return users.filter(user => realAccount(user) && !assignedIds.has(user.id)).map(user => ({ id: user.id, displayName: user.displayName, email: user.email }));
 }
 export async function addExistingTeamMember(prisma: PrismaClient, teamId: string, userId: unknown,
-  audit?: (tx: Prisma.TransactionClient, member: any) => Promise<void>) {
+  audit?: (tx: Prisma.TransactionClient, member: any) => Promise<void>,
+  authorizeTeam?: (tx: Prisma.TransactionClient, team: { id: string; departmentId: string | null }) => Promise<void>) {
   if (typeof userId !== 'string' || !userId) throw new OrganizationError('请选择已有用户。');
   return prisma.$transaction(async tx => {
     // Serialize membership changes against concurrent team dissolve and duplicate user additions.
     await tx.$queryRaw`SELECT id FROM "Team" WHERE id = ${teamId} FOR SHARE`;
     await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${userId} FOR NO KEY UPDATE`;
     const team = await activeTeam(tx, teamId);
+    if (authorizeTeam) await authorizeTeam(tx, team);
     const companyId = currentCompanyId();
     const user = companyId ? await tx.userAccount.findFirst({where:{id:userId,companyMembers:{some:{companyId,status:'active'}}}}) : await tx.userAccount.findUnique({ where: { id: userId } });
     if (!realAccount(user)) throw new OrganizationError('只能添加已启用且具有登录账号的用户。');

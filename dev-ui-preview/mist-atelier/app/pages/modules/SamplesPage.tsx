@@ -13,7 +13,7 @@ import type {CommercialSampleLoanSources} from '../../../../../server/src/shared
 import React from 'react';
 import { ArrowLeftRight, Download, Layers, Package, Pencil, Plus, RefreshCw, SearchX, Send, Shirt, Undo2 } from 'lucide-react';
 import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, sortTableRows, Tabs, TextLink, Thumb, Timeline, Toolbar, useToast, type Column, type DataTableSort } from '../../../../../components/mist';
-import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import type { FulfillmentSample, SampleMovement } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentPositions, fulfillmentSampleRoleLabel, sampleDeleteBlocker } from '../../../../../server/src/shared/mistFulfillment';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
@@ -293,7 +293,7 @@ export function SamplesPage() {
   const englishReady = isEnglishCatalogueLoaded();
   void locale; void englishReady;
   const presentedError = React.useContext(MistPresentedErrorContext);
-  const { state, loading, error, run, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor(), toast = useToast();
+  const { state, loading, error, run, saving, pending, pendingCreate, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor(), toast = useToast();
   const sessionRef = React.useRef(session);
   sessionRef.current = session;
   const attachFiles=useRecordAttachment();
@@ -360,7 +360,7 @@ export function SamplesPage() {
     setQuery(''); setForm('all'); setOrigin('all'); setStatusFilter('all'); setSort(null); setShelf(null); setPicked(null); setDrawer(false);
   }, [curSessionKey, curUserId, workspace?.id, setSyncError, setBasisError, setDialog, editor.open]);
   React.useEffect(() => { setPicked(route.id || null); setDrawer(!!route.id); }, [route.id]);
-  const day = today(), can = session.hasPermission('products:write'), canRoom = can && session.hasPermission('sample:room:write'), canOrdersWrite = session.hasPermission('orders:write'), locked = saving || !!pending || loading || !state;
+  const day = today(), can = session.hasPermission('products:write'), canRoom = can && session.hasPermission('sample:room:write'), canOrdersWrite = session.hasPermission('orders:write'), locked = saving || !!pending || !!pendingCreate || loading || !state;
   React.useEffect(() => {
     if (saving) return;
     if (editor.spec && editorPermRef.current) {
@@ -882,6 +882,8 @@ export function SamplesPage() {
       initialValues: { factory: source.kind === 'orderLine' ? state.productions.find(branch => branch.id === source.productionId)?.factory || '' : state.versions.find(version => version.id === source.versionId)?.factory || '', location: sample.location, contact: '', due: today() },
       submitLabel: '发起送检',
       submit: async values => {
+        const requiredPerm = source.kind === 'orderLine' ? 'orders:write' : 'products:write';
+        if (!sessionRef.current.hasPermission(requiredPerm)) throw new Error('没有发起送检的权限');
         if (!isScopeCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前上下文已切换，请重新操作'));
         let domain: 'garment' | 'fabric' | undefined;
         if (source.kind === 'orderLine') {
@@ -914,11 +916,7 @@ export function SamplesPage() {
     };
   }, [parentRegisterGuard]);
   const guardRequestChildLeave = React.useCallback((proceed: () => void) => {
-    for (let i = requestChildGuardsRef.current.length - 1; i >= 0; i--) {
-      const g = requestChildGuardsRef.current[i]!;
-      if (!g.isActive || g.isActive()) { g(proceed); return; }
-    }
-    proceed();
+    runPageNavigationGuards(requestChildGuardsRef.current, proceed);
   }, []);
 
   if (editor.spec) return <div data-samples-wizard="">{editor.view}</div>;
@@ -1083,7 +1081,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
           const showQc = (sample.source.kind === 'version'||sample.source.kind==='orderLine') && ((sampleQcTasks.length > 0 && canQcView) || session.hasPermission(sample.source.kind==='version'?'products:write':'orders:write'));
           const showEdit = row.samples.length>1&&can;
           return (showQc || showEdit) ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>
-            {showQc && <Button onClick={() => onQc(sample)}>{uiText("查看 / 发起本样品QC")}</Button>}
+            {showQc && <Button disabled={locked && !sampleQcTasks.length} onClick={() => onQc(sample)}>{uiText("查看 / 发起本样品QC")}</Button>}
             {showEdit && <Button icon={Pencil} disabled={locked} onClick={()=>onEdit(sample)}>{uiText('编辑资料')}</Button>}
           </div> : null;
         })()}

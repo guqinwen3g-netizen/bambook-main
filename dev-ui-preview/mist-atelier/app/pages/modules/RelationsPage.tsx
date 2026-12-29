@@ -60,7 +60,7 @@ export type RelationWorkbenchProps = { attachments: (r: MarketRelation, locked: 
 
 export function RelationWorkbench({ attachments, history }: RelationWorkbenchProps) {
   useInterfaceLanguage();
-  const work = useMistWorkspace(), { state, error, refresh, loading, saving, pending, workspace } = work, session = useMistSession(), { go, route } = useNav();
+  const work = useMistWorkspace(), { state, error, refresh, loading, saving, pending, pendingCreate, workspace } = work, session = useMistSession(), { go, route } = useNav();
   const routeScope = useRouteScope(), live = React.useRef({ work, session });
   React.useLayoutEffect(() => { live.current = { work, session }; }, [work, session]);
   const [dialog, setDialog] = useRouteDraft<RelationEditorSpec | null>(null);
@@ -138,7 +138,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   };
   const allowedDialog = saving || isDialogAllowed(dialog) ? dialog : null;
   React.useEffect(() => { if (dialog && !saving && !isDialogAllowed(dialog)) setDialog(null); }, [dialog, saving, can, canSupplier, canCreateAny, canAdmin, manageableCustomers, setDialog]);
-  const unavailable = loading || !state, locked = unavailable || saving || !!pending;
+  const unavailable = loading || !state, locked = unavailable || saving || !!pending || !!pendingCreate;
   const pick = (r: MarketRelation) => { setPicked(r.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, r.id, target, { keepScroll: true }); };
   const linked = (r?: MarketRelation) => !!r && (!!r.customerId || !!r.supplierId);
   const createCategories: MarketRelation['category'][] = [...(can ? ['Customer' as const] : []), ...(canSupplier ? ['Supplier' as const] : []), ...(can ? ['Agent' as const, 'Partner' as const, 'Government' as const, 'Internal' as const, 'Other' as const] : [])];

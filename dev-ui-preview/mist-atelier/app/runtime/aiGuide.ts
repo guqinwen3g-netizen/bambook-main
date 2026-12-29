@@ -263,6 +263,19 @@ function readExplicitSensitivity(el: HTMLElement, inner?: HTMLElement | null): b
   return undefined;
 }
 
+function isDisabledByFieldset(el: HTMLElement): boolean {
+  try { if (el.matches(':disabled')) return true; } catch { /* ignore */ }
+  let cur: HTMLElement | null = el.parentElement;
+  while (cur) {
+    if (cur.tagName === 'FIELDSET' && (cur as HTMLFieldSetElement).disabled) {
+      const firstLegend = Array.from(cur.children).find(child => child.tagName === 'LEGEND');
+      if (!firstLegend || !firstLegend.contains(el)) return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 function readDisabledState(el: HTMLElement): { disabled?: boolean; disabledReason?: string } {
   const isReadOnly =
     (el as HTMLInputElement).readOnly === true
@@ -271,6 +284,7 @@ function readDisabledState(el: HTMLElement): { disabled?: boolean; disabledReaso
     (el as HTMLButtonElement).disabled === true
     || el.getAttribute('aria-disabled') === 'true'
     || el.hasAttribute('data-disabled')
+    || isDisabledByFieldset(el)
     || isReadOnly;
   if (!disabled) return {};
   const reason = collapseText(

@@ -5,7 +5,7 @@ import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../..
 import React from 'react';
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Download, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Ship, Shirt, UserRoundCheck } from 'lucide-react';
 import { FormFooter, BackLink, Banner, Button, Card, CardBody, CardButton, useTabNavigation, CardHeader, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, Icon, Kanban, MeasurementTable, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Select, Tabs, TextArea, TextInput, TextLink, Tile, Toolbar, UploadZone, sanitizePastedNumber, useToast, type Tone } from '../../../../../components/mist';
-import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import {fabricQcFacts,type FabricFactDraft} from '../fabricQcFacts';
 import type { MistCommand, MistQc, MistState } from '../../../../../server/src/shared/mistWorkspace';
@@ -163,7 +163,7 @@ const runWithRevision = (
 export function QcWorkbenchPage() {
   const locale = useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
-  const { state, run, error, refresh, loading, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor(), toast = useToast();
+  const { state, run, error, refresh, loading, saving, pending, pendingCreate, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor(), toast = useToast();
   const curWorkspaceId = workspace?.id ?? '';
   const curUserId = session.user?.id ?? '';
   const curSessionKey = session.sessionKey ?? '';
@@ -234,7 +234,7 @@ export function QcWorkbenchPage() {
     dialogPermRef.current = null;
     setDialog(null);
   };
-  const locked = !state || busy || saving || !!pending;
+  const locked = !state || busy || saving || !!pending || !!pendingCreate;
   const reportTask = all.find(t => t.id === reportTaskId);
   React.useEffect(() => {
     if (busy || saving) return;
@@ -271,11 +271,7 @@ export function QcWorkbenchPage() {
     };
   }, [parentRegisterGuard]);
   const guardChildLeave = React.useCallback((proceed: () => void) => {
-    for (let i = childGuardsRef.current.length - 1; i >= 0; i--) {
-      const g = childGuardsRef.current[i]!;
-      if (!g.isActive || g.isActive()) { g(proceed); return; }
-    }
-    proceed();
+    runPageNavigationGuards(childGuardsRef.current, proceed);
   }, []);
   if (reportTask) return <QcReportEditor key={`${scopeKey}:${reportTask.id}`} task={reportTask} onClose={() => setReportTaskId('')} />;
   if (editor.spec) return editor.view;
@@ -758,8 +754,10 @@ function qcReportSource(state:MistState|null,taskId:string){
 /** Full-page report form with a side guide; submission is confirmed because the conclusion is appended permanently to the source. */
 export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onClose: () => void }) {
   useInterfaceLanguage();
-  const { state, workspace, run, uploadFile, downloadFile, pending, saving } = useMistWorkspace();
+  const { state, workspace, run, uploadFile, downloadFile, pending, pendingCreate, saving } = useMistWorkspace();
   const session = useOptionalMistSession();
+  const hasPending = Boolean(pending || pendingCreate);
+  const canWriteQc = session ? session.hasPermission(`qc:${task.domain}_chain:write`) : true;
   const editorScopeKey = `${session?.sessionKey ?? ''}\0${session?.user?.id ?? ''}\0${workspace?.id ?? ''}\0${task.id}`;
   const [source, setSource]=React.useState(()=>({scopeKey:editorScopeKey,workspaceId:workspace?.id,basis:qcReportSource(state,task.id)}));
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey:editorScopeKey});
@@ -832,8 +830,14 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     [location, result, report, opinion, at, aql, fabricCheck, garmentChecks, sizeChecks, measurements, fabricMeasurements, ids],
   );
   const [baseline, setBaseline] = React.useState<{ scopeKey: string; snapshot: string }>(() => ({ scopeKey: editorScopeKey, snapshot: currentSnapshot }));
-  const dirty = !pending && baseline.scopeKey === editorScopeKey && currentSnapshot !== baseline.snapshot;
+  const dirty = canWriteQc && !hasPending && baseline.scopeKey === editorScopeKey && currentSnapshot !== baseline.snapshot;
   const unsaved = useUnsavedGuard({ dirty });
+  React.useEffect(() => {
+    if (!canWriteQc && !busy && !saving) {
+      unsaved.release();
+      onClose();
+    }
+  }, [canWriteQc, busy, saving, unsaved.release, onClose]);
   React.useLayoutEffect(() => {
     if (activeScopeRef.current === editorScopeKey) return;
     activeScopeRef.current = editorScopeKey;
@@ -884,9 +888,8 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   }, [editorScopeKey]);
   // Garment production QC checks real sizes; without the branch's size plan there is nothing to inspect against.
   const missingSizes = garmentProduction && !sizeChecks.length, productionId = task.source.kind === 'orderLine' ? (task.source as { productionId?: string }).productionId : undefined, { go } = useNav();
-  const canWriteQc = session ? session.hasPermission(`qc:${task.domain}_chain:write`) : true;
   const canOpenProductionBoard = session?.canAccessView?.(AppView.ProductionBoard) !== false;
-  const blocked = busy || saving || !!pending || !canWriteQc;
+  const blocked = busy || saving || hasPending || !canWriteQc;
   const previous = state?.fulfillment.qcReports.filter(item => item.taskId === task.id) || [];
   const resultOptions = task.kind === 'production'
     ? [emptyOption, { value: 'pass', label: '通过' }, { value: 'conditional', label: '有保留通过 · 待业务确认' }, { value: 'reject', label: '不通过' }]
@@ -1080,7 +1083,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
               })}
             </div>}
           </CardBody>
-          <FormFooter><span className="mist-spacer" /><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={blocked || missingSizes} onClick={review}>{uiText("提交报告")}</Button></FormFooter>
+          <FormFooter><span className="mist-spacer" /><Button disabled={busy} onClick={requestClose}>{uiText(hasPending ? "关闭" : "取消")}</Button><Button variant="primary" disabled={blocked || missingSizes} onClick={review}>{uiText("提交报告")}</Button></FormFooter>
         </Card>
       </div>
       <div>

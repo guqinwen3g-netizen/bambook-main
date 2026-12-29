@@ -31,7 +31,7 @@ export class OrganizationError extends Error {
   constructor(message: string, public status = 400, public code?: string) { super(message); }
 }
 
-type DepartmentWriteOptions={canAssignHead?:boolean;audit?:(tx:Prisma.TransactionClient,before:Department|null,after:Record<string,unknown>)=>Promise<void>};
+type DepartmentWriteOptions={canAssignHead?:boolean;authorizeDepartment?:(tx:Prisma.TransactionClient,current:Department)=>Promise<void>;audit?:(tx:Prisma.TransactionClient,before:Department|null,after:Record<string,unknown>)=>Promise<void>};
 type DepartmentInput={name?:string;businessAttributes?:unknown;headId?:unknown;expectedHeadId?:unknown;expectedUpdatedAt?:unknown};
 const hasHead=(input:DepartmentInput)=>Object.prototype.hasOwnProperty.call(input,'headId');
 function headReference(value:unknown):string|null{
@@ -100,6 +100,7 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
     if (companyId !== undefined && !current) throw new OrganizationError('请选择本公司部门。', 404);
     assertSameCompany(current?.companyId, companyId);
     if (!current?.parentId || current.status !== 'active') throw new OrganizationError('请选择有效部门。');
+    if (authority.authorizeDepartment) await authority.authorizeDepartment(tx, current);
     const name = typeof input.name === 'string' ? input.name.trim() : current.name;
     if (!name) throw new OrganizationError('请输入部门名称。');
     if (await tx.department.findFirst({ where: { parentId: current.parentId, name, status: 'active', id: { not: id }, ...(companyId ? { companyId } : {}) } })) throw new OrganizationError('该公司已有同名部门。', 409);
@@ -201,6 +202,7 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
     if (companyId !== undefined && !current) throw new OrganizationError('请选择本公司部门。', 404);
     assertSameCompany(current?.companyId, companyId);
     if (!current?.parentId || current.status !== 'active') throw new OrganizationError('请选择有效部门。');
+    if (options.authorizeDepartment) await options.authorizeDepartment(tx, current);
     if (expectedDate !== undefined) {
       if (!(current.updatedAt instanceof Date) || !Number.isFinite(current.updatedAt.getTime()) || current.updatedAt.getTime() !== expectedDate.getTime()) {
         throw new OrganizationError('部门资料已更新，请重新打开后核对。', 409, 'ORG_VERSION_CONFLICT');

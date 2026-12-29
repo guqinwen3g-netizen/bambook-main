@@ -105,11 +105,11 @@ function userTeamsCacheKey(userId: string, companyId: string | null | undefined 
   return `${companyId ?? 'global'}:${userId}`;
 }
 
-type DissolveAbortReason = 'TEAM_NOT_FOUND' | 'TEAM_VERSION_CONFLICT' | 'TEAM_DISSOLVED';
+type DissolveAbortReason = 'TEAM_NOT_FOUND' | 'TEAM_VERSION_CONFLICT' | 'TEAM_DISSOLVED' | 'FORBIDDEN';
 
 class TeamAlreadyDissolvedError extends Error {
   constructor(public readonly reason: DissolveAbortReason = 'TEAM_DISSOLVED') {
-    super(reason === 'TEAM_NOT_FOUND' ? 'Team not found' : reason === 'TEAM_VERSION_CONFLICT' ? 'Team version conflict' : 'Team already dissolved');
+    super(reason === 'FORBIDDEN' ? 'Forbidden' : reason === 'TEAM_NOT_FOUND' ? 'Team not found' : reason === 'TEAM_VERSION_CONFLICT' ? 'Team version conflict' : 'Team already dissolved');
     this.name = 'TeamAlreadyDissolvedError';
   }
 }
@@ -571,6 +571,7 @@ export function createTeamShareService(prisma: PrismaClient) {
     teamId: string,
     ip?: string | null,
     expectedUpdatedAt?: unknown,
+    authorizeInTx?: (tx: any, teamId: string) => Promise<{ ok: true; allowedDepartmentIds?: string[] } | { ok: false; code: string; message: string }>,
   ): Promise<TeamShareResult<{ dissolved: boolean; revokedGrants: number }>> {
     try {
       if (!actor) return fail('UNAUTHORIZED', '解散小组需登录');
@@ -603,23 +604,39 @@ export function createTeamShareService(prisma: PrismaClient) {
       const auditCompanyId = companyId ?? (team as any).department?.companyId ?? null;
 
       const { revokedGrants } = await prisma.$transaction(async (tx) => {
-        // 1. 原子软删组（防并发重复解散 TOCTOU；带 expectedUpdatedAt 时校验版本）
+        let allowedDepartmentIds: string[] | undefined;
+        if (authorizeInTx) {
+          const authz = await authorizeInTx(tx, teamId);
+          if (!authz.ok) {
+            const denied = new TeamAlreadyDissolvedError('FORBIDDEN');
+            denied.message = authz.message;
+            throw denied;
+          }
+          allowedDepartmentIds = authz.allowedDepartmentIds;
+        }
+        // 1. 原子软删组（防并发重复解散 TOCTOU；带 expectedUpdatedAt 时校验版本；带部门范围时原子约束 departmentId）
         const deleted = await tx.team.updateMany({
           where: {
             id: teamId,
             deletedAt: null,
             ...(companyId ? { department: { companyId } } : {}),
+            ...(allowedDepartmentIds ? { departmentId: { in: allowedDepartmentIds } } : {}),
             ...(expectedDate ? { updatedAt: expectedDate } : {}),
           },
           data: { deletedAt: BigInt(Date.now()), status: 'dissolved' },
         });
         if (deleted.count !== 1) {
-          if (expectedDate) {
+          if (expectedDate || allowedDepartmentIds) {
             const latest = companyId
-              ? await tx.team.findFirst({ where: { id: teamId, department: { companyId } }, select: { id: true, deletedAt: true } })
-              : await tx.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true } });
+              ? await tx.team.findFirst({ where: { id: teamId, department: { companyId } }, select: { id: true, deletedAt: true, departmentId: true } })
+              : await tx.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true, departmentId: true } });
             if (!latest) throw new TeamAlreadyDissolvedError('TEAM_NOT_FOUND');
-            if (latest.deletedAt === null || latest.deletedAt === undefined) {
+            if (allowedDepartmentIds && (!latest.departmentId || !allowedDepartmentIds.includes(latest.departmentId))) {
+              const denied = new TeamAlreadyDissolvedError('FORBIDDEN');
+              denied.message = '无权解散非本人所属部门的小组。';
+              throw denied;
+            }
+            if (expectedDate && (latest.deletedAt === null || latest.deletedAt === undefined)) {
               throw new TeamAlreadyDissolvedError('TEAM_VERSION_CONFLICT');
             }
           }
@@ -652,6 +669,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       return ok({ dissolved: true, revokedGrants });
     } catch (e: any) {
       if (e instanceof TeamAlreadyDissolvedError) {
+        if (e.reason === 'FORBIDDEN') return fail('FORBIDDEN', e.message || '无权解散非本人所属部门的小组。');
         if (e.reason === 'TEAM_NOT_FOUND') return fail('TEAM_NOT_FOUND', '小组不存在');
         if (e.reason === 'TEAM_VERSION_CONFLICT') return fail('TEAM_VERSION_CONFLICT', '小组资料已更新，请重新打开后核对。');
         return fail('TEAM_DISSOLVED', '小组已解散（幂等保护，T-05）');

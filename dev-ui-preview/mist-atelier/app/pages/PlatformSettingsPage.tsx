@@ -4,7 +4,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 import React from 'react';
 import { Building2, History, RefreshCw, Shield, Sparkles, Users } from 'lucide-react';
 import { FormFooter, Banner, Button, Card, DataTable, Dialog, EmptyState, Field, FormGrid, FormSection, MistPage, PageHeader, Pill, KeyValue, Mono, TextInput, VerticalSteps } from '../../../../components/mist';
-import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../components/mist/pageNavigation';
 import { useMistSession } from '../runtime/auth';
 import { useNav } from '../nav';
 import { platformAdminApi, type PlatformAudit, type PlatformDefaults, type Invitation, type PlatformStaff } from '../runtime/platformAdmin';
@@ -73,11 +73,7 @@ export function PlatformSettingsPage(){
  },[parentRegisterGuard]);
  const guardSectionLeave=React.useCallback((proceed:()=>void)=>{
   defaultsUnsaved.guard(()=>{
-   for(let i=childGuardsRef.current.length-1;i>=0;i--){
-    const g=childGuardsRef.current[i]!;
-    if(!g.isActive||g.isActive()){g(proceed);return;}
-   }
-   proceed();
+   runPageNavigationGuards(childGuardsRef.current,proceed,()=>defaultsUnsaved.restore());
   });
  },[defaultsUnsaved]);
  const reload=React.useCallback(async(signal?:AbortSignal)=>{if(!allowed||section==='security'||section==='ai')return;const key=session.sessionKey;let activeSignal=signal;let localController:AbortController|null=null;if(!activeSignal){manualAbortRef.current?.abort();localController=new AbortController();manualAbortRef.current=localController;activeSignal=localController.signal;}const live=()=>mountedRef.current&&scope.current===key&&!activeSignal?.aborted;setLoading(true);setError('');try{
@@ -102,8 +98,8 @@ export function PlatformSettingsPage(){
    {section==='security'&&<FormSection title={uiText("当前平台账号安全")}><ChangePasswordRow/><LogoutAllRow/></FormSection>}
   </Card></PageNavigationGuardContext.Provider></div><Dialog open={!!target} onClose={()=>{if(!busyRef.current){setTarget(null);setModalError('');}}} tone={target?.status==='active'?'bad':'warn'} title={uiText(target?.status==='active'?'停用平台人员':'启用平台人员')} description={target?.status==='active'?ui`停用 ${target.displayName} 后，其平台访问将立即失效。`:ui`确认恢复 ${target?.displayName} 的平台管理权限？`} preserveDescription footer={<><Button disabled={busy} onClick={()=>{setTarget(null);setModalError('');}}>{uiText("取消")}</Button><Button variant={target?.status==='active'?'danger':'primary'} loading={busy} onClick={()=>void changeStaff()}>{uiText("确认")}</Button></>}>
   {modalError&&<Banner tone="bad" title={uiText(modalError)}/>}</Dialog>
- <Dialog open={creating} onClose={()=>{if(!busyRef.current){setCreating(false);setModalError('');}}} title={uiText("新增平台人员")} description={uiText("新账号具有平台管理员权限。")} footer={<><Button disabled={busy} onClick={()=>{setCreating(false);setModalError('');}}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!staffDraft.displayName.trim()||!staffDraft.email.trim()} title={!staffDraft.displayName.trim()||!staffDraft.email.trim()?uiText('请填写姓名和独立工作邮箱'):undefined} onClick={()=>void createStaff()}>{uiText("创建平台账号")}</Button></>}>
- {modalError&&<Banner tone="bad" title={uiText(modalError)}/>}<FormGrid cols={1}><Field label={uiText("姓名")} required><TextInput aria-label={uiText("平台人员姓名")} value={staffDraft.displayName} onChange={e=>setStaffDraft({...staffDraft,displayName:e.target.value})}/></Field><Field label={uiText("独立工作邮箱")} required><TextInput aria-label={uiText("平台人员邮箱")} type="email" value={staffDraft.email} onChange={e=>setStaffDraft({...staffDraft,email:e.target.value})}/></Field></FormGrid></Dialog>
+ <Dialog open={creating} onClose={()=>{if(!busyRef.current){setCreating(false);setModalError('');}}} title={uiText("新增平台人员")} description={uiText("新账号具有平台管理员权限。")} footer={<><Button disabled={busy} onClick={()=>{setCreating(false);setModalError('');}}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy||!staffDraft.displayName.trim()||!staffDraft.email.trim()} title={!staffDraft.displayName.trim()||!staffDraft.email.trim()?uiText('请填写姓名和独立工作邮箱'):undefined} onClick={()=>void createStaff()}>{uiText("创建平台账号")}</Button></>}>
+ {modalError&&<Banner tone="bad" title={uiText(modalError)}/>}<fieldset className="mist-form-lock" disabled={busy}><FormGrid cols={1}><Field label={uiText("姓名")} required><TextInput aria-label={uiText("平台人员姓名")} disabled={busy} value={staffDraft.displayName} onChange={e=>setStaffDraft({...staffDraft,displayName:e.target.value})}/></Field><Field label={uiText("独立工作邮箱")} required><TextInput aria-label={uiText("平台人员邮箱")} type="email" disabled={busy} value={staffDraft.email} onChange={e=>setStaffDraft({...staffDraft,email:e.target.value})}/></Field></FormGrid></fieldset></Dialog>
  <Dialog open={!!credentials} onClose={()=>setCredentials(null)} title={uiText("平台账号邀请")} description={uiText(credentials?.invitation.message)} footer={<Button onClick={()=>setCredentials(null)}>{uiText("关闭")}</Button>}><KeyValue items={[{label:'工作邮箱',value:credentials?.email??''},{label:'邮件状态',value:invitationStatusLabel(credentials?.invitation.status)}]}/></Dialog>
  {defaultsUnsaved.dialog}
  </MistPage>;

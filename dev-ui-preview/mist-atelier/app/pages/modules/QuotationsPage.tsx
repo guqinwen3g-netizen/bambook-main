@@ -121,7 +121,7 @@ const validRevision = (revision: unknown): number | undefined =>
 
 export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, history }: QuotationWorkbenchProps) {
   useInterfaceLanguage();
-  const { state, run, error, refresh, loading, saving, pending, uploadFile, downloadFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const { state, run, error, refresh, loading, saving, pending, pendingCreate, uploadFile, downloadFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const quoteScopeKey = `${session.sessionKey}:${activeWorkspace?.id || ''}`;
   const quoteScopeRef = React.useRef(quoteScopeKey);
   const scopeEpochRef = React.useRef(0);
@@ -272,7 +272,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     if (saving) return;
     if (!canConvert && convertState) setConvertState(null);
   }, [saving, canConvert, convertState, setConvertState]);
-  const locked = saving || !!pending;
+  const locked = saving || !!pending || !!pendingCreate;
   const pick = (q: MarketQuotation) => { setPicked(q.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, q.id, target, { keepScroll: true }); };
   const changeDomain = (value: QuoteDomain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: activeWorkspace?.id }); setStageFilter('all'); setPicked(null); };
   const act = async (work: () => Promise<unknown>) => {

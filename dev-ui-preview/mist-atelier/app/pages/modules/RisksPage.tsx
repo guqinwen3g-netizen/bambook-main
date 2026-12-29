@@ -54,7 +54,7 @@ export function openRiskSource(go: Go, kind: RiskSourceKind, id: string) {
 export function RisksPage() {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
-  const work = useMistWorkspace(), { state, error, refresh, loading, saving, pending } = work, session = useMistSession(), { go, route } = useNav();
+  const work = useMistWorkspace(), { state, error, refresh, loading, saving, pending, pendingCreate } = work, session = useMistSession(), { go, route } = useNav();
   const day = platformBusinessDate(businessNow());
   const risks = state?.platform?.risks ?? EMPTY_RISKS;
   const signals = React.useMemo(() => riskSignals(state, day), [state, day, locale, englishReady]);
@@ -109,7 +109,7 @@ export function RisksPage() {
   const canAll = session.hasPermission('risk:write'), canOrders = session.hasPermission('orders:write'), canCustomers = session.hasPermission('relations:write');
   const me = session.user?.displayName || '', meId = session.user?.id || '';
   const can = canAll || canOrders || canCustomers;
-  const locked = saving || !!pending;
+  const locked = saving || !!pending || !!pendingCreate;
   /** 处理权（与服务端同口径的前端提示；以服务端核验为准）：风险写权限不限来源，否则须是来源负责人且持对应岗位写权限。 */
   const handleReason = (kind: RiskSourceKind, id: string): string | false => {
     if (canAll) return false;

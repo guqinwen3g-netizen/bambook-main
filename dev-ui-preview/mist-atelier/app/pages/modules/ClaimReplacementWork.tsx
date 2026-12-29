@@ -16,6 +16,8 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
  const workspaceRevision=validRevision(workspaceCtx?.workspace?.revision);
  const scopeKey=JSON.stringify([workspaceId,claim.id]);
  const liveRef=React.useRef(true);
+ const canCreateRef=React.useRef(canCreate);
+ canCreateRef.current=canCreate;
  const scopeEpochRef=React.useRef(0);
  const activeScopeRef=React.useRef(scopeKey);
  const activeWorkspaceIdRef=React.useRef(workspaceId);
@@ -44,6 +46,12 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
   const epoch=scopeEpochRef.current;
   const scope=activeScopeRef.current;
   const submit=(cmd:MistCommand)=>{
+   if(!liveRef.current||scopeEpochRef.current!==epoch||activeScopeRef.current!==scope){
+    return Promise.reject(new Error('页面状态已切换，请重新打开后操作'));
+   }
+   if(!canCreateRef.current){
+    return Promise.reject(new Error('没有办理补发操作的权限'));
+   }
    const pending=openedRevision!==undefined?command(cmd,{expectedRevision:openedRevision}):command(cmd);
    return Promise.resolve(pending).then(result=>{
     if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope)noteReceiptRevision(result,openedRevision);

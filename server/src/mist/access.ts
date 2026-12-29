@@ -2672,6 +2672,82 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         ? { ...e, text: '确认寻样答复' }
         : e);
     }
+    if (next.market?.relations?.length) {
+      const hiddenSupplierRelationIds = new Set<string>();
+      const hiddenSupplierIds = new Set<string>();
+      const dualRelationIds = new Set<string>();
+      const filteredRelations: typeof next.market.relations = [];
+      for (const r of next.market.relations) {
+        const hasSupplier = Boolean(r.supplierId) || r.category === 'Supplier';
+        if (!hasSupplier) {
+          filteredRelations.push(r);
+          continue;
+        }
+        if (!r.customerId) {
+          hiddenSupplierRelationIds.add(r.id);
+          if (r.supplierId) hiddenSupplierIds.add(r.supplierId);
+          for (const mid of r.mergedRelationIds || []) hiddenSupplierRelationIds.add(mid);
+          continue;
+        }
+        dualRelationIds.add(r.id);
+        if (r.supplierId) hiddenSupplierIds.add(r.supplierId);
+        const origin = r.supplierRelationSource;
+        const src = origin?.relation;
+        if (src?.id) hiddenSupplierRelationIds.add(src.id);
+        for (const mid of src?.mergedRelationIds || []) hiddenSupplierRelationIds.add(mid);
+        const custAliases = new Set(origin?.customerAliases || []);
+        const srcAliases = new Set(src?.aliases || []);
+        const nextAliases = origin
+          ? (r.aliases || []).filter(a => custAliases.has(a) || (!srcAliases.has(a) && a !== origin.supplierName))
+          : (r.aliases || []);
+        const custFiles = new Set(origin?.customerFileIds || []);
+        const srcFiles = new Set(src?.fileIds || []);
+        const nextFileIds = origin
+          ? (r.fileIds || []).filter(fid => custFiles.has(fid) || !srcFiles.has(fid))
+          : (r.fileIds || []);
+        const custScreenings = new Set(origin?.customerScreeningIds || []);
+        const srcScreenings = new Set((src?.screenings || []).map(s => s.id));
+        const nextScreenings = origin && r.screenings
+          ? r.screenings.filter(s => custScreenings.has(s.id) || !srcScreenings.has(s.id))
+          : r.screenings;
+        const srcHoldKeys = new Set(src?.holdHistoryKeys || []);
+        let nextHoldHistory = r.holdHistory;
+        let nextHoldHistoryKeys = r.holdHistoryKeys;
+        if (origin && srcHoldKeys.size && Array.isArray(r.holdHistory) && Array.isArray(r.holdHistoryKeys) && r.holdHistory.length === r.holdHistoryKeys.length) {
+          const keptH: typeof r.holdHistory = [];
+          const keptK: string[] = [];
+          for (let idx = 0; idx < r.holdHistory.length; idx++) {
+            if (!srcHoldKeys.has(r.holdHistoryKeys[idx])) {
+              keptH.push(r.holdHistory[idx]);
+              keptK.push(r.holdHistoryKeys[idx]);
+            }
+          }
+          nextHoldHistory = keptH.length ? keptH : undefined;
+          nextHoldHistoryKeys = keptK.length ? keptK : undefined;
+        }
+        const { supplierRelationSource: _dropSrc, mergedRelationIds: _dropMerged, ...restRel } = r;
+        filteredRelations.push({
+          ...restRel,
+          supplierId: '',
+          aliases: nextAliases,
+          fileIds: nextFileIds,
+          ...(nextScreenings ? { screenings: nextScreenings } : {}),
+          ...(nextHoldHistory !== undefined ? { holdHistory: nextHoldHistory } : {}),
+          ...(nextHoldHistoryKeys !== undefined ? { holdHistoryKeys: nextHoldHistoryKeys } : {}),
+        });
+      }
+      next.market = { ...next.market, relations: filteredRelations };
+      if (next.events?.length && (hiddenSupplierRelationIds.size || hiddenSupplierIds.size || dualRelationIds.size)) {
+        next.events = next.events.filter(e => {
+          if (e.entityType !== 'relation') return true;
+          if (hiddenSupplierRelationIds.has(e.entityId) || hiddenSupplierIds.has(e.entityId)) return false;
+          if (dualRelationIds.has(e.entityId) && typeof e.text === 'string' && /^(?:关联供应商身份|撤销关联供应商身份)|拆出为独立供应商关系档案/.test(e.text)) {
+            return false;
+          }
+          return true;
+        });
+      }
+    }
   }
   // 供应商与公司收款账户脱敏：无开票写或凭证读写权限、或 Agent 身份时仅保留账号末 4 位并移除 SWIFT（同步覆盖付款申请冻结账户、公司银行账户/抬头及审批/提议快照）。
   const isAgentPrincipal = (actor as { actorKind?: unknown }).actorKind === 'agent';
@@ -2775,17 +2851,31 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     }
   }
   if (!supplierBankVisible) {
+    const supplierAccountNos = (state.market?.suppliers || [])
+      .flatMap(s => (s.bankAccounts || []).map(b => b.accountNo))
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    const supplierSwifts = (state.market?.suppliers || [])
+      .flatMap(s => (s.bankAccounts || []).map(b => b.swift))
+      .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
     if (next.market?.suppliers?.some(s => s.bankAccounts?.length)) {
       next.market = {
         ...next.market,
         suppliers: next.market.suppliers.map(s => s.bankAccounts?.length ? {
           ...s,
-          bankAccounts: s.bankAccounts.map(({ swift: _swift, ...bank }) => ({
+          bankAccounts: s.bankAccounts.map(({ swift: _swift, disableReason: _disableReason, ...bank }) => ({
             ...bank,
+            verification: '',
             accountNo: maskSupplierAccountNo(bank.accountNo),
           })),
         } : s),
       };
+    }
+    if (next.events?.some(ev => ev.entityType === 'supplier' && typeof ev.text === 'string' && ev.text.includes('收款账户'))) {
+      next.events = next.events.map(ev => {
+        if (ev.entityType !== 'supplier' || typeof ev.text !== 'string' || !ev.text.includes('收款账户')) return ev;
+        const stripped = ev.text.replace(/[;；]\s*(?:核实|原因)\s*[:：][\s\S]*$/, '');
+        return { ...ev, text: maskSupplierBankTextWithHints(stripped, supplierAccountNos, supplierSwifts) };
+      });
     }
     // 防御性脱敏边界：projectState 在 !vouchers:read 时已清空 payables，此处与 market.suppliers.bankAccounts 门禁保持严格对齐。
     if (next.payables?.requests?.some(r => r.payee || r.snapshot?.some(entry => typeof entry?.value === 'string' && (entry?.label === '收款账户' || AGENT_BANK_SNAPSHOT_LABEL_RE.test(entry?.label || '') || COMMAND_OUTPUT_BANK_GATE_RE.test(entry.value))))) {

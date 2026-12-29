@@ -15,7 +15,7 @@ import { aqlOutcome, assertConclusionMatches, fabricOutcome, normalizeAql, norma
 import { DOCUMENT_TYPES, isOwnDocumentType, POST_DEPARTURE_TYPES, type BillOfLadingDetails, type ShipmentDocumentType } from './mistDocumentTypes';
 import type { GeneratedDocRecord } from './mistGeneratedDocument';
 import { applyDocumentGeneration, type DocumentGenerationCommand } from './mistDocumentGeneration';
-import { applyStockOperation, autoIssueForDeparture, issueWarehouseShipment, positionWarehouseId, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockOperationPermission, stripWarehousePrefix, warehouseShipmentIssueBlocker, STOCK_OPERATION_COMMANDS, type StockCount, type StockOperationCommand, type StockTransfer } from './mistStockOperations';
+import { applyStockOperation, assertStockMovementCapacity, autoIssueForDeparture, issueWarehouseShipment, positionWarehouseId, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockOperationPermission, stripWarehousePrefix, warehouseShipmentIssueBlocker, STOCK_OPERATION_COMMANDS, type StockCount, type StockOperationCommand, type StockTransfer } from './mistStockOperations';
 import { applyQcDispositionCommand, qcConcessionReleases, type QcDisposition, type QcDispositionCommand } from './mistQcDisposition';
 import { activeProductionIntake, applyProductionIntake, type ProductionIntakeCommand, type ProductionIntakeRound, type ProductionObservation } from './mistProductionIntake';
 import {garmentMaterialFingerprint,assertGarmentMaterial,assertGarmentProcurement,garmentFinishedPurchaseProblem,garmentDeliveryQuantityProblem,normalizeInternalSupply,materialDeliveryRequired,isFabricStageMaterial,isFabricIntermediateProcessing,isFabricStageSource,prepareMaterialDelivery,confirmMaterialDelivery,assertMaterialSender,assertMaterialReturnReversal,materialIssueReturnTotals,type MaterialDeliveryLink,type MistMaterialKind,type InternalFabricContext} from './mistInternalFabric';
@@ -3220,6 +3220,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const stockName = p.destination === 'warehouse' && quantity > 0
                 ? (purchase.kind === 'processing' && !intermediate ? get(root.orderLines, purchase.lineId, '订单条目').name : purchase.description)
                 : '';
+            if (p.destination === 'warehouse' && quantity > 0) assertStockMovementCapacity(root);
             const id = ctx.id();
             f.receipts.push({ id, purchaseId: purchase.id, ...(factoryTransferId ? { factoryTransferId } : {}), quantity, rejected, destination: p.destination, location, date, evidence, fileIds, actor: ctx.actorName, createdAt: ctx.now, ...(materialDelivery ? { materialDelivery } : {}) });
             purchase.received = sum([purchase.received, quantity]);
@@ -3369,6 +3370,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if(stock.sourceKind==='claimReturn')fail('退回隔离库存仅可按案件实际处置，不能通用出库、退回或移位');
             if (!['issue', 'return', 'move'].includes(p.kind))
                 fail('库存操作无效');
+            if (p.kind !== 'return') assertStockMovementCapacity(root);
             // A move takes the whole position unless a partial quantity is given.
             let quantity = p.kind === 'move' ? (p.quantity === undefined || p.quantity === null || p.quantity === '' ? 0 : qty(p.quantity)) : qty(p.quantity);
             const location = text(p.location, '实际地点'), person = text(p.person, '接收/交付方'), note = text(p.note, '交接依据');

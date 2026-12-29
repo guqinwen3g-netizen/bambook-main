@@ -271,6 +271,20 @@ function matchesUploadAccept(file: File, accept?: string): boolean {
   });
 }
 
+function isNodeDisabledByFieldset(el: HTMLElement | null): boolean {
+  if (!el) return false;
+  try { if (el.matches(':disabled')) return true; } catch { /* ignore */ }
+  let cur: HTMLElement | null = el.parentElement;
+  while (cur) {
+    if (cur.tagName === 'FIELDSET' && (cur as HTMLFieldSetElement).disabled) {
+      const firstLegend = Array.from(cur.children).find(child => child.tagName === 'LEGEND');
+      if (!firstLegend || !firstLegend.contains(el)) return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 /** 上传区：点击或拖拽。onFiles 拿到 File[]。 */
 export function UploadZone({ title = '拖拽文件到这里，或点击上传', hint, accept, multiple = true, ariaLabel, disabled = false, onFiles }: { title?: React.ReactNode; hint?: React.ReactNode; accept?: string; multiple?: boolean; ariaLabel?: string; disabled?: boolean; onFiles: (files: File[]) => void }) {
   const ref = React.useRef<HTMLInputElement>(null);
@@ -280,8 +294,10 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
   const normalizedAccept = acceptTokens.length ? acceptTokens.join(',') : undefined;
   const titleText = plainText(title).trim();
   const label = ariaLabel ? uiText(ariaLabel) : (titleText ? uiText(titleText) : uiText('上传文件'));
+  const isDisabled = () => disabled || isNodeDisabledByFieldset(ref.current);
   React.useEffect(() => { if (disabled) setOver(false); }, [disabled]);
   const acceptFiles = (picked: File[]) => {
+    if (isDisabled()) return;
     const filtered = picked.filter(file => matchesUploadAccept(file, normalizedAccept));
     setDropRejected(filtered.length < picked.length);
     const next = multiple ? filtered : filtered.slice(0, 1);
@@ -290,16 +306,16 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
   return (
     <>
       <div className="mist-upload" data-over={!disabled && over || undefined} data-disabled={disabled || undefined} role="button" tabIndex={disabled ? -1 : 0} aria-disabled={disabled || undefined} aria-label={label}
-        onClick={e => { if (disabled || e.target === ref.current) return; e.preventDefault(); ref.current?.click(); }} onKeyDown={e => { if (disabled) return; if (e.key === 'Enter' || e.key === ' ') { if (e.key === ' ') e.preventDefault(); ref.current?.click(); } }}
-        onDragOver={e => { e.preventDefault(); if (!disabled) setOver(true); }} onDragLeave={e => { if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return; setOver(false); }}
+        onClick={e => { if (isDisabled() || e.target === ref.current) return; e.preventDefault(); ref.current?.click(); }} onKeyDown={e => { if (isDisabled()) return; if (e.key === 'Enter' || e.key === ' ') { if (e.key === ' ') e.preventDefault(); ref.current?.click(); } }}
+        onDragOver={e => { e.preventDefault(); if (!isDisabled()) setOver(true); }} onDragLeave={e => { if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return; setOver(false); }}
         onDrop={e => {
           e.preventDefault();
           setOver(false);
-          if (disabled) return;
+          if (isDisabled()) return;
           acceptFiles(Array.from(e.dataTransfer.files));
         }}>
         <Icon icon={UploadCloud} size="lg" /><b>{uiText(title)}</b>{hint && <span>{uiText(hint)}</span>}
-        <input ref={ref} type="file" hidden disabled={disabled} accept={normalizedAccept} multiple={multiple} onClick={e => e.stopPropagation()} onChange={e => { if (disabled) { e.currentTarget.value = ''; return; } const picked = Array.from(e.target.files || []); try { acceptFiles(picked); } finally { e.currentTarget.value = ''; } }} />
+        <input ref={ref} type="file" hidden disabled={disabled} accept={normalizedAccept} multiple={multiple} onClick={e => e.stopPropagation()} onChange={e => { if (isDisabled()) { e.currentTarget.value = ''; return; } const picked = Array.from(e.target.files || []); try { acceptFiles(picked); } finally { e.currentTarget.value = ''; } }} />
       </div>
       {dropRejected && <span className="mist-field-hint" role="alert" style={{ display: 'block', marginTop: 6, color: 'var(--mist-bad-ink)' }}>{uiText('此文件类型暂不支持')}</span>}
     </>

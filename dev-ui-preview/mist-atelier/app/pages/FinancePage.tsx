@@ -10,7 +10,7 @@ import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePe
 import React from 'react';
 import { ArrowRight, Banknote, Download, Landmark, Link2, Sparkles, Upload } from 'lucide-react';
 import { Banner, Button, Card, CardFooter, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Facts, Field, FormGrid, KeyValue, MistPage, Mono, PageHeader, Pagination, Pill, SearchField, Segmented, Select, sortTableRows, SummaryBar, Tabs, TextInput, Tile, useToast, type Column, type DataTableSort } from '../../../../components/mist';
-import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../components/mist/pageNavigation';
 import type { MistCommand, MistInvoice, MistReceipt, MistAllocation, MistOrder, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { isOverdueMistInvoice, isActiveMistInvoice, isRecognizedMistInvoice, isPendingFinanceMistInvoice, mistFinanceCommandPermission, mistPaymentReverseBlock, mistReceiptSettledMinor } from '../../../../server/src/shared/mistWorkspacePure';
 import { fmt } from '../data';
@@ -705,11 +705,13 @@ export function FinancePage() {
   }, [parentRegisterGuard]);
   const guardAreaLeave = React.useCallback((proceed: () => void) => {
     const runChildGuards = () => {
-      for (let i = childGuardsRef.current.length - 1; i >= 0; i--) {
-        const g = childGuardsRef.current[i]!;
-        if (!g.isActive || g.isActive()) { g(proceed); return; }
-      }
-      proceed();
+      runPageNavigationGuards(childGuardsRef.current, proceed, () => {
+        reversalUnsaved.restore();
+        fundingUnsaved.restore();
+        importUnsaved.restore();
+        paymentUnsaved.restore();
+        receiptUnsaved.restore();
+      });
     };
     receiptUnsaved.guard(() =>
       paymentUnsaved.guard(() =>

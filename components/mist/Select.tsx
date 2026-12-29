@@ -11,6 +11,20 @@ type SelectProps = React.SelectHTMLAttributes<HTMLSelectElement> & {
   placeholder?: string;
 };
 
+function isSelectDisabledByFieldset(el: HTMLSelectElement | null): boolean {
+  if (!el) return false;
+  try { if (el.matches(':disabled')) return true; } catch { /* ignore */ }
+  let cur: HTMLElement | null = el.parentElement;
+  while (cur) {
+    if (cur.tagName === 'FIELDSET' && (cur as HTMLFieldSetElement).disabled) {
+      const firstLegend = Array.from(cur.children).find(child => child.tagName === 'LEGEND');
+      if (!firstLegend || !firstLegend.contains(el)) return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 /** Keep the real select for form semantics while presenting its options in Mist. */
 export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function Select({ icon, options, placeholder, disabled, onPointerDown, onPointerMove, onPointerCancel, onMouseDown, onClick, onKeyDown, onChange, ...rest }, forwardedRef) {
   const trigger = React.useRef<HTMLSelectElement>(null), menu = React.useRef<HTMLDivElement>(null);
@@ -30,10 +44,12 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
   const currentValue = rest.value !== undefined ? String(rest.value) : uncontrolledValue;
   const selectedItem = items.find(item => item.value === currentValue) ?? items[0];
   const isPlaceholder = Boolean(placeholder && selectedItem?.value === '');
-  const close = (restore = true) => { setOpen(false); search.current = ''; if (restore) trigger.current?.focus(); };
-  const show = () => { if (disabled || !items.length) return; setActive(Math.max(0, trigger.current?.selectedIndex ?? 0)); setOpen(true); };
+  const isEffectivelyDisabled = () => Boolean(disabled || isSelectDisabledByFieldset(trigger.current));
+  const close = (restore = true) => { setOpen(false); search.current = ''; if (restore && !isEffectivelyDisabled()) trigger.current?.focus(); };
+  const show = () => { if (isEffectivelyDisabled() || !items.length) return; setActive(Math.max(0, trigger.current?.selectedIndex ?? 0)); setOpen(true); };
   const move = (index: number) => { setActive(index); const item = menu.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[index]; item?.focus(); item?.scrollIntoView?.({ block: 'nearest' }); };
   const choose = (index: number) => {
+    if (isEffectivelyDisabled()) { close(false); return; }
     const select = trigger.current, value = items[index]?.value;
     if (!select || value === undefined) return;
     if (rest.value === undefined) setUncontrolledValue(value);
@@ -50,7 +66,22 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
   const wasOpenRef = React.useRef(false);
   const safeActive = items.length ? Math.min(Math.max(active, 0), items.length - 1) : 0;
   React.useEffect(() => () => window.clearTimeout(searchTimer.current), []);
-  React.useEffect(() => { if (disabled) setOpen(false); }, [disabled]);
+  React.useEffect(() => { if (disabled || isSelectDisabledByFieldset(trigger.current)) setOpen(false); }, [disabled]);
+  React.useEffect(() => {
+    if (!open) return;
+    const fieldset = trigger.current?.closest('fieldset');
+    if (!fieldset || typeof MutationObserver === 'undefined') return;
+    if (isSelectDisabledByFieldset(trigger.current)) { setOpen(false); return; }
+    const observer = new MutationObserver(() => {
+      if (isSelectDisabledByFieldset(trigger.current)) setOpen(false);
+    });
+    let cur: HTMLElement | null = trigger.current?.parentElement ?? null;
+    while (cur) {
+      if (cur.tagName === 'FIELDSET') observer.observe(cur, { attributes: true, attributeFilter: ['disabled'] });
+      cur = cur.parentElement;
+    }
+    return () => observer.disconnect();
+  }, [open]);
   React.useEffect(() => {
     if (!open || items.length) return;
     const restore = Boolean(
@@ -124,7 +155,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
       onChange={event => { if (rest.value === undefined) setUncontrolledValue(event.target.value); onChange?.(event); }}
       onPointerDown={event => {
         onPointerDown?.(event);
-        if (event.defaultPrevented || disabled || event.button !== 0) return;
+        if (event.defaultPrevented || isEffectivelyDisabled() || event.button !== 0) return;
         pointerStartRef.current = { x: event.clientX, y: event.clientY, pointerType: event.pointerType || 'mouse', moved: false };
         if (event.pointerType !== 'touch') {
           event.preventDefault();
@@ -149,7 +180,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
         const start = pointerStartRef.current;
         pointerStartRef.current = null;
         event.preventDefault();
-        if (disabled || start?.moved) return;
+        if (isEffectivelyDisabled() || start?.moved) return;
         if (start?.pointerType === 'touch') {
           trigger.current?.focus();
           open ? close() : show();
@@ -157,7 +188,7 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
           open ? close() : show();
         }
       }}
-      onKeyDown={event => { onKeyDown?.(event); if (!event.defaultPrevented && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) { event.preventDefault(); show(); } }}>
+      onKeyDown={event => { onKeyDown?.(event); if (!event.defaultPrevented && !isEffectivelyDisabled() && ['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(event.key)) { event.preventDefault(); show(); } }}>
       {items.map((item, index) => <option key={`${item.value}:${index}`} value={item.value}>{item.label}</option>)}
     </select>
     <Icon icon={ChevronDown} size="xs" />

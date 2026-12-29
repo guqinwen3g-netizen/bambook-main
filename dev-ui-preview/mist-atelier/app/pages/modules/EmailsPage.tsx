@@ -7,7 +7,7 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../.
 import React from 'react';
 import { AlertTriangle, Archive, ArchiveRestore, CalendarPlus, Download, Forward, Inbox, KeyRound, Link2, Mail, MailOpen, Paperclip, PenLine, Plus, Reply, ReplyAll, RotateCcw, SearchCheck, SearchX, Send, Settings2, Sparkles, Star, Trash2, Unlink, Upload, X } from 'lucide-react';
 import { Banner, Button, Card, Checkbox, DataTable, Dialog, Drawer, Dropdown, EmptyState, Facts, Field, FormGrid, MistPage, PageHeader, Pill, SearchField, Select, TextArea, TextInput, TextLink, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
-import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { EMAIL_LINK_LABEL, fillEmailTemplate, emailAddresses, emailLinkTarget, emailSendEffectiveStatus, emailSendRecipients, emailSendRetryTargets, type EmailRecipientStatus, type EmailAccount, type EmailAccountInput, type EmailDraft, type EmailDraftInput, type EmailLink, type EmailLinkKind, type EmailMessage, type EmailSend, type EmailSendStatus } from '../../../../../server/src/shared/mistEmail';
 import { useMistWorkspace, type MistMailAction, type MistMailResult } from '../../runtime/workspace';
@@ -189,11 +189,7 @@ export function EmailsPage() {
     };
   }, [parentRegisterGuard]);
   const guardChildLeave = React.useCallback((proceed: () => void) => {
-    for (let i = childGuardsRef.current.length - 1; i >= 0; i--) {
-      const g = childGuardsRef.current[i]!;
-      if (!g.isActive || g.isActive()) { g(proceed); return; }
-    }
-    proceed();
+    runPageNavigationGuards(childGuardsRef.current, proceed);
   }, []);
   const openCompose = (next: Compose) => {
     const runOpen = () => {

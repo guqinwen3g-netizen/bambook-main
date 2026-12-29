@@ -7,7 +7,7 @@ import {OrderProductThumb} from './OrderProductThumb';
 import React from 'react';
 import { ArrowRight, BadgeCheck, CalendarClock, ChevronDown, ChevronUp, Factory, FileText, Handshake, Package, Pencil, Ship, Wallet } from 'lucide-react';
 import { BackLink, Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Donut, Drawer, EmptyState, Field, FlowSteps, FormGrid, KeyValue, Meter, MistPage, Mono, ObjectCell, PageHeader, Pill, Select, SummaryBar, TextArea, TextInput, Thumb, UploadZone, useToast } from '../../../../components/mist';
-import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../components/mist/pageNavigation';
 import { View } from '../../../../types';
 import { canOpenCompanyAdmin } from '../routeAccess';
 import type { MistOrder, MistOrderLine } from '../../../../server/src/shared/mistWorkspace';
@@ -103,7 +103,7 @@ function OrderContractDialog({order,open,submit=false,onClose,onBusyChange}:{ord
  React.useEffect(()=>{openEpochRef.current+=1;lock.current=false;setBusy(false);if(open){const nextContract=structuredClone(order.governance?.changeDraft?.contract||order.governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract);const nextReason=order.governance?.changeDraft?.reason||'';source.current=orderContractSource(order,w.state?.orderLines||[]);savedRevisionRef.current=null;setContract(nextContract);setReason(nextReason);setInitialSnapshot(stableJson({contract:nextContract,reason:nextReason}));setFailure('');setSaved(false);unsaved.restore();}else{savedRevisionRef.current=null;setInitialSnapshot(null);}},[open,order.id,unsaved.restore]);
  const domesticOrder=isDomesticOrder(order);
  const requiredFields=orderContractRequiredFields(contract,order.tradeScope),submitting=submit&&!order.governance?.changeDraft&&order.governance?.status!=='approved',missing=submitting?missingOrderSubmissionFields(contract,!!order.replacementSource,order.tradeScope):[];
- const disabled=busy||!canWriteOrders||w.loading||w.saving||!!w.pending||orderLocked(order)||order.governance?.status==='pending'||order.governance?.changeDraft?.status==='pending';
+ const disabled=busy||!canWriteOrders||w.loading||w.saving||!!w.pending||!!w.pendingCreate||orderLocked(order)||order.governance?.status==='pending'||order.governance?.changeDraft?.status==='pending';
  const requestClose=()=>{if(!busy)unsaved.guard(onClose);};
  const save=async()=>{
   if(lock.current||disabled||!active.current||!openRef.current||!canWriteRef.current)return;
@@ -315,7 +315,7 @@ export function OrderDetailPage() {
   const presentedError=React.useContext(MistPresentedErrorContext);
   const density = useDevice('density');
   const { go, route } = useNav(), toast = useToast();
-  const workspace=useMistWorkspace(),{ state, loading, error, run, refresh, saving, pending, recover } = workspace;
+  const workspace=useMistWorkspace(),{ state, loading, error, run, refresh, saving, pending, pendingCreate, recover } = workspace;
   usePendingRecoveryClaim(!!pending);
   const session = useOptionalMistSession(),members=workspaceMembers(workspace.workspace,state,session?.user);
   const canWriteOrders=!!session?.hasPermission('orders:write');
@@ -408,11 +408,7 @@ export function OrderDetailPage() {
     };
   }, [parentRegisterGuard]);
   const guardChildLeave = React.useCallback((proceed: () => void) => {
-    for (let i = childGuardsRef.current.length - 1; i >= 0; i--) {
-      const g = childGuardsRef.current[i]!;
-      if (!g.isActive || g.isActive()) { g(proceed); return; }
-    }
-    proceed();
+    runPageNavigationGuards(childGuardsRef.current, proceed);
   }, []);
   const inFlight=working||saving;
   // Page-level failures go to the shell's bottom-right card; dialog failures stay inside their dialog.
@@ -420,7 +416,7 @@ export function OrderDetailPage() {
   React.useEffect(()=>{if(inFlight)return;if(!canWriteOrders){discardRevisionRef.current=undefined;setSealPick(null);setEditOpen(false);setEditInitialSnapshot(null);if(!contractBusy){setContractOpen(false);setContractSubmit(false);}setLineEditorId(null);setDiscardOpen(false);}},[inFlight,contractBusy,canWriteOrders]);
   React.useEffect(()=>{if(inFlight)return;if(!governance?.changeDraft){discardRevisionRef.current=undefined;setDiscardOpen(false);}},[inFlight,!!governance?.changeDraft]);
   React.useEffect(()=>{if(inFlight)return;if(!canIssueDomesticInvoice){domesticInvoiceRevisionRef.current=undefined;setDomesticInvoiceOpen(false);}},[inFlight,canIssueDomesticInvoice]);
-  const busy=working||loading||saving||!!pending;
+  const busy=working||loading||saving||!!pending||!!pendingCreate;
   const requestEditClose = () => { if (!inFlight) editUnsaved.guard(closeEdit); };
   React.useEffect(() => { setLineId(route.orderLineId ?? null); setFailure(''); }, [route.id, route.orderLineId]);
   React.useEffect(()=>{setLineEditorId(null);},[scope,lineId]);
@@ -910,7 +906,7 @@ export function OrderDetailPage() {
       {canReadDocumentCenter && shipments.length ? shipments.map(shipment => <Button key={shipment.id} block onClick={() => go('document-center', undefined, { section: shipment.id })}>{uiText("出运单据 ")}{shipment.code}</Button>) : null}
     </Dialog>
     <Dialog open={!!sealPick} onClose={requestSealClose} title={uiText(sealPick ? ORDER_DOCUMENT_LABEL[sealPick.kind].zh : '生成单据')} width={520}
-      footer={<><Button disabled={inFlight} onClick={requestSealClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !!sealPick?.sealId && !sealPick.reason.trim()} data-ai-sensitive="true" onClick={() => { const pick = sealPick!; void generateDocument(pick.kind, pick.sealId ? { sealId: pick.sealId, sealReason: pick.reason.trim() } : undefined, pick.revision, () => { sealUnsaved.release(); setSealPick(null); }); }}>{uiText('生成')}</Button></>}>
+      footer={<><Button disabled={inFlight} onClick={requestSealClose}>{uiText(pending || pendingCreate ? '关闭' : '取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !!sealPick?.sealId && !sealPick.reason.trim()} data-ai-sensitive="true" onClick={() => { const pick = sealPick!; void generateDocument(pick.kind, pick.sealId ? { sealId: pick.sealId, sealReason: pick.reason.trim() } : undefined, pick.revision, () => { sealUnsaved.release(); setSealPick(null); }); }}>{uiText('生成')}</Button></>}>
       {failure && sealPick && <Banner tone="bad" title={uiText('未能生成')} preserveText>{uiText(failure)}</Banner>}
       {sealPick && <FormGrid cols={1}>
         <Field label={uiText('加盖印章')}><Select aria-label={uiText('加盖印章')} value={sealPick.sealId} disabled={busy} options={[{ value: '', label: uiText('不盖章'), preserveLabel: true }, ...seals.map(seal => ({ value: seal.id, label: `${seal.name} · ${uiText(SEAL_KIND_LABEL[seal.kind])}`, preserveLabel: true }))]} onChange={e => setSealPick({ ...sealPick, sealId: e.target.value })} /></Field>
@@ -918,8 +914,8 @@ export function OrderDetailPage() {
       </FormGrid>}
     </Dialog>
     {sealUnsaved.dialog}
-    <Dialog open={editOpen} onClose={requestEditClose} title={uiText("编辑订单")} footer={<><Button onClick={requestEditClose} disabled={inFlight}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy||approvalPending} onClick={saveHeader}>{uiText("保存")}</Button></>}>
-      {failure && <Banner tone="bad" title={uiText("保存失败")} preserveText>{uiText(failure)}</Banner>}<FormGrid><Field label={uiText("季节")}><OptionInput ariaLabel="季节" disabled={inFlight} options={seasonOptions(Number(businessDate(businessNow()).slice(0, 4)), state?.market?.seasons)} value={edit.season} onChange={season => setEdit(value => ({ ...value, season }))} /></Field><Field label={uiText("下单日期")}><TextInput aria-label={uiText("下单日期")} type="date" disabled={inFlight} value={edit.orderDate} onChange={event => setEdit(value => ({ ...value, orderDate: event.target.value }))} /></Field><Field label={uiText("交期")}><TextInput type="date" disabled={inFlight} value={safeBusinessDate(edit.due)} onChange={event => setEdit(value => ({ ...value, due: event.target.value }))} /></Field><Field label={uiText("负责人")}><Select aria-label={uiText("负责人")} value={edit.ownerId} disabled={inFlight||!canChangeOwner} onChange={event => setEdit(value => ({ ...value, ownerId: event.target.value }))} options={memberSelectOptions(members, { current: { id: order.ownerId, name: order.owner } })} /></Field>{approved&&<Field label={uiText("实质变更原因")} full><TextArea disabled={inFlight} value={edit.reason} onChange={event=>setEdit(value=>({...value,reason:event.target.value}))}/></Field>}</FormGrid>
+    <Dialog open={editOpen} onClose={requestEditClose} title={uiText("编辑订单")} footer={<><Button onClick={requestEditClose} disabled={inFlight}>{uiText(pending || pendingCreate ? "关闭" : "取消")}</Button><Button variant="primary" loading={busy} disabled={busy||approvalPending} onClick={saveHeader}>{uiText("保存")}</Button></>}>
+      {failure && <Banner tone="bad" title={uiText("保存失败")} preserveText>{uiText(failure)}</Banner>}<fieldset className="mist-form-lock" disabled={busy||approvalPending}><FormGrid><Field label={uiText("季节")}><OptionInput ariaLabel="季节" disabled={busy||approvalPending} options={seasonOptions(Number(businessDate(businessNow()).slice(0, 4)), state?.market?.seasons)} value={edit.season} onChange={season => setEdit(value => ({ ...value, season }))} /></Field><Field label={uiText("下单日期")}><TextInput aria-label={uiText("下单日期")} type="date" disabled={busy||approvalPending} value={edit.orderDate} onChange={event => setEdit(value => ({ ...value, orderDate: event.target.value }))} /></Field><Field label={uiText("交期")}><TextInput type="date" disabled={busy||approvalPending} value={safeBusinessDate(edit.due)} onChange={event => setEdit(value => ({ ...value, due: event.target.value }))} /></Field><Field label={uiText("负责人")}><Select aria-label={uiText("负责人")} value={edit.ownerId} disabled={busy||approvalPending||!canChangeOwner} onChange={event => setEdit(value => ({ ...value, ownerId: event.target.value }))} options={memberSelectOptions(members, { current: { id: order.ownerId, name: order.owner } })} /></Field>{approved&&<Field label={uiText("实质变更原因")} full><TextArea disabled={busy||approvalPending} value={edit.reason} onChange={event=>setEdit(value=>({...value,reason:event.target.value}))}/></Field>}</FormGrid></fieldset>
     </Dialog>
     {editUnsaved.dialog}
     <Dialog open={!!selectedRound} onClose={()=>setReviewRoundId(null)} title={uiText("主单审批提交快照")}>{selectedRound&&<><KeyValue items={[{label:'合同',value:selectedRound.snapshot.contract.poNumber||selectedRound.snapshot.contract.internalPurpose},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'接收团队 / 负责人',value:selectedRound.snapshot.contract.receiver}]:[]),...(selectedRound.snapshot.orderDate?[{label:'下单日期',value:selectedRound.snapshot.orderDate}]:[]),{label:'交期',value:orderDueSummary(selectedRound.snapshot,selectedRound.snapshot.lines)},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'交接约定',value:selectedRound.snapshot.contract.paymentNote}]:replacement?[{label:'客户收款',value:uiText('无需收款')}]:[{label:'付款条件',value:(selectedRound.snapshot.contract.paymentMethod==='OTHER'?uiText('其他'):selectedRound.snapshot.contract.paymentMethod)+' · '+selectedRound.snapshot.contract.paymentNote},...(selectedRound.snapshot.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:selectedRound.snapshot.contract.preShipmentPercent==null?uiText('待核对'):selectedRound.snapshot.contract.preShipmentPercent+'%'}]:[])]),{label:'实际审批人',value:selectedRound.decidedName||selectedRound.decidedBy||uiText('待决定')},...selectedRound.snapshot.lines.map(line=>{const unitLabel=uiUnit(line.unit);return {label:line.style+' · '+line.name,preserveLabel:true,value:`${line.qty}${unitLabel?` ${unitLabel}`:''} × ${line.price} ${selectedRound.snapshot.currency}${line.due?` · ${uiText('交期')} ${line.due}`:''}${line.note?` · ${line.note}`:''}${order.type==='garment'?` · ${garmentFulfillmentLabel(line)} · ${uiText('CMT 包含')}${isEn?': ':'：'}${cmtIncludedLabel(line)}`:''}`};})]}/>{selectedRound.snapshot.contract.confirmationFileIds.map(id=>{const file=state?.files.find(f=>f.id===id);return file?<div className="mist-file-row" key={id}><FileName file={file} files={selectedRound.snapshot.contract.confirmationFileIds.map(x=>state?.files.find(f=>f.id===x))}/><Button variant="quiet" onClick={()=>void workspace.downloadFile(file).catch(error=>setFailure(error.message))}>{uiText("下载")}</Button></div>:null;})}{!!selectedRound.snapshot.contract.confirmationEmailIds?.length&&<div className="mist-section"><span className="mist-field-label">{uiText("已关联确认邮件")}</span><ConfirmationEmailList state={state} ids={selectedRound.snapshot.contract.confirmationEmailIds} onOpenEmail={canReadEmails?id=>{setReviewRoundId(null);go('emails',id);}:undefined}/></div>}</>}</Dialog>

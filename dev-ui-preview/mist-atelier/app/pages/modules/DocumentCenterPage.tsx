@@ -81,7 +81,7 @@ export function DocumentCenterPage() {
   const englishReady = isEnglishCatalogueLoaded();
   const attachExecRef = React.useRef<RecordAttachmentRun | null>(null);
   const presentedError = React.useContext(MistPresentedErrorContext);
-  const { state, run, error, refresh, loading, saving, pending, downloadFile, readFile, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const { state, run, error, refresh, loading, saving, pending, pendingCreate, downloadFile, readFile, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const attachFiles = useRecordAttachment((command, options) =>
     attachExecRef.current ? attachExecRef.current(command, options) : run(command, options),
   );
@@ -209,7 +209,7 @@ export function DocumentCenterPage() {
     }
   }, [route.id]);
   React.useEffect(() => { if (!can && !dialogSubmittingRef.current) setDialog(null); }, [can, saving]);
-  const f = state?.fulfillment, locked = saving || !!pending;
+  const f = state?.fulfillment, locked = saving || !!pending || !!pendingCreate;
 
   const { familyCountByKey, shipmentById, orderById, orderCodeById, conditionalDueOrderIds, conditionalDueOrderIdSet, fixedDueOrderIds } = React.useMemo(() => {
     const familyCount = new Map<string, number>();

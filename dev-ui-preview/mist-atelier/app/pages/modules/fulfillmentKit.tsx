@@ -10,7 +10,7 @@ import type { MistState, MistFile, MistCommand } from '../../../../../server/src
 import type { FulfillmentCustoms, FulfillmentDocument, FulfillmentSource, FulfillmentSampleSource, FulfillmentSample, FulfillmentShipment, FulfillmentStock, StockRoll } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentBranchCode, fulfillmentPositions, fulfillmentSourceLabel, fulfillmentSourceObjectTitle } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
-import { useOptionalMistSession } from '../../runtime/auth';
+import * as mistAuth from '../../runtime/auth';
 import { useUploadRecoveryClaim } from '../../runtime/errorPresentation';
 import { Nav, useNav } from '../../nav';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
@@ -95,9 +95,19 @@ export function parseSource(s: MistState, value: string): Exclude<FulfillmentSou
         return { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId, productionId: p.id };
 } throw new Error('请重新选择本公司的准确来源'); }
 export function sourceValue(source: FulfillmentSource) { return source.kind === 'version' ? 'version:' + source.versionId : source.kind === 'orderLine' ? source.productionId ? 'production:' + source.productionId : 'line:' + source.lineId : 'manual'; }
+function useSafeOptionalMistSession() {
+  if (Object.prototype.hasOwnProperty.call(mistAuth, 'useOptionalMistSession')) {
+    return mistAuth.useOptionalMistSession();
+  }
+  if (Object.prototype.hasOwnProperty.call(mistAuth, 'useMistSession')) {
+    return mistAuth.useMistSession();
+  }
+  return null;
+}
+
 export function SourceLink({ source,sampleId }: {
     source: FulfillmentSampleSource;sampleId?:string;
-}) { const { state } = useMistWorkspace(), { go } = useNav(), session = useOptionalMistSession(); if (!state)
+}) { const { state } = useMistWorkspace(), { go } = useNav(), session = useSafeOptionalMistSession(); if (!state)
     return null; if (source.kind === 'manual') return <span>{source.description}</span>;
   const targetView = source.kind === 'orderLine' ? View.Orders : View.Development;
   const canOpen = !session?.canAccessView || session.canAccessView(targetView);
@@ -252,7 +262,7 @@ export function RecordFiles({ ids, onAttach, onPrint }: {
     onPrint?: (file: MistFile) => void;
 }) {
   useInterfaceLanguage();
-  const { state, downloadFile, pending, saving } = useMistWorkspace();
+  const { state, downloadFile, pending, pendingCreate, saving } = useMistWorkspace();
   const { failure, setFailure, busy, staged, owned, add, verify } = useRecordFileUpload(ids, onAttach);
   const unavailable = state ? [...new Set(ids)].filter(id => !state.files.some(file => file.id === id)).length : 0;
   return <div className="mist-section">
@@ -260,17 +270,18 @@ export function RecordFiles({ ids, onAttach, onPrint }: {
     {failure && !owned && <FailureNotice title={"附件未完成保存"} detail={failure} />}
     {unavailable > 0 && <Pill tone="neutral">{ui`${unavailable}份附件不可读`}</Pill>}
     {ids.map(id => { const f = state?.files.find(f => f.id === id); return f ? <div className="mist-row" key={id}><FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /><TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>{onPrint&&f.mimeType==='application/pdf'&&<TextLink aria-label={ui`打印 ${f.name}`} onClick={()=>onPrint(f)}>{uiText("打印")}</TextLink>}</div> : null; })}
-    {onAttach && <UploadZone disabled={busy || saving || (!!pending && !owned)} onFiles={files => { if (!busy && !saving && (!pending || owned)) void add(files); }}/>}
-    {!!staged.length && <Button disabled={busy || saving || !!pending || !onAttach} onClick={() => void add([])}>{uiText("重试关联已上传附件")}</Button>}
+    {onAttach && <UploadZone disabled={busy || saving || !!pendingCreate || (!!pending && !owned)} onFiles={files => { if (!busy && !saving && !pendingCreate && (!pending || owned)) void add(files); }}/>}
+    {!!staged.length && <Button disabled={busy || saving || !!pending || !!pendingCreate || !onAttach} onClick={() => void add([])}>{uiText("重试关联已上传附件")}</Button>}
   </div>;
 }
 /** 表单草稿附件：上传新文件或移除，变化只写回草稿 ids，随表单一并提交。 */
 export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上传报价单、邮件截图等原始凭据', max = 20 }: { ids: string[]; onChange: (ids: string[]) => void; onBusyChange?: (busy: boolean) => void; disabled?: boolean; hint?: string; max?: number }) {
     useInterfaceLanguage();
-    const { state, workspace, uploadFile, downloadFile } = useMistWorkspace();
+    const { state, workspace, uploadFile, downloadFile, saving, pending, pendingCreate } = useMistWorkspace();
+    const session = useSafeOptionalMistSession();
     const nav = React.useContext(Nav);
     const routeKey = nav ? JSON.stringify(nav.route) : '';
-    const scopeKey = `${workspace?.id ?? ''}:${routeKey}`;
+    const scopeKey = `${session?.sessionKey ?? ''}\0${session?.user?.id ?? ''}\0${workspace?.id ?? ''}:${routeKey}`;
     const scopeKeyRef = React.useRef(scopeKey);
     const mountedRef = React.useRef(true);
     const busyRef = React.useRef(false);
@@ -300,11 +311,15 @@ export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上�
       onBusyChangeRef.current?.(false);
     }, [scopeKey]);
     const isCurrent = (epoch: number) => mountedRef.current && opEpochRef.current === epoch;
+    const lockedByWorkspace = Boolean(saving || pending || pendingCreate);
+    const zoneDisabled = Boolean(disabled || lockedByWorkspace);
+    const removeDisabled = Boolean(disabled || busy || lockedByWorkspace);
     const add = async (files: File[]) => {
       if (busyRef.current) {
         if (mountedRef.current) setFailure(UPLOADING_WAIT_MSG);
         return;
       }
+      if (zoneDisabled) return;
       if (idsRef.current.length + files.length > max) { setFailure(`附件不得超过 ${max} 个`); return; }
       const epoch = opEpochRef.current;
       busyRef.current = true;
@@ -333,8 +348,8 @@ export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上�
       }
     };
     return <div className="mist-col" style={{ gap: 6 }}>{failure && <FailureNotice title={"附件未上传"} detail={failure} />}
-        {ids.map(id => { const f = state?.files.find(file => file.id === id); return <div className="mist-row" key={id}>{f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /> : <span>{uiText("附件已不可见")}</span>}{f && <TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>}{!disabled && !busy && <TextLink onClick={() => onChange(idsRef.current.filter(x => x !== id))}>{uiText("移除")}</TextLink>}</div>; })}
-        {!disabled && <UploadZone hint={uiText(busy ? '正在上传…' : hint)} onFiles={files => void add(files)} />}</div>;
+        {ids.map(id => { const f = state?.files.find(file => file.id === id); return <div className="mist-row" key={id}>{f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /> : <span>{uiText("附件已不可见")}</span>}{f && <TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>}{!removeDisabled && <TextLink onClick={() => onChange(idsRef.current.filter(x => x !== id))}>{uiText("移除")}</TextLink>}</div>; })}
+        {!disabled && <UploadZone disabled={zoneDisabled} hint={uiText(busy ? '正在上传…' : hint)} onFiles={files => { if (!zoneDisabled) void add(files); }} />}</div>;
 }
 const CUSTOMS_EVENT_STATUS: Record<string, string> = {
   draft: '报关资料已保存',

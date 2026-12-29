@@ -824,7 +824,9 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
     setBusy(false);
     setError('');
   }, [scopeKey]);
-  const disabled = busy || uploading || saving || !!pending || !canRelease;
+  const hasPending = Boolean(pending || pendingCreate);
+  const formLocked = busy || saving || hasPending || !canRelease;
+  const disabled = formLocked || uploading;
   React.useEffect(() => {
     onBusyChange?.(busy || uploading);
     return () => { onBusyChange?.(false); };
@@ -871,12 +873,12 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
     }
   };
   return <><Dialog open title={uiText('登记客户接受数量差异')} onClose={requestClose} width={640}
-    footer={<><Button disabled={busy || uploading} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={disabled} data-ai-sensitive="true" onClick={() => void submit()}>{uiText('保存')}</Button></>}>
+    footer={<><Button disabled={busy || uploading} onClick={requestClose}>{uiText(hasPending ? '关闭' : '取消')}</Button><Button variant="primary" loading={busy} disabled={disabled} data-ai-sensitive="true" onClick={() => void submit()}>{uiText('保存')}</Button></>}>
     <div className="mist-col" style={{ gap: 12 }}>
       {error && <Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(error)}</Banner>}
       <FormGrid>
         <Field label={uiText('客户明确接受最终数量的依据')} required full>
-          <TextArea rows={4} aria-label={uiText('客户明确接受最终数量的依据')} value={note} disabled={busy || saving || !!pending} onChange={e => { setNote(e.target.value); setError(''); }} />
+          <TextArea rows={4} aria-label={uiText('客户明确接受最终数量的依据')} value={note} disabled={formLocked} onChange={e => { setNote(e.target.value); setError(''); }} />
         </Field>
         <Field label={uiText('附件')} full>
           <DraftFiles
@@ -884,7 +886,7 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
             ids={fileIds}
             onChange={ids => { if (mountedRef.current && activeScopeRef.current === scopeKey) setFileIds(ids); }}
             onBusyChange={next => { if (mountedRef.current && activeScopeRef.current === scopeKey) setUploading(next); }}
-            disabled={busy || saving || !!pending}
+            disabled={formLocked}
           />
         </Field>
       </FormGrid>

@@ -9,20 +9,27 @@ type Props = { value: string; onChange: (value: string) => void; options: TradeO
 /** 常用选项下拉；非 strict 时末项「其他（手动填写）」展开输入框。列表外的已有值保留显示，不会被清空。 */
 export function OptionInput({ value, onChange, options, ariaLabel, strict = false, disabled, readOnly, placeholder = '请选择', customPlaceholder, multiline }: Props) {
   const current = value ?? '', known = options.some(option => option.value === current);
+  const customEditingRef = React.useRef(false);
   const [typing, setTyping] = React.useState(!strict && !!current && !known);
-  React.useEffect(() => { if (known) setTyping(false); else if (!strict && current) setTyping(true); }, [known, current, strict]);
+  React.useEffect(() => {
+    if (known) {
+      if (!customEditingRef.current) setTyping(false);
+    } else if (!strict && current) {
+      setTyping(true);
+    }
+  }, [known, current, strict]);
   const locked = disabled || readOnly;
   const list = strict ? withCurrent(options, current) : [...options, { value: CUSTOM, label: '其他（手动填写）' }];
   return <span className="mist-col" style={{ gap: 6 }}>
     <Select aria-label={uiText(ariaLabel)} placeholder={uiText(placeholder)} disabled={locked} options={list}
       value={typing ? CUSTOM : known || strict ? current : ''}
       onChange={event => {
-        if (event.target.value === CUSTOM) { setTyping(true); onChange(known ? '' : current); return; }
-        setTyping(false); onChange(event.target.value);
+        if (event.target.value === CUSTOM) { customEditingRef.current = true; setTyping(true); onChange(known ? '' : current); return; }
+        customEditingRef.current = false; setTyping(false); onChange(event.target.value);
       }} />
     {typing && (multiline
-      ? <TextArea aria-label={ui`${ariaLabel}（手动填写）`} placeholder={customPlaceholder ? uiText(customPlaceholder) : undefined} value={current} disabled={disabled} readOnly={readOnly} onChange={event => onChange(event.target.value)} />
-      : <TextInput aria-label={ui`${ariaLabel}（手动填写）`} placeholder={customPlaceholder ? uiText(customPlaceholder) : undefined} value={current} disabled={disabled} readOnly={readOnly} onChange={event => onChange(event.target.value)} />)}
+      ? <TextArea aria-label={ui`${ariaLabel}（手动填写）`} placeholder={customPlaceholder ? uiText(customPlaceholder) : undefined} value={current} disabled={disabled} readOnly={readOnly} onFocus={() => { customEditingRef.current = true; }} onBlur={() => { customEditingRef.current = false; if (known) setTyping(false); }} onChange={event => { customEditingRef.current = true; onChange(event.target.value); }} />
+      : <TextInput aria-label={ui`${ariaLabel}（手动填写）`} placeholder={customPlaceholder ? uiText(customPlaceholder) : undefined} value={current} disabled={disabled} readOnly={readOnly} onFocus={() => { customEditingRef.current = true; }} onBlur={() => { customEditingRef.current = false; if (known) setTyping(false); }} onChange={event => { customEditingRef.current = true; onChange(event.target.value); }} />)}
   </span>;
 }
 

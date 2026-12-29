@@ -917,12 +917,26 @@ function isNumericInputControl(control: HTMLInputElement): boolean {
   return mode === 'decimal' || mode === 'numeric';
 }
 
+function isDisabledByFieldset(el: HTMLElement): boolean {
+  try { if (el.matches(':disabled')) return true; } catch { /* ignore */ }
+  let cur: HTMLElement | null = el.parentElement;
+  while (cur) {
+    if (cur.tagName === 'FIELDSET' && (cur as HTMLFieldSetElement).disabled) {
+      const firstLegend = Array.from(cur.children).find(child => child.tagName === 'LEGEND');
+      if (!firstLegend || !firstLegend.contains(el)) return true;
+    }
+    cur = cur.parentElement;
+  }
+  return false;
+}
+
 function isControlUnavailable(el: HTMLElement): boolean {
   return (el as HTMLButtonElement).disabled === true
     || (el as HTMLInputElement).readOnly === true
     || el.getAttribute('aria-disabled') === 'true'
     || el.getAttribute('aria-readonly') === 'true'
-    || el.hasAttribute('data-disabled');
+    || el.hasAttribute('data-disabled')
+    || isDisabledByFieldset(el);
 }
 
 function applyRoleToggleValue(el: HTMLElement, value: string): boolean {
@@ -1513,7 +1527,8 @@ function isElementVisibleInDoc(el: HTMLElement | null): el is HTMLElement {
 function isOptionDisabled(opt: HTMLElement): boolean {
   return (opt as HTMLButtonElement).disabled === true
     || opt.getAttribute('aria-disabled') === 'true'
-    || opt.hasAttribute('data-disabled');
+    || opt.hasAttribute('data-disabled')
+    || isDisabledByFieldset(opt);
 }
 
 const COMBOBOX_OVERLAY_EXCLUDE = '.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float';

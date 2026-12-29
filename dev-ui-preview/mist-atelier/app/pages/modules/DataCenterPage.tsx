@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight, Building2, Database, Download, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
 import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Button, Card, CardBody, CardHeader, DataTable, EmptyState, MistPage, Mono, PageHeader, Pagination, Pill, StatCard, StatGrid, Switch, Tabs, useToast } from '../../../../../components/mist';
-import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import { isOpeningInvoice } from '../../../../../server/src/shared/mistOpeningBalance';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { mistImportPermission, type MistImportKind } from '../../../../../server/src/shared/mistImport';
@@ -168,14 +168,7 @@ export function DataCenterPage() {
     };
   }, [parentNavGuard]);
   const guardChildLeave = React.useCallback((proceed: () => void) => {
-    for (let i = childGuardsRef.current.length - 1; i >= 0; i--) {
-      const entry = childGuardsRef.current[i]!;
-      if (entry.active && (entry.guard.isActive ? entry.guard.isActive() : true)) {
-        entry.guard(() => { if (entry.active) proceed(); });
-        return;
-      }
-    }
-    proceed();
+    runPageNavigationGuards(childGuardsRef.current, proceed);
   }, []);
   const [tab, setTab] = React.useState<'overview' | 'import'>(() => w.route.section === 'import' ? 'import' : 'overview');
   React.useEffect(() => {

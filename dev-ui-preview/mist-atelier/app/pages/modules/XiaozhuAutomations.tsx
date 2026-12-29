@@ -374,10 +374,14 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
             )}
           </Banner>
         )}
-        <Field label={uiText('什么时候')} required><Select aria-label={uiText('触发条件')} disabled={!!pendingHere} value={draft.trigger} options={TRIGGERS.map(t => ({ value: t.value, label: uiText(t.label) }))} onChange={e => pick(e.target.value as Trigger)} /></Field>
-        {timed(draft.trigger) && <Field label={uiText('每天几点')} required><TextInput aria-label={uiText('每天几点')} disabled={!!pendingHere} type="time" value={draft.time} onChange={e => setDraft({ ...draft, time: e.target.value })} /></Field>}
-        <Field label={uiText('规则名称')} required><TextInput aria-label={uiText('规则名称')} disabled={!!pendingHere} value={draft.name} maxLength={40} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
-        <Field label={uiText('要做什么')} required><TextArea aria-label={uiText('规则要做什么')} disabled={!!pendingHere} rows={3} maxLength={2000} value={draft.instructions} onChange={e => setDraft({ ...draft, instructions: e.target.value })} /></Field>
+        <fieldset className="mist-form-lock" disabled={busy || !!pendingHere}>
+          <div className="mist-col">
+            <Field label={uiText('什么时候')} required><Select aria-label={uiText('触发条件')} disabled={busy || !!pendingHere} value={draft.trigger} options={TRIGGERS.map(t => ({ value: t.value, label: uiText(t.label) }))} onChange={e => pick(e.target.value as Trigger)} /></Field>
+            {timed(draft.trigger) && <Field label={uiText('每天几点')} required><TextInput aria-label={uiText('每天几点')} disabled={busy || !!pendingHere} type="time" value={draft.time} onChange={e => setDraft({ ...draft, time: e.target.value })} /></Field>}
+            <Field label={uiText('规则名称')} required><TextInput aria-label={uiText('规则名称')} disabled={busy || !!pendingHere} value={draft.name} maxLength={40} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
+            <Field label={uiText('要做什么')} required><TextArea aria-label={uiText('规则要做什么')} disabled={busy || !!pendingHere} rows={3} maxLength={2000} value={draft.instructions} onChange={e => setDraft({ ...draft, instructions: e.target.value })} /></Field>
+          </div>
+        </fieldset>
         <div className="mist-row" style={{ flexWrap: 'wrap' }}><span className="mist-spacer" /><Button disabled={busy||!!pendingHere} onClick={() => unsaved.guard(() => { unsaved.release(); setDraft(null); setDraftBase(null); setEditing(null); setEditConflict(false); })}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || !draft.name.trim() || !draft.instructions.trim() || (!pendingHere && timeMissing)} data-ai-sensitive="true" onClick={() => void (editing ? update() : create())}>{uiText(pendingHere?'用原请求重试':editing?'保存':'开启')}</Button></div>
       </div>}
       {loading && !rules && !readError && <LoadingRows label="正在读取自动规则" rows={3} />}

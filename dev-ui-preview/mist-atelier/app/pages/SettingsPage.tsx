@@ -6,7 +6,7 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../s
 import React from 'react';
 import { Bell, Bot, Briefcase, History, Landmark, Laptop, ScrollText, ShieldCheck, Stamp, Users, UsersRound } from 'lucide-react';
 import { Banner, Button, Card, DataTable, Dialog, EmptyState, Field, FormGrid, FormSection, MistPage, PageHeader, Pagination, Select, SettingRow, Skeleton, Switch, TextInput, VerticalSteps, useToast } from '../../../../components/mist';
-import { PageNavigationGuardContext } from '../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../components/mist/pageNavigation';
 import type { MistCommand, MistSettings } from '../../../../server/src/shared/mistWorkspace';
 import { View } from '../../../../types';
 import { useMistSession } from '../runtime/auth';
@@ -197,26 +197,32 @@ export function SettingsPage() {
     local && { id: 'local', label: '本机设置', icon: Laptop },
   ].filter(Boolean)) as Array<{ id: CompanySection; label: string; icon: typeof Users; guideKey?: string; guideLabel?: string }>;
   const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
-  const activeGuardsRef = React.useRef<Array<{ guard: ((proceed: () => void) => void) & { isActive?: () => boolean }; onConfirmedLeave?: () => void }>>([]);
+  const activeGuardsRef = React.useRef<Array<{ guard: PageNavigationGuard; onConfirmedLeave?: () => void }>>([]);
   const unregisterParentRef = React.useRef<(() => void) | null>(null);
   const bypassParentOnceRef = React.useRef(false);
   const pendingLeaveRef = React.useRef<(() => void) | null>(null);
+  const pendingCancelRef = React.useRef<(() => void) | null>(null);
   const [leaveDialogOpen, setLeaveDialogOpen] = React.useState(false);
   const [profileResetKey, setProfileResetKey] = React.useState(0);
   const hasActiveChildGuard = React.useCallback(
     () => activeGuardsRef.current.some(entry => (entry.guard.isActive ? entry.guard.isActive() : true)),
     [],
   );
-  const aggregatedGuard = React.useMemo(() => {
-    const fn = ((proceed: () => void) => {
+  const aggregatedGuard = React.useMemo<PageNavigationGuard>(() => {
+    const fn = ((proceed: () => void, onCancel?: () => void) => {
       if (bypassParentOnceRef.current || !hasActiveChildGuard()) {
         proceed();
         return;
       }
       pendingLeaveRef.current = proceed;
+      pendingCancelRef.current = onCancel ?? null;
       setLeaveDialogOpen(true);
-    }) as ((proceed: () => void) => void) & { isActive?: () => boolean };
+    }) as PageNavigationGuard;
     fn.isActive = () => !bypassParentOnceRef.current && hasActiveChildGuard();
+    fn.restore = () => {
+      bypassParentOnceRef.current = false;
+      for (const entry of activeGuardsRef.current) entry.guard.restore?.();
+    };
     return fn;
   }, [hasActiveChildGuard]);
   const syncParentGuard = React.useCallback(() => {
@@ -228,6 +234,7 @@ export function SettingsPage() {
       unregisterParentRef.current();
       unregisterParentRef.current = null;
       pendingLeaveRef.current = null;
+      pendingCancelRef.current = null;
       setLeaveDialogOpen(false);
     }
   }, [parentRegisterGuard, aggregatedGuard]);
@@ -247,12 +254,16 @@ export function SettingsPage() {
     };
   }, [parentRegisterGuard, aggregatedGuard]);
   const stayLeave = React.useCallback(() => {
+    const cancel = pendingCancelRef.current;
     pendingLeaveRef.current = null;
+    pendingCancelRef.current = null;
     setLeaveDialogOpen(false);
+    cancel?.();
   }, []);
   const confirmLeave = React.useCallback(() => {
     const proceed = pendingLeaveRef.current;
     pendingLeaveRef.current = null;
+    pendingCancelRef.current = null;
     setLeaveDialogOpen(false);
     const leaves = new Set<() => void>();
     for (const entry of activeGuardsRef.current) {
@@ -266,7 +277,7 @@ export function SettingsPage() {
       bypassParentOnceRef.current = false;
     }
   }, []);
-  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void) => (guard: ((proceed: () => void) => void) & { isActive?: () => boolean }) => {
+  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void) => (guard: PageNavigationGuard) => {
     const entry = { guard, onConfirmedLeave };
     activeGuardsRef.current.push(entry);
     syncParentGuard();

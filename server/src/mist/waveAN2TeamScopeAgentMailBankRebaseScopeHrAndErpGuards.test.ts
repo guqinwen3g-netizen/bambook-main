@@ -480,9 +480,10 @@ describe('Wave AN2 — teamScope isolation, agent mail/bank ceilings, bankCharge
       for (const uid of ['owner', 'other', 'u-a', 'u-b', 'leader']) {
         db.companyMembers.push({ companyId: COMPANY_ID, userId: uid, status: 'active' });
       }
+      db.departments.push({ id: 'dept-a', companyId: COMPANY_ID, parentId: null, headId: null, status: 'active' });
       db.teams.push(
-        { id: 'team-a', name: '面料组 A', companyId: COMPANY_ID },
-        { id: 'team-c', name: '服装组 C', companyId: COMPANY_ID },
+        { id: 'team-a', name: '面料组 A', companyId: COMPANY_ID, departmentId: 'dept-a' },
+        { id: 'team-c', name: '服装组 C', companyId: COMPANY_ID, departmentId: 'dept-a' },
       );
       db.teamMembers.push({ companyId: COMPANY_ID, teamId: 'team-a', userId: 'u-a', status: 'active' });
       files = new MistPrivateFiles(root);
@@ -499,7 +500,7 @@ describe('Wave AN2 — teamScope isolation, agent mail/bank ceilings, bankCharge
     });
 
     it('AN2-01 & AN2-02: scoped teamScopes/previewTeamScope/teamScope.save stay strictly within scope, and agent email analysis/review is blocked with 403', async () => {
-      const scopedHr: any = { ...testActor('u-a'), roles: ['sales'], companyId: COMPANY_ID };
+      const scopedHr: any = { ...testActor('u-a'), roles: ['sales'], departmentIds: ['dept-a'], companyId: COMPANY_ID };
       const owner: any = { ...testActor('owner'), companyId: COMPANY_ID };
       const cur = () => db.workspaces.get(wid)!;
       cur().state.teamScopes = [{

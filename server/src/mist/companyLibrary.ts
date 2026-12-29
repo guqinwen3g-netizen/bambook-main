@@ -57,10 +57,62 @@ export function applyRoster(state: MistState, roster: CompanyRosterEntry[]) {
 }
 
 /** 本公司在用的人事小组（小组经部门归属公司）；非公司库（本机演示）没有人事小组。 */
-export async function companyTeams(db: any, companyId: string | null | undefined): Promise<Array<{ id: string; name: string }>> {
+export async function companyTeams(db: any, companyId: string | null | undefined): Promise<Array<{ id: string; name: string; departmentId?: string | null }>> {
   if (!companyId || typeof db.team?.findMany !== 'function') return [];
-  const rows: any[] = await db.team.findMany({ where: { deletedAt: null, status: 'active', department: { companyId } }, select: { id: true, name: true }, orderBy: { createdAt: 'asc' }, take: 2000 });
-  return rows.map(row => ({ id: row.id, name: row.name }));
+  const rows: any[] = await db.team.findMany({ where: { deletedAt: null, status: 'active', department: { companyId } }, select: { id: true, name: true, departmentId: true }, orderBy: { createdAt: 'asc' }, take: 2000 });
+  return rows.map(row => ({ id: row.id, name: row.name, ...(row.departmentId !== undefined ? { departmentId: row.departmentId } : {}) }));
+}
+
+export function isGlobalOrgAdmin(actor: TokenPayload): boolean {
+  if (companyWideActor(actor)) return true;
+  if (actor.roles?.some(role => role === 'owner' || role === 'admin' || (role as string) === SYSTEM_ROLE_IDS.SUPER_ADMIN || (role as string) === SYSTEM_ROLE_IDS.ADMIN)) return true;
+  return hasScope(actor, 'users:admin' as any) || Boolean(actor.permissions?.includes('*'));
+}
+
+export async function managedDepartmentIds(db: any, companyId: string, actor: TokenPayload): Promise<Set<string>> {
+  const allowed = new Set(
+    (actor.departmentIds ?? []).filter(
+      (d): d is string => typeof d === 'string' && d.trim().length > 0 && d.trim() !== 'company',
+    ),
+  );
+  if (typeof db.department?.findMany !== 'function') return allowed;
+  const rows: Array<{ id: string; parentId: string | null; headId?: string | null }> = await db.department.findMany({
+    where: { companyId, status: 'active' },
+    select: { id: true, parentId: true, headId: true },
+    take: 2000,
+  });
+  for (const d of rows) {
+    if (d.headId && d.headId === actor.userId) allowed.add(d.id);
+  }
+  if (allowed.size === 0) return allowed;
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const d of rows) {
+      if (d.parentId && allowed.has(d.parentId) && !allowed.has(d.id)) {
+        allowed.add(d.id);
+        grew = true;
+      }
+    }
+  }
+  return allowed;
+}
+
+export async function scopedCompanyTeams(
+  db: any,
+  companyId: string | null | undefined,
+  actor: TokenPayload,
+  dataScope?: MistDataScope,
+): Promise<{ all: Array<{ id: string; name: string }>; allowed: Array<{ id: string; name: string }> }> {
+  const rows = await companyTeams(db, companyId);
+  const all = rows.map(({ id, name }) => ({ id, name }));
+  if (!companyId || !dataScope || isGlobalOrgAdmin(actor)) {
+    return { all, allowed: all };
+  }
+  const allowedDepts = await managedDepartmentIds(db, companyId, actor);
+  const allowed = rows
+    .filter(row => Boolean(row.departmentId && allowedDepts.has(row.departmentId)))
+    .map(({ id, name }) => ({ id, name }));
+  return { all, allowed };
 }
 
 /** Own active groups only; used for view metadata even by company-wide roles. */

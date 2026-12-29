@@ -5,7 +5,7 @@ import {businessNow} from '../../runtime/businessClock';
 import React from 'react';
 import {Calculator, Download, ArrowLeft} from 'lucide-react';
 import {Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Field, FormGrid, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Pagination, SearchField, Select, Tabs, TextArea, TextInput, Toolbar, useToast, type Column} from '../../../../../components/mist';
-import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import {calculatePlatformPricing, platformBusinessDate, type PlatformPricing} from '../../../../../server/src/shared/mistPlatform';
 import {applicablePricingParams, commissionDiffers, markupBelowStandard, pricingParamsText} from '../../../../../server/src/shared/mistPricingParams';
 import {FX_DEVIATION_THRESHOLD, fxPeriodRateFor} from '../../../../../server/src/shared/mistFxRates';
@@ -264,11 +264,7 @@ export function PricingPage(){
   };
  },[parentRegisterGuard]);
  const guardChildLeave=React.useCallback((proceed:()=>void)=>{
-  for(let i=childGuardsRef.current.length-1;i>=0;i--){
-   const g=childGuardsRef.current[i]!;
-   if(!g.isActive||g.isActive()){g(proceed);return;}
-  }
-  proceed();
+  runPageNavigationGuards(childGuardsRef.current,proceed);
  },[]);
  const navigate=(next:Tab)=>{
   if(next===tab)return;

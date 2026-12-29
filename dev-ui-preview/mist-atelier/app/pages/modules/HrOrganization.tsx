@@ -5,7 +5,7 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interf
 import React from 'react';
 import { Building2, Plus, RefreshCw, UserPlus, Users } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, MistPage, PageHeader, Pagination, Pill, Select, sortTableRows, Tabs, TextArea, TextInput, Toolbar, useToast, type Column, type DataTableSort, TextLink } from '../../../../../components/mist';
-import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { EmployeeFile } from './EmployeeFile';
 import { useMistSession } from '../../runtime/auth';
@@ -396,11 +396,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     };
   }, [parentRegisterGuard]);
   const guardEmployeeLeave = React.useCallback((proceed: () => void) => {
-    for (let i = employeeGuardsRef.current.length - 1; i >= 0; i--) {
-      const g = employeeGuardsRef.current[i]!;
-      if (!g.isActive || g.isActive()) { g(proceed); return; }
-    }
-    proceed();
+    runPageNavigationGuards(employeeGuardsRef.current, proceed);
   }, []);
   const selectOpen = React.useCallback((next: Open) => {
     if (open?.kind === 'person' && (next?.kind !== 'person' || next.id !== open.id)) {

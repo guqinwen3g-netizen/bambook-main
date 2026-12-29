@@ -43,9 +43,12 @@ export function authenticatedEventStream(options: {
       const response = await fetch(snapshot.url, { headers: { ...snapshot.headers, Accept: 'text/event-stream' },
         credentials: snapshot.headers.Authorization ? 'omit' : 'include', signal });
       if (connectTimer) { clearTimeout(connectTimer); connectTimer = undefined; }
-      if (!current()) return;
-      if (response.status === 401 || response.status === 403) { terminal = true; return; }
-      if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) throw new Error('Event stream unavailable');
+      if (!current()) { void response.body?.cancel().catch(() => {}); return; }
+      if (response.status === 401 || response.status === 403) { terminal = true; void response.body?.cancel().catch(() => {}); return; }
+      if (!response.ok || !response.body || !response.headers.get('content-type')?.includes('text/event-stream')) {
+        void response.body?.cancel().catch(() => {});
+        throw new Error('Event stream unavailable');
+      }
       delay = 1000;
       options.onOpen?.();
       const reader = response.body.getReader(), decoder = new TextDecoder();
@@ -121,7 +124,13 @@ export function authenticatedEventStream(options: {
   const changed = () => {
     if (disposed) return;
     const next = safeSnapshot();
-    if (!next || next.identity === identity) return;
+    if (!next) {
+      cancel();
+      ++generation;
+      identity = '';
+      return;
+    }
+    if (next.identity === identity) return;
     cancel(); ++generation; delay = 1000; void connect();
   };
   void connect();

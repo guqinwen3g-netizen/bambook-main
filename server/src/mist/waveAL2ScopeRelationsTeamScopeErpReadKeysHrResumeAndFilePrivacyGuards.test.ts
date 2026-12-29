@@ -260,6 +260,7 @@ describe('Wave AL2 — scoped relations:admin/teamScope/company-governance guard
     const mgrActor = (): any => ({
       ...testActor('u-a'),
       roles: [],
+      departmentIds: ['dept-a'],
       companyId: COMPANY_ID,
       authorizationLoaded: true,
     });
@@ -276,9 +277,10 @@ describe('Wave AL2 — scoped relations:admin/teamScope/company-governance guard
       }
       db.accounts.set('u-a', { displayName: 'Alice' });
       db.accounts.set('u-b', { displayName: 'Bob' });
+      db.departments.push({ id: 'dept-a', companyId: COMPANY_ID, parentId: null, headId: null, status: 'active' });
       db.teams.push(
-        { id: 'team-a', name: 'A 组', companyId: COMPANY_ID },
-        { id: 'team-c', name: 'C 组', companyId: COMPANY_ID },
+        { id: 'team-a', name: 'A 组', companyId: COMPANY_ID, departmentId: 'dept-a' },
+        { id: 'team-c', name: 'C 组', companyId: COMPANY_ID, departmentId: 'dept-a' },
       );
       db.teamMembers.push({ teamId: 'team-a', userId: 'u-a' });
       files = new MistPrivateFiles(root);

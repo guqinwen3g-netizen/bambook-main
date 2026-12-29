@@ -181,7 +181,7 @@ const unitSuffix = (unit?: string | null) => {
 export function InventoryPage() {
   useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
-  const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), editor = useEditor(), nav = useNav(), { route, go } = nav;
+  const { state, workspace, run, error, refresh, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), editor = useEditor(), nav = useNav(), { route, go } = nav;
   const curWorkspaceId = workspace?.id ?? '';
   const curAuthKey = `${session.sessionKey || ''}\0${session.user?.id || ''}`;
   const scopeKey = `${curWorkspaceId}\0${curAuthKey}`;
@@ -406,6 +406,8 @@ export function InventoryPage() {
     const isColdHydrate = prev.workspaceId === '' && curWorkspaceId !== '' && prev.authKey === curAuthKey;
     prevScopeRef.current = { workspaceId: curWorkspaceId, authKey: curAuthKey };
     if (isColdHydrate) return;
+    dialogPermRef.current = null;
+    setDialogPerm(null);
     setDialog(null);
     editor.open(null);
     setCatalog(false);
@@ -545,7 +547,7 @@ export function InventoryPage() {
   const transfersFilterKey = JSON.stringify([domain, sourceMode, route.section ?? '', warehouseFilter, hasClaim, session.sessionKey ?? '', workspace?.id ?? '']);
   const transfersPagination = useTablePagination(inTransitTransfers.length, transfersFilterKey, PAGE_SIZE);
   const pagedInTransitTransfers = React.useMemo(() => inTransitTransfers.slice(transfersPagination.start, transfersPagination.end), [inTransitTransfers, transfersPagination.start, transfersPagination.end]);
-  const locked = !state || saving || !!pending;
+  const locked = !state || saving || !!pending || !!pendingCreate;
   const canCost = session.hasPermission('procurement:write') || session.hasPermission('reports:admin');
 
   const warehouseSpec = (row?: ClaimInventoryWarehouse): ModuleEditorSpec => {
@@ -727,7 +729,7 @@ export function InventoryPage() {
   const receivedQtyInvalid = !!sourceGoods && sourceGoods.receivedQuantity !== undefined && (typeof sourceGoods.receivedQuantity !== 'number' || !Number.isFinite(sourceGoods.receivedQuantity) || sourceGoods.receivedQuantity < 0);
   const receivedQty = !sourceGoods || receivedQtyInvalid ? undefined : (sourceGoods.receivedQuantity === undefined ? 0 : sourceGoods.receivedQuantity);
   const receivingBlocked = locked || !sourceGoods || terminal || invalidSource || receivedQtyInvalid || receivedQty === undefined || receivedQty >= sourceGoods.quantity || !f?.warehouses.some(row => row.id === f.returnReceipts.find(rt => rt.id === sourceGoods.returnReceiptId)?.warehouseId && row.active);
-  const receivingReason = !sourceGoods ? '请先选择退货条目' : terminal ? '来源案件已结束' : receivedQtyInvalid || receivedQty === undefined ? '已收数量资料无效，请刷新核对' : receivedQty >= sourceGoods.quantity ? '本条目已全部收货' : locked ? (saving || !!pending ? '正在保存' : '库存资料尚未读取') : receivingBlocked ? '退货单仓库未启用' : '';
+  const receivingReason = !sourceGoods ? '请先选择退货条目' : terminal ? '来源案件已结束' : receivedQtyInvalid || receivedQty === undefined ? '已收数量资料无效，请刷新核对' : receivedQty >= sourceGoods.quantity ? '本条目已全部收货' : locked ? (saving || !!pending || !!pendingCreate ? '正在保存' : '库存资料尚未读取') : receivingBlocked ? '退货单仓库未启用' : '';
 
   const routeTarget = route.section ? { section: route.section } : receipt ? { section: 'claim:' + receipt.claimId } : undefined;
   const pick = (stock: FulfillmentStock) => {

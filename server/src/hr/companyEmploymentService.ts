@@ -445,12 +445,12 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             },
           });
         }
-        if (ending || departmentChanged) {
+        if (ending || suspending || departmentChanged) {
           leftTeams = (await tx.teamMember.updateMany({
             where: {
               userId: input.userId,
               leftAt: null,
-              team: { department: { companyId }, ...(ending || !nextDepartment ? {} : { departmentId: { not: nextDepartment } }) },
+              team: { department: { companyId }, ...(ending || suspending || !nextDepartment ? {} : { departmentId: { not: nextDepartment } }) },
             },
             data: { leftAt: new Date() },
           })).count;

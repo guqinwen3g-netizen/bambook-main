@@ -362,7 +362,7 @@ function supplierReadRecord(row:any){
     bankAccounts:row.bankAccounts.map((account:any)=>{
       if(!account||typeof account!=='object')return account;
       const historical=account.state==='replaced'||account.state==='disabled';
-      const {swift,accountNo,...rest}=account;
+      const {swift,accountNo,verification:_verification,disableReason:_disableReason,...rest}=account;
       if(historical){
         return{...rest,accountNo:typeof accountNo==='string'&&accountNo.trim()?'****':''};
       }

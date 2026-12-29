@@ -21,7 +21,7 @@ import {developmentCharged,developmentDomain,developmentInitiator,developmentIni
 import { getAuthHeaders } from '../../../../services/authHeaders';
 import { Archive, ArrowRight, Building2, CircleCheck, ClipboardList, Clock, Download, Ellipsis, FileCheck, FileText, History, Layers, Shirt, PackageCheck, Paperclip, Pencil, Plus, ShieldCheck, Trash2, Users, X } from 'lucide-react';
 import { Avatar, BackLink, Banner, Button, Card, CardFooter, CardHeader, Checkbox, ChoiceCards, Dialog, EmptyState, Field, FormGrid, IconButton, IdentityHeader, KeyValue, MeasurementTable, MistPage, Mono, ObjectStage, Pill, RelatedList, Select, Stepper, SummaryNumbers, TextArea, TextInput, TextLink, Thumb, Timeline, UploadZone, useToast, type StepState } from '../../../../components/mist';
-import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../components/mist/pageNavigation';
+import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../components/mist/pageNavigation';
 import type { MistConfirmation, MistDev, MistQc, MistRound, MistState, MistVersion } from '../../../../server/src/shared/mistWorkspace';
 import { STAGES } from '../data';
 import { useMistWorkspace } from '../runtime/workspace';
@@ -304,14 +304,10 @@ export function DevDetailPage(){
       unregisterParent?.();
     };
   }, [parentRegisterGuard]);
-  const guardChildLeave = React.useCallback((proceed: () => void) => {
-    for (let i = childGuardsRef.current.length - 1; i >= 0; i--) {
-      const g = childGuardsRef.current[i]!;
-      if (!g.isActive || g.isActive()) { g(proceed); return; }
-    }
-    proceed();
+  const guardChildLeave = React.useCallback((proceed: () => void, onCancel?: () => void) => {
+    runPageNavigationGuards(childGuardsRef.current, proceed, onCancel);
   }, []);
-  const chooseVersion=(id:string,after?:()=>void)=>{if(busy||!dev||id===version?.id)return;unsaved.guard(()=>guardChildLeave(()=>{setVersionId(id);closeDialog();go('development/detail',dev.id,{versionId:id,...(route.customerId?{customerId:route.customerId}:{})});after?.();}));};
+  const chooseVersion=(id:string,after?:()=>void)=>{if(busy||!dev||id===version?.id)return;unsaved.guard(()=>guardChildLeave(()=>{setVersionId(id);closeDialog();go('development/detail',dev.id,{versionId:id,...(route.customerId?{customerId:route.customerId}:{})});after?.();},()=>unsaved.restore()));};
   const finish=(message:string)=>{closeDialog();setFailure('');toast(message);};
   const act=async(kind:'confirm'|'draft'|'revise'|'minor'|'archive'|'sample'|'qc'|'edit'|'qcDecide'|'reopen')=>{
     if(kind==='qc'?!canRecordQcEarly:!canWrite)return;
