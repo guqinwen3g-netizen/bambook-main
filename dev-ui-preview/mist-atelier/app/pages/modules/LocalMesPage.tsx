@@ -142,13 +142,13 @@ function LocalMesDetail({ purchase: p, state, orderCode, go }: { purchase: Fulfi
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={st.tone}>{uiText(st.label)}</Pill><Pill>{uiText(p.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill></div>
     <Facts items={[
       { label: '加工方', value: p.supplier },
-      { label: '来源订单', value: orderCode(p.orderId) || '来源订单不可用' },
+      { label: '来源订单', value: orderCode(p.orderId) || uiText('来源订单不可用') },
       { label: '实际交付', value: `${p.received} / ${p.quantity} ${uiUnit(p.unit)}` },
       { label: '拒收合计', value: `${rejected} ${uiUnit(p.unit)}` },
-      { label: '交期', value: p.supplierConfirmation?.confirmedDue && p.supplierConfirmation.confirmedDue !== p.due ? `${p.due} · 加工方确认 ${p.supplierConfirmation.confirmedDue}` : p.due || '未定' },
-      { label: '交付地点', value: p.destination || '未填写' },
-      { label: '条款', value: p.terms || '未填写' },
-      { label: '批准', value: p.decision ? `${p.decision.actor} · ${safeBusinessDate(p.decision.at)}` : '已批准' },
+      { label: '交期', value: p.supplierConfirmation?.confirmedDue && p.supplierConfirmation.confirmedDue !== p.due ? ui`${p.due} · 加工方确认 ${p.supplierConfirmation.confirmedDue}` : p.due || uiText('未定') },
+      { label: '交付地点', value: p.destination || uiText('未填写') },
+      { label: '条款', value: p.terms || uiText('未填写') },
+      { label: '批准', value: p.decision ? `${p.decision.actor} · ${safeBusinessDate(p.decision.at)}` : uiText('已批准') },
     ]} />
     <DetailBlock title={ui`实际交付（${receipts.length}）`}>
       {receipts.length ? <DataTable ariaLabel={uiText("加工实际交付")} rows={receipts} rowKey={receipt => receipt.id} columns={[

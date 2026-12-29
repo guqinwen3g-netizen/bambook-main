@@ -154,8 +154,23 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
   }, [open, portal, month]);
   React.useEffect(() => {
     if (!open) return;
-    const outside = (event: PointerEvent) => { if (!input.current?.closest('.mist-input')?.contains(event.target as Node) && !picker.current?.contains(event.target as Node)) close(false); };
-    document.addEventListener('pointerdown', outside); return () => document.removeEventListener('pointerdown', outside);
+    const outside = (event: PointerEvent) => {
+      if (typeof event.button === 'number' && event.button !== 0) return;
+      if (!input.current?.closest('.mist-input')?.contains(event.target as Node) && !picker.current?.contains(event.target as Node)) close(false);
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as Node | null;
+      const field = input.current?.closest('.mist-input');
+      if (!target || field?.contains(target) || picker.current?.contains(target)) return;
+      const modal = target instanceof Element ? target.closest('[role="dialog"][aria-modal="true"]') : null;
+      if (modal && (!input.current || !modal.contains(input.current))) close(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', onFocusIn);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', onFocusIn);
+    };
   }, [open]);
   const first = new Date(month.getFullYear(), month.getMonth(), 1), firstOffset = (first.getDay() + 6) % 7;
   const count = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();

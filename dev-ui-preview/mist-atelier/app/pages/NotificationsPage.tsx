@@ -84,7 +84,7 @@ export function NotificationsPage() {
   const kinds = (Object.keys(NOTIFICATION_CATEGORY_LABEL) as Category[]).filter(c => visible.some(n => category(n) === c));
   const isEn = interfaceLocale() === 'en-US';
   const prefs = state?.settings.notifications, off = prefs ? [!prefs.qc && uiText('QC 报告回传'), !prefs.shipping && uiText('出运准备提醒'), !prefs.suggestions && uiText('小竹主动建议')].filter(Boolean) as string[] : [];
-  const busy = workspace.saving || !!workspace.pending || !!workspace.agentTaskNotices?.reading;
+  const busy = workspace.saving || !!workspace.pending || !!workspace.pendingCreate || !!workspace.agentTaskNotices?.reading;
   const clearFailure = () => { setError(''); setFailedCommand(null); };
   const report = (failure: unknown) => {
     const message = failure instanceof Error ? failure.message : '操作未完成，请重试';

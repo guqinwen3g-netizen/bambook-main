@@ -452,6 +452,14 @@ export function createHRRouter(options: HRRouterOptions) {
       const actor = extractActorFromRequest(req);
       const companyId = actor?.companyId;
       const runTeamCreate = async (dbClient: any) => {
+        if (typeof dbClient.$queryRaw === 'function') {
+          if (departmentId) {
+            await dbClient.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${departmentId} FOR SHARE`;
+          }
+          if (leaderCheck.value) {
+            await dbClient.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${leaderCheck.value} AND "deletedAt" IS NULL FOR NO KEY UPDATE`;
+          }
+        }
         if (!(await isAssignableDepartment(departmentId, dbClient))) {
           return { status: 400, body: { ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' } };
         }
@@ -585,6 +593,27 @@ export function createHRRouter(options: HRRouterOptions) {
       const actor = extractActorFromRequest(req);
       const companyId = actor?.companyId;
       const runTeamPatch = async (dbClient: any) => {
+        if (typeof dbClient.$queryRaw === 'function') {
+          const preRows = await dbClient.$queryRaw<Array<{ id: string; departmentId: string | null; leaderId: string | null }>>`
+            SELECT "id", "departmentId", "leaderId" FROM "Team" WHERE "id" = ${id}
+          `;
+          const pre = Array.isArray(preRows) ? preRows[0] : undefined;
+          const deptIdsToLock = [...new Set([pre?.departmentId, departmentId].filter((v): v is string => typeof v === 'string' && v.length > 0))].sort();
+          if (deptIdsToLock.length > 0) {
+            await dbClient.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ANY(${deptIdsToLock}::text[]) ORDER BY "id" ASC FOR SHARE`;
+          }
+          const lockedRows = await dbClient.$queryRaw<Array<{ id: string; departmentId: string | null; leaderId: string | null }>>`
+            SELECT "id", "departmentId", "leaderId" FROM "Team" WHERE "id" = ${id} FOR NO KEY UPDATE
+          `;
+          const locked = Array.isArray(lockedRows) ? lockedRows[0] : undefined;
+          if (locked?.departmentId && !deptIdsToLock.includes(locked.departmentId)) {
+            return { status: 409, body: { ok: false, error: 'TEAM_VERSION_CONFLICT', message: '小组资料已更新，请重新打开后核对。' } };
+          }
+          const userIdsToLock = [...new Set([pre?.leaderId, locked?.leaderId, leaderCheck.value].filter((v): v is string => typeof v === 'string' && v.length > 0))].sort();
+          if (userIdsToLock.length > 0) {
+            await dbClient.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${userIdsToLock}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE`;
+          }
+        }
         const existing = await dbClient.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true, departmentId: true, leaderId: true } });
         if (!existing) {
           return { status: 404, body: { ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' } };

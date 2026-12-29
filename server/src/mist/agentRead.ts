@@ -582,6 +582,43 @@ function paymentRequestReadRecord(row:any){
       }),
     };
   }
+  const maskReqFreeText=(text:string)=>{
+    let out=maskPayeeSnapshotValue(text,rawPayee);
+    out=out.replace(/(?<![A-Za-z0-9])(SWIFT(?:\s*(?:\/\s*BIC|代码|号))?\s*[:：=]?\s*|BIC\s*[:：=]?\s*)[A-Z0-9]{4,14}(?![A-Za-z0-9])/gi,(_m,prefix)=>`${prefix}****`);
+    out=out.replace(/(?<![A-Za-z0-9-])[A-Za-z]{2}\d{2}(?:[A-Za-z0-9]{10,30}|(?:[ -][A-Za-z0-9]{4}){2,7}(?:[ -][A-Za-z0-9]{1,3})?)(?![A-Za-z0-9-])/g,match=>{
+      const compact=match.replace(/[\s-]/g,'');
+      return compact.length>=12?maskAccountNo(compact):match;
+    });
+    out=out.replace(/(?<![A-Za-z0-9-])(?:\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?|\d[\d -]{6,}\d)(?![A-Za-z0-9-])/g,match=>{
+      if(/^\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$/.test(match))return match;
+      const digits=match.replace(/[\s-]/g,'');
+      return digits.length>=8?maskAccountNo(digits):match;
+    });
+    return out;
+  };
+  if(typeof next.reason==='string'&&next.reason){
+    const masked=maskReqFreeText(next.reason);
+    if(masked!==next.reason)next={...next,reason:masked};
+  }
+  if(next.decision&&typeof next.decision.note==='string'&&next.decision.note){
+    const masked=maskReqFreeText(next.decision.note);
+    if(masked!==next.decision.note)next={...next,decision:{...next.decision,note:masked}};
+  }
+  if(Array.isArray(next.approvals)){
+    let changed=false;
+    const maskedApprovals=next.approvals.map((a:any)=>{
+      if(!a||typeof a.note!=='string'||!a.note)return a;
+      const masked=maskReqFreeText(a.note);
+      if(masked===a.note)return a;
+      changed=true;
+      return{...a,note:masked};
+    });
+    if(changed)next={...next,approvals:maskedApprovals};
+  }
+  if(next.cancelled&&typeof next.cancelled.reason==='string'&&next.cancelled.reason){
+    const masked=maskReqFreeText(next.cancelled.reason);
+    if(masked!==next.cancelled.reason)next={...next,cancelled:{...next.cancelled,reason:masked}};
+  }
   return next;
 }
 /** 无成本敏感权限时仅保留对外建议汇总（2 位小数）与复核标记，裁剪精确底价、原料单价、用毛率与工费矩阵拆解。 */

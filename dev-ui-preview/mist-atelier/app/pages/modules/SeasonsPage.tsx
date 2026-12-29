@@ -86,7 +86,7 @@ export type SeasonWorkbenchProps = { attachments: (kind: 'season' | 'trend' | 's
 const MILESTONE_ROWS = 6;
 export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) {
   useInterfaceLanguage();
-  const work = useMistWorkspace(), { state, workspace, error, refresh, loading, saving, pending } = work, session = useMistSession(), { go, route } = useNav(), scope = useRouteScope();
+  const work = useMistWorkspace(), { state, workspace, error, refresh, loading, saving, pending, pendingCreate } = work, session = useMistSession(), { go, route } = useNav(), scope = useRouteScope();
   const liveWorkRef = React.useRef(work);
   React.useLayoutEffect(() => { liveWorkRef.current = work; }, [work]);
   const legacyShow = route.section?.startsWith('show-leads:') ? route.section.slice('show-leads:'.length) : '';
@@ -116,7 +116,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   }, [route.id, legacyShow]);
   const day = marketBusinessDate(businessNow());
   const m = state?.market, seasons = m?.seasons || [], trends = m?.trends || [], shows = m?.shows || [], leads = m?.leads || [];
-  const can = session.hasPermission('seasons:write'), canCrm = session.hasPermission('relations:write'), canMarketing = session.hasPermission('marketing:write'), canReviewReports = session.hasPermission('reports:admin'), canReadOrders = session.hasPermission('orders:read'), locked = saving || !!pending;
+  const can = session.hasPermission('seasons:write'), canCrm = session.hasPermission('relations:write'), canMarketing = session.hasPermission('marketing:write'), canReviewReports = session.hasPermission('reports:admin'), canReadOrders = session.hasPermission('orders:read'), locked = saving || !!pending || !!pendingCreate;
   const canOpenQuotations = session.canAccessView?.(View.Quotations) !== false;
   const canOpenProducts = session.canAccessView?.(View.Products) !== false;
   const canOpenCrm = session.canAccessView?.(View.CRM) !== false;

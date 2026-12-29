@@ -120,14 +120,14 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   return <div className="mist-col mist-product-profile">
     <section className="mist-product-section" aria-label={uiText("规格参数")}>
       <CardHeader title={ui`${uiText(PRODUCT_CATEGORY_LABEL[product.category])}规格`} />
-      <KeyValue items={[...specFields.map(f => ({ label: f.label, value: product.specs?.[f.key] ? `${product.specs[f.key]}${f.unit ? ' ' + f.unit : ''}` : '未登记' })), { label: '计价单位 / 参考价', value: productPriceText(product) }]} />
+      <KeyValue items={[...specFields.map(f => ({ label: f.label, value: product.specs?.[f.key] ? `${product.specs[f.key]}${f.unit ? ' ' + uiUnit(f.unit) : ''}` : uiText('未登记') })), { label: '计价单位 / 参考价', value: productPriceText(product) }]} />
       {product.category === 'fabric' && product.unit === '件' && <Banner tone="warn" title={uiText("面料计价单位为“件”")}>{uiText("请核对是否应按米、码或公斤计价。")}</Banner>}
     </section>
     {product.category==='garment'&&!!product.materialUses?.length&&<section className="mist-product-section"><CardHeader title={uiText('归档用料')}/><GarmentMaterialRows rows={product.materialUses}/></section>}
     {product.category==='trimming'&&<TrimCatalogDetails key={`trim:${product.id}`} product={product}/>}
     <section className="mist-product-section" aria-label={uiText("客户编码表")}>
       <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" onClick={() => { setEditingSnap(revLock.capture()); setEditing(true); }}>{uiText("编辑")}</Button> : undefined} />
-      {product.customerCodes?.length ? <KeyValue items={product.customerCodes.map(c => ({ label: w.state?.customers.find(x => x.id === c.customerId)?.name || '客户已不存在', value: c.code, mono: true }))} /> : <EmptyState compact title={uiText("未登记客户编码")} />}
+      {product.customerCodes?.length ? <KeyValue items={product.customerCodes.map(c => ({ label: w.state?.customers.find(x => x.id === c.customerId)?.name || uiText('客户已不存在'), value: c.code, mono: true }))} /> : <EmptyState compact title={uiText("未登记客户编码")} />}
     </section>
     <ProductSources key={`sources:${product.id}`} product={product} canWrite={canWrite} revLock={revLock} scopeKey={scopeKey} />
     <section className="mist-product-section" aria-label={uiText("来源链")}>

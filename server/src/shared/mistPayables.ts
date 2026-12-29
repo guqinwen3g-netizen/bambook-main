@@ -447,6 +447,54 @@ function closedBillMonth(root: Root, bill: SupplierBill): string {
 }
 type ClosedBillSnapshot = { bill: SupplierBill; month: string; prepay: number; advance: number; open: number };
 type OpenAdvanceSiblingSnapshot = { bill: SupplierBill; advance: number };
+function connectedSettlementIds(
+  root: Root,
+  seedIds: Iterable<string>,
+  extraLinks?: Array<{ billId: string; settlementId: string }>,
+): Set<string> {
+  const visited = new Set<string>();
+  const queue: string[] = [];
+  for (const id of seedIds) {
+    if (id && !visited.has(id)) {
+      visited.add(id);
+      queue.push(id);
+    }
+  }
+  if (!queue.length) return visited;
+  const openBills = read(root).bills.filter(b => b.state === 'open');
+  const billToSts = new Map<string, Set<string>>();
+  const stToBills = new Map<string, Set<string>>();
+  const addLink = (bid: string, sid: string) => {
+    if (!bid || !sid) return;
+    let bs = billToSts.get(bid);
+    if (!bs) { bs = new Set(); billToSts.set(bid, bs); }
+    bs.add(sid);
+    let sb = stToBills.get(sid);
+    if (!sb) { sb = new Set(); stToBills.set(sid, sb); }
+    sb.add(bid);
+  };
+  for (const b of openBills) {
+    for (const l of b.lines) if (l.settlementId) addLink(b.id, l.settlementId);
+  }
+  for (const x of extraLinks || []) addLink(x.billId, x.settlementId);
+  let head = 0;
+  while (head < queue.length) {
+    const sid = queue[head++];
+    const bills = stToBills.get(sid);
+    if (!bills) continue;
+    for (const bid of bills) {
+      const siblings = billToSts.get(bid);
+      if (!siblings) continue;
+      for (const nextSid of siblings) {
+        if (!visited.has(nextSid)) {
+          visited.add(nextSid);
+          queue.push(nextSid);
+        }
+      }
+    }
+  }
+  return visited;
+}
 function snapshotClosedSiblings(root: Root, excludeId: string | Set<string>, settlementIds: Set<string>): ClosedBillSnapshot[] {
   if (!settlementIds.size) return [];
   const excluded = typeof excludeId === 'string' ? (excludeId ? new Set([excludeId]) : new Set<string>()) : excludeId;
@@ -1368,7 +1416,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (billRequestedUnpaidMinor(root, bill.id) > 0) fail('该票据有待审批或已批准未付的付款申请，请先撤回申请', 'PRECONDITION');
       if (billDeductedMinor(root, bill.id) > 0) fail('该票据已登记索赔扣款，请先冲回扣款再作废', 'PRECONDITION');
       const reason = text(p.reason, '作废原因', true, 500);
-      const affectedSettlementIds = new Set(bill.lines.map(l => l.settlementId).filter(Boolean) as string[]);
+      const affectedSettlementIds = connectedSettlementIds(root, bill.lines.map(l => l.settlementId).filter(Boolean) as string[]);
       if (affectedSettlementIds.size > 0) {
         const closedSnapshots = snapshotClosedSiblings(root, bill.id, affectedSettlementIds);
         const prevState = bill.state;
@@ -1440,18 +1488,21 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const fileIds = files(root, p.fileIds);
       const note = text(p.note, '备注', false);
       const id = c.id(), paymentId = c.id(), code = nextCode('PAY', root.payments, c.now);
-      const closedSnapshots = request.purpose === 'settlement' && request.settlementId
-        ? snapshotClosedSiblings(root, '', new Set([request.settlementId]))
+      const affectedSettlementIds = request.purpose === 'settlement' && request.settlementId
+        ? connectedSettlementIds(root, [request.settlementId])
+        : new Set<string>();
+      const closedSnapshots = affectedSettlementIds.size > 0
+        ? snapshotClosedSiblings(root, '', affectedSettlementIds)
         : [];
       root.payments.push({ id: paymentId, code, date, payee: request.supplier, amount: major(amount), currency: request.currency, ref: reference, ...account } as MistPayment);
       const payment: SupplierPayment = { id, paymentId, code, supplierId: request.supplierId, supplier: request.supplier, date, amount: major(amount), currency: request.currency, reference, fileIds, note, createdAt: c.now, actor: c.actorName, requestId: request.id, purpose: request.purpose, ...(request.purpose === 'prepayment' ? { purchaseId: request.purchaseId, planId: request.planId } : request.purpose === 'settlement' ? { purchaseId: request.purchaseId, settlementId: request.settlementId } : request.planId ? { planId: request.planId } : {}) };
       s.payments.push(payment);
-      if (request.purpose === 'settlement' && request.settlementId) {
+      if (affectedSettlementIds.size > 0) {
         try {
           assertClosedSiblingsUnchanged(root, closedSnapshots, '登记按结算先付');
           for (const other of s.bills) {
             if (other.state !== 'open') continue;
-            if (!other.lines.some(l => l.settlementId === request.settlementId)) continue;
+            if (!other.lines.some(l => l.settlementId && affectedSettlementIds.has(l.settlementId))) continue;
             const committed = BigInt(billPaidMinor(root, other.id))
               + BigInt(billPrepaymentCreditMinor(root, other))
               + BigInt(billAdvanceCreditMinor(root, other))
@@ -1650,11 +1701,13 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (closedAccount) fail(`付款账户 ${closedAccount.code} 已销户，不能再记入反向凭证；如确需冲回请先恢复该账户`, 'PRECONDITION');
       const paymentAllocs = activeAllocations(root).filter(a => a.supplierPaymentId === payment.id);
       const affectedBillIds = new Set(paymentAllocs.map(a => a.billId));
-      const affectedSettlementIds = new Set<string>();
+      const directSettlementIds = new Set<string>();
+      if (payment.purpose === 'settlement' && payment.settlementId) directSettlementIds.add(payment.settlementId);
       for (const bid of affectedBillIds) {
         const b = s.bills.find(x => x.id === bid);
-        for (const l of b?.lines || []) if (l.settlementId) affectedSettlementIds.add(l.settlementId);
+        for (const l of b?.lines || []) if (l.settlementId) directSettlementIds.add(l.settlementId);
       }
+      const affectedSettlementIds = connectedSettlementIds(root, directSettlementIds);
       const closedSnapshots = snapshotClosedSiblings(root, affectedBillIds, affectedSettlementIds);
       const openAdvanceSnapshots = snapshotOpenAdvanceSiblings(root, affectedBillIds, affectedSettlementIds);
       for (const a of paymentAllocs) s.reversals.push({ id: c.id(), kind: 'allocation', targetId: a.id, parentId: rid, amount: a.amount, currency: a.currency, reason, at: c.now, actor: c.actorName });
@@ -1734,7 +1787,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (allocationReversed(root, a.id)) fail('该分配已冲回', 'PRECONDITION');
       const reason = text(p.reason, '冲回原因', true, 500), rid = c.id();
       const payment = s.payments.find(x => x.id === a.supplierPaymentId), bill = s.bills.find(b => b.id === a.billId);
-      const affectedSettlementIds = new Set((bill?.lines || []).map(l => l.settlementId).filter(Boolean) as string[]);
+      const affectedSettlementIds = connectedSettlementIds(root, (bill?.lines || []).map(l => l.settlementId).filter(Boolean) as string[]);
       const excludeIds = bill ? new Set([bill.id]) : new Set<string>();
       const closedSnapshots = snapshotClosedSiblings(root, excludeIds, affectedSettlementIds);
       const openAdvanceSnapshots = snapshotOpenAdvanceSiblings(root, excludeIds, affectedSettlementIds);
@@ -1917,7 +1970,15 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         if (mistMoneyMinor(line.amount) > left) fail(`${st.code} 未开票金额 ${fx(major(Math.max(0, left)))} ${st.currency}，不足以关联 ${line.purchaseCode} 的 ${fx(line.amount)}；如票额跨多笔结算，请取消登记后按结算分行重新登记`);
         pending.push({ line, st });
       }
-      const affectedSettlementIds = new Set(pending.map(x => x.st.id));
+      const directLinkSettlements = [
+        ...(bill.lines.map(l => l.settlementId).filter(Boolean) as string[]),
+        ...pending.map(x => x.st.id),
+      ];
+      const affectedSettlementIds = connectedSettlementIds(
+        root,
+        directLinkSettlements,
+        pending.map(x => ({ billId: bill.id, settlementId: x.st.id })),
+      );
       const closedSnapshots = snapshotClosedSiblings(root, bill.id, affectedSettlementIds);
       const lineSnapshots = pending.map(({ line }) => ({
         line,
@@ -2031,7 +2092,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       }
       const reason = text(p.reason, '冲回原因', true, 500);
       const bill = s.bills.find(b => b.id === d.billId);
-      const affectedSettlementIds = new Set((bill?.lines || []).map(l => l.settlementId).filter(Boolean) as string[]);
+      const affectedSettlementIds = connectedSettlementIds(root, (bill?.lines || []).map(l => l.settlementId).filter(Boolean) as string[]);
       const excludeIds = bill ? new Set([bill.id]) : new Set<string>();
       const closedSnapshots = snapshotClosedSiblings(root, excludeIds, affectedSettlementIds);
       const openAdvanceSnapshots = snapshotOpenAdvanceSiblings(root, excludeIds, affectedSettlementIds);

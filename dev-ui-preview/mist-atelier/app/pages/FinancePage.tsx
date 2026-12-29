@@ -463,7 +463,9 @@ export function FinancePage() {
     for(const p of payments){paymentIds.add(p.id);if(p.reversalOf)reversedPaymentIds.add(p.reversalOf);}
     const advancesByReceipt=new Map<string,ReturnType<typeof advanceBalances>>();
     if(state){
-      for(const b of advanceBalances(state)){
+      let balances: ReturnType<typeof advanceBalances> = [];
+      try { balances = advanceBalances(state); } catch { balances = []; }
+      for(const b of balances){
         if(!b.orderId)continue;
         const list=advancesByReceipt.get(b.receiptId);
         if(list)list.push(b);else advancesByReceipt.set(b.receiptId,[b]);
@@ -487,7 +489,10 @@ export function FinancePage() {
   },[state,receipts,invoices,allocations,payments,fundingRows]);
   const sourceOrderId=route.section?.startsWith('funding:')?route.section.slice('funding:'.length):undefined;
   const sourceOrder=sourceOrderId?stateMaps.orderById.get(sourceOrderId):undefined;
-  const deposit=React.useMemo(()=>sourceOrder&&state&&fundingIndex?orderDepositCoverage(state,sourceOrder.id,fundingIndex):null,[sourceOrder,state,fundingIndex]);
+  const deposit=React.useMemo(()=>{
+    if(!sourceOrder||!state||!fundingIndex)return null;
+    try{return orderDepositCoverage(state,sourceOrder.id,fundingIndex);}catch{return null;}
+  },[sourceOrder,state,fundingIndex]);
   const receiptsRef = React.useRef(receipts); receiptsRef.current = receipts;
   React.useEffect(() => {
     const pendingNew = pendingManualReceipt.current;
@@ -574,9 +579,12 @@ export function FinancePage() {
     }
     if (page > activePages) setPage(activePages);
   }, [pageResetKey, page, activePages]);
+  const safeReconcileLimit=(s:MistState,receiptId:string,invId:string,idx:NonNullable<typeof fundingIndex>):number=>{
+    try{return orderFundingReconciliationLimit(s,receiptId,invId,idx);}catch{return 0;}
+  };
   const candidates = React.useMemo(()=>{
     if(!receipt||!state||!fundingIndex)return EMPTY_INVOICES;
-    return customerInvoices.filter(invoice => (!sourceInvoiceId||invoice.id===sourceInvoiceId)&&isRecognizedMistInvoice(invoice) && invoice.currency === receipt.currency && invoice.open > 0&&orderFundingReconciliationLimit(state,receipt.id,invoice.id,fundingIndex)>0).sort((a, b) => a.id === receipt.suggest ? -1 : b.id === receipt.suggest ? 1 : 0);
+    return customerInvoices.filter(invoice => (!sourceInvoiceId||invoice.id===sourceInvoiceId)&&isRecognizedMistInvoice(invoice) && invoice.currency === receipt.currency && invoice.open > 0&&safeReconcileLimit(state,receipt.id,invoice.id,fundingIndex)>0).sort((a, b) => a.id === receipt.suggest ? -1 : b.id === receipt.suggest ? 1 : 0);
   },[receipt,state,fundingIndex,customerInvoices,sourceInvoiceId]);
   const candidateNeedle = candidateQuery.trim().toLowerCase();
   const shownCandidates = React.useMemo(()=>candidateNeedle ? candidates.filter(item => `${item.code} ${invoiceExternalRef(item)} ${item.customer} ${item.order}`.toLowerCase().includes(candidateNeedle)) : candidates,[candidates,candidateNeedle]);
@@ -622,7 +630,7 @@ export function FinancePage() {
     invoiceSourceButton = canOpenOrders ? <Button data-ai-sensitive="false" onClick={() => go('orders/detail', previewInvoice.orderId)}>{uiText('打开关联订单')}</Button> : null;
   }
   const needsPayerBasis=React.useMemo(()=>!!receipt&&!!invoice&&!!state&&!mistPayerMatchesInvoice(state,invoice,receipt.payer),[receipt,invoice,state]);
-  const maximumAllocation=React.useMemo(()=>receipt&&invoice&&state&&fundingIndex?orderFundingReconciliationLimit(state,receipt.id,invoice.id,fundingIndex):0,[receipt,invoice,state,fundingIndex]);
+  const maximumAllocation=React.useMemo(()=>receipt&&invoice&&state&&fundingIndex?safeReconcileLimit(state,receipt.id,invoice.id,fundingIndex):0,[receipt,invoice,state,fundingIndex]);
   React.useEffect(()=>setAllocationInput(maximumAllocation>0?String(maximumAllocation):''),[receipt?.id,invoice?.id,scope]);
   const allocationAmount=financeAllocationAmount(allocationInput,maximumAllocation);
   const pendingReceipts = stateMaps.pendingReceipts;
@@ -632,7 +640,7 @@ export function FinancePage() {
       if(sourceInvoiceId&&item.suggest!==sourceInvoiceId)return false;
       if(item.state!=='suggested'||item.confidence===undefined||item.confidence<80||!item.suggest)return false;
       const target=customerInvoiceById.get(item.suggest);
-      return !!target&&isRecognizedMistInvoice(target)&&target.currency===item.currency&&target.open>0&&mistPayerMatchesInvoice(state,target,item.payer)&&orderFundingReconciliationLimit(state,item.id,target.id,fundingIndex)>=Math.min(item.remaining,target.open);
+      return !!target&&isRecognizedMistInvoice(target)&&target.currency===item.currency&&target.open>0&&mistPayerMatchesInvoice(state,target,item.payer)&&safeReconcileLimit(state,item.id,target.id,fundingIndex)>=Math.min(item.remaining,target.open);
     });
   },[state,fundingIndex,pendingReceipts,customerInvoiceById,sourceInvoiceId]);
   const receiptFactoryUses = React.useMemo(()=>state&&receipt?factoryReceiptUses(state,receipt.id):[],[state,receipt]);

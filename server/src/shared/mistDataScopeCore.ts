@@ -557,7 +557,63 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
       ...next.market,
       relations: next.market.relations.map((rel: any) => {
         if (!rel?.customerId || scopedCustomerIds.has(rel.customerId)) return rel;
-        if (rel.supplierId) return { ...rel, contacts: [] };
+        if (rel.supplierId) {
+          const src = rel.supplierRelationSource?.relation;
+          if (!src) {
+            const { supplierRelationSource: _drop, ...rest } = rel;
+            return {
+              ...rest,
+              customerId: '',
+              contacts: [],
+              aliases: [],
+              fileIds: [],
+              screenings: [],
+              note: '',
+              holdHistory: [],
+              holdHistoryKeys: [],
+              ...(rel.hold ? { hold: { ...rel.hold, reason: '往来已冻结', actor: '', ...(Array.isArray(rel.hold.fileIds) ? { fileIds: [] } : {}) } } : {}),
+            };
+          }
+          const srcHoldKeys = new Set(src.holdHistoryKeys || []);
+          let supplierHoldHistory: any[] = [];
+          let supplierHoldHistoryKeys: string[] | undefined;
+          if (srcHoldKeys.size && Array.isArray(rel.holdHistory) && Array.isArray(rel.holdHistoryKeys) && rel.holdHistory.length === rel.holdHistoryKeys.length) {
+            const keptKeys: string[] = [];
+            for (let i = 0; i < rel.holdHistory.length; i++) {
+              if (srcHoldKeys.has(rel.holdHistoryKeys[i])) {
+                supplierHoldHistory.push(rel.holdHistory[i]);
+                keptKeys.push(rel.holdHistoryKeys[i]);
+              }
+            }
+            supplierHoldHistoryKeys = keptKeys;
+          } else if (Array.isArray(src.holdHistory)) {
+            supplierHoldHistory = [...src.holdHistory];
+            supplierHoldHistoryKeys = Array.isArray(src.holdHistoryKeys) ? [...src.holdHistoryKeys] : undefined;
+          }
+          const srcFiles = new Set(src.fileIds || []);
+          const srcScreenIds = new Set((src.screenings || []).map((s: any) => s.id));
+          const lastSupplierHold = supplierHoldHistory.length ? supplierHoldHistory[supplierHoldHistory.length - 1] : null;
+          const supplierHoldActive = lastSupplierHold?.action === 'freeze';
+          const { supplierRelationSource: _drop, ...rest } = rel;
+          return {
+            ...rest,
+            customerId: '',
+            contacts: [],
+            note: typeof src.note === 'string' ? src.note : '',
+            aliases: Array.isArray(src.aliases) ? [...src.aliases] : [],
+            fileIds: Array.isArray(rel.fileIds) ? rel.fileIds.filter((fid: string) => srcFiles.has(fid)) : [],
+            screenings: Array.isArray(rel.screenings) ? rel.screenings.filter((s: any) => srcScreenIds.has(s.id)) : [],
+            holdHistory: supplierHoldHistory,
+            ...(supplierHoldHistoryKeys ? { holdHistoryKeys: supplierHoldHistoryKeys } : { holdHistoryKeys: [] }),
+            ...(rel.hold
+              ? {
+                  hold: supplierHoldActive && lastSupplierHold
+                    ? { reason: lastSupplierHold.reason, at: lastSupplierHold.at, actor: lastSupplierHold.actor }
+                    : { ...rel.hold, reason: '往来已冻结', actor: '', ...(Array.isArray(rel.hold.fileIds) ? { fileIds: [] } : {}) },
+                }
+              : {}),
+          };
+        }
         return {
           ...rel,
           contacts: [],

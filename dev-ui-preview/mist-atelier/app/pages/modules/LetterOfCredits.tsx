@@ -329,13 +329,14 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     { key: 'status', header: '状态', width: 'minmax(130px,1.2fr)', render: lc => { const st = safeLcStatus(lc, day); const alerts = safeLcAlerts(lc, day); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st ? STATUS_TONE[st] : 'bad'}>{st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常')}</Pill>{alerts.map(a => <small key={a} className="mist-tone-bad">{uiText(a)}</small>)}</div>; } },
   ];
   const linkedReceiptIds = state ? lcLinkedReceiptIds(state) : new Set<string>();
-  const linkableReceipts = (lc: MistLetterOfCredit, p: MistLcPresentation) => !state ? [] : (state.receipts || []).filter(r =>
-    r.currency === lc.currency
-    && !(p.receiptIds || []).includes(r.id)
-    && !linkedReceiptIds.has(r.id)
-    && rebateReceiptUsedMinor(state, r.id) <= 0
-    && claimRecoveryReceiptUsedMinor(state, r.id) <= 0,
-  );
+  const linkableReceipts = (lc: MistLetterOfCredit, p: MistLcPresentation) => !state ? [] : (state.receipts || []).filter(r => {
+    if (r.currency !== lc.currency || (p.receiptIds || []).includes(r.id) || linkedReceiptIds.has(r.id)) return false;
+    try {
+      return rebateReceiptUsedMinor(state, r.id) <= 0 && claimRecoveryReceiptUsedMinor(state, r.id) <= 0;
+    } catch {
+      return false;
+    }
+  });
   const openReceiptLink = openLink ?? open;
   const actionSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 不符点处理`, submitLabel: '登记', fields: [field('kind', '处理方式', 'select', true, [{ value: 'waiverRequested', label: '请申请人接受不符点' }, { value: 'corrected', label: '更正单据重新交单' }, { value: 'collection', label: '改为托收' }]), field('date', '处理日', 'date'), field('note', '处理说明', 'textarea')], initialValues: { kind: p.discrepancyAction?.kind || 'waiverRequested', date: day, note: '' }, submit: v => revLock.runLocked(run, { type: 'lc.discrepancy.action', payload: { id: lc.id, presentationId: p.id, kind: text(v, 'kind') as 'waiverRequested' | 'corrected' | 'collection', date: text(v, 'date'), note: text(v, 'note') } }, openedRevision) });
   const linkSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [field('receiptId', '到账流水', 'select', true, [emptyOption, ...linkableReceipts(lc, p).map(r => ({ value: r.id, label: `${r.code} · ${r.payer} · ${r.amount} ${r.currency} · ${r.date}`, preserveLabel: true }))])], initialValues: { receiptId: '' }, submit: v => revLock.runLocked(run, { type: 'lc.receipt.link', payload: { id: lc.id, presentationId: p.id, receiptId: text(v, 'receiptId') } }, openedRevision) });

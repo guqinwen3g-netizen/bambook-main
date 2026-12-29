@@ -116,18 +116,24 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
     const focusFirst = () => (focusableIn(node)[0] ?? node).focus();
     const h = (e: KeyboardEvent) => {
       if (e.isComposing || e.keyCode === 229 || e.key === 'Process') return;
-      if (!isTop() || ownedMenu(node, e.target as Node)) return;
+      if (!isTop()) return;
+      const targetNode = e.target as Node | null;
+      const inOwnedMenu = Boolean(ownedMenu(node, targetNode));
       if (e.key === 'Escape') {
+        if (inOwnedMenu) return;
         if (e.defaultPrevented || hasVisibleTooltip() || hasOtherVisibleFloatingDropdown(node)) return;
-        if (inToast(e.target as Node)) return;
+        if (inToast(targetNode)) return;
         const topModal = modalStack.at(-1);
-        if (hasExpandedAiFloat() && (inFloatingCopilot(e.target as Node) || !topModal || topModal.classList.contains('mist-ai-float'))) return;
+        if (hasExpandedAiFloat() && (inFloatingCopilot(targetNode) || !topModal || topModal.classList.contains('mist-ai-float'))) return;
         e.preventDefault(); e.stopImmediatePropagation(); cb.current(); return;
       }
       if (e.key !== 'Tab') return;
-      if (inFloatingCopilot(e.target as Node) || inFloatingCopilot(document.activeElement) || inToast(e.target as Node) || inToast(document.activeElement)) return;
+      // Only defer Tab to an external portal menu owned by this modal (e.g. Select/DateInput/ActionMenu);
+      // in-modal comboboxes with aria-expanded="true" (such as AutocompleteInput) stay inside the modal trap.
+      if (targetNode && !node.contains(targetNode) && inOwnedMenu) return;
+      if (inFloatingCopilot(targetNode) || inFloatingCopilot(document.activeElement) || inToast(targetNode) || inToast(document.activeElement)) return;
       const items = focusableIn(node), first = items[0], last = items.at(-1);
-      if (!first || (e.shiftKey && document.activeElement === first) || (!e.shiftKey && document.activeElement === last) || !node.contains(document.activeElement)) {
+      if (!first || (e.shiftKey && (document.activeElement === first || document.activeElement === node)) || (!e.shiftKey && document.activeElement === last) || !node.contains(document.activeElement)) {
         e.preventDefault(); (e.shiftKey ? last : first)?.focus();
         if (!first) node.focus();
       }

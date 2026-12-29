@@ -355,6 +355,25 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         if (!ownerUserId) {
           const account = await tx.userAccount.create({ data: { id: `usr_${randomUUID()}`, displayName: ownerName || ownerEmail.split('@')[0], email: ownerEmail, passwordHash: passwordHash!, status: 'active', metadata: { forceChangePassword: true, forceChangeReason: deliveryMode === 'password' ? 'initial' : 'invite' } } });
           ownerUserId = account.id;
+        } else {
+          if (typeof (tx as any).$queryRaw === 'function') {
+            await (tx as any).$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${ownerUserId} FOR NO KEY UPDATE`;
+          }
+          if (typeof tx.userAccount?.findUnique === 'function') {
+            const liveOwner = await tx.userAccount.findUnique({
+              where: { id: ownerUserId },
+              select: { id: true, status: true, deletedAt: true, platformRole: true },
+            });
+            if (!liveOwner || liveOwner.deletedAt !== null) {
+              throw Object.assign(new Error('该邮箱对应的账号未启用，请先在账号管理里处理。'), { httpStatus: 409, errorCode: 'OWNER_ACCOUNT_INACTIVE' });
+            }
+            if (liveOwner.platformRole) {
+              throw Object.assign(new Error('平台人员不能成为客户公司的负责人。'), { httpStatus: 403, errorCode: 'PLATFORM_IDENTITY_ONLY' });
+            }
+            if (liveOwner.status !== 'active') {
+              throw Object.assign(new Error('该邮箱对应的账号未启用，请先在账号管理里处理。'), { httpStatus: 409, errorCode: 'OWNER_ACCOUNT_INACTIVE' });
+            }
+          }
         }
         const defaults = await readCompanyDefaults(tx);
         const created = await createCompany(tx, {
@@ -398,6 +417,9 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         invitation,
       });
     } catch (error: any) {
+      if (typeof error?.httpStatus === 'number' && typeof error?.errorCode === 'string') {
+        return res.status(error.httpStatus).json({ ok: false, error: error.errorCode, message: error.message });
+      }
       if (error?.code === 'P2002') {
         const target = Array.isArray(error?.meta?.target) ? error.meta.target.join(',') : String(error?.meta?.target ?? '');
         if (/email/i.test(target)) {

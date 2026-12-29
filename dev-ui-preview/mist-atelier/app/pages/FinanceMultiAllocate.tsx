@@ -200,7 +200,11 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, inFlight,
     const openMinor = parseMoneyMinor(inv.open);
     if (openMinor === null || !Number.isFinite(availReceiptMinor)) return null;
     if (projected && hasResolvableFundingTarget(inv)) {
-      return parseMoneyMinor(orderFundingReconciliationLimit(projected, receipt.id, inv.id));
+      try {
+        return parseMoneyMinor(orderFundingReconciliationLimit(projected, receipt.id, inv.id));
+      } catch {
+        return null;
+      }
     }
     return Math.min(openMinor, availReceiptMinor);
   };

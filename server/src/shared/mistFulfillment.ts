@@ -42,7 +42,7 @@ import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { resolveMember } from './mistAccounts';
 import type { MistState, MistContext, MistCommandResult, MistQc, MistTarget, MistProduction } from './mistWorkspace';
 import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
-import { supplierBusinessDay, productionSupplierUnavailableReason } from './mistSupplierStatus';
+import { supplierBusinessDay, productionSupplierUnavailableReason, supplierUnavailableReason } from './mistSupplierStatus';
 import {procurementCurrencyProblem} from './mistProcurementCurrency';
 import { heldShipmentRelease, relationHoldReason } from './mistRelationHold';
 import { assertOrderLineOpen, assertShipmentWithinTolerance, isLineClosed, orderInvoiceCapProblem } from './mistOrderClosure';
@@ -1515,12 +1515,23 @@ function purchaseSnapshot(purchase: FulfillmentPurchase): FulfillmentPurchaseRev
     return { orderId, lineId, kind, ...(materialKind?{materialKind}:{}), ...(stageTerms?{stageTerms:{...stageTerms}}:{}), ...(iqcRequired?{iqcRequired:true}:{}), supplierId, supplier, description, quantity, unit, price, currency, due, terms, destination, note, fileIds: [...fileIds] };
 }
 /** sup41 / mar34：运输字段；货代可从关系智库的代理类组织中选。 */
-function normalizeTransport(root: MistState, t: ShipmentTransport): ShipmentTransport {
+function normalizeTransport(root: MistState, t: ShipmentTransport, nowIso?: string, previousForwarderRelationId?: string): ShipmentTransport {
     const opt = (v: unknown, label: string, max = 120) => v === undefined || v === null || v === '' ? undefined : text(v, label, false, max);
     const date = (v: unknown, label: string) => v ? day(v, label) : undefined;
     if (t.containers !== undefined && (!Array.isArray(t.containers) || t.containers.length > 50)) fail('集装箱明细格式无效');
     const relation = t.forwarderRelationId ? (root.market?.relations || []).find(r => r.id === t.forwarderRelationId) : undefined;
     if (t.forwarderRelationId && !relation) fail('货代不在关系智库中');
+    if (relation && relation.id !== previousForwarderRelationId) {
+        if (relation.status === 'archived') fail(`货代「${relation.name}」已归档，不能再用于新的运输安排`, 'PRECONDITION');
+        if (relation.hold) fail(`货代「${relation.name}」往来已冻结（${relation.hold.reason || '往来冻结'}），不能用于新的运输安排`, 'PRECONDITION');
+        if (relation.supplierId) {
+            const linkedSupplier = (root.market?.suppliers || []).find(s => s.id === relation.supplierId);
+            if (linkedSupplier) {
+                const blocked = supplierUnavailableReason(linkedSupplier, supplierBusinessDay(nowIso || new Date().toISOString()));
+                if (blocked) fail(`货代「${relation.name}」关联供应商不可用（${blocked}）`, 'PRECONDITION');
+            }
+        }
+    }
     const out: ShipmentTransport = {
         vessel: opt(t.vessel, '船名'), voyage: opt(t.voyage, '航次'), forwarder: relation?.name || opt(t.forwarder, '货代'), ...(relation ? { forwarderRelationId: relation.id } : {}),
         etd: date(t.etd, 'ETD'), eta: date(t.eta, 'ETA'), cutoff: opt(t.cutoff, '截关 / 截港时间', 40),
@@ -3879,7 +3890,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const booking = text(p.booking, '订舱号', false), plannedDate = day(p.plannedDate, '计划出运日', false);
             const note = text(p.note, '运输安排说明', !!shipment.booking && shipment.booking !== booking);
             const previous = shipment.booking;
-            if (p.transport !== undefined) shipment.transport = normalizeTransport(root, p.transport);
+            if (p.transport !== undefined) shipment.transport = normalizeTransport(root, p.transport, ctx.now, shipment.transport?.forwarderRelationId);
             // sup42：已有订舱号被改写时留一条变更记录，可带改船费用。
             if (previous && previous !== booking) {
                 let fee: { amount: number; currency: string } | undefined;

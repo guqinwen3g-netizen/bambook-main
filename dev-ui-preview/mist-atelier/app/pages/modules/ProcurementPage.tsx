@@ -55,10 +55,26 @@ type Entry = 'purchase' | 'processing';
 type Stage = 'draft' | 'pending' | 'supplier' | 'fulfilling' | 'done' | 'cancelled';
 type StageFilter = 'all' | Stage;
 type FlagFilter = 'all' | 'overdue' | 'variance' | 'returned';
-const purchaseClosureSource = (state:MistState,p:FulfillmentPurchase,day:string) => stableJson({
-  purchase:p,prepayment:purchasePrepaymentReadback(state,p.id),payable:purchasePayableReadback(state,p.id,day),
-  transferBlocker:purchaseTransferBlocker(state,p),hasProduction:state.productions.some(j=>j.sourcePurchaseId===p.id&&!j.closed),
-});
+const EMPTY_PREPAY_READBACK: ReturnType<typeof purchasePrepaymentReadback> = {
+  plans: [], schedule: [], planned: 0, paid: 0, transferredIn: 0, applied: 0, refunded: 0, transferredOut: 0, available: 0, residualAfterFinal: 0,
+  moves: [], cancelled: undefined, refundDue: 0,
+};
+const safePurchasePrepaymentReadback = (state: MistState, purchaseId: string): { data: ReturnType<typeof purchasePrepaymentReadback>; error: boolean } => {
+  try { return { data: purchasePrepaymentReadback(state, purchaseId), error: false }; }
+  catch { return { data: EMPTY_PREPAY_READBACK, error: true }; }
+};
+const safePurchasePayableReadback = (state: MistState, purchaseId: string, day: string): { data: ReturnType<typeof purchasePayableReadback>; error: boolean } => {
+  try { return { data: purchasePayableReadback(state, purchaseId, day), error: false }; }
+  catch { return { data: [], error: true }; }
+};
+const purchaseClosureSource = (state:MistState,p:FulfillmentPurchase,day:string) => {
+  const prepay = safePurchasePrepaymentReadback(state, p.id);
+  const payable = safePurchasePayableReadback(state, p.id, day);
+  return stableJson({
+    purchase:p,prepayment:prepay.data,prepaymentError:prepay.error,payable:payable.data,payableError:payable.error,
+    transferBlocker:purchaseTransferBlocker(state,p),hasProduction:state.productions.some(j=>j.sourcePurchaseId===p.id&&!j.closed),
+  });
+};
 
 const ENTRY_LABEL: Record<Entry, string> = { purchase: '采购订单', processing: '委外加工单' };
 const STAGE_LABEL: Record<Stage, string> = { draft: '草稿', pending: '待审批', supplier: '待供应商确认', fulfilling: '供应履约中', done: '已完成', cancelled: '已取消' };
@@ -812,7 +828,8 @@ export function ProcurementPage() {
     const snap = revLock.capture();
     const isDraft = p.state === 'draft' || p.state === 'rejected';
     const source=state?purchaseClosureSource(state,p,day):'';
-    const r = state ? purchasePrepaymentReadback(state, p.id) : null, prepaid = isDraft ? 0 : (r?.available || 0), targets = state && prepaid > 0 ? prepaymentTransferTargets(state, p.id) : [];
+    const prepayRes = state ? safePurchasePrepaymentReadback(state, p.id) : null;
+    const r = prepayRes?.data ?? null, prepaid = isDraft || prepayRes?.error ? 0 : (r?.available || 0), targets = state && prepaid > 0 ? prepaymentTransferTargets(state, p.id) : [];
     const amount = prepaid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + p.currency;
     return { title: isDraft ? '作废草稿' : '取消合同', description: isDraft ? `${p.code} · ${p.supplier}。作废后移出在手草稿并保留记录，不再采购。` : `${p.code} · ${p.supplier}。只适用于还没收货、没有结算和票据的合同；取消后不恢复，需要时重新建单。${prepaid > 0 ? `已付预付 ${amount}，须选择让工厂退款（到账前算待退回），或转抵到这家工厂的其他合同。` : ''}`, submitLabel: isDraft ? '确认作废' : '确认取消',
       fields: [field('reason', isDraft ? '作废原因' : '取消原因与工厂确认依据', 'textarea'), ...(prepaid > 0 ? [field('prepayment', '已付预付怎么处理', 'select', true, [{ value: 'refund', label: `让工厂退款 ${amount}` }, ...(targets.length ? [{ value: 'transfer', label: '转抵到这家工厂的其他合同' }] : [])]), ...(targets.length ? [{ ...field('target', '转抵合同（选转抵时填写）', 'select', false, [{ value: '', label: '不转抵' }, ...targets.map(t => ({ value: t.id, label: `${t.code} · ${t.description}` }))]) }] : [])] : [])],
@@ -827,7 +844,8 @@ export function ProcurementPage() {
   const transferSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
     const source=state?purchaseClosureSource(state,p,day):'';
-    const prepaid = state ? purchasePrepaymentReadback(state, p.id).available : 0;
+    const prepayRes = state ? safePurchasePrepaymentReadback(state, p.id) : null;
+    const prepaid = prepayRes && !prepayRes.error ? prepayRes.data.available : 0;
     const options = (state?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, day)).map(s => ({ value: s.id, label: `${s.name} · ${s.type}` }));
     return { title: '转给其他供应商', submitLabel: '确认转移',
       description: `${p.code} · ${p.supplier} · ${p.quantity} ${p.unit}。原合同按“未执行即取消”办理${prepaid > 0 ? `，已付预付 ${prepaid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${p.currency} 由原供应商退回` : ''}${state?.productions.some(j => j.sourcePurchaseId === p.id && !j.closed) ? '，对应生产分支关闭（样品与 QC 记录保留）' : ''}；同时按新供应商报价生成采购草稿，须重新提交审批、线下发出并取得供应商确认。请先取得原供应商同意取消的书面确认。`,
@@ -1090,11 +1108,14 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const held = deliveryOnHold(state, p);
   const stockIds = new Set(state.fulfillment.stock.filter(stock=>stock.purchaseId===p.id).map(stock=>stock.id));
   const disposed = inventory ? state.fulfillment.stockMovements.filter(m=>stockIds.has(m.stockId)&&m.quarantineDisposition&&m.quarantineDisposition.decision!=='release') : [];
-  const prepay = purchasePrepaymentReadback(state, p.id);
+  const prepayRes = safePurchasePrepaymentReadback(state, p.id);
+  const prepay = prepayRes.data;
   const settled = supplierSettlements(state, p.id), confirmedSt = settled.filter(x => x.state === 'confirmed'), pendingSt = settled.filter(x => x.state === 'pending').length;
   const settledQty = round(confirmedSt.reduce((n, x) => n + x.quantity, 0)), finalSt = confirmedSt.some(x => x.final);
-  const billed = purchasePayableReadback(state, p.id, day).filter(r => r.bill.status !== 'void');
-  const invoicedMinor = billed.reduce<bigint | null>((n, r) => { if (n === null) return null; const m = safeExactMinor(r.lineAmount); return m === null ? null : n + BigInt(m); }, BigInt(0));
+  const billedRes = safePurchasePayableReadback(state, p.id, day);
+  const billed = billedRes.data.filter(r => r.bill.status !== 'void');
+  const financeDataError = prepayRes.error || billedRes.error;
+  const invoicedMinor = billedRes.error ? null : billed.reduce<bigint | null>((n, r) => { if (n === null) return null; const m = safeExactMinor(r.lineAmount); return m === null ? null : n + BigInt(m); }, BigInt(0));
   let contractMinorRaw: number | null = null;
   if (showPrice && !p.priceMasked) {
     try { contractMinorRaw = purchaseContractMinor(p); } catch { contractMinorRaw = null; }
@@ -1106,8 +1127,8 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const writeReason = can ? false : '需要采购写权限';
   const canReview = canApprove && p.reviewerIds.includes(me);
   const pendingAmendment = p.amendments?.find(a => a.state === 'pending');
-  const cancelReason = writeReason || (hasMaterialAtFactory(state, p.id) ? '已有物料交给该分支，须先退回' : false) || (activeReceipts.length ? '已有收货记录，请先冲回误登记收货，或走结算 / 拒收退换' : hasFinalCompletion ? '已有最终完工记录，请先在生产进度撤回完工' : settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能取消' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);
-  const transferReason = writeReason || purchaseTransferBlocker(state, p) || (settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能转移' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);
+  const cancelReason = writeReason || (financeDataError ? '数据待核对，暂不能取消合同' : false) || (hasMaterialAtFactory(state, p.id) ? '已有物料交给该分支，须先退回' : false) || (activeReceipts.length ? '已有收货记录，请先冲回误登记收货，或走结算 / 拒收退换' : hasFinalCompletion ? '已有最终完工记录，请先在生产进度撤回完工' : settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能取消' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);
+  const transferReason = writeReason || (financeDataError ? '数据待核对，暂不能转移合同' : false) || purchaseTransferBlocker(state, p) || (settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能转移' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);
   const rawCancelReason = (p.cancellation?.reason || '').trim();
   const normalizedCancelReason = rawCancelReason.replace(/([。.]\s*)+$/, m => (m.includes('。') ? '。' : '.'));
   const cancelReasonPart = normalizedCancelReason
@@ -1236,7 +1257,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
         const deductionM = x.confirmation?.deductionAmount === undefined ? 0 : safeExactMinor(x.confirmation.deductionAmount);
         return amountM === null || deductionM === null ? null : sum + BigInt(amountM) - BigInt(deductionM);
       }, BigInt(0));
-      const pPaid = safeExactMinor(prepay.paid), pIn = safeExactMinor(prepay.transferredIn), pRef = safeExactMinor(prepay.refunded), pOut = safeExactMinor(prepay.transferredOut);
+      const pPaid = prepayRes.error ? null : safeExactMinor(prepay.paid), pIn = prepayRes.error ? null : safeExactMinor(prepay.transferredIn), pRef = prepayRes.error ? null : safeExactMinor(prepay.refunded), pOut = prepayRes.error ? null : safeExactMinor(prepay.transferredOut);
       const prepayNetMinor = pPaid !== null && pIn !== null && pRef !== null && pOut !== null
         ? (() => { const net = BigInt(pPaid) + BigInt(pIn) - BigInt(pRef) - BigInt(pOut); return net > BigInt(0) ? net : BigInt(0); })()
         : null;
@@ -1247,13 +1268,13 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
         const m = safeExactMinor(pay.amount);
         return m === null ? null : sum + BigInt(m);
       }, BigInt(0));
-      const billPaidMinor = billed.reduce<bigint | null>((sum, r) => {
+      const billPaidMinor = billedRes.error ? null : billed.reduce<bigint | null>((sum, r) => {
         if (sum === null) return null;
         if (r.bill.amount === 0) return sum;
         const m = safeProratedMinor(r.bill.paid, r.lineAmount, r.bill.amount);
         return m === null ? null : sum + BigInt(m);
       }, BigInt(0));
-      const billDeductedMinor = billed.reduce<bigint | null>((sum, r) => {
+      const billDeductedMinor = billedRes.error ? null : billed.reduce<bigint | null>((sum, r) => {
         if (sum === null) return null;
         if (r.bill.amount === 0) return sum;
         const m = safeProratedMinor(r.bill.deducted, r.lineAmount, r.bill.amount);
@@ -1267,6 +1288,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       const firstPlan = prepay.plans[0] || prepay.schedule[0];
       return <DetailBlock title={uiText('结算与付款概览')}>
         <div className="mist-col" data-procurement-finance-summary={p.id} style={{ gap: 10 }}>
+          {financeDataError && <Banner variant="status" tone="bad" title={uiText('数据待核对')}>{uiText('预付或应付回读数据异常，已暂缓取消与转移操作。')}</Banner>}
           <Facts cols={3} items={[
             { label: '合同总额', value: `${formatSafeMinor(contractMinor)} ${p.currency}` },
             { label: '已结算', value: `${formatSafeMinor(settledMinor)} ${p.currency}${pendingSt ? ` · ${ui`${pendingSt} 笔待复核`}` : finalSt ? ` · ${uiText('最终结算')}` : ''}` },

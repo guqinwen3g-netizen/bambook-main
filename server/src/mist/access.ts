@@ -1070,8 +1070,18 @@ function maskReviewTextForActor(
   if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
     out = maskInternalSupplyMarkupText(maskQuotationProfitText(out));
   }
+  if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) {
+    out = maskExplicitTaxBaseText(out);
+  }
   if (!canReadFabricCost(actor)) {
-    out = maskFabricCostStandardText(maskFabricCostText(out), '[保密标准已隐藏]');
+    const rawStandardSupplierNames = [
+      ...new Set(
+        (rawState.platform?.fabricCostStandards || [])
+          .map(s => (typeof s?.supplierName === 'string' ? s.supplierName.trim() : ''))
+          .filter(Boolean),
+      ),
+    ].sort((a, b) => b.length - a.length);
+    out = maskFabricCostStandardText(maskFabricCostText(out), '[保密标准已隐藏]', rawStandardSupplierNames);
   }
   return out;
 }
@@ -2903,8 +2913,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         } : d),
       };
     }
-    if (next.events?.some(ev => ev.entityType === 'settings' && typeof ev.text === 'string')) {
-      next.events = next.events.map(ev => ev.entityType === 'settings' && typeof ev.text === 'string'
+    if (next.events?.some(ev => (ev.entityType === 'settings' || ev.entityType === 'bankAccount' || ev.entityType === 'payable') && typeof ev.text === 'string')) {
+      next.events = next.events.map(ev => (ev.entityType === 'settings' || ev.entityType === 'bankAccount' || ev.entityType === 'payable') && typeof ev.text === 'string'
         ? { ...ev, text: maskSupplierBankTextWithHints(ev.text, companyAccountNos, companySwifts) }
         : ev);
     }
@@ -2929,19 +2939,27 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         } : s),
       };
     }
-    if (next.events?.some(ev => ev.entityType === 'supplier' && typeof ev.text === 'string' && ev.text.includes('收款账户'))) {
+    if (next.events?.some(ev => (ev.entityType === 'supplier' && typeof ev.text === 'string' && ev.text.includes('收款账户')) || ((ev.entityType === 'payable' || ev.entityType === 'bankAccount') && typeof ev.text === 'string'))) {
       next.events = next.events.map(ev => {
-        if (ev.entityType !== 'supplier' || typeof ev.text !== 'string' || !ev.text.includes('收款账户')) return ev;
-        const stripped = ev.text.replace(/[;；]\s*(?:核实|原因)\s*[:：][\s\S]*$/, '');
-        return { ...ev, text: maskSupplierBankTextWithHints(stripped, supplierAccountNos, supplierSwifts) };
+        if (ev.entityType === 'supplier' && typeof ev.text === 'string' && ev.text.includes('收款账户')) {
+          const stripped = ev.text.replace(/[;；]\s*(?:核实|原因)\s*[:：][\s\S]*$/, '');
+          return { ...ev, text: maskSupplierBankTextWithHints(stripped, supplierAccountNos, supplierSwifts) };
+        }
+        if ((ev.entityType === 'payable' || ev.entityType === 'bankAccount') && typeof ev.text === 'string') {
+          return { ...ev, text: maskSupplierBankTextWithHints(ev.text, supplierAccountNos, supplierSwifts) };
+        }
+        return ev;
       });
     }
     // 防御性脱敏边界：projectState 在 !vouchers:read 时已清空 payables，此处与 market.suppliers.bankAccounts 门禁保持严格对齐。
-    if (next.payables?.requests?.some(r => r.payee || r.snapshot?.some(entry => typeof entry?.value === 'string' && (entry?.label === '收款账户' || AGENT_BANK_SNAPSHOT_LABEL_RE.test(entry?.label || '') || COMMAND_OUTPUT_BANK_GATE_RE.test(entry.value))))) {
+    if (next.payables?.requests?.length) {
       next.payables = {
         ...next.payables,
         requests: next.payables.requests.map(r => {
           const rawPayee = r.payee;
+          const acctHints = rawPayee?.accountNo ? [...supplierAccountNos, rawPayee.accountNo] : supplierAccountNos;
+          const swiftHints = rawPayee?.swift ? [...supplierSwifts, rawPayee.swift] : supplierSwifts;
+          const maskReqText = (val: string) => maskSupplierBankTextWithHints(maskSupplierBankSummary(val, rawPayee?.accountNo, rawPayee?.swift), acctHints, swiftHints);
           const maskedPayee = rawPayee ? (({ swift: _swift, ...rest }) => ({ ...rest, accountNo: maskSupplierAccountNo(rawPayee.accountNo) }))(rawPayee) : undefined;
           const maskedSnapshot = Array.isArray(r.snapshot)
             ? r.snapshot.map(entry => {
@@ -2956,15 +2974,29 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                   return { ...entry, value: masked };
                 }
                 if (COMMAND_OUTPUT_BANK_GATE_RE.test(entry.value)) {
-                  return { ...entry, value: maskSupplierBankSummary(entry.value, rawPayee?.accountNo, rawPayee?.swift) };
+                  return { ...entry, value: maskReqText(entry.value) };
                 }
                 return entry;
               })
             : r.snapshot;
+          const maskedReason = typeof r.reason === 'string' ? maskReqText(r.reason) : r.reason;
+          const maskedDecision = r.decision && typeof r.decision.note === 'string'
+            ? { ...r.decision, note: maskReqText(r.decision.note) }
+            : r.decision;
+          const maskedApprovals = Array.isArray(r.approvals)
+            ? r.approvals.map(a => a && typeof a.note === 'string' ? { ...a, note: maskReqText(a.note) } : a)
+            : r.approvals;
+          const maskedCancelled = r.cancelled && typeof r.cancelled.reason === 'string'
+            ? { ...r.cancelled, reason: maskReqText(r.cancelled.reason) }
+            : r.cancelled;
           return {
             ...r,
             ...(rawPayee ? { payee: maskedPayee } : {}),
             ...(maskedSnapshot ? { snapshot: maskedSnapshot } : {}),
+            ...(maskedReason !== r.reason ? { reason: maskedReason } : {}),
+            ...(maskedDecision !== r.decision ? { decision: maskedDecision } : {}),
+            ...(maskedApprovals !== r.approvals ? { approvals: maskedApprovals } : {}),
+            ...(maskedCancelled !== r.cancelled ? { cancelled: maskedCancelled } : {}),
           };
         }),
       };

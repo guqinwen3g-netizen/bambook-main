@@ -1023,6 +1023,9 @@ export function createHrService(prisma: PrismaClient) {
   /** 按当前生效薪资结构生成明细（仅 Draft；已存在明细的人员跳过 → 幂等） */
   async function generatePayrollItems(runId: string) {
     const runInTx = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "PayrollRun" WHERE "id" = ${runId} FOR NO KEY UPDATE`;
+      }
       const run = await tx.payrollRun.findUnique({ where: { id: runId } });
       if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
       if (run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 状态可生成明细（当前 ${run.status}）`);
@@ -1094,7 +1097,12 @@ export function createHrService(prisma: PrismaClient) {
       }
     }
     return prisma.$transaction(async (tx: any) => {
-      const item = await tx.payrollItem.findUnique({ where: { id: itemId }, include: { run: true } });
+      const initial = await tx.payrollItem.findUnique({ where: { id: itemId }, include: { run: true } });
+      if (!initial) throw new HrError('ITEM_NOT_FOUND', `明细 ${itemId} 不存在`);
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "PayrollRun" WHERE "id" = ${initial.runId} FOR NO KEY UPDATE`;
+      }
+      const item = (await tx.payrollItem.findUnique({ where: { id: itemId }, include: { run: true } })) ?? initial;
       if (!item) throw new HrError('ITEM_NOT_FOUND', `明细 ${itemId} 不存在`);
       if (item.run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `工资单已 ${item.run.status}，明细不可修改`);
 
@@ -1119,6 +1127,9 @@ export function createHrService(prisma: PrismaClient) {
 
   async function confirmPayrollRun(runId: string) {
     return prisma.$transaction(async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "PayrollRun" WHERE "id" = ${runId} FOR NO KEY UPDATE`;
+      }
       const run = await tx.payrollRun.findUnique({ where: { id: runId }, include: { items: true } });
       if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
       if (run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 可确认（当前 ${run.status}）`);
@@ -1126,9 +1137,21 @@ export function createHrService(prisma: PrismaClient) {
       if (run.items.some((i: any) => typeof i.net === 'number' && i.net < 0)) {
         throw new HrError('VALIDATION_FAILED', '工资单存在负实发明细，请先核对调整后再确认');
       }
+      const totals = typeof tx.payrollItem?.findMany === 'function'
+        ? await computeRunTotals(runId, tx)
+        : (() => {
+            let totalNetCents = 0;
+            for (const i of run.items) {
+              if (typeof i?.net !== 'number' || !Number.isFinite(i.net)) {
+                throw new HrError('VALIDATION_FAILED', `工资明细 ${i?.id || ''} 实发金额缺失或无效，无法汇总工资单`);
+              }
+              totalNetCents += Math.round(i.net * 100);
+            }
+            return { totalNet: totalNetCents / 100, headcount: run.items.length };
+          })();
       const changed = await tx.payrollRun.updateMany({
         where: { id: runId, status: 'Draft' },
-        data: { status: 'Confirmed', confirmedAt: new Date() },
+        data: { ...totals, status: 'Confirmed', confirmedAt: new Date() },
       });
       if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '工资单状态已变化，仅 Draft 可确认');
       const updated = await tx.payrollRun.findUnique({ where: { id: runId } });

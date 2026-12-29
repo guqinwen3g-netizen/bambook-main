@@ -74,9 +74,28 @@ export function PlatformSourceFiles({ ids }: { ids: string[] }) {
 
 export function PlatformErrorNotice({ inlinePending = false }: { inlinePending?: boolean } = {}) {
   const w = useMistWorkspace(), toast = useToast();
-  const report = (failure: unknown) => toast(failure instanceof Error ? failure.message : '操作未完成，请重试', 'bad');
+  const mounted = React.useRef(true);
+  const actionLock = React.useRef(false);
+  const [acting, setActing] = React.useState(false);
+  React.useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; actionLock.current = false; };
+  }, []);
+  const report = (failure: unknown) => {
+    if (mounted.current) toast(failure instanceof Error ? failure.message : '操作未完成，请重试', 'bad');
+  };
+  const runOnce = (fn: () => Promise<unknown>) => {
+    if (actionLock.current || w.saving) return;
+    actionLock.current = true;
+    setActing(true);
+    void fn().catch(report).finally(() => {
+      actionLock.current = false;
+      if (mounted.current) setActing(false);
+    });
+  };
   return <>
-    {w.error && !inlinePending && <FailureNotice title={"读取失败"} detail={w.error} retry={() => void w.refresh().catch(report)} />}
-    {w.pending && !w.saving && !inlinePending && <Banner tone="warn" title={uiText("上次提交结果待核对")} actions={<Button onClick={() => void w.recover().catch(report)}>{uiText("核对原请求")}</Button>}>{uiText("请先核对提交回执，输入和原请求均已保留。")}</Banner>}
+    {w.error && !inlinePending && <FailureNotice title={"读取失败"} detail={w.error} retry={() => runOnce(() => w.refresh())} />}
+    {w.pending && !w.saving && !inlinePending && <Banner tone="warn" title={uiText("上次提交结果待核对")} actions={<Button disabled={acting || w.saving} loading={acting} onClick={() => runOnce(() => w.recover())}>{uiText("核对原请求")}</Button>}>{uiText("请先核对提交回执，输入和原请求均已保留。")}</Banner>}
+    {!w.pending && w.pendingCreate && !w.saving && !inlinePending && <Banner tone="warn" title={uiText("上次创建公司结果待核对")} actions={<Button disabled={acting || w.saving} loading={acting} onClick={() => runOnce(() => w.createWorkspace(w.pendingCreate!.name, w.pendingCreate!.seed))}>{uiText("核对原请求")}</Button>}>{uiText("请先核对创建公司回执，确认后再继续其他操作。")}</Banner>}
   </>;
 }

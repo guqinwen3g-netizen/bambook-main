@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit } from '../../../../../services/interfaceLanguage';
 /** Explicit human-selected reference. Never transfers a historical price or cost into inputs. */
 import React from "react";
 import {
@@ -68,18 +68,18 @@ export function FrozenHistoryEvidence({
               " " +
               s.currency +
               "/" +
-              s.line.unit +
+              uiUnit(s.line.unit) +
               " · " +
               s.line.qty +
               " " +
-              s.line.unit,
+              uiUnit(s.line.unit),
           },
           {
             label: "历史规格 / 来源版本",
             value:
-              (s.line.specification || "未记录") +
+              (s.line.specification || uiText("未记录")) +
               " / " +
-              (s.line.sourceVersionId || "未记录"),
+              (s.line.sourceVersionId || uiText("未记录")),
           },
           {
             label: "历史贸易 / 付款条件",
@@ -92,9 +92,9 @@ export function FrozenHistoryEvidence({
           {
             label: "交付登记 / 客户响应依据",
             value:
-              (s.deliveryEvidence || "未记录") +
+              (s.deliveryEvidence || uiText("未记录")) +
               " / " +
-              (s.responseEvidence || "未记录"),
+              (s.responseEvidence || uiText("未记录")),
           },
           {
             label: "当时适用核算",
@@ -102,11 +102,13 @@ export function FrozenHistoryEvidence({
               ? s.costing.id +
                 " / " +
                 s.costing.modelVersion +
-                "；参考成本 " +
+                "；" +
+                uiText("参考成本") +
+                " " +
                 s.costing.cost +
                 "；" +
                 s.costing.basis
-              : "未记录适用专业核算，不推定成本",
+              : uiText("未记录适用专业核算，不推定成本"),
           },
           {
             label: "当时反馈及更正后事实",
@@ -125,15 +127,21 @@ export function FrozenHistoryEvidence({
                       f.input.reasonOrigin +
                       " / " +
                       f.input.reasons.join("、") +
-                      "；客户要求 " +
+                      "；" +
+                      uiText("客户要求") +
+                      " " +
                       f.input.requestedTerms +
-                      "；条目条件 " +
+                      "；" +
+                      uiText("条目条件") +
+                      " " +
                       JSON.stringify(f.input.lines) +
-                      "；更正原记录 " +
-                      (f.input.correctionOfId || "无"),
+                      "；" +
+                      uiText("更正原记录") +
+                      " " +
+                      (f.input.correctionOfId || uiText("无")),
                   )
                   .join("；")
-              : "未记录结构化反馈，不推断原因",
+              : uiText("未记录结构化反馈，不推断原因"),
           },
           { label: "采用理由与差异处理", value: evidence.reason },
         ]}

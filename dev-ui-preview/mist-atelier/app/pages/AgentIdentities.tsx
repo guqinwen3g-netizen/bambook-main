@@ -16,15 +16,40 @@ function IdentityPanel({workspaceId,endpoint,management}:{workspaceId:string;end
  const base='/api/mist/workspaces/'+encodeURIComponent(workspaceId)+'/agent-identities',toast=useToast();
  const [page,setPage]=React.useState<AgentIdentityPage>({items:[],owners:[],canManage:false,nextCursor:null}),[loading,setLoading]=React.useState(true),[error,setError]=React.useState('');
  const [plan,setPlan]=React.useState<Plan|null>(null),[busy,setBusy]=React.useState(false),[attempted,setAttempted]=React.useState(false),[failure,setFailure]=React.useState(''),[credential,setCredential]=React.useState<{identity:AgentIdentityView;token:string}|null>(null),[confirmCloseCredential,setConfirmCloseCredential]=React.useState(false),[client,setClient]=React.useState<AgentClient>('json');
- const [history,setHistory]=React.useState<{row:AgentIdentityView;items:AgentIdentityEvent[];nextCursor:string|null;loading:boolean;error:string}|null>(null),historySequence=React.useRef(0);
- const loadHistory=async(row:AgentIdentityView,cursor?:string)=>{const serial=++historySequence.current;setHistory(prior=>({row,items:cursor?prior?.items??[]:[],nextCursor:null,loading:true,error:''}));try{const result=await mistApiRequest(base+'/'+encodeURIComponent(row.id)+'/history'+(cursor?'?'+new URLSearchParams({cursor}):''));if(alive.current&&serial===historySequence.current)setHistory(prior=>({row,items:[...(cursor?prior?.items??[]:[]),...result.items],nextCursor:result.nextCursor,loading:false,error:''}));}catch(e){if(alive.current&&serial===historySequence.current)setHistory(prior=>({row,items:prior?.items??[],nextCursor:null,loading:false,error:e instanceof Error?e.message:'操作记录读取失败'}));}};
+ const [history,setHistory]=React.useState<{row:AgentIdentityView;items:AgentIdentityEvent[];nextCursor:string|null;loading:boolean;error:string}|null>(null),historySequence=React.useRef(0),historyAbort=React.useRef<AbortController|null>(null),historyLoadingRef=React.useRef(false);
+ const closeHistory=()=>{historySequence.current++;historyAbort.current?.abort();historyAbort.current=null;historyLoadingRef.current=false;setHistory(null);};
+ const loadHistory=async(row:AgentIdentityView,cursor?:string)=>{
+  if(cursor&&historyLoadingRef.current)return;
+  historyAbort.current?.abort();
+  const abort=new AbortController();
+  historyAbort.current=abort;
+  historyLoadingRef.current=true;
+  const serial=++historySequence.current;
+  setHistory(prior=>({row,items:cursor?prior?.items??[]:[],nextCursor:cursor?(prior?.nextCursor??null):null,loading:true,error:''}));
+  try{
+   const result=await mistApiRequest(base+'/'+encodeURIComponent(row.id)+'/history'+(cursor?'?'+new URLSearchParams({cursor}):''),{signal:abort.signal});
+   if(alive.current&&serial===historySequence.current){
+    setHistory(prior=>{
+     const prevItems=cursor?prior?.items??[]:[];
+     const seen=new Set(prevItems.map(item=>item.version));
+     const merged=[...prevItems,...(result.items as AgentIdentityEvent[]).filter(item=>!seen.has(item.version))];
+     return {row,items:merged,nextCursor:result.nextCursor??null,loading:false,error:''};
+    });
+   }
+  }catch(e){
+   if(!alive.current||abort.signal.aborted||serial!==historySequence.current)return;
+   setHistory(prior=>({row,items:prior?.items??[],nextCursor:cursor?(prior?.nextCursor??null):null,loading:false,error:e instanceof Error?e.message:'操作记录读取失败'}));
+  }finally{
+   if(serial===historySequence.current){historyLoadingRef.current=false;if(historyAbort.current===abort)historyAbort.current=null;}
+  }
+ };
  const alive=React.useRef(true),busyRef=React.useRef(false),sequence=React.useRef(0),operation=React.useRef(0),readAbort=React.useRef<AbortController|null>(null),writeAbort=React.useRef<AbortController|null>(null);
  const load=React.useCallback(async(after:string|null=null)=>{const serial=++sequence.current;readAbort.current?.abort();const abort=new AbortController();readAbort.current=abort;setLoading(true);setError('');
   try{const result=await mistApiRequest(base+'?'+new URLSearchParams({scope:management?'company':'mine',...(after?{cursor:after}:{})}),{signal:abort.signal});if(alive.current&&serial===sequence.current)setPage(previous=>after?{...result,items:[...previous.items,...result.items.filter((item:AgentIdentityView)=>!previous.items.some(p=>p.id===item.id))]}:result);}
-  catch(e){if(!alive.current||abort.signal.aborted||serial!==sequence.current)return;setError(e instanceof Error?e.message:'Agent身份读取失败');if([401,403,404].includes((e as any)?.status)){setPage({items:[],owners:[],canManage:false,nextCursor:null});setCredential(null);setConfirmCloseCredential(false);setPlan(null);historySequence.current++;setHistory(null);}}
+  catch(e){if(!alive.current||abort.signal.aborted||serial!==sequence.current)return;setError(e instanceof Error?e.message:'Agent身份读取失败');if([401,403,404].includes((e as any)?.status)){setPage({items:[],owners:[],canManage:false,nextCursor:null});setCredential(null);setConfirmCloseCredential(false);setPlan(null);historySequence.current++;historyAbort.current?.abort();historyAbort.current=null;historyLoadingRef.current=false;setHistory(null);}}
   finally{if(alive.current&&serial===sequence.current)setLoading(false);}
  },[base,management]);
- React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;busyRef.current=false;sequence.current++;operation.current++;readAbort.current?.abort();writeAbort.current?.abort();};},[load]);
+ React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;busyRef.current=false;historyLoadingRef.current=false;sequence.current++;operation.current++;historySequence.current++;readAbort.current?.abort();writeAbort.current?.abort();historyAbort.current?.abort();};},[load]);
  React.useEffect(()=>{if((!management||!page.canManage)&&!busyRef.current)setPlan(cur=>cur&&(cur.kind==='create'||cur.kind==='configure')?null:cur);},[management,page.canManage]);
  const close=()=>{if(busyRef.current||busy)return;operation.current++;writeAbort.current?.abort();setPlan(null);setCredential(null);setConfirmCloseCredential(false);setFailure('');if(attempted)void load();};
  const dismissCredential=()=>{setConfirmCloseCredential(false);setCredential(null);setFailure('');};
@@ -57,8 +82,8 @@ function IdentityPanel({workspaceId,endpoint,management}:{workspaceId:string;end
    {credential&&<div className="mist-col">{failure&&<Banner tone="bad" title={uiText(failure)}/>}<FormGrid cols={1}><Field label={uiText('客户端')}><Select aria-label={uiText('客户端')} value={client} onChange={e=>setClient(e.target.value as AgentClient)} options={AGENT_CLIENTS.map(c=>({value:c.value,label:uiText(c.label)}))}/></Field><Field label={uiText('连接地址')}><TextInput value={endpoint} readOnly/></Field><Field label={uiText('长期密钥')}><TextInput aria-label={uiText('长期密钥')} type="password" value={credential.token} readOnly autoComplete="off"/></Field></FormGrid><KeyValue items={[{label:uiText('Agent名称'),value:credential.identity.name},{label:uiText('到期时间'),value:date(credential.identity.expiresAt!)}]}/><Button icon={Copy} onClick={()=>void copy(false)}>{uiText('复制凭据')}</Button></div>}
   </Dialog>
   <Dialog open={!!credential&&confirmCloseCredential} onClose={()=>setConfirmCloseCredential(false)} title={uiText('关闭长期凭据？')} description={uiText('此凭据仅显示一次，关闭后将无法再次查看。')} tone="warn" footer={<><Button variant="quiet" onClick={()=>setConfirmCloseCredential(false)}>{uiText('继续查看')}</Button><Button variant="danger" onClick={dismissCredential}>{uiText('确认关闭')}</Button></>}/>
-  <Dialog open={!!history} onClose={()=>{historySequence.current++;setHistory(null);}} title={uiText('操作记录')} footer={<Button onClick={()=>{historySequence.current++;setHistory(null);}}>{uiText('关闭')}</Button>}>
-   {history&&<div className="mist-col">{history.error&&<Banner tone="bad" title={uiText(history.error)}><Button onClick={()=>void loadHistory(history.row)}>{uiText('重试')}</Button></Banner>}<DataTable ariaLabel={uiText('Agent身份操作记录')} loading={history.loading&&!history.items.length} rows={history.items} rowKey={r=>String(r.version)} minWidth={300} columns={[{key:'event',header:uiText('操作'),render:r=><div className="mist-col" data-gap="xs"><span>{uiText(actions[r.action])} · {r.actor.name}</span><span className="mist-note">{date(r.at)}</span></div>},{key:'owner',header:uiText('责任人'),render:r=><span>{r.ownerName} · {uiText(r.mode==='read'?'只读':'可办理')}{r.action==='configured'?' · '+uiText(r.enabled?'身份启用':'身份停用'):''}</span>}]} empty={<EmptyState title={uiText('暂无操作记录')}/>} footer={history.nextCursor?<Button loading={history.loading} onClick={()=>void loadHistory(history.row,history.nextCursor!)}>{uiText('加载更多')}</Button>:undefined}/></div>}
+  <Dialog open={!!history} onClose={closeHistory} title={uiText('操作记录')} footer={<Button onClick={closeHistory}>{uiText('关闭')}</Button>}>
+   {history&&<div className="mist-col">{history.error&&<Banner tone="bad" title={uiText(history.error)}><Button disabled={history.loading} onClick={()=>void loadHistory(history.row,history.items.length>0&&history.nextCursor?history.nextCursor:undefined)}>{uiText('重试')}</Button></Banner>}<DataTable ariaLabel={uiText('Agent身份操作记录')} loading={history.loading&&!history.items.length} rows={history.items} rowKey={r=>String(r.version)} minWidth={300} columns={[{key:'event',header:uiText('操作'),render:r=><div className="mist-col" data-gap="xs"><span>{uiText(actions[r.action])} · {r.actor.name}</span><span className="mist-note">{date(r.at)}</span></div>},{key:'owner',header:uiText('责任人'),render:r=><span>{r.ownerName} · {uiText(r.mode==='read'?'只读':'可办理')}{r.action==='configured'?' · '+uiText(r.enabled?'身份启用':'身份停用'):''}</span>}]} empty={<EmptyState title={uiText('暂无操作记录')}/>} footer={history.nextCursor?<Button loading={history.loading} disabled={history.loading} onClick={()=>void loadHistory(history.row,history.nextCursor!)}>{uiText('加载更多')}</Button>:undefined}/></div>}
   </Dialog>
  </div>;
 }

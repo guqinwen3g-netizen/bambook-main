@@ -40,39 +40,44 @@ export function AvatarStudio({open,onClose}:{open:boolean;onClose:()=>void}) {
   const [mode,setMode]=React.useState<Mode>('initials');
   const [color,setColor]=React.useState<AvatarColor|null>(null),[photo,setPhoto]=React.useState<string|null>(null);
   const [busy,setBusy]=React.useState(false),[photoLoading,setPhotoLoading]=React.useState(false),[error,setError]=React.useState(''),[crop,setCrop]=React.useState<CropDraft|null>(null);
-  const file=React.useRef<HTMLInputElement>(null),working=React.useRef(false),loadRevision=React.useRef(0),scope=React.useRef(user?.id);scope.current=user?.id;
+  const scopeKey=`${session.sessionKey ?? ''}\0${user?.id ?? ''}`;
+  const mountedRef=React.useRef(true);
+  const file=React.useRef<HTMLInputElement>(null),working=React.useRef(false),saveTokenRef=React.useRef<symbol|null>(null),loadRevision=React.useRef(0),scope=React.useRef(scopeKey);scope.current=scopeKey;
   const drag=React.useRef<{id:number;x:number;y:number;start:{x:number;y:number}}|null>(null);
   const reset=()=>{
     loadRevision.current++;setPhotoLoading(false);
     const current=user?.avatarUrl;setMode(modeOf(current));setColor(parseInitialsIdentity(current) ?? patternColorFromIdentity(current,true));
     setPhoto(modeOf(current)==='photo'?current!:null);setCrop(null);setError('');
   };
-  React.useEffect(()=>{if(open)reset();else loadRevision.current++;return()=>{loadRevision.current++;};},[open,user?.id]);
+  React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;saveTokenRef.current=null;working.current=false;loadRevision.current++;};},[]);
+  React.useEffect(()=>{saveTokenRef.current=null;working.current=false;setBusy(false);if(open)reset();else loadRevision.current++;return()=>{loadRevision.current++;};},[open,scopeKey]);
   const value=mode==='initials'?(color?initialsIdentity(color):null):mode==='photo'?photo:null;
   const ready=mode==='photo'?!!(photo||crop)&&!photoLoading:true;
   const save=async(chosen?:string)=>{
     if(working.current||!user||!ready)return;
-    working.current=true;setBusy(true);setError('');const id=user.id;
+    const token=Symbol('avatar-save'),boundScope=scope.current;
+    saveTokenRef.current=token;working.current=true;setBusy(true);setError('');
     try{
       const next=chosen ?? (mode==='photo'&&crop?await renderCircularAvatar(crop):value);
+      if(!mountedRef.current||scope.current!==boundScope||saveTokenRef.current!==token)return;
       if(next&&next.length>MAX_AVATAR_CHARS)throw Error('头像图片太大，请缩小或换一张图片');
       await updateMyProfile({avatarUrl:next});
-      if(scope.current===id){toast('头像已更新');onClose();}
-    }catch(failure){if(scope.current===id)setError(explain(failure,'头像未更新，请重试'));}
-    finally{working.current=false;if(scope.current===id)setBusy(false);}
+      if(mountedRef.current&&scope.current===boundScope&&saveTokenRef.current===token){toast('头像已更新');onClose();}
+    }catch(failure){if(mountedRef.current&&scope.current===boundScope&&saveTokenRef.current===token)setError(explain(failure,'头像未更新，请重试'));}
+    finally{if(saveTokenRef.current===token){saveTokenRef.current=null;working.current=false;if(mountedRef.current&&scope.current===boundScope)setBusy(false);}}
   };
   const loadPhoto=async(src:string)=>{
-    const revision=++loadRevision.current,id=user?.id;setPhotoLoading(true);
-    try{const img=await loadImage(src);if(scope.current!==id||loadRevision.current!==revision)return;if(img.naturalWidth*img.naturalHeight>32_000_000)throw Error('图片尺寸过大，请缩小后再上传');setCrop({src,width:img.naturalWidth,height:img.naturalHeight,scale:1,rotation:0,offset:{x:0,y:0}});}
-    catch(failure){if(scope.current===id&&loadRevision.current===revision)setError(explain(failure,'图片读取失败'));}
-    finally{if(scope.current===id&&loadRevision.current===revision)setPhotoLoading(false);}
+    const revision=++loadRevision.current,boundScope=scope.current;setPhotoLoading(true);
+    try{const img=await loadImage(src);if(!mountedRef.current||scope.current!==boundScope||loadRevision.current!==revision)return;if(img.naturalWidth*img.naturalHeight>32_000_000)throw Error('图片尺寸过大，请缩小后再上传');setCrop({src,width:img.naturalWidth,height:img.naturalHeight,scale:1,rotation:0,offset:{x:0,y:0}});}
+    catch(failure){if(mountedRef.current&&scope.current===boundScope&&loadRevision.current===revision)setError(explain(failure,'图片读取失败'));}
+    finally{if(mountedRef.current&&scope.current===boundScope&&loadRevision.current===revision)setPhotoLoading(false);}
   };
   const pick=async(selected?:File)=>{
     if(!selected||busy)return;setError('');
     if(!['image/png','image/jpeg','image/webp','image/gif'].includes(selected.type)){setError('请选择 PNG、JPG、WebP 或 GIF 图片');return;}
     if(selected.size>12*1024*1024){setError('请选择 12MB 以内的图片');return;}
-    const revision=++loadRevision.current;setPhotoLoading(true);
-    try{const src=await readFile(selected);if(loadRevision.current!==revision)return;await loadPhoto(src);}catch(failure){if(loadRevision.current===revision){setPhotoLoading(false);setError(explain(failure,'图片读取失败'));}}
+    const revision=++loadRevision.current,boundScope=scope.current;setPhotoLoading(true);
+    try{const src=await readFile(selected);if(!mountedRef.current||scope.current!==boundScope||loadRevision.current!==revision)return;await loadPhoto(src);}catch(failure){if(mountedRef.current&&scope.current===boundScope&&loadRevision.current===revision){setPhotoLoading(false);setError(explain(failure,'图片读取失败'));}}
   };
   if(!user)return null;
   const name=user.displayName||user.email,dirty=mode==='pattern'?false:!!(mode==='photo'&&crop)||value!==(user.avatarUrl??null);

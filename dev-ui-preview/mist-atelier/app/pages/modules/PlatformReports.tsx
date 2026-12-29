@@ -185,9 +185,18 @@ export function buildOrderMarginCny(state: MistState, basis: FxBasis, month: str
     const mine = purchasesByOrderId.get(o.id) ?? [], approved = mine.filter(p => p.state === 'approved');
     const rates = new Map<string, FxResolved | undefined>(), rateOf = (c: string) => { if (!rates.has(c)) rates.set(c, fxRateFor(state, c, basis, { month, asOf, orderId: o.id })); return rates.get(c); };
     // 实际结汇口径：订单收入按结汇分配到账逐笔取实际汇率，其余按月末暂估（fxOrderActual）。
-    const actual = basis === 'actual' && o.currency !== 'CNY' ? fxOrderActual(state, o, month, asOf) : undefined;
-    if (basis === 'actual' && o.currency !== 'CNY') rates.set(o.currency, actual);
-    const fx = rateOf(o.currency); let cost = 0, dataError = false, masked = false;
+    let actual: ReturnType<typeof fxOrderActual>;
+    let actualDataError = false;
+    if (basis === 'actual' && o.currency !== 'CNY') {
+      try {
+        actual = fxOrderActual(state, o, month, asOf);
+      } catch {
+        actual = undefined;
+        actualDataError = true;
+      }
+      if (!actualDataError) rates.set(o.currency, actual);
+    }
+    const fx = actualDataError ? undefined : rateOf(o.currency); let cost = 0, dataError = actualDataError, masked = false;
     // 外币采购没有对应结汇：实际口径下按月末汇率暂估（与订单收入的实际汇率分开取）。
     const costRate = (c: string) => basis === 'actual' && c === o.currency && c !== 'CNY' ? (rates.has(c + '（采购）') ? rates.get(c + '（采购）') : (rates.set(c + '（采购）', fxRateFor(state, c, basis, { month, asOf })), rates.get(c + '（采购）'))) : rateOf(c);
     for (const p of approved) {
@@ -364,10 +373,14 @@ export function PlatformReportsPage() {
     () => (state && !invalid && tab === 'margin' && view !== 'none' ? buildOrderMarginCny(state, view, fxMonth, asOf, from, to, currency) : []),
     [state, invalid, tab, view, fxMonth, asOf, from, to, currency, locale, englishReady],
   );
-  const unallocated = React.useMemo(
-    () => (state && tab === 'margin' && view === 'actual' ? fxUnallocatedSettlements(state, asOf) : []),
-    [state, tab, view, asOf],
-  );
+  const { unallocated, unallocatedError } = React.useMemo(() => {
+    if (!state || tab !== 'margin' || view !== 'actual') return { unallocated: [] as ReturnType<typeof fxUnallocatedSettlements>, unallocatedError: false };
+    try {
+      return { unallocated: fxUnallocatedSettlements(state, asOf), unallocatedError: false };
+    } catch {
+      return { unallocated: [] as ReturnType<typeof fxUnallocatedSettlements>, unallocatedError: true };
+    }
+  }, [state, tab, view, asOf]);
   const { cnyOk, cnyTotals } = React.useMemo(() => {
     const ok = cny.filter(r => r.status === 'ok');
     const sum = (pick: (r: OrderMarginCnyRow) => number | null): number | null => {
@@ -609,6 +622,7 @@ export function PlatformReportsPage() {
           <StatCard icon={TrendingUp} label={uiText("毛利 · 含退税")} value={rebateShown ? (cnyTotals.inc === null ? uiText('待核对') : money(cnyTotals.inc)) : uiText(rebateHidden)} foot={rebateShown && cnyTotals.inc !== null ? ui`毛利率 ${percent(cnyTotals.revenue ? cnyTotals.inc / cnyTotals.revenue : null)}` : undefined} />
         </StatGrid>
         {cnyTotals.estimated > 0 && <Banner tone="warn" title={view === 'actual' ? ui`${cnyTotals.estimated} 单含暂估部分` : ui`${cnyTotals.estimated} 单按暂估 / 预计汇率折算`} preserveTitle>{uiText(view === 'actual' ? '已收未结汇（外币留存）与未收部分按所选月份的月末汇率暂估；结汇并分配到对应到账后转为实际汇率。' : view === 'period' ? '月末暂估汇率仅用于管理报表，结汇后以实际结汇口径为准。' : '报价预计汇率取订单来源报价版本上的报价汇率，仅反映报价时的预期。')}</Banner>}
+        {view === 'actual' && unallocatedError && <Banner tone="bad" title={uiText('数据待核对')}>{uiText('未分配结汇数据异常，请核对结汇记录。')}</Banner>}
         {view === 'actual' && unallocated.length > 0 && <Banner tone="accent" title={ui`有结汇未对应到账：${unallocated.map(u => ui`${u.currency} ${money(u.amount)}（${u.count} 笔）`).join(locale === 'en-US' ? ', ' : '、')}`} preserveTitle>{uiText("未对应到账的结汇不计入任何订单。请在“账户与余额 → 锁汇 / 结汇”为该结汇补登对应到账。")}</Banner>}
         <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利（人民币）")} rows={pagedCny} rowKey={r => r.id} loading={workspace.loading} columns={cnyColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={920} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
         <p className="mist-note">{uiText(FX_BASIS_LABEL[view])} · {uiText("合同采购额口径（实际结算扣款后采购额及费用见“订单核算”）；少收结清退税按实收计入含退税毛利。")}</p>

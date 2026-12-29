@@ -100,14 +100,15 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   if (!envelope || !state) return null;
   const members = state.members ?? [], log = state.memberLog ?? [];
   const candidates = (session.localProfiles ?? []).filter(p => p.id !== envelope.ownerId && !members.some(m => m.userId === p.id));
-  const disabled = outerBusy || busy || !!workspace.pending || !workspace.changeMember;
+  const wsLocked = outerBusy || busy || workspace.saving || !!workspace.pending || !!workspace.pendingCreate;
+  const disabled = wsLocked || !workspace.changeMember;
   const directory = workspaceMembers(envelope, state, session.user);
   const ownerEntry = directory.find(m => m.id === envelope.ownerId);
   const ownerDisplay = envelope.ownerId === session.user?.id
     ? (session.user?.displayName || ownerEntry?.name || envelope.ownerId)
     : (ownerEntry?.name || envelope.ownerId);
   const setGroups = async (userId: string, groups: MistBusinessGroup[]) => {
-    if (!manager || outerBusy || busy || workspace.pending || inFlight.current) return;
+    if (!manager || wsLocked || inFlight.current) return;
     const token = captureRevision();
     inFlight.current = true; setBusy(true); setError('');
     try { await runWithLock({ type: 'member.groups.set', payload: { userId, groups } }, token); }
@@ -117,7 +118,7 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   /** 管理业务线（面料 / 成衣，可多选）：主管按线看到并管理本线全部业务；只有公司管理人员可改。 */
   const groupControl = (userId: string) => {
     const groups = directory.find(m => m.id === userId)?.groups ?? [];
-    return <span className="mist-row" style={{ flexWrap: 'wrap' }} role="group" aria-label={uiText("管理业务线")} data-ai-sensitive="true">{MIST_BUSINESS_GROUPS.map(g => <Checkbox key={g} label={uiText(MIST_BUSINESS_GROUP_LABEL[g])} checked={groups.includes(g)} disabled={!manager || outerBusy || busy || !!workspace.pending}
+    return <span className="mist-row" style={{ flexWrap: 'wrap' }} role="group" aria-label={uiText("管理业务线")} data-ai-sensitive="true">{MIST_BUSINESS_GROUPS.map(g => <Checkbox key={g} label={uiText(MIST_BUSINESS_GROUP_LABEL[g])} checked={groups.includes(g)} disabled={!manager || wsLocked}
       onChange={on => void setGroups(userId, MIST_BUSINESS_GROUPS.filter(x => x === g ? on : groups.includes(x)))} />)}</span>;
   };
   const ownedSummary = (userId: string) => {

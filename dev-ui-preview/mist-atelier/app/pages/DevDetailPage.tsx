@@ -485,7 +485,7 @@ export function DevDetailPage(){
     });
   };
   const uploadRoundFiles=async(files:File[])=>{
-    if(!canWrite||busyRef.current||saving||pending)return [];
+    if(!canWrite||busyRef.current||saving||hasPending)return [];
     const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current;
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope;
     busyRef.current=true;setBusy(true);setFailure('');const ids:string[]=[];

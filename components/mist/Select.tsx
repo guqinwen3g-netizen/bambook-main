@@ -125,8 +125,22 @@ export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function 
   }, [open, portal, items.length]);
   React.useEffect(() => {
     if (!open) return;
-    const outside = (event: PointerEvent) => { if (!trigger.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) close(false); };
-    document.addEventListener('pointerdown', outside); return () => document.removeEventListener('pointerdown', outside);
+    const outside = (event: PointerEvent) => {
+      if (typeof event.button === 'number' && event.button !== 0) return;
+      if (!trigger.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) close(false);
+    };
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as Node | null;
+      if (!target || trigger.current?.contains(target) || menu.current?.contains(target)) return;
+      const modal = target instanceof Element ? target.closest('[role="dialog"][aria-modal="true"]') : null;
+      if (modal && (!trigger.current || !modal.contains(trigger.current))) close(false);
+    };
+    document.addEventListener('pointerdown', outside);
+    document.addEventListener('focusin', onFocusIn);
+    return () => {
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('focusin', onFocusIn);
+    };
   }, [open]);
   const navigate = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {

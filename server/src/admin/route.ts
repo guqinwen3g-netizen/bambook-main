@@ -1553,6 +1553,25 @@ export function createAdminRouter(options: AdminRouterOptions) {
         } else {
           throw Object.assign(new Error('该成员当前状态不允许审批通过。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
         }
+        if (effectiveDeptId && typeof tx.department?.findFirst === 'function') {
+          const liveDept = await tx.department.findFirst({
+            where: { id: effectiveDeptId, companyId: approvingCompanyId, status: 'active', parentId: { not: null } },
+            select: { id: true },
+          });
+          if (!liveDept) {
+            throw Object.assign(new Error('请选择本公司部门。'), { status: 409, statusCode: 409, code: 'INVALID_DEPARTMENT' });
+          }
+        }
+        if (resolvedApproveRoles.length > 0 && typeof tx.role?.findMany === 'function') {
+          const wantedRoleIds = [...new Set(resolvedApproveRoles.map(r => r.id))];
+          const liveRoles = await tx.role.findMany({
+            where: { id: { in: wantedRoleIds }, companyId: approvingCompanyId },
+            select: { id: true },
+          });
+          if (Array.isArray(liveRoles) && liveRoles.length !== wantedRoleIds.length) {
+            throw Object.assign(new Error('岗位不存在。'), { status: 409, statusCode: 409, code: 'INVALID_ROLE' });
+          }
+        }
       }
     const canSyncPrimaryDept = !approvingCompanyId
       || !current.primaryDeptId

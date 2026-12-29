@@ -81,6 +81,11 @@ export function QuotationHistoryPage() {
       (x) => x.id === route.section?.slice("compare:".length),
     );
   const allowed = session.canAccessView(View.Quotations);
+  const canReadCost =
+    session.hasPermission("pricing:read") ||
+    session.hasPermission("reports:admin") ||
+    session.hasPermission("quotations:approve") ||
+    session.hasPermission("sensitive:cost");
   const rows =
       allowed && w.state && q && line
         ? quotationHistoryRows(w.state, q, line, filter)
@@ -201,7 +206,11 @@ export function QuotationHistoryPage() {
     l: MarketQuoteLine,
     title: string,
   ) => {
-    const c = historyCost(quote, l),
+    const costHidden =
+      !canReadCost ||
+      Boolean((quote as { costMasked?: boolean }).costMasked) ||
+      Boolean((l as { costMasked?: boolean }).costMasked);
+    const c = costHidden ? undefined : historyCost(quote, l),
       feedback = currentHistoryFeedback(quote, l),
       order = w.state?.orders.find((x) => x.id === quote.convertedOrderId);
     return (
@@ -225,24 +234,28 @@ export function QuotationHistoryPage() {
           {quote.responseEvidence && (
             <p className="mist-note">{uiText("主线答复依据：")}{quote.responseEvidence}</p>
           )}
-          <Banner title={uiText(c ? "适用专业核算依据" : "未记录适用专业核算")}>
-            {c ? (
-              <>
-                <Mono>{c.id}</Mono>
-                <p>
-                  {c.modelVersion}{uiText(" · 参考成本 ")}{c.result.cost} {c.input.currency}
-                  /{uiUnit(c.input.unit)}
-                </p>
-                <p>{c.input.basis}</p>
-                <p>{uiText("来源日期 ")}{c.input.sourceDate}{uiText(" · 来源有效期")}{uiText(" ")}
-                  {c.input.sourceValidUntil || uiText("未记录")} · {c.input.sourceTerms}
-                </p>
-                <p>{uiText("策略：")}{c.input.strategyBasis}</p>
-              </>
-            ) : (
-              uiText("仅保留报价条目原成本字段，不将其当作已核实实际成本，也不把失效旧快照接到新行。")
-            )}
-          </Banner>
+          {costHidden ? (
+            <Banner title={uiText("适用专业核算依据")}>{uiText("已隐藏")}</Banner>
+          ) : (
+            <Banner title={uiText(c ? "适用专业核算依据" : "未记录适用专业核算")}>
+              {c ? (
+                <>
+                  <Mono>{c.id}</Mono>
+                  <p>
+                    {c.modelVersion}{uiText(" · 参考成本 ")}{c.result.cost} {c.input.currency}
+                    /{uiUnit(c.input.unit)}
+                  </p>
+                  <p>{c.input.basis}</p>
+                  <p>{uiText("来源日期 ")}{c.input.sourceDate}{uiText(" · 来源有效期")}{uiText(" ")}
+                    {c.input.sourceValidUntil || uiText("未记录")} · {c.input.sourceTerms}
+                  </p>
+                  <p>{uiText("策略：")}{c.input.strategyBasis}</p>
+                </>
+              ) : (
+                uiText("仅保留报价条目原成本字段，不将其当作已核实实际成本，也不把失效旧快照接到新行。")
+              )}
+            </Banner>
+          )}
           <div className="mist-row mist-module-actions">
             <Button onClick={() => go("quotations", quote.id, { detail: "full" })}>{uiText("查看准确报价")}</Button>
             <Button
@@ -336,7 +349,7 @@ export function QuotationHistoryPage() {
                 downloadModuleCsv(
                   uiText("历史报价条件对照.csv"),
                   [uiText("字段"), uiText("本次"), uiText("历史"), uiText("核对结果 / 边界")],
-                  historyExport(w.state, q, line, current),
+                  historyExport(w.state, q, line, current, { includeCost: canReadCost }),
                 );
             }}
           >{uiText("导出当前对照")}</Button>

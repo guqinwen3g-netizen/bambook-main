@@ -32,9 +32,22 @@ const renderBannerMessage = (local: string, failure: string, failureIsServer?: b
 /** 结算详情里的“不等票付款”：可申请额度、已付未收票，以及发起申请。 */
 export function SettlementAdvance({ state, settlement: st, busy, canRequest, onRequest }: { state: MistState; settlement: SettlementView; busy: boolean; canRequest: boolean; onRequest: () => void }) {
   if (st.state !== 'confirmed' || st.dataError) return null;
-  const room = settlementAdvanceRoomMinor(state, st.id) / 100, paid = settlementAdvancePaidMinor(state, st.id) / 100, open = settlementAdvanceOpenMinor(state, st.id) / 100;
+  let room = 0, paid = 0, open = 0, live = false, dataError = false;
+  try {
+    room = settlementAdvanceRoomMinor(state, st.id) / 100;
+    paid = settlementAdvancePaidMinor(state, st.id) / 100;
+    open = settlementAdvanceOpenMinor(state, st.id) / 100;
+    live = settlementHasLiveAdvance(state, st.id);
+  } catch {
+    dataError = true;
+  }
+  if (dataError) {
+    return <DetailBlock title={uiText("不等票付款")}>
+      <Banner variant="status" tone="bad" title={uiText('数据待核对')}>{uiText('不等票付款额度数据异常，请核对结算记录。')}</Banner>
+    </DetailBlock>;
+  }
   const pendingAdvanceIds = (state.payables?.requests || []).filter(r => r.state === 'pending' && r.purpose === 'settlement' && r.settlementId === st.id).map(r => r.id);
-  if (room <= 0 && paid <= 0 && !settlementHasLiveAdvance(state, st.id)) return null;
+  if (room <= 0 && paid <= 0 && !live) return null;
   return <DetailBlock title={uiText("不等票付款")}>
     <InlineReviewBar entityIds={pendingAdvanceIds} kinds={['payment']} compact />
     <Facts items={[{ label: '不等票可申请', value: money(room, st.currency) }, ...(paid > 0 ? [{ label: '已先付 / 其中未收票', value: money(paid, st.currency) + ' / ' + money(open, st.currency) }] : [])]} />
@@ -43,16 +56,23 @@ export function SettlementAdvance({ state, settlement: st, busy, canRequest, onR
   </DetailBlock>;
 }
 
+const safeAdvanceRoomMinor = (state: MistState, settlementId: string): number | null => {
+  try { return settlementAdvanceRoomMinor(state, settlementId); } catch { return null; }
+};
+
 export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { settlement: SettlementView }) {
-  const room = settlementAdvanceRoomMinor(state, st.id) / 100;
-  const initialAmount = String(room);
+  const roomMinor = safeAdvanceRoomMinor(state, st.id);
+  const roomDataError = roomMinor === null;
+  const room = roomMinor === null ? 0 : roomMinor / 100;
+  const initialAmount = roomMinor === null ? '' : String(room);
   const [amount, setAmount] = React.useState(initialAmount), [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState(() => stableJson({ amount: initialAmount, reason: '' }));
   const prevIdRef = React.useRef(st.id);
   React.useEffect(() => {
     if (prevIdRef.current !== st.id) {
       prevIdRef.current = st.id;
-      const nextAmount = String(settlementAdvanceRoomMinor(state, st.id) / 100);
+      const nextRoomMinor = safeAdvanceRoomMinor(state, st.id);
+      const nextAmount = nextRoomMinor === null ? '' : String(nextRoomMinor / 100);
       setAmount(nextAmount); setReason(''); setLocal('');
       setInitialSnapshot(stableJson({ amount: nextAmount, reason: '' }));
     }
@@ -68,19 +88,20 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, al
   }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => {
-    if (busy || !allowed) return;
+    if (busy || !allowed || roomDataError) return;
     const value = cents(amount);
     if (!(value > 0)) return setLocal('申请金额必须大于零。');
-    if (value > Math.round(room * 100)) return setLocal('申请金额超过不等票可申请额度。');
+    if (value > roomMinor) return setLocal('申请金额超过不等票可申请额度。');
     if (!reason.trim()) return setLocal('请填写未收票原因');
     setLocal(''); execute({ type: 'payable.request.submit', payload: { purpose: 'settlement', settlementId: st.id, amount: value / 100, reason } }, r => { unsaved.release(); onDone(r); });
   };
   const message = local || failure;
   return <><Dialog open onClose={requestClose} width={600} title={uiText("不等票申请付款")} description={ui`${st.code} · ${st.purchaseCode} · ${st.supplier}`} preserveDescription
-    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={busy || !allowed} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
+    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={busy || !allowed || roomDataError} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
     <div className="mist-col">
+      {roomDataError && <Banner tone="bad" title={uiText("数据待核对")}>{uiText("不等票付款额度数据异常，暂不能提交申请。")}</Banner>}
       {message && <Banner tone="bad" title={uiText("还不能提交")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
-      <Facts items={[{label:'结算净额',value:money(st.net,st.currency)},{label:'不等票可申请',value:money(room,st.currency)}]}/>
+      <Facts items={[{label:'结算净额',value:money(st.net,st.currency)},{label:'不等票可申请',value:roomDataError?uiText('数据待核对'):money(room,st.currency)}]}/>
       <Field label={uiText("申请金额")} required><TextInput aria-label={uiText("不等票申请金额")} type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></Field>
       <Field label={uiText("未收票原因")} required><TextArea aria-label={uiText("未收票原因")} rows={2} value={reason} onChange={e => setReason(e.target.value)} /></Field>
     </div>

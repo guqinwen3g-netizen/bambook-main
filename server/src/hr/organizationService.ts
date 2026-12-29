@@ -7,11 +7,15 @@ import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 
-async function revokeDepartmentUsersInTx(tx: Prisma.TransactionClient, userIds: Iterable<string>): Promise<string[]> {
+async function revokeDepartmentUsersInTx(
+  tx: Prisma.TransactionClient,
+  userIds: Iterable<string>,
+  options?: { skipLock?: boolean },
+): Promise<string[]> {
   const sorted = [...new Set([...userIds].filter((id): id is string => typeof id === 'string' && id.trim().length > 0))].sort();
   if (!sorted.length) return [];
   if (typeof (tx as any).userAccount?.findMany === 'function' && typeof (tx as any).userAccount?.update === 'function') {
-    if (typeof (tx as any).$queryRaw === 'function') {
+    if (!options?.skipLock && typeof (tx as any).$queryRaw === 'function') {
       await (tx as any).$queryRaw`
         SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${sorted}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
       `;
@@ -45,11 +49,16 @@ function headReference(value:unknown):string|null{
   if(typeof value!=='string'||!value.trim()||value!==value.trim()||value.length>200)throw new OrganizationError('请选择有效负责人。');
   return value;
 }
-async function checkedHead(tx:Prisma.TransactionClient,companyId:string|null,headId:unknown){
+async function checkedHead(
+  tx: Prisma.TransactionClient,
+  companyId: string | null,
+  headId: unknown,
+  options?: { skipLock?: boolean },
+){
   const company=currentCompanyId();
   if(!company||companyId!==company)throw new OrganizationError('请选择本公司部门。',404);
   const id=headReference(headId);if(!id)return null;
-  if(typeof (tx as any).$queryRaw==='function'){
+  if(!options?.skipLock && typeof (tx as any).$queryRaw==='function'){
     const locked=await (tx as any).$queryRaw<Array<{id:string}>>`
       SELECT "id" FROM "UserAccount" WHERE "id" = ${id} AND "status" = 'active' AND "deletedAt" IS NULL FOR NO KEY UPDATE
     `;
@@ -115,6 +124,9 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
   let appointedHeadId: string | null = null;
   const updated = await prisma.$transaction(async tx => {
     const companyId = requireCompanyContext();
+    if (typeof (tx as any).$queryRaw === 'function') {
+      await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+    }
     const current = await tx.department.findUnique({ where: { id } });
     if (companyId !== undefined && !current) throw new OrganizationError('请选择本公司部门。', 404);
     assertSameCompany(current?.companyId, companyId);
@@ -124,18 +136,14 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
     if (!name) throw new OrganizationError('请输入部门名称。');
     if (await tx.department.findFirst({ where: { parentId: current.parentId, name, status: 'active', id: { not: id }, ...(companyId ? { companyId } : {}) } })) throw new OrganizationError('该公司已有同名部门。', 409);
     const metadata = current.metadata && typeof current.metadata === 'object' && !Array.isArray(current.metadata) ? current.metadata : {};
-    let head:{}|{headId:string|null}={};
-    let nextHeadId: string | null | undefined = undefined;
+    let requestedHeadId: string | null | undefined = undefined;
     if(hasHead(input)){
       if(input.expectedHeadId===undefined)throw new OrganizationError('请重新打开部门后设置负责人。',409);
       const expected=headReference(input.expectedHeadId);
       if((current.headId??null)!==expected)throw new OrganizationError('部门负责人已更新，请重新打开后核对。',409);
-      nextHeadId = await checkedHead(tx,current.companyId,input.headId);
-      head={headId:nextHeadId};
-      if ((current.headId ?? null) !== nextHeadId) {
-        headChanged = true;
-        appointedHeadId = nextHeadId;
-      }
+      const company=currentCompanyId();
+      if(!company||current.companyId!==company)throw new OrganizationError('请选择本公司部门。',404);
+      requestedHeadId = headReference(input.headId);
     }
     const version=typeof input.expectedUpdatedAt==='string'?new Date(input.expectedUpdatedAt):null;
     if(!version||!Number.isFinite(version.getTime()))throw new OrganizationError('部门资料不可用，请重新打开后核对。',409);
@@ -144,17 +152,14 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
     const prevAttrSet = [...new Set(Array.isArray((metadata as any).businessAttributes) ? (metadata as any).businessAttributes.map(String) : [])].sort();
     const nextAttrSet = [...new Set(nextAttributes.map(String))].sort();
     attrsChanged = prevAttrSet.length !== nextAttrSet.length || prevAttrSet.some((v, idx) => v !== nextAttrSet[idx]);
-    // Every field belongs to the same checked editor snapshot. Advance even within one millisecond.
-    const data={name,metadata:{...metadata,businessAttributes:nextAttributes},...head,updatedAt:new Date(Math.max(Date.now(),version.getTime()+1))};
-    const changed=await tx.department.updateMany({where:{id,status:'active',...(companyId ? { companyId } : {}),updatedAt:version,...(hasHead(input)?{headId:headReference(input.expectedHeadId)}:{})},data});
-    if(changed.count!==1)throw new OrganizationError('部门资料已更新，请重新打开后核对。',409);
+
     const revokeCandidates = new Set<string>();
-    if (hasHead(input) && current.headId && current.headId !== nextHeadId) {
+    if (hasHead(input) && current.headId && current.headId !== requestedHeadId) {
       revokeCandidates.add(current.headId);
     }
     if (attrsChanged) {
       if (current.headId) revokeCandidates.add(current.headId);
-      if (nextHeadId) revokeCandidates.add(nextHeadId);
+      if (requestedHeadId) revokeCandidates.add(requestedHeadId);
       if (typeof (tx as any).userAccount?.findMany === 'function') {
         const deptAccounts = await tx.userAccount.findMany({
           where: {
@@ -187,8 +192,34 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
         }
       }
     }
+    const allUserIdsToLock = [
+      ...new Set([
+        ...(requestedHeadId ? [requestedHeadId] : []),
+        ...revokeCandidates,
+      ].filter((uid): uid is string => typeof uid === 'string' && uid.trim().length > 0)),
+    ].sort();
+    if (allUserIdsToLock.length > 0 && typeof (tx as any).$queryRaw === 'function') {
+      await (tx as any).$queryRaw`
+        SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${allUserIdsToLock}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+      `;
+    }
+
+    let head:{}|{headId:string|null}={};
+    let nextHeadId: string | null | undefined = undefined;
+    if(hasHead(input)){
+      nextHeadId = await checkedHead(tx,current.companyId,input.headId,{skipLock:true});
+      head={headId:nextHeadId};
+      if ((current.headId ?? null) !== nextHeadId) {
+        headChanged = true;
+        appointedHeadId = nextHeadId;
+      }
+    }
+    // Every field belongs to the same checked editor snapshot. Advance even within one millisecond.
+    const data={name,metadata:{...metadata,businessAttributes:nextAttributes},...head,updatedAt:new Date(Math.max(Date.now(),version.getTime()+1))};
+    const changed=await tx.department.updateMany({where:{id,status:'active',...(companyId ? { companyId } : {}),updatedAt:version,...(hasHead(input)?{headId:headReference(input.expectedHeadId)}:{})},data});
+    if(changed.count!==1)throw new OrganizationError('部门资料已更新，请重新打开后核对。',409);
     if (revokeCandidates.size > 0) {
-      revokedUserIds = await revokeDepartmentUsersInTx(tx, revokeCandidates);
+      revokedUserIds = await revokeDepartmentUsersInTx(tx, revokeCandidates, { skipLock: true });
     }
     const saved=await tx.department.findUniqueOrThrow({where:{id}});await authority.audit?.(tx,current,saved);return saved;
   });

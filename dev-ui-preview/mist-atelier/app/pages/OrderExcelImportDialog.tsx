@@ -408,8 +408,9 @@ export function OrderExcelImportDialog({
     onClose();
   };
 
+  const workspaceBlocked = workspace.saving || !!workspace.pending || !!workspace.pendingCreate;
   const runImport = async () => {
-    if (!canWrite || !parsed || !parsed.validGroups.length || importing || runningRef.current || parsingRef.current || workspace.pending) {
+    if (!canWrite || !parsed || !parsed.validGroups.length || importing || runningRef.current || parsingRef.current || workspaceBlocked) {
       return;
     }
     const queue = parsed.validGroups;
@@ -883,21 +884,23 @@ export function OrderExcelImportDialog({
       {(() => {
         const submitDisabledReason = !canWrite
           ? uiText('当前账号没有订单写权限')
-          : workspace.pending
+          : workspace.pending || workspace.pendingCreate
             ? uiText('存在待核对的操作，请先核对结果')
-            : parsing
-              ? uiText('正在解析表格，请稍候')
-              : importing
-                ? uiText('正在导入订单，请稍候')
-                : !parsed || !parsed.validGroups.length
-                  ? uiText('请先上传并解析有效的订单明细表')
-                  : undefined;
+            : workspace.saving
+              ? uiText('正在保存，请稍候')
+              : parsing
+                ? uiText('正在解析表格，请稍候')
+                : importing
+                  ? uiText('正在导入订单，请稍候')
+                  : !parsed || !parsed.validGroups.length
+                    ? uiText('请先上传并解析有效的订单明细表')
+                    : undefined;
         return (
           <Button
             variant="primary"
             icon={Upload}
             loading={importing}
-            disabled={!canWrite || !parsed || !parsed.validGroups.length || importing || parsing || !!workspace.pending}
+            disabled={!canWrite || !parsed || !parsed.validGroups.length || importing || parsing || workspaceBlocked}
             title={submitDisabledReason}
             data-ai-guide="order-import.submit"
             data-ai-guide-label={uiText('开始导入')}
@@ -930,7 +933,7 @@ export function OrderExcelImportDialog({
             {uiText('当前账号没有订单写权限。')}
           </Banner>
         )}
-        {workspace.pending && !importing && (
+        {(workspace.pending || workspace.pendingCreate) && !importing && (
           <Banner variant="notice" tone="warn" title={uiText('存在待核对的操作')}>
             {uiText('请先核对上一笔请求结果后再批量导入。')}
           </Banner>

@@ -187,6 +187,7 @@ export function historyExport(
   q: MarketQuotation,
   line: MarketQuoteLine,
   r: HistoryRow,
+  options?: { includeCost?: boolean },
 ) {
   const rows: unknown[][] = [
     ["准确报价 ID", q.id, r.quote.id, "不同对象"],
@@ -216,13 +217,21 @@ export function historyExport(
     ["本次", q, line],
     ["历史", r.quote, r.line],
   ] as const) {
-    const c = historyCost(quote, l);
-    rows.push([
-      name + "适用核算快照",
-      c?.id || "未记录",
-      c?.modelVersion || "",
-      c ? c.input.basis : "条目成本不是实际成本确认",
-    ]);
+    const costHidden =
+      options?.includeCost === false ||
+      Boolean((quote as { costMasked?: boolean }).costMasked) ||
+      Boolean((l as { costMasked?: boolean }).costMasked);
+    const c = costHidden ? undefined : historyCost(quote, l);
+    rows.push(
+      costHidden
+        ? [name + "适用核算快照", "已隐藏", "", "无成本读取权限或成本已隐藏"]
+        : [
+            name + "适用核算快照",
+            c?.id || "未记录",
+            c?.modelVersion || "",
+            c ? c.input.basis : "条目成本不是实际成本确认",
+          ],
+    );
     for (const f of currentHistoryFeedback(quote, l))
       rows.push([
         name + "当前反馈",

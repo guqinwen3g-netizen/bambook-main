@@ -73,7 +73,10 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     const file = getFile(id);
     return file ? <FileName key={id} file={file}/> : null;
   });
+  const wsLocked = w.saving || !!w.pending || !!w.pendingCreate;
+  const actionLocked = wsLocked || !!generating || !!packaging;
   const request = (task?: GarmentTrimTask) => {
+    if (actionLocked) return;
     const snap = revLock.capture();
     const requestSuppliers = allSuppliers.filter(row =>
       !supplierBlockReason(row) || (!!task?.supplierId && row.id === task.supplierId && !isServiceSupplier(row)),
@@ -116,6 +119,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     });
   };
   const openConfirmation = (task: GarmentTrimTask) => {
+    if (actionLocked) return;
     const snap = revLock.capture();
     editorPermRef.current = 'write';
     setEditor({
@@ -134,6 +138,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     });
   };
   const catalog = (task: GarmentTrimTask) => {
+    if (actionLocked) return;
     const snap = revLock.capture();
     editorPermRef.current = 'editRequest';
     setEditor({
@@ -145,7 +150,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     });
   };
   const generate = async (task: GarmentTrimTask) => {
-    if (lock.current || w.saving || w.pending) return;
+    if (lock.current || actionLocked) return;
     const snap = revLock.capture();
     const devId = dev.id;
     const token = Symbol('trim-notice');
@@ -194,7 +199,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   if (!tasks.length && !canEditRequest && !editor) return null;
   return <Card aria-label={uiText('辅料任务')}>
     <CardHeader title={uiText('辅料任务')} tools={canEditRequest ?
-      <Button size="sm" onClick={() => request()} disabled={!suppliers.length}>{uiText('安排辅料任务')}</Button> : undefined}/>
+      <Button size="sm" onClick={() => request()} disabled={actionLocked || !suppliers.length}>{uiText('安排辅料任务')}</Button> : undefined}/>
     {failure && <FailureNotice title="辅料操作未完成" detail={failure}/>}
     {tasks.map(task => {
       const current = !!w.state && trimNoticeCurrent(w.state, dev, task);
@@ -221,10 +226,10 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
             onClick={() => void bundle(notice)}>{uiText('附件包 (zip)')}</Button>
         </div>)}
         <div className="mist-row" style={{ flexWrap: 'wrap' }}>
-          {canEditRequest && !task.confirmed && <Button size="sm" onClick={() => request(task)}>{uiText('修改要求')}</Button>}
-          {canWrite && !task.confirmed && !current && <Button size="sm" loading={generating === task.id} disabled={!!generating || !!packaging || w.saving || !!w.pending} data-ai-sensitive="true" onClick={() => void generate(task)}>{uiText('生成辅料通知单')}</Button>}
-          {canWrite && !task.confirmed && current && <Button size="sm" data-ai-sensitive="false" onClick={() => openConfirmation(task)}>{uiText('确认辅料')}</Button>}
-          {canEditRequest && task.confirmed && !task.catalogProductId && <Button size="sm" onClick={() => catalog(task)}>{uiText('转为辅料档案')}</Button>}
+          {canEditRequest && !task.confirmed && <Button size="sm" disabled={actionLocked} onClick={() => request(task)}>{uiText('修改要求')}</Button>}
+          {canWrite && !task.confirmed && !current && <Button size="sm" loading={generating === task.id} disabled={actionLocked} data-ai-sensitive="true" onClick={() => void generate(task)}>{uiText('生成辅料通知单')}</Button>}
+          {canWrite && !task.confirmed && current && <Button size="sm" disabled={actionLocked} data-ai-sensitive="false" onClick={() => openConfirmation(task)}>{uiText('确认辅料')}</Button>}
+          {canEditRequest && task.confirmed && !task.catalogProductId && <Button size="sm" disabled={actionLocked} onClick={() => catalog(task)}>{uiText('转为辅料档案')}</Button>}
           {product && (canOpenProducts ? <TextLink onClick={() => go('products', product.id, { detail: 'full' })}>{product.sku} · {product.name}</TextLink> : <span className="mist-note">{product.sku} · {product.name}</span>)}
         </div>
       </div>;

@@ -253,7 +253,11 @@ export function FinancePayables() {
     const summary = state ? supplierPayableSummary(state, day) : [];
     const suppliers = payableSupplierOptions(state);
     const requests = state ? paymentRequests(state) : [];
-    const plans = state ? prepaymentPlans(state) : [];
+    let plans: PrepaymentPlanView[] = [];
+    let plansDataError = false;
+    if (state) {
+      try { plans = prepaymentPlans(state); } catch { plans = []; plansDataError = true; }
+    }
     const settlements = state ? supplierSettlements(state) : [];
     const approvedPurchases = (state?.fulfillment.purchases || []).filter(p => p.state === 'approved');
     const purchaseById = new Map((state?.fulfillment.purchases || []).map(p => [p.id, p]));
@@ -288,16 +292,20 @@ export function FinancePayables() {
       const bl = allocationsByBill.get(a.billId); if (bl) bl.push(a); else allocationsByBill.set(a.billId, [a]);
       const pl = allocationsByPayment.get(a.supplierPaymentId); if (pl) pl.push(a); else allocationsByPayment.set(a.supplierPaymentId, [a]);
     }
-    const prepayReadbackByPurchase = new Map<string, ReturnType<typeof purchasePrepaymentReadback>>();
+    const prepayReadbackByPurchase = new Map<string, ReturnType<typeof purchasePrepaymentReadback> | null>();
     if (state) {
       for (const p of payments) {
         if (p.purpose === 'prepayment' && p.purchaseId && !prepayReadbackByPurchase.has(p.purchaseId)) {
-          prepayReadbackByPurchase.set(p.purchaseId, purchasePrepaymentReadback(state, p.purchaseId));
+          try {
+            prepayReadbackByPurchase.set(p.purchaseId, purchasePrepaymentReadback(state, p.purchaseId));
+          } catch {
+            prepayReadbackByPurchase.set(p.purchaseId, null);
+          }
         }
       }
     }
     return {
-      bills, payments, sources, summary, suppliers, requests, plans, settlements, approvedPurchases,
+      bills, payments, sources, summary, suppliers, requests, plans, plansDataError, settlements, approvedPurchases,
       purchaseById, billById, paymentById, requestById, planById, settlementById, sourceByPurchaseId,
       clearedBySupplier, openBillsCount, overdueBillsCount, activeRequestsCount, pendingSettlementsCount, returnedSettlementsCount,
       activePlansCount, uninvoicedSourcesCount, allocationReversalByTarget, allocationsByBill, allocationsByPayment,
@@ -305,7 +313,7 @@ export function FinancePayables() {
     };
   }, [state, day]);
   const {
-    bills, payments, sources, summary, suppliers, requests, plans, settlements, approvedPurchases,
+    bills, payments, sources, summary, suppliers, requests, plans, plansDataError, settlements, approvedPurchases,
     purchaseById, billById, paymentById, requestById, planById, settlementById, sourceByPurchaseId,
     clearedBySupplier, openBillsCount, overdueBillsCount, activeRequestsCount, pendingSettlementsCount, returnedSettlementsCount,
     activePlansCount, uninvoicedSourcesCount, allocationReversalByTarget, allocationsByBill, allocationsByPayment,
@@ -483,7 +491,23 @@ export function FinancePayables() {
   };
   const needsLink = (purchaseId: string) => !!state && purchaseRequiresSettlementLink(state, purchaseId);
   /** 申请票据付款：按“未付余额 − 其他未付申请”预填，提交后进入主管审批。 */
-  const availableMinor = (b: PayableBillView) => state ? Math.max(0, Math.round(b.open * 100) - billRequestedUnpaidMinor(state, b.id)) : 0;
+  const billRequestCapMinor = (b: PayableBillView): number | null => {
+    if (!state) return 0;
+    try {
+      return Math.max(0, Math.round(b.open * 100) - billRequestedUnpaidMinor(state, b.id));
+    } catch {
+      return null;
+    }
+  };
+  const availableMinor = (b: PayableBillView) => billRequestCapMinor(b) ?? 0;
+  const safeDeductibleRecoveries = (supplierId: string, currency?: string): { rows: ReturnType<typeof deductibleRecoveries>; dataError: boolean } => {
+    if (!state) return { rows: [], dataError: false };
+    try {
+      return { rows: deductibleRecoveries(state, supplierId, currency), dataError: false };
+    } catch {
+      return { rows: [], dataError: true };
+    }
+  };
   const defaultPayCurrency = (supplierId: string, fallback = 'CNY') => {
     if (!supplierId) return fallback;
     const firstRequestable = bills.find(b => b.supplierId === supplierId && b.open > 0 && !b.held && availableMinor(b) > 0);
@@ -657,7 +681,17 @@ export function FinancePayables() {
     { key: 'act', header: '', width: '112px', render: r => <Button size="sm" disabled={busy || !canBill || !!r.dataError || (!r.ceilingMasked && r.uninvoiced <= 0)} title={uiText(!canBill ? '需要票据登记权限' : r.dataError ? '合同结算数据待核对' : !r.ceilingMasked && r.uninvoiced <= 0 ? '本合同已全部登记票据' : undefined)} onClick={event => { event.stopPropagation(); startBill(r.purchase.supplierId, r.purchase.id); }}>{uiText("登记票据")}</Button> },
   ];
   /** 预付抵扣按合同累计（同一合同可有多笔预付），付款列表显示合同层面的抵扣进度。 */
-  const prepayState = (purchaseId?: string) => { const r = purchaseId ? prepayReadbackByPurchase.get(purchaseId) ?? (state ? purchasePrepaymentReadback(state, purchaseId) : null) : null; return !r || r.applied <= 0 ? '预付 · 待结算抵扣' : r.available > 0 ? '预付 · 部分已抵扣' : '预付 · 已全部抵扣'; };
+  const prepayState = (purchaseId?: string) => {
+    if (!purchaseId) return '预付 · 待结算抵扣';
+    let r: ReturnType<typeof purchasePrepaymentReadback> | null = null;
+    if (prepayReadbackByPurchase.has(purchaseId)) {
+      r = prepayReadbackByPurchase.get(purchaseId) ?? null;
+      if (r === null) return '数据待核对';
+    } else if (state) {
+      try { r = purchasePrepaymentReadback(state, purchaseId); } catch { return '数据待核对'; }
+    }
+    return !r || r.applied <= 0 ? '预付 · 待结算抵扣' : r.available > 0 ? '预付 · 部分已抵扣' : '预付 · 已全部抵扣';
+  };
   const paymentColumns: Column<SupplierPaymentView>[] = [
     { key: 'code', header: '付款 / 供应商', width: 'minmax(170px,1.4fr)', render: p => <ObjectCell name={<Mono>{p.code}</Mono>} meta={p.supplier + ' · ' + p.reference} /> },
     { key: 'date', header: '付款日期', width: '108px', render: p => p.date },
@@ -712,8 +746,24 @@ export function FinancePayables() {
     <ActionBar busy={busy} actions={[
       {label:'核对票种',onClick:()=>setInvoiceTypeId(bill.id),reason:!canBill?'需要票据登记权限':state?billRebateLock(state,bill.id):'公司尚未读取',hidden: !(canBill) || bill.status==='void'},
       { label: '关联结算', onClick: () => { captureRevision('link'); setFailure(''); setLinkId(bill.id); }, reason: !canBill ? '需要票据登记权限' : undefined, hidden: !(canBill) || !bill.held || !!bill.dataError || bill.status === 'void' },
-      { label: '申请付款', onClick: () => startRequest(bill.supplierId, bill.id), reason: !canRequest ? '需要付款申请权限' : bill.dataError ? '票据数据待核对，暂不能申请付款' : bill.held ? '待关联结算后才能申请付款' : bill.open <= 0 ? '本票已无未付余额' : availableMinor(bill) <= 0 ? '未付余额已全部在付款申请中' : undefined, hidden: !(canRequest) || bill.status === 'void' },
-      { label: '登记索赔扣款', onClick: () => { captureRevision('deduct'); setFailure(''); setDeductId(bill.id); }, reason: !canAllocate ? '需要核销权限（财务）' : bill.dataError ? '票据数据待核对，暂不能扣款' : bill.held ? '待关联结算后才能扣款' : !state || !deductibleRecoveries(state, bill.supplierId, bill.currency).length ? (()=>{const other=state?[...new Set(deductibleRecoveries(state, bill.supplierId).map(x=>x.recovery.currency||''))].filter(Boolean):[];return other.length?`追偿为 ${other.join(' / ')}，本票为 ${bill.currency}，不能直接扣`:'这家供应商没有工厂已同意从货款中扣的追偿';})() : availableMinor(bill) <= 0 ? '本票没有可扣的未付余额' : undefined, hidden: !(canAllocate) || bill.status === 'void' || (!!state && !deductibleRecoveries(state, bill.supplierId).length) },
+      { label: '申请付款', onClick: () => startRequest(bill.supplierId, bill.id), reason: !canRequest ? '需要付款申请权限' : bill.dataError ? '票据数据待核对，暂不能申请付款' : bill.held ? '待关联结算后才能申请付款' : bill.open <= 0 ? '本票已无未付余额' : billRequestCapMinor(bill) === null ? '数据待核对' : availableMinor(bill) <= 0 ? '未付余额已全部在付款申请中' : undefined, hidden: !(canRequest) || bill.status === 'void' },
+      ...(() => {
+        const sameCurrency = safeDeductibleRecoveries(bill.supplierId, bill.currency);
+        const allSupplier = safeDeductibleRecoveries(bill.supplierId);
+        const cap = billRequestCapMinor(bill);
+        const recoveryDataError = sameCurrency.dataError || allSupplier.dataError || cap === null;
+        return [{
+          label: '登记索赔扣款',
+          onClick: () => { captureRevision('deduct'); setFailure(''); setDeductId(bill.id); },
+          reason: !canAllocate ? '需要核销权限（财务）'
+            : bill.dataError ? '票据数据待核对，暂不能扣款'
+            : bill.held ? '待关联结算后才能扣款'
+            : recoveryDataError ? '数据待核对'
+            : !state || !sameCurrency.rows.length ? (() => { const other = [...new Set(allSupplier.rows.map(x => x.recovery.currency || ''))].filter(Boolean); return other.length ? `追偿为 ${other.join(' / ')}，本票为 ${bill.currency}，不能直接扣` : '这家供应商没有工厂已同意从货款中扣的追偿'; })()
+            : cap <= 0 ? '本票没有可扣的未付余额' : undefined,
+          hidden: !(canAllocate) || bill.status === 'void' || (!recoveryDataError && !!state && !allSupplier.rows.length),
+        }];
+      })(),
       { label: '前往退税申报', onClick: () => go('customs', billRebateCustoms!.id, { section: 'rebate' }), hidden: !billRebateCustoms || !canOpenRebate },
       { label: '作废票据', onClick: () => askReason('void', bill.id), reason: !canBill ? '需要票据登记权限' : state&&billRebateLock(state,bill.id)|| (bill.paid > 0 ? '已有付款分配，请先冲回分配或付款再作废' : bill.deducted > 0 ? '已有索赔扣款，请先冲回扣款再作废' : undefined), hidden: !(canBill) || bill.status === 'void' },
     ]} />
@@ -820,6 +870,7 @@ export function FinancePayables() {
 
   return <PayableDialogRecovery value={{pending:Boolean(pendingPayable&&(!saving||recovering)),busy:working||saving||loading,locked:Boolean(pending||pendingCreate),failure:operationFailure,recover:()=>void recoverPayable()}}><div className="mist-col" data-finance-payables>
     {!pendingPayable && !actionDialogOpen && error && <FailureNotice title={uiText('应付数据读取失败')} detail={error} retry={refresh ? () => void refresh() : undefined} />}
+    {plansDataError && <Banner variant="status" tone="bad" title={uiText('数据待核对')}>{uiText('部分付款计划金额数据待核对，暂不显示异常计划。')}</Banner>}
     {disposals.length>0&&<Card><CardHeader title={uiText('退料财务核对')}/><div className="mist-card-body"><DataTable ariaLabel={uiText('退料财务核对')} rows={disposals} rowKey={d=>d.returnId} columns={[
       {key:'purchase',header:'来源采购',render:d=><span>{`${d.purchaseCode} · ${d.supplier}`}</span>},
       {key:'decision',header:'处置',render:d=>`${uiText((d.disposalDecision??d.decision)==='scrap'?'报废':'退供应商')} ${fmtQty(d.quantity,d.unit)}`},

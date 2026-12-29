@@ -169,7 +169,14 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
     }
   }, [canWrite, action, busy, uploading]);
   const charged = developmentCharged(dev.values) && developmentInitiator(dev.values) !== 'internal';
-  const summary = developmentFeeSummary(state, dev), invoices = developmentBillingInvoices(state, dev), stage = developmentBillingStage(state, dev);
+  let summary: ReturnType<typeof developmentFeeSummary> = { lines: [], totals: [], missing: [] };
+  let summaryDataError = false;
+  try {
+    summary = developmentFeeSummary(state, dev);
+  } catch {
+    summaryDataError = true;
+  }
+  const invoices = developmentBillingInvoices(state, dev), stage = developmentBillingStage(state, dev);
   const available = unbilledDevelopmentCharges(state, dev), chosen = available.filter(row => selected.includes(row.id));
   const samples = developmentSamplesOf(state, dev), unrecorded = samples.filter(row => !makingFeeBlocker(state, dev, row.id));
   const update = (key: keyof typeof form, value: string) => setForm(previous => ({ ...previous, [key]: value }));
@@ -229,7 +236,7 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
     : action === 'withdraw' || action === 'void' ? !!form.evidence.trim()
     : amountValid && (action === 'making' ? !!form.sampleId : !!form.description.trim() && (action !== 'charge' || !!form.evidence.trim()));
   const submit = async () => {
-    if (blocked || !canWrite || !valid || lock.current) return;
+    if (blocked || !canWrite || !valid || lock.current || (action === 'invoice' && summaryDataError)) return;
     let command: MistCommand;
     if (action === 'making') command = { type: 'development.fee.recordMaking', payload: { devId: dev.id, sampleId: form.sampleId, amount: Number(form.amount), currency: form.currency.toUpperCase() } };
     else if (action === 'expense') command = { type: 'development.expense.add', payload: { devId: dev.id, amount: Number(form.amount), currency: form.currency.toUpperCase(), description: form.description, date: form.date, ...(form.version !== '*' ? { versionId: form.version } : {}) } };
@@ -265,6 +272,7 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
   const versionOptions = [{ value: '*', label: '整案' }, ...dev.versionIds.flatMap(id => { const v = state.versions.find(row => row.id === id); return v ? [{ value: id, label: v.label }] : []; })];
   return <Card><CardHeader title={uiText('开发费用')} tools={stage ? <Pill tone={stage.tone}>{uiText(stage.label)}</Pill> : <Pill>{uiText('不向客户收费')}</Pill>} />
     <div className="mist-card-body mist-col">
+      {summaryDataError && <Banner variant="status" tone="bad" title={uiText('数据待核对')}>{uiText('开发费用汇总数据异常，请核对费用记录后再开票。')}</Banner>}
       {dev.billing?.request?.state === 'pending' && <Banner variant="notice" tone="warn" title={uiText('原申请需重新核对收费')} actions={canWrite ? <Button disabled={blocked} onClick={() => open('withdraw')}>{uiText('撤回原申请')}</Button> : undefined} />}
       {charged && <><div className="mist-row"><b>{uiText('客户收费')}</b><span className="mist-spacer" />{canWrite && <Button disabled={blocked} onClick={() => open('charge')}>{uiText('添加收费项')}</Button>}</div>
         {(dev.billing?.charges || []).filter(row => !row.voided).map(row => { const unbilled = available.some(item => item.id === row.id); return <div className="mist-row" key={row.id} style={billingRowStyle}>
@@ -272,7 +280,7 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
           <div style={billingMetaStyle}><span style={billingAmountStyle}>{money(row.amount, row.currency)}</span><span style={billingPillWrapStyle}><Pill>{uiText(unbilled ? '未开票' : '已开票')}</Pill></span>{canWrite && unbilled && <Button size="sm" variant="quiet" disabled={blocked} onClick={() => { setVoidId(row.id); open('void'); }}>{uiText('作废此条')}</Button>}</div>
         </div>; })}
         {!(dev.billing?.charges || []).length && <span className="mist-note">{uiText('暂无收费项')}</span>}
-        {canWrite && <Button variant="primary" disabled={blocked || !chosen.length || dev.billing?.request?.state === 'pending'} onClick={() => open('invoice')}>{uiText('开具发票')}</Button>}
+        {canWrite && <Button variant="primary" disabled={blocked || summaryDataError || !chosen.length || dev.billing?.request?.state === 'pending'} onClick={() => open('invoice')}>{uiText('开具发票')}</Button>}
       </>}
       {invoices.map(invoice => <div className="mist-row" key={invoice.id} style={billingRowStyle}><span style={billingDescStyle}>{canOpenInvoices ? <TextLink onClick={() => go('invoices', invoice.id)}><Mono preserve>{invoice.code}</Mono></TextLink> : <Mono preserve>{invoice.code}</Mono>}</span><div style={billingMetaStyle}><span style={billingAmountStyle}>{money(invoice.amount, invoice.currency)}</span><span style={billingPillWrapStyle}><Pill tone={invoice.voidedAt ? 'bad' : invoice.financeStatus === 'pending' ? 'warn' : invoice.open > 0 ? 'accent' : 'ok'}>{uiText(!isActiveMistInvoice(invoice) ? '已作废' : invoice.financeStatus === 'pending' ? '待财务确认' : invoice.open > 0 ? '待收款' : '已结清')}</Pill></span></div></div>)}
       <RecordDisclosure title="本案支出">
