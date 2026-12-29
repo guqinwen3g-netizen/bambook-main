@@ -1359,6 +1359,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       if (p.settle === true && claim.state !== 'approved') fail('申报尚未核准，不能手工结清；如需少收结清请先登记核准调减', 'PRECONDITION');
       const reason = p.settle === true && amount < open ? text(p.reason, '少收原因', true, 500) : '';
       const nextReceiptState = computeReceiptSnapshot(root, receipt, { extraUsedMinor: amount });
+      if (claim.receipts.length >= 200) fail('单笔退税申报到账勾稽记录已达上限（最多 200 条）', 'LIMIT_EXCEEDED');
       const entry: RebateClaimReceipt = { id: c.id(), receiptId: receipt.id, receiptCode: receipt.code, amount: major(amount), date: receiptDate, at: c.now, actor: c.actorName };
       claim.receipts.push(entry);
       if (reason) claim.settled = { at: c.now, actor: c.actorName, reason };

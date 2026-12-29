@@ -225,6 +225,7 @@ export function ProductPage() {
       return marketField('spec_' + f.key, label, { when });
     };
     const hideCost = !canReadCost;
+    const lockCostCurrencyUnit = hideCost && Boolean(row?.hasApprovedCost);
     const hideSupplier = supplierHidden(row);
     return {
       title: row ? '编辑数字档案' : '新建数字档案',
@@ -232,7 +233,7 @@ export function ProductPage() {
         ...(row ? marketFormValues(row) : { sku: '', name: '', category: initialCategory, season: '', supplierId: '', supplierCode: '', composition: '', specification: '', color: '', unit: units[initialCategory], cost: '0', currency: preferredMarketCurrency(w.state), note: '' }),
         ...(hideCost || (row?.costMasked && canReadCost) ? { cost: '' } : {}),
         ...(hideSupplier ? { supplierId: '', supplierCode: '' } : {}),
-        refPrice: row?.refPrice || '', unitManuallySelected: !!row && row.unit !== units[initialCategory],
+        refPrice: row?.refPrice || '', unitManuallySelected: lockCostCurrencyUnit || (!!row && row.unit !== units[initialCategory]),
         ...Object.fromEntries(PRODUCT_SPEC_FIELDS[initialCategory].map(f => ['spec_' + f.key, row?.specs?.[f.key] || ''])),
       },
       fields: [
@@ -245,13 +246,13 @@ export function ProductPage() {
           marketField('supplierCode', '供应商产品编码'),
         ]),
         marketField('composition', '材质与成分', { type: 'composition' }), marketField('specification', '规格', { type: 'textarea' }),
-        marketField('color', '颜色', { type: 'preset', options: COMMON_COLORS }), marketField('unit', '计量单位', { required: true, type: 'choice', optionsOf: () => localizedUnitOptions(UNITS) }),
-        ...(hideCost ? [] : [marketField('cost', '成本单价', { required: true })]), marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
+        marketField('color', '颜色', { type: 'preset', options: COMMON_COLORS }), marketField('unit', '计量单位', { required: true, type: 'choice', optionsOf: () => localizedUnitOptions(UNITS), readonly: lockCostCurrencyUnit }),
+        ...(hideCost ? [] : [marketField('cost', '成本单价', { required: true })]), marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true, readonly: lockCostCurrencyUnit }),
         marketField('refPrice', '参考价'), marketField('note', '备注', { type: 'textarea' }),
       ],
       derive: (key, value, values) => {
         if (key === 'unit') return { unitManuallySelected: true };
-        if (key === 'category' && !values.unitManuallySelected && typeof value === 'string' && Object.hasOwn(units, value)) return { unit: units[value as MarketProduct['category']] };
+        if (key === 'category' && !lockCostCurrencyUnit && !values.unitManuallySelected && typeof value === 'string' && Object.hasOwn(units, value)) return { unit: units[value as MarketProduct['category']] };
         return {};
       },
       submit: async values => {
@@ -264,7 +265,7 @@ export function ProductPage() {
               ...(row ? productInput(row) : { sourceDevId: '', sourceVersionId: '', fileIds: [] }),
               sku: marketText(values, 'sku'), name: marketText(values, 'name'), category, season: marketText(values, 'season'), supplierId: hideSupplier ? '' : marketText(values, 'supplierId'),
               supplierCode: hideSupplier ? '' : marketText(values, 'supplierCode'), composition: marketText(values, 'composition'), specification: marketText(values, 'specification'),
-              color: marketText(values, 'color'), unit: marketText(values, 'unit'), cost: hideCost ? '' : marketText(values, 'cost'), currency: marketText(values, 'currency'), note: marketText(values, 'note'), specs, refPrice: marketText(values, 'refPrice'),
+              color: marketText(values, 'color'), unit: lockCostCurrencyUnit && row ? row.unit : marketText(values, 'unit'), cost: hideCost ? '' : marketText(values, 'cost'), currency: lockCostCurrencyUnit && row ? row.currency : marketText(values, 'currency'), note: marketText(values, 'note'), specs, refPrice: marketText(values, 'refPrice'),
             },
           },
         });

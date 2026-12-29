@@ -127,7 +127,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     }
   };
   // 退税金额不可读时不显示退税，也不显示可反推退税的含退税毛利；毛利改按不含退税口径。
-  const access = rebateChoice ?? rebateAccess(state), shown = access === 'full', hiddenText = access === 'full' ? '' : REBATE_ACCESS_TEXT[access];
+  const access = rebateChoice ?? rebateAccess(state, optionalWorkspace?.workspace?.access?.hidden, optionalSession ? optionalSession.hasPermission('sensitive:tax_base') : undefined), shown = access === 'full', hiddenText = access === 'full' ? '' : REBATE_ACCESS_TEXT[access];
   // 内部供料加成率受 sensitive:profit 保护；无此权限时不展示可能被低估成本而虚高的毛利/毛利率，并提示已隐藏。
   const profitHidden = profitHiddenProp ?? (optionalSession ? !optionalSession.hasPermission('sensitive:profit') : false);
   const markupHiddenLabel = `${uiText('内部加成率')}${locale === 'en-US' ? ': ' : '：'}${uiText('已隐藏')}`;

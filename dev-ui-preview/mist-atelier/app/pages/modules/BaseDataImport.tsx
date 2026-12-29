@@ -356,6 +356,14 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   });
   const [parsing, setParsing] = React.useState(false);
   const canImport = !session || session.hasPermission(mistImportPermission(kind));
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const canAdminRelations = !session || session.hasPermission('relations:admin');
+  const canAdminRisk = !session || session.hasPermission('risk:admin');
+  const canWriteProductCost = !session
+    || session.hasPermission('procurement:write')
+    || session.hasPermission('reports:admin')
+    || session.hasPermission('pricing:read')
+    || session.hasPermission('sensitive:cost');
   const canImportRef = React.useRef(canImport);
   canImportRef.current = canImport;
   const wsLocked = Boolean(workspace.saving || workspace.pending || workspace.pendingCreate);
@@ -494,6 +502,32 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       }
     }
   };
+  const importPermBlock = React.useMemo(() => {
+    if (!parsed?.rows.length) return '';
+    if (kind === 'product') {
+      if (!canReadSuppliers && parsed.rows.some(row => Boolean((row.supplier || '').trim() || (row.supplierCode || '').trim()))) {
+        return uiText('表格包含供应商或供应商产品编码，当前账号缺少供应商查看权限');
+      }
+      if (!canWriteProductCost && parsed.rows.some(row => {
+        const raw = (row.cost || '').replace(/,/g, '').trim();
+        return raw !== '' && !/^0+(?:\.0+)?$/.test(raw);
+      })) {
+        return uiText('表格包含非零成本单价，当前账号缺少产品成本维护权限');
+      }
+    }
+    if (kind === 'customer') {
+      if (!canAdminRelations && parsed.rows.some(row => Boolean((row.grade || '').trim()))) {
+        return uiText('表格包含客户等级，当前账号缺少客户管理权限');
+      }
+      if (!canAdminRisk && parsed.rows.some(row => {
+        const raw = (row.creditLimit || '').replace(/,/g, '').trim();
+        return raw !== '' && !/^0+(?:\.0+)?$/.test(raw);
+      })) {
+        return uiText('表格包含非零信用额度，当前账号缺少风控管理权限');
+      }
+    }
+    return '';
+  }, [kind, parsed, canReadSuppliers, canWriteProductCost, canAdminRelations, canAdminRisk]);
   const blocked = !canImport
     ? uiText('当前账号没有批量导入权限')
     : parsing
@@ -510,9 +544,11 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
                 ? ui`一次最多 ${MIST_IMPORT_MAX_ROWS} 行，请分批`
                 : parsed.invalidDates.length > 0
                   ? ui`存在 ${parsed.invalidDates.length} 处无效日期，请修正后重新导入`
-                  : busy || wsLocked
-                    ? uiText('正在处理')
-                    : '';
+                  : importPermBlock
+                    ? importPermBlock
+                    : busy || wsLocked
+                      ? uiText('正在处理')
+                      : '';
   const submit = async () => {
     if (!canImportRef.current) { setError(uiText('当前账号没有批量导入权限')); return; }
     if (submitRef.current || blocked || !parsed) return;
@@ -611,6 +647,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
         <li>{uiText("核对预览后导入。编码重复、必填缺失、负责人或供应商对不上时整批不导入，并逐行列出原因，改好后重新选择文件即可。")}</li>
       </ol>
       {kind === 'product' && <p style={{ marginTop: 12 }}>{uiText("产品关联供应商时，请先导入供应商。")}</p>}
+      {importPermBlock && <Banner tone="bad" title={uiText('无法导入')}>{importPermBlock}</Banner>}
       {kind === 'openingPayable' && <p style={{ marginTop: 12 }}>{uiText("请先导入供应商。每张供应商发票一行，只填截至启用日仍未付的余额；已付清的不必登记。之后按票据照常申请付款、登记付款分配，计入应付账龄与期末调汇。启用前的出口退税不在本系统申报。")}</p>}
       {kind === 'openingReceivable' && <p style={{ marginTop: 12 }}>{uiText("请先导入客户。每张发票一行，只填截至启用日仍未收回的余额；已收清的不必登记。之后到账照常在“收款与核销”核销，催收、对账单、账龄与期末调汇一并计入。")}</p>}
       {parsed?.duplicateWarnings.length ? (

@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { canReadBomCost, canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask } from './access';
+import { canReadBomCost, canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask, stripApprovalMarginDetails } from './access';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
@@ -1721,27 +1721,11 @@ function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canR
     }
     return copy;
   };
-  const maskDetailValue = (detail: any) => {
-    if (!detail || typeof detail !== 'object') return detail;
-    const label = typeof detail.label === 'string' ? detail.label : '';
-    const value = typeof detail.value === 'string' ? detail.value : '';
-    if (!value) return detail;
-    if (label === '核算依据' || label === '核算快照') return { ...detail, value: maskQuotationCostText(value) };
-    const masked = maskExplicitQuotationCostText(value);
-    return masked !== value ? { ...detail, value: masked } : detail;
-  };
-  const stripApproval = (approval: any) => {
-    if (!approval || typeof approval !== 'object' || Array.isArray(approval)) return approval;
-    const { pricingTrialRefs: _pricingTrialRefs, ...rest } = approval;
-    return {
-      ...rest,
-      ...(Array.isArray(rest.details)
-        ? { details: rest.details.filter((d: any) => !isSensitiveMarginDetail(d)).map(maskDetailValue) }
-        : {}),
-      ...(typeof rest.note === 'string' && rest.note ? { note: maskQuotationCostText(rest.note) } : {}),
-      ...(typeof rest.reason === 'string' && rest.reason ? { reason: maskQuotationCostText(rest.reason) } : {}),
-    };
-  };
+  const baseHasTrial = Boolean(
+    (Array.isArray(row.lines) && row.lines.some((l: any) => Boolean(l?.pricingTrialId || l?.costFromPricingTrial)))
+    || (Array.isArray(row.approval?.pricingTrialRefs) && row.approval.pricingTrialRefs.length > 0),
+  );
+  const stripApproval = (approval: any) => stripApprovalMarginDetails(approval, { maskAllCost: true, maskExplicitCost: baseHasTrial });
   const sanitizeHistoryEvidence = (ev: any) => {
     if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return ev;
     const next: any = { ...ev };

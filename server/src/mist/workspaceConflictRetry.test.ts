@@ -294,7 +294,7 @@ describe('多人保存冲突自动重试：只在最新状态上重新执行可�
   });
 
   it('快照签发、过账、结账与退税申报命令拒绝基于陈旧版本静默自动合并 (P0-4)', async () => {
-    auth.users.get('owner')!.permissions.push('sensitive:tax_base');
+    auth.users.get('owner')!.permissions.push('sensitive:tax_base', 'suppliers:read');
     const repo = repoFor(db), id = await sharedWorkspace(repo);
     await repo.execute(owner, id, note('advance-rev', 0, '推进版本'));
     for (const type of [

@@ -1583,6 +1583,8 @@ function addSample(root: MistState, input: Omit<SampleInput,'source'>&{source:Fu
             if(sizeQuantities){const plan=fulfillmentProductionFact(root,s.productionId!)?.sizes||[];if(sizeQuantities.some(row=>!plan.some(size=>size.size===row.size)))fail('船样尺码不属于本工厂生产分支');}
         } else if (input.shipmentId) fail('非船样不绑定出运批次');
     } else if (input.role || input.shipmentId) fail('订单样品角色仅用于准确订单生产分支');
+    if (f.samples.length >= 20000) fail('样品台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+    if (f.sampleMovements.length >= 50000) fail('样品流转记录已达上限（最多 50000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
     const id = ctx.id();
     const manualLinks=input.manualLinks===undefined?undefined:normalizeManualSampleLinks(root,ctx,{source:s,category},input.manualLinks);
     const created: FulfillmentSample = { id, ...(manualLinks?{manualLinks}:{}), code: code('SMP', f.samples, ctx), name: text(input.name, '名称'), category, form: text(input.form, '形态'), unit, quantity, available: quantity, location: text(input.location, '位置', false), size: sizeQuantities?sizeQuantities.map(row=>`${row.size} ${row.quantity}`).join(' / '):text(input.size, '尺码', false),...(sizeQuantities?{sizeQuantities}:{}), color: text(input.color, '颜色', false), source: s, ...(s.kind === 'manual' && ctx.actorId ? {registeredById:ctx.actorId} : {}), ...(s.kind === 'version' ? { sourceSampleCode: get(root.versions, s.versionId, '来源版本').sample } : {}), ...(input.role ? { role: input.role } : {}), ...(s.kind === 'orderLine' && input.role === 'pp' ? {materialPlan:garmentMaterialFingerprint(root,s.orderId,s.lineId)} : {}), ...(input.shipmentId ? { shipmentId: input.shipmentId } : {}), qualityRevision: 1, fileIds: files(root, input.fileIds), note: text(input.note, '备注', false), createdAt: ctx.now };
@@ -2151,6 +2153,7 @@ export function applyFulfillmentSampleMove(
         fail('预计归还日不能早于借出日');
     const sendPurpose = p.kind === 'send' ? sampleSendPurpose(p.sendPurpose, s) : undefined;
     if (sendPurpose) { const blocker = sampleSendBlocker(root, s, sendPurpose, note, p.sendPurpose !== undefined); if (blocker) fail(blocker, 'PRECONDITION'); }
+    if (!['return', 'scrap', 'returnFactory'].includes(p.kind) && f.sampleMovements.length >= 50000) fail('样品流转记录已达上限（最多 50000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
     const id = ctx.id();
     const commercialLoan = p.kind === 'lend' ? openCommercialSampleLoan(root as MistState, s, id, quantity, p.commercialSources, sourcePosition(s, p.sourceLocation).location, ctx) : undefined;
     if (p.kind === 'return' && loan) returnCommercialSampleLoan(root as MistState, s, loan, quantity, location, id, ctx);
@@ -3307,7 +3310,12 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const stockName = p.destination === 'warehouse' && quantity > 0
                 ? (purchase.kind === 'processing' && !intermediate ? get(root.orderLines, purchase.lineId, '订单条目').name : purchase.description)
                 : '';
-            if (p.destination === 'warehouse' && quantity > 0) assertStockMovementCapacity(root);
+            if (f.receipts.length >= 30000) fail('收货交付记录已达上限（最多 30000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+            if (p.destination === 'warehouse' && quantity > 0) {
+                assertStockMovementCapacity(root);
+                if (f.stock.length >= 20000) fail('库存批次台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+                if (purchase.kind === 'material' && purchase.iqcRequired === true && f.qcTasks.length >= 20000) fail('质检任务台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+            }
             const id = ctx.id();
             f.receipts.push({ id, purchaseId: purchase.id, ...(factoryTransferId ? { factoryTransferId } : {}), quantity, rejected, destination: p.destination, location, date, evidence, fileIds, actor: ctx.actorName, createdAt: ctx.now, ...(materialDelivery ? { materialDelivery } : {}) });
             purchase.received = sum([purchase.received, quantity]);
@@ -3575,6 +3583,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (returned.quarantineTaskId || f.qcTasks.some(task => task.kind === 'quarantine' && task.quarantine?.returnId === returned.id)) fail('该退回已有复检任务');
             const order = get(root.orders, stock.orderId, '来源订单'), id = ctx.id();
             const due = day(p.due, '预计检查日');
+            if (f.qcTasks.length >= 20000) fail('质检任务台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
             f.qcTasks.push({ id, code: code('QC', f.qcTasks, ctx), source: { kind:'orderLine', orderId:stock.orderId, lineId:stock.lineId }, domain: order.type, kind:'quarantine', quarantine:{ returnId:returned.id, stockId:stock.id, quantity:returned.quarantinedQuantity!, unit:stock.unit, name:stock.name }, factory:'仓库', location:returned.location, contact:returned.person, due, requestedBy:ctx.actorName, requesterId:ctx.actorId, assignee:'', state:'pending', reportIds:[], createdAt:ctx.now });
             returned.quarantineTaskId = id;
             audit(root,ctx,'qc',id,'隔离料已送复检',{view:'qc-workbench',id});

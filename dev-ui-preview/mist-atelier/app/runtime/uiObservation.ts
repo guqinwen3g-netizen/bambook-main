@@ -1,5 +1,5 @@
 import { findTopmostModal, isGuideElementVisible } from '../../../../components/mist/AiGuideOverlay';
-import { scanVisibleGuideTargets } from './aiGuide';
+import { isSensitiveGuideElement, scanVisibleGuideTargets } from './aiGuide';
 import { collectVisibleValidationErrors } from './uiAgentExecutor';
 
 export { collectVisibleValidationErrors };
@@ -90,7 +90,13 @@ export function collectLiveUiObservation(pageLabel = '', root?: HTMLElement | Do
   const seenLabels = new Set<string>();
 
   for (const group of radioGroupNodes) {
-    const radios = Array.from(group.querySelectorAll<HTMLElement>('[role="radio"], input[type="radio"]'));
+    if (group.closest('[data-ai-guide-ignore="true"], [hidden], [aria-hidden="true"]')) continue;
+    if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const gStyle = window.getComputedStyle(group);
+      if (gStyle.display === 'none' || gStyle.visibility === 'hidden') continue;
+    }
+    const radios = Array.from(group.querySelectorAll<HTMLElement>('[role="radio"], input[type="radio"]'))
+      .filter(r => isGuideElementVisible(r) && !r.closest('[data-ai-guide-ignore="true"]'));
     if (!radios.length) continue;
     for (const r of radios) {
       const rLabel = (r.getAttribute('aria-label') || r.textContent || '').replace(/\s+/g, ' ').trim();
@@ -100,9 +106,11 @@ export function collectLiveUiObservation(pageLabel = '', root?: HTMLElement | Do
     const rawGroupLabel = (groupLabelEl?.textContent || group.getAttribute('aria-label') || '').replace(/[*＊:：]+$/, '').replace(/\s+/g, ' ').trim();
     if (!rawGroupLabel || seenLabels.has(rawGroupLabel)) continue;
     seenLabels.add(rawGroupLabel);
+    if (isSensitiveGuideElement(group)) continue;
     const groupRequired = group.hasAttribute('data-required') || Boolean(groupLabelEl?.querySelector('em'));
     const checkedRadio = radios.find(r => (r instanceof HTMLInputElement ? r.checked : r.getAttribute('aria-checked') === 'true'));
     if (checkedRadio) {
+      if (isSensitiveGuideElement(checkedRadio)) continue;
       const chosenText = (checkedRadio.getAttribute('aria-label') || checkedRadio.textContent || '').replace(/\s+/g, ' ').trim();
       if (chosenText && filledFields.length < MAX_OBSERVED_FIELDS) {
         filledFields.push({ label: rawGroupLabel, value: chosenText.slice(0, 24) });

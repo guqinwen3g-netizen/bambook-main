@@ -50,7 +50,7 @@ export function CostPage({reference}:{reference:React.ReactNode}){
  const cny=(n:number|null)=>n===null||!Number.isFinite(n)?'—':'¥'+n.toLocaleString(locale,{minimumFractionDigits:2,maximumFractionDigits:2});
  const markupHiddenLabel=`${uiText('内部加成率')}${isEn?': ':'：'}${uiText('已隐藏')}`;
  // 退税金额不可读时只给不含退税毛利，含退税毛利显示“已隐藏 / 无权查看”，避免反推退税。
- const rebateView=w.state?rebateAccess(w.state,w.workspace?.access?.hidden):'full',rebateShown=rebateView==='full',marginOf=(a:OrderActualCost)=>rebateShown?a.marginIn:a.marginEx,marginLabel=rebateShown?'人民币毛利':'人民币毛利（不含退税）';
+ const rebateView=w.state?rebateAccess(w.state,w.workspace?.access?.hidden,session.hasPermission('sensitive:tax_base')):'full',rebateShown=rebateView==='full',marginOf=(a:OrderActualCost)=>rebateShown?a.marginIn:a.marginEx,marginLabel=rebateShown?'人民币毛利':'人民币毛利（不含退税）';
  const actualText=(id:string)=>{if(!canSeeMargin)return uiText('需报表管理权限查看');const a=actualOf(id);if(!a)return uiText('暂不能核算');const estSuffix=a.estimated?(isEn?` (${uiText('含暂估')})`:`（${uiText('含暂估')}）`):'';if(a.status==='ok'){if(a.internal?costHiddenForRow(a):profitHiddenForRow(a))return a.internal?`${uiText('内部订单实际成本')} ${uiText('已隐藏')}`:`${uiText(marginLabel)} ${uiText('已隐藏')}`;return a.internal?ui`内部订单实际成本 ${cny(a.costCny)}${estSuffix}`:`${uiText(marginLabel)} ${cny(marginOf(a))}${estSuffix}`;}return a.status==='nocost'?uiText('无已批准采购'):`${uiText('缺汇率')}${isEn?': ':'：'}${a.missing.join(listSep)||uiText('外币')}`;};
  // 采购承诺金额与毛利同一口径：无 reports:admin 一律掩码，不因 procurement:read 可见合同而明文。
  const MASKED='需报表管理权限查看';

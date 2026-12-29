@@ -295,8 +295,9 @@ describe('Wave AW1 report crash tolerance, cost masking, locks, overlays & i18n 
     expect(text).not.toContain('OLD-SECRET-COST');
     expect(text).not.toContain('5.55');
 
+    // BH1-03: without cost-read permission, 新建核算 is hidden completely (cannot submit costing without cost perm)
     const newBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('新建核算'));
-    expect(newBtn?.disabled).toBe(true);
+    expect(newBtn).toBeUndefined();
 
     const exportBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('导出本条目核算'));
     expect(exportBtn).toBeTruthy();
@@ -311,6 +312,20 @@ describe('Wave AW1 report crash tolerance, cost masking, locks, overlays & i18n 
     expect(flat).not.toContain('SECRET-MARGIN-STRATEGY');
     expect(flat).not.toContain('SECRET-YARN');
     expect(flat).not.toContain('OLD-SECRET-COST');
+
+    // With cost-read permission during pendingCreate, 新建核算 button is rendered and disabled
+    mocks.session.hasPermission.mockImplementation((perm?: string) => perm === 'quotations:read' || perm === 'quotations:write' || perm === 'sensitive:cost');
+    await act(async () => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <QuotationCostingPage />
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    const newBtnWithCost = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('新建核算'));
+    expect(newBtnWithCost?.disabled).toBe(true);
 
     // Also verify FrozenHistoryEvidence standalone prop
     await act(async () => {

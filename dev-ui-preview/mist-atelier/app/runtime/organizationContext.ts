@@ -88,14 +88,25 @@ function startFetch(scope: string, entry: ScopeEntry): Inflight {
     return inflight;
   }
   request.catch(() => undefined);
-  void Promise.race([request, timeoutPromise])
-    .then(async response => {
-      if (response.status === 401 && !controller.signal.aborted) requestMistAuthRecheck();
-      if (!response.ok) throw Error('小组归属读取失败');
-      const data = await response.json();
-      if (data.ok !== true || !Array.isArray(data.teams) || data.teams.some((team: OwnTeam) => !team || typeof team.id !== 'string' || typeof team.name !== 'string' || team.members !== undefined && (!Array.isArray(team.members) || team.members.some(person => !person || typeof person.id !== 'string' || typeof person.name !== 'string')))) throw Error('小组归属格式无效');
+  const loadTask = (async () => {
+    const response = await request;
+    if (response.status === 401 && !controller.signal.aborted) requestMistAuthRecheck();
+    if (!response.ok) throw Error('小组归属读取失败');
+    const data = await response.json();
+    if (!data || typeof data !== 'object' || Array.isArray(data) || data.ok !== true || !Array.isArray(data.teams) || data.teams.some((team: OwnTeam) => !team || typeof team.id !== 'string' || typeof team.name !== 'string' || team.members !== undefined && (!Array.isArray(team.members) || team.members.some(person => !person || typeof person.id !== 'string' || typeof person.name !== 'string')))) throw Error('小组归属格式无效');
+    return data.teams as OwnTeam[];
+  })();
+  loadTask.catch(() => undefined);
+  let onAbortCancel: (() => void) | undefined;
+  const abortPromise = new Promise<never>((_, reject) => {
+    if (controller.signal.aborted) { reject(Error('小组归属读取已中止')); return; }
+    onAbortCancel = () => reject(Error('小组归属读取已中止'));
+    controller.signal.addEventListener('abort', onAbortCancel, { once: true });
+  });
+  void Promise.race([loadTask, timeoutPromise, abortPromise])
+    .then(teams => {
       if (entry.inflight === inflight && !controller.signal.aborted) {
-        entry.result = { scope, teams: data.teams.filter((team: OwnTeam) => team.status === undefined || team.status === 'active'), error: false };
+        entry.result = { scope, teams: teams.filter((team: OwnTeam) => team.status === undefined || team.status === 'active'), error: false };
         entry.fetchedAt = Date.now();
       }
     })
@@ -107,6 +118,7 @@ function startFetch(scope: string, entry: ScopeEntry): Inflight {
     })
     .finally(() => {
       clearTimer();
+      if (onAbortCancel) controller.signal.removeEventListener('abort', onAbortCancel);
       if (entry.inflight === inflight) {
         entry.inflight = undefined;
         notify(entry);

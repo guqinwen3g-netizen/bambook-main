@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask } from './access';
+import { canReadFabricCost, maskExplicitQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, stripApprovalMarginDetails } from './access';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
@@ -720,47 +720,6 @@ function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
       : {}),
   };
 }
-function isSensitiveMarginApprovalDetail(detail: any): boolean {
-  const label = typeof detail?.label === 'string' ? detail.label : '';
-  return (
-    label === '适用最低毛利率'
-    || label === '低于最低毛利率'
-    || label.startsWith('条目毛利率')
-    || label.startsWith('定价试算')
-    || /毛利|利润率|成本加成|净成本|profit\s*margin|margin\s*floor|markup/i.test(label)
-  );
-}
-function maskApprovalDetailValue(detail: any): any {
-  if (!detail || typeof detail !== 'object') return detail;
-  const label = typeof detail.label === 'string' ? detail.label : '';
-  const value = typeof detail.value === 'string' ? detail.value : '';
-  if (!value) return detail;
-  if (label === '核算依据' || label === '核算快照') {
-    return { ...detail, value: maskQuotationCostText(value) };
-  }
-  const masked = maskExplicitQuotationCostText(value);
-  return masked !== value ? { ...detail, value: masked } : detail;
-}
-function stripApprovalMarginDetails(approval: any): any {
-  if (!approval || typeof approval !== 'object' || Array.isArray(approval)) return approval;
-  const { pricingTrialRefs: _pricingTrialRefs, ...base } = approval;
-  let next: any = base;
-  if (Array.isArray(base.details)) {
-    next = {
-      ...next,
-      details: base.details
-        .filter((d: any) => !isSensitiveMarginApprovalDetail(d))
-        .map(maskApprovalDetailValue),
-    };
-  }
-  if (typeof base.note === 'string' && base.note) {
-    next = { ...next, note: maskQuotationCostText(base.note) };
-  }
-  if (typeof base.reason === 'string' && base.reason) {
-    next = { ...next, reason: maskQuotationCostText(base.reason) };
-  }
-  return next;
-}
 function stripLineMarginFloor(line: any) {
   if (!line || typeof line !== 'object') return line;
   const copy: any = { ...line };
@@ -863,6 +822,11 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
       }),
     };
   }
+  const baseHasTrial = Boolean(
+    (Array.isArray(base.lines) && base.lines.some((l: any) => Boolean(l?.pricingTrialId || l?.costFromPricingTrial)))
+    || (Array.isArray(base.approval?.pricingTrialRefs) && base.approval.pricingTrialRefs.length > 0),
+  );
+  const stripOpts = { maskAllCost: true, maskExplicitCost: baseHasTrial };
   return {
     ...base,
     ...(Array.isArray(base.lines)
@@ -880,9 +844,9 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
           ),
         }
       : {}),
-    ...(base.approval ? { approval: stripApprovalMarginDetails(base.approval) } : {}),
+    ...(base.approval ? { approval: stripApprovalMarginDetails(base.approval, stripOpts) } : {}),
     ...(Array.isArray(base.approvalHistory)
-      ? { approvalHistory: base.approvalHistory.map(stripApprovalMarginDetails) }
+      ? { approvalHistory: base.approvalHistory.map((entry: any) => stripApprovalMarginDetails(entry, stripOpts)) }
       : {}),
   };
 }

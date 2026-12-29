@@ -80,6 +80,8 @@ export type AiGuideContinuationContext = {
   resumedAfterHumanIntervention?: boolean;
   /** 当前页面可见的表单校验错误（如有），防止续接盲目重试「下一步」。 */
   validationErrors?: string[];
+  /** 当前续接请求的取消信号（不可枚举挂载，便于取消/重开引导时即时中止在途 SSE）。 */
+  readonly signal?: AbortSignal;
 };
 
 export type AiGuideResumableTakeover = {
@@ -493,6 +495,10 @@ function selectPrioritizedOptions(allOpts: readonly string[], intentHint?: strin
   ];
 }
 
+export function isSensitiveGuideElement(control: HTMLElement): boolean {
+  return isPasswordField(control);
+}
+
 function readFormControlMeta(
   el: HTMLElement,
   intentHint?: string,
@@ -512,8 +518,13 @@ function readFormControlMeta(
   );
   if (required) meta.required = true;
 
+  const sensitive = isPasswordField(control ?? sourceEl)
+    || (sourceEl !== el && isPasswordField(el))
+    || (control != null && control !== sourceEl && isPasswordField(sourceEl));
+  if (sensitive) return meta;
+
   if (control) {
-    if (!isPasswordField(control)) {
+    {
       const explicitOptions = parseAiGuideOptions(
         control.dataset.aiGuideOptions ?? el.dataset.aiGuideOptions,
       );
@@ -574,6 +585,7 @@ function readFormControlMeta(
     let chosenLabel = '';
     for (const radio of radios) {
       if ((radio as HTMLButtonElement).disabled || radio.getAttribute('aria-disabled') === 'true') continue;
+      if (isPasswordField(radio)) continue;
       const ariaLabel = radio.getAttribute('aria-label')?.trim();
       const boldEl = !ariaLabel ? radio.querySelector<HTMLElement>('b') : null;
       let rawOptText = ariaLabel ?? '';
@@ -2208,11 +2220,14 @@ export function AiGuideProvider({
     });
   }, [commitActiveGuide]);
 
+  const continuationAbortRef = React.useRef<AbortController | null>(null);
   const cancelContinuation = React.useCallback(() => {
     continuationTokenRef.current += 1;
     continuationSessionRef.current.cancelled = true;
     continuationPendingRef.current = false;
     pausedDuringContinuationRef.current = false;
+    continuationAbortRef.current?.abort();
+    continuationAbortRef.current = null;
     if (continuationTimerRef.current !== null && typeof window !== 'undefined') {
       window.clearTimeout(continuationTimerRef.current);
       continuationTimerRef.current = null;
@@ -2315,15 +2330,27 @@ export function AiGuideProvider({
           return collectVisibleValidationErrors(topModal ?? root, topModal ?? root);
         };
         const preValidationErrors = readScopedValidationErrors();
-        const nextRawSteps = await handler({
+        continuationAbortRef.current?.abort();
+        const contAbort = new AbortController();
+        continuationAbortRef.current = contAbort;
+        const contCtx: AiGuideContinuationContext = {
           intent: session.intent,
           round: nextRound,
           completedSteps: totalCompleted,
           ...(session.origin === 'voice' ? { origin: 'voice' as const } : {}),
           ...(resumedAfterHumanIntervention ? { resumedAfterHumanIntervention: true } : {}),
           ...(preValidationErrors.length ? { validationErrors: preValidationErrors } : {}),
-        });
-        if (!(await waitIfPausedDuringContinuation(token))) return;
+        };
+        Object.defineProperty(contCtx, 'signal', { value: contAbort.signal, enumerable: false, configurable: true });
+        let nextRawSteps: AiGuideContinuationResult;
+        try {
+          nextRawSteps = await handler(contCtx);
+        } finally {
+          if (continuationAbortRef.current === contAbort) {
+            continuationAbortRef.current = null;
+          }
+        }
+        if (contAbort.signal.aborted || !(await waitIfPausedDuringContinuation(token))) return;
 
         continuationPendingRef.current = false;
         if (

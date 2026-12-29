@@ -168,11 +168,29 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     initialValues: { supplierId: notice?.supplierId ?? defaultSupplier, currency: ledgerCurrency || 'USD', requested: '', basis: check ? '质检核实：' + CLAIM_RESULT_LABEL[check.result] + ' · ' + check.scope : '' }, submitLabel: '提出追偿',
     submit: v => submit({ type: 'platform.claim.recovery.open', payload: { claimId: claim.id, supplierId: s(v, 'supplierId'), currency: s(v, 'currency'), requested: n(v, 'requested'), basis: s(v, 'basis') } }),
   }));
-  const agree = (r: ClaimRecovery) => openLockedEditor('write', submit => ({
-    title: '工厂确认', fields: [f('agreed', '工厂同意承担的金额（' + r.currency + '）', 'number', { min: 0.01, step: '0.01' }), f('method', '补偿方式', 'select', { options: (Object.keys(CLAIM_METHOD_LABEL) as ClaimRecoveryMethod[]).map(k => ({ value: k, label: CLAIM_METHOD_LABEL[k] })) }), f('note', '确认依据', 'textarea')],
-    initialValues: { agreed: '', method: '', note: '' }, submitLabel: '保存',
-    submit: v => submit({ type: 'platform.claim.recovery.agree', payload: { id: r.id, agreed: n(v, 'agreed'), method: s(v, 'method') as ClaimRecoveryMethod, note: s(v, 'note') } }),
-  }));
+  const agree = (r: ClaimRecovery) => openLockedEditor('write', submit => {
+    const canReduceRecovery = can.approve && !!actorId && r.createdById !== actorId;
+    return {
+      title: '工厂确认',
+      fields: [
+        f('agreed', '工厂同意承担的金额（' + r.currency + '）', 'number', {
+          min: canReduceRecovery ? 0.01 : r.requested,
+          step: '0.01',
+          validate: val => {
+            const num = Number(val);
+            if (!canReduceRecovery && Number.isFinite(num) && num < r.requested) {
+              return '低于提出追偿额的调减须由他人以索赔审批权限确认';
+            }
+            return undefined;
+          },
+        }),
+        f('method', '补偿方式', 'select', { options: (Object.keys(CLAIM_METHOD_LABEL) as ClaimRecoveryMethod[]).map(k => ({ value: k, label: CLAIM_METHOD_LABEL[k] })) }),
+        f('note', '确认依据', 'textarea'),
+      ],
+      initialValues: { agreed: '', method: '', note: '' }, submitLabel: '保存',
+      submit: v => submit({ type: 'platform.claim.recovery.agree', payload: { id: r.id, agreed: n(v, 'agreed'), method: s(v, 'method') as ClaimRecoveryMethod, note: s(v, 'note') } }),
+    };
+  });
   /** 已在应付中从货款扣的金额（未冲回）；数据异常时返回 null，避免误导显示为 0.00。 */
   const deducted = (r: ClaimRecovery): number | null => { try { return recoveryDeductedMinor(state, r.id) / 100; } catch { return null; } };
   const safeMinor = (value: number | undefined): number | null => {

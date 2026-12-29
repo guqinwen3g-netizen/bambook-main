@@ -13,16 +13,29 @@ async function call<T>(path:string, method='GET', body?:unknown, signal?:AbortSi
  const onAbort=()=>controller.abort(signal?.reason);
  if(signal){if(signal.aborted)controller.abort(signal.reason);else signal.addEventListener('abort',onAbort,{once:true});}
  const timer=setTimeout(()=>{timedOut=true;controller.abort();},PLATFORM_REQUEST_TIMEOUT_MS);
+ const raceAbort=<R,>(task:Promise<R>):Promise<R>=>{
+  let onSignalAbort:(()=>void)|undefined;
+  const aborted=new Promise<never>((_,reject)=>{
+   if(controller.signal.aborted){reject(controller.signal.reason??Object.assign(new Error('Aborted'),{name:'AbortError'}));return;}
+   onSignalAbort=()=>reject(controller.signal.reason??Object.assign(new Error('Aborted'),{name:'AbortError'}));
+   controller.signal.addEventListener('abort',onSignalAbort,{once:true});
+  });
+  return Promise.race([task,aborted]).finally(()=>{if(onSignalAbort)controller.signal.removeEventListener('abort',onSignalAbort);});
+ };
  let response:Response;
  let data:any;
  try{
-  try{response=await fetch('/api/platform'+path,{method,signal:controller.signal,credentials:'include',cache:'no-store',headers:{...getAuthHeaders(),...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})});}
-  catch(error){if(timedOut)throw Object.assign(new Error('平台服务请求超时，请检查网络后重试。'),{status:0,code:'TIMEOUT'});if(error instanceof Error&&error.name==='AbortError')throw error;throw Object.assign(new Error('平台服务连接失败，请检查网络后重试。'),{status:0,code:'NETWORK_ERROR'});}
+  try{response=await raceAbort(fetch('/api/platform'+path,{method,signal:controller.signal,credentials:'include',cache:'no-store',headers:{...getAuthHeaders(),...(body===undefined?{}:{'Content-Type':'application/json'})},...(body===undefined?{}:{body:JSON.stringify(body)})}));}
+  catch(error){if(timedOut)throw Object.assign(new Error('平台服务请求超时，请检查网络后重试。'),{status:0,code:'TIMEOUT'});if(signal?.aborted||(error instanceof Error&&error.name==='AbortError'))throw error;throw Object.assign(new Error('平台服务连接失败，请检查网络后重试。'),{status:0,code:'NETWORK_ERROR'});}
   if(response.status===401&&!controller.signal.aborted&&!signal?.aborted)requestMistAuthRecheck();
-  try{data=await response.json();}
+  try{data=await raceAbort(response.json());}
   catch(error){if(timedOut)throw Object.assign(new Error('平台服务请求超时，请检查网络后重试。'),{status:0,code:'TIMEOUT'});if(signal?.aborted||(error instanceof Error&&error.name==='AbortError'))throw error;throw Object.assign(new Error(`平台服务返回异常（HTTP ${response.status}），请重新读取或稍后重试。`),{status:response.status});}
  }finally{clearTimeout(timer);signal?.removeEventListener('abort',onAbort);}
- if(!response.ok||data?.ok===false)throw Object.assign(new Error(data?.message||'操作未完成，请重试。'),{status:response.status,code:data?.error});return data;
+ if(!data||typeof data!=='object'||Array.isArray(data)){
+  if(!response.ok)throw Object.assign(new Error('操作未完成，请重试。'),{status:response.status});
+  throw Object.assign(new Error(`平台服务返回异常（HTTP ${response.status}），请重新读取或稍后重试。`),{status:response.status,code:'INVALID_RESPONSE'});
+ }
+ if(!response.ok||data.ok===false)throw Object.assign(new Error(data.message||'操作未完成，请重试。'),{status:response.status,code:data.error});return data as T;
 }
 export type PlatformDefaults = { plan:string; seatLimit:number|null; version:number };
 export type PlatformStaff = { id:string; displayName:string; email:string|null; status:string; lastLoginAt:string|null; invitation?:Invitation|null };

@@ -1290,6 +1290,7 @@ function planAllocations(root: Root, supplierId: string, currency: string, avail
 function allocate(root: Root, c: MistContext, payment: SupplierPayment, input: unknown, exceptRequestId = '') {
   const s = ledger(root);
   const planned = planAllocations(root, payment.supplierId, payment.currency, supplierPaymentUnallocatedMinor(root, payment), input, exceptRequestId);
+  if (s.allocations.length + planned.length > 50000) fail('应付付款分配台账已达上限（最多 50000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
   for (const row of planned) {
     s.allocations.push({ id: c.id(), supplierPaymentId: payment.id, billId: row.bill.id, amount: major(row.amount), currency: payment.currency, at: c.now, actor: c.actorName });
   }
@@ -1520,6 +1521,11 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
           root.payments.pop();
           throw err;
         }
+      }
+      if (s.allocations.length + plannedAllocations.length > 50000) {
+        s.payments.pop();
+        root.payments.pop();
+        fail('应付付款分配台账已达上限（最多 50000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       }
       for (const row of plannedAllocations) {
         s.allocations.push({ id: c.id(), supplierPaymentId: payment.id, billId: row.bill.id, amount: major(row.amount), currency: payment.currency, at: c.now, actor: c.actorName });

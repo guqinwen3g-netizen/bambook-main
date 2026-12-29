@@ -67,6 +67,7 @@ function date(v:unknown){const s=text(v,'交期',true);if(!/^\d{4}-\d{2}-\d{2}$/
 function currency(v:unknown){const s=text(v,'币种',true).toUpperCase();return /^[A-Z]{3}$/.test(s)?s:fail('币种须为三位代码');}
 function tolerance(i:Partial<OrderGovernanceInput>){const over=normalizeTolerancePercent(i.overPercent,'溢装上限'),short=normalizeTolerancePercent(i.shortPercent,'短装下限');return{...(over!==null?{overPercent:over}:{}),...(short!==null?{shortPercent:short}:{})};}
 function normalize(input:Partial<OrderGovernanceInput>|undefined):OrderGovernanceInput{
+ if(input!==undefined&&!isRecord(input))fail('合同资料格式无效');
  const i=input||{};if(i.quantityBasis!==undefined&&!['total','size'].includes(i.quantityBasis))fail('数量口径无效');if(i.quantityBasis)text(i.quantityBasisNote,'数量依据',true);if(i.kind!==undefined&&!['external','internal'].includes(i.kind))fail('订单用途无效');if(i.paymentMethod!==undefined&&!['TT','LC','OA','OTHER'].includes(i.paymentMethod))fail('付款方式无效');
  if(i.depositPercent!==undefined&&i.depositPercent!==null&&(typeof i.depositPercent!=='number'||!Number.isFinite(i.depositPercent)||i.depositPercent<0||i.depositPercent>100))fail('定金比例须为0至100之间的百分数');
  if(i.preShipmentPercent!==undefined&&i.preShipmentPercent!==null){if(typeof i.preShipmentPercent!=='number'||!Number.isFinite(i.preShipmentPercent)||i.preShipmentPercent<0||i.preShipmentPercent>100)fail('出运前累计收款比例须为0至100');mistMoneyMinor(i.preShipmentPercent);if((i.paymentMethod||'TT')==='TT'&&typeof i.depositPercent==='number'&&i.preShipmentPercent<i.depositPercent)fail('出运前累计收款比例不得低于定金比例');}

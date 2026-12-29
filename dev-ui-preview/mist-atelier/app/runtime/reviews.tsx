@@ -119,6 +119,7 @@ async function call(path: string, body?: unknown, signal?: AbortSignal) {
     const response = await fetch('/api/mist/reviews' + path, { method: body ? 'POST' : 'GET', headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale() }, credentials: 'include', signal: abortSignal, ...(body ? { body: JSON.stringify(body) } : {}) });
     const data = await response.json().catch(() => null);
     if (!response.ok) throw Object.assign(new Error(data?.error?.message || '审批记录读取失败'), { status: response.status, code: data?.error?.code });
+    if (!data || typeof data !== 'object' || Array.isArray(data)) throw Object.assign(new Error('审批服务返回格式异常，请稍后重试'), { status: response.status, code: 'INVALID_RESPONSE' });
     return data;
   });
 }

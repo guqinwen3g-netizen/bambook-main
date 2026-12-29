@@ -42,10 +42,10 @@ export function reportSchedulePeriod(s: Pick<MistReportSchedule, 'every' | 'day'
   const [y, m] = month.split('-').map(Number), prev = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
   return { period: prev, due: `${prev}-${String(s.day).padStart(2, '0')}` };
 }
-/** 当前账号到期未发的订阅（供首页待办派生）。降级失去 reports:admin 时排除资金月报与订单毛利。 */
-export function dueReportSchedules(root: Root, me: string, today: string, canAdmin = true) {
+/** 当前账号到期未发的订阅（供首页待办派生）。降级失去 reports:admin 时排除资金月报与订单毛利；无 sensitive:profit 时排除订单毛利。 */
+export function dueReportSchedules(root: Root, me: string, today: string, canAdmin = true, canProfit = true) {
   return readReportSchedules(root)
-    .filter(s => s.active && s.ownerId === me && (canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind)))
+    .filter(s => s.active && s.ownerId === me && (canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind)) && (canProfit || s.kind !== 'margin'))
     .flatMap(s => { const p = reportSchedulePeriod(s, today); return s.lastPeriod === p.period || p.due < platformBusinessDate(s.createdAt) ? [] : [{ schedule: s, ...p }]; });
 }
 const recipients = (v: unknown) => {
@@ -76,6 +76,7 @@ export function applyReportScheduleCommand(root: Root, command: ReportScheduleCo
       const kind = p.kind as ReportScheduleKind;
       if (!Object.prototype.hasOwnProperty.call(REPORT_SCHEDULE_KINDS, kind)) fail('报表类型无效');
       if (REPORT_SCHEDULE_ADMIN_KINDS.includes(kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
+      if (kind === 'margin' && !c.can?.('sensitive:profit')) fail('订单毛利订阅需要毛利敏感查看权限', 'FORBIDDEN');
       const every = p.every === 'month' ? 'month' : p.every === 'week' ? 'week' : fail('发送频率无效');
       const rawDay = p.day;
       if (typeof rawDay !== 'number' || !Number.isInteger(rawDay) || rawDay < 1 || rawDay > (every === 'week' ? 7 : 28)) return fail(every === 'week' ? '请选择星期一到星期日' : '每月日期须为 1–28 号');
@@ -84,6 +85,7 @@ export function applyReportScheduleCommand(root: Root, command: ReportScheduleCo
       const note = safeSlice(((p.note as string | undefined) ?? '').trim(), 500).trim();
       const old = p.id ? own(p.id) : undefined;
       if (old && REPORT_SCHEDULE_ADMIN_KINDS.includes(old.kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
+      if (old && old.kind === 'margin' && !c.can?.('sensitive:profit')) fail('订单毛利订阅需要毛利敏感查看权限', 'FORBIDDEN');
       if ((!old || !old.active) && list.filter(x => x.ownerId === c.actorId && x.active).length >= 20) fail('本人有效订阅最多 20 个');
       const to = recipients(p.to);
       if (!old) {
@@ -123,6 +125,7 @@ export function applyReportScheduleCommand(root: Root, command: ReportScheduleCo
     case 'report.schedule.sent': {
       const s = own(p.id);
       if (REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
+      if (s.kind === 'margin' && !c.can?.('sensitive:profit')) fail('订单毛利订阅需要毛利敏感查看权限', 'FORBIDDEN');
       if (!s.active) fail('该报表订阅已停用，不能登记已发送', 'PRECONDITION');
       const expected = reportSchedulePeriod(s, platformBusinessDate(c.now)).period;
       if (p.period !== expected) fail('报表期次已变化，请刷新后重试', 'CONFLICT');

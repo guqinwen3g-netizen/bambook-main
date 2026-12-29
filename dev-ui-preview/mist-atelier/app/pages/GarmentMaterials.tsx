@@ -3,7 +3,8 @@ import {Button,Card,CardHeader,Dialog,Facts,TextLink} from '../../../../componen
 import {TRIMMING_CATEGORIES,trimmingParameterFields} from '../../../../server/src/_shared/trimmingFields';
 import {uiText,uiUnit} from '../../../../services/interfaceLanguage';
 import {MATERIAL_COLORS,MATERIAL_NATURES,MATERIAL_PROVIDERS,materialChangeBlocker,type GarmentMaterialUse,type MaterialUseDetails} from '../../../../server/src/shared/mistGarmentMaterials';
-import {supplierBusinessDay,supplierStatusOn} from '../../../../server/src/shared/mistSupplierStatus';
+import {relationHoldReason} from '../../../../server/src/shared/mistRelationHold';
+import {supplierBusinessDay,supplierUnavailableReason} from '../../../../server/src/shared/mistSupplierStatus';
 import type {MistCommand,MistDev,MistVersion} from '../../../../server/src/shared/mistWorkspace';
 import {businessNow} from '../runtime/businessClock';
 import {useMistWorkspace} from '../runtime/workspace';
@@ -67,7 +68,7 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
   };
   const products=(w.state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='trimming');
   const confirmedTasks=(dev.trimTasks ?? []).filter(task=>task.confirmed);
-  const allowed=session.hasPermission('products:write'),stop=w.state?materialChangeBlocker(w.state,dev,version):'正在读取';
+  const allowed=session.hasPermission('products:write')&&session.hasPermission('products:read'),stop=w.state?materialChangeBlocker(w.state,dev,version):'正在读取';
   const wsBusy=Boolean(w.saving||w.pending||w.pendingCreate);
   const canEditMaterials=allowed&&!stop;
   const canEditMaterialsRef=React.useRef(canEditMaterials);
@@ -86,7 +87,7 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
         options:confirmedTasks.map(task=>({value:task.id,label:task.code+' · '+task.confirmed!.name,preserveLabel:true}))},
       ...products.flatMap(p=>{
         const today=supplierBusinessDay(businessNow());
-        const sources=(p.sources||[]).filter(s=>s.quoteTerms&&w.state?.market.suppliers.some(supplier=>supplier.id===s.supplierId&&supplierStatusOn(supplier,today)==='active'));
+        const sources=(p.sources||[]).filter(s=>s.quoteTerms&&w.state?.market.suppliers.some(supplier=>supplier.id===s.supplierId&&!supplierUnavailableReason(supplier,today)&&!(w.state&&relationHoldReason(w.state,{supplierId:supplier.id}))));
         return sources.length?[{key:'quote_'+p.id,label:'供应报价',type:'select' as const,when:[{key:'productId',values:[p.id]},{key:'nature',values:['existing','substitute']}],options:[{value:'',label:'未选报价'},...sources.map(s=>{
           const name=w.state?.market.suppliers.find(r=>r.id===s.supplierId)?.name;
           return {value:s.supplierId,label:`${name} · ${s.price} ${s.currency}/${s.quoteTerms!.unit} · ${s.quoteTerms!.date}`,preserveLabel:true};

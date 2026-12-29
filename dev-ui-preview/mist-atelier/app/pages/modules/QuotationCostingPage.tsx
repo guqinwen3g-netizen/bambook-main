@@ -316,8 +316,14 @@ export function QuotationCostingPage() {
   const snapshots = q?.costingSnapshots || [],
     lineSnapshots = snapshots.filter((s) => s.lineId === line?.id),
     latest = lineSnapshots.at(-1);
+  const canReadCostPerm =
+    session.hasPermission("pricing:read") ||
+    session.hasPermission("reports:admin") ||
+    session.hasPermission("quotations:approve") ||
+    session.hasPermission("sensitive:cost");
+  const supplierHidden = !session.hasPermission("suppliers:read");
   const initial = (): QuoteCostInput => ({
-    mode: "supplier",
+    mode: supplierHidden ? "breakdown" : "supplier",
     allocationQuantity: line?.qty || "",
     currency: q?.currency || "",
     unit: line?.unit || "",
@@ -396,7 +402,8 @@ export function QuotationCostingPage() {
     }
   };
   const [uploading, setUploading] = React.useState(false);
-  const can = session.hasPermission("quotations:write"),
+  const canWriteQuotation = session.hasPermission("quotations:write");
+  const can = canWriteQuotation && canReadCostPerm,
     frozen =
       q?.status !== "Draft" ||
       q?.approval?.status === "pending" ||
@@ -476,6 +483,15 @@ export function QuotationCostingPage() {
   React.useLayoutEffect(() => {
     if (isEditing && initialSnapshot === null) setInitialSnapshot(currentSnapshot);
   }, [isEditing, initialSnapshot, currentSnapshot, setInitialSnapshot]);
+  React.useEffect(() => {
+    if (!supplierHidden || input.mode !== "supplier") return;
+    const nextDraft: QuoteCostInput = { ...input, mode: "breakdown", supplierId: "", supplierPrice: "" };
+    const wasClean = initialSnapshot !== null && currentSnapshot === initialSnapshot;
+    setInput(nextDraft);
+    if (wasClean) {
+      setInitialSnapshot(costingSnapshot(nextDraft, historyReference, applyPrice));
+    }
+  }, [supplierHidden, input, initialSnapshot, currentSnapshot, historyReference, applyPrice, setInput, setInitialSnapshot]);
   const dirty = isEditing && !w.pending && !w.pendingCreate && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
   const dirtyRef = React.useRef(dirty);
   const unsaved = useUnsavedGuard({ dirty });
@@ -552,6 +568,7 @@ export function QuotationCostingPage() {
     const nextInput: QuoteCostInput = latest
       ? {
           ...JSON.parse(JSON.stringify(latest.input)),
+          ...(supplierHidden ? { mode: "breakdown" as const, supplierId: "", supplierPrice: "" } : {}),
           method: latest.input.method === "margin" ? "margin" : "markup",
           targetPercent: latest.input.targetPercent ?? "",
           ...(canReadProfit ? {} : { strategyBasis: "" }),
@@ -749,17 +766,11 @@ export function QuotationCostingPage() {
       />
     </Field>
   );
-  const canReadCostPerm =
-    session.hasPermission("pricing:read") ||
-    session.hasPermission("reports:admin") ||
-    session.hasPermission("quotations:approve") ||
-    session.hasPermission("sensitive:cost");
   const costHidden =
     !canReadCostPerm ||
     Boolean((q as { costMasked?: boolean }).costMasked) ||
     Boolean((line as { costMasked?: boolean }).costMasked);
   const profitHidden = !session.hasPermission("sensitive:profit");
-  const supplierHidden = !session.hasPermission("suppliers:read");
   return (
     <MistPage>
       <Button icon={ArrowLeft} onClick={back}>{uiText("返回报价")}</Button>
@@ -791,7 +802,7 @@ export function QuotationCostingPage() {
         >{uiText("核对原请求，不重新保存或写入报价。")}</Banner>
       )}
       {(!can || frozen) && (
-        <Banner variant="status" title={uiText(can ? "本版本只读" : "没有报价写权限")}>{uiText("审批中、已发送或已转单的报价不能改核算；需要改价时从报价主线建立适用新版本。")}</Banner>
+        <Banner variant="status" title={uiText(can ? "本版本只读" : !canWriteQuotation ? "没有报价写权限" : "没有报价成本查看权限")}>{uiText("审批中、已发送或已转单的报价不能改核算；需要改价时从报价主线建立适用新版本。")}</Banner>
       )}
       {isEditing ? (
         <div ref={stepRef} className="mist-wizard" role="group" aria-label={(locale === 'en-US' ? `Step ${step + 1}` : `第 ${step + 1} 步`)+' · '+uiText(['成本来源与拆解','本次报价策略','核对并冻结'][step])} tabIndex={-1}>
@@ -827,10 +838,12 @@ export function QuotationCostingPage() {
                           }));
                         }}
                         options={[
-                          {
-                            value: "supplier",
-                            label: "供应商报价",
-                          },
+                          ...(supplierHidden
+                            ? []
+                            : [{
+                                value: "supplier",
+                                label: "供应商报价",
+                              }]),
                           {
                             value: "breakdown",
                             label: "分项核算",

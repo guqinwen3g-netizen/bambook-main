@@ -1853,8 +1853,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     return true;
   };
   const requestGuideContinuation: GuideContinuationHandler = async (ctx) => {
+    const callerSignal = ctx.signal;
     const scopeAtStart = aiScope;
-    if (!aiMounted.current || aiCurrent.current !== scopeAtStart) return null;
+    if (!aiMounted.current || aiCurrent.current !== scopeAtStart || callerSignal?.aborted) return null;
     if (!canAI || !workspace.workspace?.id || workspace.loading) {
       throw new Error(uiText('公司数据尚未就绪，请稍后重试'));
     }
@@ -1862,6 +1863,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     continuationControllerRef.current?.abort();
     const controller = new AbortController();
     continuationControllerRef.current = controller;
+    const onCallerSignalAbort = () => controller.abort(callerSignal?.reason);
+    if (callerSignal) {
+      if (callerSignal.aborted) controller.abort(callerSignal.reason);
+      else callerSignal.addEventListener('abort', onCallerSignalAbort, { once: true });
+    }
 
     const intentText = ctx.intent.trim();
     // 优先通过 MutationObserver + 80ms 短间隔等待真实业务控件挂载且 .mist-canvas 不再有可见骨架屏（最多 2500ms），就绪即刻续接
@@ -2121,7 +2127,22 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
             if (donePayload === null) { removeStreamingReply(); throw new Error(uiText('连接中断，回复未完成')); }
             result = donePayload;
           } else {
-            result = await response.json().catch(() => null);
+            let onBodyAbort: (() => void) | undefined;
+            try {
+              result = await Promise.race([
+                response.json().catch(() => null),
+                new Promise<never>((_, reject) => {
+                  if (attemptController.signal.aborted) {
+                    reject(attemptController.signal.reason ?? new Error('continuation aborted'));
+                    return;
+                  }
+                  onBodyAbort = () => reject(attemptController.signal.reason ?? new Error('continuation aborted'));
+                  attemptController.signal.addEventListener('abort', onBodyAbort, { once: true });
+                }),
+              ]);
+            } finally {
+              if (onBodyAbort) attemptController.signal.removeEventListener('abort', onBodyAbort);
+            }
           }
         } finally {
           clearHeaderTimeout();
@@ -2188,6 +2209,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       }
       throw new Error(formatAssistantErrorMessage(error, '界面续接请求失败，请检查网络或重试'));
     } finally {
+      callerSignal?.removeEventListener('abort', onCallerSignalAbort);
       if (continuationControllerRef.current === controller) {
         continuationControllerRef.current = null;
       }

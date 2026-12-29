@@ -512,8 +512,9 @@ function stripInternalSupplyMarkupFromContract<T>(contract: T): T {
   if (!isPlainObject(contract)) return contract;
   const supply = contract.internalSupply;
   if (!isPlainObject(supply) || !Object.prototype.hasOwnProperty.call(supply, 'markupPercent')) return contract;
-  const { markupPercent: _markup, ...safeSupply } = supply;
-  return { ...contract, internalSupply: safeSupply } as T;
+  const { markupPercent, ...safeSupply } = supply;
+  const nextSupply = markupPercent !== undefined ? { ...safeSupply, markupMasked: true } : safeSupply;
+  return { ...contract, internalSupply: nextSupply } as T;
 }
 function stripInternalSupplyMarkupValue(value: unknown, insideInternalSupply = false, budget: MaskVisitBudget = { count: 0 }, seen?: WeakSet<object>): unknown {
   const activeDepth = new WeakMap<object, number>();
@@ -905,11 +906,21 @@ export function isSensitiveMarginApprovalDetail(detail: any): boolean {
     || /毛利|利润率|成本加成|净成本|profit\s*margin|margin\s*floor|markup/i.test(label)
   );
 }
-export function stripApprovalMarginDetails<T>(approval: T, options?: { maskExplicitCost?: boolean }): T {
+export function stripApprovalMarginDetails<T>(approval: T, options?: { maskExplicitCost?: boolean; maskAllCost?: boolean }): T {
   if (!approval || typeof approval !== 'object' || Array.isArray(approval)) return approval;
   const { pricingTrialRefs, ...base } = approval as Record<string, any>;
-  const maskCost = Boolean(options?.maskExplicitCost || (Array.isArray(pricingTrialRefs) && pricingTrialRefs.length > 0));
-  const maskText = (value: string) => (maskCost ? maskExplicitQuotationCostText(maskQuotationProfitText(value)) : maskQuotationProfitText(value));
+  const maskAllCost = Boolean(options?.maskAllCost);
+  const maskCost = Boolean(maskAllCost || options?.maskExplicitCost || (Array.isArray(pricingTrialRefs) && pricingTrialRefs.length > 0));
+  const maskDetailText = (label: string, value: string) => {
+    if (maskAllCost && (label === '核算依据' || label === '核算快照')) {
+      return maskQuotationCostText(maskQuotationProfitText(value));
+    }
+    return maskCost ? maskExplicitQuotationCostText(maskQuotationProfitText(value)) : maskQuotationProfitText(value);
+  };
+  const maskProse = (value: string) =>
+    maskAllCost
+      ? maskQuotationCostText(maskQuotationProfitText(value))
+      : (maskCost ? maskExplicitQuotationCostText(maskQuotationProfitText(value)) : maskQuotationProfitText(value));
   let next: Record<string, any> = base;
   if (Array.isArray(base.details)) {
     next = {
@@ -921,19 +932,16 @@ export function stripApprovalMarginDetails<T>(approval: T, options?: { maskExpli
           const label = typeof detail.label === 'string' ? detail.label : '';
           const value = typeof detail.value === 'string' ? detail.value : '';
           if (!value) return detail;
-          if (label === '核算依据' || label === '核算快照') {
-            return { ...detail, value: maskText(value) };
-          }
-          const masked = maskText(value);
+          const masked = maskDetailText(label, value);
           return masked !== value ? { ...detail, value: masked } : detail;
         }),
     };
   }
   if (typeof base.note === 'string' && base.note) {
-    next = { ...next, note: maskText(base.note) };
+    next = { ...next, note: maskProse(base.note) };
   }
   if (typeof base.reason === 'string' && base.reason) {
-    next = { ...next, reason: maskText(base.reason) };
+    next = { ...next, reason: maskProse(base.reason) };
   }
   return next as T;
 }
@@ -3450,13 +3458,18 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       })
       : emailScope.messages;
     const projectedDrafts = shouldMaskSharedMail
-      ? emailScope.drafts.map(d => sharedAccountIds.has(d.accountId)
-        ? {
+      ? emailScope.drafts.map(d => {
+          if (!sharedAccountIds.has(d.accountId)) return d;
+          const nextSubject = typeof d.subject === 'string' ? (maskProseSharedText(d.subject) as string) : d.subject;
+          const nextBody = typeof d.body === 'string' ? (maskProseSharedText(d.body) as string) : d.body;
+          const contentMasked = nextSubject !== d.subject || nextBody !== d.body;
+          return {
             ...d,
-            ...(typeof d.subject === 'string' ? { subject: maskProseSharedText(d.subject) as string } : {}),
-            ...(typeof d.body === 'string' ? { body: maskProseSharedText(d.body) as string } : {}),
-          }
-        : d)
+            ...(typeof d.subject === 'string' ? { subject: nextSubject } : {}),
+            ...(typeof d.body === 'string' ? { body: nextBody } : {}),
+            ...(contentMasked ? { contentMasked: true } : {}),
+          };
+        })
       : emailScope.drafts;
     const projectedSends = shouldMaskSharedMail
       ? emailScope.sends.map(s => sharedAccountIds.has(s.accountId)
@@ -3468,11 +3481,17 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         : s)
       : emailScope.sends;
     const projectedTemplates = (shouldMaskSharedMailForActor(actor) || isAgentPrincipal) && Array.isArray(next.email.templates)
-      ? next.email.templates.map(t => ({
-          ...t,
-          ...(typeof t.subject === 'string' ? { subject: maskProseSharedText(t.subject) as string } : {}),
-          ...(typeof t.body === 'string' ? { body: maskProseSharedText(t.body) as string } : {}),
-        }))
+      ? next.email.templates.map(t => {
+          const nextSubject = typeof t.subject === 'string' ? (maskProseSharedText(t.subject) as string) : t.subject;
+          const nextBody = typeof t.body === 'string' ? (maskProseSharedText(t.body) as string) : t.body;
+          const contentMasked = nextSubject !== t.subject || nextBody !== t.body;
+          return {
+            ...t,
+            ...(typeof t.subject === 'string' ? { subject: nextSubject } : {}),
+            ...(typeof t.body === 'string' ? { body: nextBody } : {}),
+            ...(contentMasked ? { contentMasked: true } : {}),
+          };
+        })
       : next.email.templates;
     const allowedEmailEventIds = new Set<string>([...emailScope.entityIds, ...(projectedTemplates || []).map(t => t.id)]);
     next.email = { ...next.email, accounts: emailScope.accounts, messages: projectedMessages, drafts: projectedDrafts, sends: projectedSends, templates: projectedTemplates };
@@ -3573,7 +3592,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       ...next.market,
       products: next.market.products.map(p => ({
         ...p,
-        ...(!productCostVisible ? { cost: '', costMasked: true } : {}),
+        ...(!productCostVisible ? { cost: '', costMasked: true, ...(/[1-9]/.test(String(p.cost ?? '')) && Number(p.cost) > 0 ? { hasApprovedCost: true } : {}) } : {}),
         ...(!productSupplierVisible ? { supplierId: '', supplierCode: '', supplierMasked: true } : {}),
         ...((!productSourcePriceVisible || !productSupplierVisible) && p.sources?.length ? {
           sources: p.sources.map(rawSrc => {

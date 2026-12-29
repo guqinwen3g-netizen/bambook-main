@@ -4,9 +4,10 @@ import { isCalendarDay } from './mistBusinessClock';
 export const QUOTE_COST_MODEL_VERSION = "quote-cost-v3";
 export const QUOTE_COST_ALLOCATION_VERSION = "quote-cost-line-allocation-v3";
 export function quoteCostModelVersion(input: QuoteCostInput) {
-  return (input.components.some((r) => r.scope === "per_line")
+  const components = input && typeof input === "object" && Array.isArray(input.components) ? input.components : [];
+  return (components.some((r) => Boolean(r && typeof r === "object" && r.scope === "per_line"))
     ? QUOTE_COST_ALLOCATION_VERSION
-    : QUOTE_COST_MODEL_VERSION) + (input.conversion ? "+fx" : "");
+    : QUOTE_COST_MODEL_VERSION) + (input && typeof input === "object" && input.conversion ? "+fx" : "");
 }
 /** Currency and unit the cost result is expressed in: the quote line's when a conversion is given, else the source's. */
 export const quoteCostTarget = (input: Pick<QuoteCostInput, "currency" | "unit" | "conversion">) => ({

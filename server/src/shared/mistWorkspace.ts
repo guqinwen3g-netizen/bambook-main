@@ -1850,6 +1850,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
           if(command.type==='finance.acceptSuggestions')continue;
           throw new MistCommandError('PRECONDITION',lcQuotaProblem);
         }
+        if(state.allocations.length>=50000)throw new MistCommandError('LIMIT_EXCEEDED','应收核销台账已达上限（最多 50000 条），请联系管理员归档后再建');
         state.allocations.push({id:context.id(),receiptId:r.id,invoiceId:i.id,amount,currency:i.currency,createdAt:context.now,actor:context.actorName,...(payerBasis?{payerBasis}:{}),...(cross?{receiptAmount:major(receiptCents),receiptCurrency:r.currency,rate,rateBasis}:{})});applied++;recalculate(state);
         event(state,context,'invoice',i.id,'核销 '+r.code+' → '+i.code+(cross?`（${major(receiptCents)} ${r.currency} @${rate} = ${amount} ${i.currency}）`:''),{view:'payment-vouchers',id:i.id},'general',notificationOwners(state,'invoice',i.id));
       }
@@ -1907,6 +1908,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(left<=0)break;const take=Math.min(left,mistMoneyMinor(i.open));
         const lcProblem=lcReceiptReconciliationProblem(state,receipt.id,i,take);
         if(lcProblem)throw new MistCommandError('PRECONDITION',lcProblem);
+        if(state.allocations.length>=50000)throw new MistCommandError('LIMIT_EXCEEDED','应收核销台账已达上限（最多 50000 条），请联系管理员归档后再建');
         state.allocations.push({id:context.id(),receiptId:receipt.id,invoiceId:i.id,amount:major(take),currency:i.currency,createdAt:context.now,actor:context.actorName});
         left-=take;applied++;recalculate(state);
         event(state,context,'invoice',i.id,`预收冲抵 ${receipt.code} → ${i.code}（${major(take)} ${i.currency}）`,{view:'payment-vouchers',id:i.id},'general',notificationOwners(state,'invoice',i.id));

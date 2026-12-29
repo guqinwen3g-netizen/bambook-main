@@ -102,9 +102,15 @@ export function pointsPer100(points: number, yards: number, widthInches: number)
   return score;
 }
 export function fabricOutcome(input: FabricInspection): FabricOutcome {
-  if (!input || !Number.isFinite(input.widthInches) || input.widthInches <= 0) fail('有效门幅（英寸）须为大于零的有限数');
+  if (!input || typeof input !== 'object' || Array.isArray(input) || !Number.isFinite(input.widthInches) || input.widthInches <= 0) fail('有效门幅（英寸）须为大于零的有限数');
   if (!Number.isFinite(input.limit) || input.limit <= 0) fail('允收分数须为大于零的有限数');
   if (!Array.isArray(input.rolls) || !input.rolls.length) fail('请逐卷登记验布结果');
+  for (const r of input.rolls) {
+    if (!r || typeof r !== 'object' || Array.isArray(r) || typeof r.roll !== 'string') {
+      fail('验布卷明细格式无效');
+    }
+    pointsPer100(r.points, r.yards, input.widthInches);
+  }
   const rawTotalYards = input.rolls.reduce((n, r) => n + r.yards, 0);
   const totalYards = round2(rawTotalYards), totalPoints = input.rolls.reduce((n, r) => n + r.points, 0);
   const rejectedRolls = input.rolls.filter(r => pointsPer100(r.points, r.yards, input.widthInches) > input.limit).map(r => r.roll);

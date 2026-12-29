@@ -119,6 +119,8 @@ export function applyProductionIntake(root: MistState, command: ProductionIntake
   const observation: ProductionObservation = { id: context.id(), asOf, ...(startedOn ? { startedOn } : {}), sourceName: text(p.sourceName, '资料来源', 200), evidence: text(p.evidence, '事实依据'), fileIds: [...new Set(p.fileIds)], stage: p.stage, percent: p.percent, quantity: p.quantity, recordedAt: context.auditNow ?? context.now, recordedBy: context.actorName, recordedById: context.actorId! };
   const eligible = initial ? reviewers(root, branch.id, context).filter(id => id !== context.actorId) : [];
   if (initial && !eligible.length) fail('尚无除申请人外的有效订单审批负责人', 'PRECONDITION');
+  if ((prior?.observations?.length ?? 0) >= 500) fail('单个生产分支实际进度记录已达上限（最多 500 条）', 'LIMIT_EXCEEDED');
+  if (initial && (prior?.intakes?.length ?? 0) >= 100) fail('单个生产分支在制承接申请已达上限（最多 100 条）', 'LIMIT_EXCEEDED');
   const fact: FulfillmentProductionFact = prior || { productionId: branch.id, sizes: [], revision: 1 };
   if (!prior) root.fulfillment.productionFacts.push(fact);
   (fact.observations ||= []).push(observation);

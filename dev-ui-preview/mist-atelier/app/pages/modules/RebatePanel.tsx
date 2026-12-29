@@ -160,8 +160,9 @@ const MASKED = '已隐藏';
 /** 退税金额可读程度：无 tax:read 整段不下发（无权查看）；无 sensitive:tax_base 时金额被服务端置零（已隐藏）。 */
 export type RebateAccess = 'full' | 'masked' | 'denied';
 export const REBATE_ACCESS_TEXT: Record<Exclude<RebateAccess, 'full'>, string> = { masked: MASKED, denied: '无权查看' };
-export function rebateAccess(state: MistState, hidden?: ReadonlyArray<{ key: string }>): RebateAccess {
+export function rebateAccess(state: MistState, hidden?: ReadonlyArray<{ key: string }>, canReadTaxBase?: boolean): RebateAccess {
   if (hidden?.some(section => section.key === 'exportRebate')) return 'denied';
+  if (canReadTaxBase === false) return 'masked';
   return state.exportRebate?.claims?.some(c => c.taxMasked) || state.payables?.bills?.some(b => b.taxMasked) ? 'masked' : 'full';
 }
 

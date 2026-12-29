@@ -18,6 +18,9 @@ export const MAX_EMAIL_ACCOUNTS_PER_USER = 10;
 export const MAX_EMAIL_ACCOUNTS_GLOBAL = 100;
 export const MAX_EMAIL_FOLLOWUPS_PER_MESSAGE = 100;
 export const MAX_EMAIL_SUBMISSIONS_PER_MESSAGE = 100;
+export const MAX_EMAIL_LINKS_PER_MESSAGE = 50;
+export const MAX_EMAIL_MESSAGES_PER_ACCOUNT = 5000;
+export const MAX_EMAIL_MESSAGES_GLOBAL = 10000;
 export const MAX_EMAIL_SENDS = 20000;
 /** 对齐 mistWorkspace.ts（MAX_PERSONAL_TASKS_GLOBAL/MAX_CALENDAR_EVENTS=5000）与 mistCrm.ts（MAX_CRM_FOLLOWUPS=10000），避免经邮箱绕过全局 JSONB 容量护栏。 */
 export const MAX_EMAIL_TASKS_GLOBAL = 5000;
@@ -454,7 +457,11 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       const row = message(root, String(p.id), context);
       if (row.folder === 'trash') fail('请先恢复邮件再关联', 'PRECONDITION');
       const value = link(root, command.payload.link);
-      if (!row.links.some(item => sameLink(item, value))) { row.links.push(value); log(root, context, row.id, `关联${EMAIL_LINK_LABEL[value.kind]} ${emailLinkTarget(root, value)!.label}`); }
+      if (!row.links.some(item => sameLink(item, value))) {
+        if (row.links.length >= MAX_EMAIL_LINKS_PER_MESSAGE) fail(`单封邮件关联对象已达上限（最多 ${MAX_EMAIL_LINKS_PER_MESSAGE} 个）`, 'LIMIT_EXCEEDED');
+        row.links.push(value);
+        log(root, context, row.id, `关联${EMAIL_LINK_LABEL[value.kind]} ${emailLinkTarget(root, value)!.label}`);
+      }
       return { id: row.id };
     }
     case 'email.unlink': {
@@ -475,7 +482,13 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       for (const id of [...new Set(ids.map(String))]) {
         const row = message(root, id, context);
         if (action === 'read' || action === 'unread') { if (row.read !== (action === 'read')) { row.read = action === 'read'; applied++; } }
-        else if (action === 'link') { if (row.folder !== 'trash' && !row.links.some(item => sameLink(item, value!))) { row.links.push(value!); applied++; } }
+        else if (action === 'link') {
+          if (row.folder !== 'trash' && !row.links.some(item => sameLink(item, value!))) {
+            if (row.links.length >= MAX_EMAIL_LINKS_PER_MESSAGE) fail(`单封邮件关联对象已达上限（最多 ${MAX_EMAIL_LINKS_PER_MESSAGE} 个）`, 'LIMIT_EXCEEDED');
+            row.links.push(value!);
+            applied++;
+          }
+        }
         else if (action === 'restore') { if (row.folder === 'trash') { row.folder = row.previousFolder || 'inbox'; delete row.previousFolder; applied++; } }
         else if (row.folder !== action && row.folder !== 'trash') { if (action === 'trash') row.previousFolder = row.folder; row.folder = action; applied++; }
       }
@@ -818,23 +831,30 @@ function applySync(root: MistState, payload: Extract<EmailCommand, { type: 'emai
   // 同步开始后邮箱改了收信来源：本次拉到的是旧来源的数据，整体作废，避免写进新代际。
   const generation = owner.sourceGeneration || 1;
   if (payload.source !== undefined && Number(payload.source) !== generation) fail('邮箱收信设置已在同步期间修改，本次同步结果作废，请重新同步', 'CONFLICT');
-  for (const observation of payload.observations || []) applyMailObservation(root, owner.id, observation, context);
+  if (payload.observations !== undefined && !Array.isArray(payload.observations)) fail('邮件同步状态变更格式无效');
+  for (const observation of payload.observations || []) {
+    if (!isRecord(observation)) fail('邮件同步状态变更格式无效');
+    applyMailObservation(root, owner.id, observation as MailStateObservation, context);
+  }
   const folders = Array.isArray(payload.folders) ? payload.folders : [], incoming = Array.isArray(payload.messages) ? payload.messages : [], files = Array.isArray(payload.files) ? payload.files : [];
   if (incoming.length > 500 || files.length > 1000) fail('单次同步数量超过上限');
   const fileById = new Map<string, StoredFile>();
   for (const f of files) {
-    text(f?.id, '文件ID', true, 120); text(f.name, '文件名', true, 240); text(f.mimeType, '文件类型', true, 160);
+    if (!isRecord(f)) fail('附件信息无效');
+    text(f.id, '文件ID', true, 120); text(f.name, '文件名', true, 240); text(f.mimeType, '文件类型', true, 160);
     if (typeof f.storageKey !== 'string' || !/^[A-Za-z0-9/_-]+$/.test(f.storageKey) || f.storageKey.includes('..') || !Number.isSafeInteger(f.size) || f.size < 0 || f.size > 50 * 1024 * 1024) fail('附件信息无效');
     if (root.files.some(x => x.id === f.id) || fileById.has(f.id)) fail('附件已存在', 'CONFLICT');
     fileById.set(f.id, f);
   }
   const key = (r: { folder: string; uid: number; uidValidity: number }) => `${r.folder}\u0000${r.uidValidity}\u0000${r.uid}`;
   // 去重与 Message-ID 合并只在当前收信来源代际内进行；旧来源的邮件保留，但不会让新来源的同号 UID 被误判为重复。
+  const accountTotalBase = root.email.messages.filter(row => row.accountId === owner.id).length;
   const mine = root.email.messages.filter(row => row.accountId === owner.id && sourceOf(row) === generation);
   const seen = new Set(mine.filter(row => row.remote).map(row => key(row.remote!)));
   const usedFiles = new Set<string>(); let added = 0, merged = 0, skipped = 0;
   for (const m of incoming) {
-    const remote = { folder: text(m?.remote?.folder, '远端文件夹', true, 200), uid: Number(m.remote.uid), uidValidity: Number(m.remote.uidValidity) };
+    if (!isRecord(m) || !isRecord(m.remote)) fail('远端邮件格式无效');
+    const remote = { folder: text(m.remote.folder, '远端文件夹', true, 200), uid: Number(m.remote.uid), uidValidity: Number(m.remote.uidValidity) };
     if (!Number.isSafeInteger(remote.uid) || remote.uid < 1 || !Number.isSafeInteger(remote.uidValidity) || remote.uidValidity < 0) fail('远端邮件编号无效');
     if (!(['inbox', 'sent', 'archive', 'trash'] as string[]).includes(m.folder)) fail('邮件文件夹无效');
     if (seen.has(key(remote))) { skipped++; continue; }
@@ -846,11 +866,14 @@ function applySync(root: MistState, payload: Extract<EmailCommand, { type: 'emai
     // UIDVALIDITY 变化后同一远端文件夹重新编号：按 Message-ID 认回原记录，只更新远端身份。
     const twin = messageId ? mine.find(row => row.messageId === messageId && (row.remote ? row.remote.folder === remote.folder && row.remote.uidValidity !== remote.uidValidity && !!row.remote.hash && row.remote.hash === m.hash : row.folder === m.folder || row.previousFolder === m.folder)) : undefined;
     if (twin) { applyMailObservation(root, owner.id, {id:twin.id,expected:twin.remote || remote,remote,folder:m.folder,read:!!m.read,starred:!!m.starred},context); twin.remote=remote; twin.remoteState={folder:m.folder,read:!!m.read,starred:!!m.starred}; merged++; continue; }
+    if (root.email.messages.length >= MAX_EMAIL_MESSAGES_GLOBAL) fail(`邮件总数已达上限（最多 ${MAX_EMAIL_MESSAGES_GLOBAL} 封），请先清理无用邮件`, 'LIMIT_EXCEEDED');
+    if (accountTotalBase + added >= MAX_EMAIL_MESSAGES_PER_ACCOUNT) fail(`当前邮箱邮件已达上限（最多 ${MAX_EMAIL_MESSAGES_PER_ACCOUNT} 封），请先清理无用邮件`, 'LIMIT_EXCEEDED');
     const inReplyTo = cleanHeaderId(m.inReplyTo, 300);
     const refs = [inReplyTo, ...(Array.isArray(m.references) ? m.references.map(item => cleanHeaderId(item, 300)) : [])].filter(Boolean);
     const parent = refs.length ? mine.find(row => row.messageId && refs.includes(row.messageId)) : undefined;
     const id = context.id();
     const attachments: EmailAttachment[] = (Array.isArray(m.attachments) ? m.attachments : []).slice(0, 50).map(a => {
+      if (!isRecord(a)) fail('同步附件格式无效');
       if (a.fileId && (!fileById.has(a.fileId) || usedFiles.has(a.fileId))) fail('同步附件与文件记录不一致');
       if (a.fileId) usedFiles.add(a.fileId);
       return { id: context.id(), name: clip(a.name, 240) || '未命名附件', size: Number.isSafeInteger(a.size) && a.size >= 0 ? a.size : 0, contentType: clip(a.contentType, 160) || 'application/octet-stream', ...(a.fileId ? { fileId: a.fileId } : {}), ...(a.omitted ? { omitted: clip(a.omitted, 120) } : {}) };
@@ -865,12 +888,14 @@ function applySync(root: MistState, payload: Extract<EmailCommand, { type: 'emai
   for (const f of fileById.values()) if (usedFiles.has(f.id)) root.files.push({ ...f });
   const stored = owner.folders || (owner.folders = []);
   for (const f of folders) {
-    const entry: EmailFolderSync = { remote: text(f?.remote, '远端文件夹', true, 200), folder: (['inbox', 'sent', 'archive', 'trash'] as string[]).includes(f.folder) ? f.folder : fail('邮件文件夹无效'), uidValidity: Number(f.uidValidity) || 0, lastUid: Math.max(0, Number(f.lastUid) || 0), lastSyncAt: f.lastSyncAt ? isoAt(f.lastSyncAt, context.now) : null, ...(f.error ? { error: clip(f.error, 300) } : {}) };
+    if (!isRecord(f)) fail('远端文件夹同步状态格式无效');
+    const entry: EmailFolderSync = { remote: text(f.remote, '远端文件夹', true, 200), folder: (['inbox', 'sent', 'archive', 'trash'] as string[]).includes(f.folder) ? f.folder : fail('邮件文件夹无效'), uidValidity: Number(f.uidValidity) || 0, lastUid: Math.max(0, Number(f.lastUid) || 0), lastSyncAt: f.lastSyncAt ? isoAt(f.lastSyncAt, context.now) : null, ...(f.error ? { error: clip(f.error, 300) } : {}) };
     const index = stored.findIndex(item => item.remote === entry.remote);
     if (index >= 0) stored[index] = entry.error ? { ...stored[index], error: entry.error } : entry; else stored.push(entry);
   }
   const failed = stored.filter(item => item.error);
   owner.failedFolders = [...new Set(failed.map(item => FOLDER_LABEL[item.folder] || item.remote))];
+  if (payload.lastError !== undefined && payload.lastError !== null && !isRecord(payload.lastError)) fail('邮箱同步错误信息格式无效');
   owner.lastError = payload.lastError ? { code: clip(payload.lastError.code, 60), message: clip(payload.lastError.message, 300), at: isoAt(payload.lastError.at, context.now) } : null;
   const okCount = folders.filter(item => !item.error).length;
   owner.connection = owner.lastError && !okCount ? 'error' : failed.length ? (okCount || stored.length > failed.length ? 'partial' : 'error') : 'connected';

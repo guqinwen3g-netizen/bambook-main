@@ -436,8 +436,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       push({id:'invoice-due:'+invoice.id,source:'finance',title:ui`${invoice.code} · 待核对验收账期`,meta:[invoice.customer,invoice.order].filter(Boolean).join(' · '),when:'待核对',urgent:false,at:deliveryAt,target:{view:'invoices',id:invoice.id}});
     }
   // fin63：报表订阅到期，提醒本人生成并发送（降级失去 reports:admin 时排除资金月报与订单毛利；缺少 sensitive:profit 时同样排除订单毛利）。
-  if (me && canRead('reports')) for (const due of dueReportSchedules(state, me, today, can('reports:admin'))) {
-    if (due.schedule.kind === 'margin' && !can('sensitive:profit')) continue;
+  if (me && canRead('reports')) for (const due of dueReportSchedules(state, me, today, can('reports:admin'), can('sensitive:profit'))) {
     push({ id: `report-schedule:${due.schedule.id}:${due.period}`, source: 'report', title: ui`发送${uiText(REPORT_SCHEDULE_KINDS[due.schedule.kind])}`, meta: due.schedule.to, when: '待发送', urgent: due.due < today, at: due.due, due: due.due, target: { view: 'reports', section: due.schedule.kind } as MistTarget });
   }
   // mar60：设了提醒的日程，按最大提前分钟数向前看（兼容提前 1 天/跨零点提醒），进入提醒窗口后列为待我处理，开始时刻过后自动消失。

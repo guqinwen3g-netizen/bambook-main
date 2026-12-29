@@ -2260,7 +2260,7 @@ describe('W177 internalSupply.markupPercent read-side redaction', () => {
     const before = structuredClone(state);
     const salesView = projectState(state, actor(['orders:read', 'orders:write'], 'u-sales'), empty, 'owner').state;
     const gov = salesView.orders[0].governance!;
-    expect(gov.contract.internalSupply).toEqual({ group: 'garment', receiverId: 'u-recv' });
+    expect(gov.contract.internalSupply).toEqual({ group: 'garment', receiverId: 'u-recv', markupMasked: true });
     expect('markupPercent' in gov.contract.internalSupply!).toBe(false);
     expect('markupPercent' in gov.approvedSnapshot!.contract.internalSupply!).toBe(false);
     expect('markupPercent' in gov.changeDraft!.contract.internalSupply!).toBe(false);

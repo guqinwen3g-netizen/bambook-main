@@ -454,7 +454,7 @@ export function PlatformReportsPage() {
     () => (state?.exportRebate?.claims || []).filter(c => (c.receipts || []).some(x => !x.reversed)).length,
     [state],
   );
-  const rebateView = state ? rebateAccess(state, workspace.workspace?.access?.hidden) : 'full', rebateShown = rebateView === 'full', rebateHidden = rebateView === 'full' ? '' : REBATE_ACCESS_TEXT[rebateView];
+  const rebateView = state ? rebateAccess(state, workspace.workspace?.access?.hidden, session.hasPermission('sensitive:tax_base')) : 'full', rebateShown = rebateView === 'full', rebateHidden = rebateView === 'full' ? '' : REBATE_ACCESS_TEXT[rebateView];
   const marginTotals = React.useMemo(
     () => [...new Set(margin.map(r => r.currency))].flatMap(c => {
       const rows = margin.filter(r => r.currency === c && r.status === 'ok');
