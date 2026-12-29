@@ -20,10 +20,10 @@ const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
 export const payingAccounts = (state: MistState | null | undefined, currency: string, date: string) => (state?.bankAccounts || []).filter(a => a.currency === currency && !a.closed && (!date || a.openingDate <= date));
 /** 只有一个可用账户时默认选中，其余由财务选择；不选则付款暂不归属账户。 */
 export const defaultPayingAccount = (state: MistState | null | undefined, currency: string, date: string) => { const list = payingAccounts(state, currency, date); return list.length === 1 ? list[0].id : ''; };
-export function PayingAccountField({ state, currency, date, value, onChange }: { state: MistState | null | undefined; currency: string; date: string; value: string; onChange: (id: string) => void }) {
+export function PayingAccountField({ state, currency, date, value, onChange, disabled }: { state: MistState | null | undefined; currency: string; date: string; value: string; onChange: (id: string) => void; disabled?: boolean }) {
   const list = payingAccounts(state, currency, date);
   if (!list.length) return null;
-  return <Field label={uiText('付款账户')}><Select aria-label={uiText('付款账户')} value={value} options={[{ value: '', label: '暂不指定' }, ...list.map(a => ({ value: a.id, label: `${a.name} · ${a.bankName} · ${ui`尾号 ${a.accountNo.slice(-4)}`}`, preserveLabel: true }))]} onChange={e => onChange(e.target.value)} /></Field>;
+  return <Field label={uiText('付款账户')}><Select aria-label={uiText('付款账户')} disabled={disabled} value={value} options={[{ value: '', label: '暂不指定' }, ...list.map(a => ({ value: a.id, label: `${a.name} · ${a.bankName} · ${ui`尾号 ${a.accountNo.slice(-4)}`}`, preserveLabel: true }))]} onChange={e => onChange(e.target.value)} /></Field>;
 }
 type Execute = (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => void;
 type Common = { state: MistState; busy: boolean; inFlight?: boolean; allowed: boolean; failure: string; failureIsServer?: boolean; onClose: () => void; execute: Execute; onDone: (result: Record<string, unknown>) => void };
@@ -96,14 +96,17 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, al
     setLocal(''); execute({ type: 'payable.request.submit', payload: { purpose: 'settlement', settlementId: st.id, amount: value / 100, reason } }, r => { unsaved.release(); onDone(r); });
   };
   const message = local || failure;
+  const formLocked = busy || !allowed || roomDataError;
   return <><Dialog open onClose={requestClose} width={600} title={uiText("不等票申请付款")} description={ui`${st.code} · ${st.purchaseCode} · ${st.supplier}`} preserveDescription
-    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={busy || !allowed || roomDataError} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
+    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={formLocked} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
     <div className="mist-col">
       {roomDataError && <Banner tone="bad" title={uiText("数据待核对")}>{uiText("不等票付款额度数据异常，暂不能提交申请。")}</Banner>}
       {message && <Banner tone="bad" title={uiText("还不能提交")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
       <Facts items={[{label:'结算净额',value:money(st.net,st.currency)},{label:'不等票可申请',value:roomDataError?uiText('数据待核对'):money(room,st.currency)}]}/>
-      <Field label={uiText("申请金额")} required><TextInput aria-label={uiText("不等票申请金额")} type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></Field>
-      <Field label={uiText("未收票原因")} required><TextArea aria-label={uiText("未收票原因")} rows={2} value={reason} onChange={e => setReason(e.target.value)} /></Field>
+      <fieldset className="mist-form-lock mist-col" disabled={formLocked}>
+        <Field label={uiText("申请金额")} required><TextInput aria-label={uiText("不等票申请金额")} disabled={formLocked} type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></Field>
+        <Field label={uiText("未收票原因")} required><TextArea aria-label={uiText("未收票原因")} disabled={formLocked} rows={2} value={reason} onChange={e => setReason(e.target.value)} /></Field>
+      </fieldset>
     </div>
   </Dialog>{unsaved.dialog}</>;
 }
@@ -145,19 +148,22 @@ export function BackfillDialog({ state, plan, busy, inFlight, allowed, failure, 
     setLocal(''); execute({ type: 'payable.payment.backfill', payload: { planId: plan.id, date, amount: value / 100, reference, note, ...(validAccountId ? { accountId: validAccountId } : {}), ...(plan.stage !== 'prepayment' ? { billId } : {}) } }, r => { unsaved.release(); onDone(r); });
   };
   const message = local || failure;
+  const formLocked = busy || !allowed;
   return <><Dialog open onClose={requestClose} width={620} title={uiText("历史付款补登")} description={ui`${plan.code} · ${paymentPlanStageLabel(plan.stage)} · ${plan.purchaseCode} · 剩余 ${money(plan.available, plan.currency)}。只用于系统上线前已经付掉的款：不再走付款申请和审批，补登记录标“历史补登”并留操作人，错了可冲回。`} preserveDescription
-    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)} data-ai-guide="finance.payment-plan.confirm" data-ai-guide-label={uiText("确认补登")} onClick={submit}>{uiText("确认补登")}</Button></>}>
+    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={formLocked || (plan.stage !== 'prepayment' && !bills.length)} data-ai-guide="finance.payment-plan.confirm" data-ai-guide-label={uiText("确认补登")} onClick={submit}>{uiText("确认补登")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能补登")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
-      {plan.stage !== 'prepayment' && (bills.length ? <Field label={uiText("对应票据")} required><Select aria-label={uiText("对应票据")} value={billId} options={bills.map(o => ({ value: o.bill.id, label: ui`${o.bill.code} · 发票 ${o.bill.invoiceNo} · 可补登 ${money(o.room, o.bill.currency)}`, preserveLabel: true }))} onChange={e => setBillId(e.target.value)} /></Field>
-        : <Banner tone="warn" title={uiText("没有可对应的票据")}>{uiText("进度款 / 尾款补登须对应这张合同已登记、还有未付余额的供应商票据；请先登记票据。")}</Banner>)}
-      <FormGrid>
-        <Field label={uiText("补登金额")} required><TextInput aria-label={uiText("补登金额")} type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></Field>
-        <Field label={uiText("实际付款日期")} required><TextInput aria-label={uiText("实际付款日期")} type="date" max={day} value={date} onChange={e => { const nextDate = e.target.value; setDate(nextDate); if (accountId && !payingAccounts(state, plan.currency, nextDate).some(a => a.id === accountId)) setAccountId(''); }} /></Field>
-      </FormGrid>
-      <Field label={uiText("付款凭证号 / 银行流水号")} required><TextInput aria-label={uiText("付款凭证号")} value={reference} onChange={e => setReference(e.target.value)} /></Field>
-      <PayingAccountField state={state} currency={plan.currency} date={date} value={accountId} onChange={setAccountId} />
-      <Field label={uiText("补登说明")}><TextArea aria-label={uiText("补登说明")} rows={2} value={note} onChange={e => setNote(e.target.value)} /></Field>
+      <fieldset className="mist-form-lock mist-col" disabled={formLocked}>
+        {plan.stage !== 'prepayment' && (bills.length ? <Field label={uiText("对应票据")} required><Select aria-label={uiText("对应票据")} disabled={formLocked} value={billId} options={bills.map(o => ({ value: o.bill.id, label: ui`${o.bill.code} · 发票 ${o.bill.invoiceNo} · 可补登 ${money(o.room, o.bill.currency)}`, preserveLabel: true }))} onChange={e => setBillId(e.target.value)} /></Field>
+          : <Banner tone="warn" title={uiText("没有可对应的票据")}>{uiText("进度款 / 尾款补登须对应这张合同已登记、还有未付余额的供应商票据；请先登记票据。")}</Banner>)}
+        <FormGrid>
+          <Field label={uiText("补登金额")} required><TextInput aria-label={uiText("补登金额")} disabled={formLocked} type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></Field>
+          <Field label={uiText("实际付款日期")} required><TextInput aria-label={uiText("实际付款日期")} disabled={formLocked} type="date" max={day} value={date} onChange={e => { const nextDate = e.target.value; setDate(nextDate); if (accountId && !payingAccounts(state, plan.currency, nextDate).some(a => a.id === accountId)) setAccountId(''); }} /></Field>
+        </FormGrid>
+        <Field label={uiText("付款凭证号 / 银行流水号")} required><TextInput aria-label={uiText("付款凭证号")} disabled={formLocked} value={reference} onChange={e => setReference(e.target.value)} /></Field>
+        <PayingAccountField state={state} currency={plan.currency} date={date} value={accountId} disabled={formLocked} onChange={setAccountId} />
+        <Field label={uiText("补登说明")}><TextArea aria-label={uiText("补登说明")} disabled={formLocked} rows={2} value={note} onChange={e => setNote(e.target.value)} /></Field>
+      </fieldset>
     </div>
   </Dialog>{unsaved.dialog}</>;
 }
@@ -189,13 +195,16 @@ export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, failur
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => { if (busy || !allowed || !options.length) return; if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, r => { unsaved.release(); onDone(r); }); };
   const message = local || failure;
+  const formLocked = busy || !allowed;
   return <><Dialog open onClose={requestClose} width={600} title={uiText("旧付款对应付款计划")} description={ui`${payment.code} · ${payment.supplier} · ${money(payment.amount, payment.currency)}。审批规则前登记的付款，对应后计入计划的已付；不改变付款和分配。`} preserveDescription
-    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={busy || !allowed || !options.length} data-ai-guide="finance.payment-link.confirm" data-ai-guide-label={uiText("确认对应")} onClick={submit}>{uiText("确认对应")}</Button></>}>
+    footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={formLocked || !options.length} data-ai-guide="finance.payment-link.confirm" data-ai-guide-label={uiText("确认对应")} onClick={submit}>{uiText("确认对应")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能对应")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
-      {options.length ? <Field label={uiText("付款计划")} required><Select aria-label={uiText("付款计划")} value={planId} options={options.map(p => ({ value: p.id, label: `${p.code} · ${uiText(paymentPlanStageLabel(p.stage || 'prepayment'))} · ${p.purchaseCode} · ${money(p.amount, p.currency)}`, preserveLabel: true }))} onChange={e => setPlanId(e.target.value)} /></Field>
-        : <Banner tone="warn" title={uiText("没有可对应的计划")}>{uiText("须为同一供应商、同币种的有效计划：预付款计划对应同合同的预付款，进度款 / 尾款计划须这笔付款已分配到该合同的票据，且计划剩余额度足够。")}</Banner>}
-      <Field label={uiText("对应说明")}><TextArea aria-label={uiText("对应说明")} rows={2} value={note} onChange={e => setNote(e.target.value)} /></Field>
+      <fieldset className="mist-form-lock mist-col" disabled={formLocked}>
+        {options.length ? <Field label={uiText("付款计划")} required><Select aria-label={uiText("付款计划")} disabled={formLocked} value={planId} options={options.map(p => ({ value: p.id, label: `${p.code} · ${uiText(paymentPlanStageLabel(p.stage || 'prepayment'))} · ${p.purchaseCode} · ${money(p.amount, p.currency)}`, preserveLabel: true }))} onChange={e => setPlanId(e.target.value)} /></Field>
+          : <Banner tone="warn" title={uiText("没有可对应的计划")}>{uiText("须为同一供应商、同币种的有效计划：预付款计划对应同合同的预付款，进度款 / 尾款计划须这笔付款已分配到该合同的票据，且计划剩余额度足够。")}</Banner>}
+        <Field label={uiText("对应说明")}><TextArea aria-label={uiText("对应说明")} disabled={formLocked} rows={2} value={note} onChange={e => setNote(e.target.value)} /></Field>
+      </fieldset>
     </div>
   </Dialog>{unsaved.dialog}</>;
 }

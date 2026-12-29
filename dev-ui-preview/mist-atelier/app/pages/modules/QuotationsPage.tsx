@@ -14,7 +14,8 @@ import { quotationDocumentBlocker, quotationDocuments, quotationFormalDocumentBl
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistReviews } from '../../runtime/reviews';
-import { useMistSession } from '../../runtime/auth';
+import { requestMistAuthRecheck, useMistSession } from '../../runtime/auth';
+import { withRequestDeadline } from '../../runtime/requestDeadline';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../../runtime/members';
 import { useNav } from '../../nav';
@@ -121,7 +122,7 @@ const validRevision = (revision: unknown): number | undefined =>
 
 export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, history }: QuotationWorkbenchProps) {
   useInterfaceLanguage();
-  const { state, run, error, refresh, loading, saving, pending, pendingCreate, uploadFile, downloadFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const { state, run, error, refresh, loading, saving, pending, pendingCreate, uploadFile, downloadFile, readFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const quoteScopeKey = `${session.sessionKey}:${activeWorkspace?.id || ''}`;
   const quoteScopeRef = React.useRef(quoteScopeKey);
   const scopeEpochRef = React.useRef(0);
@@ -359,13 +360,20 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
           filename: file.name || 'quotation.pdf',
           isCurrent: () => isScopeCurrent(boundScope, boundEpoch) && routeIdRef.current === boundRouteId,
           loadBlob: async () => {
-            const response = await fetch(fileUrl(file), {
-              headers: getAuthHeaders(),
-              credentials: 'include',
-              signal: controller.signal,
+            if (typeof readFile === 'function') {
+              const blob = await readFile(file, { signal: controller.signal });
+              return blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
+            }
+            return await withRequestDeadline(controller, 60_000, '报价单文件读取超时，请重试', async signal => {
+              const response = await fetch(fileUrl(file), {
+                headers: getAuthHeaders(),
+                credentials: 'include',
+                signal,
+              });
+              if (response.status === 401) requestMistAuthRecheck();
+              if (!response.ok) throw new Error('报价单文件读取失败');
+              return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
             });
-            if (!response.ok) throw new Error('报价单文件读取失败');
-            return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
           },
         });
       } finally {

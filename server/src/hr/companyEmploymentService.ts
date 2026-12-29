@@ -275,8 +275,12 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
       let shouldInvalidateAuthCache = changesAccess;
       const result = await prisma.$transaction(async tx => {
         const company = await lock(tx);
-        // 严格遵守 Company → UserAccount 加锁顺序，防止 UserAccount.metadata 在并发改密/停用/返聘间发生 Lost Update。
+        // 严格遵守全局锁序 Company → Department → Team → UserAccount，防止与小组/部门写操作 AB-BA 死锁及 metadata Lost Update。
         if (typeof tx.$queryRaw === 'function') {
+          if (['Suspend', 'Resign', 'Terminate', 'Transfer', 'Promote'].includes(input.type)) {
+            await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid AND "headId" = ${input.userId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+            await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${input.userId} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE`;
+          }
           await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
         }
         const { target: person, actorIsOwner, administrators, targetIsOwner, targetIsAdmin } = await assertCanManage(
@@ -457,6 +461,14 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         }
         if (ending || suspending || departmentChanged) {
           const clearAllInCompany = ending || suspending || !nextDepartment;
+          await tx.department.updateMany({
+            where: {
+              companyId,
+              headId: input.userId,
+              ...(clearAllInCompany ? {} : { id: { not: nextDepartment! } }),
+            },
+            data: { headId: null },
+          });
           await tx.team.updateMany({
             where: {
               leaderId: input.userId,
@@ -479,14 +491,6 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
               data: { role: 'member' },
             });
           }
-          await tx.department.updateMany({
-            where: {
-              companyId,
-              headId: input.userId,
-              ...(clearAllInCompany ? {} : { id: { not: nextDepartment! } }),
-            },
-            data: { headId: null },
-          });
           if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
             await (tx as any).orderApprovalAuthority.updateMany({
               where: { companyId, userId: input.userId, active: true },
@@ -509,6 +513,10 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             });
           }
           if (!isManagementRole(nextRole ? { id: nextRole.id, code: nextRole.code } : (nextPosition ? { id: nextPosition } : null))) {
+            await tx.department.updateMany({
+              where: { companyId, headId: input.userId },
+              data: { headId: null },
+            });
             await tx.team.updateMany({
               where: { leaderId: input.userId, department: { companyId } },
               data: { leaderId: null },
@@ -524,10 +532,6 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
                 data: { role: 'member' },
               });
             }
-            await tx.department.updateMany({
-              where: { companyId, headId: input.userId },
-              data: { headId: null },
-            });
           }
         }
         if (ending || suspending || departmentChanged || jobChanged) shouldInvalidateTeams = true;

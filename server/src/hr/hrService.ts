@@ -409,12 +409,18 @@ export function createHrService(prisma: PrismaClient) {
     }
 
     if (existing) {
+      const wasDeleted = existing.deletedAt != null;
       const updated = await client.employeeProfile.update({
         where: { id: existing.id },
         data: {
+          ...(wasDeleted && { deletedAt: null }),
           ...(input.positionId !== undefined && { positionId: input.positionId || null }),
           ...(input.hireDate !== undefined && { hireDate: input.hireDate }),
-          ...(input.regularDate !== undefined && { regularDate: input.regularDate || null }),
+          ...(input.regularDate !== undefined
+            ? { regularDate: input.regularDate || null }
+            : wasDeleted
+              ? { regularDate: null }
+              : {}),
           ...(input.contractType !== undefined && { contractType: input.contractType || null }),
           ...(input.contractEnd !== undefined && { contractEnd: input.contractEnd || null }),
           ...(input.phone !== undefined && { phone: input.phone || null }),
@@ -508,8 +514,9 @@ export function createHrService(prisma: PrismaClient) {
       if (!user) throw new HrError('USER_NOT_FOUND', `用户 ${input.userId} 不存在`);
 
       let profile = await tx.employeeProfile.findFirst({ where: { userId: input.userId } });
+      const wasDeletedProfile = Boolean(profile?.deletedAt);
 
-      // Onboard 允许无档案（自动建档）；其余事件必须有在职档案
+      // Onboard 允许无档案或已软删档案（自动建档/恢复）；其余事件必须有在职档案
       if (input.type === 'Onboard') {
         if (!profile || profile.deletedAt) {
           const { profile: created } = await upsertProfile({ userId: input.userId, hireDate: input.effectiveDate }, tx);
@@ -567,6 +574,10 @@ export function createHrService(prisma: PrismaClient) {
       // 应用状态/岗位变动
       const profilePatch: any = {};
       if (targetStatus && profile.employmentStatus !== targetStatus) profilePatch.employmentStatus = targetStatus;
+      if (input.type === 'Onboard' && (wasDeletedProfile || profile.deletedAt != null)) {
+        profilePatch.deletedAt = null;
+        profilePatch.hireDate = input.effectiveDate;
+      }
       if (input.type === 'Regularize') profilePatch.regularDate = input.effectiveDate;
       if ((input.type === 'Transfer' || input.type === 'Promote') && input.toPositionId !== undefined && input.toPositionId !== null) {
         profilePatch.positionId = input.toPositionId;
@@ -596,11 +607,11 @@ export function createHrService(prisma: PrismaClient) {
         if (stale.length) removedTeamCount = (await tx.teamMember.updateMany({ where: { id: { in: stale } }, data: { leftAt: new Date() } })).count;
         if (deptChanged) {
           leadershipCleared = true;
-          if (typeof (tx as any).team?.updateMany === 'function') {
-            await (tx as any).team.updateMany({ where: { leaderId: input.userId, departmentId: { not: targetDeptId } }, data: { leaderId: null } });
-          }
           if (typeof (tx as any).department?.updateMany === 'function') {
             await (tx as any).department.updateMany({ where: { headId: input.userId, id: { not: targetDeptId } }, data: { headId: null } });
+          }
+          if (typeof (tx as any).team?.updateMany === 'function') {
+            await (tx as any).team.updateMany({ where: { leaderId: input.userId, departmentId: { not: targetDeptId } }, data: { leaderId: null } });
           }
           if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
             await (tx as any).orderApprovalAuthority.updateMany({ where: { userId: input.userId, active: true }, data: { active: false } });
@@ -613,15 +624,15 @@ export function createHrService(prisma: PrismaClient) {
       const shouldSuspendOrEnd = targetStatus === 'Suspended' || targetStatus === 'Resigned' || targetStatus === 'Terminated';
       if (shouldSuspendOrEnd) {
         leadershipCleared = true;
-        if (typeof (tx as any).teamMember?.updateMany === 'function') {
-          const leftRes = await (tx as any).teamMember.updateMany({ where: { userId: input.userId, leftAt: null }, data: { leftAt: new Date() } });
-          if (typeof leftRes?.count === 'number') removedTeamCount += leftRes.count;
+        if (typeof (tx as any).department?.updateMany === 'function') {
+          await (tx as any).department.updateMany({ where: { headId: input.userId }, data: { headId: null } });
         }
         if (typeof (tx as any).team?.updateMany === 'function') {
           await (tx as any).team.updateMany({ where: { leaderId: input.userId }, data: { leaderId: null } });
         }
-        if (typeof (tx as any).department?.updateMany === 'function') {
-          await (tx as any).department.updateMany({ where: { headId: input.userId }, data: { headId: null } });
+        if (typeof (tx as any).teamMember?.updateMany === 'function') {
+          const leftRes = await (tx as any).teamMember.updateMany({ where: { userId: input.userId, leftAt: null }, data: { leftAt: new Date() } });
+          if (typeof leftRes?.count === 'number') removedTeamCount += leftRes.count;
         }
         if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
           await (tx as any).orderApprovalAuthority.updateMany({ where: { userId: input.userId, active: true }, data: { active: false } });
@@ -652,9 +663,9 @@ export function createHrService(prisma: PrismaClient) {
         disabled = true;
       }
 
-      // ★ C2 返聘 / 复职（Onboard from Resigned/Terminated 或 Resume from Suspended）：同事务重新启用账号、刷新会话吊销戳，并清除遗留禁用字段。
+      // ★ C2 返聘 / 复职（Onboard from Resigned/Terminated/已软删档案 或 Resume from Suspended）：同事务重新启用账号、刷新会话吊销戳，并清除遗留禁用字段。
       let reenabled = false;
-      const isRehire = input.type === 'Onboard' && (REHIRE_FROM as readonly string[]).includes(prevStatus);
+      const isRehire = input.type === 'Onboard' && ((REHIRE_FROM as readonly string[]).includes(prevStatus) || wasDeletedProfile);
       const isResume = input.type === 'Resume' && prevStatus === 'Suspended';
       if ((isRehire || isResume) && user.status !== 'active') {
         const freshUser = typeof tx.userAccount.findUnique === 'function'
@@ -1580,8 +1591,13 @@ export function createHrService(prisma: PrismaClient) {
       }
       const course = await tx.trainingCourse.findUnique({ where: { id: enrollment.courseId }, include: { enrollments: true } });
       if (!course || course.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${enrollment.courseId} 不存在`);
-      const wasActive = enrollment.status === 'Enrolled' || enrollment.status === 'Completed';
-      const nextStatus = patch.status ?? enrollment.status;
+      // 持有 TrainingCourse FOR UPDATE 行锁后重读报名记录当前状态，杜绝并发改状态引发的容量 TOCTOU 竞态。
+      const latestEnrollment = Array.isArray(course.enrollments)
+        ? course.enrollments.find((e: any) => e.id === enrollmentId)
+        : enrollment;
+      if (!latestEnrollment) throw new HrError('ENROLLMENT_NOT_FOUND', `报名记录 ${enrollmentId} 不存在`);
+      const wasActive = latestEnrollment.status === 'Enrolled' || latestEnrollment.status === 'Completed';
+      const nextStatus = patch.status ?? latestEnrollment.status;
       const willBeActive = nextStatus === 'Enrolled' || nextStatus === 'Completed';
       if (!wasActive && willBeActive) {
         if (!['Planned', 'Ongoing'].includes(course.status)) {

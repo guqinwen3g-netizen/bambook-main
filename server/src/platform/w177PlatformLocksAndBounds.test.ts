@@ -221,13 +221,15 @@ describe('W177 platform locks, bounds, races, pagination and redaction', () => {
       expect(f.rawSqlCalls[1]).toMatch(/FROM "UserAccount".*FOR NO KEY UPDATE/);
     });
 
-    it('DELETE /companies/:id/members/:userId locks Company FOR NO KEY UPDATE then UserAccount FOR UPDATE', async () => {
+    it('DELETE /companies/:id/members/:userId locks Company -> Department -> Team -> UserAccount FOR NO KEY UPDATE', async () => {
       const f = buildPlatformApp();
       const res = await f.call('delete', `/companies/${COMPANY_ID}/members/member-1`);
       expect(res.status).toBe(200);
-      expect(f.rawSqlCalls).toHaveLength(2);
+      expect(f.rawSqlCalls).toHaveLength(4);
       expect(f.rawSqlCalls[0]).toMatch(/FROM "Company".*FOR NO KEY UPDATE/);
-      expect(f.rawSqlCalls[1]).toMatch(/FROM "UserAccount".*FOR NO KEY UPDATE/);
+      expect(f.rawSqlCalls[1]).toMatch(/FROM "Department".*ORDER BY "id" ASC FOR NO KEY UPDATE/);
+      expect(f.rawSqlCalls[2]).toMatch(/FROM "Team".*ORDER BY "id" ASC FOR NO KEY UPDATE/);
+      expect(f.rawSqlCalls[3]).toMatch(/FROM "UserAccount".*FOR NO KEY UPDATE/);
     });
 
     it('companySettings.update locks Company FOR NO KEY UPDATE', async () => {

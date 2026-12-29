@@ -1098,6 +1098,7 @@ function ComposePane({ state, initial, can = true, locked, hasPending = false, s
     }
   };
   const applyTemplate = (value: string) => {
+    if (locked || savingDraft || isUploading) return;
     const t = templates.find(row => row.value === value);
     if (!t) { set('template', ''); return; }
     setV(prev => {
@@ -1148,7 +1149,7 @@ function ComposePane({ state, initial, can = true, locked, hasPending = false, s
       <div className="mist-mail-cbar"><Button variant="primary" icon={Send} disabled={locked || isUploading || savingDraft || !!blocked} title={uiText(isUploading ? '附件上传中，请稍候' : blocked || undefined)} onClick={() => { if (!uploadingRef.current && !saveDraftLockRef.current) void onSend(v, requestKey); }}>{uiText("发送")}</Button><Button icon={PenLine} loading={savingDraft} disabled={locked || isUploading || savingDraft || !account} title={uiText(isUploading ? '附件上传中，请稍候' : undefined)} onClick={() => void handleSaveDraft()}>{uiText("保存草稿")}</Button>
         <Button variant="quiet" icon={Paperclip} aria-expanded={picking} onClick={() => setPicking(open => !open)}>{v.fileIds.length ? ui`附件 ${v.fileIds.length}` : uiText('公司文件')}</Button>
         <Button variant="quiet" icon={Upload} disabled={locked || isUploading || savingDraft} onClick={() => uploadRef.current?.click()}>{uiText('上传附件')}</Button><input ref={uploadRef} type="file" multiple hidden aria-label={uiText('上传附件')} onChange={event => void upload(event.target.files)} />
-        <Select aria-label={uiText("模板")} title={uiText("【】处替换为实际内容；签名取自邮箱账号设置")} value={v.template} onChange={event => applyTemplate(event.target.value)} placeholder={uiText("不使用模板")} options={templates.map(t => ({ value: t.value, label: t.label, ...(t.custom ? { preserveLabel: true as const } : {}) }))} />
+        <Select aria-label={uiText("模板")} disabled={locked || savingDraft || isUploading} title={uiText("【】处替换为实际内容；签名取自邮箱账号设置")} value={v.template} onChange={event => applyTemplate(event.target.value)} placeholder={uiText("不使用模板")} options={templates.map(t => ({ value: t.value, label: t.label, ...(t.custom ? { preserveLabel: true as const } : {}) }))} />
         <span className="mist-spacer" /><Button variant="quiet" disabled={isUploading || savingDraft} onClick={requestCloseCompose}>{uiText("取消")}</Button></div>
       {uploading && uploading !== '…' && <span className="mist-note mist-tone-bad">{uiText(uploading)}</span>}
       <span className="mist-note">{blocked ? ui`发送：${uiText(blocked)}` : uiText('发送后由发件服务器投递；结果不确定时会留在待发送，不会自动重发。')}</span>

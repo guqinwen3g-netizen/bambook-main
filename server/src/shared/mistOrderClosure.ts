@@ -82,8 +82,8 @@ export function lineToleranceStatus(root:MistState,order:Pick<MistOrder,'id'>&{g
 }
 export function closureLabel(c:OrderLineClosure|undefined){if(!c)return '';return c.status==='closed'?`已结案（实际 ${c.quantity} / 订单 ${c.ordered}，${c.reason}）`:c.status==='pending'?`结案待审批（实际 ${c.quantity} / 订单 ${c.ordered}，${c.reason}）`:`结案申请已退回（${c.note||c.reason}）`;}
 export function isLineClosed(line:MistOrderLine|undefined){return (line as ClosableLine|undefined)?.closure?.status==='closed';}
-/** 出运侧调用：已结案或结案待审批的条目不能再建出运。 */
-export function assertOrderLineOpen(line:MistOrderLine){const c=(line as ClosableLine).closure;if(c?.status==='closed')fail(`条目「${line.style} · ${line.name}」已结案，不能再建出运`,'PRECONDITION');if(c?.status==='pending')fail(`条目「${line.style} · ${line.name}」结案审批中，不能再建出运`,'PRECONDITION');}
+/** 出运 / 采购等下游调用：已结案或结案待审批的条目不能再建出运或变更采购。 */
+export function assertOrderLineOpen(line:MistOrderLine,action='建出运'){const c=(line as ClosableLine).closure;if(c?.status==='closed')fail(`条目「${line.style} · ${line.name}」已结案，不能再${action}`,'PRECONDITION');if(c?.status==='pending')fail(`条目「${line.style} · ${line.name}」结案审批中，不能再${action}`,'PRECONDITION');}
 /** 订单履约完成：所有条目已出足（离港 ≥ 订单数量）或已结案。 */
 export function orderLinesComplete(root:MistState,lines:MistOrderLine[]){return lines.length>0&&lines.every(line=>isLineClosed(line)||lineShipmentFacts(root,line.id).departed>=line.qty);}
 

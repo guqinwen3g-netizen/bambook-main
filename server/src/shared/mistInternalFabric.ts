@@ -389,7 +389,8 @@ export function confirmMaterialDelivery(root: MistState, payload: { kind: unknow
   const row = materialDeliveryRows(root).find(row => row.id === payload.id && row.kind === payload.kind);
   if (!row || row.outstanding === '0') return fail('没有待接收的物料交接');
   if (!materialReceiverIds(root, row).includes(ctx.actorId || '')) return fail('仅指定接收负责人可确认', 'FORBIDDEN');
-  const receiver = resolveMember(ctx, ctx.actorId, '接收负责人', 'garment');
+  const sourcePurchase = root.fulfillment.purchases.find(p => p.id === row.purchaseId);
+  const receiver = resolveMember(ctx, ctx.actorId, '接收负责人', isFabricStageSource(sourcePurchase) ? 'fabric' : 'garment');
   if (row.delivery.confirmation) return fail('接收已确认，请勿重复登记');
   if (typeof payload.evidence !== 'string' || !payload.evidence.trim() || payload.evidence.length > 1000) return fail('请填写工厂点收依据');
   const partial = payload.acceptedQuantity !== undefined || payload.rejectedQuantity !== undefined || payload.expectedReceivingRevision !== undefined;

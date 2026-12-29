@@ -13,10 +13,14 @@ export function BusinessToolsPage() {
   const shortcuts = ([['pricing', '退税美元定价'], ['bom', '成本与利润核算'], ['invoices', '商业发票'], ['payment-vouchers', '收款核销'], ['reports', '业务报表']] as const).filter(([view]) => w.session.canAccessView(view as View));
   const [input, setInput] = React.useState(''), [from, setFrom] = React.useState('m'), [to, setTo] = React.useState('yd');
   const factors: Record<string, number> = { m: 1, yd: 0.9144, cm: 0.01, in: 0.0254 };
-  const value = input.trim() !== '' && Number.isFinite(Number(input)) && Number(input) >= 0 ? Number(input) * factors[from] / factors[to] : null;
+  const parsed = input.trim() !== '' ? Number(input) : Number.NaN;
+  const validInput = Number.isFinite(parsed) && parsed >= 0;
+  const rawValue = validInput ? parsed * factors[from] / factors[to] : null;
+  const overflow = validInput && (rawValue === null || !Number.isFinite(rawValue));
+  const value = validInput && rawValue !== null && Number.isFinite(rawValue) ? rawValue : null;
   const lengthSummary = React.useMemo(
-    () => [{ label: '换算结果', value: value === null ? uiText('输入非负长度') : numValue(platformMoney(value, 4) + ' ' + to) }],
-    [value, to, locale, englishReady],
+    () => [{ label: '换算结果', value: overflow ? uiText('数值超出计算范围') : value === null ? uiText('输入非负长度') : numValue(platformMoney(value, 4) + ' ' + to) }],
+    [overflow, value, to, locale, englishReady],
   );
   return <MistPage>
     <PageHeader title={uiText("业务工具")} />

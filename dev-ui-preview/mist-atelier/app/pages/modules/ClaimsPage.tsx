@@ -120,14 +120,37 @@ export function ClaimsPage() {
     prevScopeKeyRef.current = workspaceScopeKey;
     scopeEpochRef.current += 1;
   }
+  const aliveRef = React.useRef(true);
+  const performEpochRef = React.useRef(0);
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      performEpochRef.current += 1;
+      actionLock.current = false;
+    };
+  }, []);
   const lastResetScopeRef = React.useRef(workspaceScopeKey);
   React.useEffect(() => {
     if (lastResetScopeRef.current !== workspaceScopeKey) {
       lastResetScopeRef.current = workspaceScopeKey;
+      performEpochRef.current += 1;
+      actionLock.current = false;
+      setBusy(false);
       closeEditor();
       setFailure('');
     }
   }, [workspaceScopeKey, closeEditor, setFailure]);
+  const lastRouteIdRef = React.useRef(w.route.id ?? '');
+  React.useEffect(() => {
+    const nextRouteId = w.route.id ?? '';
+    if (lastRouteIdRef.current !== nextRouteId) {
+      lastRouteIdRef.current = nextRouteId;
+      performEpochRef.current += 1;
+      actionLock.current = false;
+      setBusy(false);
+    }
+  }, [w.route.id]);
   const can = w.session.hasPermission('aftersales:write'), canApprove = w.session.hasPermission('aftersales:approve'), finance = w.session.hasPermission('invoices:reconcile'), canRefund = finance && w.session.hasPermission('vouchers:write'), inventory = w.session.hasPermission('inventory:write'), read = w.session.hasPermission('aftersales:read'), canPayables = w.session.canAccessView(View.PaymentVouchers);
   const canOrders = w.session.canAccessView?.(View.Orders) !== false;
   const canOrderWrite = w.session.hasPermission('orders:write');
@@ -188,7 +211,25 @@ export function ClaimsPage() {
     if (card && typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'start' });
   }, [w.workspace?.id, w.session.sessionKey, w.route.id, w.route.section, w.loading, selectedCredit?.id, !!editor]);
   const locked = busy || w.saving || !!w.pending || !!w.pendingCreate;
-  const perform = async (action: () => Promise<unknown>) => { if (actionLock.current || locked) return; actionLock.current = true; setBusy(true); setFailure(''); try { await action(); } catch (error) { if (w.isCurrent()) setFailure(error instanceof Error ? error.message : '操作失败'); } finally { actionLock.current = false; if (w.isCurrent()) setBusy(false); } };
+  const perform = async (action: () => Promise<unknown>) => {
+    if (actionLock.current || locked) return;
+    const epoch = performEpochRef.current;
+    actionLock.current = true;
+    setBusy(true);
+    setFailure('');
+    try {
+      await action();
+    } catch (error) {
+      if (aliveRef.current && performEpochRef.current === epoch && w.isCurrent()) {
+        setFailure(error instanceof Error ? error.message : '操作失败');
+      }
+    } finally {
+      if (performEpochRef.current === epoch) {
+        actionLock.current = false;
+        if (aliveRef.current) setBusy(false);
+      }
+    }
+  };
   const newDisposition = (claim: PlatformClaim, previous?: PlatformClaimDisposition, editing = false) => {
     const openRevision = validRevision(revisionRef.current);
     const sources = w.state ? getPlatformClaimSourceOptions(w.state, claim.id) : [], key = (source: { lineId: string; productionId: string }) => source.lineId + '|' + (source.productionId || '');

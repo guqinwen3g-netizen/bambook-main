@@ -24,9 +24,11 @@ import {
 } from "../../../../../server/src/shared/mistQuoteCostAdvisor";
 import type { QuoteHistoryReference } from "../../../../../server/src/shared/mistQuotationHistoryEvidence";
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { requestMistAuthRecheck } from '../../runtime/auth';
 import { withRequestDeadline } from '../../runtime/requestDeadline';
 
 const ADVISOR_REQUEST_TIMEOUT_MS = 60_000;
+const ADVISOR_STATUS_TIMEOUT_MS = 15_000;
 export function QuotationCostAdvisor(p: {
   workspaceId: string;
   revision: number;
@@ -88,9 +90,15 @@ export function QuotationCostAdvisor(p: {
     setConfigured(null);
     setStatusError("");
     if (p.permitted && p.workspaceId) {
-      void request(
-        `/api/mist/workspaces/${encodeURIComponent(p.workspaceId)}/assistant/status`,
-        { signal: c.signal },
+      void withRequestDeadline(
+        c,
+        ADVISOR_STATUS_TIMEOUT_MS,
+        "模型状态读取超时，请重试",
+        (signal) =>
+          request(
+            `/api/mist/workspaces/${encodeURIComponent(p.workspaceId)}/assistant/status`,
+            { signal },
+          ),
       )
         .then((r) => {
           if (active) {
@@ -100,7 +108,7 @@ export function QuotationCostAdvisor(p: {
           }
         })
         .catch((e) => {
-          if (active && !c.signal.aborted)
+          if (active)
             setStatusError(e instanceof Error ? e.message : "模型状态读取失败");
         });
     }
@@ -375,10 +383,12 @@ async function request(url: string, init: RequestInit) {
     ...init,
     credentials: "include",
     headers: {
+      "X-Bambook-Locale": interfaceLocale(),
       ...getAuthHeaders(),
       ...((init.headers as Record<string, string>) || {}),
     },
   });
+  if (r.status === 401) requestMistAuthRecheck();
   const b = await r.json().catch(() => null);
   if (!r.ok) throw Error(b?.error?.message || "AI 请求未完成；未修改报价");
   if (!b) throw Error("AI 未返回可核对回执");

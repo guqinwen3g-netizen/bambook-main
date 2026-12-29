@@ -48,8 +48,12 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
   await prisma.$transaction(async tx => {
     const platformActor = input.actorIsPlatform ? await tx.userAccount.findUnique({ where: { id: input.actorId }, select: { platformRole: true, status: true, deletedAt: true } }) : null;
     if (input.actorIsPlatform && (!platformActor || platformActor.platformRole !== 'platform_admin' || platformActor.status !== 'active' || platformActor.deletedAt != null)) throw new CompanyAccountError('平台管理权限已失效。', 403, 'FORBIDDEN');
-    // 使用 FOR NO KEY UPDATE 串行化本公司写操作，同时避免与 AuditLog 等子表外键 INSERT 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
+    // 使用 FOR NO KEY UPDATE 串行化本公司写操作；涉及部门/岗位变动时严格遵守 Company → Department → Team → UserAccount 全局锁序。
     await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${input.companyId}::uuid FOR NO KEY UPDATE`;
+    if (input.departmentId !== undefined || input.roles !== undefined) {
+      await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "companyId" = ${input.companyId}::uuid AND "headId" = ${input.userId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${input.userId} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${input.companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE`;
+    }
     await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
     if (!input.actorIsPlatform) {
       const actorMember = await tx.companyMember.findUnique({
@@ -269,12 +273,12 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     }
     if (departmentChanged) {
       const elsewhere = { department: { companyId: input.companyId }, ...(departmentId ? { departmentId: { not: departmentId } } : {}) };
-      await tx.teamMember.updateMany({ where: { userId: input.userId, leftAt: null, team: elsewhere }, data: { leftAt: new Date() } });
-      await tx.team.updateMany({ where: { leaderId: input.userId, ...elsewhere }, data: { leaderId: null } });
       await tx.department.updateMany({
         where: { companyId: input.companyId, headId: input.userId, ...(departmentId ? { id: { not: departmentId } } : {}) },
         data: { headId: null },
       });
+      await tx.team.updateMany({ where: { leaderId: input.userId, ...elsewhere }, data: { leaderId: null } });
+      await tx.teamMember.updateMany({ where: { userId: input.userId, leftAt: null, team: elsewhere }, data: { leftAt: new Date() } });
       if (typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
         await (tx as any).orderApprovalAuthority.updateMany({
           where: { companyId: input.companyId, userId: input.userId, active: true },
@@ -297,6 +301,7 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
         });
       }
       if (!hasManagementRole(roles)) {
+        await tx.department.updateMany({ where: { companyId: input.companyId, headId: input.userId }, data: { headId: null } });
         await tx.team.updateMany({ where: { leaderId: input.userId, department: { companyId: input.companyId } }, data: { leaderId: null } });
         if (typeof (tx as any).teamMember?.updateMany === 'function') {
           await (tx as any).teamMember.updateMany({
@@ -304,7 +309,6 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
             data: { role: 'member' },
           });
         }
-        await tx.department.updateMany({ where: { companyId: input.companyId, headId: input.userId }, data: { headId: null } });
       }
     }
     await tx.auditLog.create({ data: { id: randomUUID(), actorId: input.actorId, action: 'update_account_assignment', targetType: 'UserAccount', targetId: input.userId, companyId: input.companyId,

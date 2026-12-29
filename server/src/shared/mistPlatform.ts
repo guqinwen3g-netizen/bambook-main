@@ -595,6 +595,35 @@ case'platform.claim.execute':{
  if(row.kind!=='Allowance'){assertClaimReturnDispositionSupported(row.kind,row.returnDisposition);if(!row.goodsSource)fail('实物处置缺少准确批准来源');assertGoodsSourceDocumentId(invoice,row.goodsSource);assertSourceQuantity(root,row.goodsSource);const id=c.id();p.claimGoods.push({id,claimId:claim.id,dispositionId:row.id,orderId:claim.orderId,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition as PlatformClaimGoods['destination'],source:structuredClone(row.goodsSource),state:'AwaitingReturn',events:[]});row.goodsId=id;}
  row.state='Executed';
  if(row.goodsId)createClaimReturnReceipt(root,row.goodsId,text(command.payload.warehouseId,'正式退货单仓库'),trimmedCtx);
+ if((row.kind==='ReturnRefund'||row.kind==='Replace')&&row.goodsSource?.shipmentId){
+  const returnShipmentId=row.goodsSource.shipmentId;
+  const matchingCustomsIds=new Set((root.fulfillment?.customs??[]).filter(cu=>cu.shipmentId===returnShipmentId).map(cu=>cu.id));
+  const affectedRebates=(root.exportRebate?.claims??[]).filter(rc=>rc.state!=='withdrawn'&&(rc.shipmentId===returnShipmentId||(Boolean(rc.customsId)&&matchingCustomsIds.has(rc.customsId))));
+  const dispLabel=row.kind==='ReturnRefund'?'退货退款':'换货补发';
+  for(const rebateClaim of affectedRebates){
+   const rebateTarget={view:'customs',id:rebateClaim.customsId,section:'rebate'};
+   const reviewKind='rebate-post-return-review:'+rebateClaim.id;
+   const taxAssignees=[...new Set([rebateClaim.actorId,rebateClaim.approved?.actorId].filter((id):id is string=>Boolean(id)))];
+   const taskAssignees=taxAssignees.length?taxAssignees:mistOrderOwnerIds(root,claim.orderId);
+   const notifyIds=[...new Set([...taxAssignees,...mistOrderOwnerIds(root,claim.orderId)])];
+   const taskTitle=`售后退货影响已申报退税 · ${rebateClaim.code}（${claim.code} ${dispLabel} ${row.quantity} ${row.unit}，请核对并撤回或更正退税申报）`;
+   const existingTask=root.tasks.find(t=>t.kind===reviewKind);
+   if(existingTask){
+    existingTask.title=taskTitle;
+    existingTask.due=platformBusinessDate(c.now);
+    existingTask.done=false;
+    existingTask.target=rebateTarget;
+    existingTask.assigneeIds=taskAssignees;
+    delete existingTask.doneAt;
+    delete existingTask.doneBy;
+   }else{
+    root.tasks.unshift({id:c.id(),title:taskTitle,due:platformBusinessDate(c.now),done:false,kind:reviewKind,target:rebateTarget,assigneeIds:taskAssignees});
+   }
+   notifyMist(root,trimmedCtx,{title:`售后退货影响已申报退税 ${rebateClaim.code}`,detail:`${claim.code} 已执行${dispLabel} ${row.quantity} ${row.unit}，请财务核对并撤回或更正退税申报`,target:rebateTarget,category:'general'},notifyIds);
+   emit(root,trimmedCtx,'claim',claim.id,`关联出运已存在出口退税申报 ${rebateClaim.code}，已生成财务退税复核待办`);
+   emit(root,trimmedCtx,'rebate',rebateClaim.id,`售后案件 ${claim.code} 执行${dispLabel} ${row.quantity} ${row.unit}，影响本票已申报退税，请核对撤回或更正`);
+  }
+ }
  if(['Allowance','ReturnRefund'].includes(row.kind)){
   const previous=p.credits.filter(n=>(n.sourceInvoiceId||p.claims.find(a=>a.id===n.claimId)?.invoiceId)===claim.invoiceId).reduce((sum,n)=>sum+mistMoneyMinor(platformCreditEffectiveAmount(n)),0);
   const corrections=(invoice.writeoffs||[]).filter(w=>!w.reversed&&w.kind==='correction').reduce((sum,w)=>sum+mistMoneyMinor(w.amount),0);

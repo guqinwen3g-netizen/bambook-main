@@ -6,7 +6,8 @@ import {developmentFactoryWorkBlocker} from '../../../../server/src/shared/mistD
 import { businessInputInstant, businessInputValue } from '../runtime/businessClock';
 import {DevIncomingSamplesCard} from './DevIncomingSamples';
 import {developmentReopenSource} from '../../../../server/src/shared/mistDevelopmentLifecycle';
-import {useOptionalMistSession} from '../runtime/auth';
+import {requestMistAuthRecheck,useOptionalMistSession} from '../runtime/auth';
+import {withRequestDeadline} from '../runtime/requestDeadline';
 import {View} from '../../../../types';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import {fabricQcFacts,type FabricFactDraft} from './fabricQcFacts';
@@ -115,7 +116,13 @@ function DevelopmentDetailReadState({state,loading,error,refresh}:{state:MistSta
 export function DevDetailPage(){
   useInterfaceLanguage();
   const qcSession=useOptionalMistSession();
-  const {go,route}=useNav();const {state,workspace,loading,error,refresh,run,uploadFile,downloadFile,fileUrl,pending,pendingCreate,recover,saving}=useMistWorkspace();const myName=useMyDisplayName(workspace,state);const toast=useToast();
+  const {go,route}=useNav();const {state,workspace,loading,error,refresh,run,uploadFile,downloadFile,readFile,fileUrl,pending,pendingCreate,recover,saving}=useMistWorkspace();const myName=useMyDisplayName(workspace,state);const toast=useToast();
+  const printAbortRef=React.useRef<Set<AbortController>>(new Set());
+  const abortPendingPrints=React.useCallback(()=>{
+    for(const controller of printAbortRef.current)controller.abort();
+    printAbortRef.current.clear();
+  },[]);
+  React.useEffect(()=>()=>abortPendingPrints(),[abortPendingPrints]);
   const hasPending=Boolean(pending||pendingCreate);
   const dev=state?.devs.find(item=>item.id===route.id),versions=state&&dev?devVersions(state,dev):[]; // 按开发案版本顺序，小版本紧跟所属大版本
   const fabricDomain=!!dev&&developmentDomain(dev.values)==='fabric';
@@ -203,7 +210,8 @@ export function DevDetailPage(){
     setIncomingEditing(false);
     setReferenceEditing(false);
     setFailure('');
-  },[scopeKey]);
+    abortPendingPrints();
+  },[scopeKey,abortPendingPrints]);
   React.useEffect(()=>{if(dialog===null)dialogRevisionRef.current=undefined;},[dialog]);
   const pdfPreview=usePdfPreviewPrint(scopeKey);
   React.useEffect(()=>{setVersionId(route.versionId||dev?.currentVersionId||'');},[route.id,route.versionId,dev?.id]);
@@ -469,19 +477,32 @@ export function DevDetailPage(){
     const file=noticeFile(fileId);if(!file){toast('通知单文件不可用或无权读取');return;}
     const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current,legacyScope=scope.current;
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope&&scope.current===legacyScope;
+    const controller=new AbortController();
+    printAbortRef.current.add(controller);
     void pdfPreview.open({
       title:file.name||'开发通知单',
       filename:file.name||'development-notice.pdf',
       isCurrent:isSameScope,
       loadBlob:async()=>{
-        const response=await fetch(fileUrl(file),{headers:getAuthHeaders(),credentials:'include'});
-        if(!response.ok)throw new Error('通知单文件读取失败');
-        return new Blob([await response.arrayBuffer()],{type:'application/pdf'});
+        if(typeof readFile==='function'){
+          const blob=await readFile(file,{signal:controller.signal});
+          return blob.type==='application/pdf'?blob:new Blob([blob],{type:'application/pdf'});
+        }
+        return await withRequestDeadline(controller,60_000,'通知单文件读取超时，请重试',async signal=>{
+          const response=await fetch(fileUrl(file),{headers:getAuthHeaders(),credentials:'include',signal});
+          if(response.status===401)requestMistAuthRecheck();
+          if(!response.ok)throw new Error('通知单文件读取失败');
+          return new Blob([await response.arrayBuffer()],{type:'application/pdf'});
+        });
       },
     }).catch(cause=>{
-      if(isSameScope()){
+      if(isSameScope()&&!controller.signal.aborted){
         toast(cause instanceof Error?cause.message:'通知单打印失败');
+      }else if(isSameScope()&&cause instanceof Error&&cause.message==='通知单文件读取超时，请重试'){
+        toast(cause.message);
       }
+    }).finally(()=>{
+      printAbortRef.current.delete(controller);
     });
   };
   const uploadRoundFiles=async(files:File[])=>{

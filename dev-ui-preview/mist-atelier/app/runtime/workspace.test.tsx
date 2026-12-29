@@ -2086,3 +2086,40 @@ it('W7-A P1-6: fetches workspace detail and summary list in parallel on cold sta
   await resolve(slowList, response({ workspaces: [{ id: A, name: A, ownerId: 'actor-a' }, { id: B, name: B, ownerId: 'actor-a' }] }));
   expect(api.workspaces.some(item => item.id === B)).toBe(false);
 });
+
+it('AY1-01: discardPending rejects a non-lifecycle pending intent belonging to a different workspace without overwriting active workspace state', async () => {
+  const listWait = deferred<ResponseData>();
+  auth.session = { sessionKey: 'session-ay1', user: { id: 'actor-a', companyId: 'co-1' }, status: 'authenticated' };
+  const scopedKey = 'bambook.mist.pending:actor-a:co-1';
+  localStorage.setItem(scopedKey, JSON.stringify({
+    workspaceId: B,
+    actorId: 'actor-a',
+    requestId: 'req-cross-ws-discard',
+    expectedRevision: 0,
+    kind: 'command',
+    command: command('跨公司待核对'),
+  }));
+  let receiptRequested = false;
+  intercept = request => {
+    if (request.url === BASE + '?summary=1') return listWait.promise;
+    if (request.url.includes('/receipts/req-cross-ws-discard')) {
+      receiptRequested = true;
+      return response({ receipt: { requestId: 'req-cross-ws-discard', revision: 1, result: { id: 'r-b' } } });
+    }
+    return undefined;
+  };
+  await render();
+  await waitFor(() => !!api.workspace && api.pending?.requestId === 'req-cross-ws-discard');
+  expect(api.workspace!.id).toBe(A);
+  expect(api.pending?.workspaceId).toBe(B);
+
+  let thrown: unknown;
+  await act(async () => {
+    try { await api.discardPending!(); } catch (err) { thrown = err; }
+  });
+  expect(thrown).toBeInstanceOf(Error);
+  expect((thrown as Error).message).toContain('其他账号或公司');
+  expect(receiptRequested).toBe(false);
+  expect(api.workspace!.id).toBe(A);
+  await resolve(listWait, response({ workspaces: [{ id: A, name: A, ownerId: 'actor-a' }] }));
+});

@@ -726,6 +726,8 @@ export function OrderDetailPage() {
           {canReadPricing&&entry.pricingTrials.length>0&&<div className="mist-col" style={{gap:6}} data-order-pricing-trials>
             {entry.pricingTrials.map(trial=>{
               const trialCurrency=trial.currency||'USD';
+              const hideTrialProfit=!canViewProfit||Boolean(trial.profitMasked);
+              const hideTrialCost=!canReadFabricCost||Boolean(trial.costMasked)||hideTrialProfit;
               return <div key={trial.id} className="mist-col" style={{gap:4,padding:'8px 10px',borderRadius:'var(--mist-r-md)',background:'var(--mist-card-2)'}} data-pricing-trial={trial.id}>
                 <div className="mist-row" style={{gap:8,flexWrap:'wrap'}}>
                   <b>{uiText('退税定价快照')}</b>
@@ -734,9 +736,9 @@ export function OrderDetailPage() {
                   <Button size="sm" variant="quiet" iconRight={ArrowRight} onClick={()=>go('pricing',trial.id,{section:'snapshots'})}>{uiText('查看定价快照')}</Button>
                 </div>
                 <KeyValue items={[
-                  {label:'采购成本',value:<span className="mist-num">{!canReadFabricCost||trial.costMasked||typeof trial.purchaseCostCny!=='number'?uiText('已隐藏'):`${fmt(trial.purchaseCostCny,2)} CNY`}</span>},
-                  {label:'退税率 / 汇率',value:<span className="mist-num">{trial.refundRate}% · {trial.exchangeRate} CNY/{trialCurrency}</span>},
-                  {label:'加成 / 佣金',value:<span className="mist-num">{!canViewProfit||trial.profitMasked||typeof trial.profitMargin!=='number'?uiText('已隐藏'):`${trial.profitMargin}%`} / {trial.commissionRate}%</span>},
+                  {label:'采购成本',value:<span className="mist-num">{hideTrialCost||typeof trial.purchaseCostCny!=='number'?uiText('已隐藏'):`${fmt(trial.purchaseCostCny,2)} CNY`}</span>},
+                  {label:'退税率 / 汇率',value:<span className="mist-num">{hideTrialProfit||typeof trial.refundRate!=='number'||typeof trial.exchangeRate!=='number'?uiText('已隐藏'):`${trial.refundRate}% · ${trial.exchangeRate} CNY/${trialCurrency}`}</span>},
+                  {label:'加成 / 佣金',value:<span className="mist-num">{hideTrialProfit||typeof trial.profitMargin!=='number'?uiText('已隐藏'):`${trial.profitMargin}%`} / {hideTrialProfit||typeof trial.commissionRate!=='number'?uiText('已隐藏'):`${trial.commissionRate}%`}</span>},
                   {label:'建议单价',value:<span className="mist-num">{fmt(trial.finalUnitPrice,2)} {trialCurrency}</span>},
                   ...(trial.basis?[{label:'定价依据',value:trial.basis}]:[]),
                 ]}/>

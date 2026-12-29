@@ -2767,8 +2767,15 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const primary = get(f.purchases, p.id, '采购合同');
             const members = purchaseGroupMembers(f.purchases, primary);
             const at = instant(p.at, ctx, '供应商确认时间'), confirmedDue = day(p.confirmedDue, '供应商确认交期'), evidence = text(p.evidence, '供应商确认依据'), fileIds = files(root, p.fileIds);
+            const seenLineIds = new Set<string>();
             for (const purchase of members) {
                 assertMistOrderApproved(root, purchase.orderId);
+                const submitLine = purchase.lineId ? root.orderLines.find(l => l.id === purchase.lineId) : undefined;
+                if (submitLine) assertOrderLineOpen(submitLine, '新建或变更采购');
+                if (members.length > 1) {
+                    if (seenLineIds.has(purchase.lineId)) fail('合并采购单内不能包含重复的订单条目');
+                    seenLineIds.add(purchase.lineId);
+                }
                 if (purchase.state !== 'approved' || !purchase.offlineSend || purchase.supplierConfirmation) fail('请先登记批准合同线下发出，且不得覆盖已有确认');
                 if (at < purchase.offlineSend!.at) fail('供应商确认不得早于合同发出');
             }
@@ -2796,6 +2803,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         case 'fulfillment.procurement.amend': {
             const purchase = get(f.purchases, p.id, '采购合同');
             assertMistOrderApproved(root, purchase.orderId);
+            const amendLine = purchase.lineId ? root.orderLines.find(l => l.id === purchase.lineId) : undefined;
+            if (amendLine) assertOrderLineOpen(amendLine, '新建或变更采购');
             const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
             const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
             if (supplierBlocked) fail(supplierBlocked);
@@ -2828,6 +2837,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const note = text(p.note, '审批意见');
             if (p.decision === 'approved') {
                 assertMistOrderApproved(root, purchase.orderId);
+                const amendLine = purchase.lineId ? root.orderLines.find(l => l.id === purchase.lineId) : undefined;
+                if (amendLine) assertOrderLineOpen(amendLine, '新建或变更采购');
                 const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
                 const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
                 if (supplierBlocked) fail(supplierBlocked);
@@ -2924,14 +2935,18 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const s = source(root, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }), order = get(root.orders, p.orderId, '订单');
             assertMistOrderOpen(root, order.id);
             const existing = p.id ? get(f.purchases, p.id, '采购') : undefined;
-            const materialKind = assertGarmentProcurement(order, get(root.orderLines, p.lineId, '订单条目'), p.kind, p.materialKind, root, p.id);
+            const orderLine = get(root.orderLines, p.lineId, '订单条目');
+            if (existing && (existing.orderId !== order.id || existing.lineId !== orderLine.id))
+                fail('已有采购单不能更换来源订单或订单条目，请取消或删除后另建');
+            assertOrderLineOpen(orderLine, '新建或变更采购');
+            const materialKind = assertGarmentProcurement(order, orderLine, p.kind, p.materialKind, root, p.id);
             if (order.governance?.contract.internalSupply) normalizeInternalSupply(order.governance.contract, order, ctx);
             if (existing && !['draft', 'rejected'].includes(existing.state))
                 fail('已提交采购须退回后修订');
             if (!['material', 'finished', 'processing'].includes(p.kind))
                 fail('采购类型无效');
             const quantity = qty(p.quantity), price = qty(p.price, '单价', true);
-            const finishedProblem = garmentFinishedPurchaseProblem(order,get(root.orderLines,p.lineId,'订单条目'),p.kind,text(p.unit,'单位'),quantity);
+            const finishedProblem = garmentFinishedPurchaseProblem(order,orderLine,p.kind,text(p.unit,'单位'),quantity);
             if (finishedProblem) fail(finishedProblem);
             purchaseLineAmount(quantity, price);
             const supplierId = text(p.supplierId, '供应商ID'), supplierRecord = get(root.market.suppliers, supplierId, '供应商');
@@ -2995,6 +3010,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const s = source(root, { kind: 'orderLine', orderId: item.orderId, lineId: item.lineId });
                 const order = get(root.orders, item.orderId, '订单'), line = get(root.orderLines, item.lineId, '订单条目');
                 assertMistOrderOpen(root, order.id);
+                assertOrderLineOpen(line, '新建或变更采购');
                 if (seenLines.has(line.id)) fail('同一合并采购单不能重复选择同一订单条目');
                 seenLines.add(line.id);
                 if (domain && order.type !== domain) fail('合并采购单内的订单条目须属于同一业务板块');
@@ -3066,8 +3082,15 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const reviewerIds = [...new Set(config.userIds)].filter(id => id !== actorId);
             if (!reviewerIds.length)
                 return fail('采购承诺须由申请人以外的承诺审批人或上级领导审批，请先配置其他审批人', 'PRECONDITION');
+            const seenLineIds = new Set<string>();
             for (const purchase of members) {
                 assertMistOrderApproved(root, purchase.orderId);
+                const submitLine = purchase.lineId ? root.orderLines.find(l => l.id === purchase.lineId) : undefined;
+                if (submitLine) assertOrderLineOpen(submitLine, '新建或变更采购');
+                if (members.length > 1) {
+                    if (seenLineIds.has(purchase.lineId)) fail('合并采购单内不能包含重复的订单条目');
+                    seenLineIds.add(purchase.lineId);
+                }
                 const memberKey = `supplierCommitment.approvers.${purchase.kind === 'processing' ? 'processing' : 'purchase'}.${purchase.domain}`;
                 if (memberKey !== key) fail('合并采购单内所有明细须属于同一审批链路');
                 if (
@@ -3139,6 +3162,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             for (const purchase of members) {
                 if (p.decision === 'approved') {
                     assertMistOrderApproved(root, purchase.orderId);
+                    const decideLine = purchase.lineId ? root.orderLines.find(l => l.id === purchase.lineId) : undefined;
+                    if (decideLine) assertOrderLineOpen(decideLine, '新建或变更采购');
                 }
                 if (purchase.state !== 'pending')
                     fail('采购已处理或不在待审批状态', 'CONFLICT');

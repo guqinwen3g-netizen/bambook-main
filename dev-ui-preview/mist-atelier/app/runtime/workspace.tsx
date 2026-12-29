@@ -45,7 +45,7 @@ export interface MistWorkspaceContext {
   downloadTaskAttachment: (taskId: string, file: TaskAttachment) => Promise<void>;
   readTaskAttachment: (taskId: string, file: TaskAttachment) => Promise<Blob>;
   /** 读取附件原件（带登录凭据），供在线预览使用；不会触发下载。 */
-  readFile: (file: MistFile) => Promise<Blob>;
+  readFile: (file: MistFile, options?: { signal?: AbortSignal }) => Promise<Blob>;
   prepareCreditDocument: (creditId: string, versionId: string) => Promise<void>;
   issueCreditDocument: (creditId: string, versionId: string, correction?:CreditPrintCorrection) => Promise<Record<string, unknown>>;
   downloadCreditDocument: (creditId: string, versionId: string) => Promise<void>;
@@ -908,9 +908,9 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     if (!snapshot.current?.state.files.some(item => item.id === file.id)) throw new RequestError('附件不属于本公司');
     return BASE + '/' + encodeURIComponent(boundWorkspaceId!) + '/files/' + encodeURIComponent(file.id);
   }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, assertSource]);
-  const readFile = React.useCallback(async (file: MistFile) => {
+  const readFile = React.useCallback(async (file: MistFile, options?: { signal?: AbortSignal }) => {
     const path = fileUrl(file);
-    const blob = await runWithDeadline(undefined, WORKSPACE_READ_TIMEOUT_MS, '附件读取超时，请重试', async signal => {
+    const blob = await runWithDeadline(options?.signal, WORKSPACE_READ_TIMEOUT_MS, '附件读取超时，请重试', async signal => {
       const response = await fetch(path, { headers: getAuthHeaders(), credentials: 'include', signal });
       if (!response.ok) {
         const failure = new RequestError('附件读取失败', response.status);
@@ -1063,6 +1063,9 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     const intent = pendingRef.current; if (!intent) return;
     if (intent.kind === 'mail-send') throw new RequestError('邮件发送记录请在邮箱页面核对后关闭');
     if (intent.actorId && intent.actorId !== authority.userId) throw new RequestError('待核对请求属于其他账号');
+    if (intent.kind !== 'archive' && intent.kind !== 'restore' && boundWorkspaceId && intent.workspaceId !== boundWorkspaceId) {
+      throw new RequestError('待核对请求属于其他账号或公司');
+    }
     const token = lock(); setError('');
     try {
       let data: any;
@@ -1085,6 +1088,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         return;
       }
       assertSource(authority, boundEpoch, boundWorkspaceId);
+      if (intent.workspaceId !== boundWorkspaceId) throw new RequestError('待核对请求属于其他账号或公司');
       const next = await readWorkspace(BASE + '/' + encodeURIComponent(intent.workspaceId), authority, intent.workspaceId);
       assertSource(authority, boundEpoch, boundWorkspaceId);
       const value = next.notModified ? next.workspace : envelope(next.data.workspace, authority.userId!, intent.workspaceId);

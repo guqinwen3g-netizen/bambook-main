@@ -617,8 +617,10 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     try {
       const { id: companyId, userId } = req.params;
       const outcome = await options.prisma.$transaction(async tx => {
-        // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
+        // 严格遵守全局锁序 Company → Department → Team → UserAccount（均用 FOR NO KEY UPDATE），消除 AB-BA 40P01 死锁。
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', companyId);
+        await tx.$queryRawUnsafe('SELECT "id" FROM "Department" WHERE "companyId"=$1::uuid AND "headId"=$2 ORDER BY "id" ASC FOR NO KEY UPDATE', companyId, userId);
+        await tx.$queryRawUnsafe('SELECT "id" FROM "Team" WHERE "leaderId"=$1 AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId"=$2::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE', userId, companyId);
         await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 FOR NO KEY UPDATE', userId);
         const membership = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId, userId } } });
         if (!membership) return 'not_found';
@@ -637,9 +639,9 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         await tx.companyMember.update({ where: { companyId_userId: { companyId, userId } }, data: { status: 'left' } });
         const now = new Date();
         await tx.userRole.deleteMany({ where: { userId, role: { companyId } } });
-        await tx.teamMember.updateMany({ where: { userId, leftAt: null, team: { department: { companyId } } }, data: { leftAt: now } });
-        await tx.team.updateMany({ where: { leaderId: userId, department: { companyId } }, data: { leaderId: null } });
         await tx.department.updateMany({ where: { companyId, headId: userId }, data: { headId: null } });
+        await tx.team.updateMany({ where: { leaderId: userId, department: { companyId } }, data: { leaderId: null } });
+        await tx.teamMember.updateMany({ where: { userId, leftAt: null, team: { department: { companyId } } }, data: { leftAt: now } });
         await tx.orderApprovalAuthority.updateMany({ where: { companyId, userId, active: true }, data: { active: false } });
         await tx.userPermissionOverrides.updateMany({ where: { companyId, userId, isActive: true }, data: { isActive: false } });
         if (typeof (tx as any).employeeProfile?.findUnique === 'function') {

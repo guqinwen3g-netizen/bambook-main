@@ -102,10 +102,27 @@ export function linkRecords(text: string, index: RecordRef[], attachmentNames: r
   const { pattern, at, filenames } = resolveCompiledRecordLinks(index, attachmentNames);
   if (!pattern) return text;
   pattern.lastIndex = 0;
-  let fenced = false;
+  let fence: { char: '`' | '~'; len: number } | null = null;
   return text.split('\n').map(line => {
-    if (/^\s*```/.test(line)) { fenced = !fenced; return line; }
-    if (fenced) return line;
-    return line.split(PROTECTED_SEGMENT).map((part, i) => i % 2 ? part : part.replace(pattern, m => filenames.has(m) ? m : `[${m}](bambook://r/${at.get(m)})`)).join('');
+    const trimmed = line.trimStart();
+    if (!fence) {
+      const open = /^(?:(`{3,})|(~{3,}))/.exec(trimmed);
+      if (open) {
+        const marker = open[1] ?? open[2];
+        fence = { char: marker[0] as '`' | '~', len: marker.length };
+        return line;
+      }
+    } else {
+      const closeRe = fence.char === '`' ? new RegExp('^`{' + fence.len + ',}\\s*$') : new RegExp('^~{' + fence.len + ',}\\s*$');
+      if (closeRe.test(trimmed)) {
+        fence = null;
+      }
+      return line;
+    }
+    return line.split(PROTECTED_SEGMENT).map((part, i) => i % 2 ? part : part.replace(pattern, m => {
+      if (filenames.has(m)) return m;
+      const label = m.replace(/[[\]]/g, '\\$&');
+      return `[${label}](bambook://r/${at.get(m)})`;
+    })).join('');
   }).join('\n');
 }

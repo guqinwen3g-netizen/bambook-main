@@ -785,7 +785,7 @@ export function AdminRoles() {
       footer={<div className="mist-row">{owner && editing && !isSuperAdmin(editing.role) && <Button variant="primary" disabled={!catalog || (!added.length && !removed.length)} onClick={() => setConfirming(true)}>{ui`保存（新增 ${added.length} · 移除 ${removed.length}）`}</Button>}<Button disabled={busy} onClick={requestCloseEditing}>{uiText("取消")}</Button></div>}>
       {editing && <>
         {saveError && <Banner tone="bad" title={uiText("未保存")}>{renderNotice(saveError)}</Banner>}
-        {isSuperAdmin(editing.role) ? <Pill plain>{uiText("全部权限")}</Pill> : catalogError ? <Banner tone="bad" title={uiText("权限目录读取失败")}>{renderNotice(catalogError)}</Banner> : !catalog ? <LoadingRows label="读取权限目录…" /> :
+        {isSuperAdmin(editing.role) ? <Pill plain>{uiText("全部权限")}</Pill> : catalogError ? <Banner tone="bad" title={uiText("权限目录读取失败")} actions={<Button size="sm" onClick={() => void loadCatalog()}>{uiText("重试")}</Button>}>{renderNotice(catalogError)}</Banner> : !catalog ? <LoadingRows label="读取权限目录…" /> :
           <JobPermissionEditor catalog={scopes} value={editing.next} readOnly={busy || !owner} onChange={next => setEditing({ ...editing, next })} />}
       </>}
     </Drawer>
@@ -797,15 +797,15 @@ export function AdminRoles() {
     </Dialog>
 
     <Drawer open={!!draft} size={draft?.mode === 'create' ? 'lg' : undefined} onClose={requestCloseDraft} title={draft?.mode === 'create' ? uiText('新建岗位') : draft?.role ? <span>{ui`编辑「${draft.role.name}」`}</span> : ''}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void saveDraft()}>{draft?.mode === 'create' ? ui`创建岗位（${draft.permissions.length} 项权限）` : uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseDraft}>{uiText("取消")}</Button></div>}>
+      footer={<div className="mist-row"><Button variant="primary" loading={busy} disabled={busy || (draft?.mode === 'create' && !catalog)} onClick={() => void saveDraft()}>{draft?.mode === 'create' ? ui`创建岗位（${draft.permissions.length} 项权限）` : uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseDraft}>{uiText("取消")}</Button></div>}>
       {draft && <>
         {saveError && <Banner tone="bad" title={uiText("未保存")}>{renderNotice(saveError)}</Banner>}
         <FormGrid cols={1}>
           <Field label={uiText("岗位名称")} required><TextInput aria-label={uiText("岗位名称")} disabled={busy} value={draft.name} maxLength={40} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
           <Field label={uiText("说明")}><TextArea aria-label={uiText("岗位说明")} disabled={busy} value={draft.description} maxLength={200} onChange={e => setDraft({ ...draft, description: e.target.value })} /></Field>
-          {draft.mode === 'create' && <Field label={uiText("参照")}><Select aria-label={uiText("参照岗位")} disabled={busy} value={draft.template} onChange={e => setDraft({ ...draft, template: e.target.value, permissions: e.target.value ? applyTemplate(e.target.value) : [] })} options={[{ value: '', label: uiText('从空白开始') }, ...templates.map(r => ({ value: r.id, label: r.name, preserveLabel: true })), ...JOB_TEMPLATES.filter(t => !templates.some(r => r.name === t.name)).map(t => ({ value: TEMPLATE_PREFIX + t.id, label: locale === 'en-US' ? `Common role · ${uiText(t.name)}` : `常见岗位 · ${t.name}`, preserveLabel: true }))]} /></Field>}
+          {draft.mode === 'create' && <Field label={uiText("参照")}><Select aria-label={uiText("参照岗位")} disabled={busy || !catalog} value={draft.template} onChange={e => setDraft({ ...draft, template: e.target.value, permissions: e.target.value ? applyTemplate(e.target.value) : [] })} options={[{ value: '', label: uiText('从空白开始') }, ...templates.map(r => ({ value: r.id, label: r.name, preserveLabel: true })), ...JOB_TEMPLATES.filter(t => !templates.some(r => r.name === t.name)).map(t => ({ value: TEMPLATE_PREFIX + t.id, label: locale === 'en-US' ? `Common role · ${uiText(t.name)}` : `常见岗位 · ${t.name}`, preserveLabel: true }))]} /></Field>}
         </FormGrid>
-        {draft.mode === 'create' && (catalogError ? <Banner tone="bad" title={uiText("权限目录读取失败")}>{renderNotice(catalogError)}</Banner> : !catalog ? <LoadingRows label="读取权限目录…" /> :
+        {draft.mode === 'create' && (catalogError ? <Banner tone="bad" title={uiText("权限目录读取失败")} actions={<Button size="sm" onClick={() => void loadCatalog()}>{uiText("重试")}</Button>}>{renderNotice(catalogError)}</Banner> : !catalog ? <LoadingRows label="读取权限目录…" /> :
           <JobPermissionEditor catalog={scopes} value={draft.permissions} readOnly={busy} onChange={permissions => setDraft({ ...draft, permissions })} />)}
       </>}
     </Drawer>

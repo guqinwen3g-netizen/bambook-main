@@ -287,7 +287,7 @@ const retryableTransaction = (error: any) => RETRYABLE_TRANSACTION_CODES.include
 // A physical count must retain the book balance inspected by its requester.
 // Reapplying its writes to a newer stock snapshot would silently invent a variance.
 // 快照签发、过账、结账与退税申报均依赖提交时所见全局快照，禁止落后版本静默自动合并。
-const NON_REBASABLE_COMMAND = /\.(issue|document)$|^fulfillment\.documents\.bl$|^fulfillment\.stock\.count$|^fulfillment\.claimInventory\.warehouse\.save$|^market\.relation\.(status|linkSupplier|linkCustomer|unlinkSupplier)$|^market\.season\.void$|^review\.escalate$|^development\.notice\.generate$|^finance\.statement\.generate$|^order\.document\.generate$|^fulfillment\.documents\.generate$|^development\.trimTask\.notice$|^fxrate\.reval\.(post|void)$|^finance\.period\.(close|reopen)$|^finance\.importReceipts$|^opening\.(receivable|payable)\.import$|^rebate\.claim\.file$|^sample\.request\.invoice$|^handover\.account$|^handover\.customer$|^order\.split$|^order\.merge$|^market\.import$|^team\.weekly\.archive$/;
+const NON_REBASABLE_COMMAND = /\.(issue|document)$|^fulfillment\.documents\.bl$|^fulfillment\.stock\.count$|^fulfillment\.claimInventory\.warehouse\.save$|^market\.relation\.(status|linkSupplier|linkCustomer|unlinkSupplier)$|^market\.season\.void$|^review\.escalate$|^development\.notice\.generate$|^finance\.statement\.generate$|^order\.document\.generate$|^fulfillment\.documents\.generate$|^development\.trimTask\.notice$|^fxrate\.reval\.(post|void)$|^finance\.period\.(close|reopen)$|^finance\.importReceipts$|^opening\.(receivable|payable)\.import$|^rebate\.claim\.file$|^sample\.request\.invoice$|^handover\.account$|^handover\.customer$|^order\.split$|^order\.merge$|^market\.import$|^team\.weekly\.archive$|^email\.purge$/;
 const inferReviewCommandType = (reviewId: string): string | undefined => {
   if (reviewId.startsWith('order:')) return 'order.governance.decide';
   if (reviewId.startsWith('procurement-amend:') || reviewId.startsWith('amend:')) return 'fulfillment.procurement.amend.decide';
@@ -1455,7 +1455,8 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
       }
     }
     if (command.type === 'platform.claim.execute' && disp?.goodsSource?.shipmentId) {
-      keys.push(['k:fulfillment', 'k:shipments', 'i:' + disp.goodsSource.shipmentId]);
+      keys.push(['k:fulfillment', 'k:shipments', 'i:' + disp.goodsSource.shipmentId], ['k:exportRebate', 'k:claims']);
+      for (const cu of state.fulfillment?.customs || []) if (cu.shipmentId === disp.goodsSource.shipmentId) keys.push(['k:fulfillment', 'k:customs', 'i:' + cu.id]);
       for (const g of state.platform?.claimGoods || []) if (g.claimId === claim.id || g.orderId === claim.orderId) keys.push(['k:platform', 'k:claimGoods', 'i:' + g.id]);
     }
     return keys;
@@ -3275,6 +3276,66 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     for (const pid of productIds) keys.push(['k:market', 'k:products', 'i:' + pid]);
     if (Array.isArray(p.fileIds)) {
       for (const fileId of p.fileIds) if (typeof fileId === 'string' && fileId) keys.push(['k:files', 'i:' + fileId]);
+    }
+    return keys;
+  }
+  if (command.type === 'settings.update') {
+    const keys: string[][] = [];
+    if (p.companyProfile !== undefined) keys.push(['k:settings', 'k:companyProfile']);
+    if (p.notifications !== undefined) keys.push(['k:settings', 'k:notifications']);
+    if (p.onboarding !== undefined) keys.push(['k:settings', 'k:onboarding']);
+    return keys;
+  }
+  if (
+    command.type === 'email.submitExtraction'
+    || command.type === 'email.extraction.review'
+    || command.type === 'email.followUp'
+    || command.type === 'email.link'
+    || command.type === 'email.purge'
+  ) {
+    const keys: string[][] = [];
+    const pushEmailLinkKeys = (raw: unknown) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return;
+      const kind = typeof (raw as { kind?: unknown }).kind === 'string' ? (raw as { kind: string }).kind : '';
+      const lid = typeof (raw as { id?: unknown }).id === 'string' ? (raw as { id: string }).id : '';
+      if (!kind || !lid) return;
+      if (kind === 'customer') keys.push(['k:customers', 'i:' + lid]);
+      else if (kind === 'development') keys.push(['k:devs', 'i:' + lid]);
+      else if (kind === 'order') {
+        keys.push(['k:orders', 'i:' + lid]);
+        const ord = (state.orders || []).find(o => o.id === lid);
+        if (ord?.customerId) keys.push(['k:customers', 'i:' + ord.customerId]);
+      } else if (kind === 'supplier') keys.push(['k:market', 'k:suppliers', 'i:' + lid]);
+      else if (kind === 'purchase') keys.push(['k:fulfillment', 'k:purchases', 'i:' + lid]);
+      else if (kind === 'quotation') {
+        keys.push(['k:market', 'k:quotations', 'i:' + lid]);
+        const qt = (state.market?.quotations || []).find(q => q.id === lid);
+        if (qt?.customerId) keys.push(['k:customers', 'i:' + qt.customerId]);
+      } else if (kind === 'rfq') keys.push(['k:rfqs', 'i:' + lid]);
+      else if (kind === 'invoice') {
+        keys.push(['k:invoices', 'i:' + lid]);
+        const inv = (state.invoices || []).find(i => i.id === lid);
+        if (inv?.orderId) keys.push(['k:orders', 'i:' + inv.orderId]);
+        if (inv?.customerId) keys.push(['k:customers', 'i:' + inv.customerId]);
+      }
+    };
+    if (command.type === 'email.purge') {
+      keys.push(['k:orders'], ['k:files']);
+      const ids = Array.isArray(p.ids) ? p.ids.filter((x: unknown): x is string => typeof x === 'string' && Boolean(x)) : [];
+      for (const mid of ids) {
+        keys.push(['k:email', 'k:messages', 'i:' + mid]);
+        const msg = (state.email?.messages || []).find(m => m.id === mid);
+        if (msg?.accountId) keys.push(['k:email', 'k:accounts', 'i:' + msg.accountId]);
+      }
+      return keys;
+    }
+    const msgId = typeof p.id === 'string' ? p.id : '';
+    const msg = msgId ? (state.email?.messages || []).find(m => m.id === msgId) : undefined;
+    if (msgId) keys.push(['k:email', 'k:messages', 'i:' + msgId]);
+    if (msg?.accountId) keys.push(['k:email', 'k:accounts', 'i:' + msg.accountId]);
+    if (command.type === 'email.submitExtraction' || command.type === 'email.link') pushEmailLinkKeys(p.link);
+    if (command.type === 'email.followUp') {
+      for (const lnk of msg?.links || []) pushEmailLinkKeys(lnk);
     }
     return keys;
   }
@@ -6596,8 +6657,8 @@ export class MistRepository {
                 }
               }
             }
-            if (payload?.id && isCrossAssign && earlyScope && existingTask && existingTask.kind !== 'personal' && !hasScope(actor, LINE_SUPERVISOR_SCOPE) && !earlyScope.userIds.includes(effectiveAssignee)) {
-              fail('FORBIDDEN', '不能将业务待办转派给当前业务范围外的成员', 403);
+            if (isCrossAssign && earlyScope && !hasScope(actor, LINE_SUPERVISOR_SCOPE) && !earlyScope.userIds.includes(effectiveAssignee)) {
+              fail('FORBIDDEN', existingTask && existingTask.kind !== 'personal' ? '不能将业务待办转派给当前业务范围外的成员' : '不能将个人待办指派给当前业务范围外的成员', 403);
             }
           }
           if (!isProposalCreate && type === 'notification.readAll') context.visibleNotificationIds = visible.notifications.map(item => item.id);

@@ -14,7 +14,7 @@ import type { ModuleField, ModuleValues } from './ModuleWorkbench';
 import { FileName } from '../../runtime/files';
 import { FailureNotice } from '../../runtime/FailureNotice';
 
-export const platformMoney = (n: number, digits = 2) => new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n);
+export const platformMoney = (n: number, digits = 2) => (!Number.isFinite(n) ? '—' : new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n));
 
 export const platformLabel = {
   Draft: '草稿', Issued: '已签发', Voided: '已作废', Confirmed: '已确认', Archived: '已归档',

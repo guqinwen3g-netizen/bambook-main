@@ -67,11 +67,15 @@ export function OrderBreakdownEditor({ type, value, seed, unit, disabled, label 
     </div>;
   }
   const set = (next: FabricBreakdown) => onChange(next);
-  const measure = (text: string) => text.trim() === '' ? null : Number(text);
+  const measure = (text: string, fallback: number | null) => {
+    if (text.trim() === '') return null;
+    const n = Number(text);
+    return Number.isFinite(n) && n >= 0 ? n : fallback;
+  };
   return <div className="mist-col mist-breakdown" style={{ gap: 8 }} data-breakdown="fabric">
     <FormGrid>
-      <Field label={uiText("门幅（cm）")}><span className="mist-col" style={{ gap: 6 }}><TextInput name={`breakdown-${lineIndex}-width`} aria-label={ui`${prefix}门幅（cm）`} type="number" min="0" step="any" suffix="cm" value={value.width ?? ''} disabled={disabled} onChange={event => set({ ...value, width: measure(event.target.value) })} />{!disabled && <span className="mist-preset-bar">{FABRIC_WIDTH_PRESETS.map(p => <button key={p.value} type="button" className="mist-preset-chip" aria-pressed={value.width === Number(p.value)} onClick={() => set({ ...value, width: Number(p.value) })}>{p.label}</button>)}</span>}</span></Field>
-      <Field label={uiText("克重（g/m²）")}><span className="mist-col" style={{ gap: 6 }}><TextInput name={`breakdown-${lineIndex}-weight`} aria-label={ui`${prefix}克重（g/m²）`} type="number" min="0" step="any" suffix="g/m²" value={value.weight ?? ''} disabled={disabled} onChange={event => set({ ...value, weight: measure(event.target.value) })} />{!disabled && <span className="mist-preset-bar">{FABRIC_WEIGHT_PRESETS.slice(1, 6).map(p => <button key={p.value} type="button" className="mist-preset-chip" aria-pressed={value.weight === Number(p.value)} onClick={() => set({ ...value, weight: Number(p.value) })}>{p.label}</button>)}</span>}</span></Field>
+      <Field label={uiText("门幅（cm）")}><span className="mist-col" style={{ gap: 6 }}><TextInput name={`breakdown-${lineIndex}-width`} aria-label={ui`${prefix}门幅（cm）`} type="number" min="0" step="any" suffix="cm" value={value.width ?? ''} disabled={disabled} onChange={event => set({ ...value, width: measure(event.target.value, value.width ?? null) })} />{!disabled && <span className="mist-preset-bar">{FABRIC_WIDTH_PRESETS.map(p => <button key={p.value} type="button" className="mist-preset-chip" aria-pressed={value.width === Number(p.value)} onClick={() => set({ ...value, width: Number(p.value) })}>{p.label}</button>)}</span>}</span></Field>
+      <Field label={uiText("克重（g/m²）")}><span className="mist-col" style={{ gap: 6 }}><TextInput name={`breakdown-${lineIndex}-weight`} aria-label={ui`${prefix}克重（g/m²）`} type="number" min="0" step="any" suffix="g/m²" value={value.weight ?? ''} disabled={disabled} onChange={event => set({ ...value, weight: measure(event.target.value, value.weight ?? null) })} />{!disabled && <span className="mist-preset-bar">{FABRIC_WEIGHT_PRESETS.slice(1, 6).map(p => <button key={p.value} type="button" className="mist-preset-chip" aria-pressed={value.weight === Number(p.value)} onClick={() => set({ ...value, weight: Number(p.value) })}>{p.label}</button>)}</span>}</span></Field>
       <Field label={uiText("成分")} full><CompositionInput ariaLabel={`${prefix}成分`} guidePrefix={`order-line-${lineIndex}.composition`} value={value.composition} disabled={disabled} onChange={composition => set({ ...value, composition })} /></Field>
     </FormGrid>
     <div className="mist-col" style={{ gap: 6 }} role="group" aria-label={ui`${prefix}分色数量`}>

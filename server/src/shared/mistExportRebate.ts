@@ -1397,6 +1397,13 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       if (claim.state === 'approved' && !c.can?.(REBATE_SCOPES.approve)) fail('撤回已核准的退税申报须具备税务核准权限（tax:approve）', 'FORBIDDEN');
       if (liveReceipts(claim).length) fail('申报已有到账勾稽，请先冲回到账再撤回', 'PRECONDITION');
       claim.withdrawn = { at: c.now, actor: c.actorName, reason: text(p.reason, '撤回原因', true, 500) }; claim.state = 'withdrawn';
+      for (const task of root.tasks || []) {
+        if (task.kind === 'rebate-post-return-review:' + claim.id && !task.done) {
+          task.done = true;
+          task.doneAt = c.now;
+          task.doneBy = c.actorName;
+        }
+      }
       event(root, c, claim.id, `撤回退税申报 ${claim.code}：${claim.withdrawn.reason}`);
       return { id: claim.id };
     }

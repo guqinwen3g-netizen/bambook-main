@@ -35,5 +35,11 @@ export default defineConfig({
     // Native file events are unavailable to this desktop execution environment.
     watch: { usePolling: true, interval: 250 },
   },
-  build: { outDir: `/tmp/bambook-mist-build-${worktreeHash}`, emptyOutDir: true, assetsInlineLimit: 100000000, cssCodeSplit: false },
+  build: {
+    outDir: `/tmp/bambook-mist-build-${worktreeHash}`,
+    emptyOutDir: true,
+    assetsInlineLimit: 100000000,
+    cssCodeSplit: false,
+    ...(process.env.MIST_SINGLE_FILE === '1' ? { rollupOptions: { output: { inlineDynamicImports: true } } } : {}),
+  },
 });

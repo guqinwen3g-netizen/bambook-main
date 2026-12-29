@@ -9,7 +9,8 @@ import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatf
 import { customerHasStatementItems, customerStatementBlocker, isFundingProjectionError, readCustomerStatements } from '../../../../../server/src/shared/mistCustomerStatement';
 import { businessWhen } from './pageKit';
 import { useMistWorkspace } from '../../runtime/workspace';
-import { useMistSession } from '../../runtime/auth';
+import { requestMistAuthRecheck, useMistSession } from '../../runtime/auth';
+import { withRequestDeadline } from '../../runtime/requestDeadline';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { PreviewButton } from '../../runtime/files';
 import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
@@ -59,14 +60,22 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const liveRef = React.useRef(true);
   const generatingRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
+  const openAbortRef = React.useRef<Set<AbortController>>(new Set());
+  const openingFilesRef = React.useRef<Set<string>>(new Set());
+  const abortPendingOpens = React.useCallback(() => {
+    for (const controller of openAbortRef.current) controller.abort();
+    openAbortRef.current.clear();
+    openingFilesRef.current.clear();
+  }, []);
   React.useLayoutEffect(() => {
     statementScopeRef.current = statementScopeKey;
     liveWorkRef.current = w;
   }, [statementScopeKey, w]);
-  React.useEffect(() => { liveRef.current = true; return () => { liveRef.current = false; opEpochRef.current++; generatingRef.current = false; }; }, []);
+  React.useEffect(() => { liveRef.current = true; return () => { liveRef.current = false; opEpochRef.current++; generatingRef.current = false; abortPendingOpens(); }; }, [abortPendingOpens]);
   const lock = useRevisionLock(lockScopeKey, validRevision(w.workspace?.revision), () => {
     opEpochRef.current += 1;
     generatingRef.current = false;
+    abortPendingOpens();
     setBusy(false);
   });
   const pdfPreview = usePdfPreviewPrint(statementScopeKey);
@@ -115,20 +124,36 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   /** 打开归档原件：新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
   const open = (fileId: string) => {
     const f = fileOf(fileId); if (!f) { toast(uiText('对账单文件不可用或无权读取')); return; }
+    if (openingFilesRef.current.has(fileId)) return;
     const boundScope = statementScopeRef.current;
+    const controller = new AbortController();
+    openAbortRef.current.add(controller);
+    openingFilesRef.current.add(fileId);
     void pdfPreview.open({
       title: f.name || uiText('客户对账单'),
       filename: f.name || 'customer-statement.pdf',
       isCurrent: () => liveRef.current && statementScopeRef.current === boundScope,
       loadBlob: async () => {
-        const response = await fetch(w.fileUrl(f), { headers: getAuthHeaders(), credentials: 'include' });
-        if (!response.ok) throw new Error(uiText('对账单文件读取失败'));
-        return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
+        if (typeof w.readFile === 'function') {
+          const blob = await w.readFile(f, { signal: controller.signal });
+          return blob.type === 'application/pdf' ? blob : new Blob([blob], { type: 'application/pdf' });
+        }
+        return await withRequestDeadline(controller, 60_000, uiText('对账单文件读取超时，请重试'), async signal => {
+          const response = await fetch(w.fileUrl(f), { headers: getAuthHeaders(), credentials: 'include', signal });
+          if (response.status === 401) requestMistAuthRecheck();
+          if (!response.ok) throw new Error(uiText('对账单文件读取失败'));
+          return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
+        });
       },
     }).catch(cause => {
       if (liveRef.current && statementScopeRef.current === boundScope) {
-        toast(uiText(cause instanceof Error ? cause.message : '对账单打开失败'));
+        if (!controller.signal.aborted || (cause instanceof Error && cause.message === uiText('对账单文件读取超时，请重试'))) {
+          toast(uiText(cause instanceof Error ? cause.message : '对账单打开失败'));
+        }
       }
+    }).finally(() => {
+      openAbortRef.current.delete(controller);
+      openingFilesRef.current.delete(fileId);
     });
   };
   return <Card id="mist-customer-statements">

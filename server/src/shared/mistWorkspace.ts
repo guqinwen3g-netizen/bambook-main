@@ -43,6 +43,11 @@ import {normalizeOrderLineSampleGate,type OrderLineSampleGate} from './mistOrder
 import {isActiveReviewEscalation,type MistReviewEscalation,type MistReviewTask} from './mistReview';
 import { getMistReviewTasks } from './mistReviewTasks';
 export { getMistReviewTasks } from './mistReviewTasks';
+
+export const MAX_PERSONAL_CALENDAR_PER_USER = 500;
+export const MAX_CALENDAR_EVENTS = 5000;
+export const MAX_PERSONAL_TASKS_PER_USER = 500;
+export const MAX_PERSONAL_TASKS_GLOBAL = 5000;
 import {DEVELOPMENT_BILLING_LOCK,billingTotals,developmentBillingSettled,developmentSamplesOf,makingFeeBlocker,unbilledDevelopmentCharges,type MistDevBilling} from './mistDevelopmentBilling';
 import {confirmationNeedsForms,developmentVersionSamples,sampleDispatchBlocker,sampleFormBlocker,sampleRef,type MistSampleDispatch,type MistSampleFee,type MistSampleRef} from './mistDevelopmentSamples';
 import {assertOrderLineSource,type OrderLineSource} from './mistOrderSource';
@@ -2082,7 +2087,18 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       find(state.customers,p.customerId,'客户');const id=p.id||context.id();if(p.id){const old=find(state.contacts,id,'联系人');if(old.customerId!==p.customerId)throw new MistCommandError('VALIDATION','联系人不能改到其他客户');}
       const email=text(p.email,'邮箱',false,254);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new MistCommandError('VALIDATION','邮箱格式无效');
       const row:MistContact={id,customerId:p.customerId,name:text(p.name,'姓名',true,120),role:text(p.role,'职务',false,240),email,phone:text(p.phone,'电话',false,80),tone:'accent'};
-      state.contacts=state.contacts.filter(c=>c.id!==id);state.contacts.push(row);event(state,context,'customer',p.customerId,'保存联系人 '+row.name,{view:'crm',id:p.customerId},'general',notificationOwners(state,'customer',p.customerId));result={id,contactId:id};break;
+      state.contacts=state.contacts.filter(c=>c.id!==id);state.contacts.push(row);
+      for(const rel of state.market?.relations||[]){
+        if(rel.customerId!==p.customerId)continue;
+        rel.contacts||=[];
+        const prevIdx=rel.contacts.findIndex(x=>x.id===id);
+        const prev=prevIdx>=0?rel.contacts[prevIdx]:undefined;
+        const nextRelContact={id,name:row.name,role:row.role,email:row.email,phone:row.phone,primary:prev?Boolean(prev.primary):rel.contacts.length===0};
+        if(prevIdx>=0)rel.contacts[prevIdx]=nextRelContact;
+        else rel.contacts.push(nextRelContact);
+        rel.updatedAt=context.now;
+      }
+      event(state,context,'customer',p.customerId,'保存联系人 '+row.name,{view:'crm',id:p.customerId},'general',notificationOwners(state,'customer',p.customerId));result={id,contactId:id};break;
     }
     case 'contact.delete': {
       const c=find(state.contacts,p.id,'联系人');
@@ -2227,6 +2243,10 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const remind=p.remindMinutes===undefined?old?.remindMinutes:p.remindMinutes;if(remind!==undefined&&remind!==0&&(!Number.isInteger(remind)||remind<0||remind>10080))throw new MistCommandError('VALIDATION','提醒时间无效');
       const repeat=p.repeat===undefined?old?.repeat:p.repeat||undefined;const day=date(p.date);
       if(repeat){if(!['week','month'].includes(repeat.every))throw new MistCommandError('VALIDATION','重复方式无效');const until=date(repeat.until);if(until<day)throw new MistCommandError('VALIDATION','重复结束日不能早于开始日期');if(Date.parse(until)-Date.parse(day)>366*86400000)throw new MistCommandError('VALIDATION','重复最长一年');}
+      if(!existing){
+        if(mine&&state.calendar.filter(e=>e.ownerId===mine).length>=MAX_PERSONAL_CALENDAR_PER_USER)throw new MistCommandError('LIMIT_EXCEEDED',`个人日程已达上限（最多 ${MAX_PERSONAL_CALENDAR_PER_USER} 条），请清理过期日程后再试`);
+        if(state.calendar.length>=MAX_CALENDAR_EVENTS)throw new MistCommandError('LIMIT_EXCEEDED',`日程总数已达上限（最多 ${MAX_CALENDAR_EVENTS} 条），请联系管理员清理后再试`);
+      }
       state.calendar=state.calendar.filter(e=>e.id!==id);state.calendar.push({id,title:text(p.title,'日程'),date:day,time:p.time,note:text(p.note,'说明',false),...(nextTarget?{target:nextTarget}:{}),...(mine?{ownerId:mine,owner:mine===old?.ownerId?old.owner:context.actorName}:{}),...(participants?.length?{participants}:{}),...(remind?{remindMinutes:remind}:{}),...(repeat?{repeat:{every:repeat.every,until:repeat.until}}:{})});result={id};break;
     }
     case 'calendar.delete': {
@@ -2267,7 +2287,12 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         const links=crmCalendarTaskLinks(state);for(const e of state.calendar)if(links.get(e.id)?.id===old.id)e.sourceTaskId=old.id;
       }
       if(old){if(old.kind==='personal')old.title=text(p.title,'事项',true,200);old.due=due;old.assigneeIds=assignee.id?[assignee.id]:old.assigneeIds;if(p.note!==undefined){if(note)old.note=note;else delete old.note;}event(state,context,'task',old.id,`调整事项 ${old.title}：${due}${assignee.name?' · '+assignee.name:''}${note?' · '+note:clearingNote?' · 清空备注':''}`);notifyMist(state,context,{title:'指派事项 '+old.title,detail:context.actorName,target:old.target},[assignee.id]);result={id:old.id};}
-      else{const id=context.id();state.tasks.unshift({id,title:text(p.title,'事项',true,200),due,done:false,kind:'personal',target:validatedTarget||{view:'cockpit'},assigneeIds:assignee.id?[assignee.id]:[],...(note?{note}:{})});notifyMist(state,context,{title:'指派事项 '+text(p.title,'事项',true,200),detail:context.actorName,target:validatedTarget||{view:'cockpit'}},[assignee.id]);result={id};}
+      else{
+        const ownerKey=assignee.id||context.actorId||'';
+        if(ownerKey&&state.tasks.filter(t=>t.kind==='personal'&&t.assigneeIds.includes(ownerKey)).length>=MAX_PERSONAL_TASKS_PER_USER)throw new MistCommandError('LIMIT_EXCEEDED',`个人待办已达上限（最多 ${MAX_PERSONAL_TASKS_PER_USER} 条），请清理后再试`);
+        if(state.tasks.filter(t=>t.kind==='personal').length>=MAX_PERSONAL_TASKS_GLOBAL)throw new MistCommandError('LIMIT_EXCEEDED',`个人待办总数已达上限（最多 ${MAX_PERSONAL_TASKS_GLOBAL} 条），请联系管理员清理后再试`);
+        const id=context.id();state.tasks.unshift({id,title:text(p.title,'事项',true,200),due,done:false,kind:'personal',target:validatedTarget||{view:'cockpit'},assigneeIds:assignee.id?[assignee.id]:[],...(note?{note}:{})});notifyMist(state,context,{title:'指派事项 '+text(p.title,'事项',true,200),detail:context.actorName,target:validatedTarget||{view:'cockpit'}},[assignee.id]);result={id};
+      }
       break;
     }
     case 'files.add': {

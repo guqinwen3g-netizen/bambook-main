@@ -20,6 +20,7 @@ import { isServiceSupplier, supplierStatusOn } from './mistSupplierStatus';
 import { mistInvoiceCustomerId, mistInvoiceCustomerName } from './mistOpeningBalance';
 import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
 import { fabricStageBalance, isFabricProcessing } from './mistFabricStage';
+import { netShipmentLineQty, shipmentPhysicalReturnQty } from './mistExportRebate';
 import { sampleLoanRemaining } from './mistWorkspacePure';
 
 export type RiskType = 'credit' | 'compliance' | 'quality' | 'delivery' | 'other';
@@ -356,6 +357,77 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
           since: day,
         });
       }
+    }
+  }
+  // 出口退税申报后发生售后实物退货：未撤回的退税申报对应出运若存在申报后新增的实物退货或未扣减退货，发出严重合规预警。
+  {
+    const shipmentsById = new Map((state.fulfillment?.shipments || []).map(s => [s.id, s]));
+    const customsById = new Map((state.fulfillment?.customs || []).map(c => [c.id, c]));
+    const purchasesById = new Map((state.fulfillment?.purchases || []).map(p => [p.id, p]));
+    const billsById = new Map((state.payables?.bills || []).map(b => [b.id, b]));
+    const returnReceipts = (state.fulfillment as (typeof state.fulfillment & { returnReceipts?: Array<{ id: string; createdAt?: string }> }) | undefined)?.returnReceipts || [];
+    const returnReceiptsById = new Map(returnReceipts.map(r => [r.id, r]));
+    const claimsById = new Map((state.platform?.claims || []).map(c => [c.id, c]));
+    for (const rc of state.exportRebate?.claims || []) {
+      if (rc.state === 'withdrawn') continue;
+      const shipmentId = rc.shipmentId || (rc.customsId ? customsById.get(rc.customsId)?.shipmentId : '') || '';
+      if (!shipmentId) continue;
+      const retInfo = shipmentPhysicalReturnQty(state, shipmentId);
+      if (!(retInfo.returned > 0) && !retInfo.unattributed) continue;
+      const shipment = shipmentsById.get(shipmentId);
+      const hasFiledReturnBaseline = (rc.lines || []).some(l => typeof l.returnedQuantity === 'number' && l.returnedQuantity > 0)
+        || (rc.billAllocations || []).some(a => typeof a.returnedQuantity === 'number' && a.returnedQuantity > 0);
+      let affectedAfterFiling = !hasFiledReturnBaseline || retInfo.unattributed;
+      if (!affectedAfterFiling && shipment) {
+        const allocations = rc.billAllocations?.length ? rc.billAllocations : rc.lines;
+        for (const alloc of allocations || []) {
+          if (typeof alloc.allocatedQuantity !== 'number' || !Number.isFinite(alloc.allocatedQuantity) || !(alloc.allocatedQuantity > 0)) continue;
+          const bill = billsById.get(alloc.billId);
+          if (!bill) continue;
+          const coveredLineIds = [...new Set(
+            (bill.lines || [])
+              .map(bl => purchasesById.get(bl.purchaseId)?.lineId)
+              .filter((lid): lid is string => Boolean(lid) && shipment.lines.some(sl => sl.lineId === lid)),
+          )];
+          if (!coveredLineIds.length) continue;
+          const currentNet = r4(coveredLineIds.reduce((sum, lid) => sum + netShipmentLineQty(state, shipment, lid), 0));
+          if (currentNet + 1e-6 < alloc.allocatedQuantity) {
+            affectedAfterFiling = true;
+            break;
+          }
+        }
+      }
+      if (!affectedAfterFiling && rc.createdAt) {
+        for (const goods of state.platform?.claimGoods || []) {
+          if (goods.source?.shipmentId !== shipmentId) continue;
+          const claim = claimsById.get(goods.claimId);
+          if (claim?.state === 'Cancelled') continue;
+          const disp = claim?.dispositions.find(d => d.id === goods.dispositionId);
+          if (disp && (disp.state === 'Cancelled' || disp.state === 'rejected')) continue;
+          const isExportReturn = disp ? (disp.kind === 'ReturnRefund' || disp.kind === 'Replace') : goods.destination !== 'Repair';
+          if (!isExportReturn) continue;
+          const receiptAt = goods.returnReceiptId ? returnReceiptsById.get(goods.returnReceiptId)?.createdAt : '';
+          const returnAt = receiptAt || disp?.decidedAt || '';
+          if (returnAt && returnAt > rc.createdAt) {
+            affectedAfterFiling = true;
+            break;
+          }
+        }
+      }
+      if (!affectedAfterFiling) continue;
+      const anchorOrder = (rc.orderIds || []).map(id => ordersById.get(id)).find(Boolean)
+        || (shipment?.lines || []).map(l => ordersById.get(l.orderId)).find(Boolean);
+      if (!anchorOrder) continue;
+      out.push({
+        key: 'rebate-post-return:' + rc.id,
+        type: 'compliance',
+        level: 'critical',
+        title: `出口退税 ${rc.code} 关联出运已发生售后退货`,
+        basis: `出运 ${rc.shipmentCode || shipment?.code || shipmentId} 存在售后实物退货（累计退货 ${retInfo.returned}${retInfo.unattributed ? '，含未归属明细' : ''}），可能影响已申报退税 ${rc.code}，请财务核对并撤回或更正退税申报。`,
+        source: { kind: 'order', id: anchorOrder.id, label: `${anchorOrder.code} · ${anchorOrder.customer}` },
+        orderId: anchorOrder.id,
+        since: rc.filedAt || day,
+      });
     }
   }
   out.push(...letterOfCreditSignals(state, day));

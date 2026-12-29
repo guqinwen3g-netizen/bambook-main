@@ -1228,13 +1228,22 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const revoked = revokeAllSessions({});
     try {
       await options.prisma.$transaction(async (tx: any) => {
-        if (companyId && typeof tx.$queryRaw === 'function') {
-          // 使用 FOR NO KEY UPDATE 避免与 AuditLog_companyId_fkey 的 FOR KEY SHARE 产生 AB-BA 40P01 死锁。
-          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
-        }
         if (typeof tx.$queryRaw === 'function') {
+          // 严格遵守全局锁序 Company → Department → Team → UserAccount（均用 FOR NO KEY UPDATE），消除 AB-BA 40P01 死锁。
+          if (companyId) {
+            await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+            await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid AND "headId" = ${id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+            await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${id} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE`;
+          } else {
+            await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "headId" = ${id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+            await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+          }
           await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
         }
+        const lockedTarget = typeof tx.userAccount?.findUnique === 'function'
+          ? await tx.userAccount.findUnique({ where: { id }, select: { email: true } })
+          : null;
+        const lockedEmail = typeof lockedTarget?.email === 'string' ? lockedTarget.email : null;
         await assertNotSuperAdminTargetInTx(tx, req, id);
         // 公司最后管理员 / 总经理保护：锁定 Company 行后再计数，防并发抹除最后一位总经理或管理员账号
         if (companyId) {
@@ -1364,8 +1373,16 @@ export function createAdminRouter(options: AdminRouterOptions) {
             deletedAt: deletionStamp(),
           },
         });
-        if (target.email && typeof tx.userVerificationCode?.deleteMany === 'function') {
-          await tx.userVerificationCode.deleteMany({ where: { email: target.email.toLowerCase() } });
+        if (typeof tx.userVerificationCode?.deleteMany === 'function') {
+          const emailsToClean = [...new Set([target.email, lockedEmail].map(v => (typeof v === 'string' ? v.trim().toLowerCase() : '')).filter(Boolean))];
+          await tx.userVerificationCode.deleteMany({
+            where: {
+              OR: [
+                { id: { in: [`access:invite:${id}`, `access:recovery:${id}`] } },
+                ...(emailsToClean.length ? [{ email: { in: emailsToClean } }] : []),
+              ],
+            },
+          });
         }
         if (companyId && typeof tx.companyMember?.updateMany === 'function') {
           await tx.companyMember.updateMany({ where: { companyId, userId: id }, data: { status: 'left' } });

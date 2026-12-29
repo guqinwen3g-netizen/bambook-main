@@ -1030,10 +1030,17 @@ describe('Wave 1 supply chain & QC hardening',()=>{
 
   // Merged group [p1 rejected+cancelled, p2 pending, p3 pending] uses active primary (p2) so it stays pending
   const g1=purchase(f),g2=purchase(f),g3=purchase(f);
-  for(const id of [g1,g2,g3]){
+  const baseLine=f.root.orderLines[0],baseSnapLine=f.root.orders[0].governance!.approvedSnapshot!.lines[0];
+  [g1,g2,g3].forEach((id,idx)=>{
    const item=f.root.fulfillment.purchases.find(p=>p.id===id)!;
    item.groupId='grp-r2';item.groupCode='PO-GRP-R2';
-  }
+   if(idx>0){
+    const extraLineId=`${baseLine.id}-grp-r2-${idx}`;
+    f.root.orderLines.push({...baseLine,id:extraLineId});
+    f.root.orders[0].governance!.approvedSnapshot!.lines.push({...baseSnapLine,id:extraLineId});
+    item.lineId=extraLineId;
+   }
+  });
   f.run({type:'fulfillment.procurement.submit',payload:{id:g1}});
   const p1=f.root.fulfillment.purchases.find(p=>p.id===g1)!;
   p1.state='cancelled';
