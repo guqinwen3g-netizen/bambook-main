@@ -433,10 +433,10 @@ export function isSensitiveActionTarget(step: AiGuideStep, el?: HTMLElement | nu
 }
 
 const UNSUPPORTED_INPUT_TYPES = new Set(['hidden', 'file', 'password']);
-const PASSWORD_SEMANTIC_EN_RE = /(?:^|\s)(?:api\s*keys?|secret|password|passwd|passphrase|pwd)(?:\s|$)/i;
+const PASSWORD_SEMANTIC_EN_RE = /(?:^|\s)(?:api\s*keys?|secret|password|passwd|passphrase|pwd|bank\s*account|account\s*no|account\s*number|iban|swift|bic|routing\s*no|routing\s*number|tax\s*id|tax\s*(?:registration\s*)?(?:no|number)|tin|card\s*no|card\s*number|credit\s*card)(?:\s|$)/i;
 const PASSWORD_TOKEN_EN_RE = /(?:^|\s)token(?:\s|$)/i;
 const NON_SECRET_TOKEN_EN_RE = /\btoken\s*(?:count|usage|limit|quota|budget|cost|price|size|length|len|rate|num|number|ttl|expir\w*|type|format)\b/i;
-const PASSWORD_SEMANTIC_ZH_RE = /(?:密码|口令|密钥|授权码|凭据)/;
+const PASSWORD_SEMANTIC_ZH_RE = /(?:密码|口令|密钥|授权码|凭据|银行账号|收款账号|付款账号|开户账号|卡号|税号|税务登记|统一社会信用代码)/;
 
 function isSecretLikeInputText(raw: string | null | undefined): boolean {
   if (!raw) return false;
@@ -451,16 +451,25 @@ function isSecretLikeInputText(raw: string | null | undefined): boolean {
 }
 
 function isUnsupportedInputControl(el: Element): boolean {
-  if (el.tagName.toLowerCase() !== 'input') return false;
-  const type = ((el as HTMLInputElement).type || el.getAttribute('type') || '').toLowerCase();
-  if (UNSUPPORTED_INPUT_TYPES.has(type)) return true;
+  const tag = el.tagName.toLowerCase();
+  if (tag !== 'input' && tag !== 'textarea') return false;
+  if (tag === 'input') {
+    const type = ((el as HTMLInputElement).type || el.getAttribute('type') || '').toLowerCase();
+    if (UNSUPPORTED_INPUT_TYPES.has(type)) return true;
+    // 原生 checkbox/radio 为开关控件而非密钥文本框，其敏感拦截由 wouldClickToggle + confirm_gate 及 setReactControlValue 单独处理
+    if (type === 'checkbox' || type === 'radio') return false;
+  }
   if (el.getAttribute('data-password-input') === 'true') return true;
+  if (el.getAttribute('data-ai-sensitive') === 'true' || Boolean(el.closest?.('[data-ai-sensitive="true"]'))) {
+    return true;
+  }
   const autoComplete = (el.getAttribute('autocomplete') ?? '').toLowerCase();
   if (autoComplete.includes('password') || autoComplete.includes('one-time-code')) return true;
   if (
     isSecretLikeInputText(el.getAttribute('name'))
     || isSecretLikeInputText(el.getAttribute('id'))
     || isSecretLikeInputText(el.getAttribute('aria-label'))
+    || isSecretLikeInputText(el.getAttribute('data-profile-field'))
   ) {
     return true;
   }
@@ -472,11 +481,11 @@ function isUnsupportedInputControl(el: Element): boolean {
 
 function findNativeControl(el: HTMLElement): HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null {
   const tag = el.tagName.toLowerCase();
-  if (tag === 'input') {
-    return isUnsupportedInputControl(el) ? null : (el as HTMLInputElement);
+  if (tag === 'input' || tag === 'textarea') {
+    return isUnsupportedInputControl(el) ? null : (el as HTMLInputElement | HTMLTextAreaElement);
   }
-  if (tag === 'textarea' || tag === 'select') {
-    return el as HTMLTextAreaElement | HTMLSelectElement;
+  if (tag === 'select') {
+    return el as HTMLSelectElement;
   }
   const inner = el.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
     'input:not([type="hidden"]):not([type="file"]):not([type="password"]):not([data-password-input="true"]), textarea, select',
@@ -1323,6 +1332,13 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
   if (radioGroup) {
     const match = matchRadioGroupOption(radioGroup, value);
     if (match.kind !== 'matched') return false;
+    const alreadyChecked = (match.item instanceof HTMLInputElement && match.item.checked)
+      || match.item.getAttribute('aria-checked') === 'true'
+      || match.item.getAttribute('data-state') === 'checked'
+      || match.item.getAttribute('data-checked') === 'true';
+    if (!alreadyChecked && (isExplicitlySensitiveElement(el) || isExplicitlySensitiveElement(radioGroup) || isExplicitlySensitiveElement(match.item))) {
+      return false;
+    }
     return applyRadioOptionElement(match.item);
   }
   const control = findNativeControl(el);
@@ -1330,11 +1346,14 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
     // 兼容自定义 button[role="switch"] / [role="checkbox"]：仅当当前状态与目标不同时点击，避免反向误关
     const roleToggle = findRoleToggleControl(el);
     if (roleToggle) {
+      if (wouldClickToggle(roleToggle, value) && (isExplicitlySensitiveElement(el) || isExplicitlySensitiveElement(roleToggle))) {
+        return false;
+      }
       return applyRoleToggleValue(roleToggle, value);
     }
     // 兼容无原生 input 的自定义 combobox 或 <Dropdown aria-haspopup="menu">：尝试展开并按智能同义词唯一匹配点击 option
     if (el.getAttribute('role') === 'combobox' || el.getAttribute('aria-haspopup') === 'menu') {
-      if (isControlUnavailable(el)) return false;
+      if (isControlUnavailable(el) || isExplicitlySensitiveElement(el)) return false;
       el.focus?.();
       el.click();
       const options = findComboboxOptions(el);
@@ -1367,6 +1386,7 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
       if (desired === null) return false;
       // 已处于目标勾选状态时绝不重复点击，防止反向误关
       if (control.checked === desired) return true;
+      if (isExplicitlySensitiveElement(el) || isExplicitlySensitiveElement(control)) return false;
       control.click();
       return true;
     }
@@ -1375,6 +1395,7 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
       if (desired === null) return false;
       if (control.checked === desired) return true;
       if (!desired) return false;
+      if (isExplicitlySensitiveElement(el) || isExplicitlySensitiveElement(control)) return false;
       control.click();
       return true;
     }
@@ -1450,6 +1471,7 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
   }
 
   if (control instanceof HTMLSelectElement) {
+    if (isExplicitlySensitiveElement(el) || isExplicitlySensitiveElement(control)) return false;
     const hasCustom = Array.from(control.options).some(isCustomSelectOption);
     const candidates = buildNativeSelectCandidates(control);
     const match = resolveSelectOptionMatch(candidates, value, hasCustom ? 'strict' : 'fuzzy');
@@ -2366,7 +2388,7 @@ export class UiAgentExecutor {
     | { outcome: 'selected' | 'filled' | 'cancelled' | 'failed' }
     | { outcome: 'ambiguous' | 'unmatched'; suggestions: string[] }
   > {
-    if (isControlUnavailable(el)) return { outcome: 'failed' };
+    if (isControlUnavailable(el) || isUnsupportedInputControl(el) || isExplicitlySensitiveElement(el)) return { outcome: 'failed' };
     const isExplicitStrict = el.dataset.strict === 'true'
       || el.getAttribute('data-ai-strict') === 'true';
     const isFreeText = !isExplicitStrict && (
@@ -3537,7 +3559,7 @@ export class UiAgentExecutor {
               const customField = optionHost?.querySelector<HTMLInputElement | HTMLTextAreaElement>(
                 'input:not([type="hidden"]):not([type="file"]):not([type="password"]), textarea',
               ) ?? null;
-              if (customField && !isControlUnavailable(customField)) {
+              if (customField && !isControlUnavailable(customField) && !isUnsupportedInputControl(customField)) {
                 const customOk = await this.typeTextVisibly(customField, rawTargetValue, token);
                 if (this.isCancelled(token)) return;
                 if (customOk) {
@@ -3572,6 +3594,7 @@ export class UiAgentExecutor {
           if (
             isExplicitlySensitiveElement(el)
             || isExplicitlySensitiveElement(comboboxInput)
+            || isUnsupportedInputControl(comboboxInput)
             || step.requiresConfirm
             || step.action === 'confirm_gate'
           ) {

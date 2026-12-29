@@ -107,7 +107,7 @@ describe('Wave F2 frontend resilience, mobile, a11y, IME & i18n guards', () => {
     expect(getByTestId(el1, 'quote-date').textContent).toBe('none');
     unmount();
 
-    const payload = { latest: { date: '2026-12-28', currencies: { USD: { settlementBuy: 7.12, publishedAt: '2026-12-28T09:00:00+08:00' } } } };
+    const payload = { latest: { date: '2026-12-28', fx: [], currencies: { USD: { settlementBuy: 7.12, publishedAt: '2026-12-28T09:00:00+08:00' } } } };
     fetchMock.mockResolvedValueOnce(new Response(JSON.stringify(payload), { status: 200, headers: { 'Content-Type': 'application/json' } }));
 
     const el2 = mount(<Probe />);
@@ -115,7 +115,7 @@ describe('Wave F2 frontend resilience, mobile, a11y, IME & i18n guards', () => {
     unmount();
 
     window.dispatchEvent(new CustomEvent('bambook:mist:session-cleared'));
-    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ latest: { date: '2026-12-29', currencies: {} } }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
+    fetchMock.mockResolvedValueOnce(new Response(JSON.stringify({ latest: { date: '2026-12-29', fx: [], currencies: {} } }), { status: 200, headers: { 'Content-Type': 'application/json' } }));
 
     const el3 = mount(<Probe />);
     await waitFor(() => expect(getByTestId(el3, 'quote-date').textContent).toBe('2026-12-29'));

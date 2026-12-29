@@ -2154,6 +2154,22 @@ export function applyFulfillmentSampleMove(
     const sendPurpose = p.kind === 'send' ? sampleSendPurpose(p.sendPurpose, s) : undefined;
     if (sendPurpose) { const blocker = sampleSendBlocker(root, s, sendPurpose, note, p.sendPurpose !== undefined); if (blocker) fail(blocker, 'PRECONDITION'); }
     if (!['return', 'scrap', 'returnFactory'].includes(p.kind) && f.sampleMovements.length >= 50000) fail('样品流转记录已达上限（最多 50000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+    const shipping = p.kind === 'send' ? (() => {
+        const trackingNo = p.trackingNo !== undefined && p.trackingNo !== null ? text(p.trackingNo, '运单号', false) : '';
+        const carrier = p.carrier !== undefined && p.carrier !== null ? text(p.carrier, '快递公司', false) : '';
+        const destination = p.destination !== undefined && p.destination !== null ? text(p.destination, '寄送去向', false) : '';
+        return { ...(trackingNo ? { trackingNo } : {}), ...(carrier ? { carrier } : {}), ...(destination ? { destination } : {}) };
+    })() : {};
+    let fee: SampleMovement['fee'];
+    if (p.kind === 'send' && p.fee && p.fee.amount !== undefined && p.fee.amount !== null && p.fee.amount !== 0) {
+        const amount = positiveMoney(p.fee.amount, '寄样费'), currency = text(p.fee.currency, '寄样费币种').toUpperCase();
+        if (!/^[A-Z]{3}$/.test(currency)) fail('寄样费币种须为三位英文字母');
+        fee = { amount, currency };
+    }
+    if (fee && s.source.kind === 'orderLine') {
+        const existingExpenses = (root as MistState & { orderCosts?: { expenses?: unknown[] } }).orderCosts?.expenses || [];
+        if (existingExpenses.length >= 20000) fail('订单费用台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+    }
     const id = ctx.id();
     const commercialLoan = p.kind === 'lend' ? openCommercialSampleLoan(root as MistState, s, id, quantity, p.commercialSources, sourcePosition(s, p.sourceLocation).location, ctx) : undefined;
     if (p.kind === 'return' && loan) returnCommercialSampleLoan(root as MistState, s, loan, quantity, location, id, ctx);
@@ -2164,13 +2180,6 @@ export function applyFulfillmentSampleMove(
         if (p.kind === 'move') quantity = position.available;
         sourceLocation = removeAtPosition(s, quantity, position.location);
         if (p.kind === 'move') addAtPosition(s, quantity, location);
-    }
-    const shipping = p.kind === 'send' ? { ...(p.trackingNo?.trim() ? { trackingNo: text(p.trackingNo, '运单号', false) } : {}), ...(p.carrier?.trim() ? { carrier: text(p.carrier, '快递公司', false) } : {}), ...(p.destination?.trim() ? { destination: text(p.destination, '寄送去向', false) } : {}) } : {};
-    let fee: SampleMovement['fee'];
-    if (p.kind === 'send' && p.fee && p.fee.amount !== undefined && p.fee.amount !== null && p.fee.amount !== 0) {
-        const amount = positiveMoney(p.fee.amount, '寄样费'), currency = text(p.fee.currency, '寄样费币种').toUpperCase();
-        if (!/^[A-Z]{3}$/.test(currency)) fail('寄样费币种须为三位英文字母');
-        fee = { amount, currency };
     }
     const borrowers = options?.externalBorrower ? [] : borrower ? [borrower] : (ctx.members || (ctx.actorId ? [{ id: ctx.actorId, name: ctx.actorName, active: true }] : [])).filter(member => member.active && member.name === person);
     f.sampleMovements.push({ id, sampleId: s.id, kind: p.kind, quantity, person, location, note, at: ctx.now, actor: ctx.actorName, ...shipping, ...(p.kind === 'lend' ? { borrowerId: borrowers.length === 1 ? borrowers[0].id : '' } : {}), ...(fee ? { fee } : {}), ...(sourceLocation === undefined ? {} : { sourceLocation }), ...(loan ? { loanId: loan.id } : {}), ...(expectedReturn ? { expectedReturn } : {}), ...(sendPurpose ? { sendPurpose } : {}), ...(commercialLoan ? { commercialLoan } : {}) });
@@ -2513,7 +2522,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (fabricDevelopment && measurements.length) fail('面料开发不套成衣尺寸公差，请填写面料实测');
             if (t.domain !== 'fabric' && fabricMeasurements.length) fail('本类QC不接收面料实测');
             const fileIds = files(root, p.fileIds);
-            if (t.source.kind === 'version') {
+            const versionTarget = t.source.kind === 'version' ? (() => {
                 const v = get(root.versions, t.source.versionId, '版本');
                 if (minorVersions(root, v).length)
                     fail(`本版已有小版本 ${minorVersions(root, v).map(x => x.label).join('、')} 沿用当前 QC 结论，不能改写`, 'PRECONDITION');
@@ -2522,26 +2531,16 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const activeVersionSampleTasks = f.qcTasks.filter(task => task.kind === 'sample' && task.source.kind === 'version' && task.source.versionId === v.id);
                 if (v.qc?.result === 'reject' && (t.reportIds.length > 0 || activeVersionSampleTasks.length <= 1))
                     fail('本版 QC 不通过；成衣请先选择整改复检后再提交复检，面料请重新打样或放弃本版', 'PRECONDITION');
-                if (v.qc) v.qcHistory = [...(v.qcHistory || []), v.qc];
-                v.qc = { result: p.result, reviewer: ctx.actorName, reviewedAt, report, opinion, measurements, ...(fabricMeasurements.length ? { fabricMeasurements: structuredClone(fabricMeasurements) } : {}) };
                 const d = get(root.devs, t.source.devId, '开发案');
-                if (d.currentVersionId === v.id) {
-                    d.stage = p.result === 'reject' ? 2 : 3;
-                    d.state = p.result === 'reject' ? 'QC 不通过' : p.result === 'conditional' ? '有保留通过 · 待确认' : '待需求方确认';
-                    d.tone = p.result === 'reject' ? 'bad' : 'accent';
-                    d.updatedAt = ctx.now;
-                }
-            }
-            const needsResume = t.state === 'blocked' || t.state === 'awaiting_business', previous = t.reportIds.at(-1), id = ctx.id();
-            archiveQcBusiness(root,t,ctx,'new_report');
-            delete t.businessConfirmation;
-            delete t.businessContinued;
+                return { v, d };
+            })() : null;
             let sizeChecks: NonNullable<FulfillmentQcReport['sizeChecks']> = [];
             const shippingSet=t.sampleId?f.samples.find(sample=>sample.id===t.sampleId)?.sizeQuantities:undefined;
             if ((t.kind === 'production'||shippingSet) && t.source.kind === 'orderLine') {
                 const fact = productionFact(root, t.source.productionId!), sizes = shippingSet||(fact.completion?.sizeQuantities.length ? fact.completion.sizeQuantities : fact.sizes);
                 if (t.domain === 'garment' && !sizes.length) fail('生产QC须先有准确生产尺码');
                 if (t.domain === 'garment' && (!Array.isArray(p.sizeChecks) || !p.sizeChecks.length)) fail('请记录本次实际检查尺码');
+                if (p.sizeChecks !== undefined && !Array.isArray(p.sizeChecks)) fail('尺码检查明细格式无效');
                 if (Array.isArray(p.sizeChecks) && p.sizeChecks.length > 200) fail('尺码检查明细最多 200 项');
                 sizeChecks = (p.sizeChecks || []).map((check: any) => {
                     if (!check || typeof check !== 'object' || Array.isArray(check)) fail('尺码检查明细格式无效');
@@ -2565,6 +2564,21 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const fabricInspection = p.fabricInspection === undefined ? undefined : (() => { const row = normalizeFabricInspection(p.fabricInspection); const outcome = fabricOutcome(row); assertConclusionMatches(p.result, outcome); return { ...row, outcome }; })();
             const garmentChecks = p.garmentChecks === undefined ? undefined : normalizeGarmentChecks(p.garmentChecks);
             if (garmentChecks && (garmentChecks.packaging === 'fail' || garmentChecks.labelling === 'fail' || garmentChecks.needleDetection === 'fail') && p.result !== 'reject') fail('包装、标牌或检针存在不通过项时，总结论必须选择不通过');
+            if (versionTarget) {
+                const { v, d } = versionTarget;
+                if (v.qc) v.qcHistory = [...(v.qcHistory || []), v.qc];
+                v.qc = { result: p.result, reviewer: ctx.actorName, reviewedAt, report, opinion, measurements, ...(fabricMeasurements.length ? { fabricMeasurements: structuredClone(fabricMeasurements) } : {}) };
+                if (d.currentVersionId === v.id) {
+                    d.stage = p.result === 'reject' ? 2 : 3;
+                    d.state = p.result === 'reject' ? 'QC 不通过' : p.result === 'conditional' ? '有保留通过 · 待确认' : '待需求方确认';
+                    d.tone = p.result === 'reject' ? 'bad' : 'accent';
+                    d.updatedAt = ctx.now;
+                }
+            }
+            const needsResume = t.state === 'blocked' || t.state === 'awaiting_business', previous = t.reportIds.at(-1), id = ctx.id();
+            archiveQcBusiness(root,t,ctx,'new_report');
+            delete t.businessConfirmation;
+            delete t.businessContinued;
             f.qcReports.push({ ...(aql ? { aql } : {}), ...(fabricInspection ? { fabricInspection } : {}), ...(garmentChecks ? { garmentChecks } : {}), id, taskId: t.id, location, result: p.result, report, opinion, measurements, ...(fabricMeasurements.length ? { fabricMeasurements } : {}), fileIds, reviewer: ctx.actorName, reviewedAt, scopeRevision: scopeRevision(root, t), sizeChecks, ...(previous ? { previousReportId: previous } : {}) });
             t.reportIds.push(id);
             t.state = p.result === 'reject' ? 'blocked'
@@ -4038,10 +4052,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const sentAt = instant(p.at, ctx, '对客发送时间');
             if (s.documentsSentAt && Date.parse(sentAt) < Date.parse(s.documentsSentAt))
                 fail('再次登记对客发送时间不得早于已登记发送时间');
-            s.documentsSentAt = sentAt;
             const channel = text(p.channel || '', '发送方式', false);
             const recipient = text(p.recipient || '', '接收人', false);
             const evidence = text(p.evidence || '', '发送依据', false);
+            if ((s.documentDispatches?.length || 0) >= 500) fail('单据对客发送记录已达上限（最多 500 条），请联系管理员处理', 'LIMIT_EXCEEDED');
+            s.documentsSentAt = sentAt;
             s.documentDispatches ||= [];
             s.documentDispatches.push({ id: ctx.id(), at: sentAt, actor: ctx.actorName, documentIds: documents.map(document => document.id), ...(channel ? { channel } : {}), ...(recipient ? { recipient } : {}), ...(evidence ? { evidence } : {}) });
             const extra = [channel, recipient, evidence].filter(Boolean).join(' · ');

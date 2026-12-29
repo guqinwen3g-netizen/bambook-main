@@ -289,7 +289,7 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     return <Field key={f.key} label={uiText(f.label)} hint={uiText(problem?.key === f.key ? undefined : f.hint)} error={problem?.key === f.key ? problem.message : undefined}>
       {f.key === 'defaultCurrency'
         ? <div data-profile-field={f.key}><OptionInput ariaLabel={f.label} strict options={CURRENCIES} value={values[f.key]} disabled={locked} onChange={value => edit(f.key, value)} /></div>
-        : <TextInput data-profile-field={f.key} aria-label={uiText(f.label)} type={f.type} value={values[f.key]} disabled={locked} data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText(f.label) : undefined} className={f.key === 'swift' || f.key === 'bankAccount' ? 'mist-mono' : undefined} onChange={event => edit(f.key, event.target.value)} />}
+        : <TextInput data-profile-field={f.key} data-ai-sensitive={f.key === 'taxId' || f.key === 'bankAccount' || f.key === 'swift' ? 'true' : undefined} aria-label={uiText(f.label)} type={f.type} value={values[f.key]} disabled={locked} data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText(f.label) : undefined} className={f.key === 'swift' || f.key === 'bankAccount' ? 'mist-mono' : undefined} onChange={event => edit(f.key, event.target.value)} />}
     </Field>;
   };
   const notices = empty || !stored?.legalName?.trim() || (problem && !problem.key);

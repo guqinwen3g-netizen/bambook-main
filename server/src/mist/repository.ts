@@ -2264,10 +2264,13 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
       }
     }
     if (command.type === 'rebate.claim.reverseReceipt') {
-      keys.push(['k:bankAccounts'], ['k:receipts'], ['k:periodCloses']);
+      keys.push(['k:periodCloses']);
+      const entryId = typeof p.entryId === 'string' ? p.entryId : '';
       for (const entry of cl?.receipts || []) {
-        if (!p.receiptEntryId || entry.id === p.receiptEntryId) {
+        if (!entryId || entry.id === entryId) {
           keys.push(...receiptUsageReadKeys(state, entry.receiptId));
+          const rec = (state.receipts || []).find(r => r.id === entry.receiptId);
+          if (rec?.accountId) keys.push(['k:bankAccounts', 'i:' + rec.accountId]);
         }
       }
     }

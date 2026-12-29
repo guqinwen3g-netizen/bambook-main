@@ -24,7 +24,7 @@ describe('Mist account version delivery', () => {
     const fetchVersion = vi.fn(async () => new Response(JSON.stringify(version), { status: 200 }));
     for (const [baseUrl, expected] of [['/', 'https://example.invalid/mist-version.json'], ['/bambook/api/app/', 'https://example.invalid/bambook/api/app/mist-version.json'], ['./', 'https://example.invalid/bambook/api/app/mist-version.json']]) {
       await expect(loadMistVersion({ href: 'https://example.invalid/bambook/api/app/index.html?view=cockpit', baseUrl, embeddedVersion: null, fetchVersion })).resolves.toEqual(version);
-      expect(fetchVersion).toHaveBeenLastCalledWith(expected, { cache: 'no-store' });
+      expect(fetchVersion).toHaveBeenLastCalledWith(expected, expect.objectContaining({ cache: 'no-store', signal: expect.any(AbortSignal) }));
     }
   });
 

@@ -675,6 +675,18 @@ export function AssistantPage() {
     try { await w.downloadTaskAttachment(task.id, file); }
     catch (problem) { if (live.current === scope) toast(problem instanceof Error ? problem.message : uiText('附件读取失败'), 'bad'); }
   };
+  const raceAbort = <T,>(promise: Promise<T>, signal: AbortSignal): Promise<T> => new Promise<T>((resolve, reject) => {
+    if (signal.aborted) {
+      reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      return;
+    }
+    const onAbort = () => reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      v => { signal.removeEventListener('abort', onAbort); resolve(v); },
+      e => { signal.removeEventListener('abort', onAbort); reject(e); },
+    );
+  });
   const request = async (path: string, init: RequestInit = {}, timeoutMs = 15_000) => {
     const ctrl = new AbortController();
     let timedOut = false;
@@ -686,11 +698,17 @@ export function AssistantPage() {
     }
     const timer = window.setTimeout(() => { timedOut = true; ctrl.abort(); }, timeoutMs);
     try {
-      const result = await fetch(path, { ...init, signal: ctrl.signal, headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' });
+      const result = await raceAbort(
+        fetch(path, { ...init, signal: ctrl.signal, headers: { ...getAuthHeaders(), 'X-Bambook-Locale': interfaceLocale(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }),
+        ctrl.signal,
+      );
       if (result.status === 401 && !ctrl.signal.aborted && !external?.aborted) requestMistAuthRecheck();
-      const body = await result.json().catch(() => null);
-      if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成');
-      if (!body) throw new Error('助手没有返回可核对的结果');
+      const body = await raceAbort(result.json(), ctrl.signal).catch(err => {
+        if (timedOut || ctrl.signal.aborted) throw err;
+        return null;
+      });
+      if (!result.ok) throw new Error(body && typeof body === 'object' ? ((body as { error?: { message?: string }; message?: string }).error?.message ?? (body as { message?: string }).message ?? '助手请求未完成') : '助手请求未完成');
+      if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('助手没有返回可核对的结果');
       return body;
     } catch (err) {
       if (timedOut) throw new Error(uiText('请求响应超时，请稍后重试'));
@@ -1040,7 +1058,7 @@ export function AssistantPage() {
           });
         }
       } else {
-        const result = await res.json().catch(bodyErr => {
+        const result = await raceAbort(res.json(), controller.signal).catch(bodyErr => {
           if (headerTimedOut) throw new Error(uiText('请求响应超时，请稍后重试'));
           if (controller.signal.aborted) throw bodyErr;
           return null;

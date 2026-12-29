@@ -250,6 +250,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       if (deadline > due) fail('报价截止日不能晚于需求交期');
       const note = [quantity !== r.quantity && `数量 ${r.quantity} → ${quantity}`, due !== r.due && `交期 ${r.due} → ${due}`, deadline !== r.deadline && `截止 ${r.deadline} → ${deadline}`].filter(Boolean).join('；');
       if (!note) fail('需求没有变化');
+      if ((r.changes?.length || 0) >= 200) fail('询价变更记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
       r.quantity = quantity; r.due = due; r.deadline = deadline;
       (r.changes ||= []).push({ kind: 'edit', note: `${note}：${reason}`, at: c.now, actor: c.actorName });
       event(root, c, r, `修改询价需求：${note}（${reason}）`);
@@ -281,6 +282,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       if (deadline > due) fail('报价截止日不能晚于需求交期');
       assertRfqSourceOpen(root, r);
       const dueNote = due !== r.due ? `；交期 ${r.due} → ${due}` : '';
+      if ((r.changes?.length || 0) >= 200) fail('询价变更记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
       (r.changes ||= []).push({ kind: 'reopen', note: `${reason}${dueNote}（原取消原因：${r.cancelled?.reason || ''}）`, at: c.now, actor: c.actorName });
       delete r.cancelled; r.state = 'open'; r.deadline = deadline; r.due = due;
       event(root, c, r, `重开询价：${reason}${dueNote}`);

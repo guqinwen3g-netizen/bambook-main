@@ -189,6 +189,7 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
         if (!hasApprovedOrder) fail('关联订单须存在至少一笔有效且已批准的订单，才能标记为已下单', 'PRECONDITION');
       }
       if (stage === 'quoting' && !row.quotationIds.length && !note) fail('请关联报价，或说明报价依据');
+      if (stage !== 'won' && stage !== 'lost' && row.history.length >= 500) fail('商机阶段记录已达上限（最多 500 条），请推进成交或结束商机', 'LIMIT_EXCEEDED');
       row.history.push({ at: context.now, actor: context.actorName, from: row.stage, to: stage, note }); row.stage = stage; if (stage === 'lost') row.lossReason = note; row.updatedAt = context.now;
       log(root, context, row.customerId, `商机 ${row.title} 推进到${CRM_STAGE_LABEL[stage]}`, { kind: 'opportunity', id: row.id }); return { id: row.id };
     }
@@ -218,6 +219,7 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
       if (row.stage !== 'won' && row.stage !== 'lost') fail('商机未结束，无需重开', 'PRECONDITION');
       if (!['intent', 'sampling', 'quoting'].includes(stage)) fail('请选择重开后的阶段');
       const note = text(command.payload.note, '重开原因', true, 1000);
+      if (row.history.length >= 500) fail('商机阶段记录已达上限（最多 500 条），请新建商机', 'LIMIT_EXCEEDED');
       row.history.push({ at: context.now, actor: context.actorName, from: row.stage, to: stage, note: '重开：' + note }); row.stage = stage; row.lossReason = ''; row.updatedAt = context.now;
       log(root, context, row.customerId, `重开商机 ${row.title}：${note}`, { kind: 'opportunity', id: row.id }); return { id: row.id };
     }

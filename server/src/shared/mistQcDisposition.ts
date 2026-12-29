@@ -155,6 +155,7 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     }
     row.purchaseId = purchase!.id; row.purchaseCode = purchase!.code; row.amount = amount; row.currency = purchase!.currency;
   }
+  if ((task.dispositions?.length || 0) >= 200) fail('本 QC 任务不合格处置记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
   (task.dispositions ||= []).push(row);
   const label = QC_DISPOSITION_LABEL[p.kind];
   root.events.unshift({ id: context.id(), entityType: 'qc', entityId: task.id, actor: context.actorName, at: context.now,

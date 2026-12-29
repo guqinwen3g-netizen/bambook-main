@@ -11,7 +11,7 @@ import { useNav } from '../../nav';
 import { businessNow, safeBusinessDate } from '../../runtime/businessClock';
 import { PRODUCT_SPEC_FIELDS, type MarketProduct, type MarketQuotation, type MarketState } from '../../../../../server/src/shared/mistMarket';
 import type { MistCommand } from '../../../../../server/src/shared/mistWorkspace';
-import { supplierBusinessDay, supplierStatusOn } from '../../../../../server/src/shared/mistSupplierStatus';
+import { productionSupplierUnavailableReason, supplierBusinessDay, supplierStatusOn } from '../../../../../server/src/shared/mistSupplierStatus';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './useUnsavedGuard';
@@ -275,7 +275,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     const snap = revLock.capture();
     return { title: src ? `更新 ${name(src.supplierId)} 报价` : '添加供应来源', submitLabel: '保存',
       initialValues: { supplierId: src?.supplierId || '', supplierCode: src?.supplierCode || '', price: src?.price || '', currency: src?.currency || product.currency, moq: src?.moq || '', leadDays: src?.leadDays || '', note: '',quoteDate:src?.quoteTerms?.date||'',priceUnit:src?.quoteTerms?.unit||product.unit,moqUnit:src?.quoteTerms?.moqUnit||product.unit,conditions:src?.quoteTerms?.conditions||'',quoteFiles:(src?.quoteTerms?.fileIds||[]).join(',') },
-      fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => supplierStatusOn(s, today) === 'active' || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))] },
+      fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => !productionSupplierUnavailableReason(s, today) || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))] },
         { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':ui`报价（每${uiUnit(product.unit)}）`, type: 'number', required: true, min: 0.01, step: '0.01' }, { key: 'currency', label: '币种', required: true },
         { key: 'moq', label: isTrim?'起订量':ui`MOQ（${uiUnit(product.unit)}）`, type: 'number', min: 0, step: '0.01' }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, max: 365, step: 1 }, ...(isTrim?[
           {key:'quoteDate',label:'报价日期',type:'date' as const,required:true},{key:'priceUnit',label:'计价单位',required:true},

@@ -160,6 +160,7 @@ export function applyInternalDeliveryCommand(root:MistState,command:InternalDeli
   const receiver=resolveMember(ctx,p.receiverId,'本次接收账号'),quantity=minor(p.quantity);if(quantity<=BigInt(0))fail('交付数量须大于零','VALIDATION');
   if(!p.source||!['receipt','stockIssue'].includes(p.source.kind)||typeof p.source.id!=='string')fail('请选择准确交付来源','VALIDATION');
   const actualDate=date(p.date,ctx);if(actualDate<fact.completion.date)fail('交付日期不得早于实际完工日');
+  if((root.internalDeliveries?.length||0)>=20000)fail('内部交付台账已达上限（最多 20000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');
   const row:InternalDelivery={id:ctx.id(),orderId:order.id,lineId:line.id,productionId:branch.id,orderCode:order.code,lineName:line.name,style:line.style,unit:line.unit,physicalKey:physicalKey(line),productionCode:branch.code,source:{kind:p.source.kind,id:p.source.id},quantity:number(quantity),receiverId:receiver.id,receiver:receiver.name,intendedReceiver:order.governance.contract.receiver,location:text(p.location,'交付地点'),date:actualDate,created:stamp(ctx,text(p.evidence,'交接依据')),checks:[],returns:[]};
   (root.internalDeliveries||=[]).push(row);assertInternalDeliveryIntegrity(root);
   const target={view:'orders',id:row.id,section:'internal-deliveries'};
@@ -177,6 +178,7 @@ export function applyInternalDeliveryCommand(root:MistState,command:InternalDeli
   if(a+r<=BigInt(0)||a+r>minor(totals.pending))fail('本次点收须大于零且不超过待接收数量');
   const branch=root.productions.find(b=>b.id===row.productionId)!;
   if(a>BigInt(0)&&(fulfillmentProductionFact(root,branch.id)?.hold||!fulfillmentProductionQcPassed(root,branch)))fail('当前质量或生产状态不允许接收；可记录实际拒收');
+  if(a+r!==minor(totals.pending)&&row.checks.length>=200)fail('该内部交付点收记录已达上限（最多 200 条），请一次性点清剩余数量或联系管理员处理','LIMIT_EXCEEDED');
   row.checks.push({id:ctx.id(),accepted:number(a),rejected:number(r),...stamp(ctx,text(p.evidence,'点收依据'))});
  }else if(command.type==='order.internal.reverseCheck'){
   const p=command.payload,check=row.checks.find(c=>c.id===p.checkId&&!c.reversed)||fail('该点收记录不存在或已更正');

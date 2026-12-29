@@ -23,38 +23,54 @@ if (typeof window !== 'undefined') {
 }
 export function __resetMarketQuotesCacheForTest(): void { clearCacheAndInflight(); }
 
+function isValidMarketSnapshot(value: unknown): value is MarketSnapshot {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value) && Array.isArray((value as { fx?: unknown }).fx));
+}
+
 function fetchMarketQuotesSingleflight(): Promise<MarketSnapshot | null> {
   const epoch = sessionEpoch;
   if (inflight && inflight.epoch === epoch) return inflight.promise;
   const ctrl = new AbortController();
   const timer = typeof window !== 'undefined' ? window.setTimeout(() => ctrl.abort(), MARKET_QUOTES_TIMEOUT_MS) : undefined;
-  const promise = fetch('/api/mist/market/quotes', { headers: getAuthHeaders(), credentials: 'include', signal: ctrl.signal })
-    .then(r => {
-      if (r.status === 401 && epoch === sessionEpoch && !ctrl.signal.aborted) requestMistAuthRecheck();
-      if (!r.ok) {
-        if (inflight?.promise === promise) inflight = null;
-        return null;
-      }
-      return r.json();
-    })
-    .then(body => {
-      if (inflight?.promise === promise) inflight = null;
-      if (epoch !== sessionEpoch || ctrl.signal.aborted) return null;
-      const latest = (body?.latest ?? null) as MarketSnapshot | null;
-      // 仅在接口成功且返回有效行情快照时缓存，严禁把 401/503 瞬时故障负缓存 5 分钟。
-      if (latest) {
-        cache = { at: Date.now(), value: latest };
-      }
-      return latest;
-    })
-    .catch(() => {
-      if (inflight?.promise === promise) inflight = null;
-      return null;
-    })
-    .finally(() => {
+  let promise!: Promise<MarketSnapshot | null>;
+  promise = new Promise<MarketSnapshot | null>(resolve => {
+    let settled = false;
+    const finish = (value: MarketSnapshot | null) => {
+      if (settled) return;
+      settled = true;
+      ctrl.signal.removeEventListener('abort', onAbort);
       if (timer !== undefined) window.clearTimeout(timer);
       if (inflight?.promise === promise) inflight = null;
-    });
+      resolve(value);
+    };
+    const onAbort = () => finish(null);
+    ctrl.signal.addEventListener('abort', onAbort, { once: true });
+    fetch('/api/mist/market/quotes', { headers: getAuthHeaders(), credentials: 'include', signal: ctrl.signal })
+      .then(r => {
+        if (settled) return null;
+        if (r.status === 401 && epoch === sessionEpoch && !ctrl.signal.aborted) requestMistAuthRecheck();
+        if (!r.ok) {
+          finish(null);
+          return null;
+        }
+        return r.json();
+      })
+      .then(body => {
+        if (settled) return;
+        if (epoch !== sessionEpoch || ctrl.signal.aborted) {
+          finish(null);
+          return;
+        }
+        const rawLatest = body && typeof body === 'object' && !Array.isArray(body) ? (body as { latest?: unknown }).latest : null;
+        const latest = isValidMarketSnapshot(rawLatest) ? rawLatest : null;
+        // 仅在接口成功且返回有效行情快照时缓存，严禁把 401/503 瞬时故障或畸形响应负缓存 5 分钟。
+        if (latest) {
+          cache = { at: Date.now(), value: latest };
+        }
+        finish(latest);
+      })
+      .catch(() => finish(null));
+  });
   inflight = { epoch, promise, controller: ctrl };
   return promise;
 }

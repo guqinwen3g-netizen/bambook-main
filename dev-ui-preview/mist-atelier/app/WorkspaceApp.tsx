@@ -1713,7 +1713,15 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           dispatchVoiceUiResult(summary);
         }
       }else{
-        const result=await response.json().catch(bodyErr=>{
+        const result=await new Promise<any>((resolve,reject)=>{
+          if(controller.signal.aborted){reject(controller.signal.reason??Object.assign(new Error('aborted'),{name:'AbortError'}));return;}
+          const onAbort=()=>reject(controller.signal.reason??Object.assign(new Error('aborted'),{name:'AbortError'}));
+          controller.signal.addEventListener('abort',onAbort,{once:true});
+          response.json().then(
+            v=>{controller.signal.removeEventListener('abort',onAbort);resolve(v);},
+            e=>{controller.signal.removeEventListener('abort',onAbort);reject(e);},
+          );
+        }).catch(bodyErr=>{
           if(headerTimedOut)throw new Error(uiText('请求响应超时，请稍后重试'));
           if(controller.signal.aborted)throw bodyErr;
           return null;

@@ -285,13 +285,17 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       const earliestPriorDate = [row.resultAt || '', row.discrepancyAction?.date || ''].filter(Boolean).sort().at(-1) || '';
       if (earliestPriorDate && date < earliestPriorDate) fail(`银行通知日不能早于前序审单或不符点处理日期 ${earliestPriorDate}`);
       const note = text(p.note, '说明', false, 2000);
-      if (result === 'discrepant') { const d = text(p.discrepancies, '不符点', true, 4000); row.discrepancies = d; }
+      const nextDiscrepancies = result === 'discrepant' ? text(p.discrepancies, '不符点', true, 4000) : undefined;
       if (result === 'refused' && !note) fail('拒付须写明银行拒付理由');
+      let nextHonouredAmount: number | undefined;
       if (result === 'honoured') {
         const amount = p.honouredAmount === undefined || p.honouredAmount === '' ? row.amount : money(p.honouredAmount, '承付金额');
         if (mistMoneyMinor(amount) > mistMoneyMinor(row.amount)) fail('承付金额不能超过交单金额');
-        row.honouredAmount = amount;
+        nextHonouredAmount = amount;
       }
+      if (result !== 'honoured' && result !== 'refused' && row.history.length >= 200) fail('该交单审单历史已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
+      if (nextDiscrepancies !== undefined) row.discrepancies = nextDiscrepancies;
+      if (nextHonouredAmount !== undefined) row.honouredAmount = nextHonouredAmount;
       row.result = result; row.resultAt = date; row.resultNote = note; row.history.push({ at: c.now, actor: c.actorName, result, date, note });
       event(root, c, lc, `信用证 ${lc.lcNo} 第 ${row.no} 次交单：${LC_RESULT_LABEL[result]}${result === 'honoured' ? ` ${fmt(row.honouredAmount!)} ${lc.currency}` : ''}${note ? `（${note}）` : ''}`);
       return { id: lc.id, presentationId: row.id };
@@ -309,6 +313,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
         if (date > lc.expiryDate) fail('信用证已过有效期，不能重新交单');
         if (row.deadline && date > row.deadline) fail(`已过交单期截止 ${row.deadline}，不能更正重交`);
       }
+      if (row.history.length >= 200) fail('该交单审单历史已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
       row.discrepancyAction = { kind, date, at: c.now, actor: c.actorName, note: text(p.note, '处理说明', true, 2000) };
       row.history.push({ at: c.now, actor: c.actorName, result: row.result, date, note: `${{ waiverRequested: '请申请人接受不符点', corrected: '更正单据重新交单', collection: '改为托收' }[kind]}：${row.discrepancyAction.note}` });
       event(root, c, lc, `信用证 ${lc.lcNo} 第 ${row.no} 次交单不符点：${{ waiverRequested: '已请申请人接受', corrected: '已更正单据重新交单', collection: '改为托收' }[kind]}`);

@@ -280,7 +280,7 @@ describe('Wave AF1 Hooks stability, deadlock, permission, and precision guards',
         },
       ],
     };
-    env.permissions = new Set(['invoices:read', 'tax:read', 'invoices:reconcile']);
+    env.permissions = new Set(['invoices:read', 'tax:read', 'invoices:reconcile', 'sensitive:tax_base']);
 
     const renderCustoms = () =>
       act(() => root.render(wrap(<CustomsPage />, { view: 'customs', id: customs.id, section: 'rebate' })));

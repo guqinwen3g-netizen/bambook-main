@@ -17,7 +17,7 @@ import { CompanyAccessError } from '../auth/companyAccess';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles, serializeAuthUser, platformCompanyUser } from '../auth/tokenHelpers';
 import { createPlatformCompanySettings } from './companySettings';
 import { clearSessionCookie, SessionExpiredError, sessionLifetime, sessionOf, type SessionClaims, writeSession } from '../auth/sessionLifetime';
-import { issueLogoutTicket, revokeCurrentSession } from '../auth/currentSessionRevocation';
+import { isCurrentSessionRevoked, issueLogoutTicket, revokeCurrentSession } from '../auth/currentSessionRevocation';
 import { asyncHandler } from '../lib/asyncHandler';
 import { formatSafeErrorWithUrls } from '../mist/redactLogError';
 import { mistBusinessDate } from '../shared/mistBusinessClock';
@@ -123,26 +123,6 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     });
   }
 
-  // 进出公司会话审计与 authorizationSnapshotGuard 对齐：fail-closed，写入失败则返回 503 且不签发会话切换 cookie/token。
-  async function recordSessionAudit(res: Response, actorId: string, action: string, targetId: string, detail?: unknown): Promise<boolean> {
-    const recorded = await writeCompanyAudit(options.prisma, actorId, action, targetId, detail).then(
-      () => true,
-      (error) => {
-        logger.error('[platform] session audit write failed', {
-          action,
-          targetId,
-          error: formatSafeErrorWithUrls(error),
-        });
-        return false;
-      },
-    );
-    if (!recorded) {
-      res.status(503).json({ ok: false, error: 'AUDIT_UNAVAILABLE', message: '暂时无法记录管理操作，请稍后重试。' });
-      return false;
-    }
-    return true;
-  }
-
   router.use(platformSettingsRouter(options.prisma, requirePlatformAdmin, options));
 
   router.post('/companies/:id/invitations/:userId', asyncHandler(async (req, res) => {
@@ -215,8 +195,11 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     if (!claims) return;
     const acting = await platformCompanyUser(options.prisma, user, platformCompany, company.id);
     let nextClaims = claims;
-    const txCommitSession = async (tx: any): Promise<'ok' | 'admin_forbidden'> => {
+    const txCommitSession = async (tx: any): Promise<'ok' | 'admin_forbidden' | 'session_revoked'> => {
       if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
+      if (prior.platformCompany && typeof tx.authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(tx, prior, priorToken)) {
+        return 'session_revoked';
+      }
       if (prior.platformCompany && prior.platformCompany.companyId !== company.id) {
         await writeCompanyAudit(tx, admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt, switchedToCompanyId: company.id });
       }
@@ -227,7 +210,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       }
       return 'ok';
     };
-    let commitOutcome: 'ok' | 'admin_forbidden';
+    let commitOutcome: 'ok' | 'admin_forbidden' | 'session_revoked';
     try {
       commitOutcome = typeof (options.prisma as any).$transaction === 'function'
         ? await options.prisma.$transaction(txCommitSession)
@@ -242,6 +225,10 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
     if (commitOutcome === 'admin_forbidden') {
       return res.status(403).json({ ok: false, error: 'PLATFORM_ADMIN_INACTIVE', message: '当前平台账号已停用或失效，请重新登录。' });
+    }
+    if (commitOutcome === 'session_revoked') {
+      clearSessionCookie(res);
+      return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '当前设备已退出，请重新登录。' });
     }
     const token = managementSession(res, current, nextClaims);
     if (!token) return;
@@ -258,11 +245,40 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     const current = await buildLoadedAuthTokenPayload(options.prisma, user, null);
     const claims = resolveManagementSession(req, res);
     if (!claims) return;
-    if (prior.platformCompany && !await recordSessionAudit(res, admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt })) return;
     let nextClaims = claims;
-    if (prior.platformCompany && typeof (options.prisma as any).authSessionRevocation?.createMany === 'function') {
-      await revokeCurrentSession(options.prisma, prior, priorToken);
-      nextClaims = { ...claims, sessionId: randomUUID() };
+    const txExitSession = async (tx: any): Promise<'ok' | 'admin_forbidden' | 'session_revoked'> => {
+      if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
+      if (prior.platformCompany) {
+        if (typeof tx.authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(tx, prior, priorToken)) {
+          return 'session_revoked';
+        }
+        await writeCompanyAudit(tx, admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt });
+        if (typeof tx.authSessionRevocation?.createMany === 'function') {
+          await revokeCurrentSession(tx, prior, priorToken);
+          nextClaims = { ...claims, sessionId: randomUUID() };
+        }
+      }
+      return 'ok';
+    };
+    let commitOutcome: 'ok' | 'admin_forbidden' | 'session_revoked';
+    try {
+      commitOutcome = typeof (options.prisma as any).$transaction === 'function'
+        ? await options.prisma.$transaction(txExitSession)
+        : await txExitSession(options.prisma);
+    } catch (error) {
+      logger.error('[platform] session audit write failed', {
+        action: 'platform_company_exit',
+        targetId: prior.platformCompany?.companyId ?? admin.userId,
+        error: formatSafeErrorWithUrls(error),
+      });
+      return res.status(503).json({ ok: false, error: 'AUDIT_UNAVAILABLE', message: '暂时无法记录管理操作，请稍后重试。' });
+    }
+    if (commitOutcome === 'admin_forbidden') {
+      return res.status(403).json({ ok: false, error: 'PLATFORM_ADMIN_INACTIVE', message: '当前平台账号已停用或失效，请重新登录。' });
+    }
+    if (commitOutcome === 'session_revoked') {
+      clearSessionCookie(res);
+      return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '当前设备已退出，请重新登录。' });
     }
     const token = managementSession(res, current, nextClaims);
     if (!token) return;

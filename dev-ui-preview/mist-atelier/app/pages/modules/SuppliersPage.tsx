@@ -226,7 +226,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       description: current ? '变更后，按原账户提交的付款申请需撤回重新审批。' : undefined,
       initialValues: { currency, accountName: current?.accountName || s.name, bankName: '', accountNo: '', swift: '', verification: '' },
       fields: [{ key: 'currency', label: '币种', type: 'select', required: true, options: CURRENCIES.map(c => ({ value: c.value, label: c.label })) }, { key: 'accountName', label: '账户名称', required: true }, { key: 'bankName', label: '开户行', required: true },
-        { key: 'accountNo', label: '账号', required: true }, { key: 'swift', label: 'SWIFT（境外）' }, { key: 'verification', label: '核实记录', type: 'textarea', required: true, hint: '向谁、通过合同或既有记录中的电话核实，或盖章变更函' }],
+        { key: 'accountNo', label: '账号', required: true, sensitive: true }, { key: 'swift', label: 'SWIFT（境外）', sensitive: true }, { key: 'verification', label: '核实记录', type: 'textarea', required: true, hint: '向谁、通过合同或既有记录中的电话核实，或盖章变更函' }],
       submit: async v => {
         if (!live.current.session.hasPermission('invoices:write')) throw new Error('当前账号没有收款账户登记权限');
         const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),selectedCurrency=String(v.currency??'CNY').trim().toUpperCase(),active=source?.bankAccounts?.find(a=>a.state==='active'&&a.currency===selectedCurrency),revision=validRevision(checked.workspace?.revision);

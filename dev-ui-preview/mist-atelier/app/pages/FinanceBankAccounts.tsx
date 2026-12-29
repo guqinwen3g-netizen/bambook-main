@@ -266,7 +266,7 @@ export function BankAccountDialog({ draft, used, openingLocked = false, onClose 
         <fieldset className="mist-form-lock" disabled={busy || !canWrite}><FormGrid>
           <Field label={uiText("账户名称")} required><TextInput aria-label={uiText("账户名称")} disabled={busy || !canWrite} value={form.name} onChange={set('name')} placeholder={uiText("如 美元收款户")} /></Field>
           <Field label={uiText("开户行")} required><OptionInput ariaLabel="开户行" disabled={busy || !canWrite} options={BANKS} value={form.bankName} onChange={bankName => setForm({ ...form, bankName })} /></Field>
-          <Field label={uiText("银行账号")} required><TextInput aria-label={uiText("银行账号")} disabled={busy || !canWrite} value={form.accountNo} onChange={set('accountNo')} /></Field>
+          <Field label={uiText("银行账号")} required><TextInput name="accountNo" data-ai-sensitive="true" aria-label={uiText("银行账号")} disabled={busy || !canWrite} value={form.accountNo} onChange={set('accountNo')} /></Field>
           <Field label={uiText("币种")} required><OptionInput ariaLabel="币种" strict options={CURRENCIES} value={form.currency} disabled={openingDisabled || busy || !canWrite} onChange={currency => setForm({ ...form, currency })} /></Field>
           <Field label={uiText("期初日期")} required><TextInput aria-label={uiText("期初日期")} type="date" value={form.openingDate} disabled={openingDisabled || busy || !canWrite} onChange={set('openingDate')} /></Field>
           <Field label={uiText("期初余额")} required hint={uiText("按银行对账单填写原币金额")}><TextInput aria-label={uiText("期初余额")} type="number" step="0.01" value={form.openingBalance} disabled={openingDisabled || busy || !canWrite} onChange={set('openingBalance')} /></Field>

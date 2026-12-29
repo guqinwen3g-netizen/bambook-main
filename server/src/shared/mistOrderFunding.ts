@@ -759,6 +759,8 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
   const old=p.id?assignments.find(r=>r.id===p.id):undefined;if(p.id&&!old)fail('资金归属记录不存在','NOT_FOUND');if(old?.state==='released')fail('已释放的归属不能覆盖，请另建记录');if(old&&old.receiptId!==p.receiptId)fail('不能更换原到账来源');if(old&&old.customerId!==p.customerId)fail('不能直接更换原归属客户，请先释放原归属再重新登记','PRECONDITION');
   previousAssignment=old;
   if(assignments.some(row=>row.state==='active'&&row.id!==old?.id&&row.receiptId===p.receiptId&&row.customerId===p.customerId&&row.orderId===orderId))fail('此到账已存在相同归属，请调整原记录，不能重复登记');
+  if(!old&&assignments.length>=50000)fail('资金归属台账已达上限（最多 50000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');
+  if(old&&(old.history?.length||0)>=500)fail('该资金归属调整记录已达上限（最多 500 条），请释放后另建记录','LIMIT_EXCEEDED');
   row={id:old?.id||context.id(),receiptId:receipt!.id,customerId:p.customerId,orderId,amount:p.amount,currency:receipt!.currency,note,state:'active',createdAt:old?.createdAt||context.now,updatedAt:context.now,actor:context.actorName,history:[...(old?.history||[]),{at:context.now,actor:context.actorName,orderId,amount:p.amount,note,state:'active'}]};
   if(old)assignments[assignments.indexOf(old)]=row;else assignments.push(row);
  }else{const old=assignments.find(r=>r.id===command.payload.id);if(!old)fail('资金归属记录不存在','NOT_FOUND');if(old!.state==='released')return{id:old!.id};const note=text(command.payload.note,'释放依据');row={...old!,state:'released',note,updatedAt:context.now,actor:context.actorName,history:[...old!.history,{at:context.now,actor:context.actorName,orderId:old!.orderId,amount:old!.amount,note,state:'released'}]};assignments[assignments.indexOf(old!)]=row;}

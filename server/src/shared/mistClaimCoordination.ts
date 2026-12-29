@@ -181,6 +181,7 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
   switch (command.type) {
     case 'platform.claim.notify': {
       const v = command.payload, claim = claimOf(claims, v.id); active(claim); const byId = actor(c), s = supplier(root, text(v.supplierId, '相关工厂'));
+      if (coordination(claim).notices.length >= 200) fail('客诉通知记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
       const notice: ClaimNotice = { id: c.id(), at: c.now, by: c.actorName, byId, supplierId: s.id, supplierName: s.name, factoryChannel: text(v.factoryChannel, '通知工厂的实际方式', true, 200), note: text(v.note, '备注', false) };
       coordination(claim).notices.push(notice);
       task(root, c, claim.id, 'claim-verify:' + claim.id, '客诉核实 · ' + claim.code, { permission: claimQcPermission(root, claim) ?? 'qc:inspect' });
@@ -194,6 +195,7 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
       const v = command.payload, claim = claimOf(claims, v.id); active(claim); const byId = actor(c);
       if (!canVerifyClaim(root, claim, c.can)) throw new MistCommandError('FORBIDDEN', '仅对应业务线QC可核实客诉', 403);
       const qty = v.affectedQuantity; if (dec4Exact(qty, true) === null) fail('影响数量须为非负数');
+      if (coordination(claim).verifications.length >= 200) fail('客诉质检核实记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
       const row: ClaimVerification = { id: c.id(), at: c.now, by: c.actorName, byId, result: enumOf(v.result, ['confirmed', 'partial', 'notConfirmed'] as const, '核实结论'), scope: text(v.scope, '影响范围（款式 / 批次）'), affectedQuantity: qty, unit: text(v.unit, '数量单位', qty > 0, 20), goodsLocation: enumOf(v.goodsLocation, CLAIM_GOODS_LOCATIONS, '货物现在的位置'), mitigation: text(v.mitigation, '减少损失的办法', false), factoryResponse: text(v.factoryResponse, '工厂回复', false), safety: v.safety === true, fileIds: claimFiles(root, v.fileIds ?? []) };
       const first = !coordination(claim).verifications.length; coordination(claim).verifications.push(row);
       done(root, claim.id, 'claim-verify:' + claim.id); if (row.factoryResponse) done(root, claim.id, 'claim-factory:' + claim.id);
@@ -205,6 +207,7 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
       const v = command.payload, claim = claimOf(claims, v.claimId); active(claim); const byId = actor(c), s = supplier(root, text(v.supplierId, '追偿工厂'));
       const currency = text(v.currency, '币种', true, 8).toUpperCase(); if (!/^[A-Z]{3}$/.test(currency)) fail('币种须为三位代码');
       if (coordination(claim).recoveries.some(r => r.supplierId === s.id && OPEN_RECOVERY.includes(r.state))) fail('该工厂已有一笔未落实的追偿，请在原记录上继续', 'CONFLICT');
+      if (coordination(claim).recoveries.length >= 100) fail('本案工厂追偿记录已达上限（最多 100 条），请联系管理员处理', 'LIMIT_EXCEEDED');
       const row: ClaimRecovery = { id: c.id(), supplierId: s.id, supplierName: s.name, currency, requested: amount(v.requested, '要求工厂承担的金额'), basis: text(v.basis, '追偿依据'), state: 'Negotiating', createdAt: c.now, createdBy: c.actorName, createdById: byId, events: [{ at: c.now, by: c.actorName, action: 'open', note: '向工厂提出 ' + currency + ' ' + v.requested }] };
       coordination(claim).recoveries.push(row); done(root, claim.id, 'claim-factory:' + claim.id);
       task(root, c, claim.id, 'claim-recovery:' + row.id, '跟进工厂补偿 · ' + claim.code + ' · ' + s.name, { assigneeIds: [byId] });
@@ -249,6 +252,8 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
       if(deducted+previous+minor>mistMoneyMinor(row.agreed??0))fail('本次金额超过工厂补偿未落实余额');
       if((row.method==='payment'||row.method==='mixed')&&command.type!=='platform.claim.recovery.receipt.allocate')fail('请使用对应到账办理工厂付款','PRECONDITION');
       if(command.type==='platform.claim.recovery.receipt.allocate'&&row.method!=='payment'&&row.method!=='mixed')fail('当前补偿方式不是工厂付款');
+      const clearsBalance = deducted + previous + minor === mistMoneyMinor(row.agreed ?? 0);
+      if(!clearsBalance&&(row.settlements?.length||0)>=200)fail('该追偿落实记录已达上限（最多 200 条），请一次性结清剩余金额或联系管理员处理','LIMIT_EXCEEDED');
       let entry:ClaimRecoverySettlement;
       if(row.method==='payment'||row.method==='mixed'){
         const receiptId=text(v.receiptId,'对应到账'),receipt=root.receipts.find(item=>item.id===receiptId);

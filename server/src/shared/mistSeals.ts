@@ -109,6 +109,7 @@ export function applySealCommand(root: MistState, command: SealCommand, ctx: Mis
       event(root, ctx, existing.id, `修改印章「${name}」${added.length ? ' · 新增用印人 ' + added.join('、') : ''}${removed ? ` · 移除 ${removed} 名用印人` : ''}`);
       return { id: existing.id };
     }
+    if (seals.length >= 200) fail('印章台账已达上限（最多 200 枚），请联系管理员处理', 'LIMIT_EXCEEDED');
     const seal: MistSeal = { id: ctx.id(), name, kind: p.kind as MistSealKind, fileId, userIds, status: 'active', createdAt: ctx.now, createdBy: ctx.actorName, updatedAt: ctx.now };
     seals.push(seal);
     event(root, ctx, seal.id, `启用印章「${name}」· 用印人 ${users.map(u => u.name).join('、')}`);
@@ -195,6 +196,7 @@ export function applySealedCommand<R extends Record<string, unknown>>(root: Mist
     if (artifact!.record.snapshotFingerprint !== base.snapshotFingerprint || generatedDocFingerprint(artifact!.record.snapshot) !== base.snapshotFingerprint) fail('盖章单据与草稿快照不一致');
     if (root.files.some(f => f.id === artifact!.file.id)) fail('盖章单据已归档', 'CONFLICT');
   }
+  if (sealUsesOf(root).length >= 20000) fail('用印记录台账已达上限（最多 20000 条），请联系管理员归档后再用印', 'LIMIT_EXCEEDED');
   const out = run(root, withoutSeal(command)), state = out.state;
   const use: MistSealUse = { id: ctx.id(), sealId: plan.seal.id, sealName: plan.seal.name, documentKind: '', documentId: '', documentNumber: '', fileId: '', actorId: ctx.actorId!, actor: ctx.actorName, at: ctx.auditNow ?? ctx.now, reason: plan.reason };
   if (command.type === 'fulfillment.documents.issue') {

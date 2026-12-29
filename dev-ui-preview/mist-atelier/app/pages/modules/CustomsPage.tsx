@@ -517,7 +517,7 @@ export function CustomsPage() {
     { key: 'release', header: '报关单放行', width: '120px', hideOnMobile: true, render: c => c.status === 'cleared' ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone="ok">{uiText("已放行")}</Pill><small className="mist-muted">{c.clearedAt}</small></div> : <Pill tone="warn">{uiText("待放行")}</Pill> },
     { key: 'collect', header: '收汇', width: 'minmax(130px,1.1fr)', hideOnMobile: true, render: c => { const e = evidenceOf(c); return e.replacement?<Pill>{uiText("无需收款")}</Pill>:e.collected ? <Pill tone="ok">{uiText("已全部收汇")}</Pill> : !e.cis.length ? <span className="mist-muted">{uiText("未签发 CI")}</span> : e.open.length ? <span className="mist-tone-bad">{uiText("未收 ")}{openText(e.open)}</span> : <span className="mist-muted">{uiText("CI 应收不可用")}</span>; } },
     { key: 'vat', header: '增值税专票', width: '140px', hideOnMobile: true, render: c => { const v = evidenceOf(c).vat; return v.claim ? ui`已配 ${v.claim.lines.length} 张` : v.candidates.length ? ui`可配 ${v.candidates.length} 张` : <span className="mist-muted">{uiText("未登记")}</span>; } },
-    { key: 'claim', header: '退税申报', width: 'minmax(130px,1.1fr)', render: c => { if (!canTaxRead) return <span className="mist-muted">{uiText('无权查看')}</span>; const v = evidenceOf(c).vat, candidateMasked = !!state && customsCandidateTaxMasked(state, c.id, shipmentOf(c), v.candidates), hasRate = v.byItems ? (!!v.plan?.rates.length && !v.plan.blockers.some(b => b.includes('退税率'))) : !!v.rate; return v.claim ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={REBATE_TONE[v.claim.state]}>{uiText(REBATE_STATE_LABEL[v.claim.state])}</Pill><small className="mist-muted">{uiText("应退 ")}{v.claim.taxMasked ? uiText('已隐藏') : `${fmt(v.claim.expected, 2)} CNY`}</small></div> : hasRate && (v.candidates.length > 0 || candidateMasked) && (candidateMasked || v.preview > 0) ? <div className="mist-col" style={{ gap: 2 }}><span className="mist-muted">{uiText("未申报")}</span><small className="mist-muted">{uiText("预计 ")}{candidateMasked ? uiText('已隐藏') : `${fmt(v.preview, 2)} CNY`}</small></div> : <span className="mist-muted">{uiText(hasRate ? '未申报' : '缺退税率')}</span>; } },
+    { key: 'claim', header: '退税申报', width: 'minmax(130px,1.1fr)', render: c => { if (!canTaxRead) return <span className="mist-muted">{uiText('无权查看')}</span>; const taxBaseDenied = !session.hasPermission('sensitive:tax_base'); const v = evidenceOf(c).vat, candidateMasked = taxBaseDenied || (!!state && customsCandidateTaxMasked(state, c.id, shipmentOf(c), v.candidates)), hasRate = v.byItems ? (!!v.plan?.rates.length && !v.plan.blockers.some(b => b.includes('退税率'))) : !!v.rate; return v.claim ? <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={REBATE_TONE[v.claim.state]}>{uiText(REBATE_STATE_LABEL[v.claim.state])}</Pill><small className="mist-muted">{uiText("应退 ")}{(taxBaseDenied || v.claim.taxMasked) ? uiText('已隐藏') : `${fmt(v.claim.expected, 2)} CNY`}</small></div> : hasRate && (v.candidates.length > 0 || candidateMasked) && (candidateMasked || v.preview > 0) ? <div className="mist-col" style={{ gap: 2 }}><span className="mist-muted">{uiText("未申报")}</span><small className="mist-muted">{uiText("预计 ")}{candidateMasked ? uiText('已隐藏') : `${fmt(v.preview, 2)} CNY`}</small></div> : <span className="mist-muted">{uiText(hasRate ? '未申报' : '缺退税率')}</span>; } },
     { key: 'ready', header: '资料', width: '90px', align: 'right', hideOnMobile: true, render: c => `${evidenceOf(c).ready} / 3` },
   ];
 
@@ -560,14 +560,15 @@ export function CustomsPage() {
         let rebateStateText = uiText('无权查看');
         let rebateAmountText = uiText('无权查看');
         if (canTaxRead) {
+          const taxBaseDenied = !session.hasPermission('sensitive:tax_base');
           const hasRate = v.byItems
             ? (!!v.plan?.rates.length && !v.plan.blockers.some(b => b.includes('退税率')))
             : !!v.rate;
           if (v.claim) {
             rebateStateText = uiText(REBATE_STATE_LABEL[v.claim.state]);
-            rebateAmountText = v.claim.taxMasked ? uiText('已隐藏') : `${fmt(v.claim.expected, 2)} CNY`;
+            rebateAmountText = (taxBaseDenied || v.claim.taxMasked) ? uiText('已隐藏') : `${fmt(v.claim.expected, 2)} CNY`;
           } else {
-            const candidateMasked = customsCandidateTaxMasked(state, c.id, s, v.candidates);
+            const candidateMasked = taxBaseDenied || customsCandidateTaxMasked(state, c.id, s, v.candidates);
             rebateStateText = uiText(hasRate ? '未申报' : '缺退税率');
             rebateAmountText = hasRate && (v.candidates.length > 0 || candidateMasked) && (candidateMasked || v.preview > 0)
               ? (candidateMasked ? uiText('已隐藏') : ui`预计 ${fmt(v.preview, 2)} CNY`)

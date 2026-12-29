@@ -7,6 +7,7 @@ import { Banner, Button, Card, Checkbox, Checklist, DataTable, Dialog, Dropdown,
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import { marketBusinessDate, quotationConversionBlockerText, quotationConversionBlockers, quotationNeedsApproval, quoteLineFamily, quotationVersions, type MarketQuotation } from '../../../../../server/src/shared/mistMarket';
+import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { quoteMoqStatus, quoteSpecItems } from '../../../../../server/src/shared/mistQuotationSpecs';
 import { lineBelowMarginFloor, quoteLineMarginPercent } from '../../../../../server/src/shared/mistQuotationMarginFloor';
 import { quotationConversionComplete, quotationConversionStarted, quotationConvertedOrders, quotationPendingLines, quoteLineConversionStatus, quoteLineConversionText } from '../../../../../server/src/shared/mistQuotationLineConversion';
@@ -598,10 +599,23 @@ export function QuotationConvertDialog({
     });
   }, [quotation?.id]);
 
-  // 同一报价单后台刷新时同步更新 activeQuotation，保留当前草稿与打开时的 revision。
+  // 同一报价单后台刷新时同步更新 activeQuotation，保留当前草稿与打开时的 revision；币种非 CNY 时强制回落外贸出口并同步未改动的初始快照。
   React.useEffect(() => {
     if (quotation && loadedQuoteIdRef.current === quotation.id) {
       setActiveQuotation(quotation);
+      if (quotation.currency.trim().toUpperCase() !== 'CNY') {
+        setTradeScope('export');
+        setInitialSnapshot(prevSnap => {
+          if (!prevSnap || prevSnap !== snapshotRef.current) return prevSnap;
+          try {
+            const parsed = JSON.parse(prevSnap) as Record<string, unknown>;
+            if (parsed.tradeScope === 'export') return prevSnap;
+            return JSON.stringify({ ...parsed, tradeScope: 'export' });
+          } catch {
+            return prevSnap;
+          }
+        });
+      }
     }
   }, [quotation]);
 
@@ -691,6 +705,7 @@ export function QuotationConvertDialog({
     submitLockRef.current = token;
     setBusy(true);
     setError('');
+    const effectiveTradeScope = activeQuotation.currency.trim().toUpperCase() === 'CNY' ? tradeScope : 'export';
     try {
       await onSubmit({
         id: activeQuotation.id,
@@ -699,7 +714,7 @@ export function QuotationConvertDialog({
         ownerId: ownerId.trim(),
         lineIds,
         ...(season.trim() ? { season: season.trim() } : {}),
-        ...(tradeScope === 'domestic' ? { tradeScope: 'domestic' as const } : {}),
+        ...(effectiveTradeScope === 'domestic' ? { tradeScope: 'domestic' as const } : {}),
         ...(poNumber.trim() ? { poNumber: poNumber.trim() } : {}),
         ...(confirmationFileIds.length ? { confirmationFileIds } : {}),
         ...(confirmationEmailIds.length ? { confirmationEmailIds } : {}),
@@ -746,7 +761,20 @@ export function QuotationConvertDialog({
           <Select aria-label={uiText('订单类型')} value={type} disabled={disabled} options={[{ value: 'garment', label: '成衣订单' }, { value: 'fabric', label: '面料订单' }]} onChange={e => setType(e.target.value as QuoteDomain)} />
         </Field>
         <Field label={uiText('贸易类型')}>
-          <Select aria-label={uiText('贸易类型')} value={tradeScope} disabled={disabled} options={[{ value: 'export', label: '外贸出口' }, { value: 'domestic', label: '国内贸易（内销）' }]} onChange={e => setTradeScope(e.target.value as 'export' | 'domestic')} />
+          {(() => {
+            const allowDomestic = activeQuotation?.currency?.trim().toUpperCase() === 'CNY';
+            return (
+              <Select
+                aria-label={uiText('贸易类型')}
+                value={allowDomestic ? tradeScope : 'export'}
+                disabled={disabled || !allowDomestic}
+                options={allowDomestic
+                  ? [{ value: 'export', label: '外贸出口' }, { value: 'domestic', label: '国内贸易（内销）' }]
+                  : [{ value: 'export', label: '外贸出口' }]}
+                onChange={e => setTradeScope(e.target.value as 'export' | 'domestic')}
+              />
+            );
+          })()}
         </Field>
         <Field label={uiText('本次订单交期')} required>
           <TextInput aria-label={uiText('本次订单交期')} type="date" value={due} disabled={disabled} onChange={e => setDue(e.target.value)} />
@@ -796,7 +824,10 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const stage = quotationStage(q), flags = quotationFlags(all, q, day), versions = quotationVersions(state.market, q), next = all.find(x => x.previousId === q.id && x.status !== 'Voided');
   const needsApproval = quotationNeedsApproval(q), approved = q.approval?.status === 'approved', expired = q.validUntil < day;
   const writeReason = !can ? '没有报价写权限' : false;
-  const sendReason = writeReason || (q.approval?.status === 'pending' ? '审批中，等待业务负责人决定' : q.approval?.status === 'rejected' ? '审批已退回，请修订并重提审批' : needsApproval && !approved ? '低于成本、低于最低毛利率或成本待核，须先取得业务审批' : expired ? '已过有效期，请修改有效期后再发送' : false);
+  const customerArchived = (state.market?.relations || []).some(r => r.customerId === q.customerId && r.status === 'archived');
+  const customerHold = relationHoldReason(state, { customerId: q.customerId });
+  const customerBlockedReason = customerArchived ? '客户已停用，请先恢复客户档案' : customerHold || false;
+  const sendReason = writeReason || (q.approval?.status === 'pending' ? '审批中，等待业务负责人决定' : q.approval?.status === 'rejected' ? '审批已退回，请修订并重提审批' : needsApproval && !approved ? '低于成本、低于最低毛利率或成本待核，须先取得业务审批' : expired ? '已过有效期，请修改有效期后再发送' : customerBlockedReason);
   const reviewTask = q.approval?.status === 'pending' && reviews?.loaded && !reviews.readError
     ? reviews.rows.find(r => r.kind === 'quotation' && !r.local && r.status === 'pending' && (!workspace?.id || r.workspaceId === workspace.id) && r.id === q.approval!.id && r.entityId === q.id)
     : undefined;
@@ -805,8 +836,9 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const pending = quotationPendingLines(q), started = quotationConversionStarted(q), orders = quotationConvertedOrders(q, state.orders);
   const blockers = stage === 'accepted' ? quotationConversionBlockers(state, { lines: pending }) : [];
   const allBlocked = blockers.length > 0 && blockers.length >= pending.length;
-  const convertReason = !canOrder ? '没有订单写权限' : !canConvert ? '没有报价转订单权限' : next ? `已有新版本 ${next.code}，请基于最新版本转订单` : allBlocked ? `${quotationConversionBlockerText(blockers[0])}${blockers.length > 1 ? `，另有 ${blockers.length - 1} 个条目同样未认可` : ''}` : false;
+  const convertReason = !canOrder ? '没有订单写权限' : !canConvert ? '没有报价转订单权限' : customerBlockedReason || (next ? `已有新版本 ${next.code}，请基于最新版本转订单` : allBlocked ? `${quotationConversionBlockerText(blockers[0])}${blockers.length > 1 ? `，另有 ${blockers.length - 1} 个条目同样未认可` : ''}` : false);
   const decideReason = !canApprove ? '没有审批权限' : !reviewer ? '仅本次指定的业务审批人可决定，可在审批中心处理' : false;
+  const approveReason = decideReason || customerBlockedReason;
   const canOpenView = (v: View) => session.canAccessView ? session.canAccessView(v) : true;
   const canOpenEmails = canOpenView(View.Emails), canOpenOrders = canOpenView(View.Orders), canOpenProducts = canOpenView(View.Products), canOpenDevelopment = canOpenView(View.Development), canOpenSettings = canOpenView(View.Settings);
   const docBase = writeReason || quotationDocumentBlocker({ issuer: state.settings.companyProfile, customerFound: state.customers.some(c => c.id === q.customerId), lineCount: q.lines.length }) || false;
@@ -814,7 +846,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const missingIssuer = !state.settings.companyProfile?.legalName;
   const formalDocReason = docBase || quotationFormalDocumentBlocker(q, needsApproval) || false;
   const documents = quotationDocuments(q);
-  const reviseReason = writeReason || (next ? `已有新版本 ${next.code}，请在最新版本上修改` : started && !pending.length ? '条目已全部处理，不再出新版本' : false);
+  const reviseReason = writeReason || (customerArchived ? '客户已停用，请先恢复客户档案' : next ? `已有新版本 ${next.code}，请在最新版本上修改` : started && !pending.length ? '条目已全部处理，不再出新版本' : false);
   const banner: { tone: Tone; title: string; text?: string } =
     stage === 'pending' ? { tone: 'warn', title: '待业务审批' }
     : stage === 'draft' ? (q.approval?.status === 'rejected' ? { tone: 'bad', title: '审批已退回', text: q.approval.note }
@@ -847,7 +879,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: writeReason, hidden: stage !== 'draft', guideKey: 'quotations.edit', guideLabel: '编辑草稿' },
       { label: '作废草稿', icon: Ban, danger: true, onClick: onVoid, reason: writeReason, hidden: stage !== 'draft' },
       { label: '提交业务审批', icon: Send, onClick: onSubmit, primary: needsApproval && !approved, reason: writeReason, hidden: stage !== 'draft' || approved, guideKey: 'quotations.submit-approval', guideLabel: '提交业务审批' },
-      { label: '批准', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, reason: decideReason, hidden: stage !== 'pending', guideKey: 'quotations.approve', guideLabel: '批准' },
+      { label: '批准', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, reason: approveReason, hidden: stage !== 'pending', guideKey: 'quotations.approve', guideLabel: '批准' },
       { label: '退回修改', icon: Undo2, danger: true, onClick: () => onDecide('rejected'), reason: decideReason, hidden: stage !== 'pending', guideKey: 'quotations.return', guideLabel: '退回修改' },
       { label: '用邮箱发送', icon: Send, onClick: () => { if (!canOpenEmails) return; const formal = documents.filter(d => !d.draft).at(-1), contact = state.contacts.find(c => c.customerId === q.customerId && c.email); setComposeIntent({ to: contact?.email || '', subject: `Quotation ${q.code}${customer ? ' · ' + customer : ''}`, fileIds: formal ? [formal.fileId] : [], links: [{ kind: 'quotation', id: q.id }, ...(q.customerId ? [{ kind: 'customer' as const, id: q.customerId }] : [])] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }, primary: stage === 'draft' && (!needsApproval || approved), reason: sendReason || (!session.hasPermission('emails:write') || !canOpenEmails ? '需要邮件权限' : !documents.some(d => !d.draft) ? '请先生成正式报价单' : false), hidden: stage !== 'draft' && stage !== 'sent' },
       { label: '登记已发送', icon: Send, onClick: () => onStatus('Sent'), reason: sendReason, hidden: stage !== 'draft' },

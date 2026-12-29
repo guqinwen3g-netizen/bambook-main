@@ -551,9 +551,11 @@ const event = (root: MistState, ctx: MistContext, entityType: string, entityId: 
 
 export function applyDocumentGeneration(root: MistState, command: DocumentGenerationCommand, ctx: MistContext): { id: string; fileId?: string; documentId?: string } {
   if (command.type === 'fulfillment.documents.generate') {
-    const { snapshot, externalRef } = prepareShipmentDocumentSnapshot(root, command.payload, ctx), artifact = bound(root, snapshot, ctx), p = command.payload;
+    const { snapshot, externalRef } = prepareShipmentDocumentSnapshot(root, command.payload, ctx), p = command.payload;
     const s = root.fulfillment.shipments.find(x => x.id === p.shipmentId)!, order = PER_ORDER_TYPES.includes(p.type) ? root.orders.find(o => o.id === p.orderId) : undefined;
     const { version, draft } = nextNumber(root, s, p.type, order);
+    if (!draft && root.fulfillment.documents.length >= 20000) fail('单据台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+    const artifact = bound(root, snapshot, ctx);
     // A regenerated draft replaces its own earlier generated file; files uploaded by people stay attached.
     const generatedIds = new Set(((draft as FulfillmentDocument & { generated?: GeneratedDocRecord[] })?.generated || []).map(g => g.fileId));
     const row:FulfillmentDocument = draft || { id: ctx.id(), shipmentId: s.id, orderId: order?.id || '', type: p.type, number: snapshot.number, version, title: '', dueDate: '', content: '', fileIds: [], status: 'draft' as const, createdAt: ctx.now, actor: ctx.actorName };

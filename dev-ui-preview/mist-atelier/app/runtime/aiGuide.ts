@@ -436,7 +436,7 @@ function findDirectFormControl(el: HTMLElement): HTMLInputElement | HTMLTextArea
   return controls.length === 1 ? controls[0] : null;
 }
 
-const SENSITIVE_FIELD_KEYWORD_RE = /(?:^|\s)(?:api\s*keys?|secret|password|passwd|passphrase|pwd|bank\s*account|account\s*no|account\s*number|iban|swift|bic|routing\s*no|routing\s*number|tax\s*id|tin|card\s*no|card\s*number|credit\s*card)(?:\s|$)/i;
+const SENSITIVE_FIELD_KEYWORD_RE = /(?:^|\s)(?:api\s*keys?|secret|password|passwd|passphrase|pwd|bank\s*account|account\s*no|account\s*number|iban|swift|bic|routing\s*no|routing\s*number|tax\s*id|tax\s*(?:registration\s*)?(?:no|number)|tin|card\s*no|card\s*number|credit\s*card)(?:\s|$)/i;
 const SENSITIVE_TOKEN_RE = /(?:^|\s)token(?:\s|$)/i;
 const NON_SECRET_TOKEN_RE = /\btoken\s*(?:count|usage|limit|quota|budget|cost|price|size|length|len|rate|num|number|ttl|expir\w*|type|format)\b/i;
 const SENSITIVE_ZH_FIELD_RE = /(?:密码|口令|密钥|授权码|凭据|银行账号|收款账号|付款账号|开户账号|卡号|税号|税务登记|统一社会信用代码)/;

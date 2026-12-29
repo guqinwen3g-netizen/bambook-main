@@ -509,6 +509,7 @@ describe('Wave BE1 regressions: Finance difference writeoff, Production/Customs/
   });
 
   it('BE1-09 (P2): RebateClaimBlock hides withdraw on approved claim without tax:approve and blocks self-approval (SoD) on filed claim', () => {
+    mocks.perms = new Set(['tax:read', 'tax:write', 'tax:approve', 'invoices:reconcile', 'sensitive:tax_base']);
     const state = mocks.state!;
     state.fulfillment.customs.push({ id: 'cus-rb', code: 'CUS-RB', shipmentId: 'sh-rb', status: 'cleared', declarationNo: 'D-RB', clearedAt: '2026-10-20', fileIds: [] } as any);
     state.exportRebate = {

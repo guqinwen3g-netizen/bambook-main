@@ -6,7 +6,8 @@ import { View } from '../../../../types';
 import {DEVELOPMENT_REQUEST_TYPES,developmentCharged,developmentInitiator,developmentInitiatorLabel,developmentDomain,emptyFabricRequirements,fabricRequirementError,validFabricSample,type DevelopmentDomain,type FabricDevelopmentRequirements} from '../../../../server/src/shared/mistDevelopmentDomain';
 import { ArrowLeft, ArrowRight, Building2, CalendarDays, Download, Factory, Palette, Ruler, Tag, Trash2, Users } from 'lucide-react';
 import { FormFooter, BackLink, Banner, Button, Card, Checkbox, ChoiceCards, Dialog, Field, FormGrid, FormSection, KeyValue, MistPage, PageHeader, Select, TextArea, TextInput, TextLink, UploadZone, VerticalSteps, useToast } from '../../../../components/mist';
-import { isServiceSupplier, supplierBusinessDay, supplierStatusOn } from '../../../../server/src/shared/mistSupplierStatus';
+import { isServiceSupplier, productionSupplierUnavailableReason, supplierBusinessDay, supplierStatusOn } from '../../../../server/src/shared/mistSupplierStatus';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import type { DevelopmentValues, MistFile, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
@@ -82,9 +83,10 @@ export function firstInvalidDevelopmentStep(values:DevelopmentFormValues){return
 export function developmentFactoryOptions(state:MistState|null,selected:string[]=[],domain:DevelopmentDomain='garment',day:string=supplierBusinessDay(businessNow())){
   const suppliers=state?.market?.suppliers||[];
   const relevant=(supplier:{type:string;capabilities:string})=>!isServiceSupplier(supplier)&&(domain==='fabric'?/面料|纺织|织造|染整|fabric|textile|weav|dye/i.test(supplier.type+' '+supplier.capabilities):/成衣|服装|制衣|缝制|裁剪|加工|garment|apparel|sew|manufactur|process/i.test(supplier.type+' '+supplier.capabilities));
-  const active=suppliers.filter(s=>supplierStatusOn(s,day)==='active'&&relevant(s)).map(s=>s.id);
+  const isAvailable=(s:NonNullable<MistState['market']>['suppliers'][number])=>!productionSupplierUnavailableReason(s,day)&&!(state&&relationHoldReason(state,{supplierId:s.id}));
+  const active=suppliers.filter(s=>isAvailable(s)&&relevant(s)).map(s=>s.id);
   const relevantIds=new Set((state?.devs||[]).filter(d=>developmentDomain(d.values)===domain).map(d=>d.id));const historic=[...(state?.versions||[]).filter(v=>domain==='garment'&&!state?.devs||relevantIds.has(v.devId)).map(v=>v.factoryId),...(state?.drafts||[]).filter(d=>developmentDomain(d.values)===domain).flatMap(d=>d.values.factories),...selected];
-  return [...new Set([...active,...historic].filter(Boolean))].map(id=>{const supplier=suppliers.find(s=>s.id===id);return{id,name:supplier?.name||'供应商档案已不存在',historical:!active.includes(id),unavailable:!supplier||supplierStatusOn(supplier,day)!=='active'||isServiceSupplier(supplier)};});
+  return [...new Set([...active,...historic].filter(Boolean))].map(id=>{const supplier=suppliers.find(s=>s.id===id);return{id,name:supplier?.name||'供应商档案已不存在',historical:!active.includes(id),unavailable:!supplier||!isAvailable(supplier)};});
 }
 /** 工厂供应商 ID → 当前显示名。 */
 export const developmentFactoryName=(state:MistState|null|undefined,id:string)=>state?.market?.suppliers.find(s=>s.id===id)?.name||id;

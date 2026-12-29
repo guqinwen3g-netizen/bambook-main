@@ -316,6 +316,7 @@ it('W46 Track C: missing company issuer link opens settings company profile carr
 });
 
 it('W68: prevents double submission in QuotationConvertDialog and drops stale errors after unmount', async () => {
+  state.market.relations = [];
   const base = code('QT-26-005');
   const accepted = {
     ...base,
@@ -709,6 +710,7 @@ it('W104: paginates quotations list at 20 rows per page, keeps page when opening
 });
 
 it('W120: guards QuotationConvertDialog against losing unsaved changes, stays armed while submit/upload is in flight, keeps guard on failure, and releases directly on success', async () => {
+  state.market.relations = [];
   state.members = [{ userId: 'demo-sales', name: '顾言' } as any];
   let resolveUpload!: (v: { id: string }) => void;
   bridge.current.uploadFile = vi.fn(() => new Promise<{ id: string }>(resolve => { resolveUpload = resolve; }));
@@ -817,6 +819,7 @@ it('W120: guards QuotationConvertDialog against losing unsaved changes, stays ar
 });
 
 it('W120: renders uiUnit and localized half-width colon in en-US without dangling spaces for empty units', async () => {
+  state.market.relations = [];
   const accepted = code('QT-26-005');
   accepted.status = 'Accepted';
   accepted.validUntil = '2026-12-31';

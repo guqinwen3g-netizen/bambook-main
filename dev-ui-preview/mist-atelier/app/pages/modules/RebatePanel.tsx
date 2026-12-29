@@ -342,10 +342,11 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   const { claim, candidates, skippedCount, exportDate, rate, plan, planError, byItems, preview, previewKnown } = rebateSummary(state, c);
   const billPlan = (id: string) => plan?.bills.find(r => r.bill.id === id);
   const rateText = byItems ? (plan?.rates.length ? ui`按商品项：${[...new Set(plan.rates.map(r => r.rate + '%'))].join(' / ')}` : uiText('按商品项（待登记）')) : rate ? ui`${rate.rate}% · ${rate.effectiveFrom} 起` : uiText('未登记');
+  const taxBaseDenied = session ? !session.hasPermission('sensitive:tax_base') : false;
   if (!claim) {
     // 专票税额已按 sensitive:tax_base 隐藏时无法核对计税金额，不提供配单入口（服务端同样按完整数据重新计算）。
     const shipment = state.fulfillment.shipments.find(s => s.id === c.shipmentId);
-    const masked = customsCandidateTaxMasked(state, c.id, shipment, candidates);
+    const masked = taxBaseDenied || customsCandidateTaxMasked(state, c.id, shipment, candidates);
     const reason = !canWrite
       ? '需要退税申报权限'
       : masked
@@ -425,7 +426,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       )}
     </DetailBlock>;
   }
-  const totals = safeRebateClaimTotals(claim), live = claim.receipts.filter(r => !r.reversed), masked = !!claim.taxMasked, amount = (value: number) => masked ? uiText(MASKED) : cny(value);
+  const totals = safeRebateClaimTotals(claim), live = claim.receipts.filter(r => !r.reversed), masked = taxBaseDenied || !!claim.taxMasked, amount = (value: number) => masked ? uiText(MASKED) : cny(value);
   const lcReceiptIds = lcLinkedReceiptIds(state);
   const customerReceiptIds = new Set([
     ...(state.orderFunding?.assignments || []).filter(a => a.state === 'active').map(a => a.receiptId),

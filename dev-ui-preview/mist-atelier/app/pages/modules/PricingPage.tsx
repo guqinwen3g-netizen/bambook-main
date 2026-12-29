@@ -6,7 +6,7 @@ import React from 'react';
 import {Calculator, Download, ArrowLeft} from 'lucide-react';
 import {Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Field, FormGrid, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Pagination, SearchField, Select, Tabs, TextArea, TextInput, Toolbar, useToast, type Column} from '../../../../../components/mist';
 import { PageNavigationGuardContext, runPageNavigationGuards, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
-import {calculatePlatformPricing, platformBusinessDate, type PlatformPricing} from '../../../../../server/src/shared/mistPlatform';
+import {calculatePlatformPricing, isBomOrderTerminated, platformBusinessDate, roundHalfUpToCentsText, type PlatformPricing} from '../../../../../server/src/shared/mistPlatform';
 import {applicablePricingParams, commissionDiffers, markupBelowStandard, pricingParamsText} from '../../../../../server/src/shared/mistPricingParams';
 import {FX_DEVIATION_THRESHOLD, fxPeriodRateFor} from '../../../../../server/src/shared/mistFxRates';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
@@ -118,16 +118,17 @@ function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWr
  const workspaceKey=`${session.sessionKey||''}:${session.user?.id||''}:${w.workspace?.id||''}`,activeKeyRef=React.useRef(workspaceKey),scopeEpochRef=React.useRef(0),mountedRef=React.useRef(true),lockRef=React.useRef<symbol|null>(null),pickedRevisionRef=React.useRef<number|undefined>(undefined);
  React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;scopeEpochRef.current+=1;};},[]);
  React.useLayoutEffect(()=>{activeKeyRef.current=workspaceKey;scopeEpochRef.current+=1;lockRef.current=null;pickedRevisionRef.current=undefined;setBusy(false);setPicked('');setNote('');setError('');},[workspaceKey]);
- const quotes=w.state?.market.quotations||[],open=rows.filter(r=>r.quotationId&&!r.appliedAt&&quotes.some(q=>q.id===r.quotationId&&q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&q.lines.some(l=>l.id===r.lineId)));
+ const quotes=w.state?.market.quotations||[],open=rows.filter(r=>r.quotationId&&!r.appliedAt&&typeof r.finalUnitPrice==='number'&&Number.isFinite(r.finalUnitPrice)&&(()=>{try{const rounded=roundHalfUpToCentsText(r.finalUnitPrice);return rounded!=='0.00'&&!rounded.startsWith('-');}catch{return false;}})()&&quotes.some(q=>q.id===r.quotationId&&q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&(r.currency||'USD')===q.currency&&q.lines.some(l=>l.id===r.lineId&&(!r.unit||r.unit===(l.unit||'').trim()))));
+ const pickedRow=open.find(r=>r.id===picked);
+ React.useEffect(()=>{if(picked&&!pickedRow){pickedRevisionRef.current=undefined;setPicked('');}},[picked,pickedRow]);
  if(!open.length)return null;
  const label=(r:PlatformPricing)=>{const source=pricingOrigin(w.state,r);return `${source?.label||uiText('来源不可见')} · ${money(r.finalUnitPrice,r.currency||'USD',2)}`;};
- const pickedRow=open.find(r=>r.id===picked);
  const pickedFabricSnapshot=pickedRow?.fabricCostSnapshotId?(w.state?.platform.fabricCostSnapshots||[]).find(s=>s.id===pickedRow.fabricCostSnapshotId):undefined;
  const apply=()=>{
-  if(lockRef.current||busy||disabled||!canWrite||!picked||!note.trim())return;
+  if(lockRef.current||busy||disabled||!canWrite||!pickedRow||!note.trim())return;
   const token=Symbol('pricing-apply'),bound=workspaceKey,boundEpoch=scopeEpochRef.current;
   const isCurrent=()=>mountedRef.current&&activeKeyRef.current===bound&&scopeEpochRef.current===boundEpoch;
-  const command={type:'platform.pricing.apply' as const,payload:{id:picked,note:note.trim()}};
+  const command={type:'platform.pricing.apply' as const,payload:{id:pickedRow.id,note:note.trim()}};
   const rev=validRevision(pickedRevisionRef.current??w.workspace?.revision);
   lockRef.current=token;setBusy(true);setError('');
   void (rev!==undefined?w.run(command,{expectedRevision:rev}):w.run(command)).then(()=>{
@@ -144,7 +145,7 @@ function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWr
   {error&&<FailureNotice title={'未能写入'} detail={error} />}
   {pickedFabricSnapshot?.result.needsManualReview&&<Banner tone="warn" title={`${ui`已关联面料核价 ${pickedFabricSnapshot.code}`} · ${uiText('需人工复核')}`}><span>{pickedFabricSnapshot.result.reviewReasons.join('；')}</span></Banner>}
   <FormGrid><Field label={uiText('试算记录')} required><Select aria-label={uiText('待带回的试算')} value={picked} disabled={disabled||busy||!canWrite} options={[{value:'',label:'请选择'},...open.map(r=>({value:r.id,label:label(r),preserveLabel:true}))]} onChange={e=>{const next=e.target.value;pickedRevisionRef.current=next?validRevision(w.workspace?.revision):undefined;setPicked(next);}}/></Field><Field label={uiText('写入说明')} required><TextInput aria-label={uiText('写入说明')} value={note} disabled={disabled||busy||!canWrite} onChange={e=>setNote(e.target.value)}/></Field></FormGrid>
-  <div className="mist-row"><span className="mist-note">{uiText('写入后报价需重新审批')}</span><span className="mist-spacer"/><Button variant="primary" data-ai-sensitive="true" loading={busy} disabled={disabled||busy||!canWrite||!picked||!note.trim()} onClick={apply}>{uiText('写入报价')}</Button></div>
+  <div className="mist-row"><span className="mist-note">{uiText('写入后报价需重新审批')}</span><span className="mist-spacer"/><Button variant="primary" data-ai-sensitive="true" loading={busy} disabled={disabled||busy||!canWrite||!pickedRow||!note.trim()} onClick={apply}>{uiText('写入报价')}</Button></div>
  </div></Card>;
 }
 /** Today's platform reference: Bank of China settlement (现汇买入) rates and domestic spot material prices, each with source and time. */
@@ -231,7 +232,7 @@ export function PricingPage(){
   else if(snapshotPage>snapshotPages){setSnapshotPage(snapshotPages);}
  },[snapshotPageFilterKey,snapshotPage,snapshotPages]);
  const pagedShown=shown.slice((currentSnapshotPage-1)*PAGE_SIZE,currentSnapshotPage*PAGE_SIZE);
- const current=rows.find(r=>r.id===selected),currentOrigin=current?origins.get(current.id):undefined,order=input.orderId?orderById.get(input.orderId):undefined;
+ const current=rows.find(r=>r.id===selected),currentOrigin=current?origins.get(current.id):undefined,rawOrder=input.orderId?orderById.get(input.orderId):undefined,order=rawOrder&&!isBomOrderTerminated(rawOrder)?rawOrder:undefined;
  const currentCurrency=current?.currency||'USD';
  const market=useMarketQuotes(),bocFx=market?.fx.find(q=>q.currency===input.currency);
  // 市场参考只作对照：试算汇率偏离中行现汇买入价超过阈值时提示，由业务员决定是否改用参考价或写明依据。
@@ -243,7 +244,7 @@ export function PricingPage(){
  },[input.exchangeRate,bocFx]);
  const quotes=React.useMemo(()=>(w.state?.market.quotations||[]).filter(q=>q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&q.currency!=='CNY'),[w.state?.market.quotations,w.state?.market.quotations.length]);
  const quoteSource=input.source.startsWith('q:')?(()=>{const [,qid,lid]=input.source.split(':'),q=quotes.find(x=>x.id===qid),line=q?.lines.find(l=>l.id===lid);return q&&line?{q,line}:undefined;})():undefined;
- const sourceOptions=React.useMemo(()=>[{value:'',label:'选择来源'},...orders.map(o=>({value:'o:'+o.id,label:`${uiText('订单')} ${o.code} · ${o.customer}`,preserveLabel:true})),...quotes.flatMap(q=>q.lines.map((l,index)=>({value:`q:${q.id}:${l.id}`,label:`${uiText('报价')} ${quoteLineLabel(q,l,index)} · ${q.currency}`,preserveLabel:true})))],[orders,orders.length,quotes,locale,englishReady]);
+ const sourceOptions=React.useMemo(()=>[{value:'',label:'选择来源'},...orders.filter(o=>!isBomOrderTerminated(o)).map(o=>({value:'o:'+o.id,label:`${uiText('订单')} ${o.code} · ${o.customer}`,preserveLabel:true})),...quotes.flatMap(q=>q.lines.map((l,index)=>({value:`q:${q.id}:${l.id}`,label:`${uiText('报价')} ${quoteLineLabel(q,l,index)} · ${q.currency}`,preserveLabel:true})))],[orders,orders.length,quotes,locale,englishReady]);
  const sourceOptionValues=React.useMemo(()=>new Set(sourceOptions.map(o=>o.value).filter(Boolean)),[sourceOptions]);
  const family=order?.type||(quoteSource?.line.family==='fabric'?'fabric':quoteSource?'garment':undefined);
  const disabled=busy||w.loading||w.saving||!!w.pending||!!w.pendingCreate;
@@ -274,7 +275,7 @@ export function PricingPage(){
   guardChildLeave(proceed);
  };
  const save=async()=>{
-  if(disabled||lock.current||!canWrite)return;const problem=validatePlatformPricingDraft(input);if(problem){setError(problem);return;}if(!order&&!quoteSource){setError('准确来源不可见，请重新选择');return;}if(below&&!input.deviationReason.trim()){setError(ui`成本加成率低于${uiText(pricingParamsText(standard!))}，请填写偏离理由`);return;}
+  if(disabled||lock.current||!canWrite)return;const problem=validatePlatformPricingDraft(input);if(problem){setError(problem);return;}if((!order&&!quoteSource)||(input.source&&!sourceOptionValues.has(input.source))){setError('准确来源不可见，请重新选择');return;}if(below&&!input.deviationReason.trim()){setError(ui`成本加成率低于${uiText(pricingParamsText(standard!))}，请填写偏离理由`);return;}
   const token=Symbol('pricing'),bound=workspaceKey,savedSnap=inputSnapshot,rev=validRevision(draftRevisionRef.current??w.workspace?.revision);
   const command={type:'platform.pricing.save' as const,payload:{...(input.source.startsWith('q:')?{quotationId:input.source.split(':')[1],lineId:input.source.split(':')[2]}:{orderId:input.orderId}),currency:input.currency,basis:input.basis,purchaseCostCny:Number(input.purchaseCostCny),refundRate:Number(input.refundRate),exchangeRate:Number(input.exchangeRate),profitMargin:Number(input.profitMargin),commissionRate:Number(input.commissionRate),...((below||maskedStandard)&&input.deviationReason.trim()?{deviationReason:input.deviationReason.trim()}:{}),...(input.fabricCostSnapshotId?{fabricCostSnapshotId:input.fabricCostSnapshotId}:{})}};
   lock.current=token;setBusy(true);setError('');calcUnsaved.release();

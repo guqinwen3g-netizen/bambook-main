@@ -2,6 +2,8 @@
 import React from 'react';
 import type { MistCommand, MistOrder, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { orderDownstreamFacts } from '../../../../server/src/shared/mistOrderSplit';
+import { orderTradeScope } from '../../../../server/src/shared/mistDomesticTrade';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import type { OrderGovernanceFields } from '../../../../server/src/shared/mistOrderGovernance';
 import { Button } from '../../../../components/mist';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
@@ -112,7 +114,9 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
   const hasOrderWrite = optionalSession?.hasPermission('orders:write') !== false;
   const hasOrderWriteRef = React.useRef(hasOrderWrite);
   hasOrderWriteRef.current = hasOrderWrite;
-  const eligible = hasOrderWrite && open(order) && !orderDownstreamFacts(state as never, order.id).length;
+  const customerArchived = (state.market?.relations || []).some(r => r.customerId === order.customerId && r.status === 'archived');
+  const customerHeld = Boolean(relationHoldReason(state, { customerId: order.customerId }));
+  const eligible = hasOrderWrite && open(order) && !customerArchived && !customerHeld && !orderDownstreamFacts(state as never, order.id).length;
   const inFlight = Boolean(submitLockRef.current || busy || optionalWorkspace?.saving || optionalWorkspace?.pending || optionalWorkspace?.pendingCreate);
   React.useEffect(() => {
     if (!eligible && spec && !submitLockRef.current && !busy && !optionalWorkspace?.saving && !optionalWorkspace?.pending && !optionalWorkspace?.pendingCreate) {
@@ -122,7 +126,8 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
   }, [eligible, spec, busy, optionalWorkspace?.saving, optionalWorkspace?.pending, optionalWorkspace?.pendingCreate]);
   if (!eligible && !(spec && inFlight)) return null;
   const lines = state.orderLines.filter(l => l.orderId === order.id);
-  const partners = (state.orders as Governed[]).filter(o => o.id !== order.id && o.customerId === order.customerId && o.type === order.type && o.currency === order.currency && open(o) && !orderDownstreamFacts(state as never, o.id).length);
+  const singleBreakdownOnly = lines.length === 1 && Boolean((lines[0] as { breakdown?: unknown }).breakdown);
+  const partners = (state.orders as Governed[]).filter(o => o.id !== order.id && o.customerId === order.customerId && o.type === order.type && o.currency === order.currency && orderTradeScope(o) === orderTradeScope(order) && open(o) && !orderDownstreamFacts(state as never, o.id).length && lines.length + state.orderLines.filter(l => l.orderId === o.id).length <= 200);
   const approved = order.governance?.status === 'approved';
   const split = (): ModuleEditorSpec => ({ title: `拆分 ${order.code}`, submitLabel: '拆分', description: approved ? '原订单与新订单都需重新提交主单审批。' : undefined,
     sections: [{ id: 'lines', label: '移出的条目', fields: lines.map(l => 'q:' + l.id) }, { id: 'new', label: '新订单', fields: ['due', 'reason'] }],
@@ -175,7 +180,7 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
       }
     } });
   return <>
-    {eligible && <Button disabled={busy || lines.length === 0} onClick={() => { openedRevisionRef.current = captureRevision(); setSpec(split()); }}>{uiText('拆分订单')}</Button>}
+    {eligible && <Button disabled={busy || lines.length === 0 || singleBreakdownOnly} title={singleBreakdownOnly ? uiText('分色分码条目只能整条移出，单条目订单无法拆分') : undefined} onClick={() => { openedRevisionRef.current = captureRevision(); setSpec(split()); }}>{uiText('拆分订单')}</Button>}
     {eligible && partners.length > 0 && <Button disabled={busy} onClick={() => { openedRevisionRef.current = captureRevision(); setSpec(merge()); }}>{uiText('合并订单')}</Button>}
     <ModuleEditorDialog spec={spec} onClose={closeDialog} />
   </>;

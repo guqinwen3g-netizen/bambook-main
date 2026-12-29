@@ -272,7 +272,8 @@ export function applyInternalFabricCommand(root: MistState, command: InternalFab
   if ((row?.revision || 0) !== expected) fail('分配已变化，请刷新', 'CONFLICT');
   if (allocatedMinor(root, supply.line.id, target.line.id) + metresMinor(metres) > metresMinor(supply.line.qty)) fail('分配米数超过可用余量');
   const fact: AllocationFact = { fabricOrderId: supply.order.id, fabricLineId: supply.line.id, metres, status: 'active', revision: expected + 1, updatedAt: context.now, updatedBy: context.actorId!, updatedByName: context.actorName };
-  if (row) { const { id: _id, orderId: _order, lineId: _line, history: _history, ...previous } = row; row.history.push(previous); Object.assign(row, fact); }
+  if (!row && rows.length >= 20000) fail('内部面料分配台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+  if (row) { const { id: _id, orderId: _order, lineId: _line, history: _history, ...previous } = row; row.history = [...row.history, previous].slice(-200); Object.assign(row, fact); }
   else rows.push({ id: context.id(), orderId: target.order.id, lineId: target.line.id, history: [], ...fact });
   const saved = row || rows[rows.length - 1];
   root.events.unshift({ id: context.id(), entityType: 'order', entityId: target.order.id, actor: context.actorName, at: context.now, text: `分配内部面料 ${supply.order.code} · ${supply.line.style} ${metres} 米`, fileIds: [] });
@@ -400,6 +401,7 @@ export function confirmMaterialDelivery(root: MistState, payload: { kind: unknow
     const accepted = quantityMinor(payload.acceptedQuantity), rejected = quantityMinor(payload.rejectedQuantity);
     if (accepted + rejected <= BigInt(0)) return fail('接收与拒收数量至少有一项大于零');
     if (accepted + rejected > quantityMinor(row.pending)) return fail('本次点收超过待接收数量');
+    if (accepted + rejected !== quantityMinor(row.pending) && currentRevision >= 200) return fail('该物料交接点收记录已达上限（最多 200 条），请一次性点清剩余数量或联系管理员处理', 'LIMIT_EXCEEDED');
     if (row.kind === 'issue') {
       if (!currentRevision && row.returned !== '0') return fail('该发料已有旧退回记录，请按剩余数量确认接收');
       const check: MaterialReceivingCheck = { id: ctx.id(), acceptedQuantity: metresText(accepted), rejectedQuantity: metresText(rejected), previousQuantity: row.pending, previousRejected: row.rejected, at: ctx.now, actorId: receiver.id, actor: receiver.name, evidence: payload.evidence.trim() };
