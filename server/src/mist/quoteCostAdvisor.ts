@@ -90,7 +90,8 @@ export async function runQuoteCostAdvisor(
     quote.convertedOrderId
   )
     fail("只可审阅未提交的报价草稿", 409, "CONFLICT");
-  if (b.expectedTarget !== quotationCostingTarget(quote, line))
+  const hideTrialCost = !hasScope(actor, "sensitive:profit" as any);
+  if (b.expectedTarget !== quotationCostingTarget(quote, line, { hideTrialCost }))
     fail("报价条件已变化，请重新审阅", 409, "CONFLICT");
   let calculation, history;
   try {
@@ -100,6 +101,7 @@ export async function runQuoteCostAdvisor(
       quote,
       line,
       b.historyReference,
+      { hideTrialCost, hideCustomerName: !hasScope(actor, "relations:read") },
     );
   } catch (e) {
     fail(e instanceof Error ? e.message : "成本依据无效");

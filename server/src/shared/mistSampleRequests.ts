@@ -177,6 +177,7 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       }))];
       if (!fileIds.length) fail('请上传核对后的发票原件', 'PRECONDITION');
       const id = c.id();
+      if (root.invoices.length >= 20000) throw new MistCommandError('LIMIT_EXCEEDED', '发票台账已达上限（最多 20000 条），请联系管理员归档后再开票', 409);
       const actorId = c.actorId?.trim() || undefined;
       const invoice: MistInvoice = { id, code: number, orderId: '', order: r.code, customer: r.customer, customerId: r.customerId, due, amount: r.fee!.amount, open: 0, currency: r.fee!.currency, fileIds, issuedById: actorId, issuedAt, financeStatus: 'pending', sampleRequestId: r.id };
       root.invoices.push(invoice);

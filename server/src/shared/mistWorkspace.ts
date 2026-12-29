@@ -722,6 +722,9 @@ function versionOf(state: MistState, devId: string, versionId: string): [MistDev
   return [dev,version];
 }
 function addVersions(state: MistState, dev: MistDev, context: MistContext, round = 1) {
+  if (state.versions.length + dev.values.factories.length > 50000) {
+    throw new MistCommandError('LIMIT_EXCEEDED', '开发版本台账已达上限（最多 50000 条），请联系管理员归档后再建');
+  }
   dev.values.factories.forEach((factory,index) => {
     const id=context.id(), label='R'+round+'-'+String.fromCharCode(65+index)+'-1';
     state.versions.push({...((developmentDomain(dev.values)==='fabric'&&dev.values.fabricRequirements)?{fabricRequirements:JSON.parse(JSON.stringify(dev.values.fabricRequirements))}:{}),id,devId:dev.id,label,factoryId:factory,factory:factoryName(state,factory),sample:'',sampleQuantity:dev.values.sampleQuantity,size:dev.values.sizeBase,fabric:dev.values.fabric,img:dev.img,fileIds:[...dev.fileIds],returnedAt:null,qc:null,confirmations:[],archivedAt:null,note:dev.values.goal});
@@ -800,6 +803,8 @@ function createRound(state: MistState, dev: MistDev, input: RoundInput, context:
   const references = referenceVersionIds.map(id => { const version = find(state.versions, id, '参考版本'); if(version.devId!==dev.id||!dev.versionIds.includes(id))throw new MistCommandError('VALIDATION','参考版本须属于本开发案'); return version; });
   const tasks = roundFactoryTasks(state, dev, outputs, input.factoryTasks, targetDate, context);
   const number = nextRoundNumber(state, dev), letters = assignFactoryLetters(state, dev, outputs);
+  if (state.rounds.length >= 30000) throw new MistCommandError('LIMIT_EXCEEDED', '开发轮次台账已达上限（最多 30000 条），请联系管理员归档后再建');
+  if (state.versions.length + outputs.length > 50000) throw new MistCommandError('LIMIT_EXCEEDED', '开发版本台账已达上限（最多 50000 条），请联系管理员归档后再建');
   const round: MistRound = { id: context.id(), devId: dev.id, number, requirements, fileIds, referenceVersionIds, factories, targetDate, createdAt: context.now, createdBy: context.actorName, ...(plan?{stages:plan}:{}) };
   state.rounds.push(round);
   const fabric = developmentDomain(dev.values)==='fabric', created: MistVersion[] = [];
@@ -1149,6 +1154,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'development.saveDraft': {
       const v=values(p.values,false), fileIds=files(state,p.fileIds), id=p.draftId||context.id();
       const existing = p.draftId ? find(state.drafts,p.draftId,'草稿') : undefined;
+      if (!existing && state.drafts.length >= 2000) throw new MistCommandError('LIMIT_EXCEEDED', '开发草稿数量已达上限（最多 2000 条），请清理后再新建');
       bindDevelopmentProduct(state,v,existing,context);
       const ownerId = existing?.ownerId ?? (existing ? undefined : context.actorId);
       state.drafts=state.drafts.filter(d=>d.id!==id);
@@ -1166,6 +1172,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const owner=resolveMember(context,context.actorId,'开发负责人');
       const customer=developmentCustomer(state,v);assertRequester(state,v);
       if(customer&&(state.market?.relations||[]).some(r=>r.customerId===customer.id&&r.status==='archived'))throw new MistCommandError('PRECONDITION','客户已停用，不能创建开发案');
+      if(state.devs.length>=10000)throw new MistCommandError('LIMIT_EXCEEDED','开发案台账已达上限（最多 10000 条），请联系管理员归档后再建');
       const id=context.id(), code=nextYearCode('DEV-'+(developmentDomain(v)==='fabric'?'F':'G'),state.devs.map(d=>d.code),context.now,3);
       const dev:MistDev={id,code,name:v.name,style:v.style,owner:owner.name,ownerId:owner.id,due:v.due,dueRel:'',stage:0,state:'开发计划',tone:'neutral',ver:'—',fac:v.factories.length,img:developmentDomain(v)==='fabric'?'clay':v.category.includes('西装')?'suit':v.category.includes('Blazer')?'blazer':'coat',factory:v.factories[0]?factoryName(state,v.factories[0]):'待定',sample:'—',fabric:v.fabric,goal:v.goal,customer:customer?.name||'',customerId:customer?.id||'',currentVersionId:null,versionIds:[],values:{...v,customer:customer?.name||''},fileIds,createdAt:context.now,updatedAt:context.now};
       state.devs.unshift(dev); if(v.factories.length)createRound(state,dev,{factories:v.factories,requirements:v.goal||v.name,targetDate:v.due||mistBusinessDate(context.now),fileIds:[],...(v.stages?{stages:v.stages}:{})},context); updateDev(state,dev,context);
@@ -1210,7 +1217,38 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const [dev,version]=versionOf(state,p.devId,p.versionId);
       assertDevOpen(dev);
       if(version.archivedAt)throw new MistCommandError('PRECONDITION','本版已留档，请通过新版本继续记录');
-      version.confirmationDraft={...p.draft};dev.updatedAt=context.now;result={devId:dev.id,versionId:version.id};break;
+      const rawDraft = p.draft as unknown;
+      if (!rawDraft || typeof rawDraft !== 'object' || Array.isArray(rawDraft)) {
+        throw new MistCommandError('VALIDATION', '确认草稿格式无效');
+      }
+      const d = rawDraft as Record<string, unknown>;
+      if (typeof d.result !== 'string' || !['approved', 'needs_adjustment', 'rejected'].includes(d.result)) {
+        throw new MistCommandError('VALIDATION', '确认结论无效');
+      }
+      let samples: MistSampleRef[] | undefined;
+      if (d.samples !== undefined) {
+        if (!Array.isArray(d.samples) || d.samples.length > 50) throw new MistCommandError('VALIDATION', '关联样品格式无效');
+        samples = d.samples.map(item => {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) throw new MistCommandError('VALIDATION', '关联样品格式无效');
+          const row = item as Record<string, unknown>;
+          return {
+            sampleId: text(row.sampleId, '样品编号', true, 120),
+            code: text(row.code ?? '', '样品编码', false, 120),
+            form: text(row.form ?? '', '样品形态', false, 80),
+            unit: text(row.unit ?? '', '样品单位', false, 40),
+          };
+        });
+      }
+      version.confirmationDraft = {
+        result: d.result as MistConfirmation['result'],
+        confirmer: text(d.confirmer ?? '', '实际确认人', false, 120),
+        organization: text(d.organization ?? '', '所属组织', false, 240),
+        confirmedAt: text(d.confirmedAt ?? '', '确认时间', false, 64),
+        basis: text(d.basis ?? '', '确认依据', false, 4000),
+        originalText: text(d.originalText ?? '', '需求方原文', false, 4000),
+        ...(samples !== undefined ? { samples } : {}),
+      };
+      dev.updatedAt=context.now;result={devId:dev.id,versionId:version.id};break;
     }
     case 'development.confirm': {
       const [dev,version]=versionOf(state,p.devId,p.versionId);
@@ -1537,6 +1575,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         ...(uses.length ? { materialUses: structuredClone(uses) } : {}),
         minor:{parentVersionId:parent.id,seq,change,recordedAt:context.now,recordedBy:context.actorName}};
       const after=dev.versionIds.indexOf((siblings.at(-1)||parent).id);
+      if(state.versions.length>=50000)throw new MistCommandError('LIMIT_EXCEEDED','开发版本台账已达上限（最多 50000 条），请联系管理员归档后再建');
       state.versions.push(minor);dev.versionIds.splice(after+1,0,id);dev.currentVersionId=id;updateDev(state,dev,context);
       event(state,context,'development',dev.id,'在 '+parent.label+' 上记录小调整，生成 '+minor.label+'：'+change,{view:'development/detail',id:dev.id,versionId:id},'general',notificationOwners(state,'development',dev.id));
       result={devId:dev.id,versionId:id};break;
@@ -1561,6 +1600,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       // ord10：候选逐条登记供应商、品号、价格、MOQ、交期；供应商须在档案中且未停用/冻结，面料档案可选。
       const supplierDay = supplierBusinessDay(context.now);
       const candidates=((p.candidates||[]) as Array<Omit<MistFabricCandidate,'id'|'supplier'>>).map(c=>{
+        if(!c||typeof c!=='object'||Array.isArray(c))throw new MistCommandError('VALIDATION','候选面料格式无效');
         const sup=find(state.market.suppliers,text(c.supplierId,'候选供应商'),'候选供应商');
         const supBlocked=supplierUnavailableReason(sup,supplierDay)||relationHoldReason(state,{supplierId:sup.id});
         if(supBlocked)throw new MistCommandError('PRECONDITION',`候选供应商「${sup.name}」不可用（${supBlocked}）`);
@@ -2098,7 +2138,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       result=setMemberGroups(state,p,context);break;
     }
     case 'contact.save': {
-      find(state.customers,p.customerId,'客户');const id=p.id||context.id();if(p.id){const old=find(state.contacts,id,'联系人');if(old.customerId!==p.customerId)throw new MistCommandError('VALIDATION','联系人不能改到其他客户');}
+      find(state.customers,p.customerId,'客户');if((state.market?.relations||[]).some(r=>r.customerId===p.customerId&&r.status==='archived'))throw new MistCommandError('PRECONDITION','已归档关系档案不能维护联系人');const id=p.id||context.id();if(p.id){const old=find(state.contacts,id,'联系人');if(old.customerId!==p.customerId)throw new MistCommandError('VALIDATION','联系人不能改到其他客户');}
       else if(state.contacts.length>=20000)throw new MistCommandError('LIMIT_EXCEEDED','客户联系人数量已达上限（最多 20000 条），请联系管理员归档后再建');
       const email=text(p.email,'邮箱',false,254);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new MistCommandError('VALIDATION','邮箱格式无效');
       const row:MistContact={id,customerId:p.customerId,name:text(p.name,'姓名',true,120),role:text(p.role,'职务',false,240),email,phone:text(p.phone,'电话',false,80),tone:'accent'};
@@ -2117,6 +2157,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'contact.delete': {
       const c=find(state.contacts,p.id,'联系人');
+      if((state.market?.relations||[]).some(r=>r.customerId===c.customerId&&r.status==='archived'))throw new MistCommandError('PRECONDITION','已归档关系档案的联系人已冻结');
       state.contacts=state.contacts.filter(x=>x.id!==c.id);
       for(const rel of state.market?.relations||[]){
         if(rel.customerId===c.customerId&&Array.isArray(rel.contacts)){

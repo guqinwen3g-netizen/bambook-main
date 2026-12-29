@@ -1685,12 +1685,31 @@ function maskReviewDetailText(label: string, value: string): string {
   return next;
 }
 
-function stripQuotationForAssistantReview(row: any, canViewProfit: boolean): any {
-  if (!row || typeof row !== 'object' || canViewProfit) return row;
-  const stripMarginFloor = (line: any) =>
-    line && typeof line === 'object' && 'marginFloor' in line
-      ? (({ marginFloor: _mf, ...rest }) => rest)(line)
-      : line;
+function stripQuotationForAssistantReview(row: any, canViewProfit: boolean, canReadRelations = true, allQuotations?: any[]): any {
+  if (!row || typeof row !== 'object') return row;
+  if (canViewProfit) {
+    if (canReadRelations || !Array.isArray(row.costingSnapshots)) return row;
+    return {
+      ...row,
+      costingSnapshots: row.costingSnapshots.map((s: any) =>
+        s?.historyEvidence?.source?.customerNameAtCapture
+          ? { ...s, historyEvidence: { ...s.historyEvidence, source: { ...s.historyEvidence.source, customerNameAtCapture: '' } } }
+          : s,
+      ),
+    };
+  }
+  const stripMarginFloor = (line: any) => {
+    if (!line || typeof line !== 'object') return line;
+    const copy: any = { ...line };
+    delete copy.marginFloor;
+    if (copy.pricingTrialId || copy.costFromPricingTrial) {
+      delete copy.pricingTrialId;
+      delete copy.costFromPricingTrial;
+      copy.cost = '';
+      copy.costMasked = true;
+    }
+    return copy;
+  };
   const maskDetailValue = (detail: any) => {
     if (!detail || typeof detail !== 'object') return detail;
     const label = typeof detail.label === 'string' ? detail.label : '';
@@ -1718,8 +1737,33 @@ function stripQuotationForAssistantReview(row: any, canViewProfit: boolean): any
     if (typeof next.reason === 'string' && next.reason) next.reason = maskQuotationProfitText(next.reason);
     if (next.source && typeof next.source === 'object' && !Array.isArray(next.source)) {
       const src: any = { ...next.source };
-      if (src.line && typeof src.line === 'object') src.line = stripMarginFloor(src.line);
-      if (src.costing && typeof src.costing === 'object') {
+      if (!canReadRelations && src.customerNameAtCapture) src.customerNameAtCapture = '';
+      const rawHistQuote = typeof src.quotationId === 'string'
+        ? allQuotations?.find((q: any) => q?.id === src.quotationId)
+        : undefined;
+      const rawHistLine = typeof src.lineId === 'string'
+        ? rawHistQuote?.lines?.find((l: any) => l?.id === src.lineId)
+        : undefined;
+      const lineTrialSensitive = Boolean(
+        src.line?.pricingTrialId
+        || src.line?.costFromPricingTrial
+        || src.line?.costMasked
+        || rawHistLine?.pricingTrialId
+        || (allQuotations && typeof src.quotationId === 'string' && !rawHistLine),
+      );
+      if (src.line && typeof src.line === 'object') {
+        const stripped = stripMarginFloor(src.line);
+        if (lineTrialSensitive) {
+          delete stripped.pricingTrialId;
+          delete stripped.costFromPricingTrial;
+          stripped.cost = '';
+          stripped.costMasked = true;
+        }
+        src.line = stripped;
+      }
+      if (lineTrialSensitive) {
+        src.costing = null;
+      } else if (src.costing && typeof src.costing === 'object') {
         const c: any = { ...src.costing };
         delete c.targetPercent; delete c.marginPercent; delete c.profitMargin; delete c.markupPercent;
         delete c.method; delete c.unitDifference; delete c.suggestedPrice; delete c.suggestedQuotePrice;
@@ -1840,7 +1884,7 @@ function collectScopedPendingReviews(state: MistState, actor: TokenPayload): Sco
     market: {
       ...(state.market ?? {}),
       quotations: Array.isArray(state.market?.quotations)
-        ? state.market.quotations.map(q => stripQuotationForAssistantReview(q, canViewProfit))
+        ? state.market.quotations.map(q => stripQuotationForAssistantReview(q, canViewProfit, hasScope(actor, 'relations:read'), state.market?.quotations))
         : [],
     },
     platform: {

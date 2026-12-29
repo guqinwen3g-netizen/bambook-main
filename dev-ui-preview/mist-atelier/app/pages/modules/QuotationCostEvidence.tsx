@@ -173,6 +173,7 @@ export function QuotationHistoryEvidencePicker({
   value,
   onChange,
   disabled,
+  costHidden = false,
 }: {
   state: MistState;
   quote: MarketQuotation;
@@ -180,6 +181,7 @@ export function QuotationHistoryEvidencePicker({
   value: QuoteHistoryReference | undefined;
   onChange: (value: QuoteHistoryReference | undefined) => void;
   disabled: boolean;
+  costHidden?: boolean;
 }) {
   const rows = quotationHistoryRows(state, quote, line, {
     source: "all",
@@ -267,6 +269,7 @@ export function QuotationHistoryEvidencePicker({
           <span className="mist-note">{uiText("主线状态：")}{selected.quote.status}{uiText("；历史价格只作原始事实，不自动填入拟报价或成本。")}</span>
           <FrozenHistoryEvidence
             preview
+            costHidden={costHidden}
             evidence={{
               version: QUOTE_HISTORY_EVIDENCE_VERSION,
               source: quotationHistorySource(

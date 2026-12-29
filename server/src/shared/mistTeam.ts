@@ -146,6 +146,10 @@ export function applyTeamCommand(root: MistState, command: TeamCommand, c: MistC
   const t = nudgeTarget(root, p.target);
   const dup = (root.tasks as TeamTask[]).find(x => !x.done && x.nudge && x.assigneeIds.includes(member.id) && x.target?.view === t.target.view && x.target?.id === t.target.id);
   if (dup) fail(`已给 ${member.name} 督办过${t.label}（${dup.title}），待对方完成后再督办`, 'CONFLICT');
+  const memberSupervisions = (root.tasks as TeamTask[]).filter(x => x.kind === 'supervision' && x.assigneeIds.includes(member.id)).length;
+  if (memberSupervisions >= 500) throw new MistCommandError('LIMIT_EXCEEDED', `成员 ${member.name} 的督办待办已达上限（最多 500 条），请清理后再督办`, 409);
+  const globalSupervisions = (root.tasks as TeamTask[]).filter(x => x.kind === 'supervision').length;
+  if (globalSupervisions >= 10000) throw new MistCommandError('LIMIT_EXCEEDED', '公司督办待办总数已达上限（最多 10000 条），请联系管理员清理后再督办', 409);
   const id = c.id();
   const task: TeamTask = { id, title: `督办：${title}`, due, done: false, kind: 'supervision', target: t.target, assigneeIds: [member.id], nudge: { byId: c.actorId || '', by: c.actorName, at: c.now, note } };
   root.tasks.unshift(task);

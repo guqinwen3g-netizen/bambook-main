@@ -42,8 +42,9 @@ function SealImage({ fileId, state }: { fileId?: string; state: MistState }) {
     // Reader identity follows the company/user binding: retry when ready and never display a blob from the previous scope.
     setPreview(null);
     if (!file || loading) return; let live = true, made = '';
-    void readFile(file as MistFile).then(blob => assertSafeRasterBlob(blob, { pngOnly: true })).then(blob => { if (!live) return; made = URL.createObjectURL(blob); setPreview({ fileId: file.id, reader: readFile, url: made }); }).catch(() => undefined);
-    return () => { live = false; if (made) URL.revokeObjectURL(made); };
+    const controller = new AbortController();
+    void readFile(file as MistFile, { signal: controller.signal }).then(blob => assertSafeRasterBlob(blob, { pngOnly: true })).then(blob => { if (!live) return; made = URL.createObjectURL(blob); setPreview({ fileId: file.id, reader: readFile, url: made }); }).catch(() => undefined);
+    return () => { live = false; controller.abort(); if (made) URL.revokeObjectURL(made); };
   }, [file?.id, readFile, loading]);
   return <span className="mist-seal-image" data-empty={!url || undefined}>{url ? <img src={url} alt={uiText('印章图片')} /> : <Stamp size={22} aria-hidden="true" />}</span>;
 }

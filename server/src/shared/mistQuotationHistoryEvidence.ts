@@ -17,13 +17,33 @@ export function quotationHistorySource(
   state: MistState,
   quote: MarketQuotation,
   line: MarketQuoteLine,
+  options?: { hideTrialCost?: boolean; hideCustomerName?: boolean; markTrialOrigin?: boolean },
 ) {
+  const hideTrialCost = options?.hideTrialCost === true;
+  const hideCustomerName = options?.hideCustomerName === true;
+  const markTrialOrigin = options?.markTrialOrigin === true;
+  const cleanLine = (item: MarketQuoteLine): MarketQuoteLine => {
+    const copy: Record<string, unknown> = { ...item };
+    const fromTrial = Boolean(copy.pricingTrialId) || Boolean(copy.costFromPricingTrial);
+    const trialMasked = Boolean(copy.costMasked) || (hideTrialCost && fromTrial);
+    delete copy.marginFloor;
+    delete copy.pricingTrialId;
+    delete copy.costMasked;
+    delete copy.costFromPricingTrial;
+    if (trialMasked) {
+      copy.cost = "";
+    } else if (markTrialOrigin && fromTrial) {
+      copy.costFromPricingTrial = true;
+    }
+    return copy as MarketQuoteLine;
+  };
   const replaced = new Set(
     (quote.feedback || []).map((f) => f.input.correctionOfId).filter(Boolean),
   );
-  const cost = activeQuoteCostSnapshots(quote).find(
-    (c) => c.lineId === line.id,
-  );
+  const lineTrialMasked = Boolean((line as MarketQuoteLine & { costMasked?: boolean }).costMasked) || (hideTrialCost && Boolean(line.pricingTrialId));
+  const cost = lineTrialMasked
+    ? undefined
+    : activeQuoteCostSnapshots(quote).find((c) => c.lineId === line.id);
   return {
     quotationId: quote.id,
     lineId: line.id,
@@ -32,8 +52,9 @@ export function quotationHistorySource(
     rootId: quote.rootId || "",
     previousId: quote.previousId || "",
     customerId: quote.customerId,
-    customerNameAtCapture:
-      state.customers.find((c) => c.id === quote.customerId)?.name || "",
+    customerNameAtCapture: hideCustomerName
+      ? ""
+      : state.customers.find((c) => c.id === quote.customerId)?.name || "",
     createdAt: quote.createdAt,
     status: quote.status,
     convertedOrderId: quote.convertedOrderId,
@@ -44,22 +65,33 @@ export function quotationHistorySource(
     paymentTerms: quote.paymentTerms,
     deliveryEvidence: quote.deliveryEvidence,
     responseEvidence: quote.responseEvidence,
-    line: { ...line },
+    line: cleanLine(line),
     costing: cost
       ? {
           id: cost.id,
           modelVersion: cost.modelVersion,
           cost: cost.result.cost,
           basis: cost.input.basis,
-          strategyBasis: cost.input.strategyBasis,
         }
       : null,
-    feedback: (quote.feedback || []).filter(
-      (f) =>
-        !replaced.has(f.id) &&
-        (!f.input.lines.length ||
-          f.input.lines.some((l) => l.lineId === line.id)),
-    ),
+    feedback: (quote.feedback || [])
+      .filter(
+        (f) =>
+          !replaced.has(f.id) &&
+          (!f.input.lines.length ||
+            f.input.lines.some((l) => l.lineId === line.id)),
+      )
+      .map((f) =>
+        f.target && Array.isArray(f.target.lines)
+          ? {
+              ...f,
+              target: {
+                ...f.target,
+                lines: f.target.lines.map(cleanLine),
+              },
+            }
+          : f,
+      ),
   };
 }
 export type QuoteHistoryEvidence = {
@@ -72,6 +104,7 @@ export function freezeQuotationHistoryEvidence(
   target: MarketQuotation,
   line: MarketQuoteLine,
   raw: QuoteHistoryReference | undefined,
+  options?: { hideTrialCost?: boolean; hideCustomerName?: boolean },
 ): QuoteHistoryEvidence | undefined {
   if (raw === undefined) return undefined;
   if (
@@ -105,12 +138,16 @@ export function freezeQuotationHistoryEvidence(
     quoteCostDecimal(historical.qty, "历史报价数量") <= BigInt(0)
   )
     throw Error("历史报价单价与数量必须有效且大于0");
-  const source = quotationHistorySource(state, quote, historical);
+  const expected = quotationHistorySource(state, quote, historical, options);
   if (
     typeof raw.expectedSource !== "string" ||
-    raw.expectedSource !== JSON.stringify(source)
+    raw.expectedSource !== JSON.stringify(expected)
   )
     throw Error("历史报价条件或反馈已变化，请重新选择并核对历史依据");
+  const source = quotationHistorySource(state, quote, historical, {
+    ...options,
+    markTrialOrigin: true,
+  });
   return JSON.parse(
     JSON.stringify({
       version: QUOTE_HISTORY_EVIDENCE_VERSION,

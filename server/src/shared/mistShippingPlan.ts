@@ -894,6 +894,7 @@ export function applyShippingPlanCommand(
       const idx = f.shippingPlans.indexOf(old);
       f.shippingPlans[idx] = row;
     } else {
+      if (f.shippingPlans.length >= 10000) throw new MistCommandError('LIMIT_EXCEEDED', '出运计划已达上限（最多 10000 条），请联系管理员归档后再建', 409);
       f.shippingPlans.push(row);
     }
 

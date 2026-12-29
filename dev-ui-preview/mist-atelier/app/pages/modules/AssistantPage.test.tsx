@@ -374,7 +374,7 @@ it.each([true,false])('finds and downloads an attached original with model avail
     await act(async()=>preview!.click());
     const viewer=document.querySelector('[data-file-preview="'+original.attachments[0].id+'"]');
     expect(viewer).toBeTruthy();
-    expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0]);
+    expect(mock.workspace.readTaskAttachment).toHaveBeenCalledExactlyOnceWith(original.id,original.attachments[0],expect.objectContaining({signal:expect.any(AbortSignal)}));
     expect(mock.workspace.downloadTaskAttachment).not.toHaveBeenCalled();
     await act(async()=>viewer!.querySelector<HTMLButtonElement>('button[aria-label="关闭"]')!.click());
     expect(document.querySelector('[data-file-preview]')).toBeNull();

@@ -757,21 +757,26 @@ function stripLineMarginFloor(line: any) {
   if (!line || typeof line !== 'object') return line;
   const copy: any = { ...line };
   delete copy.marginFloor;
-  if (copy.pricingTrialId) {
+  if (copy.pricingTrialId || copy.costFromPricingTrial) {
     delete copy.pricingTrialId;
+    delete copy.costFromPricingTrial;
     copy.cost = '';
     copy.costMasked = true;
   }
   return copy;
 }
-function sanitizeHistoryEvidenceProfit(ev: any) {
+function sanitizeHistoryEvidenceProfit(ev: any, hideCustomerName = false) {
   if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return ev;
   const next: any = { ...ev };
   if (typeof next.reason === 'string' && next.reason) next.reason = maskQuotationProfitText(next.reason);
   if (next.source && typeof next.source === 'object' && !Array.isArray(next.source)) {
     const src: any = { ...next.source };
+    if (hideCustomerName && src.customerNameAtCapture) src.customerNameAtCapture = '';
+    const lineTrialSensitive = Boolean(src.line?.pricingTrialId || src.line?.costFromPricingTrial || src.line?.costMasked);
     if (src.line && typeof src.line === 'object') src.line = stripLineMarginFloor(src.line);
-    if (src.costing && typeof src.costing === 'object') {
+    if (lineTrialSensitive) {
+      src.costing = null;
+    } else if (src.costing && typeof src.costing === 'object') {
       const c: any = { ...src.costing };
       delete c.targetPercent; delete c.marginPercent; delete c.profitMargin; delete c.markupPercent;
       delete c.method; delete c.unitDifference; delete c.suggestedPrice; delete c.suggestedQuotePrice;
@@ -789,7 +794,7 @@ function sanitizeHistoryEvidenceProfit(ev: any) {
   }
   return next;
 }
-function stripCostingSnapshotProfit(snapshot: any) {
+function stripCostingSnapshotProfit(snapshot: any, hideCustomerName = false) {
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return snapshot;
   const next: any = { ...snapshot };
   if (snapshot.input && typeof snapshot.input === 'object' && !Array.isArray(snapshot.input)) {
@@ -818,7 +823,7 @@ function stripCostingSnapshotProfit(snapshot: any) {
     next.target = { ...snapshot.target, line: stripLineMarginFloor(snapshot.target.line) };
   }
   if (snapshot.historyEvidence) {
-    next.historyEvidence = sanitizeHistoryEvidenceProfit(snapshot.historyEvidence);
+    next.historyEvidence = sanitizeHistoryEvidenceProfit(snapshot.historyEvidence, hideCustomerName);
   }
   return next;
 }
@@ -826,14 +831,25 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
   const base = Array.isArray(row.documents)
     ? { ...row, documents: row.documents.map(({ snapshot: _snapshot, ...document }: any) => document) }
     : row;
-  if (actor && hasScope(actor, 'sensitive:profit')) return base;
+  const hideCustomerName = Boolean(actor && !hasScope(actor, 'relations:read'));
+  if (actor && hasScope(actor, 'sensitive:profit')) {
+    if (!hideCustomerName || !Array.isArray(base.costingSnapshots)) return base;
+    return {
+      ...base,
+      costingSnapshots: base.costingSnapshots.map((s: any) =>
+        s?.historyEvidence?.source?.customerNameAtCapture
+          ? { ...s, historyEvidence: { ...s.historyEvidence, source: { ...s.historyEvidence.source, customerNameAtCapture: '' } } }
+          : s,
+      ),
+    };
+  }
   return {
     ...base,
     ...(Array.isArray(base.lines)
       ? { lines: base.lines.map(stripLineMarginFloor) }
       : {}),
     ...(Array.isArray(base.costingSnapshots)
-      ? { costingSnapshots: base.costingSnapshots.map(stripCostingSnapshotProfit) }
+      ? { costingSnapshots: base.costingSnapshots.map((s: any) => stripCostingSnapshotProfit(s, hideCustomerName)) }
       : {}),
     ...(Array.isArray(base.feedback)
       ? {

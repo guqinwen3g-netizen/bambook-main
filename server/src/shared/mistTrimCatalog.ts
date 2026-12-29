@@ -19,7 +19,8 @@ export function saveTrimProfile(root:MistState,ctx:MistContext,product:MarketPro
     if(input.manufacturerRelationId===null)manufacturerRelationId=undefined;
     else{
       const relation=root.market.relations.find(r=>r.id===input.manufacturerRelationId);
-      if(!relation||relation.status!=='active')throw new MistCommandError('PRECONDITION','所选生产厂家资料不可用');
+      const isSupplierRelation=Boolean(relation&&(relation.supplierId||relation.category==='Supplier'));
+      if(!relation||relation.status!=='active'||(isSupplierRelation&&typeof ctx.can==='function'&&!ctx.can('suppliers:read')))throw new MistCommandError('PRECONDITION','所选生产厂家资料不可用');
       manufacturerRelationId=relation.id;
     }
   }

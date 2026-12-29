@@ -838,7 +838,7 @@ it('W6-B P1-3/P1-5/P1-6: marks unauthorized pages with data-ai-page-denied, bloc
   window.history.replaceState(null, '', '/?view=settings');
   state.session = makeSession({
     canAccessView: (v: string) => !['settings', 'company-settings', 'system-settings', 'admin-panel'].includes(v),
-    hasPermission: (p: string) => p !== 'users:admin' && p !== 'settings:write',
+    hasPermission: (p: string) => !['users:admin', 'users:write', 'settings:write', 'hr:write'].includes(p),
     hasRole: () => false,
   });
   state.workspace = makeWorkspace('ws-1');

@@ -338,7 +338,9 @@ export function calculateQuoteCosting(raw: QuoteCostInput): {
 export function quotationCostingTarget(
   q: MarketQuotation,
   line: MarketQuoteLine,
+  options?: { hideTrialCost?: boolean },
 ) {
+  const hideTrialCost = options?.hideTrialCost === true;
   return JSON.stringify([
     q.id,
     line.id,
@@ -366,7 +368,7 @@ export function quotationCostingTarget(
       l.qty,
       l.unit,
       l.price,
-      l.cost,
+      (l as MarketQuoteLine & { costMasked?: boolean }).costMasked || (hideTrialCost && Boolean(l.pricingTrialId)) ? "" : l.cost,
       l.costBasis,
     ]),
   ]);

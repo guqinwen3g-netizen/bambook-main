@@ -219,7 +219,7 @@ function useSections(locale: InterfaceLocale, canTeamDashboard: boolean): NavSec
   return React.useMemo(() => {
     const platformOnly = session.user?.platformRole === 'platform_admin' && !session.user.roleIds?.length;
     const supporting = !!session.user?.platformCompany;
-    const modules = platformOnly ? [] : getPrimaryNavigationModules({ isAdmin: session.hasRole('owner', 'admin') || session.hasPermission('users:admin'), canAccessView: session.canAccessView })
+    const modules = platformOnly ? [] : getPrimaryNavigationModules({ isAdmin: session.hasPermission('users:admin'), canAccessView: session.canAccessView })
       .filter(m => !supporting || COMPANY_MANAGEMENT_VIEWS.includes(String(m.view)));
     const dashboardItem = { id: 'dashboard', label: '业务全景', icon: LayoutDashboard };
     const real = groupPrimaryNavigationModules(modules).map(g => ({
@@ -235,12 +235,12 @@ function useSections(locale: InterfaceLocale, canTeamDashboard: boolean): NavSec
     const hr = !platformOnly && !session.localMode && session.canAccessView(View.HR) ? [{ id: 'hr', label: '人事管理', icon: Users }] : [];
     const items = supporting ? [...hr, { id: 'company-settings', label: '公司管理', icon: Settings2 }] : [
       ...hr,
-      ...(platformOnly ? [{ id: 'system-settings', label: '平台设置', icon: Settings2 }] : canOpenCompanyAdmin(session.canAccessView) ? [{ id: 'company-settings', label: '公司管理', icon: Settings2 }] : []),
+      ...(platformOnly ? [{ id: 'system-settings', label: '平台设置', icon: Settings2 }] : canOpenCompanyAdmin(session.canAccessView, session.hasPermission) ? [{ id: 'company-settings', label: '公司管理', icon: Settings2 }] : []),
       ...(session.user?.platformRole === 'platform_admin' ? [{ id: 'platform-admin', label: '平台管理', icon: ShieldCheck }] : []),
     ];
     const reference = REFERENCE_PREVIEW ? [{ id: 'design-system', label: '设计系统', icon: Component }, { id: 'states', label: '空 / 加载 / 错误', icon: SquareDashed }, ...(!session.localMode ? [{ id: 'login', label: '登录页', icon: KeyRound }] : [])] : [];
     return [...real, ...(items.length ? [{ id: 'handoff', label: '管理', items }] : []), ...(reference.length ? [{ id: 'reference', label: '开发预览', items: reference }] : [])];
-  }, [session.sessionKey, session.status, session.hasRole, session.canAccessView, canTeamDashboard, locale]);
+  }, [session.sessionKey, session.status, session.hasPermission, session.canAccessView, canTeamDashboard, locale]);
 }
 /** 侧栏数字、模块页「待我处理」、首页合计共用同一口径（见 runtime/workQueue）。 */
 function useMyWorkOptions(): MistWorkOptions {
@@ -2397,7 +2397,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const workspaceProfileName = state?.settings.profileName?.trim() || '';
   const name = (workspace.workspace?.ownerId === user.id ? workspaceProfileName : '') || user.displayName || user.email;
   // Shell status floats under the topbar (MistAppShell notices) instead of pushing the page title down.
-  const canAdminister = session.hasRole('owner', 'admin') || session.hasPermission('users:admin'), errorGap = workspace.error ? settingsGap(workspace.error) : null;
+  const canAdminister = session.hasPermission('users:admin'), errorGap = workspace.error ? settingsGap(workspace.error) : null;
   const shellNoticeList = [
     platformCompany && <Banner variant="inline" key="platform" tone="neutral" preserveTitle title={ui`公司管理 · ${platformCompany.companyName}`} actions={<Button loading={exitingSupport} onClick={()=>void exitManagement()}>{uiText("返回平台")}</Button>}/>,
     workspace.pendingCreate && !workspace.saving && <Banner variant="inline" key="create" tone="warn" title={uiText("历史数据创建结果需要核对")} actions={<Button onClick={()=>void workspace.createWorkspace(workspace.pendingCreate!.name,workspace.pendingCreate!.seed).catch(report)}>{uiText("核对创建结果")}</Button>}>{workspace.pendingCreate.name}{uiText("：将查询并继续同一次创建。")}</Banner>,
@@ -2522,7 +2522,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     department: user.department, companyName: workspace.workspace?.name, teamId: teamView.teamId,
     onSelect: id => { teamView.select(id); setOrganizationOpen(false); },
     onCompanyProfile: session.canAccessView(View.SystemSettings) ? () => { setOrganizationOpen(false); go('company-settings', undefined, { section: 'profile' }); } : undefined,
-    onManageTeams: session.hasPermission('hr:write') && session.canAccessView(View.SystemSettings) ? () => { setOrganizationOpen(false); go('company-settings', undefined, { section: 'teams' }); } : undefined,
+    onManageTeams: session.hasPermission('hr:write') && !session.localMode && !platformCompany ? () => { setOrganizationOpen(false); go('company-settings', undefined, { section: 'teams' }); } : undefined,
   });
   const localizedOrgEntry = orgEntry && (orgEntry.name === '全部小组' || orgEntry.name === '部门未设置') ? { ...orgEntry, name: uiText(orgEntry.name) } : orgEntry;
   return (

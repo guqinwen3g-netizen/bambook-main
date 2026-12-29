@@ -2887,10 +2887,19 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         })),
       } : d);
     }
-    if (next.events?.some(e => e.entityType === 'fabric' && e.text.startsWith('确认寻样答复：采用 '))) {
-      next.events = next.events.map(e => e.entityType === 'fabric' && e.text.startsWith('确认寻样答复：采用 ')
-        ? { ...e, text: '确认寻样答复' }
-        : e);
+    if (next.events?.some(e =>
+      (e.entityType === 'fabric' && e.text.startsWith('确认寻样答复：采用 '))
+      || (e.entityType === 'development' && /^询价\s+\S+\s+定标\s+/.test(e.text))
+    )) {
+      next.events = next.events.map(e => {
+        if (e.entityType === 'fabric' && e.text.startsWith('确认寻样答复：采用 ')) {
+          return { ...e, text: '确认寻样答复' };
+        }
+        if (e.entityType === 'development' && /^询价\s+\S+\s+定标\s+/.test(e.text)) {
+          return { ...e, text: e.text.replace(/^(询价\s+\S+\s+定标\s+)[^：]+/, `$1${PROCUREMENT_PRICE_MASKED_TEXT}`) };
+        }
+        return e;
+      });
     }
     if (next.market?.relations?.length) {
       const hiddenSupplierRelationIds = new Set<string>();
@@ -3286,47 +3295,76 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     const projectedMessages = shouldMaskSharedMail
       ? emailScope.messages.map(m => {
         if (!sharedAccountIds.has(m.accountId)) return m;
-        const nextSubject = typeof m.subject === 'string' ? maskProseSharedText(m.subject) as string : m.subject;
-        const nextBody = typeof m.body === 'string' ? maskProseSharedText(m.body) as string : m.body;
-        const contentMasked = nextSubject !== m.subject || nextBody !== m.body;
+        let contentMasked = false;
+        const maskProseTracked = (val: string): string => {
+          const out = maskProseSharedText(val) as string;
+          if (out !== val) contentMasked = true;
+          return out;
+        };
+        const maskStructTracked = (val: string): string => {
+          const out = maskStructuredSharedText(val) as string;
+          if (out !== val) contentMasked = true;
+          return out;
+        };
+        const maskReviewTracked = (review: any) => {
+          if (!review || typeof review !== 'object') return review;
+          return {
+            ...review,
+            ...(Array.isArray(review.fields) ? {
+              fields: review.fields.map((f: any) => ({
+                ...f,
+                value: maskStructTracked(f.value),
+                quote: maskStructTracked(f.quote),
+              })),
+            } : {}),
+            ...(typeof review.note === 'string' ? { note: maskStructTracked(review.note) } : {}),
+          };
+        };
+        const nextSubject = typeof m.subject === 'string' ? maskProseTracked(m.subject) : m.subject;
+        const nextBody = typeof m.body === 'string' ? maskProseTracked(m.body) : m.body;
+        const nextAttachments = Array.isArray(m.attachments) && m.attachments.length > 0
+          ? m.attachments.map(att => (
+              typeof att?.name === 'string'
+                ? { ...att, name: maskStructTracked(att.name) }
+                : att
+            ))
+          : undefined;
+        const nextAnalysis = m.analysis
+          ? {
+              ...m.analysis,
+              summary: maskStructTracked(m.analysis.summary),
+              fields: (m.analysis.fields || []).map(f => ({
+                ...f,
+                value: maskStructTracked(f.value),
+                quote: maskStructTracked(f.quote),
+              })),
+              warnings: (m.analysis.warnings || []).map(w => maskStructTracked(w)),
+            }
+          : undefined;
+        const nextExtractionReview = m.extractionReview ? maskReviewTracked(m.extractionReview) : undefined;
+        const nextExtracted = Array.isArray(m.extracted) && m.extracted.length > 0
+          ? m.extracted.map(item => ({
+              ...item,
+              value: maskStructTracked(item.value),
+            }))
+          : undefined;
+        const nextSubmissions = Array.isArray(m.submissions) && m.submissions.some(s => !!s.review || !!s.resolution?.note)
+          ? m.submissions.map(s => ({
+              ...s,
+              ...(s.review ? { review: maskReviewTracked(s.review) } : {}),
+              ...(s.resolution?.note ? { resolution: { ...s.resolution, note: maskStructTracked(s.resolution.note) } } : {}),
+            }))
+          : undefined;
         return {
           ...m,
           ...(typeof m.subject === 'string' ? { subject: nextSubject } : {}),
           ...(typeof m.body === 'string' ? { body: nextBody } : {}),
           ...(contentMasked ? { contentMasked: true } : {}),
-          ...(Array.isArray(m.attachments) && m.attachments.length > 0 ? {
-            attachments: m.attachments.map(att => (
-              typeof att?.name === 'string'
-                ? { ...att, name: maskStructuredSharedText(att.name) as string }
-                : att
-            )),
-          } : {}),
-          ...(m.analysis ? {
-            analysis: {
-              ...m.analysis,
-              summary: maskStructuredSharedText(m.analysis.summary) as string,
-              fields: (m.analysis.fields || []).map(f => ({
-                ...f,
-                value: maskStructuredSharedText(f.value) as string,
-                quote: maskStructuredSharedText(f.quote) as string,
-              })),
-              warnings: (m.analysis.warnings || []).map(w => maskStructuredSharedText(w) as string),
-            },
-          } : {}),
-          ...(m.extractionReview ? { extractionReview: maskReview(m.extractionReview) } : {}),
-          ...(Array.isArray(m.extracted) && m.extracted.length > 0 ? {
-            extracted: m.extracted.map(item => ({
-              ...item,
-              value: maskStructuredSharedText(item.value) as string,
-            })),
-          } : {}),
-          ...(Array.isArray(m.submissions) && m.submissions.some(s => !!s.review || !!s.resolution?.note) ? {
-            submissions: m.submissions.map(s => ({
-              ...s,
-              ...(s.review ? { review: maskReview(s.review) } : {}),
-              ...(s.resolution?.note ? { resolution: { ...s.resolution, note: maskStructuredSharedText(s.resolution.note) as string } } : {}),
-            })),
-          } : {}),
+          ...(nextAttachments ? { attachments: nextAttachments } : {}),
+          ...(nextAnalysis ? { analysis: nextAnalysis } : {}),
+          ...(nextExtractionReview ? { extractionReview: nextExtractionReview } : {}),
+          ...(nextExtracted ? { extracted: nextExtracted } : {}),
+          ...(nextSubmissions ? { submissions: nextSubmissions } : {}),
         };
       })
       : emailScope.messages;
@@ -3588,6 +3626,29 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       ? { ...n, title: maskQuotationCostText(n.title), ...(n.detail ? { detail: maskQuotationCostText(n.detail) } : {}) }
       : n);
   }
+  if (!hasScope(actor, 'relations:read') && next.market?.quotations?.some(q => q.costingSnapshots?.some(s => Boolean(s.historyEvidence?.source?.customerNameAtCapture)))) {
+    next.market = {
+      ...next.market,
+      quotations: next.market.quotations.map(q => (
+        q.costingSnapshots?.some(s => Boolean(s.historyEvidence?.source?.customerNameAtCapture))
+          ? {
+              ...q,
+              costingSnapshots: q.costingSnapshots.map(s => (
+                s.historyEvidence?.source?.customerNameAtCapture
+                  ? {
+                      ...s,
+                      historyEvidence: {
+                        ...s.historyEvidence,
+                        source: { ...s.historyEvidence.source, customerNameAtCapture: '' },
+                      },
+                    }
+                  : s
+              )),
+            }
+          : q
+      )),
+    };
+  }
   // 无 sensitive:profit 时与 agentRead 对齐：清空底线毛利率表、脱敏定价/报价动态与通知，并剥离报价审批定价试算引用、毛利详情、条目 marginFloor、核算快照毛利/加成字段与反馈 marginFloor。
   if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
     if (next.market) {
@@ -3597,8 +3658,9 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         const copy: any = { ...line };
         delete copy.marginFloor;
         // 通道 A2：经 platform.pricing.apply 写入的报价行 cost 即为试算 netUsdCost，缺少 sensitive:profit 时须脱敏防联立反推毛利率。
-        if (copy.pricingTrialId) {
+        if (copy.pricingTrialId || copy.costFromPricingTrial) {
           delete copy.pricingTrialId;
+          delete copy.costFromPricingTrial;
           copy.cost = '';
           copy.costMasked = true;
         }
@@ -3610,8 +3672,31 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         if (typeof out.reason === 'string' && out.reason) out.reason = maskQuotationProfitText(out.reason);
         if (out.source && typeof out.source === 'object' && !Array.isArray(out.source)) {
           const src: any = { ...out.source };
-          if (src.line && typeof src.line === 'object') src.line = stripLineMarginFloor(src.line);
-          if (src.costing && typeof src.costing === 'object') {
+          const rawHistQuote = typeof src.quotationId === 'string'
+            ? state.market?.quotations?.find(q => q.id === src.quotationId)
+            : undefined;
+          const rawHistLine = typeof src.lineId === 'string'
+            ? rawHistQuote?.lines?.find(l => l.id === src.lineId)
+            : undefined;
+          const lineTrialSensitive = Boolean(
+            src.line?.pricingTrialId
+            || src.line?.costFromPricingTrial
+            || rawHistLine?.pricingTrialId
+            || (typeof src.quotationId === 'string' && !rawHistLine),
+          );
+          if (src.line && typeof src.line === 'object') {
+            const stripped = stripLineMarginFloor(src.line);
+            if (lineTrialSensitive) {
+              delete stripped.pricingTrialId;
+              delete stripped.costFromPricingTrial;
+              stripped.cost = '';
+              stripped.costMasked = true;
+            }
+            src.line = stripped;
+          }
+          if (lineTrialSensitive) {
+            src.costing = null;
+          } else if (src.costing && typeof src.costing === 'object') {
             const c: any = { ...src.costing };
             delete c.targetPercent;
             delete c.marginPercent;
@@ -3627,7 +3712,25 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           if (Array.isArray(src.feedback)) {
             src.feedback = src.feedback.map((entry: any) =>
               entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
-                ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
+                ? {
+                    ...entry,
+                    target: {
+                      ...entry.target,
+                      lines: entry.target.lines.map((fbLine: any) => {
+                        const stripped = stripLineMarginFloor(fbLine);
+                        const rawFbLine = typeof fbLine?.id === 'string'
+                          ? rawHistQuote?.lines?.find(l => l.id === fbLine.id)
+                          : undefined;
+                        if (rawFbLine?.pricingTrialId || (typeof src.quotationId === 'string' && !rawFbLine)) {
+                          delete stripped.pricingTrialId;
+                          delete stripped.costFromPricingTrial;
+                          stripped.cost = '';
+                          stripped.costMasked = true;
+                        }
+                        return stripped;
+                      }),
+                    },
+                  }
                 : entry,
             );
           }
@@ -3955,7 +4058,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   // 印章图片只给公司管理员（本机空间为所有者）与该章用印人，Agent 一律不给；用印与签字记录按所涉业务记录裁剪（见 mistSeals）。
   const maintainer = fileMaintainer(actor, ownerId);
   projectTrimCatalog(next, { hideSupplierTerms: !productSourcePriceVisible });
-  projectGarmentMaterials(next, { hideSupplierOffers: !productSourcePriceVisible });
+  projectGarmentMaterials(next, { hideSupplierOffers: !productSourcePriceVisible, hideSupplierIdentity: !hasScope(actor, 'suppliers:read') });
   for (const id of projectSeals(state, next, actor.userId, maintainer, (actor as { actorKind?: unknown }).actorKind === 'agent')) restrictedFiles.add(id);
   // Re-uploading identical bytes does not remove an existing source restriction.
   for (const id of restrictedSensitiveFiles(state, actor, ownerId, privacy)) restrictedFiles.add(id);

@@ -170,7 +170,15 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       if (ids.length < 2) fail('请至少邀请两家供应商报价');
       ids.forEach(id => supplierOk(root, id, today));
       const code = nextYearCode('RFQ', list.map(r => r.code), c.now, 3);
-      const r: MistRfq = { id: c.id(), code, ...(dev ? { devId: dev.id } : {}), orderId: order?.id || '', lineId: line?.id || '', kind: i.kind, ...(order && line ? (assertGarmentProcurement(order,line,i.kind,i.materialKind,root)?{materialKind:i.materialKind}:{}) : i.kind === 'material' && i.materialKind ? { materialKind: i.materialKind } : {}), domain: order ? order.type : developmentDomain(dev!.values), description: text(i.description, '询价内容', true, 500), quantity: positive(i.quantity, '需求数量'), unit: text(i.unit, '单位', true, 20), currency: currencyOf(i.currency),
+      let devMaterialKind: MistMaterialKind | undefined;
+      const rawMaterialKind: unknown = i.materialKind;
+      if (!order && rawMaterialKind !== undefined && rawMaterialKind !== '') {
+        if (i.kind !== 'material' || typeof rawMaterialKind !== 'string' || !['fabric', 'greige', 'trims', 'packaging', 'other'].includes(rawMaterialKind)) {
+          fail('物料类别无效');
+        }
+        devMaterialKind = rawMaterialKind as MistMaterialKind;
+      }
+      const r: MistRfq = { id: c.id(), code, ...(dev ? { devId: dev.id } : {}), orderId: order?.id || '', lineId: line?.id || '', kind: i.kind, ...(order && line ? (assertGarmentProcurement(order,line,i.kind,i.materialKind,root)?{materialKind:i.materialKind}:{}) : devMaterialKind ? { materialKind: devMaterialKind } : {}), domain: order ? order.type : developmentDomain(dev!.values), description: text(i.description, '询价内容', true, 500), quantity: positive(i.quantity, '需求数量'), unit: text(i.unit, '单位', true, 20), currency: currencyOf(i.currency),
         due, destination: text(i.destination, '交付地点', true, 200), deadline, supplierIds: ids, quotes: [], note: text(i.note, '备注', false, 2000), state: 'open', createdAt: c.now, actor: c.actorName };
       list.unshift(r);
       event(root, c, r, `发起询价 ${r.code}：${r.description} ${r.quantity} ${r.unit}，邀请 ${ids.map(id => root.market.suppliers.find(s => s.id === id)!.name).join('、')}，${deadline} 截止报价`);

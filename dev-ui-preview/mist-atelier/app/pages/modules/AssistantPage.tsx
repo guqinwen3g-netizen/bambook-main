@@ -1558,8 +1558,8 @@ export function AssistantPage() {
     {previewTask && previewFile && <FilePreview key={previewTask.id} files={previewFiles} index={previewIndex} initialPdfPage={taskPreview?.pdfPage}
       onIndex={index => setTaskPreview({ scope: attachmentScope, taskId: previewTask.id, fileId: previewFiles[index].id })}
       onClose={() => setTaskPreview(undefined)}
-      load={() => w.readTaskAttachment(previewTask.id, previewFile)}
-      onDownload={() => w.downloadTaskAttachment(previewTask.id, previewFile)} />}
+      load={(file, options) => w.readTaskAttachment(previewTask.id, file as TaskAttachment, options)}
+      onDownload={file => w.downloadTaskAttachment(previewTask.id, file as TaskAttachment)} />}
     <ModuleEditorDialog spec={editor} onClose={() => { draftDialogRevisionRef.current = undefined; setEditor(null); }} />
   </MistPage>;
 }

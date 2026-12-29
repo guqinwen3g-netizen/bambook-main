@@ -43,7 +43,7 @@ export interface MistWorkspaceContext {
   uploadFile: (file: File, options?:MistUploadOptions) => Promise<MistFile>;
   downloadFile: (file: MistFile) => Promise<void>;
   downloadTaskAttachment: (taskId: string, file: TaskAttachment) => Promise<void>;
-  readTaskAttachment: (taskId: string, file: TaskAttachment) => Promise<Blob>;
+  readTaskAttachment: (taskId: string, file: TaskAttachment, options?: { signal?: AbortSignal }) => Promise<Blob>;
   /** 读取附件原件（带登录凭据），供在线预览使用；不会触发下载。 */
   readFile: (file: MistFile, options?: { signal?: AbortSignal }) => Promise<Blob>;
   prepareCreditDocument: (creditId: string, versionId: string) => Promise<void>;
@@ -927,11 +927,11 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     const blob = await readFile(file);
     downloadBlob(blob,file.name);
   }, [readFile]);
-  const readTaskAttachment = React.useCallback(async (taskId: string, file: TaskAttachment) => {
+  const readTaskAttachment = React.useCallback(async (taskId: string, file: TaskAttachment, options?: { signal?: AbortSignal }) => {
     assertSource(authority,boundEpoch,boundWorkspaceId);
     const path = BASE + '/' + encodeURIComponent(boundWorkspaceId!) + '/agent-tasks/' + encodeURIComponent(taskId)
       + '/attachments/' + encodeURIComponent(file.id);
-    const blob = await runWithDeadline(undefined, WORKSPACE_READ_TIMEOUT_MS, '附件读取超时，请重试', async signal => {
+    const blob = await runWithDeadline(options?.signal, WORKSPACE_READ_TIMEOUT_MS, '附件读取超时，请重试', async signal => {
       const response = await fetch(path,{headers:getAuthHeaders(),credentials:'include',cache:'no-store',signal});
       if (!response.ok) {
         const failure = new RequestError('附件读取失败', response.status);

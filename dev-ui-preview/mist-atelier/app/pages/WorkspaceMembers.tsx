@@ -19,7 +19,7 @@ const when = (at: string) => businessWhen(at);
 export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   const workspace = useMistWorkspace(), session = useMistSession();
   const envelope = workspace.workspace, state = workspace.state, owner = envelope?.access?.canManageMembers === true, company = envelope?.access?.companyLibrary === true, manager = envelope?.access?.canManageCompany ?? owner;
-  const [account, setAccount] = React.useState(''), [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
+  const [account, setAccount] = React.useState(''), [busy, setBusy] = React.useState(false), [error, setError] = React.useState(''), [groupError, setGroupError] = React.useState('');
   const scope = `${session.sessionKey || session.user?.id || ''}\0${envelope?.id ?? ''}`;
   const renderedRevision = validRevision(envelope?.revision);
   const liveScope = React.useRef(scope), scopeEpochRef = React.useRef(0), mounted = React.useRef(true), inFlight = React.useRef(false);
@@ -40,6 +40,7 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
       inFlight.current = false;
       setAccount('');
       setError('');
+      setGroupError('');
       setBusy(false);
       return;
     }
@@ -110,9 +111,9 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   const setGroups = async (userId: string, groups: MistBusinessGroup[]) => {
     if (!manager || wsLocked || inFlight.current) return;
     const token = captureRevision();
-    inFlight.current = true; setBusy(true); setError('');
+    inFlight.current = true; setBusy(true); setGroupError('');
     try { await runWithLock({ type: 'member.groups.set', payload: { userId, groups } }, token); }
-    catch (failure) { if (isTokenCurrent(token)) setError(failure instanceof Error ? failure.message : '管理业务线未保存'); }
+    catch (failure) { if (isTokenCurrent(token)) setGroupError(failure instanceof Error ? failure.message : '管理业务线未保存'); }
     finally { if (isTokenCurrent(token)) { inFlight.current = false; setBusy(false); } }
   };
   /** 管理业务线（面料 / 成衣，可多选）：主管按线看到并管理本线全部业务；只有公司管理人员可改。 */
@@ -152,6 +153,7 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
     {log.length > 0 && <div className="mist-col"><b>{uiText("授权记录")}</b>{log.slice(0, 20).map(l => <small key={l.id}>{when(l.at)} · {l.actorName}{uiText(l.action === 'add' ? ' 授权 ' : ' 撤销 ')}{l.name}</small>)}</div>}
   </FormSection>}
   <FormSection title={uiText("管理业务线")} description={uiText("只对主管岗位生效。")}>
+    {groupError && <FailureNotice title={"管理业务线未保存"} detail={groupError} />}
     {!manager && <p className="mist-note">{uiText("管理业务线只能由公司管理人员设置。")}</p>}
     {directory.map(m => <SettingRow key={m.id} title={m.owner ? ui`${m.name}（公司管理人员）` : m.name} preserveTitle description={ownedSummary(m.id)} preserveDescription control={groupControl(m.id)} />)}
   </FormSection>

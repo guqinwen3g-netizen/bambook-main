@@ -1156,6 +1156,7 @@ export function QuotationCostingPage() {
                   line={line}
                   value={historyReference}
                   disabled={disabled}
+                  costHidden={costHidden}
                   onChange={setHistoryReference}
                 />
               </FormSection>

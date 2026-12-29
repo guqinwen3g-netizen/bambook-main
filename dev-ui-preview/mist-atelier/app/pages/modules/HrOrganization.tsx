@@ -438,7 +438,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const teamsIn = (departmentId: string) => (data?.teams ?? []).filter(t => t.departmentId === departmentId);
   // fin69：30 天内到期（含已过期未续）的劳动合同，排除已停用账号与离职员工。
   const today = businessToday(), soon = shiftCalendarDay(today, 30);
-  const canOpenAdmin = !session.canAccessView || canOpenCompanyAdmin(session.canAccessView);
+  const canOpenAdmin = !session.canAccessView || canOpenCompanyAdmin(session.canAccessView, session.hasPermission);
   const expiring = (data?.employees ?? []).filter(e => {
     const account = person(e.userId);
     if (!account || account.status !== 'active') return false;

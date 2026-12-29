@@ -42,6 +42,7 @@ function useDirectory() {
   const [data, setData] = React.useState<Directory | null>(null), [loading, setLoading] = React.useState(true), [error, setError] = React.useState(''), [teamsError, setTeamsError] = React.useState('');
   const serial = React.useRef(0);
   const loadAbortRef = React.useRef<AbortController | null>(null);
+  const canAdminAccounts = session.hasPermission('users:admin');
   const canReadTeams = session.hasPermission('hr:write') || session.hasPermission('hr:read');
   const load = React.useCallback(async () => {
     loadAbortRef.current?.abort();
@@ -52,7 +53,7 @@ function useDirectory() {
       let nextTeamsError = '';
       const [accounts, roles, teamRes] = await Promise.all([
         organizationApi.listAccounts(controller.signal),
-        organizationApi.listRoles(controller.signal),
+        canAdminAccounts ? organizationApi.listRoles(controller.signal) : Promise.resolve({ roles: [] as AdminRole[] }),
         canReadTeams ? organizationApi.teams(controller.signal).catch(e => { nextTeamsError = message(e, '小组信息读取失败'); return { teams: [] as OrgTeam[] }; }) : Promise.resolve({ teams: [] as OrgTeam[] }),
       ]);
       if (run === serial.current && !controller.signal.aborted) {
@@ -65,7 +66,7 @@ function useDirectory() {
       if (loadAbortRef.current === controller) loadAbortRef.current = null;
       if (run === serial.current && !controller.signal.aborted) setLoading(false);
     }
-  }, [canReadTeams]);
+  }, [canAdminAccounts, canReadTeams]);
   React.useEffect(() => { setData(null); setTeamsError(''); void load(); return () => { serial.current++; loadAbortRef.current?.abort(); loadAbortRef.current = null; }; }, [session.sessionKey, load]);
   return { data, loading, error, teamsError, load };
 }

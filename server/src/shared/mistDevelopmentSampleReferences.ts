@@ -85,7 +85,7 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
    throw err;
   }
   const first=state.fulfillment.sampleMovements.find(m=>m.id===movementIds[0])!;first.referenceTransfer!.postage=postage;
-  if(postage.amount>0){const expenseId=ctx.id();(dev!.billing||={makingFees:[]}).expenses||=[];dev!.billing.expenses.push({id:expenseId,versionId:version!.id,amount:postage.amount,currency:postage.currency,description:'参考实物寄厂邮费 · '+supplier!.name+' · '+(delivery.trackingNo||delivery.evidence),date:occurredAt,at:ctx.now,actor:ctx.actorName,sourceDispatchId:dispatchId,sourceMovementIds:[...movementIds]});first.referenceTransfer!.expenseId=expenseId;}
+  if(postage.amount>0){const expenseId=ctx.id();(dev!.billing||={makingFees:[]}).expenses||=[];if(dev!.billing.expenses.length>=500)throw new MistCommandError('LIMIT_EXCEEDED','单个开发案杂费记录已达上限（最多 500 条）',409);dev!.billing.expenses.push({id:expenseId,versionId:version!.id,amount:postage.amount,currency:postage.currency,description:'参考实物寄厂邮费 · '+supplier!.name+' · '+(delivery.trackingNo||delivery.evidence),date:occurredAt,at:ctx.now,actor:ctx.actorName,sourceDispatchId:dispatchId,sourceMovementIds:[...movementIds]});first.referenceTransfer!.expenseId=expenseId;}
   dev!.updatedAt=ctx.now;event(state,ctx,dev!,'参考实物寄厂 '+version!.label);return{devId:dev!.id,id:dispatchId,dispatchId,movementIds};
  }
  const pReturn=command.payload;exact(pReturn,['devId','dispatchId','items','receivedAt','delivery','note']);const occurredAt=day(pReturn.receivedAt,'实际归还日',ctx),delivery=normalizeDevelopmentDelivery(pReturn.delivery),note=text(pReturn.note===undefined?'':pReturn.note,'归还说明',false),returnBatchId=ctx.id(),movementIds:string[]=[];

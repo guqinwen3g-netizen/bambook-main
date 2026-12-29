@@ -180,16 +180,17 @@ export function SettingsPage() {
   const notify = (key: keyof MistSettings['notifications'], value: boolean) => settings && void save({ notifications: { [key]: value } });
 
   const local = !!session.localMode, platformCompany = !!session.user?.platformCompany;
-  const manager = !local && (session.hasRole('owner', 'admin') || session.hasPermission('users:admin'));
+  const manager = !local && session.hasPermission('users:admin');
+  const canReadAccounts = !local && (manager || session.hasPermission('users:read'));
   const settingsAccess = platformCompany || session.canAccessView(View.SystemSettings);
   const steps = ([
-    manager && { id: 'accounts', label: '账号', icon: Users, guideKey: 'admin.section.accounts', guideLabel: uiText('账号') },
+    canReadAccounts && { id: 'accounts', label: '账号', icon: Users, guideKey: 'admin.section.accounts', guideLabel: uiText('账号') },
     manager && { id: 'jobs', label: '岗位与权限', icon: Briefcase, guideKey: 'admin.section.jobs', guideLabel: uiText('岗位与权限') },
     manager && { id: 'approvals', label: '审批资格', icon: Stamp, guideKey: 'admin.section.approvals', guideLabel: uiText('审批资格') },
     settingsAccess && { id: 'profile', label: '公司资料与单据抬头', icon: Landmark, guideKey: 'admin.section.profile', guideLabel: uiText('公司资料与单据抬头') },
     settingsAccess && !platformCompany && { id: 'seals', label: '印章', icon: Stamp, guideKey: 'admin.section.seals', guideLabel: uiText('印章') },
     settingsAccess && !platformCompany && { id: 'access', label: '数据访问', icon: ShieldCheck },
-    settingsAccess && !platformCompany && !local && session.hasPermission('hr:write') && { id: 'teams', label: '小组范围', icon: UsersRound },
+    !platformCompany && !local && session.hasPermission('hr:write') && { id: 'teams', label: '小组范围', icon: UsersRound },
     !platformCompany&&(session.hasPermission('users:write')||local&&access?.role==='owner')&&{id:'agents',label:'Agent服务',icon:Bot},
     settingsAccess && { id: 'notify', label: '通知', icon: Bell },
     settingsAccess && !member && { id: 'activity', label: '设置记录', icon: History },

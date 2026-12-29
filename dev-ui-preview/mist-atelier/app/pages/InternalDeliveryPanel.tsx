@@ -135,17 +135,22 @@ export function InternalDeliveryInbox() {
 export function InternalDeliveryCreate({ order, onClose }: { order: MistOrder; onClose: () => void }) {
   const workspace = useMistWorkspace(), session = useOptionalMistSession(), workspaceId = workspace.workspace?.id;
   const scopeKey = `${workspaceId ?? ''}:${session?.sessionKey ?? ''}:${session?.user?.id ?? ''}`;
-  const [receivers, setReceivers] = React.useState<Array<{ id: string; name: string }> | null>(null), [failed, setFailed] = React.useState('');
+  const [receivers, setReceivers] = React.useState<Array<{ id: string; name: string }> | null>(null), [failed, setFailed] = React.useState(''), [attempt, setAttempt] = React.useState(0);
   React.useEffect(() => {
     setReceivers(null);
     setFailed('');
-    if (!workspaceId) return; let alive = true;
-    mistApiRequest('/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/internal-receivers')
-      .then((r: { receivers: Array<{ id: string; name: string }> }) => { if (alive) setReceivers(r.receivers); })
-      .catch((e: unknown) => { if (alive) setFailed(e instanceof Error ? e.message : '接收账号读取失败'); });
-    return () => { alive = false; };
-  }, [workspaceId, scopeKey]);
-  if (failed) return <MistPage><BackLink onClick={onClose}>{uiText('返回订单')}</BackLink><Card><CardBody><EmptyState title={uiText('接收账号读取失败')} description={failed} /></CardBody></Card></MistPage>;
+    if (!workspaceId) return;
+    let alive = true;
+    const controller = new AbortController();
+    mistApiRequest('/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/internal-receivers', { signal: controller.signal })
+      .then((r: { receivers: Array<{ id: string; name: string }> }) => { if (alive && !controller.signal.aborted) setReceivers(r.receivers); })
+      .catch((e: unknown) => {
+        if (!alive || controller.signal.aborted || (e as { name?: unknown })?.name === 'AbortError') return;
+        setFailed(e instanceof Error ? e.message : '接收账号读取失败');
+      });
+    return () => { alive = false; controller.abort(); };
+  }, [workspaceId, scopeKey, attempt]);
+  if (failed) return <MistPage><BackLink onClick={onClose}>{uiText('返回订单')}</BackLink><Card><CardBody><EmptyState title={uiText('接收账号读取失败')} description={failed} action={<Button onClick={() => setAttempt(n => n + 1)}>{uiText('重新读取')}</Button>} /></CardBody></Card></MistPage>;
   if (!receivers) return <MistPage><BackLink onClick={onClose}>{uiText('返回订单')}</BackLink><Card><CardBody><EmptyState title={uiText('正在读取接收账号')} /></CardBody></Card></MistPage>;
   return <InternalDeliveryForm key={scopeKey} order={order} onClose={onClose} receivers={receivers} />;
 }

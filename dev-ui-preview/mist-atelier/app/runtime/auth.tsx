@@ -420,6 +420,7 @@ export function MistSessionProvider({children}:{children:React.ReactNode}) {
   const retryDelays=discovery&&profileId===undefined?discoveryRetryDelaysMs():[];
   try{
    let response:Response|null=null;
+   let body:any=null;
    let lastFailure:unknown=null;
    for(let attempt=0;attempt<=retryDelays.length;attempt++){
     const attemptController=new AbortController();
@@ -428,9 +429,27 @@ export function MistSessionProvider({children}:{children:React.ReactNode}) {
     const attemptTimeout=window.setTimeout(()=>attemptController.abort(),8000);
     try{
      response=await fetch('/api/mist/session',{method:profileId===undefined?'GET':'POST',credentials:'include',cache:'no-store',signal:attemptController.signal,...(profileId===undefined?{headers:{[SESSION_PROBE_HEADER]:'2'}}:{headers:{'Content-Type':'application/json'},body:JSON.stringify({profileId})})});
+     body=null;
+     if(!(discovery&&response.status===404)){
+      const abortErr=()=>{const err=new Error('公司连接超时，请重试');err.name='AbortError';return err;};
+      if(attemptController.signal.aborted)throw abortErr();
+      let onBodyAbort:(()=>void)|undefined;
+      try{
+       body=await Promise.race([
+        response.json().catch(()=>null),
+        new Promise<never>((_,reject)=>{
+         onBodyAbort=()=>reject(abortErr());
+         attemptController.signal.addEventListener('abort',onBodyAbort,{once:true});
+        }),
+       ]);
+      }finally{
+       if(onBodyAbort)attemptController.signal.removeEventListener('abort',onBodyAbort);
+      }
+     }
      lastFailure=null;
     }catch(failure){
      response=null;
+     body=null;
      lastFailure=failure;
     }finally{
      window.clearTimeout(attemptTimeout);
@@ -446,7 +465,6 @@ export function MistSessionProvider({children}:{children:React.ReactNode}) {
    if(lastFailure!==null)throw lastFailure;
    if(!response)throw new Error('公司连接超时，请重试');
    if(discovery&&response.status===404){setMode('remote');setStatus('anonymous');return;}
-   const body=await response.json().catch(()=>null);
    if(discovery&&response.ok&&body?.mode==='remote'){setMode('remote');setStatus('anonymous');return;}
    if(!response.ok)throw new Error(body?.error?.message||body?.message||'公司会话无法核验，请重新连接');
    const next=localEnvelope(body);
