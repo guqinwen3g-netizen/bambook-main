@@ -257,6 +257,9 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
     for (const sh of e!.shares || []) {
       const ord = root.orders.find(o => o.id === sh.orderId);
       if (ord && isOrderTerminated(ord)) fail(`${terminatedOrderLabel(ord)} ${ord.code || ord.id} 的费用不能转为应付票据`, 'PRECONDITION');
+      if (ord && (ord as { governance?: { cancellation?: { status?: string } } }).governance?.cancellation?.status === 'pending') {
+        fail(`订单 ${ord.code || ord.id} 取消审批中，费用暂不能转为应付票据`, 'PRECONDITION');
+      }
     }
     const linked = expensePayableBill(root, e!); if (linked) fail(`这笔费用已转应付票据 ${linked.code}`, 'CONFLICT');
     const supplier = (root.market?.suppliers || []).find(x => x.id === p.supplierId); if (!supplier) fail('请选择已建档的供应商（货代、报关行等先在供应商管理建档）');
@@ -301,6 +304,7 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
   const shares = allocate(root, p, totalMinor, basis);
   const year = date.slice(0, 4);
   r.orderCosts = r.orderCosts || { expenses: [] };
+  if (r.orderCosts.expenses.length >= 20000) throw new MistCommandError('LIMIT_EXCEEDED', '订单费用记录数量已达上限（20000）', 409);
   const row: OrderExpense = { id: c.id(), code: nextSerialCode(`FY-${year}-`, r.orderCosts.expenses.map(e => e.code), 4), category, vendor: text(p.vendor, '收款方'), ref: text(p.ref, '发票/单据号', 80), date, currency, amount: major(totalMinor), note: text(p.note, '备注', 500),
     scope: p.scope, ...(p.scope === 'shipment' ? { shipmentId: p.shipmentId, shipmentCode } : {}), basis, shares, createdAt: c.now, createdBy: c.actorName, createdById: actorId };
   r.orderCosts.expenses.unshift(row);

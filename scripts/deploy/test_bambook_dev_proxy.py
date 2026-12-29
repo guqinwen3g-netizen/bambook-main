@@ -78,6 +78,32 @@ class BambookDevProxySecurityTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             handler.redirect_request(req, None, 302, 'Found', {}, 'http://sub.example.com/plain')
 
+    def test_ba2_09_outbound_server_and_subscription_block_non_canonical_ip_metadata_and_dns_rebind(self):
+        for bad_host in ('2130706433', '0177.0.0.1', '127.1', 'foo.localhost', 'svc.internal', 'metadata.tencentyun.com'):
+            with self.assertRaises(ValueError, msg=bad_host):
+                PROXY._validate_outbound_server(bad_host)
+            with self.assertRaises(ValueError, msg=bad_host):
+                PROXY._validate_subscription_url(f'https://{bad_host}/sub')
+        with mock.patch.object(PROXY.socket, 'getaddrinfo', return_value=[(2, 1, 6, '', ('169.254.169.254', 0))]):
+            with self.assertRaises(ValueError):
+                PROXY._validate_outbound_server('rebind-outbound.example.com')
+        with mock.patch.object(PROXY.socket, 'getaddrinfo', return_value=[(2, 1, 6, '', ('1.1.1.1', 0))]):
+            self.assertEqual(PROXY._validate_outbound_server('good-node.example.com'), 'good-node.example.com')
+        with self.assertRaises(ValueError):
+            PROXY.from_shadowrocket({'type': 'socks5', 'host': '1.1.1.1', 'port': 70000})
+        with self.assertRaises(ValueError):
+            PROXY.b64d('A' * (PROXY.MAX_SUBSCRIPTION_BYTES * 2 + 8))
+
+    def test_ba2_09_load_nodes_json_skips_invalid_node_and_keeps_valid_public_node(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            nodes_file = os.path.join(tmpdir, 'nodes.txt')
+            with open(nodes_file, 'w', encoding='utf-8') as f:
+                f.write('[{"type":"socks5","host":"127.0.0.1","port":1080},{"type":"socks5","host":"1.1.1.1","port":443}]')
+            with mock.patch.object(PROXY, 'NODES', nodes_file):
+                nodes = PROXY.load_nodes()
+            self.assertEqual(len(nodes), 1)
+            self.assertEqual(nodes[0]['server'], '1.1.1.1')
+
     def test_enable_backend_proxy_inserts_newline_and_preserves_existing_line(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             env_file = os.path.join(tmpdir, 'backend.env')

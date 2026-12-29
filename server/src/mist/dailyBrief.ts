@@ -668,10 +668,7 @@ export function buildDailyBriefFacts(
   }
   const unmatchedReceipts = (state.receipts ?? []).filter(r => typeof r.remaining === 'number' && Number.isFinite(r.remaining) && r.remaining > 0);
   const canReadReceiptAmount =
-    hasScope(actor, 'vouchers:read')
-    || hasScope(actor, 'vouchers:write')
-    || hasScope(actor, 'invoices:reconcile')
-    || hasScope(actor, 'finance:read')
+    (hasScope(actor, 'invoices:read') && (hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write') || hasScope(actor, 'invoices:reconcile')))
     || hasScope(actor, 'reports:admin');
   if (unmatchedReceipts.length > 0) {
     const first = unmatchedReceipts[0];

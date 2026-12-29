@@ -122,8 +122,9 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
     const rejectedPurchase = directPurchases.find(purchase => purchase.state === 'rejected');
     const approvedPurchases = directPurchases.filter(purchase => purchase.state === 'approved');
     const allApproved = approvedPurchases.length === directPurchases.length;
-    const approvedQty = approvedPurchases.reduce((sum, purchase) => sum + purchase.quantity, 0);
-    const coveredByPurchase = allApproved && Math.round(approvedQty * 10000) >= Math.round(line.qty * 10000);
+    const approvedQtyScaled = approvedPurchases.reduce((sum, purchase) => sum + toScaledQty(purchase.quantity), 0);
+    const approvedQty = approvedQtyScaled / QTY_SCALE;
+    const coveredByPurchase = allApproved && approvedQtyScaled >= toScaledQty(line.qty);
     const directMaterial: LineStage = rejectedPurchase
       ? { key: 'material', label: '成品采购', state: 'blocked', caption: '采购被退回', reason: `${rejectedPurchase.code} 审批被退回，需要修改后重新提交。`, target: { view: 'procurement', id: rejectedPurchase.id } }
       : coveredByPurchase
@@ -136,14 +137,15 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
             target: { view: 'procurement', id: (directPurchases.find(purchase => purchase.state !== 'approved') || directPurchases[0]).id },
           };
 
-    const orderedQty = directPurchases.reduce((sum, purchase) => sum + purchase.quantity, 0);
-    const targetQty = Math.max(orderedQty, line.qty);
-    const receivedQty = directPurchases.reduce((sum, purchase) => sum + purchase.received, 0);
+    const orderedQtyScaled = directPurchases.reduce((sum, purchase) => sum + toScaledQty(purchase.quantity), 0);
+    const targetQty = Math.max(orderedQtyScaled, toScaledQty(line.qty)) / QTY_SCALE;
+    const receivedQtyScaled = directPurchases.reduce((sum, purchase) => sum + toScaledQty(purchase.received), 0);
+    const receivedQty = receivedQtyScaled / QTY_SCALE;
     const allReceived =
       coveredByPurchase &&
-      directPurchases.every(purchase => Math.round(purchase.received * 10000) >= Math.round(purchase.quantity * 10000)) &&
-      Math.round(receivedQty * 10000) >= Math.round(line.qty * 10000);
-    const pendingReceive = directPurchases.find(purchase => Math.round(purchase.received * 10000) < Math.round(purchase.quantity * 10000)) || directPurchases[0];
+      directPurchases.every(purchase => toScaledQty(purchase.received) >= toScaledQty(purchase.quantity)) &&
+      receivedQtyScaled >= toScaledQty(line.qty);
+    const pendingReceive = directPurchases.find(purchase => toScaledQty(purchase.received) < toScaledQty(purchase.quantity)) || directPurchases[0];
     const directCompletion: LineStage = allReceived
       ? { key: 'completion', label: '直采收货', state: 'done', caption: tidyCaption(ui`${num(receivedQty)} ${unit} 已收齐`), target: { view: 'procurement', id: directPurchases[0].id } }
       : receivedQty > 0
@@ -195,10 +197,11 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
     if (order.governance?.contract.kind === 'internal') {
       const materialRows = order.governance.contract.internalSupply ? materialDeliveryRows(state).filter(row => !!row.delivery.allocationId && row.outstanding !== '0' && state.fulfillment.purchases.find(p => p.id === row.purchaseId)?.lineId === line.id) : [];
       const rows = (state.internalDeliveries || []).filter(row => row.lineId === line.id && !row.cancelled), totals = rows.map(internalDeliveryTotals);
-      const accepted = order.governance.contract.internalSupply ? materialRows.reduce((sum, row) => sum + Number(row.accepted), 0) : totals.reduce((sum, row) => sum + row.accepted, 0);
-      const pending = order.governance.contract.internalSupply ? materialRows.reduce((sum, row) => sum + Number(row.pending), 0) : totals.reduce((sum, row) => sum + row.pending, 0);
-      const rejected = order.governance.contract.internalSupply ? materialRows.reduce((sum, row) => sum + Math.max(0, Number(row.rejected) - Number(row.returned)), 0) : totals.reduce((sum, row) => sum + row.rejected - row.returned, 0);
-      directFinal = { key: 'shipment', label: '内部交付', state: Math.round(accepted * 10000) >= Math.round(line.qty * 10000) ? 'done' : rejected > 0 ? 'blocked' : accepted > 0 || pending > 0 ? 'now' : 'todo', caption: rejected > 0 ? '待处理拒收' : tidyCaption(ui`已接收 ${num(accepted)} / ${num(line.qty)} ${unit}`), target: { view: 'orders/detail', id: order.id } };
+      const acceptedScaled = order.governance.contract.internalSupply ? materialRows.reduce((sum, row) => sum + toScaledQty(Number(row.accepted)), 0) : totals.reduce((sum, row) => sum + toScaledQty(row.accepted), 0);
+      const pendingScaled = order.governance.contract.internalSupply ? materialRows.reduce((sum, row) => sum + toScaledQty(Number(row.pending)), 0) : totals.reduce((sum, row) => sum + toScaledQty(row.pending), 0);
+      const rejectedScaled = order.governance.contract.internalSupply ? materialRows.reduce((sum, row) => sum + Math.max(0, toScaledQty(Number(row.rejected)) - toScaledQty(Number(row.returned))), 0) : totals.reduce((sum, row) => sum + Math.max(0, toScaledQty(row.rejected) - toScaledQty(row.returned)), 0);
+      const accepted = acceptedScaled / QTY_SCALE;
+      directFinal = { key: 'shipment', label: '内部交付', state: acceptedScaled >= toScaledQty(line.qty) ? 'done' : rejectedScaled > 0 ? 'blocked' : acceptedScaled > 0 || pendingScaled > 0 ? 'now' : 'todo', caption: rejectedScaled > 0 ? '待处理拒收' : tidyCaption(ui`已接收 ${num(accepted)} / ${num(line.qty)} ${unit}`), target: { view: 'orders/detail', id: order.id } };
     }
     return [directMaterial, directCompletion, directInspection, directFinal];
   }
@@ -235,9 +238,9 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
       if(!state.internalFabricAllocations?.some(a=>a.lineId===line.id&&a.status==='active')&&!state.fulfillment.purchases.some(p=>p.lineId===line.id&&p.kind==='processing'&&p.state!=='cancelled'))return {...base,state:'todo',caption:'待建全包成品采购',target:{view:'procurement'}};
       const allocation = state.internalFabricAllocations?.find(row => row.lineId === line.id && row.status === 'active');
       if (!allocation) return { ...base, state: 'todo', caption: '待分配主料', target: { view: 'orders/detail', id: order.id } };
-      const confirmed = materialDeliveryRows(state).filter(row => row.delivery.allocationId === allocation.id && row.delivery.allocationRevision === allocation.revision).reduce((total, row) => total + Number(row.accepted), 0);
-      const shortClosed = allocation.shortClosure ? Number(allocation.shortClosure.quantity) : 0;
-      if (Number((confirmed + shortClosed).toFixed(4)) < Number(allocation.metres)) return { ...base, state: 'now', caption: '内供待交接', target: { view: 'orders/detail', id: allocation.fabricOrderId } };
+      const confirmedScaled = materialDeliveryRows(state).filter(row => row.delivery.allocationId === allocation.id && row.delivery.allocationRevision === allocation.revision).reduce((total, row) => total + toScaledQty(Number(row.accepted)), 0);
+      const shortClosedScaled = allocation.shortClosure ? toScaledQty(Number(allocation.shortClosure.quantity)) : 0;
+      if (confirmedScaled + shortClosedScaled < toScaledQty(Number(allocation.metres))) return { ...base, state: 'now', caption: '内供待交接', target: { view: 'orders/detail', id: allocation.fabricOrderId } };
       if (!purchases.length && line.cmtIncludedItems?.includes('trims') && line.cmtIncludedItems.includes('packaging')) return { ...base, state: 'done', caption: '内供已交接' };
     }
     if (!purchases.length) return { ...base, state: 'todo', caption: uiText('未建采购') };
@@ -289,7 +292,7 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
     return { ...base, state: 'now', caption: `${passed.length} / ${qcTasks.length} 已出结论`, target: { view: 'qc-workbench', id: nextQc.id, ...(nextQc.kind === 'patrol' ? { section: 'patrol' } : {}) } };
   })();
   const facts = jobs.map(job => (f?.productionFacts || []).find(fact => fact.productionId === job.id)?.completion).filter(Boolean) as Array<{ quantity: number }>;
-  const done = facts.reduce((sum, fact) => sum + fact.quantity, 0);
+  const done = facts.reduce((sum, fact) => sum + toScaledQty(fact.quantity), 0) / QTY_SCALE;
   const completion: LineStage = !jobs.length || !facts.length ? { key: 'completion', label: fabric ? '完工' : '完工登记', state: 'todo', caption: uiText('未登记完工') }
     : { key: 'completion', label: fabric ? '完工' : '完工登记', state: facts.length === jobs.length ? 'done' : 'now', caption: tidyCaption(isEn ? `${num(done)} ${unit} completed` : `${num(done)} ${unit} 已完工`) };
   const ship = lineShipping(state, line);
@@ -316,10 +319,11 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
   if(order.governance?.contract.kind==='internal'){
     const materialRows=order.governance.contract.internalSupply?materialDeliveryRows(state).filter(row=>!!row.delivery.allocationId&&row.outstanding!=='0'&&state.fulfillment.purchases.find(p=>p.id===row.purchaseId)?.lineId===line.id):[];
     const rows=(state.internalDeliveries||[]).filter(row=>row.lineId===line.id&&!row.cancelled),totals=rows.map(internalDeliveryTotals);
-    const accepted=order.governance.contract.internalSupply?materialRows.reduce((sum,row)=>sum+Number(row.accepted),0):totals.reduce((sum,row)=>sum+row.accepted,0);
-    const pending=order.governance.contract.internalSupply?materialRows.reduce((sum,row)=>sum+Number(row.pending),0):totals.reduce((sum,row)=>sum+row.pending,0);
-    const rejected=order.governance.contract.internalSupply?materialRows.reduce((sum,row)=>sum+Math.max(0,Number(row.rejected)-Number(row.returned)),0):totals.reduce((sum,row)=>sum+row.rejected-row.returned,0);
-    finalStage={key:'shipment',label:'内部交付',state:Math.round(accepted*10000)>=Math.round(line.qty*10000)?'done':rejected>0?'blocked':accepted>0||pending>0?'now':'todo',caption:rejected>0?'待处理拒收':tidyCaption(ui`已接收 ${num(accepted)} / ${num(line.qty)} ${unit}`),target:{view:'orders/detail',id:order.id}};
+    const acceptedScaled=order.governance.contract.internalSupply?materialRows.reduce((sum,row)=>sum+toScaledQty(Number(row.accepted)),0):totals.reduce((sum,row)=>sum+toScaledQty(row.accepted),0);
+    const pendingScaled=order.governance.contract.internalSupply?materialRows.reduce((sum,row)=>sum+toScaledQty(Number(row.pending)),0):totals.reduce((sum,row)=>sum+toScaledQty(row.pending),0);
+    const rejectedScaled=order.governance.contract.internalSupply?materialRows.reduce((sum,row)=>sum+Math.max(0,toScaledQty(Number(row.rejected))-toScaledQty(Number(row.returned))),0):totals.reduce((sum,row)=>sum+Math.max(0,toScaledQty(row.rejected)-toScaledQty(row.returned)),0);
+    const accepted=acceptedScaled/QTY_SCALE;
+    finalStage={key:'shipment',label:'内部交付',state:acceptedScaled>=toScaledQty(line.qty)?'done':rejectedScaled>0?'blocked':acceptedScaled>0||pendingScaled>0?'now':'todo',caption:rejectedScaled>0?'待处理拒收':tidyCaption(ui`已接收 ${num(accepted)} / ${num(line.qty)} ${unit}`),target:{view:'orders/detail',id:order.id}};
   }
   return fabric ? [material, pp, inspection, completion, finalStage] : [pp, material, cut, inspection, completion, finalStage];
 }

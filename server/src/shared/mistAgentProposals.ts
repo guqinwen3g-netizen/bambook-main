@@ -126,11 +126,25 @@ export function applyAgentProposalCommand(state: MistState, command: AgentPropos
     if (JSON.stringify(body).length > 20000) fail('提议的命令过大');
     if (!Array.isArray(summary) || !summary.length || summary.length > 10 || summary.some(line => typeof line !== 'string' || !line.trim() || line.length > 500)) fail('提议须附 1–10 行业务说明');
     if (list.filter(p => p.ownerId === context.actorId && p.state === 'pending').length >= AGENT_PROPOSAL_MAX_PENDING) fail('待确认的 Agent 提议过多，请先处理已有提议', 'PRECONDITION');
+    // 裁剪过旧的已终态提议历史（仅保留最近 1000 条已确认/已拒绝记录），防止单行 JSONB 状态无界膨胀；待确认提议永不裁剪。
+    const MAX_SETTLED_AGENT_PROPOSALS = 1000;
+    const settled = list.filter(p => p.state !== 'pending');
+    if (settled.length > MAX_SETTLED_AGENT_PROPOSALS) {
+      const keepSettled = new Set(
+        settled
+          .slice()
+          .sort((a, b) => String(b.decidedAt || b.createdAt).localeCompare(String(a.decidedAt || a.createdAt)))
+          .slice(0, MAX_SETTLED_AGENT_PROPOSALS)
+          .map(p => p.id),
+      );
+      state.agentProposals = list.filter(p => p.state === 'pending' || keepSettled.has(p.id));
+    }
+    const targetList = state.agentProposals!;
     const id = context.id();
     const sourceRevision = typeof context.agentTaskSourceRevision === 'number' && Number.isSafeInteger(context.agentTaskSourceRevision) && context.agentTaskSourceRevision >= 0
       ? context.agentTaskSourceRevision
       : undefined;
-    list.push({ id, ownerId: context.actorId!, owner: plainOwner(context.actorName), ...(context.agentSessionId ? { agentSessionId: context.agentSessionId } : {}),...(context.agentIdentity?{agentIdentity:context.agentIdentity}:{}), ...(context.agentTaskId ? {taskId:context.agentTaskId} : {}), ...(sourceRevision !== undefined ? {sourceRevision} : {}), command: { type: body.type, payload: JSON.parse(JSON.stringify(body.payload)) }, risk: effectiveAgentCommandRisk(body,state), summary: summary.map(line => line.trim()), createdAt: context.now, state: 'pending' });
+    targetList.push({ id, ownerId: context.actorId!, owner: plainOwner(context.actorName), ...(context.agentSessionId ? { agentSessionId: context.agentSessionId } : {}),...(context.agentIdentity?{agentIdentity:context.agentIdentity}:{}), ...(context.agentTaskId ? {taskId:context.agentTaskId} : {}), ...(sourceRevision !== undefined ? {sourceRevision} : {}), command: { type: body.type, payload: JSON.parse(JSON.stringify(body.payload)) }, risk: effectiveAgentCommandRisk(body,state), summary: summary.map(line => line.trim()), createdAt: context.now, state: 'pending' });
     return { id };
   }
   if (command.type === 'agent.proposal.reject') {

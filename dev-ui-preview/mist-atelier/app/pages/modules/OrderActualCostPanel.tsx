@@ -5,7 +5,7 @@ import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** 订单核算：费用台账（按出运 / 按订单分摊）+ 每单实际成本与毛利（人民币管理口径）。 */
 import React from 'react';
 import { Plus, Receipt, TrendingUp, Truck, Wallet } from 'lucide-react';
-import { Banner, Button, Card, CardBody, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Facts, Field, FormGrid, Pill, Select, StatCard, StatGrid, TextInput, Toolbar, useToast, type Column } from '../../../../../components/mist';
+import { Banner, Button, Card, CardBody, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Facts, Field, FormGrid, Pill, Select, StatCard, StatGrid, TextInput, Toolbar, sortTableRows, useToast, type Column, type DataTableSort } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { FX_BASIS_LABEL, type FxBasis } from '../../../../../server/src/shared/mistFxRates';
 import { ALLOCATION_BASES, EXPENSE_CATEGORIES, activeExpenses, expensePayableBill, orderActualCost, orderExpenses, type AllocationBasis, type ExpenseCategory, type OrderActualCost, type OrderCostLine, type OrderExpense } from '../../../../../server/src/shared/mistOrderCost';
@@ -139,6 +139,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const [payInitialSnapshot, setPayInitialSnapshot] = React.useState<string | null>(null);
   const [voidError, setVoidError] = React.useState(''), [payError, setPayError] = React.useState('');
   const [payableBusy, setPayableBusy] = React.useState(false), [voidBusy, setVoidBusy] = React.useState(false);
+  const [costSort, setCostSort] = React.useState<DataTableSort | null>(null);
   const basisReady = materialCostBasis !== null && claimCostBasis !== null;
   const voidDirty = !!voiding && reason !== '';
   const payDirty = !!paying && payInitialSnapshot !== null && JSON.stringify(payForm) !== payInitialSnapshot;
@@ -201,6 +202,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
       setPayForm({ supplierId: '', invoiceNo: '', due: '', taxAmount: '' });
       setVoidError('');
       setPayError('');
+      setCostSort(null);
       return;
     }
     syncRevision(renderedRevision);
@@ -287,8 +289,9 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     { key: 'payable', header: '应付', width: 'minmax(118px, 1.15fr)', render: e => { const bill = expensePayableBill(state, e); return bill ? <Pill tone="ok">{bill.code}</Pill> : e.voided ? null : canWrite ? <Button size="sm" variant="quiet" disabled={effectiveBusy || payableBusy} aria-label={ui`转应付 ${e.code}`} data-ai-sensitive="false" onClick={() => { const nextPayForm = { supplierId: eligibleSuppliers.find(x => x.name === e.vendor)?.id || '', invoiceNo: e.ref, due: '', taxAmount: '' }; payingRevisionRef.current = captureRevision(); payUnsaved.restore(); setPayError(''); setPayInitialSnapshot(JSON.stringify(nextPayForm)); setPayForm(nextPayForm); setPaying(e); }}>{uiText("转应付")}</Button> : <span className="mist-note">{uiText("未转")}</span>; } },
     { key: 'state', header: '', width: 'minmax(84px, 0.8fr)', render: e => e.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite && !expensePayableBill(state, e) ? <Button size="sm" variant="quiet" disabled={effectiveBusy || voidBusy} aria-label={ui`作废此条 ${e.code}`} data-ai-sensitive="false" onClick={() => { voidingRevisionRef.current = captureRevision(); voidUnsaved.restore(); setVoidError(''); setReason(''); setVoiding(e); }}>{uiText("作废此条")}</Button> : null },
   ];
+  const sortedRows = sortTableRows(rows, columns, costSort);
   const exportCsv = (format: 'csv' | 'xlsx' = 'csv') => (format === 'xlsx' ? (name: string, headers: string[], rows: unknown[][]) => downloadModuleXlsx(name.replace(/\.csv$/, '.xlsx'), [{ name: '订单核算', headers, rows }]) : downloadModuleCsv)(`订单核算-${FX_BASIS_LABEL[basis]}-${asOf}.csv`, ['订单', '客户', '类型', '收入CNY', '采购CNY', '费用CNY', '退税CNY', '毛利不含退税', '毛利含退税', '毛利率%', '状态'],
-    rows.map(r => { const mHidden = marginHiddenForRow(r); const rate = rateOf(r); return [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', mHidden ? '已隐藏' : r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, mHidden ? '已隐藏' : r.marginEx ?? '', mHidden ? '已隐藏' : shown ? r.marginIn ?? '' : hiddenText, mHidden ? '已隐藏' : rate !== null && Number.isFinite(rate) ? (rate * 100).toFixed(1) : '', r.status === 'norate' ? '缺汇率' : r.costMasked ? '采购价已隐藏' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
+    sortedRows.map(r => { const mHidden = marginHiddenForRow(r); const rate = rateOf(r); return [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', mHidden ? '已隐藏' : r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, mHidden ? '已隐藏' : r.marginEx ?? '', mHidden ? '已隐藏' : shown ? r.marginIn ?? '' : hiddenText, mHidden ? '已隐藏' : rate !== null && Number.isFinite(rate) ? (rate * 100).toFixed(1) : '', r.status === 'norate' ? '缺汇率' : r.costMasked ? '采购价已隐藏' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
   const closeVoid = () => { voidUnsaved.release(); voidingRevisionRef.current = undefined; setVoiding(null); setReason(''); setVoidError(''); };
   const closePaying = () => { payUnsaved.release(); payingRevisionRef.current = undefined; setPaying(null); setPayInitialSnapshot(null); setPayError(''); };
   const requestCloseVoid = () => { if (closeBlocked || voidBusy || voidLockRef.current) return; voidUnsaved.guard(closeVoid); };
@@ -376,7 +379,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
       {internalRows.length > 0 && <StatCard icon={Receipt} label={ui`内部订单成本 · ${internalRows.length} 单`} value={anyInternalCostAffected ? uiText('已隐藏') : statCny(t.internalCost)} />}
     </StatGrid>
     <section className="mist-section"><Card><CardHeader title={uiText("订单实际核算")} />
-      <DataTable ariaLabel={uiText("订单实际核算")} rows={rows} rowKey={r => r.orderId} columns={columns} minWidth={940} onRowClick={r => setOpen(r.orderId)} empty={<EmptyState title={uiText("没有已生效订单")} compact />} />
+      <DataTable ariaLabel={uiText("订单实际核算")} rows={sortedRows} rowKey={r => r.orderId} columns={columns} sort={costSort} onSortChange={setCostSort} sortRowsExternally minWidth={940} onRowClick={r => setOpen(r.orderId)} empty={<EmptyState title={uiText("没有已生效订单")} compact />} />
     </Card></section>
     <section className="mist-section"><Card><CardHeader title={uiText("费用台账")} tools={<Checkbox checked={showVoided} onChange={setShowVoided} label={uiText("显示已作废")} />} />
       <DataTable ariaLabel={uiText("费用台账")} rows={expenses} rowKey={e => e.id} columns={expenseColumns} minWidth={900} empty={<EmptyState title={uiText("还没有登记费用")} compact />} />

@@ -171,7 +171,10 @@ function Snapshot({
             },
             {
               label: "建议报价",
-              value: r.result.suggestedQuotePrice + " " + quoteCostTarget(r.input).currency,
+              value:
+                profitHidden || r.result.suggestedQuotePrice == null
+                  ? uiText("已隐藏")
+                  : r.result.suggestedQuotePrice + " " + quoteCostTarget(r.input).currency,
             },
             {
               label: "人工拟报价",
@@ -216,13 +219,16 @@ function Snapshot({
             {
               label: "定价策略",
               value:
-                (r.input.method === "markup"
-                  ? uiText("成本加成率")
-                  : uiText("目标销售毛利率")) +
-                " " +
-                (profitHidden || r.input.targetPercent == null || String(r.input.targetPercent).trim() === ""
+                profitHidden || !r.input.method || r.input.targetPercent == null || String(r.input.targetPercent).trim() === ""
                   ? uiText("已隐藏")
-                  : r.input.targetPercent + "%" + " · " + r.input.strategyBasis),
+                  : (r.input.method === "markup"
+                      ? uiText("成本加成率")
+                      : uiText("目标销售毛利率")) +
+                    " " +
+                    r.input.targetPercent +
+                    "%" +
+                    " · " +
+                    r.input.strategyBasis,
             },
             {
               label: "供应商",
@@ -1352,13 +1358,13 @@ export function QuotationCostingPage() {
                 costHidden ? uiText("已隐藏") : r.result.cost,
                 r.input.currency,
                 r.input.unit,
-                r.result.suggestedQuotePrice,
+                profitHidden || r.result.suggestedQuotePrice == null ? uiText("已隐藏") : r.result.suggestedQuotePrice,
                 r.input.proposedPrice,
                 r.appliedPrice ? "是" : "否",
                 costHidden ? uiText("已隐藏") : r.input.basis,
                 profitHidden ? uiText("已隐藏") : r.input.strategyBasis,
                 r.historyEvidence
-                  ? costHidden
+                  ? costHidden || profitHidden
                     ? uiText("已隐藏")
                     : JSON.stringify(r.historyEvidence)
                   : "未选历史依据",

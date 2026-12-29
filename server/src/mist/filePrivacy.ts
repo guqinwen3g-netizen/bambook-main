@@ -291,7 +291,7 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   if (!canReadPaymentRequestFiles) {
     for (const fileId of paymentRequestFileIds(state)) denied.add(fileId);
   }
-  if (!canProcurementPrice && !canReadBank && !hasScope(actor, 'invoices:reconcile')) {
+  if (agent || (!canProcurementPrice && !canReadBank && !hasScope(actor, 'invoices:reconcile'))) {
     for (const fileId of supplierSettlementFileIds(state)) denied.add(fileId);
   }
   const billFiles = supplierBillFileIds(state);

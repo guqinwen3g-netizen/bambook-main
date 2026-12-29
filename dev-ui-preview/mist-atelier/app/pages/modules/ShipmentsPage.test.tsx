@@ -680,7 +680,7 @@ it('generates PL and CI drafts, previews and issues with optional seal inline on
   const viewer=document.body.querySelector('[data-file-preview="ci-pdf"]') as HTMLElement;
   expect(viewer).not.toBeNull();
   expect(viewer.textContent).toContain('CI-1.pdf');
-  expect(store.readFile).toHaveBeenCalledWith(expect.objectContaining({id:'ci-pdf'}));
+  expect(store.readFile).toHaveBeenCalledWith(expect.objectContaining({id:'ci-pdf'}), expect.objectContaining({ signal: expect.any(AbortSignal) }));
   expect(openSpy).not.toHaveBeenCalled();
   await click(getByRole(viewer,'button',{name:'下载',exact:true}));
   expect(store.downloadFile).toHaveBeenCalledWith(expect.objectContaining({id:'ci-pdf'}));

@@ -49,7 +49,7 @@ function ProductImage({ row }: { row: MarketProduct }) {
   </section>;
 }
 
-function productInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, costMasked: _costMasked, ...input } = row; return input; }
+function productInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, costMasked: _costMasked, supplierMasked: _supplierMasked, ...input } = row; return input; }
 function productSupplierOptions(suppliers: MarketSupplier[], currentId?: string) {
   const day = supplierBusinessDay(businessNow());
   return suppliers.filter(s => s.id === currentId || !productionSupplierUnavailableReason(s, day)).map(s => {
@@ -113,6 +113,8 @@ export function ProductPage() {
     w.session.hasPermission('reports:admin') ||
     w.session.hasPermission('pricing:read') ||
     w.session.hasPermission('sensitive:cost');
+  const canReadSuppliers = w.session.hasPermission('suppliers:read');
+  const supplierHidden = (row?: Pick<MarketProduct, 'supplierMasked'> | null) => Boolean(row?.supplierMasked) || !canReadSuppliers;
   const workspaceScopeKey = JSON.stringify([w.session.sessionKey ?? '', w.session.user?.id ?? '', w.session.user?.companyId ?? '', w.workspace?.id ?? '']);
   const workspaceRevision = validRevision(w.workspace?.revision);
   const workspaceRevisionRef = React.useRef(workspaceRevision);
@@ -223,11 +225,13 @@ export function ProductPage() {
       return marketField('spec_' + f.key, label, { when });
     };
     const hideCost = !canReadCost;
+    const hideSupplier = supplierHidden(row);
     return {
       title: row ? '编辑数字档案' : '新建数字档案',
       initialValues: {
         ...(row ? marketFormValues(row) : { sku: '', name: '', category: initialCategory, season: '', supplierId: '', supplierCode: '', composition: '', specification: '', color: '', unit: units[initialCategory], cost: '0', currency: preferredMarketCurrency(w.state), note: '' }),
         ...(hideCost || (row?.costMasked && canReadCost) ? { cost: '' } : {}),
+        ...(hideSupplier ? { supplierId: '', supplierCode: '' } : {}),
         refPrice: row?.refPrice || '', unitManuallySelected: !!row && row.unit !== units[initialCategory],
         ...Object.fromEntries(PRODUCT_SPEC_FIELDS[initialCategory].map(f => ['spec_' + f.key, row?.specs?.[f.key] || ''])),
       },
@@ -236,8 +240,11 @@ export function ProductPage() {
         marketField('category', '类别', { required: true, type: 'select', options: marketOpts([...categories]) }),
         ...categories.flatMap(category => PRODUCT_SPEC_FIELDS[category].map(f => productSpecField(category, f))),
         marketField('season', '季节编码', { type: 'choice', options: seasonOptions(Number(businessDate(businessNow()).slice(0, 4)), w.market.seasons) }),
-        marketField('supplierId', '供应商', { type: 'select', options: [{ value: '', label: '未指定' }, ...productSupplierOptions(w.market.suppliers, row?.supplierId)] }),
-        marketField('supplierCode', '供应商产品编码'), marketField('composition', '材质与成分', { type: 'composition' }), marketField('specification', '规格', { type: 'textarea' }),
+        ...(hideSupplier ? [] : [
+          marketField('supplierId', '供应商', { type: 'select', options: [{ value: '', label: '未指定' }, ...productSupplierOptions(w.market.suppliers, row?.supplierId)] }),
+          marketField('supplierCode', '供应商产品编码'),
+        ]),
+        marketField('composition', '材质与成分', { type: 'composition' }), marketField('specification', '规格', { type: 'textarea' }),
         marketField('color', '颜色', { type: 'preset', options: COMMON_COLORS }), marketField('unit', '计量单位', { required: true, type: 'choice', optionsOf: () => localizedUnitOptions(UNITS) }),
         ...(hideCost ? [] : [marketField('cost', '成本单价', { required: true })]), marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
         marketField('refPrice', '参考价'), marketField('note', '备注', { type: 'textarea' }),
@@ -255,8 +262,8 @@ export function ProductPage() {
           type: 'market.product.save', payload: {
             id: row?.id, input: {
               ...(row ? productInput(row) : { sourceDevId: '', sourceVersionId: '', fileIds: [] }),
-              sku: marketText(values, 'sku'), name: marketText(values, 'name'), category, season: marketText(values, 'season'), supplierId: marketText(values, 'supplierId'),
-              supplierCode: marketText(values, 'supplierCode'), composition: marketText(values, 'composition'), specification: marketText(values, 'specification'),
+              sku: marketText(values, 'sku'), name: marketText(values, 'name'), category, season: marketText(values, 'season'), supplierId: hideSupplier ? '' : marketText(values, 'supplierId'),
+              supplierCode: hideSupplier ? '' : marketText(values, 'supplierCode'), composition: marketText(values, 'composition'), specification: marketText(values, 'specification'),
               color: marketText(values, 'color'), unit: marketText(values, 'unit'), cost: hideCost ? '' : marketText(values, 'cost'), currency: marketText(values, 'currency'), note: marketText(values, 'note'), specs, refPrice: marketText(values, 'refPrice'),
             },
           },
@@ -299,10 +306,10 @@ export function ProductPage() {
     preview
     headerActions={can || w.saving ? <>{can && <Button data-ai-guide="products.from-version" data-ai-guide-label={uiText("从开发版本建档")} disabled={locked} onClick={() => openEditor(fromVersion())}>{uiText("从开发版本建档")}</Button>}<span data-ai-guide="products.import" data-ai-guide-label={uiText("批量导入")} style={{ display: 'inline-flex' }}><BaseDataImportButton kind="product" disabled={locked} /></span>{can && <Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="products.create" data-ai-guide-label={uiText("新建数字档案")} onClick={() => openEditor(input())}>{uiText("新建")}</Button>}</> : undefined}
     tabs={<Tabs value={filter} onChange={v => setFilter(v as typeof filter)} options={[{ value: 'all', label: '全部', count: statusRows.length, guideKey: 'products.tab.all', guideLabel: uiText('全部') }, ...(['fabric', 'garment', 'trimming'] as const).map(c => ({ value: c, label: PRODUCT_CATEGORY_LABEL[c], count: statusRows.filter(p => p.category === c).length, guideKey: `products.tab.${c}`, guideLabel: uiText(PRODUCT_CATEGORY_LABEL[c]) }))]} />}
-    filters={<><span data-ai-guide="products.filter-supplier" data-ai-guide-label={uiText('供应商')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('供应商')} value={supplierFilter} onChange={setSupplierFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.supplierId).filter(Boolean))].map(id => ({ value: id, label: w.market.suppliers.find(s => s.id === id)?.name || id, preserveLabel: true }))]} /></span><Dropdown label={uiText('季节')} value={seasonFilter} onChange={setSeasonFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.season).filter(Boolean))].sort().map(v => ({ value: v, label: v, preserveLabel: true }))]} /><span data-ai-guide="products.filter-status" data-ai-guide-label={uiText('状态')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('状态')} value={statusFilter} onChange={v => setStatusFilter(v as 'active' | 'archived' | 'all')} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'all', label: '全部' }]} /></span></>}
+    filters={<>{canReadSuppliers && <span data-ai-guide="products.filter-supplier" data-ai-guide-label={uiText('供应商')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('供应商')} value={supplierFilter} onChange={setSupplierFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.supplierId).filter(Boolean))].map(id => ({ value: id, label: w.market.suppliers.find(s => s.id === id)?.name || id, preserveLabel: true }))]} /></span>}<Dropdown label={uiText('季节')} value={seasonFilter} onChange={setSeasonFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.season).filter(Boolean))].sort().map(v => ({ value: v, label: v, preserveLabel: true }))]} /><span data-ai-guide="products.filter-status" data-ai-guide-label={uiText('状态')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('状态')} value={statusFilter} onChange={v => setStatusFilter(v as 'active' | 'archived' | 'all')} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'all', label: '全部' }]} /></span></>}
     columns={[
       { key: 'name', header: '产品', width: 'minmax(170px,1.2fr)', sortValue: r => r.name, render: r => <ObjectCell thumb={<ProductThumb product={r} />} name={r.name} meta={<><Mono>{r.sku}</Mono> · {uiText(marketLabels[r.category])}</>} /> },
-      { key: 'codes', header: '供应商码 / 客户编码', width: 'minmax(110px,0.7fr)', render: r => <span className="mist-col mist-product-codes"><span>{r.supplierCode ? <Mono>{r.supplierCode}</Mono> : '—'}</span><small>{uiText(r.customerCodes?.length ? `${r.customerCodes.length} 个客户编码` : '—')}</small></span> },
+      { key: 'codes', header: '供应商码 / 客户编码', width: 'minmax(110px,0.7fr)', render: r => <span className="mist-col mist-product-codes"><span>{supplierHidden(r) ? uiText('已隐藏') : r.supplierCode ? <Mono>{r.supplierCode}</Mono> : '—'}</span><small>{uiText(r.customerCodes?.length ? `${r.customerCodes.length} 个客户编码` : '—')}</small></span> },
       { key: 'spec', header: '关键规格', width: 'minmax(120px,1fr)', render: r => { const summary = productSpecSummary(r); return summary === '规格未登记' ? uiText(summary) : <span>{summary}</span>; } },
       { key: 'price', header: '计价单位与参考价', width: 'minmax(110px,0.8fr)', render: r => <span className="mist-num">{productPriceText(r)}</span> },
       { key: 'status', header: '状态', width: '84px', render: r => marketStatus(r.status) },
@@ -317,13 +324,13 @@ export function ProductPage() {
         { label: '关键规格', value: (() => { const s = productSpecSummary(r); return s === '规格未登记' ? uiText(s) : s || uiText('未填写'); })() },
         { label: '颜色 / 单位', value: (r.color || '—') + ' / ' + (r.unit ? uiUnit(r.unit) : '—') },
         { label: '参考价', value: productPriceText(r) },
-        { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
-        { label: '供应商码', value: r.supplierCode || uiText('未填写') },
+        { label: '供应商', value: supplierHidden(r) ? uiText('已隐藏') : w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
+        { label: '供应商码', value: supplierHidden(r) ? uiText('已隐藏') : r.supplierCode || uiText('未填写') },
         { label: '客户编码', value: r.customerCodes?.length ? ui`${r.customerCodes.length} 个` : uiText('无') },
       ],
     })}
     openLabel="打开产品档案"
-    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), r.supplierCode, (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.costMasked || !canReadCost ? uiText('已隐藏') : r.cost, r.currency, r.sourceVersionId ? uiText('是') : uiText('否'), uiText(marketLabels[r.status])]))}
+    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), supplierHidden(r) ? uiText('已隐藏') : r.supplierCode, (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.costMasked || !canReadCost ? uiText('已隐藏') : r.cost, r.currency, r.sourceVersionId ? uiText('是') : uiText('否'), uiText(marketLabels[r.status])]))}
     rowActions={can ? [
       {
         label: '编辑',
@@ -359,11 +366,11 @@ export function ProductPage() {
           { label: '规格', value: r.specification || uiText('未填写') },
           { label: '颜色 / 单位', value: [r.color, r.unit ? uiUnit(r.unit) : ''].filter(Boolean).join(' / ') || '—' },
           { label: '参考成本', value: r.costMasked || !canReadCost ? uiText('已隐藏') : Number(r.cost) > 0 ? r.currency + ' ' + r.cost : uiText('待核实') },
-          { label: '供应商', value: w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
-          { label: '供应商编码', value: r.supplierCode || uiText('未填写') },
+          { label: '供应商', value: supplierHidden(r) ? uiText('已隐藏') : w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
+          { label: '供应商编码', value: supplierHidden(r) ? uiText('已隐藏') : r.supplierCode || uiText('未填写') },
           { label: '备注', value: r.note || '—' },
         ]} />
-        {((r.supplierId && (!w.session.canAccessView || w.session.canAccessView(View.Suppliers))) || (r.sourceVersionId && (!w.session.canAccessView || w.session.canAccessView(View.Development)))) && <div className="mist-row" style={{ flexWrap: 'wrap' }}>{r.supplierId && (!w.session.canAccessView || w.session.canAccessView(View.Suppliers)) && <Button onClick={() => w.go('suppliers', r.supplierId)}>{uiText("打开供应商")}</Button>}{r.sourceVersionId && (!w.session.canAccessView || w.session.canAccessView(View.Development)) && <Button onClick={() => w.go('development/detail', r.sourceDevId, { versionId: r.sourceVersionId })}>{uiText("打开准确开发版本")}</Button>}</div>}
+        {((!supplierHidden(r) && r.supplierId && (!w.session.canAccessView || w.session.canAccessView(View.Suppliers))) || (r.sourceVersionId && (!w.session.canAccessView || w.session.canAccessView(View.Development)))) && <div className="mist-row" style={{ flexWrap: 'wrap' }}>{!supplierHidden(r) && r.supplierId && (!w.session.canAccessView || w.session.canAccessView(View.Suppliers)) && <Button onClick={() => w.go('suppliers', r.supplierId)}>{uiText("打开供应商")}</Button>}{r.sourceVersionId && (!w.session.canAccessView || w.session.canAccessView(View.Development)) && <Button onClick={() => w.go('development/detail', r.sourceDevId, { versionId: r.sourceVersionId })}>{uiText("打开准确开发版本")}</Button>}</div>}
         <ProductProfile product={r} />
       </MarketDetailCard>
       <MarketAttachments kind="product" row={r} locked={!can || r.status === 'archived'} />

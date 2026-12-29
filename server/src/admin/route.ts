@@ -745,7 +745,22 @@ export function createAdminRouter(options: AdminRouterOptions) {
           }
         }
         if (existing) {
+          // 固定全局锁序：Department -> Team -> UserAccount，避免重激活清理治理指针与 HR/组织编辑并发触发 AB-BA 死锁。
           if (typeof (tx as any).$queryRaw === 'function') {
+            if (typeof tx.department?.updateMany === 'function') {
+              if (companyId) {
+                await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "headId" = ${existing.id} AND "companyId" = ${companyId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+              } else {
+                await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "headId" = ${existing.id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+              }
+            }
+            if (typeof tx.team?.updateMany === 'function') {
+              if (companyId) {
+                await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${existing.id} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}) ORDER BY "id" ASC FOR NO KEY UPDATE`;
+              } else {
+                await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${existing.id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+              }
+            }
             await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${existing.id} FOR NO KEY UPDATE`;
           }
           currentExisting = typeof tx.userAccount?.findUnique === 'function'

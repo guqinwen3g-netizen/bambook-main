@@ -6,6 +6,7 @@ import {useMistSession} from '../runtime/auth';
 import {mistApiRequest,useMistWorkspace} from '../runtime/workspace';
 import type {AgentConnectionView,AgentConnectionPage} from '../../../../server/src/shared/mistAgentConnections';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 const stamp=(at:string)=>{const ms=Date.parse(at);return Number.isFinite(ms)?new Date(ms).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai', year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'—';};
 type Action={kind:'create';id:string;name:string;mode:'read'|'operate'}|{kind:'renew'|'revoke';row:AgentConnectionView;requestId:string};
 type Issued={connection:AgentConnectionView;delegation:{token:string;expiresAt:string}};
@@ -34,14 +35,17 @@ export function ConnectionList({workspaceId,endpoint}:{workspaceId:string;endpoi
  },[base]);
  React.useEffect(()=>{alive.current=true;void load();const timer=setInterval(()=>setClock(Date.now()),30_000);return()=>{alive.current=false;busyRef.current=false;sequence.current++;operation.current++;readAbort.current?.abort();writeAbort.current?.abort();clearInterval(timer);};},[load]);
  React.useEffect(()=>{if(!canConnect&&!busy&&!busyRef.current)setAction(cur=>cur&&(cur.kind==='create'||cur.kind==='renew')?null:cur);},[canConnect,busy]);
+ const createDirty=Boolean(action?.kind==='create'&&(action.name.trim().length>0||action.mode!=='read'));
+ const unsaved=useUnsavedGuard({dirty:createDirty});
  const begin=(next:Action)=>{setFailure('');setAttempted(false);setAction(next);setIssued(null);setConfirmCloseIssued(false);};
- const close=()=>{if(busyRef.current||busy)return;operation.current++;writeAbort.current?.abort();setAction(null);setFailure('');setIssued(null);setConfirmCloseIssued(false);if(attempted)void load();};
+ const closeNow=()=>{operation.current++;writeAbort.current?.abort();unsaved.release();setAction(null);setFailure('');setIssued(null);setConfirmCloseIssued(false);if(attempted)void load();};
+ const close=()=>{if(busyRef.current||busy)return;unsaved.guard(closeNow);};
  const dismissIssued=()=>{setConfirmCloseIssued(false);setIssued(null);setFailure('');};
- const submit=async()=>{if(!action||busyRef.current||busy)return;if((action.kind==='create'||action.kind==='renew')&&!canConnect)return;if(action.kind==='create'&&!action.name.trim()){setFailure('请填写连接名称');return;}const serial=++operation.current,abort=new AbortController();writeAbort.current=abort;busyRef.current=true;setBusy(true);setFailure('');setAttempted(true);
+ const submit=async()=>{if(!action||busyRef.current||busy)return;if((action.kind==='create'||action.kind==='renew')&&!canConnect)return;if(action.kind==='create'&&!action.name.trim()){setFailure('请填写连接名称');return;}const serial=++operation.current,abort=new AbortController();writeAbort.current=abort;busyRef.current=true;setBusy(true);setFailure('');setAttempted(true);if(createDirty)unsaved.release();
   const tail=action.kind==='create'?'':'/'+encodeURIComponent(action.row.id)+'/'+action.kind;
   const body=action.kind==='create'?{id:action.id,name:action.name,mode:action.mode}:{requestId:action.requestId,...(action.kind==='renew'?{version:action.row.version}:{})};
   try{const result=await mistApiRequest(base+tail,{method:'POST',body:JSON.stringify(body),signal:abort.signal});if(!alive.current||serial!==operation.current)return;if(action.kind!=='revoke'&&(!result.delegation?.token||!result.connection))throw new Error('连接凭据响应无效');setAction(null);if(action.kind==='revoke'){setIssued(null);toast(uiText('连接已撤销'),'ok');}else setIssued(result);void load();}
-  catch(e){if(!alive.current||abort.signal.aborted||serial!==operation.current)return;const status=Number((e as {status?:number})?.status??0);if(status>=400&&status<500&&![408,409,429].includes(status))setAttempted(false);setFailure(e instanceof Error?e.message:'操作未完成，请重试');}
+  catch(e){if(!alive.current||abort.signal.aborted||serial!==operation.current)return;unsaved.restore();const status=Number((e as {status?:number})?.status??0);if(status>=400&&status<500&&![408,409,429].includes(status))setAttempted(false);setFailure(e instanceof Error?e.message:'操作未完成，请重试');}
   finally{if(alive.current&&serial===operation.current){busyRef.current=false;setBusy(false);}}
  };
  const copy=async(config:boolean)=>{if(!issued||Date.parse(issued.delegation.expiresAt)<=Date.now())return;const text=config?agentClientConfig(client,endpoint,issued.delegation.token):issued.delegation.token;try{await navigator.clipboard.writeText(text);if(alive.current)toast(uiText('已复制'),'ok');}catch{if(alive.current)setFailure('复制失败，请重试');}};
@@ -60,5 +64,6 @@ export function ConnectionList({workspaceId,endpoint}:{workspaceId:string;endpoi
    {issued&&<div className="mist-col">{failure&&<Banner tone="bad" title={uiText(failure)}/>} {expired&&<Banner tone="warn" title={uiText('凭据已过期，请续签')}/>}<FormGrid cols={1}><Field label={uiText('客户端')}><Select aria-label={uiText('客户端')} value={client} onChange={e=>setClient(e.target.value as AgentClient)} options={AGENT_CLIENTS.map(c=>({value:c.value,label:uiText(c.label)}))}/></Field><Field label={uiText('连接地址')}><TextInput value={endpoint} readOnly/></Field><Field label={uiText('凭据')}><TextInput aria-label={uiText('连接凭据')} type="password" value={issued.delegation.token} readOnly autoComplete="off"/></Field></FormGrid><KeyValue items={[{label:uiText('连接名称'),value:issued.connection.name},{label:uiText('到期时间'),value:stamp(issued.delegation.expiresAt)}]}/><Button icon={Copy} disabled={expired} onClick={()=>void copy(false)}>{uiText('复制凭据')}</Button></div>}
   </Dialog>
   <Dialog open={!!issued&&confirmCloseIssued} onClose={()=>setConfirmCloseIssued(false)} title={uiText('关闭连接凭据？')} description={uiText('此凭据仅显示一次，关闭后将无法再次查看。')} tone="warn" footer={<><Button variant="quiet" onClick={()=>setConfirmCloseIssued(false)}>{uiText('继续查看')}</Button><Button variant="danger" onClick={dismissIssued}>{uiText('确认关闭')}</Button></>}/>
+  {unsaved.dialog}
  </div>;
 }

@@ -642,13 +642,14 @@ export class CodexSubscriptionService {
     let text = '';
     let completedText = '';
     let totalBytes = 0;
-    const handle = (raw: string) => {
+    const handle = (raw: string): boolean => {
       const dataLines = raw.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim());
-      if (!dataLines.length) return;
+      if (!dataLines.length) return false;
       const payload = dataLines.join('\n');
-      if (!payload || payload === '[DONE]') return;
+      if (!payload) return false;
+      if (payload === '[DONE]') return true;
       let event: any;
-      try { event = JSON.parse(payload); } catch { return; }
+      try { event = JSON.parse(payload); } catch { return false; }
       switch (event?.type) {
         case 'response.output_text.delta':
           if (typeof event.delta === 'string' && event.delta) {
@@ -656,7 +657,7 @@ export class CodexSubscriptionService {
             text += event.delta;
             input.onDelta?.(event.delta);
           }
-          break;
+          return true;
         case 'response.completed':
         case 'response.done': {
           const output = Array.isArray(event.response?.output) ? event.response.output : [];
@@ -671,7 +672,7 @@ export class CodexSubscriptionService {
             if (nextLen > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();
           }
           completedText = parts.join('');
-          break;
+          return true;
         }
         case 'response.failed':
         case 'response.incomplete':
@@ -681,14 +682,28 @@ export class CodexSubscriptionService {
           throw new CodexSubscriptionError('AI_SUBSCRIPTION_REQUEST_FAILED', 'ChatGPT 订阅模型返回失败');
         }
         default:
-          break;
+          return typeof event?.type === 'string' && event.type.length > 0;
       }
     };
     const FIRST_BYTE_TIMEOUT_MS = 30_000;
     const IDLE_TIMEOUT_MS = 20_000;
-    let receivedFirstChunk = false;
+    const TOTAL_STREAM_TIMEOUT_MS = 180_000;
+    const streamStartedAt = Date.now();
+    const totalDeadlineAt = streamStartedAt + TOTAL_STREAM_TIMEOUT_MS;
+    let receivedMeaningfulEvent = false;
+    let lastProgressAt = streamStartedAt;
     const readWithTimeout = (): Promise<ReadableStreamReadResult<Uint8Array>> => {
-      const waitMs = receivedFirstChunk ? IDLE_TIMEOUT_MS : FIRST_BYTE_TIMEOUT_MS;
+      const now = Date.now();
+      const totalRemainingMs = totalDeadlineAt - now;
+      if (totalRemainingMs <= 0) {
+        return Promise.reject(new CodexSubscriptionError('AI_SUBSCRIPTION_TIMEOUT', 'ChatGPT 订阅流式响应超时，请稍后重试', 504));
+      }
+      const idleWindowMs = receivedMeaningfulEvent ? IDLE_TIMEOUT_MS : FIRST_BYTE_TIMEOUT_MS;
+      const idleRemainingMs = idleWindowMs - (now - lastProgressAt);
+      if (idleRemainingMs <= 0) {
+        return Promise.reject(new CodexSubscriptionError('AI_SUBSCRIPTION_TIMEOUT', 'ChatGPT 订阅流式响应超时，请稍后重试', 504));
+      }
+      const waitMs = Math.max(1, Math.min(idleRemainingMs, totalRemainingMs));
       return new Promise((resolve, reject) => {
         if (input.signal.aborted) {
           reject(input.signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
@@ -722,7 +737,6 @@ export class CodexSubscriptionService {
         }
         const { done, value } = await readWithTimeout();
         if (done) break;
-        receivedFirstChunk = true;
         const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
         totalBytes += chunk.byteLength;
         if (totalBytes > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();
@@ -732,7 +746,10 @@ export class CodexSubscriptionService {
         while ((index = buffer.indexOf('\n\n')) >= 0) {
           const raw = buffer.slice(0, index);
           buffer = buffer.slice(index + 2);
-          handle(raw);
+          if (handle(raw)) {
+            receivedMeaningfulEvent = true;
+            lastProgressAt = Date.now();
+          }
         }
       }
       const tail = decoder.decode();

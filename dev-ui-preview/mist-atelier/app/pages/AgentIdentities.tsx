@@ -5,6 +5,7 @@ import {useMistSession} from '../runtime/auth';import {mistApiRequest,useMistWor
 import type {AgentIdentityPage,AgentIdentityView,AgentIdentityEvent} from '../../../../server/src/shared/mistAgentIdentities';
 import {AGENT_CLIENTS,agentClientConfig,agentConnectionEndpoint,type AgentClient} from './AgentConnections';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 const date=(v:string)=>{const ms=Date.parse(v);return Number.isFinite(ms)?new Date(ms).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai', year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'—';};
 const states:Record<AgentIdentityView['state'],string>={pending:'待责任人启用',active:'凭据有效',disabled:'已停用',revoked:'已撤销',expired:'已过期',invalid:'已失效'};
 const actions:Record<AgentIdentityEvent['action'],string>={created:'新建',configured:'配置',issued:'签发密钥',revoked:'撤销密钥'};
@@ -51,22 +52,27 @@ function IdentityPanel({workspaceId,endpoint,management}:{workspaceId:string;end
  },[base,management]);
  React.useEffect(()=>{alive.current=true;void load();return()=>{alive.current=false;busyRef.current=false;historyLoadingRef.current=false;sequence.current++;operation.current++;historySequence.current++;readAbort.current?.abort();writeAbort.current?.abort();historyAbort.current?.abort();};},[load]);
  React.useEffect(()=>{if((!management||!page.canManage)&&!busyRef.current)setPlan(cur=>cur&&(cur.kind==='create'||cur.kind==='configure')?null:cur);},[management,page.canManage]);
- const close=()=>{if(busyRef.current||busy)return;operation.current++;writeAbort.current?.abort();setPlan(null);setCredential(null);setConfirmCloseCredential(false);setFailure('');if(attempted)void load();};
+ const config=plan&&(plan.kind==='create'||plan.kind==='configure')?plan:null;
+ const planSnapshotRef=React.useRef<string>('');
+ const planDirty=Boolean(config&&JSON.stringify({kind:config.kind,name:config.name,ownerId:config.ownerId,mode:config.mode,enabled:config.enabled})!==planSnapshotRef.current);
+ const unsaved=useUnsavedGuard({dirty:planDirty});
+ const closeNow=()=>{operation.current++;writeAbort.current?.abort();unsaved.release();setPlan(null);setCredential(null);setConfirmCloseCredential(false);setFailure('');if(attempted)void load();};
+ const close=()=>{if(busyRef.current||busy)return;unsaved.guard(closeNow);};
  const dismissCredential=()=>{setConfirmCloseCredential(false);setCredential(null);setFailure('');};
- const begin=(next:Plan)=>{setAttempted(false);setFailure('');setCredential(null);setConfirmCloseCredential(false);setPlan(next);};
+ const begin=(next:Plan)=>{setAttempted(false);setFailure('');setCredential(null);setConfirmCloseCredential(false);planSnapshotRef.current=(next.kind==='create'||next.kind==='configure')?JSON.stringify({kind:next.kind,name:next.name,ownerId:next.ownerId,mode:next.mode,enabled:next.enabled}):'';setPlan(next);};
  const submit=async()=>{if(!plan||busyRef.current||busy)return;if((plan.kind==='create'||plan.kind==='configure')&&(!management||!page.canManage))return;if((plan.kind==='create'||plan.kind==='configure')&&(!plan.name.trim()||!plan.ownerId)){setFailure('请填写Agent名称并选择责任人');return;}
   const serial=++operation.current,abort=new AbortController();writeAbort.current=abort;busyRef.current=true;setBusy(true);setAttempted(true);setFailure('');
+  if(planDirty)unsaved.release();
   let url=base,body:any;
   if(plan.kind==='create')body={id:plan.id,name:plan.name,ownerId:plan.ownerId,mode:plan.mode};
   else if(plan.kind==='configure'){url+='/'+encodeURIComponent(plan.id)+'/configure';body={requestId:plan.requestId,version:plan.version,name:plan.name,ownerId:plan.ownerId,mode:plan.mode,enabled:plan.enabled};}
   else if(plan.kind==='revoke'){url+='/'+encodeURIComponent(plan.row.id)+'/revoke';body={requestId:plan.requestId,...(plan.version!==undefined?{version:plan.version}:{})};}
   else{url+='/'+encodeURIComponent(plan.row.id)+'/'+plan.kind;body={requestId:plan.requestId,...(plan.kind==='issue'?{version:plan.row.version}:{})};}
   try{const result=await mistApiRequest(url,{method:'POST',body:JSON.stringify(body),signal:abort.signal});if(!alive.current||serial!==operation.current)return;if(plan.kind==='issue'&&(!result.token||!result.identity?.expiresAt))throw new Error('长期凭据响应无效');setPlan(null);if(plan.kind==='issue')setCredential(result);else toast(uiText(plan.kind==='revoke'?'密钥已撤销':'Agent身份已保存'),'ok');void load();}
-  catch(e){if(alive.current&&!abort.signal.aborted&&serial===operation.current){const status=Number((e as {status?:number})?.status??0);if(status>=400&&status<500&&![408,409,429].includes(status)){setAttempted(false);if(plan.kind==='configure')setPlan({...plan,requestId:crypto.randomUUID()});}setFailure(e instanceof Error?e.message:'操作未完成，请重试');}}
+  catch(e){if(alive.current&&!abort.signal.aborted&&serial===operation.current){unsaved.restore();const status=Number((e as {status?:number})?.status??0);if(status>=400&&status<500&&![408,409,429].includes(status)){setAttempted(false);if(plan.kind==='configure')setPlan({...plan,requestId:crypto.randomUUID()});}setFailure(e instanceof Error?e.message:'操作未完成，请重试');}}
   finally{if(alive.current&&serial===operation.current){busyRef.current=false;setBusy(false);}}
  };
  const copy=async(config:boolean)=>{if(!credential)return;const text=config?agentClientConfig(client,endpoint,credential.token,'agent-key'):credential.token;try{await navigator.clipboard.writeText(text);if(alive.current)toast(uiText('已复制'),'ok');}catch{if(alive.current)setFailure('复制失败，请重试');}};
- const config=plan&&(plan.kind==='create'||plan.kind==='configure')?plan:null;
  const owners=[...page.owners];if(config?.ownerId&&!owners.some(o=>o.id===config.ownerId))owners.unshift({id:config.ownerId,name:config.ownerName});
  return <div className="mist-col">
   <div className="mist-row" data-wrap><Button icon={RefreshCw} disabled={loading} onClick={()=>void load()}>{uiText('刷新')}</Button>{management&&page.canManage&&<Button variant="primary" icon={Plus} data-ai-sensitive="false" onClick={()=>begin({kind:'create',id:crypto.randomUUID(),name:'',ownerId:'',ownerName:'',mode:'read',enabled:true,version:0,requestId:crypto.randomUUID()})}>{uiText('新建Agent身份')}</Button>}</div>
@@ -85,5 +91,6 @@ function IdentityPanel({workspaceId,endpoint,management}:{workspaceId:string;end
   <Dialog open={!!history} onClose={closeHistory} title={uiText('操作记录')} footer={<Button onClick={closeHistory}>{uiText('关闭')}</Button>}>
    {history&&<div className="mist-col">{history.error&&<Banner tone="bad" title={uiText(history.error)}><Button disabled={history.loading} onClick={()=>void loadHistory(history.row,history.items.length>0&&history.nextCursor?history.nextCursor:undefined)}>{uiText('重试')}</Button></Banner>}<DataTable ariaLabel={uiText('Agent身份操作记录')} loading={history.loading&&!history.items.length} rows={history.items} rowKey={r=>String(r.version)} minWidth={300} columns={[{key:'event',header:uiText('操作'),render:r=><div className="mist-col" data-gap="xs"><span>{uiText(actions[r.action])} · {r.actor.name}</span><span className="mist-note">{date(r.at)}</span></div>},{key:'owner',header:uiText('责任人'),render:r=><span>{r.ownerName} · {uiText(r.mode==='read'?'只读':'可办理')}{r.action==='configured'?' · '+uiText(r.enabled?'身份启用':'身份停用'):''}</span>}]} empty={<EmptyState title={uiText('暂无操作记录')}/>} footer={history.nextCursor?<Button loading={history.loading} disabled={history.loading} onClick={()=>void loadHistory(history.row,history.nextCursor!)}>{uiText('加载更多')}</Button>:undefined}/></div>}
   </Dialog>
+  {unsaved.dialog}
  </div>;
 }

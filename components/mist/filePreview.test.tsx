@@ -178,7 +178,9 @@ describe('附件预览浮层', () => {
     const dialog = document.querySelector('[data-file-preview="report"]')!;
     await act(async () => btn('重试').click());
     await flush();
-    expect(load.mock.calls).toEqual([[file], [file]]);
+    expect(load.mock.calls.map(([calledFile]) => calledFile)).toEqual([file, file]);
+    expect(load.mock.calls[0]?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(load.mock.calls[1]?.[1]?.signal).toBeInstanceOf(AbortSignal);
     expect(document.querySelector('[data-file-preview="report"]')).toBe(dialog);
     expect(dialog.querySelector('img')?.alt).toBe(file.name);
     expect(view.onClose).not.toHaveBeenCalled();

@@ -23,7 +23,9 @@ export function PackingAssortmentDialog({carton,quantity,spec,value,readOnly=fal
  const dirty=!readOnly&&currentSnapshot!==initialSnapshotRef.current;
  const unsaved=useUnsavedGuard({dirty});
  const requestClose=()=>{if(saving||savingRef.current)return;unsaved.guard(onClose);};
- const total=rows.reduce((sum,row)=>sum+row.quantities.reduce((n,q)=>n+q,0),0),valid=rows.every(row=>row.quantities.every(q=>Number.isSafeInteger(q)&&q>=0))&&total===quantity;
+ const hasInvalid=rows.some(row=>row.quantities.some(q=>!Number.isSafeInteger(q)||q<0));
+ const total=rows.reduce((sum,row)=>sum+row.quantities.reduce((n,q)=>Number.isFinite(q)&&Number.isSafeInteger(n+q)?n+q:n,0),0);
+ const valid=!hasInvalid&&total===quantity;
  const handleSave=()=>{
   if(readOnly||!valid||saving||savingRef.current)return;
   const next=rows.flatMap(row=>spec.sizes.map((size,i)=>({color:row.color,size,quantity:row.quantities[i]}))).filter(cell=>cell.quantity>0);
@@ -60,7 +62,7 @@ export function PackingAssortmentDialog({carton,quantity,spec,value,readOnly=fal
  };
  const columns:Column<typeof rows[number]>[]=[{key:'color',header:'颜色',render:row=>row.color},...spec.sizes.map((size,index):Column<typeof rows[number]>=>({key:size,header:size,align:'right',render:row=><TextInput name={`assortment-${row.color}-${size}`} disabled={readOnly||saving} type="number" min={0} step={1} aria-label={ui`${row.color} · ${size} 数量`} value={row.quantities[index]} onChange={event=>{setError('');setRows(current=>current.map(item=>item.color===row.color?{...item,quantities:item.quantities.map((q,i)=>i===index?Number(event.target.value):q)}:item));}}/>}))];
  return <>
-  <Dialog open title={ui`箱 ${carton} · 分色分码`} width={760} onClose={requestClose} footer={<><span>{ui`合计 ${total} / ${quantity} 件`}</span><span className="mist-spacer"/>{!readOnly&&total>0&&<Button size="sm" variant="quiet" disabled={saving} onClick={()=>{setError('');setRows(current=>current.map(item=>({...item,quantities:item.quantities.map(()=>0)})));}}>{uiText('清空')}</Button>}<Button disabled={saving} onClick={requestClose}>{uiText(readOnly?'关闭':'取消')}</Button>{!readOnly&&<Button variant="primary" loading={saving} disabled={!valid||saving} onClick={handleSave}>{uiText('确定')}</Button>}</>}>
+  <Dialog open title={ui`箱 ${carton} · 分色分码`} width={760} onClose={requestClose} footer={<><span>{ui`合计 ${hasInvalid ? '—' : total} / ${quantity} 件`}</span><span className="mist-spacer"/>{!readOnly&&(total>0||hasInvalid)&&<Button size="sm" variant="quiet" disabled={saving} onClick={()=>{setError('');setRows(current=>current.map(item=>({...item,quantities:item.quantities.map(()=>0)})));}}>{uiText('清空')}</Button>}<Button disabled={saving} onClick={requestClose}>{uiText(readOnly?'关闭':'取消')}</Button>{!readOnly&&<Button variant="primary" loading={saving} disabled={!valid||saving} onClick={handleSave}>{uiText('确定')}</Button>}</>}>
    {error&&<Banner tone="bad" title={uiText('未能保存')} preserveText>{uiText(error)}</Banner>}
    <DataTable ariaLabel={uiText('本箱分色分码')} rows={rows} rowKey={row=>row.color} columns={columns}/>
    {!readOnly&&similarCount>0&&<div style={{marginTop:12}}><Checkbox label={ui`同时应用到同条目其余 ${similarCount} 个同件数箱`} checked={applyAll} disabled={saving} onChange={v=>{setError('');setApplyAll(v);}}/></div>}

@@ -988,7 +988,7 @@ describe('W101 · 薪酬写操作审计日志脱敏（不落盘原始薪资金�
     expect(paidRun.status).toBe(200);
 
     expect(auditLogs).toHaveLength(6);
-    const serialized = JSON.stringify(auditLogs);
+    const serialized = JSON.stringify(auditLogs.map(({ id: _randomId, ...rest }) => rest));
     for (const secret of ['28500', '3200', '31700', '6666', '333', '38033', 'SECRET_BONUS_NOTE', 'bonus_28500', 'bonus_6666']) {
       expect(serialized).not.toContain(secret);
     }

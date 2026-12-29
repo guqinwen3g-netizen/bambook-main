@@ -15,7 +15,7 @@ export const VOICE_BURST_WINDOW_MS = 80;
 export const VOICE_BURST_MAX_FRAMES = 2;
 export const VOICE_HEALTH_CHECK_MS = 1_000;
 export const VOICE_READY_TIMEOUT_MS = 15_000;
-type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval>; readyTimer?: ReturnType<typeof setTimeout>; cleanupContextListener?: () => void };
+type Resources = { abort?: AbortController; socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval>; readyTimer?: ReturnType<typeof setTimeout>; cleanupContextListener?: () => void };
 type VoiceTaskBinding = { taskId: string; questionId?: string };
 const TERMINAL_VOICE_TASK_STATES = new Set(['succeeded', 'failed', 'cancelled', 'expired', 'budget_exhausted', 'access_changed']);
 const STALE_BINDING_ERROR_CODES = new Set([
@@ -96,6 +96,7 @@ export function usePersonalAgentVoice(
     lastSentPageRef.current = '';
     clearDemoTimer();
     const r = resources.current; resources.current = {};
+    r.abort?.abort();
     if (r.readyTimer) clearTimeout(r.readyTimer);
     if (r.timer) clearInterval(r.timer);
     r.cleanupContextListener?.();
@@ -140,15 +141,16 @@ export function usePersonalAgentVoice(
     voiceConfiguredRef.current = null;
     if (!workspaceId) return;
     let alive = true;
-    void mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/voice/status`)
-      .then((res: { configured?: boolean }) => { if (alive) voiceConfiguredRef.current = Boolean(res?.configured); })
+    const preflightAbort = new AbortController();
+    void mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/voice/status`, { signal: preflightAbort.signal })
+      .then((res: { configured?: boolean }) => { if (alive && !preflightAbort.signal.aborted) voiceConfiguredRef.current = Boolean(res?.configured); })
       .catch(() => { /* 点击时再实查 */ });
-    return () => { alive = false; };
+    return () => { alive = false; preflightAbort.abort(); };
   }, [workspaceId]);
   React.useEffect(() => { setState('idle'); setError(''); setAudioBlocked(false); mutedRef.current = false; setMuted(false); setTranscript(''); setReply(''); setPendingUiDemo(null); selection.current = undefined; return dispose; }, [callScope, dispose]);
   const start = React.useCallback(async (taskId?: string, questionId?: string) => {
     if (!workspaceId || liveScope.current !== callScope) return;
-    dispose(); const epoch = generation.current, r: Resources = {}; resources.current = r;
+    dispose(); const epoch = generation.current, r: Resources = { abort: new AbortController() }; resources.current = r;
     const current = () => generation.current === epoch && liveScope.current === callScope;
     const fail = (message: string, code?: string) => {
       if (!current()) return;
@@ -172,7 +174,7 @@ export function usePersonalAgentVoice(
         setState(prev => (prev === 'listening' || prev === 'speaking' ? (playing ? 'speaking' : 'listening') : prev));
       });
       // 仅将 voiceConfiguredRef === true 作为 Safari 同步手势优化提示；为 false/null 时仍发起实查，避免后台新开启语音后长期挡死。
-      const statusPromise = mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/voice/status`);
+      const statusPromise = mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/voice/status`, { signal: r.abort?.signal });
       // 若已预检确认平台支持语音，必须在点击同步栈内立即触发 getUserMedia，避免 macOS Safari 等待网络后丢失用户手势而不弹窗。
       const mediaConstraints = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
       let stream: MediaStream;
@@ -268,6 +270,7 @@ export function usePersonalAgentVoice(
       const initialPage = currentPageRef.current?.trim().slice(0, 60) || undefined;
       const session = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/voice/sessions`, {
         method: 'POST',
+        signal: r.abort?.signal,
         body: JSON.stringify({
           locale: interfaceLocale(),
           taskId: bound,

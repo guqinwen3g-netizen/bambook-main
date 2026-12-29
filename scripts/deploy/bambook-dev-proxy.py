@@ -16,7 +16,24 @@ OPENAI = ['openai.com', 'chatgpt.com', 'oaistatic.com', 'oaiusercontent.com', 'o
 
 def b64d(s):
     s = s.strip().replace('-', '+').replace('_', '/')
-    return base64.b64decode(s + '=' * (-len(s) % 4)).decode('utf-8', 'replace')
+    if len(s) > MAX_SUBSCRIPTION_BYTES * 2:
+        raise ValueError('Base64 payload exceeds 1 MiB limit')
+    raw = base64.b64decode(s + '=' * (-len(s) % 4))
+    if len(raw) > MAX_SUBSCRIPTION_BYTES:
+        raise ValueError('Decoded base64 payload exceeds 1 MiB limit')
+    return raw.decode('utf-8', 'replace')
+
+
+def _validate_port(raw_port):
+    if isinstance(raw_port, bool) or raw_port is None:
+        raise ValueError(f'Invalid node port: {raw_port!r}')
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid node port: {raw_port!r}') from exc
+    if not (1 <= port <= 65535):
+        raise ValueError(f'Node port out of range 1..65535: {port}')
+    return port
 
 def q(params, *names, default=None):
     for n in names:
@@ -65,7 +82,7 @@ def parse_url(line):
         try:
             j = json.loads(b64d(body))
             params = {k: [str(v)] for k, v in j.items()}
-            host, port = j['add'], int(j['port'])
+            host, port = j['add'], _validate_port(j['port'])
             o = {'type': 'vmess', 'server': host, 'server_port': port, 'uuid': j['id'],
                  'security': j.get('scy') or 'auto', 'alter_id': int(j.get('aid') or 0)}
             if j.get('tls') in ('tls', True, '1'):
@@ -80,7 +97,7 @@ def parse_url(line):
             params = urllib.parse.parse_qs(qs)
             if q(params, 'tls') in ('1', 'true'):
                 params['security'] = ['tls']
-            o = {'type': 'vmess', 'server': host, 'server_port': int(port), 'uuid': uuid,
+            o = {'type': 'vmess', 'server': host, 'server_port': _validate_port(port), 'uuid': uuid,
                  'security': method or 'auto', 'alter_id': int(q(params, 'alterId', default='0'))}
         t = tls_block(params, host)
         if t: o['tls'] = t
@@ -100,10 +117,9 @@ def parse_url(line):
             cred, _, hp = dec.rpartition('@')
             method, _, password = cred.partition(':')
             host, _, port = hp.rpartition(':')
-            port = int(port)
-        o = {'type': 'shadowsocks', 'server': host, 'server_port': int(port), 'method': method, 'password': password}
+        o = {'type': 'shadowsocks', 'server': host, 'server_port': _validate_port(port), 'method': method, 'password': password}
         return o
-    host, port = u.hostname, u.port or 443
+    host, port = u.hostname, _validate_port(u.port or 443)
     user = urllib.parse.unquote(u.username or '')
     if scheme == 'vless':
         o = {'type': 'vless', 'server': host, 'server_port': port, 'uuid': user}
@@ -137,7 +153,7 @@ def parse_url(line):
 def from_shadowrocket(it):
     """Shadowrocket node export: {"type": "Socks5", "host": ..., "port": ..., "user": ..., "password": ...}."""
     kind = str(it.get('type', '')).lower().replace('-', '')
-    host, port = it['host'], int(it['port'])
+    host, port = it['host'], _validate_port(it['port'])
     user, pw = it.get('user') or '', it.get('password') or ''
     if kind in ('socks5', 'socks'):
         o = {'type': 'socks', 'server': host, 'server_port': port, 'version': '5'}
@@ -288,17 +304,55 @@ def _is_public_ip(ip_obj):
     )
 
 
+_DISALLOWED_HOST_EXACT = {
+    'localhost', 'localhost.localdomain',
+    'metadata.tencentyun.com', 'metadata.google.internal',
+}
+_DISALLOWED_HOST_SUFFIXES = ('.localhost', '.local', '.internal')
+
+
+def _is_disallowed_hostname(host):
+    h = host.rstrip('.')
+    return not h or h in _DISALLOWED_HOST_EXACT or h.endswith(_DISALLOWED_HOST_SUFFIXES)
+
+
+def _is_non_canonical_ipv4(bare_host):
+    try:
+        socket.inet_aton(bare_host)
+    except OSError:
+        return False
+    try:
+        ipaddress.IPv4Address(bare_host)
+        return False
+    except ValueError:
+        return True
+
+
 def _validate_outbound_server(server):
     if not isinstance(server, str):
         raise ValueError('Node server must be a non-empty string')
     host = server.strip().lower().strip('[]')
     if not host or any(ch.isspace() for ch in host):
         raise ValueError(f'Invalid node server: {server!r}')
-    if host in ('localhost', 'localhost.localdomain') or host.endswith('.local') or host.endswith('.internal'):
+    if _is_disallowed_hostname(host):
         raise ValueError(f'Disallowed local/internal node server: {server!r}')
+    bare = host.split('%', 1)[0]
+    if _is_non_canonical_ipv4(bare):
+        raise ValueError(f'Non-canonical numeric IPv4 node server is not allowed: {server!r}')
     try:
-        ip = ipaddress.ip_address(host.split('%', 1)[0])
+        ip = ipaddress.ip_address(bare)
     except ValueError:
+        try:
+            infos = socket.getaddrinfo(bare, None, type=socket.SOCK_STREAM)
+        except OSError as exc:
+            raise ValueError(f'Failed to resolve node server {server!r}: {exc}') from exc
+        if not infos:
+            raise ValueError(f'No IP resolved for node server {server!r}')
+        for info in infos:
+            ip_str = info[4][0].split('%', 1)[0]
+            resolved_ip = ipaddress.ip_address(ip_str)
+            if not _is_public_ip(resolved_ip):
+                raise ValueError(f'Node server resolves to disallowed IP: {ip_str}')
         return server.strip()
     if not _is_public_ip(ip):
         raise ValueError(f'Node server IP is not publicly routable: {server!r}')
@@ -309,9 +363,12 @@ def _validate_subscription_url(url):
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() != 'https':
         raise ValueError('Subscription URL must use https://')
-    host = (parsed.hostname or '').strip().lower()
-    if not host or host in ('localhost', 'localhost.localdomain') or host.endswith('.local'):
+    host = (parsed.hostname or '').strip().lower().strip('[]')
+    if _is_disallowed_hostname(host):
         raise ValueError(f'Subscription host not allowed: {host!r}')
+    bare = host.split('%', 1)[0]
+    if _is_non_canonical_ipv4(bare):
+        raise ValueError(f'Non-canonical numeric IPv4 subscription host is not allowed: {host!r}')
     port = parsed.port or 443
     try:
         infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
@@ -372,9 +429,9 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
 
 
 class _StrictHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def __init__(self, pinned_map, max_redirects=MAX_SUBSCRIPTION_REDIRECTS):
+    def __init__(self, pinned_map=None, max_redirects=MAX_SUBSCRIPTION_REDIRECTS):
         super().__init__()
-        self._pinned_map = pinned_map
+        self._pinned_map = pinned_map if pinned_map is not None else {}
         self._max_redirects = max_redirects
         self._redirects = 0
 
@@ -412,28 +469,56 @@ def from_json(data):
     items = data if isinstance(data, list) else [data]
     out = []
     for it in items:
-        if isinstance(it, str):
-            out.append(parse_url(it)); continue
-        if isinstance(it.get('type'), str) and 'host' in it and 'port' in it:
-            out.append(from_shadowrocket(it)); continue
-        for k in ('url', 'uri', 'link', 'shareLink'):
-            if isinstance(it.get(k), str) and '://' in it[k]:
-                out.append(parse_url(it[k])); break
-        else:
-            raise ValueError('JSON node format not recognised; please export a share URL instead')
+        try:
+            if isinstance(it, str):
+                out.append(parse_url(it)); continue
+            if isinstance(it, dict) and isinstance(it.get('type'), str) and 'host' in it and 'port' in it:
+                out.append(from_shadowrocket(it)); continue
+            if isinstance(it, dict):
+                for k in ('url', 'uri', 'link', 'shareLink'):
+                    if isinstance(it.get(k), str) and '://' in it[k]:
+                        out.append(parse_url(it[k])); break
+                else:
+                    raise ValueError('JSON node format not recognised; please export a share URL instead')
+            else:
+                raise ValueError('JSON node format not recognised; please export a share URL instead')
+        except Exception as e:
+            if len(items) == 1:
+                raise
+            print(f'skip one node: {e}', file=sys.stderr)
+    if not out:
+        raise ValueError('no usable node found')
     return out
 
+def _filter_valid_nodes(raw_nodes):
+    nodes = []
+    for node in raw_nodes:
+        try:
+            _validate_port(node.get('server_port'))
+            _validate_outbound_server(node.get('server'))
+            nodes.append(node)
+        except Exception as e:
+            print(f'skip one node: {e}', file=sys.stderr)
+    if not nodes:
+        raise ValueError('no usable node found')
+    return nodes
+
+
 def load_nodes():
-    raw = open(NODES, encoding='utf-8').read().strip()
+    with open(NODES, encoding='utf-8') as f:
+        raw_text = f.read(MAX_SUBSCRIPTION_BYTES + 1)
+    if len(raw_text.encode('utf-8')) > MAX_SUBSCRIPTION_BYTES:
+        raise ValueError(f'{NODES} exceeds 1 MiB limit')
+    raw = raw_text.strip()
     if not raw:
         raise ValueError(f'{NODES} is empty')
     if raw[0] in '[{':
-        return from_json(json.loads(raw))
+        return _filter_valid_nodes(from_json(json.loads(raw)))
     lines = [l.strip() for l in raw.splitlines() if l.strip() and not l.startswith('#')]
     if len(lines) == 1 and lines[0].startswith(('http://', 'https://')):
         body = fetch_subscription(lines[0])
         if body[:1] in '[{':
-            return from_json(json.loads(body))
+            return _filter_valid_nodes(from_json(json.loads(body)))
         lines = [l.strip() for l in (body if '://' in body else b64d(body)).splitlines() if '://' in l]
     elif len(lines) == 1 and '://' not in lines[0]:
         lines = [l.strip() for l in b64d(lines[0]).splitlines() if '://' in l]
@@ -441,6 +526,7 @@ def load_nodes():
     for l in lines:
         try:
             node = parse_url(l)
+            _validate_port(node.get('server_port'))
             _validate_outbound_server(node.get('server'))
             nodes.append(node)
         except Exception as e:
@@ -453,6 +539,7 @@ def build(nodes):
     tags = []
     safe_nodes = []
     for i, n in enumerate(nodes):
+        _validate_port(n.get('server_port'))
         _validate_outbound_server(n.get('server'))
         n = {k: v for k, v in n.items() if k != 'tag'}
         n['tag'] = f'node-{i + 1}'

@@ -154,6 +154,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
   const list = root.rfqs ||= [], today = supplierBusinessDay(c.now), p = command.payload as Record<string, unknown>;
   switch (command.type) {
     case 'rfq.save': {
+      if (list.length >= 5000) throw new MistCommandError('LIMIT_EXCEEDED', '询价单数量已达上限（5000）', 409);
       const i = (p.input || {}) as RfqInput;
       const dev = i.devId ? root.devs.find(d => d.id === i.devId) || fail('开发案不存在', 'NOT_FOUND') : undefined;
       if (dev?.closure) fail('开发案已结案，不能再询价', 'PRECONDITION');
@@ -186,6 +187,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
     }
     case 'rfq.quote': {
       const r = find(root, p.id); open(r); assertRfqSourceOpen(root, r);
+      if (r.quotes.length >= 200) throw new MistCommandError('LIMIT_EXCEEDED', '单张询价单报价历史已达上限（200）', 409);
       const supplierId = typeof p.supplierId === 'string' ? p.supplierId.trim() : ''; if (!r.supplierIds.includes(supplierId)) fail('该供应商不在本次询价邀请名单中');
       const s = root.market.suppliers.find(x => x.id === supplierId) || fail('供应商不存在', 'NOT_FOUND');
       const declined = p.declined === true;

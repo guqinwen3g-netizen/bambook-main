@@ -1,6 +1,7 @@
 import React from 'react';
 import { getAuthHeaders } from '../../../../services/authHeaders';
 import { useMistSession } from './auth';
+import { requestMistAuthRecheck } from './authRecheck';
 
 export type TeamPerson = { id: string; name: string; avatarUrl?: string };
 /** 本人所在小组；members 为在职成员（账号、姓名、头像），用于左上角头像串。 */
@@ -21,6 +22,7 @@ type ScopeEntry = {
   listeners: Set<() => void>;
 };
 const FOCUS_COOLDOWN_MS = 30_000;
+const ORG_CONTEXT_TIMEOUT_MS = 15_000;
 const scopeCache = new Map<string, ScopeEntry>();
 function getEntry(scope: string): ScopeEntry {
   let entry = scopeCache.get(scope);
@@ -51,10 +53,30 @@ function startFetch(scope: string, entry: ScopeEntry): Inflight {
   const controller = new AbortController();
   const inflight: Inflight = { controller, refs: 0, entry };
   entry.inflight = inflight;
+  let timedOut = false;
+  let timer: number | undefined;
+  let rejectTimeout: ((error: Error) => void) | undefined;
+  const clearTimer = () => {
+    if (timer !== undefined && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+      timer = undefined;
+    }
+  };
+  controller.signal.addEventListener('abort', clearTimer, { once: true });
+  const timeoutPromise = new Promise<never>((_, reject) => { rejectTimeout = reject; });
+  if (typeof window !== 'undefined') {
+    timer = window.setTimeout(() => {
+      timer = undefined;
+      timedOut = true;
+      controller.abort();
+      rejectTimeout?.(new Error('小组归属读取超时'));
+    }, ORG_CONTEXT_TIMEOUT_MS);
+  }
   let request: Promise<Response>;
   try {
     request = fetch('/api/hr/teams/mine', { headers: getAuthHeaders(), credentials: 'include', cache: 'no-store', signal: controller.signal });
   } catch {
+    clearTimer();
     if (entry.inflight === inflight) {
       entry.inflight = undefined;
       if (!controller.signal.aborted) {
@@ -65,8 +87,10 @@ function startFetch(scope: string, entry: ScopeEntry): Inflight {
     }
     return inflight;
   }
-  void request
+  request.catch(() => undefined);
+  void Promise.race([request, timeoutPromise])
     .then(async response => {
+      if (response.status === 401) requestMistAuthRecheck();
       if (!response.ok) throw Error('小组归属读取失败');
       const data = await response.json();
       if (data.ok !== true || !Array.isArray(data.teams) || data.teams.some((team: OwnTeam) => !team || typeof team.id !== 'string' || typeof team.name !== 'string' || team.members !== undefined && (!Array.isArray(team.members) || team.members.some(person => !person || typeof person.id !== 'string' || typeof person.name !== 'string')))) throw Error('小组归属格式无效');
@@ -76,12 +100,13 @@ function startFetch(scope: string, entry: ScopeEntry): Inflight {
       }
     })
     .catch(() => {
-      if (entry.inflight === inflight && !controller.signal.aborted) {
+      if (entry.inflight === inflight && (!controller.signal.aborted || timedOut)) {
         entry.result = { scope, teams: [], error: true };
         entry.fetchedAt = Date.now();
       }
     })
     .finally(() => {
+      clearTimer();
       if (entry.inflight === inflight) {
         entry.inflight = undefined;
         notify(entry);

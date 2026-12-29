@@ -464,7 +464,7 @@ export const canReadQuotationCost = (actor: TokenPayload) => hasScope(actor, 'pr
 export const canReadBomCost = (actor: TokenPayload) => hasScope(actor, 'sensitive:cost' as PermissionScope) || hasScope(actor, 'bom:write') || hasScope(actor, 'bom:admin') || hasScope(actor, 'reports:admin');
 export const canReadFabricCost = (actor: TokenPayload) => hasScope(actor, 'sensitive:cost' as PermissionScope) || hasScope(actor, 'pricing:admin' as PermissionScope);
 export const canReadSupplierBank = (actor: TokenPayload) => hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write');
-export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer' || type === 'fulfillment.stock.receiveOther' || type === 'fabric.answer' || type === 'fulfillment.qc.dispose');
+export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer' || type === 'fulfillment.stock.receiveOther' || type === 'fabric.answer' || type === 'fulfillment.qc.dispose' || type === 'fulfillment.inventory.quarantine.recovery' || type === 'fulfillment.inventory.quarantine.recovery.revoke' || type === 'fulfillment.inventory.quarantine.noRecovery');
 export const isQuotationCostCommand = (type?: string) => typeof type === 'string' && (type.startsWith('market.quotation.') || type === 'market.marginFloor.set' || type.startsWith('platform.pricing.') || type === 'platform.pricingParams.set');
 export const isBomCostCommand = (type?: string) => type === 'platform.bom.save';
 export const isProductCostCommand = (type?: string) => type === 'market.product.save' || type === 'market.import';
@@ -2649,14 +2649,58 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         }),
       };
     }
-    if (next.fulfillment?.stockMovements?.some(m => (otherReceiptStockIds.has(m.stockId) || m.kind === 'receive' || m.kind === 'return') && typeof m.note === 'string' && m.note)) {
+    const needsMovementPriceMask = (m: NonNullable<MistState['fulfillment']['stockMovements']>[number]) =>
+      Boolean(
+        ((otherReceiptStockIds.has(m.stockId) || m.kind === 'receive' || m.kind === 'return' || m.kind === 'reject' || m.kind === 'scrap') && typeof m.note === 'string' && m.note)
+        || m.quarantineDisposition,
+      );
+    if (next.fulfillment?.stockMovements?.some(needsMovementPriceMask)) {
       next.fulfillment = {
         ...next.fulfillment,
-        stockMovements: next.fulfillment.stockMovements.map(m => (
-          (otherReceiptStockIds.has(m.stockId) || m.kind === 'receive' || m.kind === 'return') && typeof m.note === 'string' && m.note
-            ? { ...m, note: maskProcurementPriceText(m.note) }
-            : m
-        )),
+        stockMovements: next.fulfillment.stockMovements.map(m => {
+          if (!needsMovementPriceMask(m)) return m;
+          const qd = m.quarantineDisposition;
+          const nextQd = qd ? {
+            ...qd,
+            ...(qd.evidence ? { evidence: maskProcurementPriceText(qd.evidence) } : {}),
+            ...(qd.recoveryDecision ? {
+              recoveryDecision: {
+                ...qd.recoveryDecision,
+                amount: 0,
+                amountMasked: true,
+                ...(qd.recoveryDecision.reason ? { reason: maskProcurementPriceText(qd.recoveryDecision.reason) } : {}),
+              },
+            } : {}),
+            ...(qd.recoveryHistory?.length ? {
+              recoveryHistory: qd.recoveryHistory.map(h => ({
+                ...h,
+                amount: 0,
+                amountMasked: true,
+                ...(h.reason ? { reason: maskProcurementPriceText(h.reason) } : {}),
+                ...(h.revokeReason ? { revokeReason: maskProcurementPriceText(h.revokeReason) } : {}),
+              })),
+            } : {}),
+            ...(qd.noRecoveryDecision ? {
+              noRecoveryDecision: {
+                ...qd.noRecoveryDecision,
+                ...(qd.noRecoveryDecision.evidence ? { evidence: maskProcurementPriceText(qd.noRecoveryDecision.evidence) } : {}),
+              },
+            } : {}),
+            ...(qd.noRecoveryHistory?.length ? {
+              noRecoveryHistory: qd.noRecoveryHistory.map(h => ({
+                ...h,
+                ...(h.evidence ? { evidence: maskProcurementPriceText(h.evidence) } : {}),
+                ...(h.reason ? { reason: maskProcurementPriceText(h.reason) } : {}),
+              })),
+            } : {}),
+          } : undefined;
+          const maskNote = (otherReceiptStockIds.has(m.stockId) || m.kind === 'receive' || m.kind === 'return' || m.kind === 'reject' || m.kind === 'scrap') && typeof m.note === 'string' && m.note;
+          return {
+            ...m,
+            ...(maskNote ? { note: maskProcurementPriceText(m.note) } : {}),
+            ...(nextQd ? { quarantineDisposition: nextQd } : {}),
+          };
+        }),
       };
     }
     if (next.rfqs?.length) {
@@ -2721,6 +2765,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     const isProcurementPriceNotice = (n: MistState['notifications'][number]) => {
       const view = (n.target as { view?: string } | undefined)?.view || '';
       return view === 'procurement' || view === 'orders/detail' || view === 'inventory' || view === 'qc-workbench'
+        || view === 'fabric-sourcing' || view === 'development/detail' || view === 'products'
         || /采购|委外|合同变更|退回供应商|供应商报价|询价/.test(n.title);
     };
     if (next.notifications?.some(isProcurementPriceNotice)) {
@@ -3456,8 +3501,12 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   if (!quotationCostVisible && next.events?.some(e => e.entityType === 'quotation')) {
     next.events = next.events.map(e => e.entityType === 'quotation' ? { ...e, text: maskExplicitQuotationCostText(e.text) } : e);
   }
-  if (!quotationCostVisible && next.notifications?.some(n => (n.target as { view?: string } | undefined)?.view === 'quotations')) {
-    next.notifications = next.notifications.map(n => (n.target as { view?: string } | undefined)?.view === 'quotations'
+  const isQuotationCostNotice = (n: MistState['notifications'][number]) => {
+    const view = (n.target as { view?: string } | undefined)?.view || '';
+    return view === 'quotations' || view === 'pricing';
+  };
+  if (!quotationCostVisible && next.notifications?.some(isQuotationCostNotice)) {
+    next.notifications = next.notifications.map(n => isQuotationCostNotice(n)
       ? { ...n, title: maskQuotationCostText(n.title), ...(n.detail ? { detail: maskQuotationCostText(n.detail) } : {}) }
       : n);
   }

@@ -124,7 +124,7 @@ function archivedSealPdf(){
 it('opens the archived stamped file recorded by the use, and closes back to its ledger entry without a command',async()=>{
  const restore=mockImageUrls(),file=archivedSealPdf();
  try{await render(false);const entry=getByRole(host,'button',{name:'CI-2026-1110',exact:true});entry.focus();await click(entry);
-  expect(store.readFile).toHaveBeenCalledWith(file);expect(document.querySelector('[data-file-preview="f"]')).toBeTruthy();expect(store.readFile).not.toHaveBeenCalledWith(expect.objectContaining({id:'newer-file'}));
+  expect(store.readFile).toHaveBeenCalledWith(file, expect.objectContaining({ signal: expect.any(AbortSignal) }));expect(document.querySelector('[data-file-preview="f"]')).toBeTruthy();expect(store.readFile).not.toHaveBeenCalledWith(expect.objectContaining({id:'newer-file'}));
   await click(getByRole(document.body,'button',{name:'关闭',exact:true}));expect(document.querySelector('[data-file-preview]')).toBeNull();expect(document.activeElement).toBe(entry);expect(store.run).not.toHaveBeenCalled();
  }finally{restore();}
 });

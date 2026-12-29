@@ -49,7 +49,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
     }
   }, [inCall, voice.state]);
   const startVoice = () => {
-    if (voiceStartingRef.current || inCall || busy) return;
+    if (disabled || voiceStartingRef.current || inCall || busy) return;
     voiceStartingRef.current = true;
     const release = () => { voiceStartingRef.current = false; };
     try {
@@ -165,7 +165,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       <span className="mist-spacer" />
       {latestButton}
       {(busy || working && !value.trim()) && onStop ? <button type="button" className="mist-send" data-kind="stop" aria-label={uiText(stopping?'正在核对停止结果':'停止生成')} disabled={stopping} onClick={onStop}><Icon icon={Square} size="sm" /></button>
-        : !attachments.length && !value.trim() && voiceAvailable && !busy ? <button type="button" className="mist-send" data-kind="voice" aria-label={uiText('语音通话')} title={uiText('语音通话')} onClick={startVoice}><Icon icon={AudioLines} size="sm" /></button>
+        : !attachments.length && !value.trim() && voiceAvailable && !busy && !disabled ? <button type="button" className="mist-send" data-kind="voice" aria-label={uiText('语音通话')} title={uiText('语音通话')} onClick={startVoice}><Icon icon={AudioLines} size="sm" /></button>
         : <button type="button" className="mist-send" aria-label={uiText('发送')} disabled={!ready} onClick={onSend}><Icon icon={ArrowUp} size="sm" /></button>}
     </div>
   </div>;

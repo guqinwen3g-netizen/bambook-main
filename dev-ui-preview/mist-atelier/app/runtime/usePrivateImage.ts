@@ -2,12 +2,14 @@ import React from 'react';
 import { getAuthHeaders } from '../../../../services/authHeaders';
 import { assertSafeRasterBlob } from '../../../../services/safeImageBlob';
 import { useMistSession } from './auth';
+import { requestMistAuthRecheck } from './authRecheck';
 
 type Entry = { promise: Promise<string>; controller: AbortController; url?: string; users: number; bytes: number; usedAt: number; pending?: boolean; stale?: boolean; revoked?: boolean };
 const images = new Map<string, Entry>();
 const staleEntries = new Set<Entry>();
 let currentScope = '', cachedBytes = 0;
 const MAX_CACHE_BYTES = 48 * 1024 * 1024;
+const IMAGE_FETCH_TIMEOUT_MS = 30_000;
 const MAX_CUTOUT_POLL_ATTEMPTS = 10;
 const CUTOUT_POLL_DELAYS_MS = [3000, 5000, 8000];
 
@@ -79,13 +81,45 @@ function acquire(scope: string, path: string, background = false, sessionScope =
     const controller = new AbortController();
     entry = { controller, users: 0, bytes: 0, usedAt: Date.now(), promise: Promise.resolve('') };
     const created = entry;
-    entry.promise = fetch(path, { headers: getAuthHeaders(), credentials: 'include', signal: controller.signal, ...(background ? { priority: 'low' as const } : {}) })
-      .then(async response => { if (!response.ok) throw new Error('图片读取失败');created.pending=response.headers?.get?.('X-Bambook-Cutout')==='pending';return assertSafeRasterBlob(await response.blob()); })
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let rejectTimeout: ((error: Error) => void) | undefined;
+    const clearTimer = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    controller.signal.addEventListener('abort', clearTimer, { once: true });
+    const timeoutPromise = new Promise<never>((_, reject) => {
+      rejectTimeout = reject;
+    });
+    timer = setTimeout(() => {
+      timer = undefined;
+      timedOut = true;
+      controller.abort();
+      rejectTimeout?.(new Error('图片读取超时'));
+    }, IMAGE_FETCH_TIMEOUT_MS);
+    const fetchPromise = fetch(path, { headers: getAuthHeaders(), credentials: 'include', signal: controller.signal, ...(background ? { priority: 'low' as const } : {}) })
+      .then(async response => {
+        if (response.status === 401) requestMistAuthRecheck();
+        if (!response.ok) throw new Error('图片读取失败');
+        created.pending = response.headers?.get?.('X-Bambook-Cutout') === 'pending';
+        return assertSafeRasterBlob(await response.blob());
+      })
       .then(blob => {
-        if (controller.signal.aborted) throw new Error('图片读取已取消');
+        if (controller.signal.aborted) throw new Error(timedOut ? '图片读取超时' : '图片读取已取消');
         created.bytes = blob.size; cachedBytes += blob.size; created.usedAt = Date.now();
         created.url = URL.createObjectURL(blob); trim(); return created.url;
       });
+    fetchPromise.catch(() => undefined);
+    entry.promise = Promise.race([fetchPromise, timeoutPromise])
+      .catch(error => {
+        if (images.get(key) === created) images.delete(key);
+        if (timedOut) throw new Error('图片读取超时');
+        throw error;
+      })
+      .finally(clearTimer);
     images.set(key, entry);
   }
   entry.usedAt = Date.now();

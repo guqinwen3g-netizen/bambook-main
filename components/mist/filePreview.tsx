@@ -66,7 +66,7 @@ const pct = (v: number) => `${Math.round(v * 100)}%`;
 
 export type FilePreviewProps = {
   files: PreviewFile[]; index: number; onIndex: (index: number) => void; onClose: () => void;
-  load: (file: PreviewFile) => Promise<Blob>; onDownload?: (file: PreviewFile) => Promise<void> | void;
+  load: (file: PreviewFile, options?: { signal?: AbortSignal }) => Promise<Blob>; onDownload?: (file: PreviewFile) => Promise<void> | void;
   /** One-based PDF page for this opening. Omit when switching to a different attachment. */
   initialPdfPage?: number;
 };
@@ -111,21 +111,34 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
     if (info.kind === 'unsupported') return;
     if (svgTooLarge) { setError(uiText('SVG 文件超过 2 MB，请下载原件查看')); return; }
     let p = cache.current.get(file.id);
+    let controller: AbortController | null = null;
+    let settled = false;
     if (p) {
+      settled = true;
       cache.current.delete(file.id);
       cache.current.set(file.id, p);
     } else {
-      p = load(file);
+      controller = new AbortController();
+      p = load(file, { signal: controller.signal });
       cache.current.set(file.id, p);
       while (cache.current.size > MAX_BLOB_CACHE_ENTRIES) {
         const oldest = cache.current.keys().next().value;
         if (oldest === undefined || oldest === file.id) break;
         cache.current.delete(oldest);
       }
-      p.catch(() => { if (cache.current.get(file.id) === p) cache.current.delete(file.id); });
+      p.then(
+        () => { settled = true; },
+        () => { settled = true; if (cache.current.get(file.id) === p) cache.current.delete(file.id); },
+      );
     }
     p.then(b => { if (live) setBlob(b); }, e => { if (live) setError(e instanceof Error ? e.message : uiText('附件读取失败')); });
-    return () => { live = false; };
+    return () => {
+      live = false;
+      if (controller && !settled) {
+        if (cache.current.get(file.id) === p) cache.current.delete(file.id);
+        controller.abort();
+      }
+    };
   }, [file?.id, readAttempt, svgTooLarge]); // eslint-disable-line react-hooks/exhaustive-deps
   const many = files.length > 1;
   const go = React.useCallback((d: 1 | -1) => { if (files.length > 1) onIndex((index + d + files.length) % files.length); }, [files.length, index, onIndex]);

@@ -24,9 +24,9 @@ export function useFilePreview() {
     const all = list.some(f => f.id === file.id) ? list : [file];
     setOpen({ files: all, index: Math.max(0, all.findIndex(f => f.id === file.id)) });
   }, []);
-  const load = React.useCallback((file: PreviewFile) => {
+  const load = React.useCallback((file: PreviewFile, options?: { signal?: AbortSignal }) => {
     if (!ws?.readFile) return Promise.reject(new Error('当前无法读取附件原件，请下载后查看'));
-    return ws.readFile(file as MistFile);
+    return ws.readFile(file as MistFile, options);
   }, [ws]);
   const download = ws?.downloadFile ? (file: PreviewFile) => ws.downloadFile(file as MistFile) : undefined;
   const node = open ? <FilePreview files={open.files} index={open.index} onIndex={index => setOpen(o => o && { ...o, index })} onClose={() => setOpen(null)} load={load} onDownload={download} /> : null;

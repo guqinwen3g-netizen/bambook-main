@@ -3,7 +3,7 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interf
 import React from 'react';
 import {useEditorStepFocus} from '../../runtime/editorFocus';
 import { ArrowLeft, ArrowRight, Download, Edit3, Plus } from 'lucide-react';
-import { UploadZone, FormFooter, BackLink, Banner, Button, Card, Checkbox, ChoiceCards, DataTable, Dialog, EmptyState, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pagination, SearchField, Select, SignaturePad, TextArea, TextInput, Toolbar, VerticalSteps, useToast, type Column } from '../../../../../components/mist';
+import { UploadZone, FormFooter, BackLink, Banner, Button, Card, Checkbox, ChoiceCards, DataTable, Dialog, EmptyState, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pagination, SearchField, Select, SignaturePad, TextArea, TextInput, Toolbar, VerticalSteps, sortTableRows, useToast, type Column, type DataTableSort } from '../../../../../components/mist';
 import { useMistWorkspace,type MistWorkspaceContext,type MistCommandRecovery } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
@@ -216,7 +216,18 @@ export function ModuleWorkbench<T extends {id:string}>({title,eyebrow,descriptio
   const getKey=rowKey||((r:T)=>r.id);
   const filtering=!!query||filtersActive;
   const filtered=rows.filter(r=>!query||(searchText?searchText(r):Object.values(r).filter(v=>typeof v==='string'||typeof v==='number').join(' ')).toLocaleLowerCase().includes(query.toLocaleLowerCase()));
-  const pagination=useTablePagination(filtered.length,`${workspaceScopeKey}\0${route.view}\0${route.section??''}\0${query}\0${filtersActive?1:0}\0${filterKey??''}`,pageSize);
+  const sortScopeKey=`${workspaceScopeKey}\0${route.view}\0${route.section??''}`;
+  const [sort,setSort]=React.useState<DataTableSort|null>(null);
+  const prevSortScopeRef=React.useRef(sortScopeKey);
+  const effectiveSort=prevSortScopeRef.current!==sortScopeKey?null:sort;
+  React.useEffect(()=>{
+    if(prevSortScopeRef.current!==sortScopeKey){
+      prevSortScopeRef.current=sortScopeKey;
+      setSort(null);
+    }
+  },[sortScopeKey]);
+  const sortedFiltered=React.useMemo(()=>sortTableRows(filtered,columns,effectiveSort),[filtered,columns,effectiveSort]);
+  const pagination=useTablePagination(sortedFiltered.length,`${workspaceScopeKey}\0${route.view}\0${route.section??''}\0${query}\0${filtersActive?1:0}\0${filterKey??''}`,pageSize);
   const {page:visiblePage,pages,start,end,setPage}=pagination;
   const clearFilters=()=>{setQuery('');setPage(1);onClearFilters?.();};
   const current=hasSnapshot?(rows.find(r=>getKey(r)===selectionKey)||allRows?.find(r=>getKey(r)===selectionKey)||null):null;
@@ -258,11 +269,11 @@ export function ModuleWorkbench<T extends {id:string}>({title,eyebrow,descriptio
     {detailSurface==='sections'&&current?<div className="mist-col" data-module-detail data-detail-surface="sections">{recordDetail}</div>:<Card><div className="mist-card-body mist-col" data-module-detail>{recordDetail}</div></Card>}
     <ModuleEditorDialog spec={editor} onClose={closeEditor}/>
   </MistPage>;
-  return <MistPage><PageHeader  eyebrow={uiText(eyebrow)} title={uiText(title)} actions={<>{headerActions}{exportRows&&<Button icon={Download} disabled={locked||!filtered.length} onClick={()=>exportRows(filtered)}>{uiText("导出")}</Button>}{create&&<Button variant="primary" icon={Plus} disabled={locked} onClick={()=>{setEditorOrigin('create');setEditor(create);}}>{uiText("新建")}</Button>}</>} />
+  return <MistPage><PageHeader  eyebrow={uiText(eyebrow)} title={uiText(title)} actions={<>{headerActions}{exportRows&&<Button icon={Download} disabled={locked||!sortedFiltered.length} onClick={()=>exportRows(sortedFiltered)}>{uiText("导出")}</Button>}{create&&<Button variant="primary" icon={Plus} disabled={locked} onClick={()=>{setEditorOrigin('create');setEditor(create);}}>{uiText("新建")}</Button>}</>} />
     {failure&&!workspace.error?.startsWith(failure)&&<FailureNotice title={"操作未完成"} detail={failure} />}
     {showWorkspaceError&&workspace.error&&workspace.error!==presentedError&&<FailureNotice title="读取失败" detail={workspace.error} retry={()=>void workspace.refresh()} retryLabel="重新读取" />}
     {hasSnapshot?(()=>{const showPreview=!!preview&&!compact&&!!selectionKey;return <>{tabs}<Toolbar right={toolbar}><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索'+title)} />{filters}</Toolbar>
-    <section className={showPreview?'mist-split':'mist-grid'} data-preview-summary={showPreview?'':undefined}><Card className={showPreview?undefined:'mist-col-12'}><DataTable loading={workspace.loading} rows={filtered.slice(start,end)} columns={columns} rowKey={getKey} selectedKey={selectionKey} onRowClick={r=>{setSelected(getKey(r));const {view,id,detail:detailMode,...target}=route;if(preview&&!compact)go(view,getKey(r),target,{keepScroll:true});else go(view,getKey(r),target);}} ariaLabel={uiText(title)} empty={<EmptyState title={uiText(filtering?'没有匹配的记录':'还没有'+title+(title.endsWith('记录')?'':'记录'))} action={filtering?<Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>:create?<Button disabled={locked} onClick={()=>{setEditorOrigin('create');setEditor(create);}}>{uiText("新建")}</Button>:undefined} />} footer={<div className="mist-row"><span className="mist-note">{filtered.length}{uiText(" 条记录")}</span><span className="mist-spacer"/><Pagination page={visiblePage} pages={pages} onChange={setPage}/></div>} /></Card>
+    <section className={showPreview?'mist-split':'mist-grid'} data-preview-summary={showPreview?'':undefined}><Card className={showPreview?undefined:'mist-col-12'}><DataTable loading={workspace.loading} rows={sortedFiltered.slice(start,end)} columns={columns} rowKey={getKey} selectedKey={selectionKey} sort={effectiveSort} onSortChange={next=>{setSort(next);setPage(1);}} sortRowsExternally onRowClick={r=>{setSelected(getKey(r));const {view,id,detail:detailMode,...target}=route;if(preview&&!compact)go(view,getKey(r),target,{keepScroll:true});else go(view,getKey(r),target);}} ariaLabel={uiText(title)} empty={<EmptyState title={uiText(filtering?'没有匹配的记录':'还没有'+title+(title.endsWith('记录')?'':'记录'))} action={filtering?<Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>:create?<Button disabled={locked} onClick={()=>{setEditorOrigin('create');setEditor(create);}}>{uiText("新建")}</Button>:undefined} />} footer={<div className="mist-row"><span className="mist-note">{sortedFiltered.length}{uiText(" 条记录")}</span><span className="mist-spacer"/><Pagination page={visiblePage} pages={pages} onChange={setPage}/></div>} /></Card>
       {showPreview&&<Card as="aside" className="mist-preview" aria-label={uiText("记录预览")}>{current&&previewSummary?<PreviewSummary data={previewSummary} actions={controls} openLabel={openLabel} onOpen={openFullDetail} data-module-detail=""/>
       :<div className="mist-preview-b">{body}{current&&<Button variant="primary" block iconRight={ArrowRight} onClick={openFullDetail}>{uiText(openLabel)}</Button>}</div>}</Card>}</section></>;})():<EmptyState title={uiText(workspace.error?'读取失败':'正在读取记录')} compact/>}
     <ModuleEditorDialog spec={editor} onClose={closeEditor} />

@@ -196,6 +196,17 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
       // mar19：写错的跟进作废，保留原文；关联的下次跟进待办一并关闭。
       const row = root.crm.followUps.find(item => item.id === command.payload.id) || fail('跟进记录不存在', 'NOT_FOUND');
       if (row.voided) fail('该跟进已作废', 'PRECONDITION');
+      if (row.collection && row.link?.kind === 'invoice') {
+        const invoice = root.invoices.find(item => item.id === row.link!.id);
+        const hasActiveBadDebt = Boolean(invoice && (invoice.writeoffs || []).some(w => !w.reversed && w.kind === 'badDebt'));
+        if (hasActiveBadDebt) {
+          const hasReceiptAllocation = root.allocations.some(a => a.invoiceId === invoice!.id && a.amount > 0 && a.currency === invoice!.currency);
+          const hasOtherCollection = root.crm.followUps.some(f => f.id !== row.id && !f.voided && f.collection && f.link?.kind === 'invoice' && f.link.id === invoice!.id);
+          if (!hasReceiptAllocation && !hasOtherCollection) {
+            fail('该催收记录是已生效坏账核销的唯一依据，不能作废；请先补录有效催收记录或由财务冲回坏账核销', 'PRECONDITION');
+          }
+        }
+      }
       row.voided = { reason: text(command.payload.reason, '作废原因', true, 500), at: context.now, actor: context.actorName };
       for (const task of root.tasks) if (task.id === row.nextTaskId && !task.done) task.done = true;
       log(root, context, row.customerId, `作废跟进记录：${row.voided.reason}`, { kind: 'followUp', id: row.id }); return { id: row.id };

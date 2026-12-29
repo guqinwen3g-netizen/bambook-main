@@ -232,7 +232,7 @@ it('lets a supplier reader preview and download a certificate original without e
  const{supplier,file}=certificateSource();const original=structuredClone(state);await mount(supplier.id,'full');const row=getByRole(document.body,'list',{name:supplier.name+' 认证'}).querySelector('[role="listitem"]')!;
  expect(queryByRole(row as HTMLElement,'button',{name:'更新',exact:true})).toBeNull();expect(queryByRole(row as HTMLElement,'button',{name:'删除',exact:true})).toBeNull();
  await act(async()=>getByRole(row as HTMLElement,'button',{name:'下载',exact:true}).click());expect(bridge.current.downloadFile).toHaveBeenCalledWith(file);
- await act(async()=>getByRole(row as HTMLElement,'button',{name:file.name,exact:true}).click());expect(getByRole(document.body,'dialog',{name:file.name,exact:true})).toBeTruthy();expect(bridge.current.readFile).toHaveBeenCalledWith(file);expect(bridge.current.run).not.toHaveBeenCalled();expect(state).toEqual(original);
+ await act(async()=>getByRole(row as HTMLElement,'button',{name:file.name,exact:true}).click());expect(getByRole(document.body,'dialog',{name:file.name,exact:true})).toBeTruthy();expect(bridge.current.readFile).toHaveBeenCalledWith(file, expect.objectContaining({ signal: expect.any(AbortSignal) }));expect(bridge.current.run).not.toHaveBeenCalled();expect(state).toEqual(original);
 });
 it('withholds original actions when its file metadata is hidden or missing',async()=>{
  const{supplier,file}=certificateSource(false);await mount(supplier.id,'full');const row=getByRole(document.body,'list',{name:supplier.name+' 认证'}).querySelector('[role="listitem"]')as HTMLElement;

@@ -68,9 +68,9 @@ function quoteLineOrderBreakdown(root: MistState, m: MarketState, l: MarketQuote
  }
  return undefined;
 }
-export type MarketProduct = RecordBase & { materialUses?:GarmentMaterialUse[]; trimProfile?:TrimCatalogProfile; sku:string; name:string; nameEn?:string; category:'garment'|'fabric'|'trimming'; status:'active'|'archived'; season:string; supplierId:string; supplierCode:string; composition:string; specification:string; color:string; unit:string; cost:string; /** 服务端读投影脱敏标记（不落库）。 */ costMasked?:boolean; currency:string; sourceDevId:string; sourceVersionId:string; specs?:Record<string,string>; customerCodes?:Array<{customerId:string;code:string}>; refPrice?:string; /** mar56：同一档案的其他可供工厂与各自报价；价格变动留历史。 */ sources?:ProductSource[]; priceHistory?:ProductPriceChange[] };
-export type ProductSource={quoteTerms?:TrimQuoteTerms;supplierId:string;supplierCode:string;price:string;/** 服务端读投影脱敏标记（不落库）。 */ priceMasked?:boolean;currency:string;moq:string;leadDays:number;note:string;updatedAt:string;updatedBy:string};
-export type ProductPriceChange={previousTerms?:TrimQuoteTerms;newTerms?:TrimQuoteTerms;supplierId:string;from:string;to:string;currency:string;at:string;actor:string;note:string};
+export type MarketProduct = RecordBase & { materialUses?:GarmentMaterialUse[]; trimProfile?:TrimCatalogProfile; sku:string; name:string; nameEn?:string; category:'garment'|'fabric'|'trimming'; status:'active'|'archived'; season:string; supplierId:string; supplierCode:string; /** 服务端读投影脱敏标记（不落库）。 */ supplierMasked?:boolean; composition:string; specification:string; color:string; unit:string; cost:string; /** 服务端读投影脱敏标记（不落库）。 */ costMasked?:boolean; currency:string; sourceDevId:string; sourceVersionId:string; specs?:Record<string,string>; customerCodes?:Array<{customerId:string;code:string}>; refPrice?:string; /** mar56：同一档案的其他可供工厂与各自报价；价格变动留历史。 */ sources?:ProductSource[]; priceHistory?:ProductPriceChange[] };
+export type ProductSource={quoteTerms?:TrimQuoteTerms;supplierId:string;supplierCode:string;/** 服务端读投影脱敏标记（不落库）。 */ supplierMasked?:boolean;price:string;/** 服务端读投影脱敏标记（不落库）。 */ priceMasked?:boolean;currency:string;moq:string;leadDays:number;note:string;updatedAt:string;updatedBy:string};
+export type ProductPriceChange={previousTerms?:TrimQuoteTerms;newTerms?:TrimQuoteTerms;supplierId:string;/** 服务端读投影脱敏标记（不落库）。 */ supplierMasked?:boolean;from:string;to:string;currency:string;at:string;actor:string;note:string};
 /** 数字档案按板块的结构化规格；面料不预设“件”，单位以实际计价单位为准。 */
 export const PRODUCT_SPEC_FIELDS:Record<MarketProduct['category'],Array<{key:string;label:string;unit?:string}>>={
  fabric:[{key:'weight',label:'克重',unit:'g/m²'},{key:'width',label:'门幅',unit:'cm'},{key:'weave',label:'组织'},{key:'yarn',label:'纱支 / 原料'},{key:'finish',label:'后整理'}],
@@ -142,7 +142,7 @@ export type MarketCommand =
  | {type:'market.attachment.set';payload:{kind:'product'|'supplier'|'relation'|'season'|'trend'|'show'|'campaign'|'lead'|'showLead'|'quotation'|'lookbook';id:string;fileIds:string[]}}
  | {type:'market.showLead.save';payload:Extract<MarketCommand,{type:'market.lead.save'}>['payload']}
  | {type:'market.showLead.transition';payload:Extract<MarketCommand,{type:'market.lead.transition'}>['payload']}
- | {type:'market.product.save';payload:{id?:string;input:Input<MarketProduct>}}
+ | {type:'market.product.save';payload:{id?:string;input:Omit<Input<MarketProduct>,'supplierMasked'>}}
  | {type:'market.product.trimProfile.save';payload:TrimProfileInput}
  | {type:'market.product.source.save';payload:{quoteTerms?:TrimQuoteTerms|null;productId:string;supplierId:string;supplierCode?:string;price:string;currency:string;moq?:string;leadDays?:number;note?:string}}
  | {type:'market.product.source.remove';payload:{productId:string;supplierId:string;reason:string}}
@@ -572,9 +572,17 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
      productCost='0';
     }
    }else{productCost=decimal(input.cost,'成本').text;}
+   const canReadSuppliers=!hasCan||ctx.can!('suppliers:read');
    const requestedSupplierId=typeof input.supplierId==='string'?input.supplierId.trim():'';
-   if(requestedSupplierId&&requestedSupplierId!==retainedSupplierId&&hasCan&&!ctx.can!('suppliers:read'))throw new MistCommandError('FORBIDDEN','关联产品供应商需要供应商查看权限',403);
-   const row:MarketProduct={...base(root,ctx,input,old),sku,name:str(input.name,'名称'),category:one(input.category,['garment','fabric','trimming'],'类别'),status:old?.status||'active',season:str(input.season,'季节',false),supplierId:supplierRef(m,input.supplierId||'',ctx.now,retainedSupplierId),supplierCode:str(input.supplierCode,'供应商编码',false),composition:str(input.composition,'成分',false),specification:str(input.specification,'规格',false),color:str(input.color,'颜色',false),unit:nextUnit,cost:productCost,currency:nextCurrency,sourceDevId,sourceVersionId};
+   const requestedSupplierCode=str(input.supplierCode,'供应商编码',false);
+   if(!canReadSuppliers){
+    if(requestedSupplierId&&requestedSupplierId!==retainedSupplierId)throw new MistCommandError('FORBIDDEN','关联产品供应商需要供应商查看权限',403);
+    if(!old&&requestedSupplierCode)throw new MistCommandError('FORBIDDEN','关联产品供应商需要供应商查看权限',403);
+    if(old&&requestedSupplierCode&&requestedSupplierCode!==old.supplierCode)throw new MistCommandError('FORBIDDEN','关联产品供应商需要供应商查看权限',403);
+   }
+   const nextSupplierId=!canReadSuppliers&&old?old.supplierId:supplierRef(m,input.supplierId||'',ctx.now,retainedSupplierId);
+   const nextSupplierCode=!canReadSuppliers&&old?old.supplierCode:requestedSupplierCode;
+   const row:MarketProduct={...base(root,ctx,input,old),sku,name:str(input.name,'名称'),category:one(input.category,['garment','fabric','trimming'],'类别'),status:old?.status||'active',season:str(input.season,'季节',false),supplierId:nextSupplierId,supplierCode:nextSupplierCode,composition:str(input.composition,'成分',false),specification:str(input.specification,'规格',false),color:str(input.color,'颜色',false),unit:nextUnit,cost:productCost,currency:nextCurrency,sourceDevId,sourceVersionId};
    if(old?.materialUses?.length&&row.category!=='garment')fail('已有归档用料的成衣档案不能改类','PRECONDITION');
    const specs=productSpecs(row.category,input.specs===undefined?(old?.category===row.category?old?.specs:undefined):input.specs);if(Object.keys(specs).length)row.specs=specs;
    if(input.customerCodes!==undefined){if(!Array.isArray(input.customerCodes)||input.customerCodes.length>50)fail('客户编码表格式无效');const seen=new Set<string>();const codes:Array<{customerId:string;code:string}>=[];for(const c of input.customerCodes as unknown[]){const r=c as {customerId?:unknown;code?:unknown};if(!r||typeof r.customerId!=='string'||!root.customers.some(x=>x.id===r.customerId))fail('客户编码引用的客户不存在');if(seen.has(r.customerId as string))fail('同一客户只能登记一个客户编码');seen.add(r.customerId as string);codes.push({customerId:r.customerId as string,code:str(r.code,'客户编码',true,80)});}if(codes.length)row.customerCodes=codes;}else if(old?.customerCodes)row.customerCodes=old.customerCodes.map(c=>({...c}));

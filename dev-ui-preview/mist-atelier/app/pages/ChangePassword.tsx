@@ -11,6 +11,7 @@ import { Banner, Button } from '../../../../components/mist/primitives';
 import { changeEmail, changePassword, logoutAllSessions, mapAuthErrorMessage, sendVerificationCode } from '../../../../services/authService';
 import { useMistSession } from '../runtime/auth';
 import { passwordOk } from '../runtime/passwordRule';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 const MIN = 8;
 function explain(error: unknown, fallback = '密码未修改，请重试') {
@@ -78,7 +79,8 @@ function usePasswordForm(onDone: () => void | Promise<void>, currentLabel = '当
     <Field label={uiText("新密码")} required hint={ui`至少 ${MIN} 位`}><TextInput type="password" autoComplete="new-password" value={next} disabled={busy} onChange={e => setNext(e.target.value)} /></Field>
     <Field label={uiText("确认新密码")} required><TextInput type="password" autoComplete="new-password" value={confirm} disabled={busy} onChange={e => setConfirm(e.target.value)} /></Field>
   </FormGrid></form>;
-  return { busy, error, reset, submit, fields, formId };
+  const dirty = Boolean(current || next || confirm);
+  return { busy, error, reset, submit, fields, formId, dirty };
 }
 
 /** 首次登录（初始密码）或管理员重置密码后：改密前不进入工作台。 */
@@ -138,15 +140,18 @@ export function ChangePasswordRow() {
   useInterfaceLanguage();
   const toast = useToast(), session = useMistSession();
   const [open, setOpen] = React.useState(false);
-  const { busy, error, reset, fields, formId } = usePasswordForm(async () => { toast('登录密码已修改，其他设备已退出登录'); setOpen(false); if (session.user?.mustChangePassword) await session.refresh(); }, '当前密码', session.sessionKey);
+  const { busy, error, reset, fields, formId, dirty } = usePasswordForm(async () => { unsaved.release(); toast('登录密码已修改，其他设备已退出登录'); setOpen(false); if (session.user?.mustChangePassword) await session.refresh(); }, '当前密码', session.sessionKey);
+  const unsaved = useUnsavedGuard({ dirty: open && dirty });
+  const requestClose = () => { if (busy) return; unsaved.guard(() => setOpen(false)); };
   React.useEffect(() => { setOpen(false); }, [session.sessionKey]);
   return <>
     <SettingRow title={uiText("登录密码")} control={<Button size="sm" icon={KeyRound} onClick={() => { reset(); setOpen(true); }}>{uiText("修改密码")}</Button>} />
-    <Dialog open={open} onClose={() => !busy && setOpen(false)} title={uiText("修改登录密码")} description={uiText("需要先验证当前密码；修改后其他设备上的登录会自动退出，当前设备保持登录。")}
-      footer={<div className="mist-row"><Button type="submit" form={formId} variant="primary" loading={busy}>{uiText("确认修改")}</Button><Button disabled={busy} onClick={() => setOpen(false)}>{uiText("取消")}</Button></div>}>
+    <Dialog open={open} onClose={requestClose} title={uiText("修改登录密码")} description={uiText("需要先验证当前密码；修改后其他设备上的登录会自动退出，当前设备保持登录。")}
+      footer={<div className="mist-row"><Button type="submit" form={formId} variant="primary" loading={busy}>{uiText("确认修改")}</Button><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button></div>}>
       {error && <Banner tone="bad" title={uiText("未修改")}>{uiText(error)}</Banner>}
       {fields}
     </Dialog>
+    {unsaved.dialog}
   </>;
 }
 
@@ -210,6 +215,9 @@ export function ChangeEmailRow() {
     }
   };
 
+  const emailDirty = Boolean(open && (currentPassword || newEmail.trim() || code.trim()));
+  const unsaved = useUnsavedGuard({ dirty: emailDirty });
+  const requestClose = () => { if (busy || sending || sendingRef.current) return; unsaved.guard(() => setOpen(false)); };
   const submit = async () => {
     if (busyRef.current || busy || sendingRef.current || sending) return;
     const email = newEmail.trim().toLowerCase();
@@ -219,6 +227,7 @@ export function ChangeEmailRow() {
     const boundEpoch = epochRef.current, boundSession = liveSessionRef.current;
     const isCurrent = () => mountedRef.current && epochRef.current === boundEpoch && liveSessionRef.current === boundSession;
     busyRef.current = true; setBusy(true); setError('');
+    if (emailDirty) unsaved.release();
     try {
       let updatedEmail = '';
       try {
@@ -227,7 +236,7 @@ export function ChangeEmailRow() {
         setOpen(false); reset();
         toast(ui`登录邮箱已换绑为 ${updatedEmail}`);
       } catch (e) {
-        if (isCurrent()) setError(explain(e, '邮箱未换绑，请重试'));
+        if (isCurrent()) { unsaved.restore(); setError(explain(e, '邮箱未换绑，请重试')); }
       }
       if (updatedEmail && isCurrent()) {
         try {
@@ -246,8 +255,8 @@ export function ChangeEmailRow() {
 
   return <>
     <SettingRow title={uiText("登录邮箱")} description={session.user?.email} control={<Button size="sm" icon={Mail} onClick={() => { reset(); setOpen(true); }}>{uiText("换绑邮箱")}</Button>} />
-    <Dialog open={open} onClose={() => !busy && !sending && !sendingRef.current && setOpen(false)} title={uiText("换绑登录邮箱")} description={uiText("需验证当前登录密码及新邮箱验证码。换绑后请使用新邮箱登录。")}
-      footer={<div className="mist-row"><Button type="submit" form={formId} variant="primary" loading={busy} disabled={sending}>{uiText("确认换绑")}</Button><Button disabled={busy || sending} onClick={() => setOpen(false)}>{uiText("取消")}</Button></div>}>
+    <Dialog open={open} onClose={requestClose} title={uiText("换绑登录邮箱")} description={uiText("需验证当前登录密码及新邮箱验证码。换绑后请使用新邮箱登录。")}
+      footer={<div className="mist-row"><Button type="submit" form={formId} variant="primary" loading={busy} disabled={sending}>{uiText("确认换绑")}</Button><Button disabled={busy || sending} onClick={requestClose}>{uiText("取消")}</Button></div>}>
       {error && <Banner tone="bad" title={uiText("未换绑")}>{uiText(error)}</Banner>}
       {info && <Banner tone="ok" title={uiText("验证码已发送")}>{uiText(info)}</Banner>}
       <form id={formId} onSubmit={e => { e.preventDefault(); void submit(); }}><FormGrid>
@@ -265,6 +274,7 @@ export function ChangeEmailRow() {
         <Field label={uiText("邮箱验证码")} required full><TextInput value={code} maxLength={6} inputMode="numeric" autoComplete="one-time-code" disabled={busy || sending} onChange={e => setCode(e.target.value)} placeholder={uiText('输入 6 位验证码')} /></Field>
       </FormGrid></form>
     </Dialog>
+    {unsaved.dialog}
   </>;
 }
 

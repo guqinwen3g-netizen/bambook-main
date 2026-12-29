@@ -31,6 +31,8 @@
 //   node scripts/clean-drill-residue.mjs --broad            # 额外纳入宽词（验收/冒烟）
 //   node scripts/clean-drill-residue.mjs DRILLVAR --apply   # 只清指定标识
 import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { createRequire } from 'node:module';
 import { sweepResidue, cleanResidue, fetchAllResidue, RESIDUE_MARKERS } from './lib/drill-residue.mjs';
 import { openLocalPrisma } from './lib/acceptance-selfcheck.mjs';
@@ -45,7 +47,7 @@ const { Prisma, prisma } = openLocalPrisma();
 
 const APPLY = process.argv.includes('--apply');
 const BROAD = process.argv.includes('--broad');
-const BACKUP = `/tmp/bambook-drill-residue-backup-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, '')}.json`;
+const BACKUP_TIMESTAMP = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '');
 
 /** 明确人造的标识（默认扫这些） */
 const SAFE_PATTERNS = RESIDUE_MARKERS; // ← 唯一出处 lib/drill-residue.mjs（集合与旧字面量逐字相同，行为不变）
@@ -100,7 +102,10 @@ if (!APPLY) {
 // ── ② 备份（删之前 · **全量**，不是抽样 —— 抽样无法回溯 ✗）──
 const backupUnreadable = [];
 const backup = await fetchAllResidue({ prisma, Prisma, markers: PATTERNS, unreadableOut: backupUnreadable });
-fs.writeFileSync(BACKUP, JSON.stringify(backup, (_k, v) => (typeof v === 'bigint' ? String(v) : v), 2));
+const backupDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bambook-drill-backup-'));
+fs.chmodSync(backupDir, 0o700);
+const BACKUP = path.join(backupDir, `bambook-drill-residue-backup-${BACKUP_TIMESTAMP}.json`);
+fs.writeFileSync(BACKUP, JSON.stringify(backup, (_k, v) => (typeof v === 'bigint' ? String(v) : v), 2), { flag: 'wx', mode: 0o600 });
 const backedUp = Object.values(backup).reduce((s, rows) => s + rows.length, 0);
 console.log(`\n✓ 已备份 ${backedUp} 行到 ${BACKUP}（${fs.statSync(BACKUP).size} 字节）`
   + (backupUnreadable.length ? ` ✗ **但不完整**：${backupUnreadable.length} 张表取不到行 ⇒ 回溯不了那几张` : '（全模型）'));
