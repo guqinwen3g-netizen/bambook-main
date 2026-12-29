@@ -7,6 +7,7 @@ import { getAuthHeaders } from '../../../../services/authHeaders';
 import { getAuthApiBase } from '../../../../services/authService';
 import type { MistCompanyProfile } from '../../../../server/src/shared/mistWorkspace';
 import { useMistSession } from '../runtime/auth';
+import { requestMistAuthRecheck } from '../runtime/authRecheck';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useNav } from '../nav';
 import { View } from '../../../../types';
@@ -23,11 +24,17 @@ function CompanyJoinCode() {
     setCode(null);
     if (session.localMode) return;
     let live = true;
-    void fetch(`${getAuthApiBase()}/auth/companies`, { headers: getAuthHeaders(), credentials: 'include' })
-      .then(res => res.ok ? res.json() : null)
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => controller.abort(), 15_000);
+    void fetch(`${getAuthApiBase()}/auth/companies`, { headers: getAuthHeaders(), credentials: 'include', signal: controller.signal })
+      .then(res => {
+        if (res.status === 401) requestMistAuthRecheck();
+        return res.ok ? res.json() : null;
+      })
       .then(body => { if (!live || !body) return; const current = (body.companies ?? []).find((c: { id: string }) => c.id === body.currentCompanyId); setCode(typeof current?.slug === 'string' ? current.slug : null); })
-      .catch(() => {});
-    return () => { live = false; };
+      .catch(() => {})
+      .finally(() => { window.clearTimeout(timer); });
+    return () => { live = false; window.clearTimeout(timer); controller.abort(); };
   }, [session.localMode, session.sessionKey]);
   if (!code) return null;
   const copy = async () => { try { await navigator.clipboard.writeText(code); toast('公司代码已复制'); } catch { toast('请手动复制公司代码'); } };

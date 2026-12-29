@@ -619,6 +619,7 @@ export function applyRiskCommand(root: MistState, risks: RiskRecord[], command: 
         if (live && (live.source.kind !== kind || live.source.id !== sourceId)) fail('预警来源与登记来源不一致，请从预警重新登记', 'CONFLICT');
         if (live && LEVEL_RANK[level as RiskRecord['level']] > LEVEL_RANK[live.level]) fail(`风险等级不能低于预警等级（${RISK_LEVEL_LABEL[live.level]}）`);
       }
+      if (risks.length >= 5000) fail('风险记录已达上限（5000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       const row: RiskRecord = { id: c.id(), orderId, title: text(v.title, '风险标题', true, 200), basis: text(v.basis, '风险依据'), owner, ownerId: owner === c.actorName ? c.actorId : undefined, level, state: 'Open', resolution: '', createdAt: c.now, type, source: src, signalKey, createdBy: c.actorName, escalations: [], updatedAt: c.now };
       risks.unshift(row); emit(root, c, row.id, `登记风险 ${row.title} · 负责人 ${row.owner}`); return { id: row.id };
     }

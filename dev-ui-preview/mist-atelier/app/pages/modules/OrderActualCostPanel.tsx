@@ -15,9 +15,10 @@ import { downloadModuleCsv, downloadModuleXlsx } from './ModuleWorkbench';
 import { REBATE_ACCESS_TEXT, rebateAccess, type RebateAccess } from './RebatePanel';
 import { useOptionalMistSession } from '../../runtime/auth';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
+import { exactSignedMinor } from '../FinanceWorkspace';
 import { useUnsavedGuard } from './useUnsavedGuard';
 
-const money = (v: number) => v.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const money = (v: number) => Number.isFinite(v) ? v.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 const cnyText = (v: number | null) => v === null || !Number.isFinite(v) ? '—' : money(v);
 const statCny = (v: number | null) => {
   const text = cnyText(v);
@@ -31,8 +32,8 @@ const sumCny = <T,>(list: T[], pick: (item: T) => number | null): number | null 
   for (const item of list) {
     const v = pick(item);
     if (v === null || !Number.isFinite(v)) return null;
-    const scaled = Math.round(v * 100);
-    if (!Number.isSafeInteger(scaled)) return null;
+    const scaled = exactSignedMinor(v);
+    if (scaled === null) return null;
     total += BigInt(scaled);
   }
   const out = Number(total) / 100;

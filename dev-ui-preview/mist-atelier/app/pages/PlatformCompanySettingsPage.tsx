@@ -16,22 +16,40 @@ export function PlatformCompanySettingsPage() {
   const [data, setData] = React.useState<{ key: string; snapshot: CompanySettingsSnapshot } | null>(null);
   const [loading, setLoading] = React.useState(true), [saving, setSaving] = React.useState(false), [error, setError] = React.useState('');
   const savingRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
   const opEpochRef = React.useRef(0);
+  const refreshSeqRef = React.useRef(0);
+  const refreshAbortRef = React.useRef<AbortController | null>(null);
   const pendingRequestRef = React.useRef<{ fingerprint: string; requestId: string } | null>(null);
   const active = data?.key === key ? data.snapshot : null;
   const snapshot = React.useRef(active); snapshot.current = active;
   const refresh = React.useCallback(async (signal?: AbortSignal) => {
-    if (!companyId) return;
+    refreshAbortRef.current?.abort();
+    const ownController = signal ? null : new AbortController();
+    const effectiveSignal = signal ?? ownController!.signal;
+    refreshAbortRef.current = ownController;
+    const seq = ++refreshSeqRef.current;
+    if (!companyId) {
+      if (mountedRef.current && current.current === key && refreshSeqRef.current === seq && !effectiveSignal.aborted) {
+        setLoading(false);
+        setError('');
+      }
+      return;
+    }
     const scope = key; setLoading(true); setError('');
     try {
-      const result = await platformAdminApi.companySettings(companyId, signal);
+      const result = await platformAdminApi.companySettings(companyId, effectiveSignal);
       if (result.snapshot?.companyId !== companyId) throw new Error('公司范围不一致，请重新读取');
-      if (current.current === scope && !signal?.aborted) setData({ key: scope, snapshot: result.snapshot });
+      if (mountedRef.current && current.current === scope && refreshSeqRef.current === seq && !effectiveSignal.aborted) setData({ key: scope, snapshot: result.snapshot });
     } catch (failure) {
-      if (current.current === scope && !signal?.aborted) setError(failure instanceof Error ? failure.message : '公司设置读取失败');
-    } finally { if (current.current === scope && !signal?.aborted) setLoading(false); }
+      if (mountedRef.current && current.current === scope && refreshSeqRef.current === seq && !effectiveSignal.aborted) setError(failure instanceof Error ? failure.message : '公司设置读取失败');
+    } finally {
+      if (refreshAbortRef.current === ownController) refreshAbortRef.current = null;
+      if (mountedRef.current && current.current === scope && refreshSeqRef.current === seq && !effectiveSignal.aborted) setLoading(false);
+    }
   }, [companyId, key]);
   React.useEffect(() => {
+    mountedRef.current = true;
     opEpochRef.current++;
     savingRef.current = false;
     pendingRequestRef.current = null;
@@ -39,7 +57,16 @@ export function PlatformCompanySettingsPage() {
     setSaving(false);
     const controller = new AbortController();
     void refresh(controller.signal);
-    return () => { opEpochRef.current++; savingRef.current = false; pendingRequestRef.current = null; controller.abort(); };
+    return () => {
+      mountedRef.current = false;
+      opEpochRef.current++;
+      refreshSeqRef.current++;
+      savingRef.current = false;
+      pendingRequestRef.current = null;
+      refreshAbortRef.current?.abort();
+      refreshAbortRef.current = null;
+      controller.abort();
+    };
   }, [refresh]);
   const run = async (command: MistCommand, options?: { expectedRevision?: number }) => {
     if (command.type !== 'settings.update' || !companyId || !snapshot.current) throw new Error('公司设置尚未就绪');
@@ -60,14 +87,20 @@ export function PlatformCompanySettingsPage() {
       const result = await platformAdminApi.saveCompanySettings(companyId, input);
       if (result.snapshot?.companyId !== companyId || result.receipt?.requestId !== input.requestId || result.receipt.revision !== input.expectedRevision + 1 || result.snapshot.revision < result.receipt.revision) throw new Error('保存回执不一致，请重新读取核对');
       pendingRequestRef.current = null;
-      if (opEpochRef.current === token && current.current === scope) setData({ key: scope, snapshot: result.snapshot });
+      if (mountedRef.current && opEpochRef.current === token && current.current === scope) {
+        refreshSeqRef.current++;
+        refreshAbortRef.current?.abort();
+        refreshAbortRef.current = null;
+        setLoading(false);
+        setData({ key: scope, snapshot: result.snapshot });
+      }
       return result.receipt;
     } catch (e: any) {
       const status = typeof e?.status === 'number' ? e.status : 0;
       const settled = status >= 400 && status < 500 && status !== 408 && status !== 429 && e?.code !== 'REQUEST_CONFLICT';
       if (settled && pendingRequestRef.current?.requestId === requestId) pendingRequestRef.current = null;
       throw e;
-    } finally { if (opEpochRef.current === token) { savingRef.current = false; setSaving(false); } }
+    } finally { if (mountedRef.current && opEpochRef.current === token) { savingRef.current = false; setSaving(false); } }
   };
   const state = React.useMemo(() => {
     if (!active) return null;

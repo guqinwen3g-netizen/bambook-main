@@ -643,10 +643,11 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
       {shipment?.accepted && <Banner variant="status" tone="warn" title={uiText('保存后将重置后勤接手状态')} />}
       {failure && <FailureNotice title={failureTitle === 'validate' ? '操作未完成' : '出运请求未保存'} detail={failure} />}
       <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText(stepName)} tabIndex={-1}>
-        <VerticalSteps current={String(step)} onSelect={value => { if (Number(value) < step) changeStep(Number(value)); }} steps={[
+        <VerticalSteps current={String(step)} onSelect={value => { if (blocked) return; if (Number(value) < step) changeStep(Number(value)); }} steps={[
           { id:'0', label:'来源与数量', done:step > 0 }, { id:'1', label:'运输信息', done:step > 1 }, { id:'2', label:'确认请求', done:false },
         ]}/>
         <Card>
+          <fieldset className="mist-form-lock" disabled={blocked}>
           {step === 0 ? <FormSection title={uiText("本次出运范围")}>
             {lines.map((line, index) => <div className="mist-section" key={lineKeys.keys[index]}>
               <FormGrid>
@@ -735,9 +736,10 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
               {handoffChecks.map(({key,label}) => <Checkbox key={key} label={label} checked={handoff[key]} onChange={checked => setHandoff(current => ({...current,[key]:checked}))}/>)}
             </FormSection>}
           </>}
+          </fieldset>
           <FormFooter><span className="mist-note">{uiText("第 ")}{uiText(step + 1)}{uiText(" / 3 步")}</span><span className="mist-spacer"/>
           {step > 0 && <Button disabled={blocked} onClick={() => changeStep(step - 1)}>{uiText("上一步")}</Button>}
-          <Button variant="primary" disabled={blocked || step === 2 && explicit && !Object.values(handoff).every(Boolean)} data-ai-guide={step === 2 ? 'shipments.submit' : 'shipments.next'} data-ai-guide-label={uiText(step === 2 ? (explicit ? '提交后勤' : '保存出运请求') : '下一步')} onClick={() => { if (step === 2) {
+          <Button variant="primary" loading={step === 2 && (busy || saving)} disabled={blocked || step === 2 && explicit && !Object.values(handoff).every(Boolean)} data-ai-guide={step === 2 ? 'shipments.submit' : 'shipments.next'} data-ai-guide-label={uiText(step === 2 ? (explicit ? '提交后勤' : '保存出运请求') : '下一步')} onClick={() => { if (step === 2) {
         void save();
         return;
     } try {

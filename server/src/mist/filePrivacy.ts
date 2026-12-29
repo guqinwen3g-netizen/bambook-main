@@ -275,7 +275,7 @@ function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayl
   return denied;
 }
 
-function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string | undefined, review: boolean, upload = false): Set<string> {
+function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string | undefined, review: boolean, upload = false, context?: FilePrivacyContext): Set<string> {
   const denied = hasScope(actor, 'sensitive:tax_base') ? new Set<string>() : taxOriginalFileIds(state);
   const agent = (actor as { actorKind?: string }).actorKind === 'agent';
   const canReadBank = hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write');
@@ -302,7 +302,7 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
       const canSeePayablesSection = hasScope(actor, 'invoices:read');
       const fileById = new Map((state.files || []).map(f => [f.id, f]));
       for (const fileId of billFiles) {
-        if (canSeePayablesSection || storedDigest(fileById.get(fileId))) denied.add(fileId);
+        if (canSeePayablesSection || Boolean(context?.digests.get(fileId) || storedDigest(fileById.get(fileId)) || context?.unavailable.has(fileId))) denied.add(fileId);
       }
     }
   }
@@ -334,7 +334,7 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
 /** Content identity propagates an existing sensitivity rule, not ordinary business visibility. */
 function contentRules(state: MistState, actor: TokenPayload, ownerId?: string, context?: FilePrivacyContext, review = false, upload = false) {
   const current = context?.current || state;
-  const denied = new Set([...deniedOriginals(state, actor, ownerId, review, upload), ...deniedOriginals(current, actor, ownerId, review, upload)]);
+  const denied = new Set([...deniedOriginals(state, actor, ownerId, review, upload, context), ...deniedOriginals(current, actor, ownerId, review, upload, context)]);
   const metadata = new Map([...(state.files || []), ...(current.files || [])].map(file => [file.id, file]));
   const hashes = new Set<string>(), sizes = new Set<number>();
   let missingOriginMetadata = false;

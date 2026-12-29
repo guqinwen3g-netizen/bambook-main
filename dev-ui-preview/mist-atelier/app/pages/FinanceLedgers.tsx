@@ -58,9 +58,10 @@ function StatementTableSection({ sec, supplierName, from, to, today, scopeKey }:
   </div>;
 }
 
-function VoucherPreviewSection({ lines, error, month, onMonthChange, today, scopeKey }: {
+function VoucherPreviewSection({ lines, error, taxMaskedBlocked = false, month, onMonthChange, today, scopeKey }: {
   lines: ReturnType<typeof monthlyVouchers>;
   error?: string;
+  taxMaskedBlocked?: boolean;
   month: string;
   onMonthChange: (next: string) => void;
   today: string;
@@ -90,12 +91,15 @@ function VoucherPreviewSection({ lines, error, month, onMonthChange, today, scop
     <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
       <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => onMonthChange(e.target.value)} /></Field>
       <span className="mist-spacer" />
-      <Button variant="primary" disabled={Boolean(error) || !lines.length} title={uiText(error || (!lines.length ? '当月暂无可导出的财务分录' : undefined))} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
+      <Button variant="primary" disabled={Boolean(error) || taxMaskedBlocked || !lines.length} title={uiText(error || (taxMaskedBlocked ? '部分票据余额不可完整核对' : !lines.length ? '当月暂无可导出的财务分录' : undefined))} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
     </div>
+    {!error && taxMaskedBlocked && <div data-voucher-tax-masked><Banner tone="warn" title={uiText('部分票据余额不可完整核对')}>{uiText('计税金额')} · {uiText('已隐藏')}</Banner></div>}
     {error ? <Banner tone="warn" title={uiText(error)} /> : lines.length ? <>
       <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>
         <span className="mist-note">{ui`${month} 共 ${lines.length} 条分录 · 借方合计 ${hasInvalidAmount ? '—' : fmt(debitMinor / 100, 2)} CNY · 贷方合计 ${hasInvalidAmount ? '—' : fmt(creditMinor / 100, 2)} CNY`}</span>
-        <Pill tone={balanced ? 'ok' : 'bad'}>{uiText(hasInvalidAmount ? '存在无效金额' : balanced ? '借贷平衡' : '存在借贷差额')}</Pill>
+        {taxMaskedBlocked
+          ? <Pill tone="warn">{uiText('部分可见')}</Pill>
+          : <Pill tone={balanced ? 'ok' : 'bad'}>{uiText(hasInvalidAmount ? '存在无效金额' : balanced ? '借贷平衡' : '存在借贷差额')}</Pill>}
         {missingRate > 0 && <Pill tone="warn">{ui`${missingRate} 条外币分录缺当月月末汇率`}</Pill>}
       </div>
       <DataTable ariaLabel={uiText('凭证分录预览')} rows={rows.slice(start, end)} rowKey={l => l.id} density="comfy" columns={[
@@ -181,6 +185,10 @@ export function FinanceLedgers() {
     return <Card><CardHeader title={uiText('应付与账务')} /><EmptyState compact title={uiText('当前账号无权查看应付与账务')} /></Card>;
   }
   if (!state) return null;
+  const canReadTaxBase = session.hasPermission('sensitive:tax_base' as never);
+  const hasTaxMaskedRecords = (state.payables?.bills || []).some(b => b.state !== 'void' && !b.opening && Boolean(b.taxMasked))
+    || (state.exportRebate?.claims || []).some(c => Boolean(c.taxMasked));
+  const taxMaskedBlocked = !canReadTaxBase || hasTaxMaskedRecords;
   const outlook = outlookView.rows, aging = agingView.rows, statement = statementView.sections;
   const totals = (items: Array<{ currency: string; amount: number }>) => { const m = new Map<string, number>(); for (const i of items) addToMapRounded(m, i.currency, i.amount, 2); return [...m].map(([c, n]) => `${fmt(n, 2)} ${c}`).join(' / ') || '—'; };
   return <Card>
@@ -202,7 +210,7 @@ export function FinanceLedgers() {
         {!statementView.error && statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={suppliers.find(([id]) => id === effectiveSupplierId)?.[1]} from={from} to={to} today={today} scopeKey={`${scopeKey}\0${effectiveSupplierId}`} />)}
         {effectiveSupplierId && !invalidDateRange && !statementView.error && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
-      {tab === 'vouchers' && <VoucherPreviewSection lines={voucherPreview.lines} error={voucherPreview.error} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
+      {tab === 'vouchers' && <VoucherPreviewSection lines={voucherPreview.lines} error={voucherPreview.error} taxMaskedBlocked={taxMaskedBlocked} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
     </div>
   </Card>;
 }

@@ -102,8 +102,13 @@ function ids(root: MistState, customerId: string, kind: Exclude<CrmLinkKind, 'op
 /** Keep the customer timeline anchor, but authorize business activity by its concrete source record. */
 function log(root: MistState, context: MistContext, entityId: string, value: string, businessRef: { kind: 'opportunity' | 'followUp'; id: string }) { root.events.unshift({ id: context.id(), entityType: 'customer', entityId, actor: context.actorName, at: context.now, text: value, fileIds: [], businessRef }); }
 
+export const MAX_CRM_FOLLOWUPS = 10000;
+export const MAX_CRM_OPPORTUNITIES = 5000;
+const MAX_CRM_CALENDAR_EVENTS = 5000;
+
 /** Shared by manual follow-ups and imported lead history; historical overdue dates remain actionable. */
 export function scheduleCrmFollowUp(root: MistState, context: MistContext, input: { title: string; content: string; nextDate: string; target: import('./mistWorkspace').MistTarget }) {
+  if ((root.calendar || []).length >= MAX_CRM_CALENDAR_EVENTS) fail(`公司日程已达上限（${MAX_CRM_CALENDAR_EVENTS} 条），请先清理过期日程后再试`, 'LIMIT_EXCEEDED');
   const id = context.id();
   root.tasks.unshift({ id, title: input.title, due: input.nextDate, done: false, kind: 'crm-follow-up', target: input.target, assigneeIds: context.actorId ? [context.actorId] : [] });
   root.calendar.push({ id: context.id(), sourceTaskId: id, title: input.title, date: input.nextDate, time: '09:00', note: input.content.slice(0, 200), target: input.target, ...(context.actorId ? { ownerId: context.actorId, owner: context.actorName } : {}) });
@@ -113,6 +118,7 @@ export function scheduleCrmFollowUp(root: MistState, context: MistContext, input
 export function applyCrmCommand(root: MistState, command: CrmCommand, context: MistContext): { id: string } {
   switch (command.type) {
     case 'crm.followUp.save': {
+      if (root.crm.followUps.length >= MAX_CRM_FOLLOWUPS) fail(`跟进记录已达上限（${MAX_CRM_FOLLOWUPS} 条），请联系管理员归档后再建`, 'LIMIT_EXCEEDED');
       const p = command.payload, c = customer(root, p.customerId);
       if (!Object.keys(CRM_METHOD_LABEL).includes(p.method)) fail('跟进方式无效');
       const content = text(p.content, '跟进内容', true, 4000), at = text(p.at, '跟进时间', true, 40);
@@ -154,6 +160,7 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
       const input = command.payload.input || ({} as CrmOpportunityInput), old = command.payload.id ? root.crm.opportunities.find(row => row.id === command.payload.id) || fail('商机不存在', 'NOT_FOUND') : undefined;
       const c = customer(root, input.customerId); if (old && old.customerId !== c.id) fail('商机不能改到其他客户');
       if (!old) {
+        if (root.crm.opportunities.length >= MAX_CRM_OPPORTUNITIES) fail(`商机记录已达上限（${MAX_CRM_OPPORTUNITIES} 条），请联系管理员归档后再建`, 'LIMIT_EXCEEDED');
         if ((root.market?.relations || []).some(r => r.customerId === c.id && r.status === 'archived')) fail('客户已停用，不能建立商机', 'PRECONDITION');
       }
       if (old && (old.stage === 'won' || old.stage === 'lost')) fail('已结束的商机不能修改', 'PRECONDITION');

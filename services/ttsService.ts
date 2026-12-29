@@ -8,6 +8,20 @@ import { apiService } from './apiService';
 import { getApiBaseUrl } from './apiBase';
 
 const TTS_REQUEST_TIMEOUT_MS = 30_000;
+const TTS_AUTH_RECHECK_COOLDOWN_MS = 5_000;
+let lastTtsAuthRecheckAt = 0;
+
+function notifyTtsAuthRecheck(): void {
+    if (typeof window === 'undefined' || typeof window.dispatchEvent !== 'function') return;
+    const now = Date.now();
+    if (now - lastTtsAuthRecheckAt < TTS_AUTH_RECHECK_COOLDOWN_MS) return;
+    lastTtsAuthRecheckAt = now;
+    try { window.dispatchEvent(new Event('bambook:mist:auth-recheck')); } catch { /* ignore */ }
+}
+
+export function __resetTtsAuthRecheckCooldownForTest(): void {
+    lastTtsAuthRecheckAt = 0;
+}
 
 function canAttachTtsCredentials(rawUrl: string): boolean {
     const trimmed = rawUrl.trim();
@@ -697,6 +711,8 @@ export const ttsService = {
             } catch (error: any) {
                 lastError = error;
                 if (signal.aborted || error?.name === 'AbortError' || error?.message === 'Aborted') throw error;
+                const status = typeof error?.status === 'number' ? error.status : 0;
+                if (status >= 400 && status < 500 && status !== 408 && status !== 429) throw error;
                 if (attempt < this._streamingFetchRetryCount) {
                     await new Promise(resolve => setTimeout(resolve, 120 * (attempt + 1)));
                 }
@@ -786,7 +802,10 @@ export const ttsService = {
                 }),
                 signal: requestSignal.signal
             });
-            if (!response.ok) throw new Error(`Status: ${response.statusText}`);
+            if (!response.ok) {
+                if (response.status === 401 && attachCredentials) notifyTtsAuthRecheck();
+                throw Object.assign(new Error(`Status: ${response.status} ${response.statusText}`.trim()), { status: response.status });
+            }
             const decoded = await ctx.decodeAudioData(await response.arrayBuffer());
             return this._prepareTtsAudioBuffer(decoded, ctx);
         } finally {

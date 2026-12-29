@@ -203,7 +203,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const ops = stockOps(root), t = ops.stockTransfers.find(x => x.id === p.id);
       if (!t || t.state !== 'inTransit') return fail('没有在途调拨', 'NOT_FOUND');
       warehouseOf(root, t.toWarehouseId);
-      if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
+      // 在途调拨结清白名单：即使库存流水已达上限也允许在途调拨到仓点收，避免货物永久悬空在途。
       const stock = stockOf(root, t.stockId);
       const note = text(p.note, '到仓点收依据');
       // The lot keeps one identity; when all of it sits at the destination the lot's warehouse moves too.

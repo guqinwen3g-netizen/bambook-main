@@ -661,15 +661,15 @@ export function FxPeriodRatesCard() {
   </Card>;
 }
 
-const cny = (v: number) => (v < 0 ? '−' : '') + '¥' + Math.abs(v).toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const gain = (v: number) => <span className="mist-num" style={{ color: v > 0 ? 'var(--mist-ok-ink)' : v < 0 ? 'var(--mist-bad)' : undefined }}>{v > 0 ? `${uiText('收益')} ` : v < 0 ? `${uiText('损失')} ` : ''}{cny(Math.abs(v))}</span>;
+const cny = (v: number) => Number.isFinite(v) ? (v < 0 ? '−' : '') + '¥' + Math.abs(v).toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
+const gain = (v: number) => !Number.isFinite(v) ? <span className="mist-num">—</span> : <span className="mist-num" style={{ color: v > 0 ? 'var(--mist-ok-ink)' : v < 0 ? 'var(--mist-bad)' : undefined }}>{v > 0 ? `${uiText('收益')} ` : v < 0 ? `${uiText('损失')} ` : ''}{cny(Math.abs(v))}</span>;
 function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目', scopeKey = '', filterKey = '' }: { lines: FxRevalLine[]; label: string; emptyTitle?: string; scopeKey?: string; filterKey?: string }) {
   const { page, pages, setPage, start, end } = useTablePagination(lines.length, JSON.stringify([scopeKey, filterKey]));
   const pagedLines = lines.slice(start, end);
   return <div data-report-results><DataTable ariaLabel={uiText(label)} rows={pagedLines} rowKey={l => l.kind + l.refId} minWidth={1088} columns={[
     { key: 'kind', header: '项目', width: '110px', render: l => uiText(FX_REVAL_KIND_LABEL[l.kind]) },
     { key: 'ref', header: '对象', width: 'minmax(160px,2fr)', preserveCell: true, render: l => l.ref },
-    { key: 'amount', header: '外币余额', width: '130px', align: 'right', render: l => <span className="mist-num">{l.currency} {l.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span> },
+    { key: 'amount', header: '外币余额', width: '130px', align: 'right', render: l => <span className="mist-num">{l.currency} {Number.isFinite(l.amount) ? l.amount.toLocaleString('en-US', { minimumFractionDigits: 2 }) : '—'}</span> },
     { key: 'rate', header: '记账 → 月末', width: '150px', align: 'right', render: l => <span className="mist-num" title={uiText(l.kind === 'settlement' ? '结汇按记账汇率转出，与实际成交汇率之差为已实现损益' : '月初汇率入账，按月末汇率重估')}>{l.bookRate} → {l.closingRate}{uiText(l.kind === 'settlement' ? '（成交）' : '')}</span> },
     { key: 'book', header: '账面人民币', width: '130px', align: 'right', render: l => <span className="mist-num">{cny(l.bookCny)}</span> },
     { key: 'closing', header: '重估 / 实收', width: '130px', align: 'right', render: l => <span className="mist-num">{cny(l.closingCny)}</span> },

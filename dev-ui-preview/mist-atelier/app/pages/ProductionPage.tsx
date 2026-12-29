@@ -1065,10 +1065,10 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
           <b className="mist-h3">{uiText(external ? '记录客户确认' : '记录需求方确认')}</b>
           <FormGrid>
             <Field label={uiText(external ? '客户决定' : '需求方决定')} required>
-              <Select aria-label={uiText(external ? '客户决定' : '需求方决定')} value={confirmResult} disabled={disabled} options={[{ value: 'approved', label: '确认采用' }, { value: 'rejected', label: '不采用' }]} onChange={e => setConfirmResult(e.target.value as 'approved' | 'rejected')} />
+              <Select aria-label={uiText(external ? '客户决定' : '需求方决定')} value={confirmResult} disabled={disabled || !!pendingConfirm} options={[{ value: 'approved', label: '确认采用' }, { value: 'rejected', label: '不采用' }]} onChange={e => setConfirmResult(e.target.value as 'approved' | 'rejected')} />
             </Field>
             <Field label={uiText(external ? '客户确认依据' : '需求方确认依据')} required full>
-              <TextArea rows={3} aria-label={uiText(external ? '客户确认依据' : '需求方确认依据')} value={confirmNote} disabled={disabled} onChange={e => setConfirmNote(e.target.value)} />
+              <TextArea rows={3} aria-label={uiText(external ? '客户确认依据' : '需求方确认依据')} value={confirmNote} disabled={disabled || !!pendingConfirm} onChange={e => setConfirmNote(e.target.value)} />
             </Field>
           </FormGrid>
           <div className="mist-row" style={{ justifyContent: 'flex-end' }}>
@@ -1080,7 +1080,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
         <div className="mist-col mist-section" style={{ gap: 10 }} data-inline-qc-continue>
           <b className="mist-h3">{uiText(task.kind === 'production' || task.kind === 'patrol' ? '确认继续生产' : '业务确认继续')}</b>
           <Field label={uiText('业务处理与恢复依据')} required full>
-            <TextArea rows={3} aria-label={uiText('业务处理与恢复依据')} value={continueNote} disabled={disabled} onChange={e => setContinueNote(e.target.value)} />
+            <TextArea rows={3} aria-label={uiText('业务处理与恢复依据')} value={continueNote} disabled={disabled || !!pendingConfirm} onChange={e => setContinueNote(e.target.value)} />
           </Field>
           <div className="mist-row" style={{ justifyContent: 'flex-end' }}>
             <Button variant={confirmable ? undefined : 'primary'} loading={busy} disabled={disabled || !!pendingConfirm} data-ai-sensitive="true" onClick={() => void submitContinue()}>{uiText(task.kind === 'production' || task.kind === 'patrol' ? '确认继续生产' : '业务确认继续')}</Button>

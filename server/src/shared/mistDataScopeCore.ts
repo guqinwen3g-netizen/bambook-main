@@ -661,11 +661,13 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
         return {
           ...rel,
           contacts: [],
+          aliases: [],
           fileIds: [],
           screenings: [],
           note: '',
           holdHistory: [],
-          ...(rel.hold ? { hold: { ...rel.hold, reason: rel.hold.active ? '往来已冻结' : '', fileIds: [] } } : {}),
+          holdHistoryKeys: [],
+          ...(rel.hold ? { hold: { ...rel.hold, reason: '往来已冻结', actor: '', ...(Array.isArray(rel.hold.fileIds) ? { fileIds: [] } : {}) } } : {}),
         };
       }),
     };

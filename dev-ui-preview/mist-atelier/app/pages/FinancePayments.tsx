@@ -14,7 +14,7 @@ import { InlineReviewBar } from './InlineReviewBar';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 
-const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
+const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
 const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
 /** 可用于付款的公司账户：同币种、未销户、期初不晚于付款日。 */
 export const payingAccounts = (state: MistState | null | undefined, currency: string, date: string) => (state?.bankAccounts || []).filter(a => a.currency === currency && !a.closed && (!date || a.openingDate <= date));

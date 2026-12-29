@@ -5,6 +5,7 @@ import { interfaceLocale, localizedPageTitle, uiText } from '../../../../service
 import { useOptionalMistSession } from '../runtime/auth';
 import { useOptionalMistReviews, type MistReview } from '../runtime/reviews';
 import { useMistWorkspace } from '../runtime/workspace';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 export type InlineReviewBarProps = {
   entityId?: string;
@@ -68,10 +69,20 @@ export function InlineReviewBar({ entityId, entityIds, kinds, taskId, compact = 
   const [localError, setLocalError] = React.useState('');
   const [signature, setSignature] = React.useState<SignatureValue | null>(null);
   const [signKey, setSignKey] = React.useState(0);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+  const activeTaskKey = active ? `${active.task.workspaceId}|${active.task.id}|${active.decision}` : '';
+  const activeTaskKeyRef = React.useRef(activeTaskKey);
+  activeTaskKeyRef.current = activeTaskKey;
+  const current = workspace.workspace;
+  const reviewDirty = Boolean(active && (note.trim().length > 0 || signature !== null));
+  const unsaved = useUnsavedGuard({ dirty: reviewDirty });
 
   const me = session?.user?.id ?? '';
   const state = workspace.state;
-  const current = workspace.workspace;
 
   const pendingTasks = React.useMemo(() => {
     if (!reviews || !reviews.loaded || reviews.readError) return [];
@@ -111,8 +122,10 @@ export function InlineReviewBar({ entityId, entityIds, kinds, taskId, compact = 
 
   const closeDialog = () => {
     if (reviews.busy) return;
-    setActive(null);
-    setLocalError('');
+    unsaved.guard(() => {
+      setActive(null);
+      setLocalError('');
+    });
   };
 
   const submitDecision = async () => {
@@ -133,19 +146,24 @@ export function InlineReviewBar({ entityId, entityIds, kinds, taskId, compact = 
       return;
     }
     setLocalError('');
+    const keyAtSubmit = `${task.workspaceId}|${task.id}|${decision}`;
     const effectiveNote = decision === 'approved' ? (trimmed || '同意') : trimmed;
+    unsaved.release();
     const ok = await reviews.decide(
       task,
       decision,
       effectiveNote,
       needsSignature && signature ? { svg: signature.svg } : undefined,
     );
+    if (!mountedRef.current || activeTaskKeyRef.current !== keyAtSubmit) return;
     if (ok) {
       setActive(null);
       setNote('');
       setSignature(null);
       setSignKey(previous => previous + 1);
       onDecided?.(task, decision);
+    } else {
+      unsaved.restore();
     }
   };
 
@@ -260,6 +278,7 @@ export function InlineReviewBar({ entityId, entityIds, kinds, taskId, compact = 
           </div>
         )}
       </Dialog>
+      {unsaved.dialog}
     </div>
   );
 }

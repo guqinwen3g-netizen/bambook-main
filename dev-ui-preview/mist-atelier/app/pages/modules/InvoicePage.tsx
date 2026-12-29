@@ -16,7 +16,7 @@ import { CRM_COLLECTION_LEVEL_LABEL, CRM_METHOD_LABEL, invoiceCollectionStatus, 
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
-import { financeCurrencyTotals } from '../FinanceWorkspace';
+import { exactSignedMinor, financeCurrencyTotals } from '../FinanceWorkspace';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import { supplierPayableSummary } from '../../../../../server/src/shared/mistPayables';
 import { downloadModuleCsv, ModuleEditorDialog, moduleSignature, signatureField, type ModuleEditorSpec } from './ModuleWorkbench';
@@ -57,7 +57,7 @@ const labels = { pending: '待财务确认', open: '未结应收', settled: '已
 const ageLabels: Record<Age, string> = { unknown: '待核对账期', 'not-due': '未逾期', '1-30': '逾期 1–30 天', '31-60': '逾期 31–60 天', '61-90': '逾期 61–90 天', '90+': '逾期 90 天以上' };
 const invoiceWhen=(value?:string)=>value?(/^\d{4}-\d{2}-\d{2}$/.test(value)?value:businessWhen(value)):uiText('未记录');
 const invoiceExternalRef=(row:Pick<MistInvoice,'id'>)=>((row as {externalRef?:string}).externalRef||'').trim();
-const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency || uiText('币种未确认')}`;
+const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency || uiText('币种未确认')}` : '—';
 const validDay = (value: string) => { const ms = Date.parse(value + 'T00:00:00Z'); return /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === value; };
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 export function invoiceAge(due: string, today = todayIso()): { days: number | null; group: Age } {
@@ -79,19 +79,40 @@ export function invoiceSource(state: MistState | null, row: InvoiceLedgerRow) {
 }
 export function invoiceFinancialFacts(state: MistState | null, row: InvoiceLedgerRow) {
   const allocations = (state?.allocations || []).filter(a => a.invoiceId === row.id), credits = (state?.platform?.creditApplications || []).filter(a => a.invoiceId === row.id);
-  const sum = (rows: Array<{ amount: number; currency?: string }>) => rows.reduce((n, r) => n + Math.round(r.amount * 100), 0) / 100;
-  const cash = sum(allocations.filter(a => a.currency === row.currency)), credit = sum(credits);
+  const sumMinor = (rows: Array<{ amount: number; currency?: string }>): number | null => {
+    let total = 0;
+    for (const r of rows) {
+      const m = exactSignedMinor(r.amount);
+      if (m === null || !Number.isSafeInteger(total + m)) return null;
+      total += m;
+    }
+    return total;
+  };
+  const cashMinor = sumMinor(allocations.filter(a => a.currency === row.currency)), creditMinor = sumMinor(credits);
+  const cash = cashMinor === null ? NaN : cashMinor / 100, credit = creditMinor === null ? NaN : creditMinor / 100;
   // 已登记的扣费和核销都解释余额变化；冲回的调整不能再次抵减。
-  const invoice = state?.invoices.find(i => i.id === row.id), bankCharges = invoice?.bankCharges || [], charged = sum(bankCharges.filter(c => !c.reversed));
+  const invoice = state?.invoices.find(i => i.id === row.id), bankCharges = invoice?.bankCharges || [], chargedMinor = sumMinor(bankCharges.filter(c => !c.reversed));
+  const charged = chargedMinor === null ? NaN : chargedMinor / 100;
+  let writtenOffMinor: number | null = 0;
   let writtenOff: number | null = 0;
   let writeoffError = '';
   try {
-    writtenOff = mistInvoiceWriteoffMinor(invoice || row) / 100;
+    writtenOffMinor = mistInvoiceWriteoffMinor(invoice || row);
+    writtenOff = writtenOffMinor / 100;
   } catch (err) {
+    writtenOffMinor = null;
     writtenOff = null;
     writeoffError = err instanceof Error && err.message.trim() ? err.message : '数据待核对';
   }
-  return { allocations, credits, cash, credit, bankCharges, charged, writtenOff, writeoffError, unexplained: row.draft || row.state === 'void' || row.state === 'pending' || writtenOff === null ? 0 : (Math.round(row.amount * 100) - Math.round(cash * 100) - Math.round(credit * 100) - Math.round(charged * 100) - Math.round(writtenOff * 100) - Math.round(row.open * 100)) / 100 };
+  const amountMinor = exactSignedMinor(row.amount);
+  const openMinor = exactSignedMinor(row.open);
+  const unexplained = row.draft || row.state === 'void' || row.state === 'pending' || writtenOffMinor === null
+    ? 0
+    : (amountMinor !== null && openMinor !== null && cashMinor !== null && creditMinor !== null && chargedMinor !== null
+      && Number.isSafeInteger(amountMinor - cashMinor - creditMinor - chargedMinor - writtenOffMinor - openMinor)
+        ? (amountMinor - cashMinor - creditMinor - chargedMinor - writtenOffMinor - openMinor) / 100
+        : NaN);
+  return { allocations, credits, cash, credit, bankCharges, charged, writtenOff, writeoffError, unexplained };
 }
 const PROMISE_LABEL = { pending: '待兑现', kept: '已兑现', broken: '承诺未兑现', settled: '已结清', voided: '已作废', needsReview: '同刻回款待核对' } as const;
 const localNow = () => businessInputValue();

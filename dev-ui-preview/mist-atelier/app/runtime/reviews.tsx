@@ -7,6 +7,7 @@ import { getAuthHeaders } from '../../../../services/authHeaders';
 import type { MistReviewEscalation, MistReviewQueueRole, MistReviewTask } from '../../../../server/src/shared/mistReview';
 import { IconButton, MAX_SVG_BYTES, sanitizeSvgToDataUrl, useToast } from '../../../../components/mist';
 import { useMistSession } from './auth';
+import { requestMistAuthRecheck } from './authRecheck';
 import { useMistWorkspace } from './workspace';
 import { downloadGeneratedBlob } from './exportRequests';
 import { useNav } from '../nav';
@@ -20,9 +21,20 @@ function reviewFilePath(row: MistReview, fileId: string): string {
 export async function reviewSignatureImage(row: MistReview, signal?: AbortSignal, fileId?: string): Promise<string | null> {
   const targetId = fileId ?? row.signatureFileId;
   if (!targetId) return null;
-  const response = await fetch(reviewFilePath(row, targetId), { headers: getAuthHeaders(), credentials: 'include', signal });
+  const response = await withReviewTimeout(signal, '审批签字读取超时，请重试', abortSignal =>
+    fetch(reviewFilePath(row, targetId), { headers: getAuthHeaders(), credentials: 'include', signal: abortSignal }),
+  );
+  if (response.status === 401) requestMistAuthRecheck();
   if (!response.ok) return null;
-  const bytes = await response.arrayBuffer();
+  const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(Object.assign(new Error('审批签字读取超时，请重试'), { status: 0, code: 'TIMEOUT' }));
+    }, REVIEW_REQUEST_TIMEOUT_MS);
+    response.arrayBuffer().then(
+      buf => { window.clearTimeout(timer); resolve(buf); },
+      err => { window.clearTimeout(timer); reject(err); },
+    );
+  });
   if (signal?.aborted) return null;
   if (bytes.byteLength <= 0 || bytes.byteLength > MAX_SVG_BYTES) return null;
   const raw = new TextDecoder('utf-8').decode(bytes);

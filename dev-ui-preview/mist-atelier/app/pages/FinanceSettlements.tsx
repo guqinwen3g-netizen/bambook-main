@@ -90,6 +90,8 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
   const moved = st.final && st.state === 'confirmed' && prepaymentMoves(state).some(m => !m.reversed && m.purchaseId === st.purchaseId);
   const receipts = state.fulfillment.receipts.filter(r => st.receiptIds.includes(r.id));
   const own = st.submitterId === me;
+  const sourcePurchase = state.fulfillment?.purchases?.find(p => p.id === st.purchaseId);
+  const priceMasked = Boolean(sourcePurchase?.priceMasked || (st as { priceMasked?: boolean }).priceMasked);
   const purchaseSource = payableSources(state).find(row => row.purchase.id === st.purchaseId);
   const unregisteredMinor = !st.dataError && purchaseSource
     ? (purchaseSource.ceilingMasked ? Math.round(st.uninvoiced * 100) : Math.min(Math.round(st.uninvoiced * 100), Math.round(purchaseSource.uninvoiced * 100)))
@@ -101,7 +103,7 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
     {st.dataError && <Banner variant="status" tone="bad" title={uiText('数据待核对')} preserveText>{uiText(st.dataError)}</Banner>}
     <Facts items={[
       { label: '来源合同', value: <Mono preserve>{st.purchaseCode}</Mono> }, { label: '供应商', value: st.supplier },
-      { label: '实收结算数量', value: `${fmtQty(st.quantity, st.unit)} × ${unitPrice(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) },
+      { label: '实收结算数量', value: `${fmtQty(st.quantity, st.unit)} × ${priceMasked ? uiText('已隐藏') : unitPrice(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) },
       ...(st.dataError
         ? [{ label: '确认折让', value: '—' }, { label: '扣后结算', value: '—' }]
         : st.confirmation?.deductionAmount ? [{ label: '确认折让', value: money(st.confirmation.deductionAmount, st.currency) }, { label: '扣后结算', value: money(st.amount - st.confirmation.deductionAmount, st.currency) }] : []),
@@ -132,7 +134,17 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
     {st.state==='confirmed'&&heldBills.length>0&&<DetailBlock title={uiText('待关联票据')}>
       {heldBills.map(bill=><div className="mist-row mist-module-actions" key={bill.id} data-settlement-held-bill={bill.id}>
         <Mono preserve>{bill.code}</Mono><span>{bill.invoiceNo}</span><span className="mist-spacer"/>
-        <span className="mist-num">{money(bill.lines.filter(line=>line.purchaseId===st.purchaseId&&line.awaitingSettlement&&!line.settlementId).reduce((sum,line)=>sum+line.amount,0),bill.currency)}</span>
+        <span className="mist-num">{(() => {
+          let totalMinor = 0;
+          let valid = true;
+          for (const line of bill.lines) {
+            if (line.purchaseId !== st.purchaseId || !line.awaitingSettlement || line.settlementId) continue;
+            const m = parseMoneyMinor(line.amount);
+            if (m === null || !Number.isSafeInteger(totalMinor + m)) { valid = false; break; }
+            totalMinor += m;
+          }
+          return valid ? money(totalMinor / 100, bill.currency) : '—';
+        })()}</span>
         {canBill&&<Button size="sm" disabled={busy} aria-label={`${bill.code} · ${uiText('关联结算')}`} onClick={()=>onLinkBill(bill.id)}>{uiText('关联结算')}</Button>}
       </div>)}
     </DetailBlock>}
@@ -351,11 +363,13 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
   };
   const closeLocked = (inFlight ?? busy) || uploading;
   const requestClose = () => { if (!closeLocked) unsaved.guard(onClose); };
+  const confirmPurchase = state?.fulfillment?.purchases?.find(p => p.id === st.purchaseId);
+  const confirmPriceMasked = Boolean(confirmPurchase?.priceMasked || (st as { priceMasked?: boolean }).priceMasked);
   return <><Dialog open onClose={requestClose} width={640} title={uiText("确认结算")} description={`${st.code} · ${st.purchaseCode}`} preserveDescription
     footer={<><Button disabled={closeLocked} onClick={requestClose}>{uiText("取消")}</Button><Button data-ai-guide="settlement.confirm-dialog.confirm" data-ai-guide-label={uiText("确认结算")} variant="primary" loading={closeLocked} disabled={locked || !canConfirm} onClick={submit}>{uiText("确认结算")}</Button></>}>
     <div className="mist-settlement-confirm-dialog" data-settlement-confirm-dialog="">
       <div className="mist-settlement-confirm-summary" data-settlement-confirm-summary="">
-        <Facts items={[{ label: '实收结算数量', value: `${fmtQty(st.quantity, st.unit)} × ${unitPrice(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) }, ...(st.disputes.length ? [{ label: '扣后结算', value: money(net / 100, st.currency) }] : []), { label: '建议预付抵扣', value: money(suggested / 100, st.currency) }, { label: '合同剩余可抵扣', value: money(st.available, st.currency) }]} />
+        <Facts items={[{ label: '实收结算数量', value: `${fmtQty(st.quantity, st.unit)} × ${confirmPriceMasked ? uiText('已隐藏') : unitPrice(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) }, ...(st.disputes.length ? [{ label: '扣后结算', value: money(net / 100, st.currency) }] : []), { label: '建议预付抵扣', value: money(suggested / 100, st.currency) }, { label: '合同剩余可抵扣', value: money(st.available, st.currency) }]} />
       </div>
       <div ref={scrollRef} className="mist-settlement-confirm-scroll mist-col" data-settlement-confirm-scroll="">
         {message && <Banner tone="bad" title={uiText("还不能确认")}><span>{local ? uiText(local) : failureIsServer === false ? uiText(failure) : failure}</span></Banner>}

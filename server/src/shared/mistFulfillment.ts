@@ -1649,6 +1649,7 @@ export function shipmentCancelBlockers(root: MistState, shipment: Pick<Fulfillme
         ...(hasActiveDomesticShipmentInvoice(root, shipment.id) ? ['已关联有效国内含税发票，请先驳回或作废关联发票'] : []),
         ...(f.customs.some(c => c.shipmentId === shipment.id && c.status === 'cleared') ? ['报关已放行，不能取消'] : f.customs.some(c => c.shipmentId === shipment.id && c.status !== 'draft') ? ['已登记报关申报，请后勤先将报关改回草稿'] : []),
         ...(f.stockMovements.some(m => m.shipmentLink?.shipmentId === shipment.id && stockIssueRemaining(root, m.id) > 0) ? ['已关联库存出库，请先解除关联'] : []),
+        ...((root.orderCosts?.expenses || []).some(e => !e.voided && e.scope === 'shipment' && e.shipmentId === shipment.id) ? ['本票出运存在未作废的出运费用，请先作废相关费用'] : []),
     ];
 }
 export function qcTaskUsesFabricTool(root: MistState | null | undefined, task: Pick<FulfillmentQcTask, 'domain' | 'kind' | 'incoming'>): boolean {

@@ -78,7 +78,7 @@ export function financeCurrencyTotals(rows: ReadonlyArray<{ currency: string; am
   }
   return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([currency, minor]) => ({ currency, amount: minor / 100 }));
 }
-const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
+const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
 const totalsText = (totals: ReturnType<typeof financeCurrencyTotals>) => totals.map(t => money(t.amount, t.currency)).join(' · ') || uiText('暂无已登记金额');
 
 export function FinanceEntrances({ state, area, onChange, accounts = true }: { state: MistState | null; area: FinanceArea; onChange: (area: FinanceArea, section?: string) => void; accounts?: boolean }) {
@@ -248,7 +248,7 @@ export function FinanceAccounts() {
       { key: 'opening', header: '期初', width: '150px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num">{money(r.account.openingBalance, r.account.currency)}</span> },
       { key: 'in', header: '归属到账', width: '150px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num" title={ui`${r.receiptCount} 笔`}>{money(r.receipts, r.account.currency)}</span> },
       { key: 'out', header: '归属付款', width: '150px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num" title={ui`${r.paymentCount} 笔`}>{money(r.payments, r.account.currency)}</span> },
-      { key: 'fx', header: '结汇划转', width: '150px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num">{money(r.fxIn - r.fxOut, r.account.currency)}</span> },
+      { key: 'fx', header: '结汇划转', width: '150px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num">{(() => { const inMinor = exactSignedMinor(r.fxIn), outMinor = exactSignedMinor(r.fxOut); return inMinor !== null && outMinor !== null && Number.isSafeInteger(inMinor - outMinor) ? money((inMinor - outMinor) / 100, r.account.currency) : '—'; })()}</span> },
       { key: 'balance', header: '账户余额', width: '150px', align: 'right', render: r => <span className="mist-num">{money(r.balance, r.account.currency)}</span> },
       { key: 'status', header: '状态', width: '170px', render: r => <AccountStatusCell account={r.account} balance={r.balance} /> },
     ]} empty={<EmptyState title={uiText("暂无公司银行账户")} action={canWrite ? <Button variant="primary" onClick={() => setEditing(newAccountDraft())}>{uiText("新增账户")}</Button> : undefined} />} /></Card>

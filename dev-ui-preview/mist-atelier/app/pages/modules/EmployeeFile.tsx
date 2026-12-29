@@ -155,10 +155,12 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
             if (!onboarded) {
               await organizationApi.recordEvent({ userId: targetPersonId, type: 'Onboard', effectiveDate: submittedForm.hireDate, fromDeptId: null, reason: '建立员工档案' });
               onboarded = true;
+              if (!isCurrent()) return;
             }
             if (!submittedForm.exists && submittedForm.regularDate && !regularized) {
               await organizationApi.recordEvent({ userId: targetPersonId, type: 'Regularize', effectiveDate: submittedForm.regularDate, reason: '建档时已转正' });
               regularized = true;
+              if (!isCurrent()) return;
             }
           }
           const { profile: saved } = await organizationApi.saveProfile(targetPersonId, { ...(submittedForm.hireDate ? { hireDate: submittedForm.hireDate } : {}), ...(!submittedForm.exists && submittedForm.regularDate ? { regularDate: submittedForm.regularDate } : {}), contractType: submittedForm.contractType || null, contractEnd: submittedForm.contractEnd || null, phone: submittedForm.phone || null, emergencyContact: submittedForm.emergencyContact || null, workLocation: submittedForm.workLocation || null, notes: submittedForm.notes || null });

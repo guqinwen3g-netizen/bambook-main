@@ -3322,36 +3322,69 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   if ((scope || ownerId || hidden.length > 0) && !canManageMemberHandover(actor, ownerId)) projectMemberHandovers(next, actor);
   projectCustomerHandovers(next, actor, ownerId);
   next.events = projectOrderFlowEvents(next.events || [], next.orders || []);
-  // 产品成本与供应来源报价脱敏：无采购写/报表管理/定价查看/敏感成本权限的账号屏蔽 cost；无 suppliers:read 或上述权限时同步屏蔽 sources[].price/quoteTerms、priceHistory[].from/to/terms 与 product 事件报价文本。
+  // 产品成本、供应来源报价与保密供应商隔离：无采购写/报表管理/定价查看/敏感成本权限时屏蔽 cost；无 suppliers:read 或上述权限时同步屏蔽报价条款；无 suppliers:read 时同时剥离产品及历史上的供应商标识并脱敏 product 供应来源事件中的供应商名称。
   const productCostVisible = canReadProductCost(actor);
   const productSourcePriceVisible = canReadProductSourcePrice(actor);
-  if ((!productCostVisible || !productSourcePriceVisible) && next.market?.products?.length) {
+  const productSupplierVisible = hasScope(actor, 'suppliers:read');
+  if ((!productCostVisible || !productSourcePriceVisible || !productSupplierVisible) && next.market?.products?.length) {
     next.market = {
       ...next.market,
       products: next.market.products.map(p => ({
         ...p,
         ...(!productCostVisible ? { cost: '', costMasked: true } : {}),
-        ...(!productSourcePriceVisible && p.sources?.length ? {
-          sources: p.sources.map(({ quoteTerms: _terms, ...src }) => ({
-            ...src,
-            price: '',
-            priceMasked: true,
-            ...(src.note ? { note: maskProcurementPriceText(src.note) } : {}),
-          })),
+        ...(!productSupplierVisible ? { supplierId: '', supplierCode: '', supplierMasked: true } : {}),
+        ...((!productSourcePriceVisible || !productSupplierVisible) && p.sources?.length ? {
+          sources: p.sources.map(rawSrc => {
+            const { quoteTerms: _terms, ...srcRest } = rawSrc;
+            const base = !productSourcePriceVisible ? srcRest : rawSrc;
+            return {
+              ...base,
+              ...(!productSourcePriceVisible ? {
+                price: '',
+                priceMasked: true,
+                ...(rawSrc.note ? { note: maskProcurementPriceText(rawSrc.note) } : {}),
+              } : {}),
+              ...(!productSupplierVisible ? {
+                supplierId: '',
+                supplierCode: '',
+                supplierMasked: true,
+              } : {}),
+            };
+          }),
         } : {}),
-        ...(!productSourcePriceVisible && p.priceHistory?.length ? {
-          priceHistory: p.priceHistory.map(({ previousTerms: _prev, newTerms: _nextTerms, ...h }) => ({
-            ...h,
-            from: h.from ? PROCUREMENT_PRICE_MASKED_TEXT : '',
-            to: h.to ? PROCUREMENT_PRICE_MASKED_TEXT : '',
-            ...(h.note ? { note: maskProcurementPriceText(h.note) } : {}),
-          })),
+        ...((!productSourcePriceVisible || !productSupplierVisible) && p.priceHistory?.length ? {
+          priceHistory: p.priceHistory.map(rawH => {
+            const { previousTerms: _prev, newTerms: _nextTerms, ...hRest } = rawH;
+            const base = !productSourcePriceVisible ? hRest : rawH;
+            return {
+              ...base,
+              ...(!productSourcePriceVisible ? {
+                from: rawH.from ? PROCUREMENT_PRICE_MASKED_TEXT : '',
+                to: rawH.to ? PROCUREMENT_PRICE_MASKED_TEXT : '',
+                ...(rawH.note ? { note: maskProcurementPriceText(rawH.note) } : {}),
+              } : {}),
+              ...(!productSupplierVisible ? {
+                supplierId: '',
+                supplierMasked: true,
+              } : {}),
+            };
+          }),
         } : {}),
       })) as typeof next.market.products,
     };
   }
-  if (!productSourcePriceVisible && next.events?.some(e => e.entityType === 'product')) {
-    next.events = next.events.map(e => e.entityType === 'product' ? { ...e, text: maskProcurementPriceText(e.text) } : e);
+  if ((!productSourcePriceVisible || !productSupplierVisible) && next.events?.some(e => e.entityType === 'product')) {
+    next.events = next.events.map(e => {
+      if (e.entityType !== 'product') return e;
+      let text = e.text;
+      if (!productSupplierVisible) {
+        text = text.replace(/^(登记|更新|移除)供应来源 .+?(?=：|$)/, `$1供应来源 ${PROCUREMENT_PRICE_MASKED_TEXT}`);
+      }
+      if (!productSourcePriceVisible) {
+        text = maskProcurementPriceText(text);
+      }
+      return { ...e, text };
+    });
   }
   // 报价成本、核算快照与审批成本详情脱敏：仅向持有 pricing:read / reports:admin / quotations:approve / sensitive:cost 之一者开放；保留 requiresApproval 等状态所需最小字段。
   const quotationCostVisible = canReadQuotationCost(actor);
@@ -3610,6 +3643,10 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             profitAmount: _pa,
             profitMargin: _pm,
             deviationReason: _dr,
+            fabricCostSnapshotId: _fcs,
+            refundRate: _rr,
+            exchangeRate: _er,
+            commissionRate: _cr,
             params,
             ...rest
           } = trial;

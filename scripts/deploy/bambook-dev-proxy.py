@@ -7,7 +7,7 @@ Output /etc/sing-box/config.json; local mixed proxy on 127.0.0.1:7890. Only Open
 everything else goes direct. Never prints secrets.
 Usage: bambook-dev-proxy apply | test
 """
-import base64, ipaddress, json, os, socket, subprocess, sys, urllib.parse, urllib.request
+import base64, http.client, ipaddress, json, os, socket, ssl, subprocess, sys, urllib.parse, urllib.request
 
 NODES = '/etc/bambook-dev/proxy/nodes.txt'
 CONFIG = '/etc/sing-box/config.json'
@@ -146,13 +146,13 @@ def from_shadowrocket(it):
     if kind in ('http', 'https'):
         o = {'type': 'http', 'server': host, 'server_port': port}
         if user: o.update(username=user, password=pw)
-        if kind == 'https': o['tls'] = {'enabled': True, 'server_name': it.get('peer') or host}
+        if kind == 'https': o['tls'] = {'enabled': True, 'server_name': it.get('peer') or host, 'insecure': False}
         return o
     if kind in ('shadowsocks', 'ss'):
         return {'type': 'shadowsocks', 'server': host, 'server_port': port, 'method': it.get('method') or 'aes-256-gcm', 'password': pw}
     if kind == 'trojan':
         return {'type': 'trojan', 'server': host, 'server_port': port, 'password': pw,
-                'tls': {'enabled': True, 'server_name': it.get('peer') or host}}
+                'tls': {'enabled': True, 'server_name': it.get('peer') or host, 'insecure': False}}
     raise ValueError(f'Shadowrocket node type {it.get("type")!r} not supported; please export a share URL instead')
 
 ALLOWED_SINGBOX_OUTBOUND_TYPES = {'shadowsocks', 'vmess', 'vless', 'trojan', 'hysteria2', 'tuic', 'socks', 'http'}
@@ -269,6 +269,42 @@ def _sanitize_singbox_outbound(ob):
     return cleaned
 
 
+_DISALLOWED_PROXY_CIDRS = [
+    '127.0.0.0/8', '10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16',
+    '169.254.0.0/16', '100.64.0.0/10', '::1/128', 'fc00::/7', 'fe80::/10',
+]
+
+
+def _is_public_ip(ip_obj):
+    ip = getattr(ip_obj, 'ipv4_mapped', None) or ip_obj
+    return bool(
+        ip.is_global
+        and not ip.is_private
+        and not ip.is_loopback
+        and not ip.is_link_local
+        and not ip.is_multicast
+        and not ip.is_reserved
+        and not ip.is_unspecified
+    )
+
+
+def _validate_outbound_server(server):
+    if not isinstance(server, str):
+        raise ValueError('Node server must be a non-empty string')
+    host = server.strip().lower().strip('[]')
+    if not host or any(ch.isspace() for ch in host):
+        raise ValueError(f'Invalid node server: {server!r}')
+    if host in ('localhost', 'localhost.localdomain') or host.endswith('.local') or host.endswith('.internal'):
+        raise ValueError(f'Disallowed local/internal node server: {server!r}')
+    try:
+        ip = ipaddress.ip_address(host.split('%', 1)[0])
+    except ValueError:
+        return server.strip()
+    if not _is_public_ip(ip):
+        raise ValueError(f'Node server IP is not publicly routable: {server!r}')
+    return server.strip()
+
+
 def _validate_subscription_url(url):
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme.lower() != 'https':
@@ -276,22 +312,69 @@ def _validate_subscription_url(url):
     host = (parsed.hostname or '').strip().lower()
     if not host or host in ('localhost', 'localhost.localdomain') or host.endswith('.local'):
         raise ValueError(f'Subscription host not allowed: {host!r}')
+    port = parsed.port or 443
     try:
-        infos = socket.getaddrinfo(host, parsed.port or 443, type=socket.SOCK_STREAM)
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError as exc:
         raise ValueError(f'Failed to resolve subscription host {host!r}: {exc}') from exc
     if not infos:
         raise ValueError(f'No IP resolved for subscription host {host!r}')
+    validated_ips = []
     for info in infos:
         ip_str = info[4][0].split('%', 1)[0]
         ip = ipaddress.ip_address(ip_str)
-        if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+        if not _is_public_ip(ip):
             raise ValueError(f'Subscription host resolves to disallowed IP: {ip_str}')
+        if ip_str not in validated_ips:
+            validated_ips.append(ip_str)
+    return host, port, validated_ips
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, port=None, *, pinned_ips=None, server_hostname=None, **kwargs):
+        super().__init__(host, port=port, **kwargs)
+        self._pinned_ips = list(pinned_ips or [])
+        self._server_hostname = server_hostname or host
+
+    def connect(self):
+        last_exc = None
+        targets = self._pinned_ips or []
+        if not targets:
+            raise ValueError(f'No pinned IP available for {self._server_hostname!r}')
+        for ip_str in targets:
+            try:
+                raw_sock = socket.create_connection((ip_str, self.port), self.timeout, self.source_address)
+                self.sock = self._context.wrap_socket(raw_sock, server_hostname=self._server_hostname)
+                return
+            except OSError as exc:
+                last_exc = exc
+        raise last_exc or OSError(f'Failed to connect to pinned IP for {self._server_hostname!r}')
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, pinned_map, context=None):
+        super().__init__(context=context or ssl.create_default_context())
+        self._pinned_map = pinned_map
+
+    def https_open(self, req):
+        parsed = urllib.parse.urlsplit(req.full_url)
+        host = (parsed.hostname or '').strip().lower()
+        port = parsed.port or 443
+        ips = self._pinned_map.get((host, port))
+        if not ips:
+            _, _, ips = _validate_subscription_url(req.full_url)
+            self._pinned_map[(host, port)] = ips
+
+        def _factory(h, **kwargs):
+            return _PinnedHTTPSConnection(h, pinned_ips=ips, server_hostname=host, **kwargs)
+
+        return self.do_open(_factory, req, context=self._context)
 
 
 class _StrictHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
-    def __init__(self, max_redirects=MAX_SUBSCRIPTION_REDIRECTS):
+    def __init__(self, pinned_map, max_redirects=MAX_SUBSCRIPTION_REDIRECTS):
         super().__init__()
+        self._pinned_map = pinned_map
         self._max_redirects = max_redirects
         self._redirects = 0
 
@@ -300,15 +383,18 @@ class _StrictHttpsRedirectHandler(urllib.request.HTTPRedirectHandler):
         if self._redirects > self._max_redirects:
             raise ValueError('Too many redirects while fetching subscription')
         resolved = urllib.parse.urljoin(req.full_url, newurl)
-        _validate_subscription_url(resolved)
+        host, port, ips = _validate_subscription_url(resolved)
+        self._pinned_map[(host, port)] = ips
         return super().redirect_request(req, fp, code, msg, headers, resolved)
 
 
 def fetch_subscription(url):
-    _validate_subscription_url(url)
+    host, port, ips = _validate_subscription_url(url)
+    pinned_map = {(host, port): ips}
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
-        _StrictHttpsRedirectHandler(),
+        _PinnedHTTPSHandler(pinned_map),
+        _StrictHttpsRedirectHandler(pinned_map),
     )
     req = urllib.request.Request(url, headers={'User-Agent': 'Shadowrocket'})
     with opener.open(req, timeout=30) as resp:
@@ -354,7 +440,9 @@ def load_nodes():
     nodes = []
     for l in lines:
         try:
-            nodes.append(parse_url(l))
+            node = parse_url(l)
+            _validate_outbound_server(node.get('server'))
+            nodes.append(node)
         except Exception as e:
             print(f'skip one node: {e}', file=sys.stderr)
     if not nodes:
@@ -363,19 +451,23 @@ def load_nodes():
 
 def build(nodes):
     tags = []
+    safe_nodes = []
     for i, n in enumerate(nodes):
+        _validate_outbound_server(n.get('server'))
         n = {k: v for k, v in n.items() if k != 'tag'}
         n['tag'] = f'node-{i + 1}'
-        nodes[i] = n
+        safe_nodes.append(n)
         tags.append(n['tag'])
+    if not safe_nodes:
+        raise ValueError('no usable node found')
     group = {'type': 'urltest', 'tag': 'openai', 'outbounds': tags, 'url': 'https://chatgpt.com/cdn-cgi/trace', 'interval': '10m'} \
         if len(tags) > 1 else {'type': 'selector', 'tag': 'openai', 'outbounds': tags}
     return {
         'log': {'level': 'warn'},
         'dns': {'servers': [{'type': 'udp', 'tag': 'local', 'server': '119.29.29.29'}]},
         'inbounds': [{'type': 'mixed', 'tag': 'in', 'listen': '127.0.0.1', 'listen_port': LISTEN_PORT}],
-        'outbounds': [{'type': 'direct', 'tag': 'direct'}, group] + nodes,
-        'route': {'rules': [{'action': 'sniff'}, {'domain_suffix': OPENAI, 'outbound': 'openai'}],
+        'outbounds': [{'type': 'direct', 'tag': 'direct'}, group] + safe_nodes,
+        'route': {'rules': [{'action': 'sniff'}, {'ip_cidr': list(_DISALLOWED_PROXY_CIDRS), 'action': 'reject'}, {'domain_suffix': OPENAI, 'outbound': 'openai'}],
                   'final': 'direct', 'default_domain_resolver': 'local'},
     }
 

@@ -1,6 +1,7 @@
 /** Platform market reference quotes (Bank of China settlement rates, domestic spot materials). Reference values only. */
 import React from 'react';
 import { getAuthHeaders } from '../../../../services/authHeaders';
+import { requestMistAuthRecheck } from './authRecheck';
 import type { MarketSnapshot } from '../../../../server/src/ai/marketQuotes';
 
 const MARKET_QUOTES_TIMEOUT_MS = 15_000;
@@ -29,6 +30,7 @@ function fetchMarketQuotesSingleflight(): Promise<MarketSnapshot | null> {
   const timer = typeof window !== 'undefined' ? window.setTimeout(() => ctrl.abort(), MARKET_QUOTES_TIMEOUT_MS) : undefined;
   const promise = fetch('/api/mist/market/quotes', { headers: getAuthHeaders(), credentials: 'include', signal: ctrl.signal })
     .then(r => {
+      if (r.status === 401) requestMistAuthRecheck();
       if (!r.ok) {
         if (inflight?.promise === promise) inflight = null;
         return null;

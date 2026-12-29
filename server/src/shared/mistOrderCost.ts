@@ -250,6 +250,10 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
     const p = command.payload as { id: string; supplierId: string; invoiceNo?: string; due: string; taxAmount?: number | string; note?: string };
     const e = expenses.find(x => x.id === p.id); if (!e) return fail('费用记录不存在', 'NOT_FOUND');
     if (e!.voided) fail('已作废的费用不能转应付', 'PRECONDITION');
+    if (e!.scope === 'shipment' && e!.shipmentId) {
+      const ship = (root.fulfillment?.shipments || []).find(s => s.id === e!.shipmentId);
+      if (ship?.state === 'cancelled') fail(`已取消的出运 ${ship.code || ship.id} 的费用不能转为应付票据`, 'PRECONDITION');
+    }
     for (const sh of e!.shares || []) {
       const ord = root.orders.find(o => o.id === sh.orderId);
       if (ord && isOrderTerminated(ord)) fail(`${terminatedOrderLabel(ord)} ${ord.code || ord.id} 的费用不能转为应付票据`, 'PRECONDITION');

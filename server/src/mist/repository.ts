@@ -287,7 +287,7 @@ const retryableTransaction = (error: any) => RETRYABLE_TRANSACTION_CODES.include
 // A physical count must retain the book balance inspected by its requester.
 // Reapplying its writes to a newer stock snapshot would silently invent a variance.
 // 快照签发、过账、结账与退税申报均依赖提交时所见全局快照，禁止落后版本静默自动合并。
-const NON_REBASABLE_COMMAND = /\.(issue|document)$|^fulfillment\.documents\.bl$|^fulfillment\.stock\.count$|^fulfillment\.claimInventory\.warehouse\.save$|^market\.relation\.(status|linkSupplier|linkCustomer|unlinkSupplier)$|^market\.season\.void$|^review\.escalate$|^development\.notice\.generate$|^finance\.statement\.generate$|^order\.document\.generate$|^fulfillment\.documents\.generate$|^development\.trimTask\.notice$|^fxrate\.reval\.(post|void)$|^finance\.period\.(close|reopen)$|^finance\.importReceipts$|^opening\.(receivable|payable)\.import$|^rebate\.claim\.file$|^sample\.request\.invoice$|^handover\.account$|^handover\.customer$|^order\.split$|^order\.merge$|^market\.import$|^team\.weekly\.archive$|^email\.purge$/;
+const NON_REBASABLE_COMMAND = /\.(issue|document)$|^fulfillment\.documents\.bl$|^fulfillment\.stock\.count$|^fulfillment\.claimInventory\.warehouse\.save$|^market\.relation\.(status|linkSupplier|linkCustomer|unlinkSupplier)$|^market\.season\.void$|^market\.season\.review$|^market\.lookbook\.status$|^review\.escalate$|^development\.notice\.generate$|^finance\.statement\.generate$|^order\.document\.generate$|^fulfillment\.documents\.generate$|^development\.trimTask\.notice$|^fxrate\.reval\.(post|void)$|^finance\.period\.(close|reopen)$|^finance\.importReceipts$|^opening\.(receivable|payable)\.import$|^rebate\.claim\.file$|^sample\.request\.invoice$|^handover\.account$|^handover\.customer$|^order\.split$|^order\.merge$|^market\.import$|^team\.weekly\.archive$|^email\.purge$/;
 const inferReviewCommandType = (reviewId: string): string | undefined => {
   if (reviewId.startsWith('order:')) return 'order.governance.decide';
   if (reviewId.startsWith('procurement-amend:') || reviewId.startsWith('amend:')) return 'fulfillment.procurement.amend.decide';
@@ -1181,12 +1181,19 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
   if (command.type === 'market.quotation.convert') {
     const qid = typeof p.id === 'string' ? p.id : '';
     const q = (state.market?.quotations || []).find(x => x.id === qid);
-    const keys: string[][] = [['k:market', 'k:relations']];
+    const keys: string[][] = [['k:market', 'k:relations'], ['k:market', 'k:quotations']];
     if (qid) keys.push(['k:market', 'k:quotations', 'i:' + qid]);
     if (q?.customerId) keys.push(['k:customers', 'i:' + q.customerId]);
     for (const l of q?.lines || []) {
       if (l.productId) keys.push(['k:market', 'k:products', 'i:' + l.productId]);
       if (l.sourceDevId) keys.push(['k:devs', 'i:' + l.sourceDevId]);
+      if (l.sourceVersionId) keys.push(['k:versions', 'i:' + l.sourceVersionId]);
+    }
+    if (Array.isArray(p.confirmationFileIds)) {
+      for (const fid of p.confirmationFileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    }
+    if (Array.isArray(p.confirmationEmailIds)) {
+      for (const eid of p.confirmationEmailIds) if (typeof eid === 'string' && eid) keys.push(['k:email', 'k:messages', 'i:' + eid]);
     }
     return keys;
   }
@@ -1207,15 +1214,25 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
   }
   if (command.type === 'market.quotation.save') {
     const inputObj = p.input && typeof p.input === 'object' ? (p.input as Record<string, any>) : {};
-    const keys: string[][] = [['k:market', 'k:marginFloors']];
+    const keys: string[][] = [['k:market', 'k:marginFloors'], ['k:market', 'k:relations']];
     if (typeof p.id === 'string' && p.id) keys.push(['k:market', 'k:quotations', 'i:' + p.id]);
-    if (typeof inputObj.previousId === 'string' && inputObj.previousId) keys.push(['k:market', 'k:quotations', 'i:' + inputObj.previousId]);
+    if (typeof inputObj.previousId === 'string' && inputObj.previousId) {
+      keys.push(['k:market', 'k:quotations', 'i:' + inputObj.previousId], ['k:market', 'k:quotations']);
+    } else if (!p.id) {
+      keys.push(['k:market', 'k:quotations']);
+    }
+    if (typeof inputObj.customerId === 'string' && inputObj.customerId) keys.push(['k:customers', 'i:' + inputObj.customerId]);
     if (Array.isArray(inputObj.lines)) {
-      const pids = new Set<string>();
+      const pids = new Set<string>(), dids = new Set<string>(), vids = new Set<string>();
       for (const l of inputObj.lines) {
-        if (l && typeof l.productId === 'string' && l.productId) pids.add(l.productId);
+        if (!l || typeof l !== 'object') continue;
+        if (typeof l.productId === 'string' && l.productId) pids.add(l.productId);
+        if (typeof l.sourceDevId === 'string' && l.sourceDevId) dids.add(l.sourceDevId);
+        if (typeof l.sourceVersionId === 'string' && l.sourceVersionId) vids.add(l.sourceVersionId);
       }
       for (const pid of pids) keys.push(['k:market', 'k:products', 'i:' + pid]);
+      for (const did of dids) keys.push(['k:devs', 'i:' + did]);
+      for (const vid of vids) keys.push(['k:versions', 'i:' + vid]);
     }
     return keys;
   }
@@ -2143,6 +2160,9 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     const keys: string[][] = sid ? [['k:fulfillment', 'k:shipments', 'i:' + sid]] : [];
     if (command.type === 'fulfillment.shipments.updateTransport') {
       keys.push(['k:market', 'k:relations'], ['k:market', 'k:suppliers']);
+    }
+    if (command.type === 'fulfillment.shipments.cancel') {
+      keys.push(['k:orderCosts', 'k:expenses']);
     }
     const orderIds = new Set<string>(), lineIds = new Set<string>(), prodIds = new Set<string>(), purchaseIds = new Set<string>(), stockIds = new Set<string>();
     if (typeof p.stockId === 'string' && p.stockId) stockIds.add(p.stockId);
@@ -3337,6 +3357,37 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     if (command.type === 'email.followUp') {
       for (const lnk of msg?.links || []) pushEmailLinkKeys(lnk);
     }
+    return keys;
+  }
+  if (command.type === 'crm.followUp.save') {
+    const keys: string[][] = [];
+    if (typeof p.customerId === 'string' && p.customerId) keys.push(['k:customers', 'i:' + p.customerId]);
+    const lnk = p.link && typeof p.link === 'object' ? (p.link as { kind?: unknown; id?: unknown }) : null;
+    if (lnk && typeof lnk.id === 'string' && lnk.id) {
+      if (lnk.kind === 'development') keys.push(['k:devs', 'i:' + lnk.id]);
+      else if (lnk.kind === 'quotation') keys.push(['k:market', 'k:quotations', 'i:' + lnk.id]);
+      else if (lnk.kind === 'order') keys.push(['k:orders', 'i:' + lnk.id]);
+      else if (lnk.kind === 'opportunity') keys.push(['k:crm', 'k:opportunities', 'i:' + lnk.id]);
+      else if (lnk.kind === 'invoice') {
+        keys.push(['k:invoices', 'i:' + lnk.id], ['k:allocations']);
+        for (const a of state.allocations || []) if (a.invoiceId === lnk.id) keys.push(['k:allocations', 'i:' + a.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'crm.opportunity.save') {
+    const inputObj = p.input && typeof p.input === 'object' ? (p.input as Record<string, any>) : {};
+    const keys: string[][] = [['k:market', 'k:relations']];
+    if (typeof p.id === 'string' && p.id) keys.push(['k:crm', 'k:opportunities', 'i:' + p.id]);
+    if (typeof inputObj.customerId === 'string' && inputObj.customerId) keys.push(['k:customers', 'i:' + inputObj.customerId]);
+    if (Array.isArray(inputObj.devIds)) for (const id of inputObj.devIds) if (typeof id === 'string' && id) keys.push(['k:devs', 'i:' + id]);
+    if (Array.isArray(inputObj.quotationIds)) for (const id of inputObj.quotationIds) if (typeof id === 'string' && id) keys.push(['k:market', 'k:quotations', 'i:' + id]);
+    if (Array.isArray(inputObj.orderIds)) for (const id of inputObj.orderIds) if (typeof id === 'string' && id) keys.push(['k:orders', 'i:' + id]);
+    return keys;
+  }
+  if (command.type === 'market.lead.convertToCrm') {
+    const keys: string[][] = [['k:market', 'k:relations'], ['k:customers']];
+    if (typeof p.id === 'string' && p.id) keys.push(['k:market', 'k:leads', 'i:' + p.id]);
     return keys;
   }
   return [];
@@ -7403,6 +7454,8 @@ export class MistRepository {
     const rows=await db.mistWorkspace.findMany({where:companyLibrary(actor)?{companyId:actor.companyId}:{...this.tenantWhere(actor),OR:[{ownerId:actor.userId},mine,member]},orderBy:{updatedAt:'desc'},take:200});
     const result = [];
     for (const row of rows.filter((item:MistWorkspaceRow)=>!archived(item)&&sameTenant(item,actor)) as MistWorkspaceRow[]) {
+      const rowScope = companyRow(row) ? await companyDataScope(db, row, actor) : null;
+      if (rowScope) ROW_SCOPE.set(row, rowScope);
       await this.prepareFileAccess(row);
       const denied = restrictedSensitiveFiles(row.state,actor,fileOwner(row),this.filePrivacy(row),true);
       const signatureFacts = await this.signatureReceiptFacts(db,row);
