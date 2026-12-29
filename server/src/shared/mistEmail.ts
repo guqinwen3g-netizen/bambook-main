@@ -18,6 +18,7 @@ export const MAX_EMAIL_ACCOUNTS_PER_USER = 10;
 export const MAX_EMAIL_ACCOUNTS_GLOBAL = 100;
 export const MAX_EMAIL_FOLLOWUPS_PER_MESSAGE = 100;
 export const MAX_EMAIL_SUBMISSIONS_PER_MESSAGE = 100;
+export const MAX_EMAIL_SENDS = 20000;
 /** 对齐 mistWorkspace.ts（MAX_PERSONAL_TASKS_GLOBAL/MAX_CALENDAR_EVENTS=5000）与 mistCrm.ts（MAX_CRM_FOLLOWUPS=10000），避免经邮箱绕过全局 JSONB 容量护栏。 */
 export const MAX_EMAIL_TASKS_GLOBAL = 5000;
 export const MAX_EMAIL_CALENDAR_EVENTS = 5000;
@@ -940,6 +941,7 @@ function beginSend(root: MistState, payload: Extract<EmailCommand, { type: 'emai
     if (!d || !accessibleAccount(d.accountId)) fail('草稿不存在或已删除', 'NOT_FOUND');
   }
   const messageId = text(payload.messageId, 'Message-ID', true, 300); if (!/^<[^<>\s@]{3,200}@[^<>\s@]{1,200}>$/.test(messageId)) fail('Message-ID 无效');
+  if (root.email.sends.length >= MAX_EMAIL_SENDS) fail(`发件记录已达上限（最多 ${MAX_EMAIL_SENDS} 条），请联系管理员归档清理后再发送`, 'LIMIT_EXCEEDED');
   const id = context.id();
   // 明确失败（无人接收）的同草稿 / 同内容旧记录被新意图取代：保留历史，不再在待发送中重复出现。
   for (const row of mineSends) if (!row.supersededById && emailSendEffectiveStatus(row, now) === 'failed' && ((payload.draftId && row.draftId === payload.draftId) || (row.accountId === owner.id && storedFingerprint(row) === fingerprint))) { row.supersededById = id; log(root, context, row.id, `发送失败的记录已由新的发送取代：${row.subject}`); }

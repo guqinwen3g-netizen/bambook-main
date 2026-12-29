@@ -98,6 +98,7 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
         description: text(p.description, '样品要求'), quantity, unit, recipient: text(p.recipient, '收件人', true, 200), address: text(p.address, '寄送地址', true, 500), neededBy: day(p.neededBy, '需要日期'), note: text(p.note, '备注', false),
         ...(fee ? { fee } : {}), state: 'open', requesterId: existing?.requesterId || actorId, requester: existing?.requester || c.actorName, createdAt: existing?.createdAt || c.now, shipments: [],
       };
+      if (!existing && list.length >= 10000) fail('索样申请台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       if (existing) Object.assign(existing, row); else list.unshift(row);
       if (existing && !fee) delete existing.fee;
       if (existing && !orderId) delete existing.orderId;
@@ -136,6 +137,7 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
         const remaining = (qtyScaled(r.quantity) - alreadySentScaled) / QTY_SCALE;
         fail(`累计寄出数量不能超过申请数量（剩余待寄 ${Math.max(0, remaining)} ${r.unit}）`);
       }
+      if (r.shipments.length >= 200) fail('单张索样申请寄出记录已达上限（最多 200 条）', 'LIMIT_EXCEEDED');
       const before = root.fulfillment.sampleMovements.length;
       applyFulfillmentSampleMove(root, { id: sample.id, kind: 'send', sendPurpose: 'other', quantity, person: r.recipient, location: '', destination: r.address, carrier: text(p.carrier, '快递公司', false, 120), trackingNo: text(p.trackingNo, '运单号', false, 120), note: `索样 ${r.code} · ${r.customer}`, ...(typeof p.sourceLocation === 'string' ? { sourceLocation: p.sourceLocation } : {}) }, c);
       const movement = root.fulfillment.sampleMovements.slice(before).find(m => m.sampleId === sample.id && m.kind === 'send') || fail('寄出未登记');

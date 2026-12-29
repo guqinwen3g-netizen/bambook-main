@@ -257,9 +257,11 @@ function Snapshot({
             currency={r.input.currency}
           />
         )}
-        {r.historyEvidence && (
+        {r.historyEvidence ? (
           <FrozenHistoryEvidence evidence={r.historyEvidence} costHidden={costHidden} />
-        )}
+        ) : (r as { historyEvidenceMasked?: boolean }).historyEvidenceMasked ? (
+          <KeyValue items={[{ label: "历史依据", value: uiText("已隐藏") }]} />
+        ) : null}
         {r.supplier && canOpenSuppliers && (
           <Button onClick={() => go("suppliers", r.supplier!.id)}>{uiText("来源供应商")}</Button>
         )}
@@ -1371,11 +1373,13 @@ export function QuotationCostingPage() {
                 r.appliedPrice ? "是" : "否",
                 costHidden ? uiText("已隐藏") : r.input.basis,
                 profitHidden ? uiText("已隐藏") : r.input.strategyBasis,
-                r.historyEvidence
-                  ? costHidden || profitHidden
-                    ? uiText("已隐藏")
-                    : JSON.stringify(r.historyEvidence)
-                  : "未选历史依据",
+                (r as { historyEvidenceMasked?: boolean }).historyEvidenceMasked
+                  ? uiText("已隐藏")
+                  : r.historyEvidence
+                    ? costHidden || profitHidden
+                      ? uiText("已隐藏")
+                      : JSON.stringify(r.historyEvidence)
+                    : "未选历史依据",
                 costHidden
                   ? uiText("已隐藏")
                   : r.result.allocation

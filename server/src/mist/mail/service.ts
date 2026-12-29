@@ -1117,7 +1117,7 @@ export class MistMailService {
   async retry(prior: TokenPayload, workspaceId: string, sendId: string, confirmUnknown: unknown) {
     return this.exclusive(`send:${workspaceId}:${sendId}`, '该邮件的发送', async () => {
       const preSnapshotSeq = this.credentialChangeSeq;
-      const snapshot = await this.repository.mailSnapshot(prior, workspaceId), record = snapshot.state.email.sends.find(row => row.id === sendId);
+      const snapshot = await this.repository.mailSnapshot(prior, workspaceId, { forSendDeliveryId: sendId }), record = snapshot.state.email.sends.find(row => row.id === sendId);
       if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
       const account = snapshot.state.email.accounts.find(row => row.id === record.accountId);
       if (!account || account.removed || account.example || !account.transport) fail('PRECONDITION', '发信邮箱不可用，请核对邮箱设置', 422);
@@ -1171,7 +1171,7 @@ export class MistMailService {
     },
   ) {
       const preSnapshotSeq = preloaded ? undefined : this.credentialChangeSeq;
-      const { state } = await this.repository.mailSnapshot(prior, workspaceId);
+      const { state } = await this.repository.mailSnapshot(prior, workspaceId, { forSendDeliveryId: sendId });
       const record = state.email.sends.find(row => row.id === sendId);
       if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
       const account = state.email.accounts.find(row => row.id === record.accountId);
@@ -1301,7 +1301,7 @@ export class MistMailService {
   /** 核对结果不确定的发送：只在本邮箱自身的文件夹中按 Message-ID 查找，不读其他邮箱。找到副本只在待确认收件人全是本邮箱地址时才确认已接收；否则仅记录"本邮箱有副本"。 */
   async verify(prior: TokenPayload, workspaceId: string, sendId: string) {
     return this.exclusive(`send:${workspaceId}:${sendId}`, '该邮件的核对', async () => {
-      const snapshot = await this.repository.mailSnapshot(prior, workspaceId), record = snapshot.state.email.sends.find(row => row.id === sendId);
+      const snapshot = await this.repository.mailSnapshot(prior, workspaceId, { forSendDeliveryId: sendId }), record = snapshot.state.email.sends.find(row => row.id === sendId);
       if (!record) fail('NOT_FOUND', '发送记录不存在', 404);
       if (emailSendEffectiveStatus(record!, this.now().getTime()) !== 'unknown') fail('PRECONDITION', '只有结果待核对的发送需要核对', 422);
       const account = snapshot.state.email.accounts.find(row => row.id === record!.accountId);

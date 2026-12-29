@@ -61,7 +61,8 @@ if (badMedia.length) {
 
 if (WRITE) {
   if (courses.issues.length) throw new Error('课程结构异常，未更新手册登记文件；修正后再运行 --write');
-  const generatedAt = new Date().toISOString().replace('T', ' ').slice(0, 19);
+  const generatedAtIso = new Date().toISOString();
+  const generatedAt = generatedAtIso.replace('T', ' ').slice(0, 19);
   const registry = {
     product: 'Bambook',
     productVersion: version,
@@ -71,7 +72,7 @@ if (WRITE) {
     generatedBy: 'scripts/wiki-check.mjs',
     sourceOfTruth: 'components/moduleRegistry.ts#BAMBOOK_MODULES',
     coverage: { modules: modules.length, registered: covered.size, chapters: chapters.length },
-    teaching: publicManualCatalog(courses, { commit: head, productVersion: version, generatedAt }),
+    teaching: publicManualCatalog(courses, { commit: head, productVersion: version, generatedAt: generatedAtIso }),
     modules: modules.map(m => {
       const c = chapters.find(x => x.module === m.id);
       return {

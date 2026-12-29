@@ -20,22 +20,20 @@ function reviewFilePath(row: MistReview, fileId: string): string {
 /** 读取这次决定归档的签字（经 DOM 白名单清洗后以不透明 data URL 显示，严禁创建同源 SVG blob URL）。 */
 export async function reviewSignatureImage(row: MistReview, signal?: AbortSignal, fileId?: string): Promise<string | null> {
   const targetId = fileId ?? row.signatureFileId;
-  if (!targetId) return null;
-  const response = await withReviewTimeout(signal, '审批签字读取超时，请重试', abortSignal =>
-    fetch(reviewFilePath(row, targetId), { headers: getAuthHeaders(), credentials: 'include', signal: abortSignal }),
-  );
-  if (response.status === 401) requestMistAuthRecheck();
-  if (!response.ok) return null;
-  const bytes = await new Promise<ArrayBuffer>((resolve, reject) => {
-    const timer = window.setTimeout(() => {
-      reject(Object.assign(new Error('审批签字读取超时，请重试'), { status: 0, code: 'TIMEOUT' }));
-    }, REVIEW_REQUEST_TIMEOUT_MS);
-    response.arrayBuffer().then(
-      buf => { window.clearTimeout(timer); resolve(buf); },
-      err => { window.clearTimeout(timer); reject(err); },
-    );
-  });
-  if (signal?.aborted) return null;
+  if (!targetId || signal?.aborted) return null;
+  let bytes: ArrayBuffer | null;
+  try {
+    bytes = await withReviewTimeout(signal, '审批签字读取超时，请重试', async abortSignal => {
+      const response = await fetch(reviewFilePath(row, targetId), { headers: getAuthHeaders(), credentials: 'include', signal: abortSignal });
+      if (response.status === 401 && !abortSignal.aborted) requestMistAuthRecheck();
+      if (!response.ok) return null;
+      return await response.arrayBuffer();
+    });
+  } catch (err) {
+    if (signal?.aborted) return null;
+    throw err;
+  }
+  if (!bytes || signal?.aborted) return null;
   if (bytes.byteLength <= 0 || bytes.byteLength > MAX_SVG_BYTES) return null;
   const raw = new TextDecoder('utf-8').decode(bytes);
   const sanitized = sanitizeSvgToDataUrl(raw);

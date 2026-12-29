@@ -82,7 +82,7 @@ async function call(path: string, init: RequestInit = {}) {
     callerSignal?.removeEventListener('abort', onAbort);
   }
   const body = await res.json().catch(() => null);
-  if (res.status === 401) requestMistAuthRecheck();
+  if (res.status === 401 && !callerSignal?.aborted) requestMistAuthRecheck();
   if (!res.ok) throw new Error(sanitizeProviderError(String(body?.error?.message ?? body?.message ?? ''), '平台 AI 配置请求未完成'));
   if (!body) throw new Error('平台 AI 配置没有返回可核对的结果');
   return body;
@@ -94,11 +94,22 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
   const live = React.useRef(sessionKey); live.current = sessionKey;
   const mountedRef = React.useRef(true);
   const readSeqRef = React.useRef(0);
+  const readAbortRef = React.useRef<AbortController | null>(null);
+  const testAbortsRef = React.useRef<Map<string, AbortController>>(new Map());
   const submitLockRef = React.useRef<symbol | null>(null);
+  const abortReadsAndTests = React.useCallback(() => {
+    readAbortRef.current?.abort();
+    readAbortRef.current = null;
+    for (const c of testAbortsRef.current.values()) c.abort();
+    testAbortsRef.current.clear();
+  }, []);
   React.useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
+    return () => {
+      mountedRef.current = false;
+      abortReadsAndTests();
+    };
+  }, [abortReadsAndTests]);
   const toast = useToast();
   const draftDirty = !busy && !!draft && initialDraft !== null && draftSnapshot(draft) !== initialDraft;
   const unsaved = useUnsavedGuard({ dirty: draftDirty });
@@ -113,12 +124,16 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
   // 旧版服务端只返回 ChatGPT 状态：仍显示套餐连接，API 服务入口提示待服务端更新。
   const apply = (body: any) => setView({ chatgpt: body?.chatgpt ?? null, api: body?.api ?? { providers: [], order: [SLOT] }, env: Array.isArray(body?.env) ? body.env : [], supportsApi: Boolean(body?.api) });
   const read = React.useCallback(async () => {
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+    readAbortRef.current = controller;
     const bound = live.current;
     const seq = ++readSeqRef.current;
-    try { const body = await call(BASE); if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { apply(body); setError(''); } }
-    catch (e) { if (mountedRef.current && bound === live.current && seq === readSeqRef.current) setError(message(e)); }
+    try { const body = await call(BASE, { signal: controller.signal }); if (mountedRef.current && bound === live.current && seq === readSeqRef.current && !controller.signal.aborted) { apply(body); setError(''); } }
+    catch (e) { if (mountedRef.current && bound === live.current && seq === readSeqRef.current && !controller.signal.aborted) setError(message(e)); }
+    finally { if (readAbortRef.current === controller) readAbortRef.current = null; }
   }, []);
-  React.useEffect(() => { readSeqRef.current += 1; submitLockRef.current = null; setView(null); setDraft(null); setInitialDraft(null); setRemoving(null); setTests({}); setError(''); setBusy(false); }, [sessionKey]);
+  React.useEffect(() => { abortReadsAndTests(); readSeqRef.current += 1; submitLockRef.current = null; setView(null); setDraft(null); setInitialDraft(null); setRemoving(null); setTests({}); setError(''); setBusy(false); }, [sessionKey, abortReadsAndTests]);
   React.useEffect(() => { void read(); }, [sessionKey, read]);
 
   const mutate = async (path: string, init: RequestInit) => {
@@ -155,12 +170,16 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     if (done) { unsaved.release(); setDraft(null); setInitialDraft(null); toast(editing ? 'API 服务已更新' : 'API 服务已添加'); }
   };
   const test = async (id: string) => {
+    testAbortsRef.current.get(id)?.abort();
+    const controller = new AbortController();
+    testAbortsRef.current.set(id, controller);
     const bound = live.current;
     setTests(t => ({ ...t, [id]: 'running' }));
     try {
-      const r = await call(`${BASE}/providers/${id}/test`, { method: 'POST', body: '{}' });
-      if (mountedRef.current && bound === live.current) setTests(t => ({ ...t, [id]: r.ok ? { ok: true, text: `${uiText('连接正常')} · ${r.latencyMs} ms` } : { ok: false, text: sanitizeProviderError(String(r.error || ''), '模型服务连接失败，请检查接口地址与密钥配置') } }));
-    } catch (e) { if (mountedRef.current && bound === live.current) setTests(t => ({ ...t, [id]: { ok: false, text: message(e, '模型服务连接失败，请检查网络后重试') } })); }
+      const r = await call(`${BASE}/providers/${id}/test`, { method: 'POST', body: '{}', signal: controller.signal });
+      if (mountedRef.current && bound === live.current && !controller.signal.aborted) setTests(t => ({ ...t, [id]: r.ok ? { ok: true, text: `${uiText('连接正常')} · ${r.latencyMs} ms` } : { ok: false, text: sanitizeProviderError(String(r.error || ''), '模型服务连接失败，请检查接口地址与密钥配置') } }));
+    } catch (e) { if (mountedRef.current && bound === live.current && !controller.signal.aborted) setTests(t => ({ ...t, [id]: { ok: false, text: message(e, '模型服务连接失败，请检查网络后重试') } })); }
+    finally { if (testAbortsRef.current.get(id) === controller) testAbortsRef.current.delete(id); }
   };
   const remove = async () => {
     if (!removing || busy || submitLockRef.current !== null) return;

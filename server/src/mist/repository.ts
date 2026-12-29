@@ -731,7 +731,7 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     }
     return keys;
   }
-  if (command.type === 'lc.save' || command.type === 'lc.receipt.link' || command.type === 'lc.present' || command.type === 'lc.amend' || command.type === 'lc.cancel' || command.type === 'lc.presentation.result' || command.type === 'lc.discrepancy.action') {
+  if (command.type === 'lc.save' || command.type === 'lc.receipt.link' || command.type === 'lc.present' || command.type === 'lc.amend' || command.type === 'lc.cancel' || command.type === 'lc.presentation.result' || command.type === 'lc.discrepancy.action' || command.type === 'lc.files') {
     const keys: string[][] = [];
     const lcId = typeof p.id === 'string' ? p.id : '';
     const currentLc = lcId ? (state.letterOfCredits || []).find(x => x.id === lcId) : undefined;
@@ -739,7 +739,26 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     if (command.type === 'lc.save') {
       keys.push(['k:market', 'k:relations'], ['k:letterOfCredits']);
     }
-    if (command.type === 'lc.receipt.link') keys.push(...receiptUsageReadKeys(state, p.receiptId));
+    if (command.type === 'lc.files' && Array.isArray(p.fileIds)) {
+      for (const fid of p.fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    }
+    if (command.type === 'lc.receipt.link') {
+      keys.push(...receiptUsageReadKeys(state, p.receiptId));
+      if (currentLc) {
+        if (currentLc.customerId) keys.push(['k:customers', 'i:' + currentLc.customerId]);
+        const lcOrderSet = new Set(currentLc.orderIds || []);
+        for (const inv of state.invoices || []) {
+          if ((inv.orderId && lcOrderSet.has(inv.orderId)) || (currentLc.customerId && inv.customerId === currentLc.customerId)) {
+            keys.push(['k:invoices', 'i:' + inv.id]);
+          }
+        }
+        const linkedRids = new Set<string>();
+        for (const pr of currentLc.presentations || []) {
+          for (const rid of pr.receiptIds || []) if (rid && rid !== p.receiptId) linkedRids.add(rid);
+        }
+        for (const rid of linkedRids) keys.push(...receiptUsageReadKeys(state, rid));
+      }
+    }
     if (command.type === 'lc.present' && typeof p.shipmentId === 'string' && p.shipmentId) {
       keys.push(['k:fulfillment', 'k:shipments', 'i:' + p.shipmentId]);
       for (const lc of state.letterOfCredits || []) {
@@ -1047,6 +1066,8 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
   }
   if (command.type === 'finance.fx.settle') {
     const keys: string[][] = [
+      ['k:fxRevaluations'],
+      ['k:periodCloses'],
       ...bankAccountLedgerReadKeys(state, p.fromAccountId, true),
       ...bankAccountLedgerReadKeys(state, p.toAccountId, true),
     ];
@@ -1242,6 +1263,8 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
   if (command.type === 'rebate.claim.receive') {
     const keys: string[][] = [...receiptUsageReadKeys(state, p.receiptId)];
     if (typeof p.id === 'string' && p.id) keys.push(['k:exportRebate', 'k:claims', 'i:' + p.id]);
+    const rec = typeof p.receiptId === 'string' && p.receiptId ? (state.receipts || []).find(r => r.id === p.receiptId) : undefined;
+    if (rec?.accountId) keys.push(['k:bankAccounts', 'i:' + rec.accountId]);
     return keys;
   }
   if (command.type === 'market.quotation.save') {
@@ -1414,10 +1437,22 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     const row = p.kind === 'receipt'
       ? (state.receipts || []).find(x => x.id === p.id)
       : (state.payments || []).find(x => x.id === p.id);
+    const extraPaymentKeys: string[][] = [];
+    if (p.kind === 'payment') {
+      extraPaymentKeys.push(['k:periodCloses']);
+      if (typeof p.id === 'string' && p.id) {
+        extraPaymentKeys.push(['k:payments', 'i:' + p.id]);
+        const revOf = (row as { reversalOf?: string } | undefined)?.reversalOf;
+        if (revOf) extraPaymentKeys.push(['k:payments', 'i:' + revOf]);
+        for (const other of state.payments || []) {
+          if ((other as { reversalOf?: string }).reversalOf === p.id) extraPaymentKeys.push(['k:payments', 'i:' + other.id]);
+        }
+      }
+    }
     return [
       ...bankAccountLedgerReadKeys(state, row?.accountId, true),
       ...bankAccountLedgerReadKeys(state, p.accountId, true),
-      ...(p.kind === 'receipt' ? receiptUsageReadKeys(state, p.id) : []),
+      ...(p.kind === 'receipt' ? receiptUsageReadKeys(state, p.id) : extraPaymentKeys),
     ];
   }
   if (command.type === 'finance.fx.reverse') {
@@ -1462,6 +1497,9 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     if (alloc?.invoiceId) {
       keys.push(['k:invoices', 'i:' + alloc.invoiceId]);
       for (const a of state.allocations || []) if (a.invoiceId === alloc.invoiceId) keys.push(['k:allocations', 'i:' + a.id]);
+      for (const f of state.crm?.followUps || []) {
+        if (f.link?.kind === 'invoice' && f.link.id === alloc.invoiceId) keys.push(['k:crm', 'k:followUps', 'i:' + f.id]);
+      }
     }
     return keys;
   }
@@ -3210,6 +3248,54 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     if (cid) keys.push(['k:customers', 'i:' + cid]);
     return keys;
   }
+  if (command.type === 'email.account.remove') {
+    const id = typeof p.id === 'string' ? p.id : '';
+    const keys: string[][] = [['k:email', 'k:sends']];
+    if (id) keys.push(['k:email', 'k:accounts', 'i:' + id]);
+    return keys;
+  }
+  if (command.type === 'email.draft.save') {
+    const inputObj = p.input && typeof p.input === 'object' ? (p.input as Record<string, any>) : {};
+    const keys: string[][] = [];
+    if (typeof p.id === 'string' && p.id) keys.push(['k:email', 'k:drafts', 'i:' + p.id]);
+    if (typeof inputObj.accountId === 'string' && inputObj.accountId) keys.push(['k:email', 'k:accounts', 'i:' + inputObj.accountId]);
+    if (typeof inputObj.replyToId === 'string' && inputObj.replyToId) keys.push(['k:email', 'k:messages', 'i:' + inputObj.replyToId]);
+    if (Array.isArray(inputObj.fileIds)) {
+      for (const fid of inputObj.fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    }
+    if (Array.isArray(inputObj.links)) {
+      for (const l of inputObj.links) {
+        if (!l || typeof l !== 'object' || typeof l.id !== 'string' || !l.id) continue;
+        if (l.kind === 'customer') keys.push(['k:customers', 'i:' + l.id]);
+        else if (l.kind === 'development') keys.push(['k:devs', 'i:' + l.id]);
+        else if (l.kind === 'order') keys.push(['k:orders', 'i:' + l.id]);
+        else if (l.kind === 'invoice') keys.push(['k:invoices', 'i:' + l.id]);
+        else if (l.kind === 'supplier') keys.push(['k:market', 'k:suppliers', 'i:' + l.id]);
+        else if (l.kind === 'purchase') keys.push(['k:fulfillment', 'k:purchases', 'i:' + l.id]);
+        else if (l.kind === 'quotation') keys.push(['k:market', 'k:quotations', 'i:' + l.id]);
+        else if (l.kind === 'rfq') keys.push(['k:rfqs', 'i:' + l.id]);
+      }
+    }
+    return keys;
+  }
+  if (command.type === 'email.extraction.resolve') {
+    const keys: string[][] = [];
+    if (typeof p.id === 'string' && p.id) keys.push(['k:email', 'k:messages', 'i:' + p.id]);
+    if (typeof p.taskId === 'string' && p.taskId) keys.push(['k:tasks', 'i:' + p.taskId]);
+    return keys;
+  }
+  if (command.type === 'market.product.source.save') {
+    const keys: string[][] = [['k:market', 'k:relations']];
+    const pid = typeof p.productId === 'string' ? p.productId : '';
+    const sid = typeof p.supplierId === 'string' ? p.supplierId : '';
+    if (pid) keys.push(['k:market', 'k:products', 'i:' + pid]);
+    if (sid) keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
+    const qt = p.quoteTerms && typeof p.quoteTerms === 'object' ? (p.quoteTerms as Record<string, any>) : null;
+    if (qt && Array.isArray(qt.fileIds)) {
+      for (const fid of qt.fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    }
+    return keys;
+  }
   if (
     command.type === 'development.submit'
     || command.type === 'development.expense.add'
@@ -3228,6 +3314,9 @@ function erpReadKeys(state: MistState, command: MistCommand | undefined): string
     || command.type === 'development.recordQc'
     || command.type === 'development.revise'
     || command.type === 'development.sample.dispatch'
+    || command.type === 'development.sample.dispatchFee'
+    || command.type === 'development.sample.dispatchReceived'
+    || command.type === 'development.version.addSampleForm'
     || command.type === 'development.version.recordMinor'
     || command.type === 'development.version.syncRequirements'
     || command.type === 'development.round.updateRequirements'
@@ -7947,10 +8036,29 @@ export class MistRepository {
     });
   }
   /** 邮件服务读取：按当前账号的读投影返回（只含本人/授权成员可见的邮箱、邮件与附件），并要求邮件编辑权限。 */
-  async mailSnapshot(prior: TokenPayload, workspaceId: string, options?: { includeManagedSharedAccounts?: boolean }) {
+  async mailSnapshot(prior: TokenPayload, workspaceId: string, options?: { includeManagedSharedAccounts?: boolean; forSendDeliveryId?: string }) {
     return this.transact(async db => {
       const { actor, row } = await this.own(db, prior, workspaceId, 'emails:write');
       const state = this.accessView(row, actor, scopeOf(row)).state;
+      if (options?.forSendDeliveryId) {
+        const projSends = state.email?.sends ?? [];
+        const projIdx = projSends.findIndex(s => s.id === options.forSendDeliveryId);
+        const rawSend = (row.state.email?.sends ?? []).find(s => s.id === options.forSendDeliveryId);
+        if (projIdx >= 0 && rawSend) {
+          const projSend = projSends[projIdx];
+          const wasMasked = projSend.subject !== rawSend.subject || projSend.body !== rawSend.body;
+          if (wasMasked) {
+            if (rawSend.createdById === actor.userId) {
+              // 原发件人投递/重发自己起草的共享邮箱邮件：保留原始主题与正文（防止 PO/运单号等被脱敏篡改发出），附件仍严格沿用 accessView 投影。
+              const nextSends = [...projSends];
+              nextSends[projIdx] = { ...projSend, subject: rawSend.subject, body: rawSend.body };
+              state.email = { ...state.email, sends: nextSends };
+            } else {
+              fail('FORBIDDEN', '该邮件包含当前账号无权查看的敏感内容，请由原发件人或有相应权限的同事重发', 403);
+            }
+          }
+        }
+      }
       if (options?.includeManagedSharedAccounts && hasScope(actor, 'emails:admin')) {
         const existingIds = new Set((state.email?.accounts ?? []).map(a => a.id));
         const managedShared = (row.state.email?.accounts ?? [])

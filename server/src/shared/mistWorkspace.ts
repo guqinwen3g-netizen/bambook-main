@@ -1452,6 +1452,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(blocked)throw new MistCommandError('PRECONDITION',blocked);
       const sample=developmentSamplesOf(state,dev).find(s=>s.id===p.sampleId)!, fee=sampleFee({amount:p.amount,currency:p.currency});
       if(fee.amount<=0)throw new MistCommandError('VALIDATION','金额须大于零');
+      if((dev.billing?.makingFees?.length||0)>=500)throw new MistCommandError('LIMIT_EXCEEDED','单个开发案制作费记录已达上限（最多 500 条）');
       const versionId=sample.source.kind==='version'?sample.source.versionId:'';
       (dev.billing||={makingFees:[]}).makingFees.push({sampleId:sample.id,versionId,sampleCode:sample.code,form:sample.form,amount:fee.amount,currency:fee.currency,recordedAt:context.now,recordedBy:context.actorName});
       dev.updatedAt=context.now;
@@ -1465,6 +1466,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const fee=sampleFee({amount:p.amount,currency:p.currency}),expenseDate=date(p.date,'费用日期');
       if(fee.amount<=0)throw new MistCommandError('VALIDATION','金额须大于零');
       if(expenseDate>mistBusinessDate(context.now))throw new MistCommandError('VALIDATION','费用日期不得在未来');
+      if((dev.billing?.expenses?.length||0)>=500)throw new MistCommandError('LIMIT_EXCEEDED','单个开发案公司支出记录已达上限（最多 500 条）');
       const id=context.id();(dev.billing||={makingFees:[]}).expenses||=[];
       dev.billing.expenses.push({id,...fee,description:text(p.description,'费用说明'),date:expenseDate,...(p.versionId?{versionId:p.versionId}:{}),at:context.now,actor:context.actorName});
       dev.updatedAt=context.now;event(state,context,'development',dev.id,'登记公司支出 '+fee.amount+' '+fee.currency,{view:'development/detail',id:dev.id},'general',notificationOwners(state,'development',dev.id));result={id,devId:dev.id};break;
@@ -1478,6 +1480,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(!versionIds.length||versionIds.some(id=>!dev.versionIds.includes(id)))throw new MistCommandError('VALIDATION','请选择本案的收费版本');
       const fee=sampleFee({amount:p.amount,currency:p.currency});
       if(fee.amount<=0)throw new MistCommandError('VALIDATION','金额须大于零');
+      if((dev.billing?.charges?.length||0)>=500)throw new MistCommandError('LIMIT_EXCEEDED','单个开发案对客收费记录已达上限（最多 500 条）');
       const id=context.id();
       (dev.billing||={makingFees:[]}).charges||=[];
       dev.billing.charges.push({id,versionIds,description:text(p.description,'收费内容'),...fee,evidence:text(p.evidence,'收费约定依据'),at:context.now,actor:context.actorName});
@@ -1545,6 +1548,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       updateDev(state,dev,context);result={devId:dev.id,versionId:v.id};break;
     }
     case 'fabric.create': {
+      if(state.fabrics.length>=10000)throw new MistCommandError('LIMIT_EXCEEDED','面料寻样台账已达上限（最多 10000 条），请联系管理员归档后再建');
       const id=context.id(), code=nextYearCode('SR-F',state.fabrics.map(f=>f.code),context.now,3);
       state.fabrics.unshift({id,code,name:text(p.name,'面料'),request:text(p.request,'需求'),...(()=>{const o=resolveMember(context,p.ownerId,'寻样负责人');return{owner:o.name,ownerId:o.id};})(),due:date(p.due),state:'寻样中',tone:'warn',sub:'等待候选答复',answer:'',confirmed:false,fileIds:[]});
       event(state,context,'fabric',id,'创建面料寻样 '+code);result={id};break;
@@ -1913,6 +1917,11 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(hasActiveCorrection&&!remainingAllocations.some(x=>x.invoiceId===i.id&&x.amount>0&&x.currency===i.currency)){
           throw new MistCommandError('PRECONDITION','该发票仍存在未冲回的红冲更正核销，请先冲回红冲更正后再冲回最后一笔收款核销');
         }
+        const hasActiveBadDebt=(i.writeoffs||[]).some(w=>!w.reversed&&w.kind==='badDebt');
+        const hasActiveCollection=(state.crm?.followUps||[]).some(f=>!f.voided&&f.collection&&f.link?.kind==='invoice'&&f.link.id===i.id);
+        if(hasActiveBadDebt&&!hasActiveCollection&&!remainingAllocations.some(x=>x.invoiceId===i.id&&x.amount>0&&x.currency===i.currency)){
+          throw new MistCommandError('PRECONDITION','该发票仍存在无催收记录支撑的未冲回坏账核销，请先补录催收记录或冲回坏账核销后再冲回最后一笔收款核销');
+        }
       }
       const id=context.id();state.financeReversals=[...(state.financeReversals||[]),{id,kind:'allocation',targetId:a.id,amount:a.amount,currency:a.currency,reason,at:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{}),allocation:{...a},receiptId:a.receiptId,invoiceId:a.invoiceId}];
       state.allocations=remainingAllocations;recalculate(state);
@@ -1948,6 +1957,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         Object.assign(old,{name,bankName,accountNo,currency,openingDate,openingBalance,updatedAt:context.now});
         event(state,context,'bankAccount',old.id,'修改银行账户 '+old.code+(before!==openingBalance+' '+currency+' @'+openingDate?'（期初 '+before+' → '+openingBalance+' '+currency+' @'+openingDate+'）':''));result={id:old.id};break;
       }
+      if(accounts.length>=500)throw new MistCommandError('LIMIT_EXCEEDED','银行账户数量已达上限（最多 500 个），请联系管理员清理后再建');
       const id=context.id(),code=nextSerialCode('BA-',accounts.map(a=>a.code),3);
       accounts.push({id,code,name,bankName,accountNo,currency,openingDate,openingBalance,createdAt:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{})});
       event(state,context,'bankAccount',id,'登记银行账户 '+code+' '+name+'，期初 '+openingBalance+' '+currency+'（'+openingDate+'）');result={id};break;
@@ -2006,6 +2016,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const records=state.fxRecords||(state.fxRecords=[]),settle=command.type==='finance.fx.settle',day=date(p.date,settle?'结汇日期':'锁汇日期');
       if(day>platformBusinessDate(context.now))throw new MistCommandError('VALIDATION','日期不能晚于今天');
       const amount=positive(p.amount,'原币金额'),amountMinor=mistMoneyMinor(amount),ref=text(p.ref,settle?'银行水单号':'锁汇合同号',true,120),note=p.note===undefined?'':text(p.note,'备注',false,1000);
+      if(records.length>=20000)throw new MistCommandError('LIMIT_EXCEEDED','锁汇与结汇台账已达上限（最多 20000 条），请联系管理员归档后再建');
       const id=context.id(),code=nextSerialCode('FX-',records.map(r=>r.code),3),base={id,code,date:day,amount,ref,note,createdAt:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{})};
       if(!settle){
         const currency=text(p.currency,'原币币种',true,3).toUpperCase(),localCurrency=text(p.localCurrency,'本币币种',true,3).toUpperCase();
@@ -2085,6 +2096,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'contact.save': {
       find(state.customers,p.customerId,'客户');const id=p.id||context.id();if(p.id){const old=find(state.contacts,id,'联系人');if(old.customerId!==p.customerId)throw new MistCommandError('VALIDATION','联系人不能改到其他客户');}
+      else if(state.contacts.length>=20000)throw new MistCommandError('LIMIT_EXCEEDED','客户联系人数量已达上限（最多 20000 条），请联系管理员归档后再建');
       const email=text(p.email,'邮箱',false,254);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new MistCommandError('VALIDATION','邮箱格式无效');
       const row:MistContact={id,customerId:p.customerId,name:text(p.name,'姓名',true,120),role:text(p.role,'职务',false,240),email,phone:text(p.phone,'电话',false,80),tone:'accent'};
       state.contacts=state.contacts.filter(c=>c.id!==id);state.contacts.push(row);

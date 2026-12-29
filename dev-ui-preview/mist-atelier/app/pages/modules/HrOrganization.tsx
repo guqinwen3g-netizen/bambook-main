@@ -124,22 +124,30 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const [query, setQuery] = React.useState(''), [deptFilter, setDeptFilter] = React.useState('');
   const [candidates, setCandidates] = React.useState<Array<{ id: string; displayName: string; email: string }> | null>(null), [candidate, setCandidate] = React.useState('');
   const serial = React.useRef(0);
+  const loadAbortRef = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => { loadAbortRef.current?.abort(); loadAbortRef.current = null; }, []);
   const load = React.useCallback(async (opts?: { keepExistingOnError?: boolean }): Promise<boolean> => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const run = ++serial.current; setLoading(true);
     if (!opts?.keepExistingOnError) setError('');
     try {
-      const [personnel, teams, employees] = await Promise.all([organizationApi.personnel(), organizationApi.teams(), organizationApi.employees()]);
-      if (run === serial.current) {
+      const [personnel, teams, employees] = await Promise.all([organizationApi.personnel(controller.signal), organizationApi.teams(controller.signal), organizationApi.employees(controller.signal)]);
+      if (run === serial.current && !controller.signal.aborted) {
         setError('');
         setData({ people: personnel.personnel ?? [], departments: personnel.departments ?? [], jobs: personnel.jobs ?? [], positionNames: personnel.positionNames ?? {}, teams: (teams.teams ?? []).filter(t => t.status !== 'dissolved'), employees: employees.employees ?? [] });
         return true;
       }
       return false;
     } catch (e) {
-      if (run === serial.current && !opts?.keepExistingOnError) { setData(null); setError(message(e, '组织架构读取失败')); }
+      if (run === serial.current && !controller.signal.aborted && !opts?.keepExistingOnError) { setData(null); setError(message(e, '组织架构读取失败')); }
       return false;
     }
-    finally { if (run === serial.current) setLoading(false); }
+    finally {
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
+      if (run === serial.current && !controller.signal.aborted) setLoading(false);
+    }
   }, []);
   const linkedPerson = React.useRef<string | undefined>(undefined);
   const linkedTeam = React.useRef<string | undefined>(undefined);
@@ -256,11 +264,12 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     setCandidates(null); setCandidate(''); setCandidatesError('');
     if (!openTeam || !canWrite) return;
     let live = true;
-    organizationApi.memberCandidates(openTeam.id).then(
-      r => { if (live) setCandidates(r.users ?? []); },
-      err => { if (live) { setCandidates([]); setCandidatesError(message(err, '候选成员读取失败，请重试')); } },
+    const controller = new AbortController();
+    organizationApi.memberCandidates(openTeam.id, controller.signal).then(
+      r => { if (live && !controller.signal.aborted) setCandidates(r.users ?? []); },
+      err => { if (live && !controller.signal.aborted) { setCandidates([]); setCandidatesError(message(err, '候选成员读取失败，请重试')); } },
     );
-    return () => { live = false; };
+    return () => { live = false; controller.abort(); };
   }, [openTeam?.id, openTeam?.memberCount, canWrite]);
 
   const run = async (action: () => Promise<unknown>, done: string, onError?: (err: unknown) => void) => {

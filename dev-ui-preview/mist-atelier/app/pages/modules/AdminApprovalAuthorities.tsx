@@ -36,10 +36,13 @@ export function AdminApprovalAuthorities() {
   activeSessionRef.current = session.sessionKey;
   const requestKeyRef = React.useRef<string | null>(null);
   const requestSnapshotRef = React.useRef<string | null>(null);
+  const loadAbortRef = React.useRef<AbortController | null>(null);
   React.useEffect(() => {
     aliveRef.current = true;
     return () => {
       aliveRef.current = false;
+      loadAbortRef.current?.abort();
+      loadAbortRef.current = null;
       serial.current += 1;
       submitSeq.current += 1;
       submitLock.current = false;
@@ -50,19 +53,22 @@ export function AdminApprovalAuthorities() {
   const orderWriter = session.hasPermission('users:admin');
   const supplierWriter = session.hasRole('owner', 'admin') && session.hasPermission('dictionary:write');
   const load = React.useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const boundSession = session.sessionKey;
     const run = ++serial.current;
-    const isCurrent = () => aliveRef.current && run === serial.current && activeSessionRef.current === boundSession;
+    const isCurrent = () => aliveRef.current && run === serial.current && activeSessionRef.current === boundSession && !controller.signal.aborted;
     setLoading(true); setError('');
     try {
-      const config = await organizationApi.orderApprovalAuthorities();
+      const config = await organizationApi.orderApprovalAuthorities(controller.signal);
       if (!isCurrent()) return;
       const rows: Row[] = LINES.map(line => ({ id: 'order:' + line.value, label: line.label + '订单', scope: '订单主审批 · 须持有订单写入权限', area: 'order', line: line.value, userIds: config.assignments.filter(a => a.businessLine === line.value).map(a => a.userId) }));
       for (const kind of KINDS) for (const line of LINES) {
         const base = { id: 'supplier:' + kind.value + ':' + line.value, label: line.label + kind.label, scope: '供应商承诺审批 · 须持有采购审批权限', area: 'supplier' as const, line: line.value, kind: kind.value };
         if (!supplierWriter) { rows.push({ ...base, userIds: [], unavailable: '仅老板或持数据字典写入权限的管理员可查看和调整' }); continue; }
         try {
-          const { item } = await organizationApi.supplierApprovalAuthority(kind.value, line.value);
+          const { item } = await organizationApi.supplierApprovalAuthority(kind.value, line.value, controller.signal);
           if (!isCurrent()) return;
           rows.push({ ...base, userIds: item.userIds, version: item.version });
         } catch (e) {
@@ -73,7 +79,10 @@ export function AdminApprovalAuthorities() {
       }
       if (isCurrent()) setData({ users: config.users, rows });
     } catch (e) { if (isCurrent()) setError(message(e, '审批资格读取失败')); }
-    finally { if (isCurrent()) setLoading(false); }
+    finally {
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
+      if (isCurrent()) setLoading(false);
+    }
   }, [session.sessionKey, supplierWriter]);
   React.useEffect(() => {
     submitSeq.current += 1;

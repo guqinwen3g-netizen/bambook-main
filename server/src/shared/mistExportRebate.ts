@@ -1215,6 +1215,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       const rate = text(p.rate, '退税率', true, 6); if (!/^\d{1,2}(\.\d{1,2})?$/.test(rate) || Number(rate) > 17) fail('退税率须为 0–17 之间的百分比，最多两位小数');
       const effectiveFrom = day(p.effectiveFrom, '生效日'), basis = text(p.basis, '依据（公告文号或退税率文库版本）', true, 300);
       if (s.rates.some(r => !r.voided && digits(r.hsCode) === digits(hsCode) && r.effectiveFrom === effectiveFrom)) fail(`HS ${hsCode} 在 ${effectiveFrom} 已有生效版本；如登记有误请先作废原版本`, 'CONFLICT');
+      if (s.rates.length >= 2000) fail('退税率版本台账已达上限（最多 2000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       const id = c.id();
       s.rates.push({ id, code: nextCode('TXR', s.rates, c.now), hsCode, rate: String(Number(rate)), effectiveFrom, basis, createdAt: c.now, actor: c.actorName });
       event(root, c, id, `登记退税率 HS ${hsCode} · ${Number(rate)}%（${effectiveFrom} 起）`);
@@ -1304,6 +1305,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       }));
       const taxable = safeSumMinor(lines.map(l => mistMoneyMinor(l.taxable)), '计税金额合计'), expected = safeSumMinor(lines.map(l => mistMoneyMinor(l.rebate)), '应退税额合计');
       const batchRef = text(p.batchRef, '申报批次号 / 受理回执号', true, 120);
+      if (s.claims.length >= 10000) fail('出口退税申报台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       const id = c.id(), code = nextCode('RB', s.claims, c.now);
       s.claims.push({
         id, code, customsId: customs.id, customsCode: customs.code, declarationNo: customs.declarationNo, shipmentId: customs.shipmentId, shipmentCode: shipment?.code || '', orderIds: shipmentOrderIds(root, customs.shipmentId),

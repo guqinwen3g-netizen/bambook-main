@@ -138,6 +138,14 @@ class BambookDevProxySecurityTests(unittest.TestCase):
         self.assertNotIn('install -o root -g root -m 600 /dev/null "$ACC" 2>/dev/null', body)
         self.assertIn('if [ ! -f "$ACC" ]; then sudo install -o root -g root -m 600 /dev/null "$ACC"; fi', body)
         self.assertIn('install -d -o root -g bambook-deploy -m 750 /etc/bambook-dev', body)
+        # BC2-07: no global umask 077 breaking Postfix/Dovecot readability, no pipefail SIGPIPE password pipeline, no swallowed newaliases stderr
+        self.assertNotIn('\numask 077\n', body)
+        self.assertIn('\numask 022\n', body)
+        self.assertIn('sudo chmod 644 /etc/postfix/vmailbox /etc/postfix/sender_login', body)
+        self.assertIn('sudo chmod 644 /etc/postfix/main.cf', body)
+        self.assertIn('sudo chmod 644 /etc/dovecot/dovecot.conf', body)
+        self.assertNotIn('newaliases 2>/dev/null', body)
+        self.assertNotIn("head -c 20", body)
 
     def test_bb2_12_direct_dev_checks_include_proxy_tests(self):
         direct_dev = pathlib.Path(__file__).with_name('direct-dev.py').read_text(encoding='utf-8')

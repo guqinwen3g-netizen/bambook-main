@@ -236,20 +236,22 @@ export function SetupChecklist({
       return;
     }
     let live = true;
+    const controller = new AbortController();
     const load = async () => {
       try {
         if (canReadHr) {
-          const hr = await organizationApi.personnel();
-          if (live && Array.isArray(hr?.departments)) { setLoadedDepartments(hr.departments); return; }
+          const hr = await organizationApi.personnel(controller.signal);
+          if (live && !controller.signal.aborted && Array.isArray(hr?.departments)) { setLoadedDepartments(hr.departments); return; }
         }
-      } catch { /* fall through to admin directory */ }
+      } catch { if (!live || controller.signal.aborted) return; /* fall through to admin directory */ }
+      if (!live || controller.signal.aborted) return;
       try {
-        const accounts = await organizationApi.listAccounts();
-        if (live && Array.isArray(accounts?.departments)) setLoadedDepartments(accounts.departments);
+        const accounts = await organizationApi.listAccounts(controller.signal);
+        if (live && !controller.signal.aborted && Array.isArray(accounts?.departments)) setLoadedDepartments(accounts.departments);
       } catch { /* keep degraded fallback when org API is unavailable */ }
     };
     void load();
-    return () => { live = false; };
+    return () => { live = false; controller.abort(); };
   }, [canAdmin, canReadHr, providedDepartments, embeddedDepartments, workspaceId, session?.sessionKey, session?.localMode]);
 
   const saveOnboarding = async (

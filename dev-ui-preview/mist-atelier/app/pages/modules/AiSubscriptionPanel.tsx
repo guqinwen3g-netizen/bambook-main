@@ -38,7 +38,7 @@ async function call(path: string, init: RequestInit = {}) {
     callerSignal?.removeEventListener('abort', onAbort);
   }
   const body = await res.json().catch(() => null);
-  if (res.status === 401) requestMistAuthRecheck();
+  if (res.status === 401 && !callerSignal?.aborted) requestMistAuthRecheck();
   if (!res.ok) throw new Error(body?.error?.message ?? body?.message ?? '订阅连接请求未完成');
   if (!body) throw new Error('订阅连接没有返回可核对的结果');
   return body;
@@ -74,20 +74,25 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
   const changed = React.useRef(onChange); changed.current = onChange;
   const mountedRef = React.useRef(true);
   const readSeqRef = React.useRef(0);
+  const readAbortRef = React.useRef<AbortController | null>(null);
   const submitLockRef = React.useRef<symbol | null>(null);
   const inFlightRef = React.useRef<symbol | null>(null);
   const connectedLoginIdRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => { mountedRef.current = false; readAbortRef.current?.abort(); readAbortRef.current = null; };
   }, []);
   const read = React.useCallback(async () => {
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+    readAbortRef.current = controller;
     const bound = live.current;
     const seq = ++readSeqRef.current;
-    try { const body = await call(BASE); if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { setStatus(body.chatgpt ?? null); setProfiles(Array.isArray(body.profiles) ? body.profiles : []); setError(''); } }
-    catch (e) { if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { setError(e instanceof Error ? e.message : '无法读取订阅连接'); } }
+    try { const body = await call(BASE, { signal: controller.signal }); if (mountedRef.current && bound === live.current && seq === readSeqRef.current && !controller.signal.aborted) { setStatus(body.chatgpt ?? null); setProfiles(Array.isArray(body.profiles) ? body.profiles : []); setError(''); } }
+    catch (e) { if (mountedRef.current && bound === live.current && seq === readSeqRef.current && !controller.signal.aborted) { setError(e instanceof Error ? e.message : '无法读取订阅连接'); } }
+    finally { if (readAbortRef.current === controller) readAbortRef.current = null; }
   }, [BASE]);
-  React.useEffect(() => { readSeqRef.current += 1; submitLockRef.current = null; connectedLoginIdRef.current = null; setStatus(null); setLogin(null); setError(''); setBusy(false); void read(); }, [sessionKey, read]);
+  React.useEffect(() => { readAbortRef.current?.abort(); readAbortRef.current = null; readSeqRef.current += 1; submitLockRef.current = null; connectedLoginIdRef.current = null; setStatus(null); setLogin(null); setError(''); setBusy(false); void read(); }, [sessionKey, read]);
   React.useEffect(() => {
     if (login?.state !== 'pending') return;
     const loginId = login.loginId;
@@ -95,15 +100,18 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
     let cancelled = false;
     let stopped = false;
     let currentToken: symbol | null = null;
+    let pollController: AbortController | null = null;
     const timer = setInterval(() => {
       if (cancelled || stopped || inFlightRef.current !== null) return;
       const token = Symbol('poll');
       currentToken = token;
       inFlightRef.current = token;
+      const controller = new AbortController();
+      pollController = controller;
       void (async () => {
         try {
-          const body = await call(`${BASE}/chatgpt/login/${encodeURIComponent(loginId)}`);
-          if (cancelled || !mountedRef.current || bound !== live.current) return;
+          const body = await call(`${BASE}/chatgpt/login/${encodeURIComponent(loginId)}`, { signal: controller.signal });
+          if (cancelled || controller.signal.aborted || !mountedRef.current || bound !== live.current) return;
           readSeqRef.current += 1;
           setLogin(body.login); setStatus(body.chatgpt ?? null); if (Array.isArray(body.profiles)) setProfiles(body.profiles);
           if (body.login?.state !== 'pending') {
@@ -116,11 +124,12 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
             changed.current?.();
           }
         } catch (e) {
-          if (cancelled || !mountedRef.current || bound !== live.current) return;
+          if (cancelled || controller.signal.aborted || !mountedRef.current || bound !== live.current) return;
           stopped = true;
           clearInterval(timer);
           setLogin(null); setError(e instanceof Error ? e.message : '登录状态读取失败');
         } finally {
+          if (pollController === controller) pollController = null;
           if (inFlightRef.current === token) inFlightRef.current = null;
           if (currentToken === token) currentToken = null;
         }
@@ -130,6 +139,8 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
       cancelled = true;
       stopped = true;
       clearInterval(timer);
+      pollController?.abort();
+      pollController = null;
       if (currentToken && inFlightRef.current === currentToken) inFlightRef.current = null;
     };
   }, [login?.loginId, login?.state, mode, toast, BASE]);

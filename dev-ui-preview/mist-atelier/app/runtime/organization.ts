@@ -110,7 +110,7 @@ async function call<T>(path: string, init: { method?: string; body?: unknown; si
     clearTimeout(timer);
     init.signal?.removeEventListener('abort', onCallerAbort);
   }
-  if (response.status === 401) requestMistAuthRecheck();
+  if (response.status === 401 && !init.signal?.aborted) requestMistAuthRecheck();
   const data: any = await response.json().catch(() => null);
   if (!response.ok || data?.ok === false) {
     // 供应商合同接口以 { error: 中文说明, code } 返回；其余接口以 { error: 代码, message } 返回。
@@ -142,9 +142,9 @@ export const organizationApi = {
   disable: (userId: string) => call<{ ok: true }>('/admin/users/' + id(userId) + '/disable-account', { method: 'POST', body: {} }),
   resetPassword: (userId: string) => call<{ temporaryPassword?: string }>('/admin/users/' + id(userId) + '/reset-password', { method: 'POST', body: {} }),
   // 审批资格：订单主审批负责人（users:admin）与供应商承诺审批人（老板/管理员 + dictionary:write）。
-  orderApprovalAuthorities: () => call<{ assignments: OrderApprovalAssignment[]; users: ApprovalCandidate[] }>('/admin/order-approval-authorities'),
+  orderApprovalAuthorities: (signal?: AbortSignal) => call<{ assignments: OrderApprovalAssignment[]; users: ApprovalCandidate[] }>('/admin/order-approval-authorities', { signal }),
   setOrderApprovalAuthorities: (businessLine: ApprovalBusinessLine, userIds: string[]) => call<{ assignments: OrderApprovalAssignment[] }>('/admin/order-approval-authorities/' + id(businessLine), { method: 'PUT', body: { userIds } }),
-  supplierApprovalAuthority: (kind: SupplierAuthorityKind, family: ApprovalBusinessLine) => call<{ item: { key: string; version: number; userIds: string[] } }>('/v1/procurement/contracts/approval-authority/' + id(kind) + '/' + id(family)),
+  supplierApprovalAuthority: (kind: SupplierAuthorityKind, family: ApprovalBusinessLine, signal?: AbortSignal) => call<{ item: { key: string; version: number; userIds: string[] } }>('/v1/procurement/contracts/approval-authority/' + id(kind) + '/' + id(family), { signal }),
   setSupplierApprovalAuthority: (kind: SupplierAuthorityKind, family: ApprovalBusinessLine, body: { requestKey: string; userIds: string[]; expectedConfigVersion: number; reason: string }) => call<unknown>('/v1/procurement/contracts/approval-authority/' + id(kind) + '/' + id(family), { method: 'PUT', body }),
   auditLogs: (query: { limit?: number; offset?: number; action?: string; targetType?: string }, signal?: AbortSignal) => {
     const q = new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]));
@@ -182,7 +182,7 @@ export const organizationApi = {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onExternalAbort);
     }
-    if (response.status === 401) requestMistAuthRecheck();
+    if (response.status === 401 && !signal?.aborted) requestMistAuthRecheck();
     if (!response.ok) throw new Error(response.status === 403 ? '当前账号没有导出审计日志的权限' : '审计日志导出未完成，请重试');
     return response.blob();
   },
@@ -200,7 +200,7 @@ export const organizationApi = {
   createTeam: (body: { name: string; departmentId: string; description?: string }) => call<{ team: OrgTeam }>('/hr/teams', { method: 'POST', body }),
   updateTeam: (teamId: string, body: { name?: string; departmentId?: string; description?: string; expectedUpdatedAt?: string }) => call<unknown>('/hr/teams/' + id(teamId), { method: 'PATCH', body }),
   dissolveTeam: (teamId: string, expectedUpdatedAt?: string) => call<unknown>('/hr/teams/' + id(teamId) + '/dissolve', { method: 'POST', body: expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {} }),
-  memberCandidates: (teamId: string) => call<{ users: Array<{ id: string; displayName: string; email: string }> }>('/hr/teams/' + id(teamId) + '/member-candidates'),
+  memberCandidates: (teamId: string, signal?: AbortSignal) => call<{ users: Array<{ id: string; displayName: string; email: string }> }>('/hr/teams/' + id(teamId) + '/member-candidates', { signal }),
   addMember: (teamId: string, userId: string) => call<unknown>('/hr/teams/' + id(teamId) + '/members', { method: 'POST', body: { userId } }),
   removeMember: (teamId: string, userId: string) => call<unknown>('/hr/teams/' + id(teamId) + '/members/' + id(userId), { method: 'DELETE' }),
   profile: async (userId: string, signal?: AbortSignal): Promise<EmployeeProfile | null> => {

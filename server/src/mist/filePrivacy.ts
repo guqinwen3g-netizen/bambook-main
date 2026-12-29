@@ -105,9 +105,9 @@ export function quotationCostFileIds(state: MistState): Set<string> {
     }),
   );
 }
-const SHARED_MAIL_COST_FILE_RE = /(?:成本|核价|底价|毛利|利润|加成|cost|margin|profit|markup|costing)/i;
+const SHARED_MAIL_COST_FILE_RE = /(?:成本|核价|底价|毛利|利润|加成|工费|加工单价|核价单|单价明细|cost|margin|profit|markup|costing)/i;
 const SHARED_MAIL_PROC_FILE_RE = /(?:采购|合同|出厂价|加工费|工厂报价|供应商报价|进价|坯布价|purchase|po\b|factory[\s_-]*price|supplier[\s_-]*quote|procurement)/i;
-const SHARED_MAIL_BANK_FILE_RE = /(?:水单|收款账户|银行账号|开户行|打款|付款回单|汇款|swift|iban|bank[\s_-]*account|remittance|wire[\s_-]*transfer)/i;
+const SHARED_MAIL_BANK_FILE_RE = /(?:水单|收款账户|银行账号|银行卡|开户行|打款|付款回单|汇款|swift|iban|bank[\s_-]*account|account[\s_-]*no|remittance|wire[\s_-]*transfer|(?:账号|卡号)\s*[:：#]?\s*\d{6,})/i;
 const SHARED_MAIL_TAX_FILE_RE = /(?:专票|增值税|进项税|退税|税额|报关退税|vat[\s_-]*special|tax[\s_-]*base|rebate)/i;
 
 function sharedMailAllSensitiveAttachmentFileIds(state: MistState): Set<string> {

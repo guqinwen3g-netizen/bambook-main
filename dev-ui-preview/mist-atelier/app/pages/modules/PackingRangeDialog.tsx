@@ -28,17 +28,23 @@ export function cartonVolumeFromCm(l: string, w: string, h: string): number | nu
   return Number.isFinite(rounded) && rounded >= 0 ? rounded : null;
 }
 
-/** 按起箱号 + 计划总数量 + 每箱数量推算满箱结束箱号（不超计划数）。 */
+/** 按起箱号 + 计划总数量 + 每箱数量推算满箱结束箱号（不超计划数）。使用 4 位定点整数 BigInt 消除 IEEE-754 除法精度漂移（如 5.7/0.3）。 */
 export function computeCartonEnd(from: string, plannedQuantity: number, perCarton: number): { to: string; count: number; remainder: number } | null {
   const match = /^(.*?)(\d+)$/.exec(from.trim());
   if (!match || match[2].length > MAX_CARTON_DIGITS || !Number.isFinite(plannedQuantity) || !(plannedQuantity > 0) || plannedQuantity > MAX_PACKING_VALUE || !Number.isFinite(perCarton) || !(perCarton > 0) || perCarton > MAX_PACKING_VALUE) return null;
-  const count = Math.floor(plannedQuantity / perCarton);
-  if (!Number.isFinite(count) || count <= 0 || count > MAX_CARTONS) return null;
+  const SCALE = 10_000;
+  const pScaled = BigInt(Math.round(plannedQuantity * SCALE));
+  const perScaled = BigInt(Math.round(perCarton * SCALE));
+  if (pScaled <= 0n || perScaled <= 0n) return null;
+  const countBig = pScaled / perScaled;
+  if (countBig <= 0n || countBig > MAX_CARTONS_BIG) return null;
+  const count = Number(countBig);
+  const remScaled = pScaled % perScaled;
   const start = BigInt(match[2]), width = match[2].length;
   return {
-    to: match[1] + (start + BigInt(count - 1)).toString().padStart(width, '0'),
+    to: match[1] + (start + countBig - 1n).toString().padStart(width, '0'),
     count,
-    remainder: r4(plannedQuantity - count * perCarton),
+    remainder: Number(remScaled) / SCALE,
   };
 }
 

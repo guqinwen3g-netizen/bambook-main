@@ -32,7 +32,7 @@ async function request(init?: RequestInit): Promise<PlatformVoiceView> {
     callerSignal?.removeEventListener('abort', onAbort);
   }
   const body = await response.json().catch(() => null);
-  if (response.status === 401) requestMistAuthRecheck();
+  if (response.status === 401 && !callerSignal?.aborted) requestMistAuthRecheck();
   if (!response.ok || !body) throw new Error(body?.error?.message || '语音配置未完成，请重试');
   return body;
 }
@@ -43,10 +43,11 @@ export function PlatformVoicePanel({ sessionKey }: { sessionKey: string }) {
   const live = React.useRef(sessionKey); live.current = sessionKey;
   const mountedRef = React.useRef(true);
   const readSeqRef = React.useRef(0);
+  const readAbortRef = React.useRef<AbortController | null>(null);
   const submitLockRef = React.useRef<symbol | null>(null);
   React.useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => { mountedRef.current = false; readAbortRef.current?.abort(); readAbortRef.current = null; };
   }, []);
   const toast = useToast();
   const dirty = !!view && initial !== null && voiceSnapshot(view, key) !== initial;
@@ -54,15 +55,20 @@ export function PlatformVoicePanel({ sessionKey }: { sessionKey: string }) {
   const unsavedRestoreRef = React.useRef(unsaved.restore);
   unsavedRestoreRef.current = unsaved.restore;
   const read = React.useCallback(async () => {
+    readAbortRef.current?.abort();
+    const controller = new AbortController();
+    readAbortRef.current = controller;
     const bound = live.current; const seq = ++readSeqRef.current; setError('');
     try {
-      const next = await request();
-      if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { savedViewRef.current = next; setView(next); setInitial(voiceSnapshot(next, '')); setKey(''); }
+      const next = await request({ signal: controller.signal });
+      if (mountedRef.current && bound === live.current && seq === readSeqRef.current && !controller.signal.aborted) { savedViewRef.current = next; setView(next); setInitial(voiceSnapshot(next, '')); setKey(''); }
     } catch (e) {
-      if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { unsavedRestoreRef.current(); setError(e instanceof Error ? e.message : '语音配置读取失败'); }
+      if (mountedRef.current && bound === live.current && seq === readSeqRef.current && !controller.signal.aborted) { unsavedRestoreRef.current(); setError(e instanceof Error ? e.message : '语音配置读取失败'); }
+    } finally {
+      if (readAbortRef.current === controller) readAbortRef.current = null;
     }
   }, []);
-  React.useEffect(() => { readSeqRef.current += 1; submitLockRef.current = null; savedViewRef.current = null; unsavedRestoreRef.current(); setView(null); setInitial(null); setKey(''); setError(''); setBusy(false); setRemoving(false); void read(); }, [sessionKey, read]);
+  React.useEffect(() => { readAbortRef.current?.abort(); readAbortRef.current = null; readSeqRef.current += 1; submitLockRef.current = null; savedViewRef.current = null; unsavedRestoreRef.current(); setView(null); setInitial(null); setKey(''); setError(''); setBusy(false); setRemoving(false); void read(); }, [sessionKey, read]);
   const save = async (remove = false) => {
     if (!view || busy || submitLockRef.current !== null) return;
     const lockToken = Symbol('submit');

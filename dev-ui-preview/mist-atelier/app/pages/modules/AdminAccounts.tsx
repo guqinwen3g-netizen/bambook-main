@@ -41,25 +41,32 @@ function useDirectory() {
   const session = useMistSession();
   const [data, setData] = React.useState<Directory | null>(null), [loading, setLoading] = React.useState(true), [error, setError] = React.useState(''), [teamsError, setTeamsError] = React.useState('');
   const serial = React.useRef(0);
+  const loadAbortRef = React.useRef<AbortController | null>(null);
   const canReadTeams = session.hasPermission('hr:write') || session.hasPermission('hr:read');
   const load = React.useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const run = ++serial.current; setLoading(true); setError(''); setTeamsError('');
     try {
       let nextTeamsError = '';
       const [accounts, roles, teamRes] = await Promise.all([
-        organizationApi.listAccounts(),
-        organizationApi.listRoles(),
-        canReadTeams ? organizationApi.teams().catch(e => { nextTeamsError = message(e, '小组信息读取失败'); return { teams: [] as OrgTeam[] }; }) : Promise.resolve({ teams: [] as OrgTeam[] }),
+        organizationApi.listAccounts(controller.signal),
+        organizationApi.listRoles(controller.signal),
+        canReadTeams ? organizationApi.teams(controller.signal).catch(e => { nextTeamsError = message(e, '小组信息读取失败'); return { teams: [] as OrgTeam[] }; }) : Promise.resolve({ teams: [] as OrgTeam[] }),
       ]);
-      if (run === serial.current) {
+      if (run === serial.current && !controller.signal.aborted) {
         setTeamsError(nextTeamsError);
         setData({ users: accounts.users ?? [], departments: accounts.departments ?? [], roles: roles.roles ?? [], teams: teamRes.teams ?? [], canAppointInitialGeneralManager: accounts.capabilities?.canAppointInitialGeneralManager === true });
       }
     }
-    catch (e) { if (run === serial.current) setError(message(e, '账号读取失败')); }
-    finally { if (run === serial.current) setLoading(false); }
+    catch (e) { if (run === serial.current && !controller.signal.aborted) setError(message(e, '账号读取失败')); }
+    finally {
+      if (loadAbortRef.current === controller) loadAbortRef.current = null;
+      if (run === serial.current && !controller.signal.aborted) setLoading(false);
+    }
   }, [canReadTeams]);
-  React.useEffect(() => { setData(null); setTeamsError(''); void load(); return () => { serial.current++; }; }, [session.sessionKey, load]);
+  React.useEffect(() => { setData(null); setTeamsError(''); void load(); return () => { serial.current++; loadAbortRef.current?.abort(); loadAbortRef.current = null; }; }, [session.sessionKey, load]);
   return { data, loading, error, teamsError, load };
 }
 
@@ -666,17 +673,25 @@ export function AdminRoles() {
   }, [roleScopeKey]);
   const counts = (roleId: string) => (data?.users ?? []).filter(u => u.status === 'active' && u.roleIds.includes(roleId)).length;
   const holders = (roleId: string) => (data?.users ?? []).filter(u => (u.status === 'active' || u.status === 'pending') && u.roleIds.includes(roleId));
+  const catalogAbortRef = React.useRef<AbortController | null>(null);
+  React.useEffect(() => () => { catalogAbortRef.current?.abort(); catalogAbortRef.current = null; }, [roleScopeKey]);
   const loadCatalog = async () => {
     if (catalog) return;
+    catalogAbortRef.current?.abort();
+    const controller = new AbortController();
+    catalogAbortRef.current = controller;
     const token = captureScope();
     const seq = ++catalogSeq.current;
     try {
       setCatalogError(null);
-      const result = await organizationApi.listPermissions();
-      if (isScopeCurrent(token) && seq === catalogSeq.current) setCatalog(result.permissions ?? []);
+      const result = await organizationApi.listPermissions(controller.signal);
+      if (isScopeCurrent(token) && seq === catalogSeq.current && !controller.signal.aborted) setCatalog(result.permissions ?? []);
     }
     catch (e) {
-      if (isScopeCurrent(token) && seq === catalogSeq.current) setCatalogError(errorNotice(e, '权限目录读取失败'));
+      if (isScopeCurrent(token) && seq === catalogSeq.current && !controller.signal.aborted) setCatalogError(errorNotice(e, '权限目录读取失败'));
+    }
+    finally {
+      if (catalogAbortRef.current === controller) catalogAbortRef.current = null;
     }
   };
   const added = editing ? editing.next.filter(p => !editing.role.permissions.includes(p)) : [];

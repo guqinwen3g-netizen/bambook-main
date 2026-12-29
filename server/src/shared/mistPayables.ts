@@ -1386,6 +1386,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (due < invoiceDate) fail('到期日不能早于发票日期');
       const terms = [...new Set(lines.map(l => purchases.find(x => x.id === l.purchaseId)!.terms).filter(Boolean))];
       const id = c.id(), fileIds = files(root, p.fileIds); invoiceOriginals(invoiceType, currency, fileIds);
+      if (s.bills.length >= 20000) fail('应付票据台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       s.bills.push({ ...(invoiceType?{invoiceType,invoiceTypeHistory:[{invoiceType,fileIds:[...fileIds],reason:'票据登记',at:c.now,actor:c.actorName,actorId:c.actorId}]}:{}),id, code: nextCode('AP', s.bills, c.now), supplierId, supplier, invoiceNo, invoiceDate, currency, amount: major(amount), taxAmount: major(tax), taxRate: text(p.taxRate, '税率', false, 40), lines, terms, due, dueBasis, fileIds, note: text(p.note, '备注', false), state: 'open', registeredAt: c.now, registeredBy: c.actorName });
       event(root, c, id, `登记供应商票据 ${invoiceNo}（${supplier}）`);
       return { id };
@@ -1495,6 +1496,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const closedSnapshots = affectedSettlementIds.size > 0
         ? snapshotClosedSiblings(root, '', affectedSettlementIds)
         : [];
+      if (s.payments.length >= 20000) fail('供应商付款记录已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       root.payments.push({ id: paymentId, code, date, payee: request.supplier, amount: major(amount), currency: request.currency, ref: reference, ...account } as MistPayment);
       const payment: SupplierPayment = { id, paymentId, code, supplierId: request.supplierId, supplier: request.supplier, date, amount: major(amount), currency: request.currency, reference, fileIds, note, createdAt: c.now, actor: c.actorName, requestId: request.id, purpose: request.purpose, ...(request.purpose === 'prepayment' ? { purchaseId: request.purchaseId, planId: request.planId } : request.purpose === 'settlement' ? { purchaseId: request.purchaseId, settlementId: request.settlementId } : request.planId ? { planId: request.planId } : {}) };
       s.payments.push(payment);
@@ -1538,6 +1540,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const planned = safeSumMinor(s.plans.filter(x => x.purchaseId === po.id && x.state === 'active').map(x => mistMoneyMinor(x.amount)), '合同付款计划合计');
       if (BigInt(planned) + BigInt(amount) > BigInt(purchaseBillingLimitMinor(root, po))) fail(`${po.code} 付款计划合计会超过合同金额或确认扣款后的净额`);
       const id = c.id(), code = nextCode('PPL', s.plans, c.now);
+      if (s.plans.length >= 10000) fail('付款计划台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       s.plans.push({ stage, id, code, purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, amount: major(amount), trigger, basis, due, note: text(p.note, '备注', false), state: 'active', registeredAt: c.now, registeredBy: c.actorName });
       event(root, c, id, `登记 ${po.code} ${PLAN_STAGE_LABEL[stage]}计划 ${code}（${fx(major(amount))} ${po.currency}）`);
       return { id };
@@ -1635,6 +1638,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       request.payee = payee;
       const at = request.snapshot.findIndex(row => row.label === '供应商');
       request.snapshot.splice(at < 0 ? request.snapshot.length : at + 1, 0, { label: '收款账户', value: payeeText(payee, c.now) });
+      if (s.requests.length >= 20000) fail('付款申请台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       s.requests.push(request);
       event(root, c, id, `提交付款申请 ${code}（${request.supplier} · ${money(mistMoneyMinor(request.amount), request.currency)}）`);
       return { id };
@@ -1853,6 +1857,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
           disputes.push({ id: disputeId(), description: `超耗扣款：实际损耗 ${b.lossPercent}%，约定 ${b.agreedLossPercent}%，超出 ${b.lossCost.overQuantity} ${b.unit}`, amount: major(lossMinor), overLoss: true });
         }
       }
+      if (s.settlements.length >= 20000) fail('采购结算单台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       s.settlements.push({ id, code, purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, unit: po.unit, price: po.price, receiptIds: ids, quantity, rejected, amount: major(amount), final, disputes, note: text(p.note, '结算说明', false, 1000), fileIds: files(root, p.fileIds), state: 'pending', submitterId: c.actorId, submittedBy: c.actorName, submittedAt: c.now });
       const settlementReviewers = ((c.authority as PaymentTierAuthority | undefined)?.settlementReviewerIds || []).filter(Boolean);
       event(root, c, id, `提交 ${po.code} 结算 ${code}（实收 ${quantity} ${po.unit} · ${fx(major(amount))} ${po.currency}），待财务复核`, settlementReviewers);
@@ -2042,6 +2047,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id);
       if (amount > room) fail(`${bill.code} 可扣金额 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付扣除待付申请），本次扣款超出`);
       const id = c.id(), code = nextCode('DD', s.deductions, c.now), reference = text(p.reference, '扣款依据（扣款通知 / 对账单）', true, 200);
+      if (s.deductions.length >= 10000) fail('供应商扣款台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       s.deductions.push({ id, code, supplierId: bill.supplierId, supplier: bill.supplier, currency: bill.currency, amount: major(amount), claimId: claim.id, claimCode: claim.code, recoveryId: recovery.id, billId: bill.id, billCode: bill.code, reference, note: text(p.note, '备注', false, 500), at: c.now, actor: c.actorName, actorId: c.actorId });
       recovery.settled = major(recoveryDeductedMinor(root, recovery.id) + recoveryOtherFulfilledMinor(recovery));
       const done = amount === left;
@@ -2161,6 +2167,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         if (minDate && date < minDate) fail(`到账日期不能早于预付或合同批准日期（${minDate}）`);
         const reference = text(p.reference, '银行流水号 / 参考号', true, 120);
         if (s.prepaymentMoves.some(m => m.kind === 'refund' && !m.reversed && m.supplierId === po.supplierId && key(m.reference) === key(reference))) fail(`流水号 ${reference} 已登记过这家供应商的退款`, 'CONFLICT');
+        if (s.prepaymentMoves.length >= 10000) fail('预付退款/转抵记录已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
         const paymentId = c.id();
         root.payments.push({ id: paymentId, code: nextCode('PAY', root.payments, c.now), date, payee: po.supplier, amount: -major(amount), currency: po.currency, ref: `供应商退回预付 ${po.code} · ${reference}`, ...payingAccount(root, p.accountId, po.currency, date) } as MistPayment);
         s.prepaymentMoves.push({ ...base, kind: 'refund', date, reference, paymentId });
@@ -2172,6 +2179,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
           const roomDisplay = targetRoomBig > BigInt(0) ? fx(major(toSafeMinor(targetRoomBig, '转入合同可承接预付空间'))) : '0.00';
           fail(`${target.code} 剩余可承接预付空间为 ${roomDisplay} ${target.currency}，本次转抵 ${fx(major(amount))} ${po.currency} 超出目标合同净额上限`, 'PRECONDITION');
         }
+        if (s.prepaymentMoves.length >= 10000) fail('预付退款/转抵记录已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
         s.prepaymentMoves.push({ ...base, kind: 'transfer', targetPurchaseId: target.id, targetPurchaseCode: target.code, date: today, reference: '' });
         event(root, c, id, `${po.code} 剩余预付 ${fx(major(amount))} ${po.currency} 转抵到 ${target.code}（${code}）`);
       }
@@ -2218,6 +2226,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id);
         if (amount > room) fail(`${bill.code} 可补登 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付扣除待付申请），本次超出`);
       }
+      if (s.payments.length >= 20000) fail('供应商付款记录已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       const account = payingAccount(root, p.accountId, plan.currency, date, amount);
       const fileIds = files(root, p.fileIds);
       const note = text(p.note, '补登说明', false, 1000);

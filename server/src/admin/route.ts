@@ -996,11 +996,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
       let previousEmail: string | null | undefined;
       const updateData: any = { ...data };
       if (typeof tx.userAccount?.findUnique === 'function') {
-        const target = await tx.userAccount.findUnique({ where: { id }, select: { status: true, metadata: true, email: true, primaryDeptId: true } });
+        const target = await tx.userAccount.findUnique({ where: { id }, select: { status: true, metadata: true, email: true, primaryDeptId: true, platformRole: true } });
         if (!target) {
           notFound = true;
           return;
         }
+        await assertNotSuperAdminTargetInTx(tx, req, id, target);
         previousEmail = target.email;
         emailChanged = normalizedEmail !== undefined && normalizedEmail !== target.email?.trim().toLowerCase();
         deptChanged = normalizedDeptId !== undefined && normalizedDeptId !== (target.primaryDeptId ?? null);
@@ -1040,10 +1041,18 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
       await createAdminAuditLog(tx, req, { action: 'update_user', targetType: 'UserAccount', targetId: id });
     };
-    if (typeof options.prisma.$transaction === 'function') {
-      await options.prisma.$transaction(runUpdate);
-    } else {
-      await runUpdate(options.prisma);
+    try {
+      if (typeof options.prisma.$transaction === 'function') {
+        await options.prisma.$transaction(runUpdate);
+      } else {
+        await runUpdate(options.prisma);
+      }
+    } catch (e: any) {
+      if (e instanceof RoleWriteRejectedError) {
+        const safe = safeRouteError(e, { fallbackCode: 'INTERNAL_ERROR' });
+        return res.status(safe.status).json({ ok: false, error: safe.code, message: safe.message });
+      }
+      throw e;
     }
     if (notFound) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
@@ -1770,11 +1779,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
           await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
         }
         const current = typeof tx.userAccount?.findUnique === 'function'
-          ? await tx.userAccount.findUnique({ where: { id }, select: { id: true, primaryDeptId: true, metadata: true } })
+          ? await tx.userAccount.findUnique({ where: { id }, select: { id: true, primaryDeptId: true, metadata: true, platformRole: true } })
           : target;
         if (!current) {
           throw new RoleWriteRejectedError('用户不存在。', 404, 'NOT_FOUND');
         }
+        await assertNotSuperAdminTargetInTx(tx, req, id, current);
         // 先整体解析+校验（不写库），再原子写入——非法角色/SuperAdmin 授予在写任何行之前拒绝
         const resolvedMap = new Map<string, { id: string; name: string }>();
         const normalizedRoles: string[] = [];

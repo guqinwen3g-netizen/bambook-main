@@ -327,6 +327,7 @@ export function prepareCustomerStatementSnapshot(root: MistState, payload: unkno
   if (!payload || typeof payload !== 'object' || Object.keys(payload).some(k => k !== 'customerId')) fail('对账单内容只能由服务端按当前台账生成', 'VALIDATION');
   const customerId = String((payload as { customerId?: unknown }).customerId || ''), asOf = platformBusinessDate(context.now);
   const blocked = customerStatementBlocker(root, customerId, asOf); if (blocked) fail(blocked, blocked === '客户不存在' ? 'NOT_FOUND' : 'PRECONDITION');
+  if (readCustomerStatements(root as Root).length >= 10000) fail('客户对账单记录已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
   if (!context.actorId) fail('缺少真实生成人');
   return { ...customerStatementContent(root, customerId, asOf), ...nextCustomerStatementNo(root as Root, asOf), templateVersion: CUSTOMER_STATEMENT_TEMPLATE_VERSION, generatedAt: context.now, generatedBy: context.actorName, generatedById: context.actorId! };
 }
@@ -339,6 +340,7 @@ export function applyCustomerStatementCommand(root: MistState, command: Customer
   const snapshot = prepareCustomerStatementSnapshot(root, command.payload, context), artifact = (context as MistContext & { customerStatement?: CustomerStatementArtifact }).customerStatement;
   if (!artifact || artifact.record.customerId !== snapshot.customer.id || artifact.record.statementNo !== snapshot.statementNo || artifact.record.snapshotFingerprint !== customerStatementFingerprint(snapshot) || customerStatementFingerprint(artifact.record.snapshot) !== artifact.record.snapshotFingerprint || artifact.record.fileId !== artifact.file.id) fail('对账单须由服务端按当前台账生成并归档');
   const record = artifact!.record, all = (root as Root).customerStatements ||= [];
+  if (all.length >= 10000) fail('客户对账单记录已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
   if (all.some(s => s.id === record.id || s.fileId === record.fileId || s.statementNo === record.statementNo) || root.files.some(f => f.id === artifact!.file.id)) fail('对账单记录或文件已存在', 'CONFLICT');
   root.files.push(structuredClone(artifact!.file) as MistState['files'][number]);
   all.push(structuredClone(record));

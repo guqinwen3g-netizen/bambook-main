@@ -78,15 +78,17 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
   }, [canWrite, busy, unsaved]);
   React.useEffect(() => {
     let live = true;
+    const controller = new AbortController();
     setProfile({ userId: person.id, value: null, pending: true });
-    organizationApi.profile(person.id).then(value => { if (live) setProfile({ userId: person.id, value }); }, e => { if (live) setProfile({ userId: person.id, value: null, error: message(e, '档案读取失败') }); });
-    return () => { live = false; };
+    organizationApi.profile(person.id, controller.signal).then(value => { if (live && !controller.signal.aborted) setProfile({ userId: person.id, value }); }, e => { if (live && !controller.signal.aborted) setProfile({ userId: person.id, value: null, error: message(e, '档案读取失败') }); });
+    return () => { live = false; controller.abort(); };
   }, [session.sessionKey, person.id, tick]);
   React.useEffect(() => {
     let live = true;
+    const controller = new AbortController();
     setEvents({ userId: person.id, rows: null });
-    organizationApi.employmentEvents(person.id).then(r => { if (live) setEvents({ userId: person.id, rows: r.events ?? [] }); }, e => { if (live) setEvents({ userId: person.id, rows: [], error: message(e, '变动记录读取失败') }); });
-    return () => { live = false; };
+    organizationApi.employmentEvents(person.id, controller.signal).then(r => { if (live && !controller.signal.aborted) setEvents({ userId: person.id, rows: r.events ?? [] }); }, e => { if (live && !controller.signal.aborted) setEvents({ userId: person.id, rows: [], error: message(e, '变动记录读取失败') }); });
+    return () => { live = false; controller.abort(); };
   }, [session.sessionKey, person.id, tick, historyRetry]);
   React.useEffect(() => {
     submitSeqRef.current += 1;

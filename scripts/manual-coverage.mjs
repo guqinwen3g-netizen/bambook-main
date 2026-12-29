@@ -79,6 +79,9 @@ export function buildCoverage({ rootDir = ROOT, matrix, catalog, commands, views
   const lessons = new Map(catalog.lessons.map(row => [row.id, row]));
   const issues = [], ids = new Set(), used = new Set();
   const problem = (id, message) => issues.push({ id, message });
+  for (const item of catalog.issues || []) {
+    problem(item.lessonId || item.file || 'catalog', `[${item.code || 'CATALOG'}] ${item.message}`);
+  }
   const rows = matrix.tasks.map(task => {
     if (ids.has(task.id)) problem(task.id, '任务 ID 重复');
     ids.add(task.id);

@@ -47,8 +47,12 @@ export function PlatformSettingsPage(){
  const scope=React.useRef(session.sessionKey);scope.current=session.sessionKey;
  const mountedRef=React.useRef(true);
  const manualAbortRef=React.useRef<AbortController|null>(null);
+ const reloadSeqRef=React.useRef(0);
+ const sectionRef=React.useRef(section);sectionRef.current=section;
+ const pageRef=React.useRef(page);pageRef.current=page;
+ const pendingPageResetRef=React.useRef(false);
  const busyRef=React.useRef(false),busyToken=React.useRef(0);
- React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;busyToken.current++;busyRef.current=false;manualAbortRef.current?.abort();manualAbortRef.current=null;};},[]);
+ React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;reloadSeqRef.current++;busyToken.current++;busyRef.current=false;manualAbortRef.current?.abort();manualAbortRef.current=null;};},[]);
  const defaultsDirty=allowed&&!!defaults&&section==='defaults'&&(plan!==defaults.plan||seats!==(defaults.seatLimit===null?'':String(defaults.seatLimit)));
  const defaultsUnsaved=useUnsavedGuard({dirty:defaultsDirty});
  const prevAuthScopeRef=React.useRef(`${session.sessionKey}\0${allowed?1:0}`);
@@ -56,9 +60,11 @@ export function PlatformSettingsPage(){
   const nextAuthScope=`${session.sessionKey}\0${allowed?1:0}`;
   if(prevAuthScopeRef.current===nextAuthScope&&allowed)return;
   prevAuthScopeRef.current=nextAuthScope;
+  pendingPageResetRef.current=allowed&&pageRef.current!==1;
+  reloadSeqRef.current++;
   manualAbortRef.current?.abort();manualAbortRef.current=null;
   busyToken.current++;busyRef.current=false;setBusy(false);setLoading(false);
-  setCreating(false);setCredentials(null);setDefaults(null);setStaff([]);setLogs([]);setTarget(null);setNotice('');setError('');setModalError('');
+  setCreating(false);setCredentials(null);setDefaults(null);setStaff([]);setLogs([]);setPage(1);setTotal(0);setTarget(null);setNotice('');setError('');setModalError('');
   defaultsUnsaved.release();
  },[session.sessionKey,allowed,defaultsUnsaved.release]);
  const parentRegisterGuard=React.useContext(PageNavigationGuardContext);
@@ -76,15 +82,15 @@ export function PlatformSettingsPage(){
    runPageNavigationGuards(childGuardsRef.current,proceed,()=>defaultsUnsaved.restore());
   });
  },[defaultsUnsaved]);
- const reload=React.useCallback(async(signal?:AbortSignal)=>{if(!allowed||section==='security'||section==='ai')return;const key=session.sessionKey;let activeSignal=signal;let localController:AbortController|null=null;if(!activeSignal){manualAbortRef.current?.abort();localController=new AbortController();manualAbortRef.current=localController;activeSignal=localController.signal;}const live=()=>mountedRef.current&&scope.current===key&&!activeSignal?.aborted;setLoading(true);setError('');try{
+ const reload=React.useCallback(async(signal?:AbortSignal)=>{if(!allowed||section==='security'||section==='ai')return;const key=session.sessionKey;const seq=++reloadSeqRef.current;let activeSignal=signal;let localController:AbortController|null=null;if(!activeSignal){manualAbortRef.current?.abort();localController=new AbortController();manualAbortRef.current=localController;activeSignal=localController.signal;}const live=()=>mountedRef.current&&scope.current===key&&reloadSeqRef.current===seq&&!activeSignal?.aborted;setLoading(true);setError('');try{
   if(section==='defaults'){const r=await platformAdminApi.settings(activeSignal);if(live()){setDefaults(r.defaults);setPlan(r.defaults.plan);setSeats(r.defaults.seatLimit===null?'':String(r.defaults.seatLimit));}}
   else if(section==='staff'){const r=await platformAdminApi.staff(activeSignal);if(live())setStaff(r.staff);}
   else{const r=await platformAdminApi.audit(page,activeSignal);if(live()){setLogs(r.logs);setTotal(r.total);}}
  }catch(e){if(live())setError(errorText(e));}finally{if(localController&&manualAbortRef.current===localController)manualAbortRef.current=null;if(live())setLoading(false);}},[allowed,section,page,session.sessionKey]);
- React.useEffect(()=>{if(!allowed)return;if(busyRef.current)return;busyToken.current++;busyRef.current=false;setBusy(false);setCreating(false);setCredentials(null);setDefaults(null);setStaff([]);setLogs([]);setTarget(null);setNotice('');setError('');setModalError('');const c=new AbortController();void reload(c.signal);return()=>c.abort();},[reload,allowed]);
+ React.useEffect(()=>{if(!allowed)return;if(pendingPageResetRef.current){pendingPageResetRef.current=false;return;}if(busyRef.current)return;manualAbortRef.current?.abort();manualAbortRef.current=null;reloadSeqRef.current++;busyToken.current++;busyRef.current=false;setBusy(false);setCreating(false);setCredentials(null);setDefaults(null);setStaff([]);setLogs([]);setTarget(null);setNotice('');setError('');setModalError('');const c=new AbortController();void reload(c.signal);return()=>{c.abort();manualAbortRef.current?.abort();manualAbortRef.current=null;};},[reload,allowed]);
  async function save(){if(!defaults||busyRef.current)return;if(!plan.trim()||plan.trim().length>80||(seats!==''&&(!/^\d+$/.test(seats)||!Number.isSafeInteger(Number(seats))||Number(seats)<1))){setError('请填写服务方案，席位须为正整数，留空表示不限。');return;}
   const token=++busyToken.current;busyRef.current=true;const key=session.sessionKey;setBusy(true);setError('');setNotice('');defaultsUnsaved.release();try{const r=await platformAdminApi.saveSettings({...defaults,plan:plan.trim(),seatLimit:seats===''?null:Number(seats)});if(mountedRef.current&&scope.current===key){setDefaults(r.defaults);setPlan(r.defaults.plan);setSeats(r.defaults.seatLimit===null?'':String(r.defaults.seatLimit));setNotice('开户默认设置已保存，仅用于之后新开通的公司。');}}catch(e){if(mountedRef.current&&scope.current===key){defaultsUnsaved.restore();setError(errorText(e));}}finally{if(busyToken.current===token)busyRef.current=false;if(mountedRef.current&&scope.current===key)setBusy(false);}}
- async function createStaff(){if(busyRef.current)return;const token=++busyToken.current;busyRef.current=true;const key=session.sessionKey;setBusy(true);setModalError('');try{const r=await platformAdminApi.createStaff(staffDraft);if(mountedRef.current&&scope.current===key){setCreating(false);setStaffDraft({displayName:'',email:''});setCredentials({id:r.staff.id,email:r.staff.email!,invitation:r.invitation});try{const list=await platformAdminApi.staff();if(mountedRef.current&&scope.current===key)setStaff(list.staff);}catch(refreshErr){if(mountedRef.current&&scope.current===key)setError(errorText(refreshErr));}}}catch(e){if(mountedRef.current&&scope.current===key)setModalError(errorText(e));}finally{if(busyToken.current===token)busyRef.current=false;if(mountedRef.current&&scope.current===key)setBusy(false);}}
+ async function createStaff(){if(busyRef.current)return;const token=++busyToken.current;busyRef.current=true;const key=session.sessionKey;setBusy(true);setModalError('');try{const r=await platformAdminApi.createStaff(staffDraft);if(mountedRef.current&&scope.current===key){setCreating(false);setStaffDraft({displayName:'',email:''});setCredentials({id:r.staff.id,email:r.staff.email!,invitation:r.invitation});if(sectionRef.current==='staff'){manualAbortRef.current?.abort();const listAbort=new AbortController();manualAbortRef.current=listAbort;try{const list=await platformAdminApi.staff(listAbort.signal);if(mountedRef.current&&scope.current===key&&sectionRef.current==='staff'&&!listAbort.signal.aborted)setStaff(list.staff);}catch(refreshErr){if(mountedRef.current&&scope.current===key&&sectionRef.current==='staff'&&!listAbort.signal.aborted)setError(errorText(refreshErr));}finally{if(manualAbortRef.current===listAbort)manualAbortRef.current=null;}}}}catch(e){if(mountedRef.current&&scope.current===key)setModalError(errorText(e));}finally{if(busyToken.current===token)busyRef.current=false;if(mountedRef.current&&scope.current===key)setBusy(false);}}
  async function changeStaff(){if(!target||busyRef.current)return;const token=++busyToken.current;busyRef.current=true;const key=session.sessionKey;setBusy(true);setModalError('');try{await platformAdminApi.updateStaff(target.id,target.status==='active'?'disabled':'active');if(mountedRef.current&&scope.current===key){setTarget(null);await reload();}}catch(e){if(mountedRef.current&&scope.current===key)setModalError(errorText(e));}finally{if(busyToken.current===token)busyRef.current=false;if(mountedRef.current&&scope.current===key)setBusy(false);}}
  async function resendStaff(s:PlatformStaff){if(busyRef.current)return;const token=++busyToken.current;busyRef.current=true;const key=session.sessionKey;setBusy(true);setError('');try{const r=await platformAdminApi.resendStaff(s.id);if(mountedRef.current&&scope.current===key)setCredentials({id:s.id,email:s.email!,invitation:r.invitation});}catch(e){if(mountedRef.current&&scope.current===key)setError(errorText(e));}finally{if(busyToken.current===token)busyRef.current=false;if(mountedRef.current&&scope.current===key)setBusy(false);}}
  if(!allowed)return <MistPage><EmptyState icon={Shield} title={uiText("需要平台管理员身份")} description={uiText("公司人员不能管理平台设置。")}/></MistPage>;

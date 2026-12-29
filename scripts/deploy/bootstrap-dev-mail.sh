@@ -4,9 +4,9 @@
 # Idempotent; run as bambook-ops (sudo) via the ops channel. Generated passwords go only to
 # /etc/bambook-dev/mail-accounts.txt (root:root, 0600, outside shared/) and are never printed.
 set -euo pipefail
-umask 077
+umask 022
 export DEBIAN_FRONTEND=noninteractive
-TMP_DIR=$(mktemp -d)
+TMP_DIR=$(umask 077 && mktemp -d)
 trap 'rm -rf "$TMP_DIR"' EXIT
 APT_LOG="$TMP_DIR/apt.log"
 DC_ERR="$TMP_DIR/dc.err"
@@ -35,15 +35,17 @@ sudo chown root:dovecot /etc/dovecot/users; sudo chmod 640 /etc/dovecot/users
 for u in sales finance customer-demo factory-demo; do
   a="$u@sylway.cloud"
   if ! sudo grep -q "^$a:" /etc/dovecot/users; then
-    pw=$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 20)
+    pw=$(openssl rand -hex 12)
     h=$(printf '%s\n%s\n' "$pw" "$pw" | doveadm pw -s SHA512-CRYPT)
     if [ -z "$h" ]; then echo "DOVEADM-PW-FAIL for $a" >&2; exit 1; fi
-    printf '%s:%s\n' "$a" "$h" | sudo tee -a /etc/dovecot/users >/dev/null
-    printf '%s %s\n' "$a" "$pw" | sudo tee -a "$ACC" >/dev/null
+    (umask 077; printf '%s:%s\n' "$a" "$h" | sudo tee -a /etc/dovecot/users >/dev/null)
+    (umask 077; printf '%s %s\n' "$a" "$pw" | sudo tee -a "$ACC" >/dev/null)
   fi
 done
 sudo awk -F: '{print $1" OK"}' /etc/dovecot/users | sudo tee /etc/postfix/vmailbox >/dev/null
 sudo awk -F: '{print $1" "$1}' /etc/dovecot/users | sudo tee /etc/postfix/sender_login >/dev/null
+sudo chmod 644 /etc/postfix/vmailbox /etc/postfix/sender_login
+sudo chown root:root /etc/postfix/vmailbox /etc/postfix/sender_login
 echo accounts: $(sudo cut -d: -f1 /etc/dovecot/users | tr '\n' ' ')
 # dovecot
 [ -f /etc/dovecot/dovecot.conf.orig ] || sudo cp /etc/dovecot/dovecot.conf /etc/dovecot/dovecot.conf.orig
@@ -109,6 +111,8 @@ service auth {
   }
 }
 EOF
+sudo chmod 644 /etc/dovecot/dovecot.conf
+sudo chown root:root /etc/dovecot/dovecot.conf
 echo '== doveconf'; sudo doveconf -n >/dev/null 2>"$DC_ERR" && echo doveconf-ok || { cat "$DC_ERR"; exit 1; }
 # postfix
 sudo tee /etc/postfix/main.cf >/dev/null <<'EOF'
@@ -143,6 +147,8 @@ smtpd_sender_login_maps = texthash:/etc/postfix/sender_login
 default_transport = error:5.7.1 external delivery is not enabled on bambook-dev yet
 relay_transport = error:5.7.1 external delivery is not enabled on bambook-dev yet
 EOF
+sudo chmod 644 /etc/postfix/main.cf
+sudo chown root:root /etc/postfix/main.cf
 grep -q '^submission inet' /etc/postfix/master.cf || sudo tee -a /etc/postfix/master.cf >/dev/null <<'EOF'
 submission inet n       -       y       -       -       smtpd
   -o syslog_name=postfix/submission
@@ -153,7 +159,9 @@ submission inet n       -       y       -       -       smtpd
   -o smtpd_sender_restrictions=reject_sender_login_mismatch
   -o smtpd_relay_restrictions=permit_sasl_authenticated,reject
 EOF
-sudo newaliases 2>/dev/null; echo '== postfix check'; sudo postfix check && echo postfix-ok
+sudo newaliases
+if [ -f /etc/aliases.db ]; then sudo chmod 644 /etc/aliases.db; fi
+echo '== postfix check'; sudo postfix check && echo postfix-ok
 sudo systemctl enable --now dovecot postfix >/dev/null 2>&1
 sudo systemctl restart dovecot postfix
 sleep 2

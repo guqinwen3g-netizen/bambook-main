@@ -3876,6 +3876,29 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   for (const id of restrictedSensitiveFiles(state, actor, ownerId, privacy)) restrictedFiles.add(id);
   const handoffFiles=scope&&hasScope(actor,'orders:read')&&hasScope(actor,'orders:write')?scopedMaterialDeliveryFileIds(state,scope,actor.userId):new Set<string>();
   next.files = visibleFiles(state, next, actor.userId, ownerId,handoffFiles).filter(file => !restrictedFiles.has(file.id));
+  if (shouldMaskSharedMail && emailScope && next.files.length > 0) {
+    const sharedMailFileIds = new Set<string>();
+    for (const m of emailScope.messages) {
+      if (!sharedAccountIds.has(m.accountId)) continue;
+      for (const att of m.attachments || []) if (att?.fileId) sharedMailFileIds.add(att.fileId);
+    }
+    for (const d of emailScope.drafts) {
+      if (!sharedAccountIds.has(d.accountId)) continue;
+      for (const fid of d.fileIds || []) if (fid) sharedMailFileIds.add(fid);
+    }
+    for (const s of emailScope.sends) {
+      if (!sharedAccountIds.has(s.accountId)) continue;
+      for (const fid of s.fileIds || []) if (fid) sharedMailFileIds.add(fid);
+    }
+    if (sharedMailFileIds.size > 0) {
+      const nonMailRefs = referencedFiles({ ...next, email: undefined, files: [] } as unknown as MistState, new Set(sharedMailFileIds));
+      next.files = next.files.map(file => {
+        if (!sharedMailFileIds.has(file.id) || nonMailRefs.has(file.id) || typeof file.name !== 'string') return file;
+        const maskedName = maskStructuredSharedText(file.name) as string;
+        return maskedName === file.name ? file : { ...file, name: maskedName };
+      });
+    }
+  }
   sanitizeDevelopmentReferenceState(next);
   const costVisible=hasScope(actor,'reports:admin')&&!hidden.some(s=>['orders','procurement','receivables','payables'].includes(s.key));
   let costClaimBasis:OrderClaimCostBasis[]|null=null;

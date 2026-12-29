@@ -222,6 +222,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       const issueDate = day(i.issueDate, '开证日'), latestShipmentDate = day(i.latestShipmentDate, '最晚装运日'), expiryDate = day(i.expiryDate, '有效期');
       if (issueDate > today) fail('开证日不能晚于今天');
       if (latestShipmentDate < issueDate || expiryDate < latestShipmentDate) fail('日期须满足：开证日 ≤ 最晚装运日 ≤ 有效期');
+      if (list.length >= 5000) fail('信用证台账已达上限（最多 5000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       const code = (() => { const head = 'LC-' + today.slice(0, 4) + '-'; let n = list.filter(l => l.code.startsWith(head)).length + 1; while (list.some(l => l.code === head + String(n).padStart(4, '0'))) n++; return head + String(n).padStart(4, '0'); })();
       const lc: MistLetterOfCredit = {
         id: c.id(), code, lcNo, customerId: orders[0].customerId, customer: orders[0].customer, orderIds: orders.map(o => o.id), issuingBank, advisingBank: text(i.advisingBank, '通知行', false, 200), confirmed: i.confirmed === true,
@@ -252,6 +253,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       if (!changes.length) fail('修改内容与现行条款相同');
       if (next.latestShipmentDate < lc.issueDate || next.expiryDate < next.latestShipmentDate) fail('日期须满足：开证日 ≤ 最晚装运日 ≤ 有效期');
       if (lcCeilingMinor(next) < lcDrawnMinor(lc)) fail('修改后的可支取上限低于已交单金额');
+      if (lc.amendments.length >= 200) fail('单张信用证修改记录已达上限（最多 200 条）', 'LIMIT_EXCEEDED');
       Object.assign(lc, next);
       lc.amendments.push({ no: lc.amendments.length + 1, date, changes, note: text(p.note, '说明', false, 2000), at: c.now, actor: c.actorName });
       event(root, c, lc, `登记信用证 ${lc.lcNo} 第 ${lc.amendments.length} 次修改：${changes.map(x => `${x.label} ${x.from} → ${x.to}`).join('；')}`);
@@ -267,6 +269,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       if (presentedAt < shipmentDate) fail('交单日不能早于装运日');
       const amount = money(p.amount, '交单金额'), available = lcAvailableMinor(lc);
       if (mistMoneyMinor(amount) > available) fail(`交单金额超过信用证可用余额 ${fmt(available / 100)} ${lc.currency}`);
+      if (lc.presentations.length >= 200) fail('单张信用证交单记录已达上限（最多 200 条）', 'LIMIT_EXCEEDED');
       const auto = lcAutoDiscrepancies(lc, shipmentDate, presentedAt), no = lc.presentations.length + 1;
       const row: MistLcPresentation = { id: c.id(), no, shipmentId: s.id, shipmentCode: s.code, shipmentDate, presentedAt, deadline: lcPresentationDeadline(lc, shipmentDate), amount, documents: text(p.documents, '提交单据', true, 4000), autoDiscrepancies: auto, discrepancies: text(p.discrepancies, '已知不符点', false, 4000), result: 'pending', history: [], createdAt: c.now, actor: c.actorName };
       lc.presentations.push(row);
