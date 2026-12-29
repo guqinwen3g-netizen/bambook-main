@@ -1877,7 +1877,17 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if (callerSignal.aborted) controller.abort(callerSignal.reason);
       else callerSignal.addEventListener('abort', onCallerSignalAbort, { once: true });
     }
+    const raceAbort = <T,>(promise: Promise<T>, signal: AbortSignal): Promise<T> => new Promise<T>((resolve, reject) => {
+      if (signal.aborted) { promise.catch(() => {}); reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' })); return; }
+      const onAbort = () => reject(signal.reason ?? Object.assign(new Error('aborted'), { name: 'AbortError' }));
+      signal.addEventListener('abort', onAbort, { once: true });
+      promise.then(
+        v => { signal.removeEventListener('abort', onAbort); resolve(v); },
+        e => { signal.removeEventListener('abort', onAbort); reject(e); },
+      );
+    });
 
+    try {
     const intentText = ctx.intent.trim();
     // 优先通过 MutationObserver + 80ms 短间隔等待真实业务控件挂载且 .mist-canvas 不再有可见骨架屏（最多 2500ms），就绪即刻续接
     const { scannedTargets, currentPageTargets } = await waitForGuideTargetsReady(intentText, controller.signal, 2500);
@@ -1959,6 +1969,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         timedOut = false;
         const attemptController = new AbortController();
         const onOuterAbort = () => attemptController.abort(controller.signal.reason);
+        if (controller.signal.aborted) {
+          attemptController.abort(controller.signal.reason);
+          break;
+        }
         controller.signal.addEventListener('abort', onOuterAbort, { once: true });
         let timeoutTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
           timedOut = true;
@@ -1971,7 +1985,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           }
         };
         try {
-          response = await fetch('/api/mist/workspaces/' + encodeURIComponent(workspace.workspace.id) + '/assistant', {
+          response = await raceAbort(fetch('/api/mist/workspaces/' + encodeURIComponent(workspace.workspace.id) + '/assistant', {
             method: 'POST',
             headers: {
               ...getAuthHeaders(),
@@ -1982,7 +1996,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
             credentials: 'include',
             signal: attemptController.signal,
             body: requestPayload,
-          });
+          }), attemptController.signal);
           if (response.status === 401 && !attemptController.signal.aborted) requestMistAuthRecheck();
           const contentType = response.headers?.get?.('content-type') || '';
           if (response.ok && contentType.includes('text/event-stream') && response.body?.getReader) {
@@ -2217,6 +2231,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         throw new Error(formatAssistantErrorMessage(new Error('界面续接请求超时，请重试'), '界面续接请求未完成，请重试'));
       }
       throw new Error(formatAssistantErrorMessage(error, '界面续接请求失败，请检查网络或重试'));
+    }
     } finally {
       callerSignal?.removeEventListener('abort', onCallerSignalAbort);
       if (continuationControllerRef.current === controller) {

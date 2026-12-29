@@ -4,6 +4,9 @@ import { View } from '../../../../types';
 import { Button, DataTable, Field, Pill, Select, TextInput, TextLink } from '../../../../components/mist';
 import { uiText } from '../../../../services/interfaceLanguage';
 import type { MistFabricCandidate, MistState } from '../../../../server/src/shared/mistWorkspace';
+import { isServiceSupplier, supplierBusinessDay, supplierUnavailableReason } from '../../../../server/src/shared/mistSupplierStatus';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
+import { businessNow } from '../runtime/businessClock';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useStableKeys } from './modules/useStableKeys';
 
@@ -25,21 +28,32 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
   const effectiveCanEditSuppliers = canEditSuppliers ?? (!session || session.hasPermission('suppliers:read'));
   const effectiveCanEditPrice = canEditPrice ?? (!session || session.hasPermission('procurement:write') || session.hasPermission('reports:admin'));
   const hasMaskedSaved = saved.some(c => Boolean(c.priceMasked));
-  const suppliers = (state?.market.suppliers || []).map(s => ({ value: s.id, label: s.name, preserveLabel: true }));
+  const day = supplierBusinessDay(businessNow());
+  const supplierBlocked = (s: NonNullable<MistState['market']>['suppliers'][number]) =>
+    Boolean((s.status ? supplierUnavailableReason(s, day) : '') || (state && relationHoldReason(state, { supplierId: s.id })));
+  const suppliersForRow = (currentSupplierId: string) => (state?.market.suppliers || [])
+    .filter(s => !supplierBlocked(s) || (Boolean(currentSupplierId) && s.id === currentSupplierId))
+    .map(s => ({ value: s.id, label: supplierBlocked(s) ? `${s.name}（${uiText('当前不可用')}）` : s.name, preserveLabel: true }));
   const products = (state?.market.products || []).filter(p => p.category === 'fabric' && p.status === 'active').map(p => ({ value: p.id, label: `${p.sku} · ${p.name}`, preserveLabel: true }));
   const patch = (i: number, value: Partial<FabricCandidateDraft>) => onChange(rows.map((r, n) => n === i ? { ...r, ...value } : r));
-  const priceText = (c: Pick<MistFabricCandidate, 'price' | 'currency' | 'priceMasked'>) => c.priceMasked ? uiText('已隐藏') : c.price ? `${c.price} ${c.currency}` : '—';
+  const priceText = (c: Pick<MistFabricCandidate, 'price' | 'currency' | 'priceMasked'>) => (!effectiveCanEditPrice || c.priceMasked) ? uiText('已隐藏') : c.price ? `${c.price} ${c.currency}` : '—';
+  const supplierText = (c: Pick<MistFabricCandidate, 'supplier' | 'supplierMasked'>) => (!effectiveCanEditSuppliers || c.supplierMasked) ? uiText('已隐藏') : c.supplier;
+  const canRfqFor = (r: MistFabricCandidate) => {
+    if (r.id !== confirmedId || !canOpenRfq || !effectiveCanEditSuppliers || r.supplierMasked || !r.supplierId) return false;
+    const target = state?.market.suppliers.find(s => s.id === r.supplierId);
+    return Boolean(target && !isServiceSupplier(target) && !supplierBlocked(target));
+  };
   const candidateTable = saved.length ? <DataTable ariaLabel={uiText('候选面料')} rows={saved} rowKey={r => r.id} density="compact" minWidth={820} columns={[
-    { key: 's', header: '供应商', render: r => canOpenSuppliers && !r.supplierMasked && Boolean(r.supplierId) ? <TextLink preserveLabel onClick={() => go('suppliers', r.supplierId)}>{r.supplier}</TextLink> : <span>{r.supplierMasked ? uiText('已隐藏') : r.supplier}</span> },
+    { key: 's', header: '供应商', render: r => canOpenSuppliers && effectiveCanEditSuppliers && !r.supplierMasked && Boolean(r.supplierId) ? <TextLink preserveLabel onClick={() => go('suppliers', r.supplierId)}>{r.supplier}</TextLink> : <span>{supplierText(r)}</span> },
     { key: 'a', header: '品号', render: r => r.productId && canOpenProducts ? <TextLink preserveLabel onClick={() => go('products', r.productId)}>{r.article}</TextLink> : <span>{r.article}</span> },
     { key: 'p', header: '价格', align: 'right', render: r => <span>{priceText(r)}</span> },
     { key: 'm', header: 'MOQ', render: r => <span>{r.moq || '—'}</span> },
     { key: 'l', header: '交期', render: r => <span>{r.leadDays || '—'}</span> },
     { key: 'c', header: '', render: r => r.id === confirmedId ? <Pill tone="ok">{uiText('已采用')}</Pill> : null },
     // 采购须挂订单条目，这里先发向该供应商的询价（索样 / 报价），中选后从订单发起采购。
-    { key: 'go', header: '', render: r => r.id === confirmedId && canOpenRfq && !r.supplierMasked && Boolean(r.supplierId) ? <Button size="sm" onClick={() => go('procurement', undefined, { section: 'rfq:' + r.supplierId })}>{uiText('向供应商询价')}</Button> : null },
+    { key: 'go', header: '', render: r => canRfqFor(r) ? <Button size="sm" onClick={() => go('procurement', undefined, { section: 'rfq:' + r.supplierId })}>{uiText('向供应商询价')}</Button> : null },
   ]} /> : null;
-  const chosenPicker = saved.length > 0 ? <div className="mist-row"><span className="mist-note">{uiText('确认采用')}</span><Select aria-label={uiText('确认采用的候选')} value={chosen} options={saved.map(c => ({ value: c.id, label: `${c.supplierMasked ? uiText('已隐藏') : c.supplier} · ${c.article}${c.priceMasked ? ` · ${uiText('已隐藏')}` : c.price ? ` · ${c.price} ${c.currency}` : ''}`, preserveLabel: true }))} onChange={e => onChoose(e.target.value)} /></div> : null;
+  const chosenPicker = saved.length > 0 ? <div className="mist-row"><span className="mist-note">{uiText('确认采用')}</span><Select aria-label={uiText('确认采用的候选')} value={chosen} options={saved.map(c => ({ value: c.id, label: `${supplierText(c)} · ${c.article}${!effectiveCanEditPrice || c.priceMasked ? ` · ${uiText('已隐藏')}` : c.price ? ` · ${c.price} ${c.currency}` : ''}`, preserveLabel: true }))} onChange={e => onChoose(e.target.value)} /></div> : null;
   if (readOnly) {
     return candidateTable;
   }
@@ -51,7 +65,7 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
     <div className="mist-row"><b>{uiText('候选面料')}</b><span className="mist-spacer" /><Button size="sm" onClick={() => onChange([...rows, blankFabricCandidate()])}>{uiText('添加候选')}</Button></div>
     {rows.map((r, i) => <div key={rowKeys.keys[i]} data-fabric-candidate-row={i} style={{ display: 'grid', gap: 10, padding: 12, borderRadius: 'var(--mist-r-md)', background: 'var(--mist-fill)', minWidth: 0 }}>
       <div data-fabric-candidate-grid="primary" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, alignItems: 'end', minWidth: 0 }}>
-        <Field label={uiText('供应商')}><Select aria-label={uiText('候选供应商')} value={r.supplierId} placeholder={uiText('供应商')} options={suppliers} onChange={e => patch(i, { supplierId: e.target.value })} /></Field>
+        <Field label={uiText('供应商')}><Select aria-label={uiText('候选供应商')} value={r.supplierId} placeholder={uiText('供应商')} options={suppliersForRow(r.supplierId)} onChange={e => patch(i, { supplierId: e.target.value })} /></Field>
         <Field label={uiText('品号')}><TextInput aria-label={uiText('品号')} placeholder={uiText('品号')} value={r.article} onChange={e => patch(i, { article: e.target.value })} /></Field>
         <Field label={uiText('面料档案')}><Select aria-label={uiText('面料档案')} value={r.productId || ''} options={[{ value: '', label: uiText('不关联档案') }, ...products]} onChange={e => patch(i, { productId: e.target.value || undefined })} /></Field>
       </div>

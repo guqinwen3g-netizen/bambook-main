@@ -15,6 +15,9 @@ import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { DevSampleModeChoice, DevStageChainEditor, emptyStagePlan } from './DevStageChain';
 import { devStageChainText, devStagePlanError, type DevStagePlan } from '../../../../server/src/shared/mistDevelopmentStages';
 import { stableJson } from '../../../../server/src/shared/stableJson';
+import { isServiceSupplier, productionSupplierUnavailableReason, supplierBusinessDay } from '../../../../server/src/shared/mistSupplierStatus';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
+import { businessNow } from '../runtime/businessClock';
 import { FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, SAMPLE_UNITS, sampleFormUnit, sampleUnitAllowsDecimal, sampleUnitsFor } from '../runtime/tradeOptions';
 
 export type NewRoundInput = { factories: string[]; requirements: string; fileIds: string[]; referenceVersionIds: string[]; targetDate: string; resampleFromVersionId?: string; factoryTasks?: FactoryTaskInput[]; stages?: DevStagePlan[] };
@@ -170,7 +173,30 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
   const toggle = (key: 'factories' | 'referenceVersionIds', value: string, checked: boolean) => setForm(previous => ({ ...previous, [key]: checked ? [...previous[key], value] : previous[key].filter(item => item !== value) }));
   const setTask = (task: FactoryTaskInput, patch: Partial<FactoryTaskInput>) => setEdited(previous => ({ ...previous, [task.factory]: { ...task, ...patch } }));
   const blocker = developmentRoundBlocker(state, dev), preview = previewRoundLabels(state, dev, form.stages?.length ? [form.stages[form.stages.length - 1].factoryId].filter(Boolean) : form.factories);
-  const stepError = (index: number) => blocker || newRoundError(input, dev, index, id => factoryLabel(state, id)), error = stepError(step), last = step === NEW_ROUND_STEPS.length - 1;
+  const unavailableSelected = (index: number) => {
+    if (index < 1) return null;
+    const selectedIds = [...new Set((form.stages ? form.stages.map(row => row.factoryId) : form.factories).filter(Boolean))];
+    if (!selectedIds.length) return null;
+    const suppliers = state.market?.suppliers || [];
+    const day = supplierBusinessDay(businessNow());
+    const unavailableNames: string[] = [];
+    for (const id of selectedIds) {
+      const opt = factoryOptions.find(o => o.id === id);
+      const sup = suppliers.find(s => s.id === id);
+      if (suppliers.length > 0) {
+        const supBlocked = !sup
+          || Boolean(sup.status ? productionSupplierUnavailableReason(sup, day) : (isServiceSupplier(sup) ? '服务商不能作为生产供应商' : ''))
+          || Boolean(relationHoldReason(state, { supplierId: sup.id }));
+        if (supBlocked || opt?.unavailable) {
+          unavailableNames.push(sup?.name || opt?.name || id);
+        }
+      } else if (opt?.unavailable && opt.name !== '供应商档案已不存在') {
+        unavailableNames.push(opt.name);
+      }
+    }
+    return unavailableNames.length ? `所选工厂已暂停、停用或冻结（${unavailableNames.join('、')}），请返回「参与工厂」更换` : null;
+  };
+  const stepError = (index: number) => blocker || unavailableSelected(index) || newRoundError(input, dev, index, id => factoryLabel(state, id)), error = stepError(step), last = step === NEW_ROUND_STEPS.length - 1;
   const reachable = (index: number) => index <= step || NEW_ROUND_STEPS.slice(0, index).every((_, previous) => !stepError(previous));
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const submit = () => {

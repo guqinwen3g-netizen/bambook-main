@@ -555,6 +555,7 @@ export function applyDocumentGeneration(root: MistState, command: DocumentGenera
     const s = root.fulfillment.shipments.find(x => x.id === p.shipmentId)!, order = PER_ORDER_TYPES.includes(p.type) ? root.orders.find(o => o.id === p.orderId) : undefined;
     const { version, draft } = nextNumber(root, s, p.type, order);
     if (!draft && root.fulfillment.documents.length >= 20000) fail('单据台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+    if (draft && ((draft as FulfillmentDocument & { generated?: GeneratedDocRecord[] }).generated?.length || 0) >= 100) fail('该单据草稿重新生成次数已达上限（最多 100 次），请直接下载已有文件或新建单据', 'LIMIT_EXCEEDED');
     const artifact = bound(root, snapshot, ctx);
     // A regenerated draft replaces its own earlier generated file; files uploaded by people stay attached.
     const generatedIds = new Set(((draft as FulfillmentDocument & { generated?: GeneratedDocRecord[] })?.generated || []).map(g => g.fileId));
@@ -572,18 +573,22 @@ export function applyDocumentGeneration(root: MistState, command: DocumentGenera
     return { id: row.id, documentId: row.id, fileId: artifact.file.id };
   }
   if (command.type === 'order.document.generate') {
-    const snapshot = prepareOrderDocumentSnapshot(root, command.payload, ctx), artifact = bound(root, snapshot, ctx);
+    const snapshot = prepareOrderDocumentSnapshot(root, command.payload, ctx);
     const order = root.orders.find(o => o.id === command.payload.orderId)! as MistOrder & { documents?: OrderDocumentRecord[] };
     const prior = (order.documents || []).filter(d => d.orderKind === command.payload.kind).at(-1);
     // 同内容再次生成只允许为未盖章的上一份补盖印章（见 mistSeals）。
     if (prior && (!(ctx as MistContext & { sealStamp?: unknown }).sealStamp || (prior as OrderDocumentRecord & { sealUseId?: string }).sealUseId) && generatedDocFingerprint(generatedDocContent(prior.snapshot)) === generatedDocFingerprint(generatedDocContent({ ...snapshot, number: prior.number }))) fail('订单内容未变化，可直接下载上一份' + ORDER_DOCUMENT_LABEL[command.payload.kind].zh, 'CONFLICT');
+    if ((order.documents?.length || 0) >= 100) fail('该订单单据记录已达上限（最多 100 份），请直接下载已有单据', 'LIMIT_EXCEEDED');
+    const artifact = bound(root, snapshot, ctx);
     order.documents = [...(order.documents || []), { ...structuredClone(artifact.record), orderKind: command.payload.kind, version: (order.documents || []).filter(d => d.orderKind === command.payload.kind).length + 1 }];
     event(root, ctx, 'order', order.id, `生成${ORDER_DOCUMENT_LABEL[command.payload.kind].zh} ${snapshot.number}`, [artifact.file.id]);
     return { id: order.id, fileId: artifact.file.id };
   }
   if (command.type === 'market.lookbook.document') {
-    const snapshot = prepareLookbookSnapshot(root, command.payload, ctx), artifact = bound(root, snapshot, ctx);
+    const snapshot = prepareLookbookSnapshot(root, command.payload, ctx);
     const book = root.market.lookbooks.find(b => b.id === command.payload.id)!;
+    if ((book.documents?.length || 0) >= 100) fail('该画册 PDF 生成记录已达上限（最多 100 份），请直接下载已有文件', 'LIMIT_EXCEEDED');
+    const artifact = bound(root, snapshot, ctx);
     book.documents = [...(book.documents || []), structuredClone(artifact.record)];
     book.currentDocumentId = artifact.record.id;
     book.fileIds = [...new Set([...book.fileIds, artifact.file.id])];

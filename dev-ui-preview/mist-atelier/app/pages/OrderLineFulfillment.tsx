@@ -4,7 +4,7 @@ import React from 'react';
 import {orderLocked} from './OrderTermination';
 import { Banner, Button, Facts, Mono, Pill, TextLink } from '../../../../components/mist';
 import { breakdownSummary, type OrderLineBreakdown } from '../../../../server/src/shared/mistOrderBreakdown';
-import { CLOSE_SETTLEMENT_HINT, approvedOverShip, closureLabel, lineToleranceStatus, overShipLabel, type ClosableLine, type OverShipRequest } from '../../../../server/src/shared/mistOrderClosure';
+import { CLOSE_SETTLEMENT_HINT, approvedOverShip, closureLabel, lineToleranceStatus, overShipLabel, pendingOverShip, type ClosableLine, type OverShipRequest } from '../../../../server/src/shared/mistOrderClosure';
 import { LineCloseDialog } from './OrderLineClose';
 import type { MistOrder, MistOrderLine, MistState } from '../../../../server/src/shared/mistWorkspace';
 import type { OrderGovernanceFields } from '../../../../server/src/shared/mistOrderGovernance';
@@ -130,7 +130,21 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
           : row.delivered ? '客户已签收' : row.arrival ? '已到港' : row.state === 'departed' ? '已出运' : row.state === 'ready' ? '待出运' : '准备中';
         return <div key={row.id} className="mist-row" style={{ gap: 8 }}>{canReadShipping ? <TextLink onClick={() => go('shipments', row.id)}><Mono>{row.code}</Mono></TextLink> : <Mono>{row.code}</Mono>}<span className="mist-muted">{uiText(stageText)} · {uiText(row.plannedDate || '计划日未定')}</span><span className="mist-spacer" /><span className="mist-num">{fmtQty(row.quantity)}</span></div>;
       })}</div>}
-      {onCloseLine&&!orderLocked(order)&&closure?.status!=='closed'&&closure?.status!=='pending'&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={order.governance?.status !== 'approved' || tolerance.open.length > 0 || wsLocked} title={tolerance.open.length ? ui`还有未离港出运：${tolerance.open.map(s => s.code).join(listSep)}` : wsLocked ? uiText('正在保存，请稍候') : undefined} onClick={() => { closeRevisionRef.current = workspaceRevision; setCloseFailed(false); setClosing(true); }}>{uiText("按实际完工结案")}</Button>{tolerance.open.length > 0 ? <span className="mist-note">{uiText('还有未离港出运')}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>}
+      {onCloseLine&&!orderLocked(order)&&closure?.status!=='closed'&&closure?.status!=='pending'&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&(() => {
+        const activePlans = (state.fulfillment?.shippingPlans || []).filter(p => p.state === 'planned' && p.lines?.some(l => l.lineId === line.id));
+        const closeBlocker = order.governance?.status !== 'approved'
+          ? uiText('订单主单尚未批准')
+          : order.governance?.changeDraft?.status === 'pending'
+            ? uiText('订单有待审批的变更，请先处理变更审批')
+            : pendingOverShip(line)
+              ? uiText('该条目有待审批的超量出运申请，请先处理超量审批后再结案')
+              : tolerance.open.length > 0
+                ? ui`还有未离港出运：${tolerance.open.map(s => s.code).join(listSep)}`
+                : activePlans.length > 0
+                  ? ui`还有活跃出运计划：${activePlans.map(p => p.code).join(listSep)}`
+                  : '';
+        return <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={!!closeBlocker || wsLocked} title={closeBlocker || (wsLocked ? uiText('正在保存，请稍候') : undefined)} onClick={() => { closeRevisionRef.current = workspaceRevision; setCloseFailed(false); setClosing(true); }}>{uiText("按实际完工结案")}</Button>{closeBlocker ? <span className="mist-note">{closeBlocker}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>;
+      })()}
       {(onCloseLine || (closing && (closeBusy || closeFailed))) && <LineCloseDialog open={closing} line={line} status={tolerance} canSubmit={Boolean(onCloseLine)} onClose={() => { if (closeBusyRef.current) return; closeRevisionRef.current = undefined; setCloseFailed(false); setClosing(false); }} onSubmit={async reason => {
         if (!onCloseLine) throw new Error('当前账号无条目结案权限');
         closeBusyRef.current = true;

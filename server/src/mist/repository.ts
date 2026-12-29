@@ -2560,6 +2560,7 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     || command.type === 'fulfillment.procurement.return.reverse'
     || command.type === 'fulfillment.procurement.confirm'
     || command.type === 'fulfillment.procurement.send'
+    || command.type === 'fulfillment.procurement.sendWarehouse'
     || command.type === 'fulfillment.materials.deliver'
   ) {
     const receiptId = typeof p.receiptId === 'string' ? p.receiptId : '';

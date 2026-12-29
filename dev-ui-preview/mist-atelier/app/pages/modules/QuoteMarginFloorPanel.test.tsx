@@ -17,7 +17,7 @@ let host: HTMLDivElement, root: Root | undefined, state: MistState;
 let seq = 0; const ctx: MistContext = { id: () => 'mf-' + (++seq), actorName: '总领导', now: '2026-10-14T02:00:00.000Z' };
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-10-14T04:00:00Z'));
-  state = createMistState(ctx, 'demo'); bridge.perms = new Set(['pricing:read', 'pricing:admin', 'quotations:write', 'quotations:read']);
+  state = createMistState(ctx, 'demo'); bridge.perms = new Set(['pricing:read', 'pricing:admin', 'quotations:write', 'quotations:read', 'sensitive:profit']);
   bridge.current = { state, run: vi.fn(async () => ({ result: { id: 'f1' } })), error: '', refresh: vi.fn(), loading: false, saving: false, pending: null, upload: vi.fn() };
 });
 afterEach(async () => { if (root) await act(async () => root!.unmount()); root = undefined; host?.remove(); vi.useRealTimers(); });

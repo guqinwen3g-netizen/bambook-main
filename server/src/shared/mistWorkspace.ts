@@ -624,8 +624,20 @@ function bindDevelopmentProduct(state:MistState, input:DevelopmentValues, draft:
   if(product.category!==developmentDomain(input))throw new MistCommandError('VALIDATION','来源产品与开发类别不符');
   input.sourceProductId=id;
 }
+const DEVELOPMENT_VALUE_KEYS = new Set<string>([
+  'domain', 'sampleForm', 'sampleUnit', 'targetCurrency', 'targetUnit', 'fabricRequirements',
+  'name', 'customer', 'style', 'season', 'category', 'kind', 'fabric', 'color', 'target',
+  'sizeBase', 'goal', 'factories', 'due', 'collaborators', 'sampleQuantity',
+  'sourceDevId', 'sourceVersionId', 'sourceProductId',
+  'initiator', 'requestType', 'requestNote', 'requester', 'requesterId', 'charged', 'stages',
+]);
 function values(input: DevelopmentValues, complete: boolean): DevelopmentValues {
-  const v = {...emptyValues(), ...input};
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new MistCommandError('VALIDATION', '开发资料格式无效');
+  const picked: Record<string, unknown> = {};
+  for (const key of DEVELOPMENT_VALUE_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(input, key)) picked[key] = (input as unknown as Record<string, unknown>)[key];
+  }
+  const v = {...emptyValues(), ...picked} as DevelopmentValues;
   if (v.initiator !== undefined && !['customer','internal'].includes(v.initiator)) throw new MistCommandError('VALIDATION','发起方无效');
   const explicitInitiator = v.initiator !== undefined, internal = developmentInitiator(v) === 'internal';
   if (explicitInitiator) v.initiator = developmentInitiator(v);
@@ -1183,7 +1195,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'development.update': {
       const dev=find(state.devs,p.devId,'开发案');
       assertDevOpen(dev);
-      if(p.patch?.domain!==undefined&&p.patch.domain!==developmentDomain(dev.values))throw new MistCommandError('PRECONDITION','已有开发案不能改变业务域，请另建案');
+      if(!p.patch||typeof p.patch!=='object'||Array.isArray(p.patch))throw new MistCommandError('VALIDATION','开发计划修改内容格式无效');
+      if(p.patch.domain!==undefined&&p.patch.domain!==developmentDomain(dev.values))throw new MistCommandError('PRECONDITION','已有开发案不能改变业务域，请另建案');
       const v=values({...dev.values,domain:developmentDomain(dev.values),...p.patch},true);
       if(developmentInitiator(v)!==developmentInitiator(dev.values))throw new MistCommandError('PRECONDITION','已立项开发案不能改变发起方，请另建案');
       const prevSourceProductId=(dev.values.sourceProductId||'').trim();
@@ -1275,9 +1288,15 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(state.fulfillment.samples.some(s=>s.source.kind==='version'&&s.source.versionId===v.id))throw new MistCommandError('PRECONDITION','已有入库实物不能覆盖，请创建新版本或在本版追加实物形态');
       if(v.returnedAt)throw new MistCommandError('PRECONDITION','本版已登记返样不能覆盖，请创建新版本或在本版追加实物形态');
       {const pending=devStagePendingHandovers(v);if(pending.length)throw new MistCommandError('PRECONDITION','请先登记前道交接：'+pending.map(i=>v.stages![i].factory+' → '+v.stages![i+1].factory).join('、'));}
-      if(developmentDomain(dev.values)==='fabric'){if(!validFabricSample(p.quantity,p.form||'',p.unit||''))throw new MistCommandError('VALIDATION','面料返样须明确形态、数量和单位：米样按米，剪片类按整数份');v.sampleForm=text(p.form,'实际形态');v.sampleUnit=text(p.unit,'实际单位');v.sampleLocation=text(p.location||'','实际位置',false);v.sampleColor=text(p.color||dev.values.color,'实际颜色',false);v.size='';}
-      else if(!Number.isInteger(p.quantity)||p.quantity<1||p.quantity>100)throw new MistCommandError('VALIDATION','成衣返样须为 1–100 的正整数件数');
-      v.sample=text(p.sample,'样品编号',true,120);v.sampleQuantity=positive(p.quantity,'返样数量');v.returnedAt=instant(p.returnedAt,context);
+      const isFabricDev=developmentDomain(dev.values)==='fabric';
+      let nextSampleForm:string|undefined,nextSampleUnit:string|undefined,nextSampleLocation:string|undefined,nextSampleColor:string|undefined;
+      if(isFabricDev){
+        if(!validFabricSample(p.quantity,p.form||'',p.unit||''))throw new MistCommandError('VALIDATION','面料返样须明确形态、数量和单位：米样按米，剪片类按整数份');
+        nextSampleForm=text(p.form,'实际形态');nextSampleUnit=text(p.unit,'实际单位');nextSampleLocation=text(p.location||'','实际位置',false);nextSampleColor=text(p.color||dev.values.color,'实际颜色',false);
+      }else if(!Number.isInteger(p.quantity)||p.quantity<1||p.quantity>100)throw new MistCommandError('VALIDATION','成衣返样须为 1–100 的正整数件数');
+      const nextSample=text(p.sample,'样品编号',true,120),nextSampleQuantity=positive(p.quantity,'返样数量'),nextReturnedAt=instant(p.returnedAt,context);
+      if(isFabricDev){v.sampleForm=nextSampleForm;v.sampleUnit=nextSampleUnit;v.sampleLocation=nextSampleLocation;v.sampleColor=nextSampleColor;v.size='';}
+      v.sample=nextSample;v.sampleQuantity=nextSampleQuantity;v.returnedAt=nextReturnedAt;
       applyFulfillmentCommand(state,{type:'fulfillment.samples.sync',payload:{}},context);ensureDevelopmentQcTasks(state,dev.id,v.id,context);updateDev(state,dev,context);event(state,context,'development',dev.id,'记录 '+v.label+' 返样');result={devId:dev.id,versionId:v.id};break;
     }
     case 'development.recordQc': {
@@ -1304,8 +1323,10 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         return{point:text(item.point,label+'部位',true,120),standard:measured(item.standard,label+'标准'),actual:measured(item.actual,label+'实测'),tolerance:measured(item.tolerance,label+'公差')};
       });
       if(p.qc.appearanceDefects!==undefined&&(!Number.isSafeInteger(p.qc.appearanceDefects)||p.qc.appearanceDefects<0))throw new MistCommandError('VALIDATION','外观缺陷数量须为非负整数');
+      const nextQc:MistQc={result:p.qc.result,reviewer:text(p.qc.reviewer,'评审人',true,120),reviewedAt:instant(p.qc.reviewedAt,context),report:text(p.qc.report,'报告编号',true,120),opinion:text(p.qc.opinion,'专业意见'),measurements:facts,...(developmentDomain(dev.values)==='fabric'?{fabricMeasurements:fabricFacts}:{}),...(p.qc.appearanceDefects===undefined?{}:{appearanceDefects:p.qc.appearanceDefects})};
+      if(v.qc&&(v.qcHistory?.length||0)>=100)throw new MistCommandError('LIMIT_EXCEEDED','该版本历次 QC 记录已达上限（最多 100 条），请开启新版本继续评审');
       if(v.qc)v.qcHistory=[...(v.qcHistory||[]),v.qc];
-      v.qc={result:p.qc.result,reviewer:text(p.qc.reviewer,'评审人',true,120),reviewedAt:instant(p.qc.reviewedAt,context),report:text(p.qc.report,'报告编号',true,120),opinion:text(p.qc.opinion,'专业意见'),measurements:facts,...(developmentDomain(dev.values)==='fabric'?{fabricMeasurements:fabricFacts}:{}),...(p.qc.appearanceDefects===undefined?{}:{appearanceDefects:p.qc.appearanceDefects})};
+      v.qc=nextQc;
       recordDevelopmentQcOnTasks(state,dev.id,v.id,v.qc,context);
       updateDev(state,dev,context);event(state,context,'development',dev.id,'记录 '+v.label+' QC评审',{view:'development/detail',id:dev.id,versionId:v.id},'qc',notificationOwners(state,'development',dev.id));result={devId:dev.id,versionId:v.id};break;
     }
@@ -1372,6 +1393,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(p.decision==='rework'){
         const work=developmentFactoryWorkBlocker(state,dev,v);if(work)throw new MistCommandError('PRECONDITION',work);
         if(developmentDomain(dev.values)==='fabric')throw new MistCommandError('VALIDATION','面料开发没有整改复检，请重新打样或放弃本版');
+        if((v.qcHistory?.length||0)>=100)throw new MistCommandError('LIMIT_EXCEEDED','该版本历次 QC 整改记录已达上限（最多 100 条），请重新打样或放弃本版');
         v.qcHistory=[...(v.qcHistory||[]),{...v.qc,decision}];v.qc=null;
       }else v.qcDecision=decision;
       updateDev(state,dev,context);
@@ -1433,6 +1455,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(!artifact||artifact.record.versionId!==v.id||artifact.record.snapshotFingerprint!==developmentNoticeFingerprint(snapshot)||developmentNoticeFingerprint(artifact.record.snapshot)!==artifact.record.snapshotFingerprint||artifact.record.contentFingerprint!==developmentNoticeFingerprint(developmentNoticeContent(state,dev,v))||artifact.record.fileId!==artifact.file.id)throw new MistCommandError('PRECONDITION','通知单须由服务端按当前工厂任务生成并归档');
       const record=artifact.record;
       if(state.versions.some(row=>row.notices?.some(n=>n.id===record.id||n.fileId===record.fileId))||state.files.some(f=>f.id===artifact.file.id))throw new MistCommandError('CONFLICT','通知单记录或文件已存在',409);
+      if((v.notices?.length||0)>=100)throw new MistCommandError('LIMIT_EXCEEDED','该版本试样通知单生成记录已达上限（最多 100 份），请直接下载已有通知单');
       state.files.push(structuredClone(artifact.file));v.notices=[...(v.notices||[]),structuredClone(record)];dev.updatedAt=context.now;
       event(state,context,'development',dev.id,'生成'+snapshot.title+' '+record.noticeNo+'（'+v.factory+'）',{view:'development/detail',id:dev.id,versionId:v.id},'general',notificationOwners(state,'development',dev.id));
       result={devId:dev.id,versionId:v.id,noticeId:record.id,fileId:record.fileId};break;
@@ -1618,7 +1641,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if (touchesCandidatePrice && context.can && !context.can('procurement:write') && !context.can('reports:admin')) {
         throw new MistCommandError('FORBIDDEN', '录入或修改候选面料采购价需要采购办理权限', 403);
       }
-      f.answer=text(p.answer,'答复',!candidates.length);f.fileIds=files(state,p.fileIds);if(p.candidates!==undefined)f.candidates=candidates;f.state='待发起人确认';f.tone='accent';f.sub=candidates.length?`${candidates.length} 个候选`:'已提交答复';
+      const nextAnswer=text(p.answer,'答复',!candidates.length),nextFileIds=files(state,p.fileIds);
+      f.answer=nextAnswer;f.fileIds=nextFileIds;if(p.candidates!==undefined)f.candidates=candidates;f.state='待发起人确认';f.tone='accent';f.sub=candidates.length?`${candidates.length} 个候选`:'已提交答复';
       event(state,context,'fabric',f.id,'提交寻样答复'+(candidates.length?`（${candidates.length} 个候选）`:''));result={id:f.id};break;
     }
     case 'fabric.confirm': {
@@ -1660,14 +1684,24 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if((p as Record<string,unknown>).owner!==undefined)throw new MistCommandError('VALIDATION','负责人须按账号选择');
       if(o.governance?.status==='pending'||o.governance?.changeDraft?.status==='pending')throw new MistCommandError('PRECONDITION','审批中的订单内容已锁定');
       if((p.due!==undefined&&p.due!==o.due||p.season!==undefined&&p.season!==o.season||p.orderDate!==undefined&&(normalizeOptionalOrderDate(p.orderDate,'下单日期')||'')!==(o.orderDate||''))&&(!o.governance||o.governance.status==='approved'))throw new MistCommandError('PRECONDITION','正式商业条款变更须保存变更草稿并重新审批');
-      if(p.due!==undefined)o.due=date(p.due);if(p.orderDate!==undefined){const nextOrderDate=normalizeOptionalOrderDate(p.orderDate,'下单日期');if(nextOrderDate)o.orderDate=nextOrderDate;else delete o.orderDate;}if(p.season!==undefined)o.season=text(p.season,'季节');let ownerText='';if(p.ownerId!==undefined&&p.ownerId!==o.ownerId){const next=resolveMember(context,p.ownerId,'订单负责人');ownerText=ownerChangeText('负责人',o.owner,next.name);o.owner=next.name;o.ownerId=next.id;}o.updatedAt=context.now;event(state,context,'order',o.id,ownerText?'更新订单 · '+ownerText:'更新订单',{view:'orders/detail',id:o.id},'general',notificationOwners(state,'order',o.id));result={orderId:o.id};break;
+      const nextDue=p.due!==undefined?date(p.due):undefined;
+      const hasOrderDate=p.orderDate!==undefined,nextOrderDate=hasOrderDate?normalizeOptionalOrderDate(p.orderDate,'下单日期'):undefined;
+      const nextSeason=p.season!==undefined?text(p.season,'季节'):undefined;
+      const nextOwner=p.ownerId!==undefined&&p.ownerId!==o.ownerId?resolveMember(context,p.ownerId,'订单负责人'):undefined;
+      if(nextDue!==undefined)o.due=nextDue;
+      if(hasOrderDate){if(nextOrderDate)o.orderDate=nextOrderDate;else delete o.orderDate;}
+      if(nextSeason!==undefined)o.season=nextSeason;
+      let ownerText='';
+      if(nextOwner){ownerText=ownerChangeText('负责人',o.owner,nextOwner.name);o.owner=nextOwner.name;o.ownerId=nextOwner.id;}
+      o.updatedAt=context.now;event(state,context,'order',o.id,ownerText?'更新订单 · '+ownerText:'更新订单',{view:'orders/detail',id:o.id},'general',notificationOwners(state,'order',o.id));result={orderId:o.id};break;
     }
     case 'order.checklist': {
       const o=assertMistOrderApproved(state,p.orderId), item=find(o.checklist,p.itemId,'准备事项');item.done=!!p.done;item.actor=context.actorName;item.at=context.now;o.updatedAt=context.now;result={orderId:o.id};break;
     }
     case 'order.handoff': {
       const o=assertMistOrderApproved(state,p.orderId);const readiness=o.checklist.filter(i=>['拟发范围确认','收货与贸易条款确认','收款条件核对'].includes(i.label));if(readiness.length!==3||!readiness.every(i=>i.done))throw new MistCommandError('PRECONDITION','请先核对拟发范围、收货贸易条款和收款条件');
-      if(!o.handoffAt){o.handoffAt=context.now;state.tasks.unshift({id:context.id(),title:'核对 '+o.code+' 出运交接',due:o.due,done:false,kind:'shipping',target:{view:'orders/detail',id:o.id},assigneeIds:[],permission:MIST_LOGISTICS_DUTY});event(state,context,'order',o.id,'交接后勤'+(p.note?'：'+text(p.note,'交接说明',false):''),{view:'orders/detail',id:o.id},'shipping',notificationOwners(state,'order',o.id));}
+      const handoffNote=p.note?text(p.note,'交接说明',false):'';
+      if(!o.handoffAt){o.handoffAt=context.now;state.tasks.unshift({id:context.id(),title:'核对 '+o.code+' 出运交接',due:o.due,done:false,kind:'shipping',target:{view:'orders/detail',id:o.id},assigneeIds:[],permission:MIST_LOGISTICS_DUTY});event(state,context,'order',o.id,'交接后勤'+(handoffNote?'：'+handoffNote:''),{view:'orders/detail',id:o.id},'shipping',notificationOwners(state,'order',o.id));}
       result={orderId:o.id};break;
     }
     case 'production.move': {
@@ -1888,6 +1922,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const amount=positive(p.amount,'扣费金额'),minor=mistMoneyMinor(amount),reason=text(p.reason,'扣费依据',true,500);
       if(minor>mistMoneyMinor(i.open))throw new MistCommandError('VALIDATION',`扣费 ${amount} 超出发票未收 ${i.open} ${i.currency}`);
       if(mistInvoiceBankChargeMinor(i)+minor>mistMoneyMinor(MIST_BANK_CHARGE_LIMIT))throw new MistCommandError('PRECONDITION',`单张发票累计银行扣费不超过 ${MIST_BANK_CHARGE_LIMIT} ${i.currency}；更大的短收请走贷项通知或索赔`);
+      if(minor<mistMoneyMinor(i.open)&&(i.bankCharges?.length||0)>=200)throw new MistCommandError('LIMIT_EXCEEDED','单张发票银行扣费记录已达上限（最多 200 条），请一次性结清剩余余额或联系管理员处理');
       const id=context.id();i.bankCharges=[...(i.bankCharges||[]),{id,receiptId:r.id,amount,currency:i.currency,reason,at:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{})}];
       recalculate(state);
       event(state,context,'invoice',i.id,`登记银行扣费 ${amount} ${i.currency}（${r.code||r.ref}）：${reason}`,{view:'invoices',id:i.id},'general',notificationOwners(state,'invoice',i.id));
@@ -1945,6 +1980,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         }
       }
       if(p.kind==='badDebt'&&!hasReceiptAllocation&&!state.crm?.followUps.some(f=>!f.voided&&f.link?.kind==='invoice'&&f.link.id===i.id&&f.collection))throw new MistCommandError('PRECONDITION','坏账核销前须有催收记录或已收部分款项');
+      if(minor<mistMoneyMinor(i.open)&&(i.writeoffs?.length||0)>=200)throw new MistCommandError('LIMIT_EXCEEDED','单张发票核销调整记录已达上限（最多 200 条），请一次性核销剩余余额或联系管理员处理');
       const id=context.id();i.writeoffs=[...(i.writeoffs||[]),{id,kind:p.kind,amount,currency:i.currency,reason,at:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{})}];
       recalculate(state);
       event(state,context,'invoice',i.id,`${WRITEOFF_LABEL[p.kind as MistInvoiceWriteoff["kind"]]} ${amount} ${i.currency}：${reason}`,{view:'invoices',id:i.id},'general',notificationOwners(state,'invoice',i.id));
@@ -2322,7 +2358,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(mine&&state.calendar.filter(e=>e.ownerId===mine).length>=MAX_PERSONAL_CALENDAR_PER_USER)throw new MistCommandError('LIMIT_EXCEEDED',`个人日程已达上限（最多 ${MAX_PERSONAL_CALENDAR_PER_USER} 条），请清理过期日程后再试`);
         if(state.calendar.length>=MAX_CALENDAR_EVENTS)throw new MistCommandError('LIMIT_EXCEEDED',`日程总数已达上限（最多 ${MAX_CALENDAR_EVENTS} 条），请联系管理员清理后再试`);
       }
-      state.calendar=state.calendar.filter(e=>e.id!==id);state.calendar.push({id,title:text(p.title,'日程'),date:day,time:p.time,note:text(p.note,'说明',false),...(nextTarget?{target:nextTarget}:{}),...(mine?{ownerId:mine,owner:mine===old?.ownerId?old.owner:context.actorName}:{}),...(participants?.length?{participants}:{}),...(remind?{remindMinutes:remind}:{}),...(repeat?{repeat:{every:repeat.every,until:repeat.until}}:{})});result={id};break;
+      const nextTitle=text(p.title,'日程'),nextNote=text(p.note,'说明',false);
+      state.calendar=state.calendar.filter(e=>e.id!==id);state.calendar.push({id,title:nextTitle,date:day,time:p.time,note:nextNote,...(nextTarget?{target:nextTarget}:{}),...(mine?{ownerId:mine,owner:mine===old?.ownerId?old.owner:context.actorName}:{}),...(participants?.length?{participants}:{}),...(remind?{remindMinutes:remind}:{}),...(repeat?{repeat:{every:repeat.every,until:repeat.until}}:{})});result={id};break;
     }
     case 'calendar.delete': {
       // mar59：删除日程（个人日程只能本人删）。派生的季节 / 展会日程不在 state.calendar 中，不能删。

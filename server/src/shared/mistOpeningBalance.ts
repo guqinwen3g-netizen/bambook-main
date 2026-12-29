@@ -69,6 +69,9 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
   const actorId: string = context.actorId?.trim() || fail('需要真实账号', 'FORBIDDEN');
   const today = platformBusinessDate(context.now);
   if (command.type === 'opening.receivable.import') {
+    if (typeof context.can === 'function' && !context.can('relations:read')) {
+      throw new MistCommandError('FORBIDDEN', '导入期初应收需要客户查看权限', 403);
+    }
     const created: string[] = [];
     const result = mistImportEach('openingReceivable', command.payload?.rows, (row: MistImportRow) => {
       const key = text(row, 'customer'), lower = key.toLowerCase();
@@ -122,6 +125,9 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
     return { id: invoice.id };
   }
   if (command.type === 'opening.payable.import') {
+    if (typeof context.can === 'function' && !context.can('suppliers:read')) {
+      throw new MistCommandError('FORBIDDEN', '导入期初应付需要供应商查看权限', 403);
+    }
     const root = state as MistState & { payables?: ReturnType<typeof createPayablesState>; market?: { suppliers: Array<{ id: string; code: string; name: string }> } };
     root.payables = root.payables || createPayablesState();
     const bills = root.payables.bills, suppliers = root.market?.suppliers || [], created: string[] = [];

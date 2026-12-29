@@ -12,6 +12,7 @@ import {View} from '../../../../types';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import {fabricQcFacts,type FabricFactDraft} from './fabricQcFacts';
 export {fabricQcFacts} from './fabricQcFacts';
+import {isServiceSupplier,productionSupplierUnavailableReason,supplierBusinessDay} from '../../../../server/src/shared/mistSupplierStatus';
 import {businessNow} from '../runtime/businessClock';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { DevStageChainCard } from './DevStageChain';
@@ -410,8 +411,11 @@ export function DevDetailPage(){
     const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current,usedRevision=dialogRevisionRef.current;
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope;
     busyRef.current=true;setBusy(true);setFailure('');
-    try{const supplier=state?.market.suppliers.find(item=>item.id===version.factoryId);
-      const receipt=await runWithRevision({type:'market.product.fromVersion',payload:{devId:dev.id,versionId:version.id,sku:input.sku,name:input.name,...(supplier?{supplierId:supplier.id}:{}),...(input.supplierCode?{supplierCode:input.supplierCode}:{})}},usedRevision);
+    try{const canReadSuppliers=qcSession?qcSession.hasPermission('suppliers:read'):true;
+      const supplier=state?.market?.suppliers?.find(item=>item.id===version.factoryId);
+      const supplierUnavailable=supplier?(supplier.status?productionSupplierUnavailableReason(supplier,supplierBusinessDay(businessNow())):(isServiceSupplier(supplier)?'服务商不能作为生产供应商':'')):'';
+      const canAttachSupplier=canReadSuppliers&&Boolean(supplier&&!supplierUnavailable);
+      const receipt=await runWithRevision({type:'market.product.fromVersion',payload:{devId:dev.id,versionId:version.id,sku:input.sku,name:input.name,...(canAttachSupplier&&supplier?{supplierId:supplier.id}:{}),...(canAttachSupplier&&input.supplierCode?{supplierCode:input.supplierCode}:{})}},usedRevision);
       if(isSameScope()){noteReceiptRevision(receipt,usedRevision);finish(`已从 ${version.label} 建立产品档案 ${input.sku}`);}}
     catch(cause){if(isSameScope())setFailure(cause instanceof Error?cause.message:'档案尚未建立，原内容已保留');}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
   };
@@ -538,7 +542,12 @@ export function DevDetailPage(){
   const sameForms=JSON.stringify([...(last?.samples||[]).map(sample=>sample.sampleId)].sort())===JSON.stringify([...confirmSampleIds].sort());
   const sameConfirmation=last&&sameForms&&last.result===form.result&&last.confirmer===form.confirmer&&last.organization===form.organization&&last.basis===form.basis&&last.originalText===form.originalText&&(()=>{const a=Date.parse(last.confirmedAt),b=parseBusinessInputMs(form.confirmedAt);return Number.isFinite(a)&&Number.isFinite(b)&&a===b;})();
   const measurements=version?.qc?.measurements||[],measureStats=measurements.reduce((counts,row)=>{const difference=Math.abs(row.actual-row.standard),epsilon=row.tolerance===0?0:Number.EPSILON*Math.max(1,row.actual,row.standard,row.tolerance)*4;return{within:counts.within+(difference<=row.tolerance+epsilon?1:0),attention:counts.attention+(difference>row.tolerance*.5+epsilon?1:0)};},{within:0,attention:0});
-  const links=developmentVersionLinks(state,version),productBlocker=productConversionBlocker(version);
+  const links=developmentVersionLinks(state,version),productBlocker=productConversionBlocker(version,dev);
+  const canReadProductSuppliers=qcSession?qcSession.hasPermission('suppliers:read'):true;
+  const versionProductSupplier=version?state?.market?.suppliers?.find(item=>item.id===version.factoryId):undefined;
+  const versionProductSupplierUnavailable=versionProductSupplier?(versionProductSupplier.status?productionSupplierUnavailableReason(versionProductSupplier,supplierBusinessDay(businessNow())):(isServiceSupplier(versionProductSupplier)?'服务商不能作为生产供应商':'')):'';
+  const canAttachProductSupplier=canReadProductSuppliers&&Boolean(versionProductSupplier&&!versionProductSupplierUnavailable);
+  const productSupplierNotice=!canReadProductSuppliers?'无供应商查看权限，建立档案时不关联供应商':versionProductSupplierUnavailable?`本版工厂当前不可用（${versionProductSupplierUnavailable}），建立档案时不自动关联供应商`:!versionProductSupplier&&version?.factoryId?'本版工厂档案不可见，建立档案时不自动关联供应商':undefined;
   const qcFailed=version?.qc?.result==='reject'&&!version.qcDecision,qcAllowsConfirm=!!version?.qc&&version.qc.result!=='reject'&&!version.qcDecision;
   const resampleRound=version?.qcDecision?.roundId?state?.rounds?.find(round=>round.id===version.qcDecision!.roundId):undefined;
   const roundBlocker=developmentRoundBlocker(state!,dev);
@@ -647,9 +656,9 @@ export function DevDetailPage(){
       {failure&&<Banner tone="bad" title={uiText("尚未保存")} preserveText>{uiText(failure)}</Banner>}
       <Field label={uiText(decision.kind==='rework'?'整改要求':'放弃原因')} required={decision.kind==='abandon'} full><TextArea disabled={writeLocked} value={decision.note} onChange={event=>setDecision(previous=>({...previous,note:event.target.value}))} placeholder={uiText(decision.kind==='rework'?'例如：袖长按 QC 意见改短 1cm':'例如：工厂工艺无法达到要求')} /></Field>
     </Dialog>
-    <ToProductDialog open={dialog==='product'} version={version} busy={busy} writeLocked={writeLocked} failure={failure} onClose={closeDialog} onSubmit={input=>void toProduct(input)} />
+    <ToProductDialog open={dialog==='product'} version={version} busy={busy} writeLocked={writeLocked} canSupplierCode={canAttachProductSupplier} supplierNotice={productSupplierNotice} failure={failure} onClose={closeDialog} onSubmit={input=>void toProduct(input)} />
     <RoundRequirementsDialog round={roundEdit} busy={busy} writeLocked={writeLocked} failure={roundEdit?failure:''} onClose={()=>{roundEditRevisionRef.current=undefined;setRoundEdit(null);}} onSubmit={value=>void saveRoundRequirements(value)}/>
-    {state&&<NewRoundDialog open={canWrite&&dialog==='round'} initial={roundInitial} state={state} dev={dev} busy={busy} writeLocked={writeLocked} canAddFactory={canAddFactory} failure={failure} factoryOptions={developmentFactoryOptions(state,dev.values.factories,fabricDomain?'fabric':'garment')} onClose={()=>{closeDialog();setRoundInitial(undefined);}} onAddFactory={()=>setFactoryDialog(true)} onSubmit={(input,releaseGuard)=>void createRound(input,releaseGuard)} onUpload={uploadRoundFiles}/>}
+    {state&&<NewRoundDialog open={canWrite&&dialog==='round'} initial={roundInitial} state={state} dev={dev} busy={busy} writeLocked={writeLocked} canAddFactory={canAddFactory} failure={failure} factoryOptions={developmentFactoryOptions(state,[...dev.values.factories,...(roundInitial?.factories||[]),...(roundInitial?.stages||[]).map(row=>row.factoryId)],fabricDomain?'fabric':'garment')} onClose={()=>{closeDialog();setRoundInitial(undefined);}} onAddFactory={()=>setFactoryDialog(true)} onSubmit={(input,releaseGuard)=>void createRound(input,releaseGuard)} onUpload={uploadRoundFiles}/>}
     <Dialog open={dialog==='revise'} onClose={closeGuardedDialog} title={ui`基于 ${version?.label||''} 发起新一版`} preserveTitle description={uiText("原版与其确认、报告继续保留。")} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeGuardedDialog}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={writeLocked||!note.trim()} onClick={()=>void act('revise')}>{uiText("建立新版本")}</Button></>}>{failure&&<Banner tone="bad" title={uiText("新版本尚未建立")} preserveText>{uiText(failure)}</Banner>}<Field label={uiText("本次修改要求")} required><TextArea disabled={writeLocked} value={note} onChange={event=>setNote(event.target.value)} /></Field></Dialog>
     <Dialog open={dialog==='minor'} onClose={closeGuardedDialog} title={ui`在 ${version?.label||''} 上记录小调整`} preserveTitle description={ui`生成 ${version?`${version.label}.${childMinors.length+1}`:''}：沿用 ${version?.label||''} 实物与 QC 结论，不登记新实物、不新建封样；需求方确认须对小版本单独记录。`} preserveDescription footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeGuardedDialog}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={writeLocked||!note.trim()} onClick={()=>void act('minor')}>{uiText("生成小版本")}</Button></>}>{failure&&dialog==='minor'&&<Banner tone="bad" title={uiText("未生成")} preserveText>{uiText(failure)}</Banner>}<Field label={uiText("改了什么")} required><TextArea disabled={writeLocked} value={note} onChange={event=>setNote(event.target.value)} placeholder={uiText("例如：领口改小 0.5cm")} /></Field></Dialog>
     <Dialog open={dialog==='archive'} onClose={()=>!busy&&closeDialog()} title={ui`将 ${version?.label||''} 留档？`} preserveTitle description={uiText("按当前版本记录保存成果，保留所依据的实物、报告和需求方决定。")} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeDialog}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={writeLocked} onClick={()=>void act('archive')}>{uiText("确认留档")}</Button></>}>{failure&&<Banner tone="bad" title={uiText("尚未留档")} preserveText>{uiText(failure)}</Banner>}</Dialog>

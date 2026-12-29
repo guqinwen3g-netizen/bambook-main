@@ -107,11 +107,21 @@ export const MAX_CRM_OPPORTUNITIES = 5000;
 const MAX_CRM_CALENDAR_EVENTS = 5000;
 
 /** Shared by manual follow-ups and imported lead history; historical overdue dates remain actionable. */
-export function scheduleCrmFollowUp(root: MistState, context: MistContext, input: { title: string; content: string; nextDate: string; target: import('./mistWorkspace').MistTarget }) {
-  if ((root.calendar || []).length >= MAX_CRM_CALENDAR_EVENTS) fail(`公司日程已达上限（${MAX_CRM_CALENDAR_EVENTS} 条），请先清理过期日程后再试`, 'LIMIT_EXCEEDED');
+export function scheduleCrmFollowUp(
+  root: MistState,
+  context: MistContext,
+  input: { title: string; content: string; nextDate: string; target: import('./mistWorkspace').MistTarget },
+  options?: { skipCalendarWhenFull?: boolean },
+) {
+  const calendarFull = (root.calendar || []).length >= MAX_CRM_CALENDAR_EVENTS;
+  if (calendarFull && !options?.skipCalendarWhenFull) {
+    fail(`公司日程已达上限（${MAX_CRM_CALENDAR_EVENTS} 条），请先清理过期日程后再试`, 'LIMIT_EXCEEDED');
+  }
   const id = context.id();
   root.tasks.unshift({ id, title: input.title, due: input.nextDate, done: false, kind: 'crm-follow-up', target: input.target, assigneeIds: context.actorId ? [context.actorId] : [] });
-  root.calendar.push({ id: context.id(), sourceTaskId: id, title: input.title, date: input.nextDate, time: '09:00', note: input.content.slice(0, 200), target: input.target, ...(context.actorId ? { ownerId: context.actorId, owner: context.actorName } : {}) });
+  if (!calendarFull) {
+    root.calendar.push({ id: context.id(), sourceTaskId: id, title: input.title, date: input.nextDate, time: '09:00', note: input.content.slice(0, 200), target: input.target, ...(context.actorId ? { ownerId: context.actorId, owner: context.actorName } : {}) });
+  }
   return id;
 }
 

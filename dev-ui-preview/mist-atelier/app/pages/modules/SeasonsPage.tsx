@@ -185,23 +185,43 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     submit: v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); return runWithLock({ type: 'market.show.save', payload: { id: x?.id, input: { name: String(v.name ?? ''), location: String(v.location ?? ''), seasonId: String(v.seasonId ?? ''), startDate: String(v.startDate ?? ''), endDate: String(v.endDate ?? ''), booth: String(v.booth ?? ''), attendees: String(v.attendees ?? ''), cost: String(v.cost ?? ''), currency: String(v.currency ?? '').toUpperCase(), status: String(v.status) as MarketShow['status'], note: String(v.note ?? ''), fileIds: x?.fileIds || [] } } }, snap); },
   }; };
   const leadSpec = (show: MarketShow, l?: MarketLead): ModuleEditorSpec => {
+    const archivedCustomerIds = new Set((state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
+    const selectableCustomers = (state?.customers || []).filter(c => c.id === l?.customerId || !archivedCustomerIds.has(c.id));
     const snap = revLock.capture();
     return {
     title: l ? `编辑线索 ${l.name}` : `录入 ${show.name} 线索`, submitLabel: '保存',
-    initialValues: l ? { name: l.name, company: l.company, email: l.email, phone: l.phone, demand: l.demand, followUpDate: l.followUpDate, estimatedValue: l.estimatedValue, currency: l.currency, note: l.note } : { name: '', company: '', email: '', phone: '', demand: '', followUpDate: '', estimatedValue: '0', currency: show.currency, note: '' },
+    initialValues: l ? { name: l.name, company: l.company, email: l.email, phone: l.phone, demand: l.demand, customerId: l.customerId || '', followUpDate: l.followUpDate, estimatedValue: l.estimatedValue, currency: l.currency, note: l.note } : { name: '', company: '', email: '', phone: '', demand: '', customerId: '', followUpDate: '', estimatedValue: '0', currency: show.currency, note: '' },
     fields: [{ key: 'name', label: '联系人', required: true }, { key: 'company', label: '公司', required: true }, { key: 'email', label: '邮箱' }, { key: 'phone', label: '电话' }, { key: 'demand', label: '采购需求', type: 'textarea', required: true },
+      { key: 'customerId', label: '关联现有客户', type: 'select', options: [{ value: '', label: '尚未关联' }, ...selectableCustomers.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] },
       { key: 'followUpDate', label: '下次跟进日期', type: 'date' }, { key: 'estimatedValue', label: '预计金额', required: true }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true, required: true }, { key: 'note', label: '跟进说明', type: 'textarea' }],
-    submit: v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); return runWithLock({ type: 'market.showLead.save', payload: { id: l?.id, input: { name: String(v.name ?? ''), company: String(v.company ?? ''), email: String(v.email ?? ''), phone: String(v.phone ?? ''), demand: String(v.demand ?? ''), customerId: l?.customerId || '', followUpDate: String(v.followUpDate ?? ''), estimatedValue: String(v.estimatedValue ?? ''), actualValue: l?.actualValue || '0', currency: String(v.currency ?? '').toUpperCase(), note: String(v.note ?? ''), source: 'show', parentId: show.id, fileIds: l?.fileIds || [] } } }, snap); },
+    submit: v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); return runWithLock({ type: 'market.showLead.save', payload: { id: l?.id, input: { name: String(v.name ?? ''), company: String(v.company ?? ''), email: String(v.email ?? ''), phone: String(v.phone ?? ''), demand: String(v.demand ?? ''), customerId: String(v.customerId ?? ''), followUpDate: String(v.followUpDate ?? ''), estimatedValue: String(v.estimatedValue ?? ''), actualValue: l?.actualValue || '0', currency: String(v.currency ?? '').toUpperCase(), note: String(v.note ?? ''), source: 'show', parentId: show.id, fileIds: l?.fileIds || [] } } }, snap); },
   }; };
   const convertSpec = (l: MarketLead): ModuleEditorSpec => {
-    const same = state?.customers.find(c => c.name.trim().toLowerCase() === l.company.trim().toLowerCase());
+    const archivedIds = new Set((state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
+    const activeCusts = (state?.customers || []).filter(c => !archivedIds.has(c.id));
+    const same = activeCusts.find(c => c.name.trim().toLowerCase() === l.company.trim().toLowerCase());
+    const archivedSame = !same ? (state?.customers || []).find(c => archivedIds.has(c.id) && c.name.trim().toLowerCase() === l.company.trim().toLowerCase()) : undefined;
+    const archivedLinked = Boolean(l.customerId && archivedIds.has(l.customerId));
+    const initialCustomerId = (l.customerId && activeCusts.some(c => c.id === l.customerId)) ? l.customerId : (same?.id || '');
+    const convertIssue = (v: Parameters<NonNullable<ModuleEditorSpec['issue']>>[0]) => {
+      const picked = String(v.customerId ?? '').trim();
+      if (!picked) {
+        if (archivedSame) return `已有同名已停用客户「${archivedSame.name}」，请先在关系档案恢复该客户或改选其他在用客户`;
+        if (archivedLinked) return '原关联客户已停用，请先编辑线索取消停用客户关联或改选其他在用客户';
+      }
+      return '';
+    };
     const snap = revLock.capture();
     return { title: `把 ${l.name} · ${l.company} 转入 CRM`, submitLabel: '转入 CRM', description: same ? `已有同名客户 ${same.name}，默认关联该客户，不重复建档。` : undefined,
-      initialValues: { customerId: same?.id || '', withOpportunity: true, title: `${l.company} · ${l.demand.slice(0, 24)}`, domain: /面料|米|码|fabric/i.test(l.demand) ? 'fabric' : 'garment', amount: l.estimatedValue || '0', currency: l.currency, expectedDate: Number.isFinite(dayNum(day)) ? new Date(dayNum(day) + 30 * 86400000).toISOString().slice(0, 10) : '' },
-      fields: [{ key: 'customerId', label: '客户', type: 'select', options: [...(same ? [] : [{ value: '', label: `新建客户：${l.company}` }]), ...(state?.customers || []).map(c => ({ value: c.id, label: `${c.name} · ${c.code}` }))] },
+      initialValues: { customerId: initialCustomerId, withOpportunity: true, title: `${l.company} · ${l.demand.slice(0, 24)}`, domain: /面料|米|码|fabric/i.test(l.demand) ? 'fabric' : 'garment', amount: l.estimatedValue || '0', currency: l.currency, expectedDate: Number.isFinite(dayNum(day)) ? new Date(dayNum(day) + 30 * 86400000).toISOString().slice(0, 10) : '' },
+      fields: [{ key: 'customerId', label: '客户', type: 'select', options: [...(same ? [] : [{ value: '', label: `新建客户：${l.company}` }]), ...activeCusts.map(c => ({ value: c.id, label: `${c.name} · ${c.code}` }))] },
         { key: 'withOpportunity', label: '同时建立商机', type: 'checkbox' }, { key: 'title', label: '商机名称' }, { key: 'domain', label: '业务板块', type: 'select', options: [{ value: 'garment', label: '成衣' }, { value: 'fabric', label: '面料' }] },
         { key: 'amount', label: '预计金额' }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true }, { key: 'expectedDate', label: '预计成交日', type: 'date' }],
-      submit: async v => { if (!sessionRef.current.hasPermission('relations:write') || !sessionRef.current.hasPermission('marketing:write')) throw new Error('当前账号没有线索转入 CRM 权限'); const opp = v.withOpportunity ? { title: String(v.title ?? '').trim(), domain: String(v.domain) as 'garment' | 'fabric', amount: String(v.amount ?? ''), currency: String(v.currency ?? '').toUpperCase(), expectedDate: String(v.expectedDate ?? '') } : null;
+      issue: convertIssue,
+      submit: async v => { if (!sessionRef.current.hasPermission('relations:write') || !sessionRef.current.hasPermission('marketing:write')) throw new Error('当前账号没有线索转入 CRM 权限');
+        const block = convertIssue(v);
+        if (block) throw new Error(block);
+        const opp = v.withOpportunity ? { title: String(v.title ?? '').trim(), domain: String(v.domain) as 'garment' | 'fabric', amount: String(v.amount ?? ''), currency: String(v.currency ?? '').toUpperCase(), expectedDate: String(v.expectedDate ?? '') } : null;
         if (opp && (!opp.title || !opp.expectedDate)) throw new Error('建立商机须填写商机名称与预计成交日');
         try {
           await runWithLock({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: String(v.customerId ?? '') || undefined, opportunity: opp } }, snap);

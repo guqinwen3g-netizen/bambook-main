@@ -342,10 +342,11 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
   const canWrite = draft.kind === 'lock' ? canLock : canVoucher;
   const accounts = state.bankAccounts || [];
   const isCnyAccount = (account?: MistBankAccount) => account?.currency.trim().toUpperCase() === 'CNY';
-  const lockMatches = (lockId: string, nextFrom?: MistBankAccount, nextTo?: MistBankAccount) => {
+  const lockMatches = (lockId: string, nextFrom?: MistBankAccount, nextTo?: MistBankAccount, settleDate?: string) => {
     if (!lockId) return true;
     const lock = (state.fxRecords || []).find(r => r.id === lockId && r.kind === 'lock' && !r.reversed);
     if (!lock) return false;
+    if (settleDate && lock.date > settleDate) return false;
     if (nextFrom && lock.currency !== nextFrom.currency) return false;
     if (nextTo && lock.localCurrency !== nextTo.currency) return false;
     return true;
@@ -388,7 +389,7 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
       const curTo = accounts.find(a => a.id === cur.toAccountId);
       const nextToId = nextFrom && curTo && curTo.currency === nextFrom.currency ? '' : cur.toAccountId;
       const nextTo = nextToId ? curTo : undefined;
-      const nextLockId = lockMatches(cur.lockId, nextFrom, nextTo) ? cur.lockId : '';
+      const nextLockId = lockMatches(cur.lockId, nextFrom, nextTo, cur.date) ? cur.lockId : '';
       const amt = cur.amount.trim();
       const matchesPrev = prevTotal > 0 && amountOk(amt) && Math.round(Number(amt) * 100) === prevTotal;
       return { ...cur, fromAccountId: nextAccountId, toAccountId: nextToId, lockId: nextLockId, ...(matchesPrev ? { amount: '' } : {}) };
@@ -402,7 +403,7 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
       const curFrom = accounts.find(a => a.id === cur.fromAccountId);
       const validToId = curFrom && nextTo && curFrom.currency === nextTo.currency ? '' : nextToId;
       const resolvedTo = validToId ? nextTo : undefined;
-      const nextLockId = lockMatches(cur.lockId, curFrom, resolvedTo) ? cur.lockId : '';
+      const nextLockId = lockMatches(cur.lockId, curFrom, resolvedTo, cur.date) ? cur.lockId : '';
       return { ...cur, toAccountId: validToId, lockId: nextLockId };
     });
   };
@@ -416,11 +417,28 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
   );
   const handleDateChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const nextDate = e.target.value;
-    if (form.kind !== 'settlement' || sellingCny) {
+    if (form.kind !== 'settlement') {
       setForm(cur => ({ ...cur, date: nextDate }));
       return;
     }
-    const eligible = eligibleReceiptIdsFor(form.fromAccountId, nextDate);
+    const curFrom = accounts.find(a => a.id === form.fromAccountId);
+    const curTo = accounts.find(a => a.id === form.toAccountId);
+    const nextFromId = curFrom && (!nextDate || !curFrom.openingDate || curFrom.openingDate <= nextDate) ? form.fromAccountId : '';
+    const nextToId = curTo && (!nextDate || !curTo.openingDate || curTo.openingDate <= nextDate) ? form.toAccountId : '';
+    const nextFrom = nextFromId ? curFrom : undefined;
+    const nextTo = nextToId ? curTo : undefined;
+    const nextLockId = lockMatches(form.lockId, nextFrom, nextTo, nextDate) ? form.lockId : '';
+    if (!nextFromId || isCnyAccount(nextFrom)) {
+      const prevTotal = linksTotalMinor(links);
+      if (Object.keys(links).length) setLinks({});
+      setForm(cur => {
+        const amt = cur.amount.trim();
+        const matchesPrev = prevTotal > 0 && amountOk(amt) && Math.round(Number(amt) * 100) === prevTotal;
+        return { ...cur, date: nextDate, fromAccountId: nextFromId, toAccountId: nextToId, lockId: nextLockId, ...(matchesPrev ? { amount: '' } : {}) };
+      });
+      return;
+    }
+    const eligible = eligibleReceiptIdsFor(nextFromId, nextDate);
     const nextLinks: Links = {};
     let removed = false;
     for (const [id, val] of Object.entries(links)) {
@@ -428,7 +446,7 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
       else if (val.trim()) removed = true;
     }
     if (!removed) {
-      setForm(cur => ({ ...cur, date: nextDate }));
+      setForm(cur => ({ ...cur, date: nextDate, fromAccountId: nextFromId, toAccountId: nextToId, lockId: nextLockId }));
       return;
     }
     const prevTotal = linksTotalMinor(links);
@@ -437,10 +455,10 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
     setForm(cur => {
       const amt = cur.amount.trim();
       const matchesPrev = prevTotal > 0 && amountOk(amt) && Math.round(Number(amt) * 100) === prevTotal;
-      return { ...cur, date: nextDate, ...(matchesPrev ? { amount: nextTotal > 0 ? (nextTotal / 100).toFixed(2) : '' } : {}) };
+      return { ...cur, date: nextDate, fromAccountId: nextFromId, toAccountId: nextToId, lockId: nextLockId, ...(matchesPrev ? { amount: nextTotal > 0 ? (nextTotal / 100).toFixed(2) : '' } : {}) };
     });
   };
-  const locks = (state.fxRecords || []).filter(r => r.kind === 'lock' && !r.reversed && (!from || r.currency === from.currency) && (!to || r.localCurrency === to.currency)).map(r => ({ r, left: mistFxLockUsage(state, r.id).remaining })).filter(x => x.left > 0);
+  const locks = (state.fxRecords || []).filter(r => r.kind === 'lock' && !r.reversed && (!form.date || r.date <= form.date) && (!from || r.currency === from.currency) && (!to || r.localCurrency === to.currency)).map(r => ({ r, left: mistFxLockUsage(state, r.id).remaining })).filter(x => x.left > 0);
   const derivedRate = (amount: string, localAmount: string): string => {
     if (!amountOk(amount) || !amountOk(localAmount)) return '';
     try {
@@ -455,6 +473,8 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
     if (!form.ref.trim()) return setLocal(settle ? '请填写银行水单号。' : '请填写锁汇合同号。');
     if (settle) {
       if (!from || !to) return setLocal('请选择卖出账户和入账账户。');
+      if (form.date && from.openingDate && form.date < from.openingDate) return setLocal('卖出账户开户日期晚于结汇日期，请更换账户或核对日期。');
+      if (form.date && to.openingDate && form.date < to.openingDate) return setLocal('入账账户开户日期晚于结汇日期，请更换账户或核对日期。');
       if (from.currency === to.currency) return setLocal('卖出账户与入账账户须为不同币种。');
       if (!amountOk(form.localAmount)) return setLocal(sellingCny || toForeign ? '入账金额请按银行水单填写。' : '入账本币金额请按银行水单填写。');
       const eligibleIds = sellingCny ? new Set<string>() : eligibleReceiptIdsFor(from.id, form.date);
@@ -462,7 +482,7 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
       for (const [id, val] of Object.entries(links)) if (eligibleIds.has(id)) visibleLinks[id] = val;
       const { rows, error } = sellingCny ? { rows: [], error: undefined } : linkRows(visibleLinks); if (error) return setLocal(error);
       if (linkTotalMinor(rows) > Math.round(Number(form.amount) * 100)) return setLocal('对应到账的分配合计不能超过卖出原币金额。');
-      const validLockId = lockMatches(form.lockId, from, to) ? form.lockId : '';
+      const validLockId = lockMatches(form.lockId, from, to, form.date) ? form.lockId : '';
       setLocal('');
       unsaved.release();
       void execute(
@@ -472,18 +492,21 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
       );
       return;
     }
+    const cur = form.currency.trim().toUpperCase(), localCur = form.localCurrency.trim().toUpperCase();
     if (!form.bankName.trim()) return setLocal('请填写锁汇银行。');
+    if (!cur || !localCur || cur === localCur) return setLocal('原币币种与本币币种不能相同。');
     if (!/^\d{1,6}(\.\d{1,6})?$/.test(form.rate.trim()) || !(Number(form.rate) > 0)) return setLocal('锁定汇率请按合同填写，最多 6 位小数。');
     if (!form.settleBy) return setLocal('请填写交割截止日。');
+    if (form.date && form.settleBy < form.date) return setLocal('交割截止日不能早于锁汇日期。');
     setLocal('');
     unsaved.release();
     void execute(
-      { type: 'finance.fx.lock', payload: { date: form.date, bankName: form.bankName, currency: form.currency.trim().toUpperCase(), amount: Number(form.amount), rate: form.rate.trim(), localCurrency: form.localCurrency.trim().toUpperCase(), settleBy: form.settleBy, ref: form.ref, note: form.note } },
+      { type: 'finance.fx.lock', payload: { date: form.date, bankName: form.bankName, currency: cur, amount: Number(form.amount), rate: form.rate.trim(), localCurrency: localCur, settleBy: form.settleBy, ref: form.ref, note: form.note } },
       () => { toast('锁汇已登记'); onClose(); },
       () => { unsaved.restore(); },
     );
   };
-  const message = local || failure, accountOptions = (pick: (a: MistBankAccount) => boolean) => [{ value: '', label: '请选择账户' }, ...accounts.filter(a => !a.closed && pick(a)).map(a => ({ value: a.id, label: `${a.code} · ${a.currency} · ${accountLabel(a)}`, preserveLabel: true }))];
+  const message = local || failure, accountOptions = (pick: (a: MistBankAccount) => boolean) => [{ value: '', label: '请选择账户' }, ...accounts.filter(a => !a.closed && (!form.date || !a.openingDate || a.openingDate <= form.date) && pick(a)).map(a => ({ value: a.id, label: `${a.code} · ${a.currency} · ${accountLabel(a)}`, preserveLabel: true }))];
   const sellAmountLabel = sellingCny
     ? (from ? ui`卖出金额（${from.currency}）` : uiText('卖出金额'))
     : (from ? ui`卖出原币金额（${from.currency}）` : uiText('卖出原币金额'));

@@ -368,8 +368,13 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     );
     store.value.state = res.state;
 
-    // 1. 有 pricing:read 权限：可见内部核价折叠卡，展开后可见内部工费与原料单价
+    // 1. 仅 pricing:read 但缺 sensitive:cost / sensitive:profit 时，同样不暴露内部面料核价依据（Wave BL1）
     store.permissions = ['quotations:read', 'pricing:read'];
+    renderQuotation('quote-1');
+    expect(host.querySelector('[data-quotation-fabric-cost-basis]')).toBeNull();
+
+    // 2. 有 pricing:read + sensitive:cost + sensitive:profit 权限：可见内部核价折叠卡，展开后可见内部工费与原料单价
+    store.permissions = ['quotations:read', 'pricing:read', 'sensitive:cost', 'sensitive:profit'];
     renderQuotation('quote-1');
     const basisBlock = host.querySelector('[data-quotation-fabric-cost-basis]');
     expect(basisBlock).toBeTruthy();

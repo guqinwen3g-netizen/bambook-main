@@ -903,6 +903,46 @@ export function maskSharedMailStructuredForActor(value: string, actor: TokenPayl
   }
   return out;
 }
+export function sanitizeQuotationFeedbackInputProfit(input: any) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
+  const out: any = { ...input };
+  for (const key of ['evidence', 'reasonDetail', 'requestedTerms', 'correctionReason', 'nextAction'] as const) {
+    if (typeof out[key] === 'string' && out[key]) out[key] = maskQuotationProfitText(out[key]);
+  }
+  if (Array.isArray(out.lines)) {
+    out.lines = out.lines.map((fbLine: any) =>
+      fbLine && typeof fbLine === 'object' && typeof fbLine.conditions === 'string' && fbLine.conditions
+        ? { ...fbLine, conditions: maskQuotationProfitText(fbLine.conditions) }
+        : fbLine,
+    );
+  }
+  return out;
+}
+export function sanitizeFabricReviewReasonForMask(reason: string): string {
+  if (typeof reason !== 'string' || !reason) return reason;
+  return maskFabricCostText(sanitizeFabricReviewReason(reason));
+}
+export function sanitizeApprovalFabricDetails<T extends { details?: Array<{ label: string; value: string }> }>(approval: T): T {
+  if (!approval || typeof approval !== 'object' || Array.isArray(approval) || !Array.isArray(approval.details)) return approval;
+  return {
+    ...approval,
+    details: approval.details.map(d => {
+      if (d.label === '需人工复核' && typeof d.value === 'string') {
+        const matched = /^(第 \d+ 行 · [^：]+：)([\s\S]+)$/.exec(d.value);
+        return {
+          ...d,
+          value: matched
+            ? matched[1] + matched[2].split('；').map(sanitizeFabricReviewReasonForMask).join('；')
+            : d.value.split('；').map(sanitizeFabricReviewReasonForMask).join('；'),
+        };
+      }
+      if (d.label.startsWith('定价试算') && typeof d.value === 'string') {
+        return { ...d, value: sanitizePricingTrialFabricDetail(d.value) };
+      }
+      return d;
+    }),
+  };
+}
 export function isSensitiveMarginApprovalDetail(detail: any): boolean {
   const label = typeof detail?.label === 'string' ? detail.label : '';
   return (
@@ -992,7 +1032,7 @@ const sanitizePricingTrialFabricDetail = (value: string): string => {
     }
     if (part.startsWith('需人工复核：')) {
       section = 'review';
-      out.push('需人工复核：' + sanitizeFabricReviewReason(part.slice('需人工复核：'.length)));
+      out.push('需人工复核：' + sanitizeFabricReviewReasonForMask(part.slice('需人工复核：'.length)));
       continue;
     }
     if (section === 'basis' || section === 'deviation') {
@@ -1000,7 +1040,7 @@ const sanitizePricingTrialFabricDetail = (value: string): string => {
       continue;
     }
     if (section === 'review') {
-      out.push(sanitizeFabricReviewReason(part));
+      out.push(sanitizeFabricReviewReasonForMask(part));
       continue;
     }
     out.push(part);
@@ -1176,30 +1216,15 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
       details = details
         .filter(d => !isSensitiveMarginApprovalDetail(d))
         .map(d => {
-          let value = typeof d.value === 'string' ? maskProfitAndTrialCost(d.value) : d.value;
-          if (d.label === '需人工复核' && typeof value === 'string' && !canReadFabricCost(actor)) {
-            value = value.replace(/^(第 \d+ 行 · [^：]+：)(.+)$/, (_, prefix: string, body: string) =>
-              prefix + body.split('；').map(sanitizeFabricReviewReason).join('；'));
-          } else if (d.label.startsWith('定价试算') && typeof value === 'string' && !canReadFabricCost(actor)) {
-            value = sanitizePricingTrialFabricDetail(value);
-          }
+          const value = typeof d.value === 'string' ? maskProfitAndTrialCost(d.value) : d.value;
           return { ...d, value };
         });
+      if (!canReadFabricCost(actor)) {
+        details = sanitizeApprovalFabricDetails({ details }).details!;
+      }
       if (decision?.note) decision.note = maskProfitAndTrialCost(decision.note);
     } else if (!canReadFabricCost(actor)) {
-      details = details.map(d => {
-        if (d.label === '需人工复核' && typeof d.value === 'string') {
-          return {
-            ...d,
-            value: d.value.replace(/^(第 \d+ 行 · [^：]+：)(.+)$/, (_, prefix: string, body: string) =>
-              prefix + body.split('；').map(sanitizeFabricReviewReason).join('；')),
-          };
-        }
-        if (d.label.startsWith('定价试算') && typeof d.value === 'string') {
-          return { ...d, value: sanitizePricingTrialFabricDetail(d.value) };
-        }
-        return d;
-      });
+      details = sanitizeApprovalFabricDetails({ details }).details!;
     }
   } else if (task.kind === 'payment') {
     const rawReq = rawState.payables?.requests?.find(r => r.id === task.entityId);
@@ -1540,7 +1565,7 @@ const FABRIC_COST_TEXT_RE = /(?:(?:工费|加工费|织造费|染整费|整理�
 function maskExplicitFabricCostText(text: string): string {
   return maskFabricCostStandardText(text.replace(FABRIC_COST_TEXT_RE, '[保密核价已隐藏]'));
 }
-function maskFabricCostText(text: string): string {
+export function maskFabricCostText(text: string): string {
   return maskQuotationCostText(text.replace(FABRIC_COST_TEXT_RE, '[保密核价已隐藏]'));
 }
 const FABRIC_COST_STRICT_DROP_KEYS = new Set([
@@ -4009,21 +4034,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         }
         return copy as T;
       };
-      const sanitizeFeedbackInputProfit = (input: any) => {
-        if (!input || typeof input !== 'object' || Array.isArray(input)) return input;
-        const out: any = { ...input };
-        for (const key of ['evidence', 'reasonDetail', 'requestedTerms', 'correctionReason', 'nextAction'] as const) {
-          if (typeof out[key] === 'string' && out[key]) out[key] = maskQuotationProfitText(out[key]);
-        }
-        if (Array.isArray(out.lines)) {
-          out.lines = out.lines.map((fbLine: any) =>
-            fbLine && typeof fbLine === 'object' && typeof fbLine.conditions === 'string' && fbLine.conditions
-              ? { ...fbLine, conditions: maskQuotationProfitText(fbLine.conditions) }
-              : fbLine,
-          );
-        }
-        return out;
-      };
+      const sanitizeFeedbackInputProfit = sanitizeQuotationFeedbackInputProfit;
       const sanitizeHistoryEvidenceProfit = (ev: any) => {
         if (!ev || typeof ev !== 'object' || Array.isArray(ev)) return ev;
         const out: any = { ...ev };
@@ -4348,7 +4359,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                       ? compositions.map(({ overridePricePerKg: _o, ...cr }) => cr)
                       : [],
                     ...(Array.isArray(customSpecialAddons)
-                      ? { customSpecialAddons: customSpecialAddons.map(a => ({ name: a.name, feePerMeter: 0 })) }
+                      ? { customSpecialAddons: customSpecialAddons.map(a => ({ name: typeof a.name === 'string' ? maskFabricCostText(a.name) : a.name, feePerMeter: 0 })) }
                       : {}),
                   };
                 })()
@@ -4385,7 +4396,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                   matchedYarnTier: { inputYarnCount: 0, matchedYarnCount: 0, exactMatch: true, cappedAtMax: false, tierKind: 'high' as const, fee: 0 },
                   notices: [],
                   needsManualReview: Boolean(res.needsManualReview),
-                  reviewReasons: Array.isArray(res.reviewReasons) ? res.reviewReasons.map(sanitizeFabricReviewReason) : [],
+                  reviewReasons: Array.isArray(res.reviewReasons) ? res.reviewReasons.map(sanitizeFabricReviewReasonForMask) : [],
                   ...(canSeeSupplierQuote && res.quoteComparison !== undefined ? { quoteComparison: res.quoteComparison } : {}),
                   costBreakdownMasked: true,
                 }
@@ -4432,25 +4443,6 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       ));
     }
     if (next.market?.quotations?.length) {
-      const sanitizeApprovalFabricDetails = <T extends { details?: Array<{ label: string; value: string }> }>(approval: T): T => {
-        if (!Array.isArray(approval.details)) return approval;
-        return {
-          ...approval,
-          details: approval.details.map(d => {
-            if (d.label === '需人工复核' && typeof d.value === 'string') {
-              return {
-                ...d,
-                value: d.value.replace(/^(第 \d+ 行 · [^：]+：)(.+)$/, (_, prefix: string, body: string) =>
-                  prefix + body.split('；').map(sanitizeFabricReviewReason).join('；')),
-              };
-            }
-            if (d.label.startsWith('定价试算') && typeof d.value === 'string') {
-              return { ...d, value: sanitizePricingTrialFabricDetail(d.value) };
-            }
-            return d;
-          }),
-        };
-      };
       next.market = {
         ...next.market,
         quotations: next.market.quotations.map(q => ({

@@ -846,7 +846,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const missingIssuer = !state.settings.companyProfile?.legalName;
   const formalDocReason = docBase || quotationFormalDocumentBlocker(q, needsApproval) || false;
   const documents = quotationDocuments(q);
-  const reviseReason = writeReason || (customerArchived ? '客户已停用，请先恢复客户档案' : next ? `已有新版本 ${next.code}，请在最新版本上修改` : started && !pending.length ? '条目已全部处理，不再出新版本' : false);
+  const reviseReason = writeReason || customerBlockedReason || (next ? `已有新版本 ${next.code}，请在最新版本上修改` : started && !pending.length ? '条目已全部处理，不再出新版本' : false);
   const banner: { tone: Tone; title: string; text?: string } =
     stage === 'pending' ? { tone: 'warn', title: '待业务审批' }
     : stage === 'draft' ? (q.approval?.status === 'rejected' ? { tone: 'bad', title: '审批已退回', text: q.approval.note }
@@ -911,17 +911,19 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
         {specItems.length > 0 && <small className="mist-muted" data-quote-specs>{specItems.map((it, k) => <span key={it.label}>{uiText(k ? ' · ' : '')}{uiText(it.label)} <span className={it.missing ? 'mist-tone-warn' : undefined}>{it.value}</span></span>)}</small>}
         {(q.status === 'Accepted' || q.convertedOrderId) && (() => { const c = quoteLineConversionStatus(q, l, state.orders); return <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-line-conversion={c.state}><Pill tone={c.state === 'converted' ? 'ok' : c.state === 'skipped' ? 'neutral' : 'accent'}>{uiText(c.state === 'converted' ? '已转' : c.state === 'skipped' ? '不再转' : '未转')}</Pill><small className="mist-muted">{c.state === 'converted' ? `${ui`订单 ${c.orderCode || uiText('不可用')}`}${c.legacy ? ` · ${uiText('历史整单转单')}` : ''}` : c.state === 'skipped' ? `${quoteLineConversionText(c).slice(4)} · ${c.by} ${shortWhen(c.at)}` : uiText('尚未转单')}</small>{c.state === 'converted' && canOpenOrders && <Button variant="quiet" onClick={() => onOpen('orders/detail', c.orderId)}>{uiText("打开订单")}</Button>}</div>; })()}
         {moq.state !== 'none' && moq.state !== 'met' && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-quote-moq={moq.state}>{moq.state === 'below' && <Pill tone="warn">{uiText("低于 MOQ")}</Pill>}<small className="mist-muted">{moq.text}</small></div>}
-        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><span className="mist-num">{formatQtyUnit(l.qty, l.unit)} × {l.price} = {q.currency} {formatDisplayAmount(l.amount)}</span><span className="mist-spacer" />{lineBelowMarginFloor(l) && <span data-margin-floor-breach><Pill tone="warn">{ui`低于最低毛利率 ${l.marginFloor!.minMarginPercent}%（V${l.marginFloor!.version}）`}</Pill></span>}{l.costMasked || !session.hasPermission('sensitive:profit') ? <span className="mist-muted">{uiText("已隐藏")}</span> : m === null ? <span className="mist-muted">{uiText("成本待核")}</span> : <span className={Number(m) < 0 ? 'mist-tone-bad mist-num' : 'mist-num mist-muted'}>{uiText("毛利 ")}{m}%</span>}</div>
+        <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><span className="mist-num">{formatQtyUnit(l.qty, l.unit)} × {l.price} = {q.currency} {formatDisplayAmount(l.amount)}</span><span className="mist-spacer" />{session.hasPermission('sensitive:profit') && !l.costMasked && lineBelowMarginFloor(l) && <span data-margin-floor-breach><Pill tone="warn">{ui`低于最低毛利率 ${l.marginFloor!.minMarginPercent}%（V${l.marginFloor!.version}）`}</Pill></span>}{l.costMasked || !session.hasPermission('sensitive:profit') ? <span className="mist-muted">{uiText("已隐藏")}</span> : m === null ? <span className="mist-muted">{uiText("成本待核")}</span> : <span className={Number(m) < 0 ? 'mist-tone-bad mist-num' : 'mist-num mist-muted'}>{uiText("毛利 ")}{m}%</span>}</div>
       </div>; })}</div>
     </DetailBlock>
     {!!q.costingSnapshots?.length&&<DetailBlock title={uiText("核算历史")}><div className="mist-row" style={{ alignItems: 'center', gap: 12, flexWrap: 'wrap' }}><span>{q.costingSnapshots.length} {uiText("份")}</span><Button onClick={()=>onOpen('quotations',q.id,{section:'cost-history'})}>{uiText("查看全部核算历史")}</Button></div></DetailBlock>}
-    {session.hasPermission('pricing:read') && (() => {
+    {session.hasPermission('pricing:read') && (session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin')) && session.hasPermission('sensitive:profit') && (() => {
       const pricingRows = state.platform?.pricing || [];
       const fabricSnapshots = state.platform?.fabricCostSnapshots || [];
       const linkedItems = q.lines.flatMap(l => {
+        if (l.costMasked) return [];
         const trial = (l.pricingTrialId ? pricingRows.find(r => r.id === l.pricingTrialId) : undefined)
           || pricingRows.find(r => r.quotationId === q.id && r.lineId === l.id && !!r.fabricCostSnapshotId);
-        const snap = trial?.fabricCostSnapshotId ? fabricSnapshots.find(s => s.id === trial.fabricCostSnapshotId) : undefined;
+        if (!trial || trial.costMasked || trial.profitMasked) return [];
+        const snap = trial.fabricCostSnapshotId ? fabricSnapshots.find(s => s.id === trial.fabricCostSnapshotId) : undefined;
         return snap ? [{ line: l, snapshot: snap }] : [];
       });
       if (!linkedItems.length) return null;

@@ -218,7 +218,11 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
   const moqHint = (l: QuoteDraftLine) => { const r = quoteMoqStatus(familyOf(l), l); return r.state === 'below' || r.state === 'unitMismatch' ? r.text : ''; };
   const amount = (l: QuoteDraftLine) => { try { return marketLineAmount(l.qty, l.price); } catch { return '—'; } };
   const total = () => { try { return marketSum(lines.map(l => marketLineAmount(l.qty, l.price))); } catch { return '—'; } };
-  const held = w.state && header.customerId && relationHoldReason(w.state, { customerId: header.customerId }) ? '客户往来已冻结' : '';
+  const customerChanged = !existing || existing.customerId !== header.customerId;
+  const customerArchived = Boolean(customerChanged && w.state && header.customerId && (w.state.market?.relations || []).some(r => r.customerId === header.customerId && r.status === 'archived'));
+  const held = customerChanged && w.state && header.customerId
+    ? (customerArchived ? '客户已停用，请先恢复客户档案' : relationHoldReason(w.state, { customerId: header.customerId }) ? '客户往来已冻结' : '')
+    : '';
   const validate = () => {
     if (held) throw new Error(held);
     if (step === 0 && (!header.customerId || !header.validUntil || !splitIncoterm(header.deliveryTerms).code || !header.paymentTerms.trim())) throw new Error('请填写客户、有效期、贸易术语与付款条件');

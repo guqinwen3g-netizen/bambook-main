@@ -218,11 +218,13 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
       const v = command.payload, { claim, row } = recoveryOf(claims, v.id); active(claim); const byId = actor(c);
       if (row.state !== 'Negotiating') fail('只有协商中的追偿可以记录工厂同意结果');
       const agreed = amount(v.agreed, '工厂同意承担的金额');
+      const method = enumOf(v.method, CLAIM_RECOVERY_METHODS, '补偿方式');
+      const agreedNote = text(v.note, '工厂确认依据（邮件 / 签字等）');
       if (mistMoneyMinor(agreed) < mistMoneyMinor(row.requested)) {
         if (!c.can?.('aftersales:approve')) throw new MistCommandError('FORBIDDEN', '减免工厂追偿金额须由具备售后审批权限的负责人确认', 403);
         if (byId === row.createdById) throw new MistCommandError('FORBIDDEN', '提出追偿的人不能自行减免追偿金额，请由负责人确认', 403);
       }
-      row.agreed = agreed; row.method = enumOf(v.method, CLAIM_RECOVERY_METHODS, '补偿方式'); row.agreedNote = text(v.note, '工厂确认依据（邮件 / 签字等）'); row.state = 'Agreed';
+      row.agreed = agreed; row.method = method; row.agreedNote = agreedNote; row.state = 'Agreed';
       task(root,c,claim.id,'claim-recovery:'+row.id,'工厂补偿 · '+claim.code,{assigneeIds:[row.createdById],permission:'invoices:reconcile'});
       row.events.push({ at: c.now, by: c.actorName, action: 'agree', note: '工厂同意 ' + row.currency + ' ' + row.agreed + ' · ' + CLAIM_METHOD_LABEL[row.method] + ' · ' + row.agreedNote });
       emit(root, c, claim.id, '工厂 ' + row.supplierName + ' 同意承担 ' + row.currency + ' ' + row.agreed + '（' + CLAIM_METHOD_LABEL[row.method] + '）');

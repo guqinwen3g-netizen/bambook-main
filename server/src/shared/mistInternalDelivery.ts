@@ -161,39 +161,58 @@ export function applyInternalDeliveryCommand(root:MistState,command:InternalDeli
   if(!p.source||!['receipt','stockIssue'].includes(p.source.kind)||typeof p.source.id!=='string')fail('请选择准确交付来源','VALIDATION');
   const actualDate=date(p.date,ctx);if(actualDate<fact.completion.date)fail('交付日期不得早于实际完工日');
   if((root.internalDeliveries?.length||0)>=20000)fail('内部交付台账已达上限（最多 20000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');
-  const row:InternalDelivery={id:ctx.id(),orderId:order.id,lineId:line.id,productionId:branch.id,orderCode:order.code,lineName:line.name,style:line.style,unit:line.unit,physicalKey:physicalKey(line),productionCode:branch.code,source:{kind:p.source.kind,id:p.source.id},quantity:number(quantity),receiverId:receiver.id,receiver:receiver.name,intendedReceiver:order.governance.contract.receiver,location:text(p.location,'交付地点'),date:actualDate,created:stamp(ctx,text(p.evidence,'交接依据')),checks:[],returns:[]};
-  (root.internalDeliveries||=[]).push(row);assertInternalDeliveryIntegrity(root);
+  const location=text(p.location,'交付地点'),createdStamp=stamp(ctx,text(p.evidence,'交接依据'));
+  const row:InternalDelivery={id:ctx.id(),orderId:order.id,lineId:line.id,productionId:branch.id,orderCode:order.code,lineName:line.name,style:line.style,unit:line.unit,physicalKey:physicalKey(line),productionCode:branch.code,source:{kind:p.source.kind,id:p.source.id},quantity:number(quantity),receiverId:receiver.id,receiver:receiver.name,intendedReceiver:order.governance.contract.receiver,location,date:actualDate,created:createdStamp,checks:[],returns:[]};
+  const hadList=Array.isArray(root.internalDeliveries);
+  (root.internalDeliveries||=[]).push(row);
+  try{
+   assertInternalDeliveryIntegrity(root);
+  }catch(err){
+   if(hadList)root.internalDeliveries.pop();else delete root.internalDeliveries;
+   throw err;
+  }
   const target={view:'orders',id:row.id,section:'internal-deliveries'};
   root.tasks.push({id:'internal-delivery:'+row.id,title:`内部交付待接收 · ${order.code}`,due:actualDate,done:false,kind:'internal-delivery',target,assigneeIds:[receiver.id]});
   root.events.unshift({id:ctx.id(),entityType:'order',entityId:order.id,actor:operator.name,at:ctx.now,text:`登记内部交付 ${row.quantity} ${row.unit} · ${receiver.name}`,fileIds:[]});
   return{id:row.id,orderId:order.id};
  }
- const p=command.payload,row=(root.internalDeliveries||[]).find(r=>r.id===p.id)||fail('内部交付记录不存在','NOT_FOUND');current(row,p.expectedRevision);
+ const p=command.payload,rowIdx=(root.internalDeliveries||[]).findIndex(r=>r.id===p.id),row=rowIdx>=0?root.internalDeliveries![rowIdx]:fail('内部交付记录不存在','NOT_FOUND');current(row,p.expectedRevision);
  const receiverCommand=command.type==='order.internal.receive'||command.type==='order.internal.reverseCheck';
  if(receiverCommand&&row.receiverId!==ctx.actorId)fail('仅本次指定接收账号可办理点收或更正','FORBIDDEN');
  const order=assertOrderApproved(root,row.orderId);assertOrderWritable(order);
  const line=root.orderLines.find(l=>l.id===row.lineId&&l.orderId===row.orderId)||fail('订单条目不存在');assertOrderLineOpen(line);
- if(command.type==='order.internal.receive'){
-  const p=command.payload,a=minor(p.accepted),r=minor(p.rejected),totals=internalDeliveryTotals(row);
-  if(a+r<=BigInt(0)||a+r>minor(totals.pending))fail('本次点收须大于零且不超过待接收数量');
-  const branch=root.productions.find(b=>b.id===row.productionId)!;
-  if(a>BigInt(0)&&(fulfillmentProductionFact(root,branch.id)?.hold||!fulfillmentProductionQcPassed(root,branch)))fail('当前质量或生产状态不允许接收；可记录实际拒收');
-  if(a+r!==minor(totals.pending)&&row.checks.length>=200)fail('该内部交付点收记录已达上限（最多 200 条），请一次性点清剩余数量或联系管理员处理','LIMIT_EXCEEDED');
-  row.checks.push({id:ctx.id(),accepted:number(a),rejected:number(r),...stamp(ctx,text(p.evidence,'点收依据'))});
- }else if(command.type==='order.internal.reverseCheck'){
-  const p=command.payload,check=row.checks.find(c=>c.id===p.checkId&&!c.reversed)||fail('该点收记录不存在或已更正');
-  check.reversed=stamp(ctx,text(p.reason,'更正原因'));if(minor(internalDeliveryTotals(row).returned)>minor(internalDeliveryTotals(row).rejected))fail('拒收料已有退回记录，不能直接更正该点收');
- }else if(command.type==='order.internal.returnRejected'){
-  const p=command.payload,totals=internalDeliveryTotals(row),quantity=minor(p.quantity);if(quantity<=BigInt(0)||quantity>minor(totals.rejected)-minor(totals.returned))fail('退回数量超过本次未退拒收量');
-  const day=date(p.date,ctx);if(day<row.date)fail('退回日期不得早于交付日期');
-  row.returns.push({id:ctx.id(),quantity:number(quantity),date:day,...stamp(ctx,text(p.evidence,'拒收料实际退回依据'))});
- }else if(command.type==='order.internal.cancel'){
-  if(internalDeliveryTotals(row).accepted>0)fail('已有接收数量，不能撤回整笔交付');
-  if(row.returns.length>0)fail('已有拒收退回记录，不能撤回整笔交付');
-  if(internalDeliveryTotals(row).rejected>0)fail('已有拒收点收记录，须由接收人更正点收或按拒收退回处理，不能直接撤回','PRECONDITION');
-  row.cancelled=stamp(ctx,text(command.payload.reason,'撤回原因与实物去向'));
+ const prevRow=structuredClone(row);
+ try{
+  if(command.type==='order.internal.receive'){
+   const p=command.payload,a=minor(p.accepted),r=minor(p.rejected),totals=internalDeliveryTotals(row);
+   if(a+r<=BigInt(0)||a+r>minor(totals.pending))fail('本次点收须大于零且不超过待接收数量');
+   const branch=root.productions.find(b=>b.id===row.productionId)!;
+   if(a>BigInt(0)&&(fulfillmentProductionFact(root,branch.id)?.hold||!fulfillmentProductionQcPassed(root,branch)))fail('当前质量或生产状态不允许接收；可记录实际拒收');
+   if(a+r!==minor(totals.pending)&&row.checks.length>=200)fail('该内部交付点收记录已达上限（最多 200 条），请一次性点清剩余数量或联系管理员处理','LIMIT_EXCEEDED');
+   const evidenceStamp=stamp(ctx,text(p.evidence,'点收依据'));
+   row.checks.push({id:ctx.id(),accepted:number(a),rejected:number(r),...evidenceStamp});
+  }else if(command.type==='order.internal.reverseCheck'){
+   const p=command.payload,check=row.checks.find(c=>c.id===p.checkId&&!c.reversed)||fail('该点收记录不存在或已更正');
+   const reasonStamp=stamp(ctx,text(p.reason,'更正原因'));
+   const totals=internalDeliveryTotals(row);
+   if(minor(totals.returned)>minor(totals.rejected)-minor(check.rejected))fail('拒收料已有退回记录，不能直接更正该点收');
+   check.reversed=reasonStamp;
+  }else if(command.type==='order.internal.returnRejected'){
+   const p=command.payload,totals=internalDeliveryTotals(row),quantity=minor(p.quantity);if(quantity<=BigInt(0)||quantity>minor(totals.rejected)-minor(totals.returned))fail('退回数量超过本次未退拒收量');
+   const day=date(p.date,ctx);if(day<row.date)fail('退回日期不得早于交付日期');
+   const evidenceStamp=stamp(ctx,text(p.evidence,'拒收料实际退回依据'));
+   row.returns.push({id:ctx.id(),quantity:number(quantity),date:day,...evidenceStamp});
+  }else if(command.type==='order.internal.cancel'){
+   if(internalDeliveryTotals(row).accepted>0)fail('已有接收数量，不能撤回整笔交付');
+   if(row.returns.length>0)fail('已有拒收退回记录，不能撤回整笔交付');
+   if(internalDeliveryTotals(row).rejected>0)fail('已有拒收点收记录，须由接收人更正点收或按拒收退回处理，不能直接撤回','PRECONDITION');
+   row.cancelled=stamp(ctx,text(command.payload.reason,'撤回原因与实物去向'));
+  }
+  assertInternalDeliveryIntegrity(root);
+ }catch(err){
+  root.internalDeliveries![rowIdx]=prevRow;
+  throw err;
  }
- assertInternalDeliveryIntegrity(root);
  const label=command.type==='order.internal.receive'?`内部点收 · 接收 ${command.payload.accepted} ${row.unit} · 拒收 ${command.payload.rejected} ${row.unit}`:command.type==='order.internal.reverseCheck'?'更正内部点收':command.type==='order.internal.returnRejected'?`登记内部拒收退回 ${command.payload.quantity} ${row.unit}`:'撤回内部交付';
  root.events.unshift({id:ctx.id(),entityType:'order',entityId:row.orderId,actor:operator.name,at:ctx.now,text:label,fileIds:[]});
  return{id:row.id,orderId:row.orderId};

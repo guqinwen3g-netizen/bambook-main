@@ -2567,6 +2567,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (garmentChecks && (garmentChecks.packaging === 'fail' || garmentChecks.labelling === 'fail' || garmentChecks.needleDetection === 'fail') && p.result !== 'reject') fail('包装、标牌或检针存在不通过项时，总结论必须选择不通过');
             if (versionTarget) {
                 const { v, d } = versionTarget;
+                if (v.qc && (v.qcHistory?.length || 0) >= 100) fail('该开发版本历次 QC 记录已达上限（最多 100 条），请开启新版本继续评审', 'LIMIT_EXCEEDED');
                 if (v.qc) v.qcHistory = [...(v.qcHistory || []), v.qc];
                 v.qc = { result: p.result, reviewer: ctx.actorName, reviewedAt, report, opinion, measurements, ...(fabricMeasurements.length ? { fabricMeasurements: structuredClone(fabricMeasurements) } : {}) };
                 if (d.currentVersionId === v.id) {
@@ -2764,6 +2765,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const artifact = (ctx as MistContext & { purchaseDocument?: PurchaseDocumentArtifact }).purchaseDocument;
             if (!artifact || artifact.record.purchaseId !== purchase.id || artifact.record.revision !== snapshot.revision || artifact.record.snapshotFingerprint !== purchaseDocumentFingerprint(snapshot) || purchaseDocumentFingerprint(artifact.record.snapshot) !== artifact.record.snapshotFingerprint || artifact.record.fileId !== artifact.file.id) fail('单据须由服务端按已批准合同生成');
             if (root.files.some(file => file.id === artifact!.file.id) || f.purchases.some(item => item.documents?.some(doc => doc.id === artifact!.record.id || doc.fileId === artifact!.file.id))) fail('单据已归档', 'CONFLICT');
+            if ((purchase.documents?.length || 0) >= 100) fail('该采购合同文件生成记录已达上限（最多 100 份），请直接下载已有合同文件', 'LIMIT_EXCEEDED');
             root.files.push(structuredClone(artifact!.file));
             purchase.documents = [...(purchase.documents || []), structuredClone(artifact!.record)];
             audit(root, ctx, 'procurement', purchase.id, '生成合同文件 ' + artifact!.record.fileName);
@@ -4145,8 +4147,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const cancelBlockers = shipmentCancelBlockers(root, s);
             if (cancelBlockers.length)
                 fail(`不能取消：${cancelBlockers.join('；')}`);
+            const reason = text(p.reason, '取消原因');
             releaseWarehouseShipmentReservations(root, s, ctx);
-            s.cancelReason = text(p.reason, '取消原因');
+            s.cancelReason = reason;
             s.state = 'cancelled';
             releaseShippingPlansForShipment(root, s.id, ctx);
             audit(root, ctx, 'shipment', s.id, '取消本次出运请求');

@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { canReadFabricCost, maskExplicitQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, stripApprovalMarginDetails } from './access';
+import { canReadFabricCost, maskExplicitQuotationCostText, maskFabricCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
@@ -633,7 +633,7 @@ export function maskFabricCostCalcResult(
     ...(result.standardVersion !== undefined ? { standardVersion: result.standardVersion } : {}),
     ...(result.finalExFactoryPriceCny !== undefined ? { finalExFactoryPriceCny: result.finalExFactoryPriceCny } : {}),
     ...(result.needsManualReview !== undefined ? { needsManualReview: result.needsManualReview } : {}),
-    ...(Array.isArray(result.reviewReasons) ? { reviewReasons: result.reviewReasons.map((r: unknown) => (typeof r === 'string' ? sanitizeFabricReviewReason(r) : r)) } : {}),
+    ...(Array.isArray(result.reviewReasons) ? { reviewReasons: result.reviewReasons.map((r: unknown) => (typeof r === 'string' ? sanitizeFabricReviewReasonForMask(r) : r)) } : {}),
     ...(includeQuoteComparison && result.quoteComparison !== undefined ? { quoteComparison: result.quoteComparison } : {}),
     costBreakdownMasked: true,
   };
@@ -706,7 +706,7 @@ function fabricCostSnapshotReadRecord(row: any, actor?: TokenPayload) {
             ? { compositions: compositions.map((c: any) => (c && typeof c === 'object' ? (({ overridePricePerKg: _o, ...cr }) => cr)(c) : c)) }
             : {}),
           ...(Array.isArray(customSpecialAddons)
-            ? { customSpecialAddons: customSpecialAddons.map((a: any) => (a && typeof a === 'object' ? { name: a.name } : a)) }
+            ? { customSpecialAddons: customSpecialAddons.map((a: any) => (a && typeof a === 'object' ? { name: typeof a.name === 'string' ? maskFabricCostText(a.name) : a.name } : a)) }
             : {}),
         };
       })()
@@ -724,6 +724,9 @@ function stripLineMarginFloor(line: any) {
   if (!line || typeof line !== 'object') return line;
   const copy: any = { ...line };
   delete copy.marginFloor;
+  if (copy.skipped && typeof copy.skipped === 'object' && typeof copy.skipped.reason === 'string' && copy.skipped.reason) {
+    copy.skipped = { ...copy.skipped, reason: maskQuotationProfitText(copy.skipped.reason) };
+  }
   if (copy.pricingTrialId || copy.costFromPricingTrial) {
     delete copy.pricingTrialId;
     delete copy.costFromPricingTrial;
@@ -741,21 +744,26 @@ function sanitizeHistoryEvidenceProfit(ev: any, hideCustomerName = false) {
     if (hideCustomerName && src.customerNameAtCapture) src.customerNameAtCapture = '';
     const lineTrialSensitive = Boolean(src.line?.pricingTrialId || src.line?.costFromPricingTrial || src.line?.costMasked);
     if (src.line && typeof src.line === 'object') src.line = stripLineMarginFloor(src.line);
+    if (typeof src.deliveryEvidence === 'string' && src.deliveryEvidence) src.deliveryEvidence = maskQuotationProfitText(src.deliveryEvidence);
+    if (typeof src.responseEvidence === 'string' && src.responseEvidence) src.responseEvidence = maskQuotationProfitText(src.responseEvidence);
     if (lineTrialSensitive) {
       src.costing = null;
     } else if (src.costing && typeof src.costing === 'object') {
       const c: any = { ...src.costing };
       delete c.targetPercent; delete c.marginPercent; delete c.profitMargin; delete c.markupPercent;
       delete c.method; delete c.unitDifference; delete c.suggestedPrice; delete c.suggestedQuotePrice;
+      if (typeof c.basis === 'string' && c.basis) c.basis = maskQuotationProfitText(c.basis);
       if (typeof c.strategyBasis === 'string' && c.strategyBasis) c.strategyBasis = maskQuotationProfitText(c.strategyBasis);
       src.costing = c;
     }
     if (Array.isArray(src.feedback)) {
-      src.feedback = src.feedback.map((entry: any) =>
-        entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
-          ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
-          : entry,
-      );
+      src.feedback = src.feedback.map((entry: any) => {
+        if (!entry || typeof entry !== 'object') return entry;
+        const maskedInput = entry.input ? sanitizeQuotationFeedbackInputProfit(entry.input) : entry.input;
+        return entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+          ? { ...entry, ...(maskedInput !== undefined ? { input: maskedInput } : {}), target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
+          : maskedInput !== entry.input ? { ...entry, input: maskedInput } : entry;
+      });
     }
     next.source = src;
   }
@@ -768,8 +776,14 @@ function stripCostingSnapshotProfit(snapshot: any, hideCustomerName = false) {
     const { targetPercent: _tp, method: _method, ...restInput } = snapshot.input;
     next.input = {
       ...restInput,
+      ...(typeof restInput.basis === 'string' && restInput.basis
+        ? { basis: maskQuotationProfitText(restInput.basis) }
+        : {}),
       ...(typeof restInput.strategyBasis === 'string' && restInput.strategyBasis
         ? { strategyBasis: maskQuotationProfitText(maskExplicitQuotationCostText(restInput.strategyBasis)) }
+        : {}),
+      ...(restInput.conversion && typeof restInput.conversion === 'object' && !Array.isArray(restInput.conversion) && typeof restInput.conversion.basis === 'string' && restInput.conversion.basis
+        ? { conversion: { ...restInput.conversion, basis: maskQuotationProfitText(restInput.conversion.basis) } }
         : {}),
     };
   }
@@ -809,17 +823,28 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
     : row;
   const hideCustomerName = Boolean(actor && !hasScope(actor, 'relations:read'));
   const hideSupplier = Boolean(actor && !hasScope(actor, 'suppliers:read'));
+  const hideFabricCost = !actor || !canReadFabricCost(actor);
   if (actor && hasScope(actor, 'sensitive:profit')) {
-    if ((!hideCustomerName && !hideSupplier) || !Array.isArray(base.costingSnapshots)) return base;
+    const needsSnapshotMask = (hideCustomerName || hideSupplier) && Array.isArray(base.costingSnapshots);
+    const needsFabricApprovalMask = hideFabricCost && (Boolean(base.approval) || (Array.isArray(base.approvalHistory) && base.approvalHistory.length > 0));
+    if (!needsSnapshotMask && !needsFabricApprovalMask) return base;
     return {
       ...base,
-      costingSnapshots: base.costingSnapshots.map((s: any) => {
-        let next = hideSupplier ? stripCostingSnapshotSupplier(s) : s;
-        if (hideCustomerName && next?.historyEvidence?.source?.customerNameAtCapture) {
-          next = { ...next, historyEvidence: { ...next.historyEvidence, source: { ...next.historyEvidence.source, customerNameAtCapture: '' } } };
-        }
-        return next;
-      }),
+      ...(needsSnapshotMask
+        ? {
+            costingSnapshots: base.costingSnapshots.map((s: any) => {
+              let next = hideSupplier ? stripCostingSnapshotSupplier(s) : s;
+              if (hideCustomerName && next?.historyEvidence?.source?.customerNameAtCapture) {
+                next = { ...next, historyEvidence: { ...next.historyEvidence, source: { ...next.historyEvidence.source, customerNameAtCapture: '' } } };
+              }
+              return next;
+            }),
+          }
+        : {}),
+      ...(hideFabricCost && base.approval ? { approval: sanitizeApprovalFabricDetails(base.approval) } : {}),
+      ...(hideFabricCost && Array.isArray(base.approvalHistory)
+        ? { approvalHistory: base.approvalHistory.map(sanitizeApprovalFabricDetails) }
+        : {}),
     };
   }
   const baseHasTrial = Boolean(
@@ -827,8 +852,15 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
     || (Array.isArray(base.approval?.pricingTrialRefs) && base.approval.pricingTrialRefs.length > 0),
   );
   const stripOpts = { maskAllCost: true, maskExplicitCost: baseHasTrial };
+  const sanitizeApproval = (entry: any) => {
+    const stripped = stripApprovalMarginDetails(entry, stripOpts);
+    return hideFabricCost ? sanitizeApprovalFabricDetails(stripped) : stripped;
+  };
   return {
     ...base,
+    ...(typeof base.note === 'string' && base.note ? { note: maskQuotationProfitText(base.note) } : {}),
+    ...(typeof base.deliveryEvidence === 'string' && base.deliveryEvidence ? { deliveryEvidence: maskQuotationProfitText(base.deliveryEvidence) } : {}),
+    ...(typeof base.responseEvidence === 'string' && base.responseEvidence ? { responseEvidence: maskQuotationProfitText(base.responseEvidence) } : {}),
     ...(Array.isArray(base.lines)
       ? { lines: base.lines.map(stripLineMarginFloor) }
       : {}),
@@ -837,16 +869,18 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
       : {}),
     ...(Array.isArray(base.feedback)
       ? {
-          feedback: base.feedback.map((entry: any) =>
-            entry && typeof entry === 'object' && entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
-              ? { ...entry, target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
-              : entry,
-          ),
+          feedback: base.feedback.map((entry: any) => {
+            if (!entry || typeof entry !== 'object') return entry;
+            const maskedInput = entry.input ? sanitizeQuotationFeedbackInputProfit(entry.input) : entry.input;
+            return entry.target && typeof entry.target === 'object' && Array.isArray(entry.target.lines)
+              ? { ...entry, ...(maskedInput !== undefined ? { input: maskedInput } : {}), target: { ...entry.target, lines: entry.target.lines.map(stripLineMarginFloor) } }
+              : maskedInput !== entry.input ? { ...entry, input: maskedInput } : entry;
+          }),
         }
       : {}),
-    ...(base.approval ? { approval: stripApprovalMarginDetails(base.approval, stripOpts) } : {}),
+    ...(base.approval ? { approval: sanitizeApproval(base.approval) } : {}),
     ...(Array.isArray(base.approvalHistory)
-      ? { approvalHistory: base.approvalHistory.map((entry: any) => stripApprovalMarginDetails(entry, stripOpts)) }
+      ? { approvalHistory: base.approvalHistory.map(sanitizeApproval) }
       : {}),
   };
 }

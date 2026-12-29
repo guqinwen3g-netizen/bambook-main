@@ -106,10 +106,9 @@ describe('报价管理', () => {
   it('冻结客户不能基于原报价新建版本', async () => {
     const near = code('QT-26-005');
     await mount(near.id);
-    await click('新建版本');
-    expect(host.textContent).toContain('客户往来已冻结');
-    const next = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '下一步') as HTMLButtonElement;
-    expect(next.disabled).toBe(true);
+    const reviseBtn = button('新建版本')!;
+    expect(reviseBtn.disabled).toBe(true);
+    expect(host.textContent).toContain('往来已冻结');
     expect(bridge.current.run).not.toHaveBeenCalled();
   });
   it('已过有效期的已发送报价才能标记失效；未到期时说明原因', async () => {
