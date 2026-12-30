@@ -29,7 +29,10 @@ function details(values:ModuleValues):MaterialUseDetails{
 export function MaterialFacts({use}:{use:GarmentMaterialUse}){
   const {state}=useMistWorkspace(),session=useOptionalMistSession(),{go}=useNav();
   const canOpenProducts=!session?.canAccessView||session.canAccessView(View.Products);
+  const canReadSuppliers=!session||session.hasPermission('suppliers:read');
+  const canReadCost=!session||session.hasPermission('sensitive:cost');
   const q=use.offer,p=use.catalog,source=state?.market?.products?.find(s=>s.id===p.id);
+  const priceHidden=!canReadCost||Boolean((q as {priceMasked?:boolean}|undefined)?.priceMasked);
   return <div className="mist-col"><Facts items={[
     {label:use.trimTaskId?'辅料任务':'辅料档案',value:source&&canOpenProducts?<TextLink onClick={()=>go('products',p.id,{detail:'full'})}>{p.sku} · {p.name}</TextLink>:p.sku+' · '+p.name},
     {label:'使用部位',value:use.position},{label:'每件用量',value:`${use.perPiece} ${uiUnit(use.unit)}`.trim()},
@@ -38,12 +41,12 @@ export function MaterialFacts({use}:{use:GarmentMaterialUse}){
     {label:'提供方式',value:uiText(MATERIAL_PROVIDERS[use.provider])},{label:'材料来源',value:uiText(MATERIAL_NATURES[use.nature])},
     ...(p.composition?[{label:'材质与成分',value:p.composition}]:[]),
     ...(p.profile?[{label:'辅料分类',value:uiText(TRIMMING_CATEGORIES.find(c=>c.value===p.profile?.category)?.label||p.profile.category)},
-      ...trimmingParameterFields(p.profile.category).filter(f=>p.profile!.parameters[f.key]).map(f=>({label:f.label,value:p.profile!.parameters[f.key]}))]:[]),
-    ...(p.manufacturerName?[{label:'生产厂家',value:p.manufacturerName}]:[]),
-    ...(q?[{label:'报价供应商',value:q.supplierName},{label:'供应商品号',value:q.supplierCode||'—'},
-      {label:'供应报价',value:`${q.currency} ${q.price} / ${uiUnit(q.terms.unit)}`},{label:'报价日期',value:q.terms.date},
-      ...(q.moq?[{label:'起订量',value:`${q.moq} ${uiUnit(q.terms.moqUnit||'')}`.trim()}]:[]),...(q.terms.conditions?[{label:'适用条件',value:q.terms.conditions}]:[])]:[]),
-  ]}/>{p.fileIds.map(id=>{const f=state?.files.find(x=>x.id===id);return f?<FileName key={id} file={f}/>:null;})}{q?.terms.fileIds.map(id=>{const f=state?.files.find(x=>x.id===id);return f?<FileName key={id} file={f}/>:null;})}</div>;
+      ...trimmingParameterFields(p.profile.category).filter(f=>p.profile!.parameters[f.key]&&(canReadSuppliers||f.key!=='supplierInformation')).map(f=>({label:f.label,value:p.profile!.parameters[f.key]}))]:[]),
+    ...(p.manufacturerName?[{label:'生产厂家',value:canReadSuppliers?p.manufacturerName:uiText('已隐藏')}]:[]),
+    ...(q?[{label:'报价供应商',value:canReadSuppliers?q.supplierName:uiText('已隐藏')},{label:'供应商品号',value:canReadSuppliers?(q.supplierCode||'—'):uiText('已隐藏')},
+      {label:'供应报价',value:priceHidden?uiText('已隐藏'):`${q.currency} ${q.price} / ${uiUnit(q.terms.unit)}`},{label:'报价日期',value:q.terms.date},
+      ...(q.moq?[{label:'起订量',value:`${q.moq} ${uiUnit(q.terms.moqUnit||'')}`.trim()}]:[]),...(q.terms.conditions&&!priceHidden?[{label:'适用条件',value:q.terms.conditions}]:[])]:[]),
+  ]}/>{p.fileIds.map(id=>{const f=state?.files.find(x=>x.id===id);return f?<FileName key={id} file={f}/>:null;})}{canReadSuppliers&&!priceHidden&&q?.terms.fileIds.map(id=>{const f=state?.files.find(x=>x.id===id);return f?<FileName key={id} file={f}/>:null;})}</div>;
 }
 export function GarmentMaterialRows({rows,edit,remove}:{rows:GarmentMaterialUse[];edit?:(m:GarmentMaterialUse)=>void;remove?:(m:GarmentMaterialUse)=>void}){
   const [selected,setSelected]=React.useState<string|null>(null),detail=rows.find(m=>m.id===selected);
@@ -74,6 +77,8 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
   const products=(w.state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='trimming');
   const confirmedTasks=(dev.trimTasks ?? []).filter(task=>task.confirmed);
   const allowed=session.hasPermission('products:write')&&session.hasPermission('products:read'),stop=w.state?materialChangeBlocker(w.state,dev,version):'正在读取';
+  const canReadSuppliers=session.hasPermission('suppliers:read');
+  const canReadCost=session.hasPermission('sensitive:cost');
   const wsBusy=Boolean(w.saving||w.pending||w.pendingCreate);
   const canEditMaterials=allowed&&!stop;
   const canEditMaterialsRef=React.useRef(canEditMaterials);
@@ -90,14 +95,14 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
         options:[{value:'',label:'请选择'},...products.map(p=>({value:p.id,label:p.sku+' · '+p.name,preserveLabel:true}))]},
       {key:'trimTaskId',label:'已确认辅料',type:'select',required:true,when:{key:'nature',values:['developed']},
         options:confirmedTasks.map(task=>({value:task.id,label:task.code+' · '+task.confirmed!.name,preserveLabel:true}))},
-      ...products.flatMap(p=>{
+      ...(canReadSuppliers&&canReadCost?products.flatMap(p=>{
         const today=supplierBusinessDay(businessNow());
-        const sources=(p.sources||[]).filter(s=>s.quoteTerms&&w.state?.market.suppliers.some(supplier=>supplier.id===s.supplierId&&!supplierUnavailableReason(supplier,today)&&!(w.state&&relationHoldReason(w.state,{supplierId:supplier.id}))));
+        const sources=(p.sources||[]).filter(s=>s.quoteTerms&&!s.priceMasked&&w.state?.market.suppliers.some(supplier=>supplier.id===s.supplierId&&!supplierUnavailableReason(supplier,today)&&!(w.state&&relationHoldReason(w.state,{supplierId:supplier.id}))));
         return sources.length?[{key:'quote_'+p.id,label:'供应报价',type:'select' as const,when:[{key:'productId',values:[p.id]},{key:'nature',values:['existing','substitute']}],options:[{value:'',label:'未选报价'},...sources.map(s=>{
           const name=w.state?.market.suppliers.find(r=>r.id===s.supplierId)?.name;
           return {value:s.supplierId,label:`${name} · ${s.price} ${s.currency}/${s.quoteTerms!.unit} · ${s.quoteTerms!.date}`,preserveLabel:true};
         })]}]:[];
-      }),
+      }):[]),
     ];
     setEditor({title:use?'修改用法':'选用辅料',submitLabel:'保存用料',initialValues:{productId:'',trimTaskId:'',nature:'existing',position:use?.position||'',perPiece:use?.perPiece||'',unit:use?.unit||'',
       provider:use?.provider||'',colorMode:use?.colorMode||'unspecified',colorReference:use?.colorReference||'',color:use?.color||'',specification:use?.specification||''},

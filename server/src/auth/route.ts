@@ -20,6 +20,7 @@ import { invalidateAccountStatusCache, passwordChangeRequiredMessage } from './a
 import { isTokenRevoked,revokeAllSessions } from './sessionRevocation';
 import {createCurrentSessionGuard,currentSessionKey,currentLogoutTarget,isCurrentSessionRevoked,issueLogoutTicket,targetFromLogoutTicket,revokeLogoutTarget} from './currentSessionRevocation';
 import { clearSessionCookie, newSession, sessionOf, writeSession, SessionExpiredError, SESSION_COOKIE, type SessionClaims } from './sessionLifetime';
+import { resolveAuditActorId } from '../audit/routeAudit';
 import { asyncHandler } from '../lib/asyncHandler';
 
 type AuthRouterOptions = {
@@ -852,8 +853,26 @@ export function createAuthRouter(options: AuthRouterOptions) {
       }
       const { at } = txResult;
       invalidateAccountStatusCache(userId);
-      await options.prisma.auditLog.create({ data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: userId, action: 'logout_all_sessions', targetType: 'UserAccount', targetId: userId, ip: req.ip } });
       clearSessionCookie(res);
+      const logoutCompanyId = typeof payload.companyId === 'string' && payload.companyId.trim()
+        ? payload.companyId.trim()
+        : (payload.platformCompany?.companyId ?? null);
+      await resolveAuditActorId(options.prisma, userId)
+        .then(resolved => options.prisma.auditLog.create({
+          data: {
+            id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            actorId: resolved.actorId,
+            action: 'logout_all_sessions',
+            targetType: 'UserAccount',
+            targetId: userId,
+            ...(logoutCompanyId ? { companyId: logoutCompanyId } : {}),
+            ...(resolved.unknownClaim ? { detail: { unknownActorClaim: resolved.unknownClaim } as any } : {}),
+            ip: req.ip,
+          },
+        }))
+        .catch((auditErr: unknown) => {
+          logger.warn('[auth] logout-all audit log failed', { userId, error: (auditErr as Error)?.message ?? String(auditErr) });
+        });
       return res.json({ ok: true, revokedAt: at });
     } catch (err) {
       logger.error('[auth] logout-all failed', { error: (err as Error).message });

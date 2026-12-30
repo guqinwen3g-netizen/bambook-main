@@ -21,6 +21,7 @@ const parseQtyMinor = (raw: unknown): bigint | null => {
 
 export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] }) {
   const workspace = useMistWorkspace(), session = useOptionalMistSession();
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
   const activeRowKeyRef = React.useRef<string | null>(null);
   const scopeKey = `${workspace.workspace?.id ?? ''}\0${session?.sessionKey ?? session?.user?.id ?? ''}`;
@@ -171,7 +172,7 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
       };
       return <div className="mist-col" key={row.kind + row.id} data-material-delivery={row.id}>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Mono preserve>{purchase?.code || row.sourcePurchaseCode || uiText('来源采购')}</Mono><span>{row.kind === 'direct' ? row.quantity : row.outstanding} {uiUnit(row.unit)}</span><Pill tone={row.outstanding === '0' ? 'neutral' : row.pending !== '0' || row.rejected !== '0' ? 'warn' : 'ok'}>{uiText(status)}</Pill></div>
-        <Facts cols={2} items={[{ label: '加工单', value: contract?.code || uiText('来源不可用') }, { label: '加工厂', value: row.delivery.supplier }, { label: '接收负责人', value: receiver }, { label: '已接收', value: `${row.accepted} ${uiUnit(row.unit)}` }, { label: '已拒收', value: `${row.rejected} ${uiUnit(row.unit)}` }, { label: '待接收', value: `${row.pending} ${uiUnit(row.unit)}` }, ...(row.returned !== '0' ? [{ label: '已退回', value: `${row.returned} ${uiUnit(row.unit)}` }] : [])]} />
+        <Facts cols={2} items={[{ label: '加工单', value: contract?.code || uiText('来源不可用') }, { label: '加工厂', value: canReadSuppliers ? row.delivery.supplier : uiText('已隐藏') }, { label: '接收负责人', value: receiver }, { label: '已接收', value: `${row.accepted} ${uiUnit(row.unit)}` }, { label: '已拒收', value: `${row.rejected} ${uiUnit(row.unit)}` }, { label: '待接收', value: `${row.pending} ${uiUnit(row.unit)}` }, ...(row.returned !== '0' ? [{ label: '已退回', value: `${row.returned} ${uiUnit(row.unit)}` }] : [])]} />
         <RecordDisclosure title="交接记录"><Facts cols={2} items={[{ label: '路径', value: uiText(row.kind === 'issue' ? '仓库发料' : '供应商直送') }, { label: '交接地点', value: row.location }, { label: '发料日期', value: shortWhen(row.at) }]} /><p>{row.evidence}</p>{!!row.fileIds?.length&&<RecordFiles ids={row.fileIds}/>}{row.delivery.confirmation && <><div>{row.delivery.confirmation.actor} · {shortWhen(row.delivery.confirmation.at)}</div><p>{row.delivery.confirmation.evidence}</p></>}{row.delivery.receivingChecks?.map(check => <div className="mist-col" key={check.id}><div>{check.actor} · {shortWhen(check.at)}</div><Facts cols={2} items={[{ label: '接收数量', value: `${check.acceptedQuantity} ${uiUnit(row.unit)}` }, { label: '拒收数量', value: `${check.rejectedQuantity} ${uiUnit(row.unit)}` }]} /><p>{check.evidence}</p></div>)}</RecordDisclosure>
         {canReceive
           ? <Button disabled={locked} onClick={receive}>{uiText(partial ? '登记点收' : '确认接收')}</Button>

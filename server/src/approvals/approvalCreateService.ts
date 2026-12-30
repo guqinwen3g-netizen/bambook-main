@@ -21,7 +21,7 @@ import { logger } from '../lib/logger';
 import { NO_REVIEWER_RESOLVED, type ApprovalRoutingService } from './approvalRoutingService';
 import { canonicalClaimJson, CLAIM_APPROVAL_ACTION, CLAIM_APPROVAL_TARGET } from '../claims/claimApprovalFact';
 import { resolveAuditActorId } from '../audit/routeAudit';
-import { currentCompanyId, currentPlatformCompanyContext, runWithCompanyContext } from '../auth/requestCompanyContext';
+import { currentCompanyId, currentPlatformCompanyActorId, currentPlatformCompanyContext, runWithCompanyContext } from '../auth/requestCompanyContext';
 
 export const APPROVAL_CREATE_FAILED = 'APPROVAL_CREATE_FAILED';
 
@@ -216,6 +216,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         const resolve = claimAction ? routingService.resolveClaimLeader : routingService.resolveReviewerByDepartment;
         const callResolve = () => (useExplicitTxClient ? resolve(requesterId, db) : resolve(requesterId));
         const platformCtx = currentPlatformCompanyContext();
+        const platformActorId = currentPlatformCompanyActorId();
         resolution = quotationTotalAction && targetId
           ? await resolveQuotationBusinessLeader(db, targetId, effectiveCompanyId !== undefined ? { companyId: effectiveCompanyId } : undefined)
           : companyId !== undefined
@@ -223,6 +224,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
                 effectiveCompanyId ?? null,
                 callResolve,
                 platformCtx?.companyId === (effectiveCompanyId ?? null) ? platformCtx : undefined,
+                platformCtx?.companyId === (effectiveCompanyId ?? null) ? platformActorId : undefined,
               )
             : await callResolve();
       } catch (e: any) {

@@ -266,10 +266,45 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const access = workspace.workspace?.access;
   const manageableCustomers = access?.manageableCustomerIds;
   const isRestrictedScope = Array.isArray(manageableCustomers);
+  const meId = session?.user?.id || '';
+  const canReadSuppliers = session ? session.hasPermission('suppliers:read') : true;
+  const canReadCustomers = session ? session.hasPermission('relations:read') : true;
+  const inTeamViews = (kind: string, recId?: string) =>
+    Boolean(recId && Object.values(access?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === recId)));
+  const collabOpps = state ? (state.crm?.opportunities ?? []).filter(o => (Boolean(meId) && o.ownerId === meId) || inTeamViews('opportunity', o.id)) : [];
+  const isOpportunityWritable = (o: NonNullable<NonNullable<typeof state>['crm']>['opportunities'][number]) =>
+    !isRestrictedScope || Boolean((o.customerId && manageableCustomers.includes(o.customerId)) || (meId && o.ownerId === meId) || inTeamViews('opportunity', o.id));
+  const isDevWritable = (d: NonNullable<typeof state>['devs'][number]) =>
+    !isRestrictedScope || Boolean((d.customerId && manageableCustomers.includes(d.customerId)) || (meId && d.ownerId === meId) || inTeamViews('development', d.id) || collabOpps.some(o => o.devIds?.includes(d.id)));
+  const allScopeCustomerIds = isRestrictedScope && state
+    ? (() => {
+        const ids = new Set(manageableCustomers);
+        for (const o of state.crm?.opportunities ?? []) if (o.customerId && isOpportunityWritable(o)) ids.add(o.customerId);
+        for (const o of state.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId && isOrderWritableInScope(o, state, access, meId)) ids.add(o.customerId);
+        for (const q of state.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId && !isQuotationWriteOutOfScope(q, state, access, meId)) ids.add(q.customerId);
+        return ids;
+      })()
+    : null;
+  const allRecords: Array<TeamScopeRef & { label: string; writable: boolean }> = state
+    ? [
+        ...state.orders.map(o => ({ kind: 'order' as const, id: o.id, label: `${ui`订单 ${o.code}`} · ${canReadCustomers ? o.customer : uiText('指定客户')}`, writable: isOrderWritableInScope(o, state, access, meId) })),
+        ...(state.market?.quotations ?? []).map(q => ({ kind: 'quotation' as const, id: q.id, label: ui`报价 ${q.code || q.id}`, writable: !isQuotationWriteOutOfScope(q, state, access, meId) })),
+        ...(state.devs ?? []).map(d => ({ kind: 'development' as const, id: d.id, label: `${ui`开发 ${d.code}`} · ${d.name}`, writable: isDevWritable(d) })),
+        ...(state.crm?.opportunities ?? []).map(o => ({ kind: 'opportunity' as const, id: o.id, label: `${uiText('商机')} ${o.title}`, writable: isOpportunityWritable(o) })),
+      ]
+    : [];
+  const writableRecordKeys = new Set(allRecords.filter(r => r.writable).map(r => `${r.kind}:${r.id}`));
+  const hasOutOfScopeExistingScope = (row?: Row): boolean => {
+    if (!isRestrictedScope || !state || !row?.scope) return false;
+    if ((row.scope.conditions ?? []).some(c => !c.customerId || !allScopeCustomerIds?.has(c.customerId))) return true;
+    if ((row.scope.picks ?? []).some(r => !writableRecordKeys.has(`${r.kind}:${r.id}`))) return true;
+    if ((row.scope.exclusions ?? []).some(r => !writableRecordKeys.has(`${r.kind}:${r.id}`))) return true;
+    return false;
+  };
   const isOwnRestrictedTeam = Boolean(
     isRestrictedScope && team && Object.prototype.hasOwnProperty.call(access?.teamViews ?? {}, team.id),
   );
-  const effectiveCanEdit = canEdit && !isOwnRestrictedTeam;
+  const effectiveCanEdit = canEdit && !isOwnRestrictedTeam && !hasOutOfScopeExistingScope(team);
   const currentSnapshot = React.useMemo(
     () => (teamId ? draftSnapshot(conditions, picks, exclusions, note) : null),
     [teamId, conditions, picks, exclusions, note, draftSnapshot],
@@ -343,25 +378,6 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   const canEditRef = React.useRef(effectiveCanEdit);
   canEditRef.current = effectiveCanEdit;
   if (!state) return null;
-  const meId = session?.user?.id || '';
-  const canReadSuppliers = session ? session.hasPermission('suppliers:read') : true;
-  const canReadCustomers = session ? session.hasPermission('relations:read') : true;
-  const inTeamViews = (kind: string, recId?: string) =>
-    Boolean(recId && Object.values(access?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === recId)));
-  const collabOpps = (state.crm?.opportunities ?? []).filter(o => (Boolean(meId) && o.ownerId === meId) || inTeamViews('opportunity', o.id));
-  const isOpportunityWritable = (o: NonNullable<(typeof state)['crm']>['opportunities'][number]) =>
-    !isRestrictedScope || Boolean((o.customerId && manageableCustomers.includes(o.customerId)) || (meId && o.ownerId === meId) || inTeamViews('opportunity', o.id));
-  const isDevWritable = (d: (typeof state)['devs'][number]) =>
-    !isRestrictedScope || Boolean((d.customerId && manageableCustomers.includes(d.customerId)) || (meId && d.ownerId === meId) || inTeamViews('development', d.id) || collabOpps.some(o => o.devIds?.includes(d.id)));
-  const allScopeCustomerIds = isRestrictedScope
-    ? (() => {
-        const ids = new Set(manageableCustomers);
-        for (const o of state.crm?.opportunities ?? []) if (o.customerId && isOpportunityWritable(o)) ids.add(o.customerId);
-        for (const o of state.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId && isOrderWritableInScope(o, state, access, meId)) ids.add(o.customerId);
-        for (const q of state.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId && !isQuotationWriteOutOfScope(q, state, access, meId)) ids.add(q.customerId);
-        return ids;
-      })()
-    : null;
   const writableScopeCustomerIds = new Set(
     activeCustomers(state)
       .filter(c => !allScopeCustomerIds || allScopeCustomerIds.has(c.id))
@@ -390,12 +406,6 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     }
     return [{ value: '', label: '不限供应商/工厂' }, { value: selectedId, label: canReadSuppliers ? selectedId : uiText('指定供应商/工厂'), preserveLabel: canReadSuppliers }, ...baseSuppliers];
   };
-  const allRecords: Array<TeamScopeRef & { label: string; writable: boolean }> = [
-    ...state.orders.map(o => ({ kind: 'order' as const, id: o.id, label: `${ui`订单 ${o.code}`} · ${canReadCustomers ? o.customer : uiText('指定客户')}`, writable: isOrderWritableInScope(o, state, access, meId) })),
-    ...(state.market?.quotations ?? []).map(q => ({ kind: 'quotation' as const, id: q.id, label: ui`报价 ${q.code || q.id}`, writable: !isQuotationWriteOutOfScope(q, state, access, meId) })),
-    ...(state.devs ?? []).map(d => ({ kind: 'development' as const, id: d.id, label: `${ui`开发 ${d.code}`} · ${d.name}`, writable: isDevWritable(d) })),
-    ...(state.crm?.opportunities ?? []).map(o => ({ kind: 'opportunity' as const, id: o.id, label: `${uiText('商机')} ${o.title}`, writable: isOpportunityWritable(o) })),
-  ];
   const records = allRecords.filter(r => r.writable);
   const wsLocked = Boolean(workspace.saving || workspace.pending || workspace.pendingCreate);
   const formLocked = !effectiveCanEdit || busy || wsLocked || !!conflict;
@@ -464,7 +474,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
         if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
           consumedRevisionRef.current = undefined;
           const liveNow = validRevision(workspace.getLiveRevision?.());
-          if (liveNow !== undefined) renderedRevisionRef.current = liveNow;
+          if (liveNow !== undefined) renderedRevisionRef.current = renderedRevisionRef.current === undefined ? liveNow : Math.max(renderedRevisionRef.current, liveNow);
           editRevisionRef.current = captureRevision();
         }
         unsaved.restore();
@@ -485,8 +495,9 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       {rows && !rows.length && !error && <p className="mist-note">{uiText('本公司还没有在用的小组。')}</p>}
       {rows?.map(row => {
         const rowOwnRestricted = Boolean(isRestrictedScope && Object.prototype.hasOwnProperty.call(access?.teamViews ?? {}, row.id));
+        const rowReadOnly = rowOwnRestricted || hasOutOfScopeExistingScope(row);
         return <SettingRow key={row.id} title={row.name} preserveTitle description={countText(row.counts)} preserveDescription
-          control={<Button size="sm" aria-pressed={row.id === teamId} disabled={busy} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => selectTeam(row)}>{uiText(canEdit && !rowOwnRestricted ? '调整范围' : '查看范围')}</Button>} />;
+          control={<Button size="sm" aria-pressed={row.id === teamId} disabled={busy} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => selectTeam(row)}>{uiText(canEdit && !rowReadOnly ? '调整范围' : '查看范围')}</Button>} />;
       })}
     </FormSection>
     {team && <FormSection title={`${team.name} · ${uiText('范围条件')}`}>

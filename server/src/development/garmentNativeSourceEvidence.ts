@@ -1,3 +1,4 @@
+import { SYSTEM_AUDIT_ACTOR } from '../audit/routeAudit';
 import { DevelopmentDomainError } from './developmentOperationalGuard';
 import { assertDevelopmentVersionReadyForConsumption } from './developmentVersionGate';
 const reject = (code: string, message: string): never => { throw new DevelopmentDomainError(code, message); };
@@ -19,6 +20,18 @@ export function garmentCaseContent(development: any) {
     sizeSpec: development.sizeSpec ?? null, fabricSpec: development.fabricSpec ?? null, processSpec: development.processSpec ?? null });
 }
 
+const matchesAuditActor = (row: any, expectedActorId: unknown): boolean =>
+  typeof expectedActorId === 'string' && expectedActorId.length > 0
+  && (row?.actorId === expectedActorId || (row?.actorId === SYSTEM_AUDIT_ACTOR && row?.detail?.unknownActorClaim === expectedActorId));
+const pickNewerAudit = (a: any, b: any): any => {
+  if (!a) return b;
+  if (!b) return a;
+  const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+  const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+  if (tb !== ta) return tb > ta ? b : a;
+  return String(b.id ?? '') > String(a.id ?? '') ? b : a;
+};
+
 /** Native garment evidence, not fabric confirmStatus and not a label-only approval. */
 export async function assertNativeGarmentRound(tx: any, round: any, sealed = false) {
   const a = round.attachments ?? {}, confirmation = a.confirmation;
@@ -34,11 +47,35 @@ export async function assertNativeGarmentRound(tx: any, round: any, sealed = fal
       const frozen = a.sealedDevelopmentVersionProof;
       if (!equal(frozen.sourceSnapshot, current.exactDevelopmentVersionProof.sourceSnapshot))
         reject('DEVELOPMENT_SOURCE_CHANGED', '封样后的准确规格已变化，请保留原封样并另建准确修订');
-      const audit = await tx.auditLog.findFirst({ where: { action: 'seal_garment_preproduction_sample', targetType: 'DevelopmentCase',
-        targetId: round.developmentCaseId, actorId: a.sealedBy, detail: { path: ['source'], equals: 'route:samples:garment-gate' },
-        AND: [{ detail: { path: ['after', 'roundId'], equals: round.id } }, { detail: { path: ['after', 'sealedVersionId'], equals: selectedVersionId } }] },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
-      if (!audit || !equal(audit.detail?.after?.exactDevelopmentVersionProof, frozen))
+      const expectedSealedBy = typeof a.sealedBy === 'string' && a.sealedBy.trim() ? a.sealedBy : '';
+      const sealWhere = {
+        action: 'seal_garment_preproduction_sample',
+        targetType: 'DevelopmentCase',
+        targetId: round.developmentCaseId,
+        detail: { path: ['source'], equals: 'route:samples:garment-gate' },
+        AND: [{ detail: { path: ['after', 'roundId'], equals: round.id } }, { detail: { path: ['after', 'sealedVersionId'], equals: selectedVersionId } }],
+      };
+      const directSeal = expectedSealedBy
+        ? await tx.auditLog.findFirst({
+            where: { ...sealWhere, actorId: expectedSealedBy },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          })
+        : null;
+      const rawSysSeal = expectedSealedBy
+        ? await tx.auditLog.findFirst({
+            where: {
+              ...sealWhere,
+              actorId: SYSTEM_AUDIT_ACTOR,
+              AND: [...sealWhere.AND, { detail: { path: ['unknownActorClaim'], equals: expectedSealedBy } }],
+            },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          })
+        : null;
+      const audit = pickNewerAudit(
+        matchesAuditActor(directSeal, expectedSealedBy) ? directSeal : null,
+        matchesAuditActor(rawSysSeal, expectedSealedBy) ? rawSysSeal : null,
+      );
+      if (!audit || !matchesAuditActor(audit, expectedSealedBy) || !equal(audit.detail?.after?.exactDevelopmentVersionProof, frozen))
         reject('DEVELOPMENT_SOURCE_CHANGED', '准确封样缺少原生规格及双门禁冻结审计');
     }
     return current;
@@ -57,10 +94,10 @@ export async function assertNativeGarmentRound(tx: any, round: any, sealed = fal
     || (sealed && Number(confirmation.registeredAt) > Number(a.sealedAt))) reject('CONFLICT', '成衣样品的实际门禁时间不一致，请核对原记录');
   const audits = await tx.auditLog.findMany({ where: { targetType: 'DevelopmentCase', targetId: round.developmentCaseId,
     action: { in: ['submit_garment_sample_qc', 'confirm_garment_sample'] } } });
-  const qc = audits.filter((row: any) => row.actorId === round.qcReviewedBy && row.detail?.source === 'route:samples:garment-gate'
+  const qc = audits.filter((row: any) => matchesAuditActor(row, round.qcReviewedBy) && row.detail?.source === 'route:samples:garment-gate'
     && row.detail.after?.roundId === round.id && row.detail.after.qcStatus === 'passed'
     && (!row.detail.after.qcReviewedAt || String(row.detail.after.qcReviewedAt) === String(round.qcReviewedAt)));
-  const customer = audits.filter((row: any) => row.actorId === confirmation.registeredBy && row.detail?.source === 'route:samples:garment-gate'
+  const customer = audits.filter((row: any) => matchesAuditActor(row, confirmation.registeredBy) && row.detail?.source === 'route:samples:garment-gate'
     && row.detail.after?.roundId === round.id && row.detail.after.customerStatus === 'approved'
     && row.detail.after.confirmationDate === confirmation.date && row.detail.after.channel === confirmation.channel
     && (!row.detail.after.registeredAt || String(row.detail.after.registeredAt) === String(confirmation.registeredAt)));

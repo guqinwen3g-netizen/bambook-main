@@ -115,6 +115,23 @@ export function ProductPage() {
     w.session.hasPermission('pricing:read') ||
     w.session.hasPermission('sensitive:cost');
   const canReadSuppliers = w.session.hasPermission('suppliers:read');
+  const canReadRelations = w.session.hasPermission('relations:read');
+  const manageableCustomerIds = w.workspace?.access?.manageableCustomerIds;
+  const isRowScoped = Array.isArray(manageableCustomerIds);
+  const meUserId = w.session.user?.id || '';
+  const isDevWritableInScope = (devId?: string) => {
+    if (!isRowScoped) return true;
+    const d = w.state?.devs.find(x => x.id === devId);
+    if (!d) return false;
+    if (d.customerId && manageableCustomerIds.includes(d.customerId)) return true;
+    if (meUserId && d.ownerId === meUserId) return true;
+    const tv = w.workspace?.access?.teamViews ?? {};
+    const inTv = (kind: string, id?: string) => Boolean(id && Object.values(tv).some(refs => refs?.some(r => r.kind === kind && r.id === id)));
+    if (inTv('development', d.id)) return true;
+    return (w.state?.crm?.opportunities ?? []).some(
+      o => o.devIds?.includes(d.id) && ((meUserId && o.ownerId === meUserId) || inTv('opportunity', o.id)),
+    );
+  };
   const supplierHidden = (row?: Pick<MarketProduct, 'supplierMasked'> | null) => Boolean(row?.supplierMasked) || !canReadSuppliers;
   const workspaceScopeKey = JSON.stringify([w.session.sessionKey ?? '', w.session.user?.id ?? '', w.session.user?.companyId ?? '', w.workspace?.id ?? '']);
   const workspaceRevision = validRevision(w.workspace?.revision);
@@ -282,14 +299,14 @@ export function ProductPage() {
       },
     };
   };
-  const versions = w.state?.versions.filter(v => !!v.qc && v.qc.result !== 'reject' && !v.qcDecision) || [];
+  const versions = (w.state?.versions.filter(v => !!v.qc && v.qc.result !== 'reject' && !v.qcDecision) || []).filter(v => isDevWritableInScope(v.devId));
   const fromVersion = (): ModuleEditorSpec => {
     const runLocked = captureCommand();
     return {
     title: '从开发版本建档',
     initialValues: { versionId: versions[0]?.id || '', sku: '', name: '' },
     fields: [
-      marketField('versionId', '准确开发版本', { type: 'select', required: true, options: versions.map(v => ({ value: v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label} / ${v.factory}`, preserveLabel: true })) }),
+      marketField('versionId', '准确开发版本', { type: 'select', required: true, options: versions.map(v => ({ value: v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label} / ${canReadSuppliers ? v.factory : uiText('已隐藏')}`, preserveLabel: true })) }),
       marketField('sku', '公司产品编码', { required: true }),
       marketField('name', '产品名称', { required: true }),
     ],
@@ -341,7 +358,7 @@ export function ProductPage() {
       ],
     })}
     openLabel="打开产品档案"
-    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), supplierHidden(r) ? uiText('已隐藏') : r.supplierCode, (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.costMasked || !canReadCost ? uiText('已隐藏') : r.cost, r.currency, r.sourceVersionId ? uiText('是') : uiText('否'), uiText(marketLabels[r.status])]))}
+    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), supplierHidden(r) ? uiText('已隐藏') : r.supplierCode, (r.customerCodes || []).map(c => canReadRelations ? (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code : c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.costMasked || !canReadCost ? uiText('已隐藏') : r.cost, r.currency, r.sourceVersionId ? uiText('是') : uiText('否'), uiText(marketLabels[r.status])]))}
     rowActions={can ? [
       {
         label: '编辑',

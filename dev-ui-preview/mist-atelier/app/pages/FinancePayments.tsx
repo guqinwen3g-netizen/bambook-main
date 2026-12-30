@@ -119,21 +119,23 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, al
 }
 
 /** 历史补登：系统上线前已付的款，按凭证补到计划这一期；不走审批，记录操作人。 */
-export function BackfillDialog({ state, plan, busy, inFlight, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { plan: PrepaymentPlanView }) {
-  const day = platformBusinessDate(businessNow()), bills = plan.stage === 'prepayment' ? [] : backfillBillOptions(state, plan.id);
+export function BackfillDialog({ state, plan, busy, inFlight, allowed, isBillWritable, failure, failureIsServer, onClose, execute, onDone }: Common & { plan: PrepaymentPlanView; isBillWritable?: (bill: NonNullable<MistState['payables']>['bills'][number]) => boolean }) {
+  const day = platformBusinessDate(businessNow()), bills = plan.stage === 'prepayment' ? [] : backfillBillOptions(state, plan.id).filter(o => !isBillWritable || isBillWritable(o.bill));
   const initialAmount = String(plan.available), initialBillId = bills[0]?.bill.id || '';
   const [amount, setAmount] = React.useState(initialAmount), [date, setDate] = React.useState(''), [reference, setReference] = React.useState(''), [billId, setBillId] = React.useState(initialBillId), [note, setNote] = React.useState(''), [local, setLocal] = React.useState(''), [accountId, setAccountId] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState(() => stableJson({ amount: initialAmount, date: '', reference: '', billId: initialBillId, note: '', accountId: '' }));
   const prevIdRef = React.useRef(plan.id);
   React.useEffect(() => {
+    const nextBills = plan.stage === 'prepayment' ? [] : backfillBillOptions(state, plan.id).filter(o => !isBillWritable || isBillWritable(o.bill));
     if (prevIdRef.current !== plan.id) {
       prevIdRef.current = plan.id;
-      const nextBills = plan.stage === 'prepayment' ? [] : backfillBillOptions(state, plan.id);
       const nextAmount = String(plan.available), nextBillId = nextBills[0]?.bill.id || '';
       setAmount(nextAmount); setDate(''); setReference(''); setBillId(nextBillId); setNote(''); setLocal(''); setAccountId('');
       setInitialSnapshot(stableJson({ amount: nextAmount, date: '', reference: '', billId: nextBillId, note: '', accountId: '' }));
+    } else if (plan.stage !== 'prepayment' && billId && !nextBills.some(o => o.bill.id === billId)) {
+      setBillId(nextBills[0]?.bill.id || '');
     }
-  }, [plan.id, plan.stage, plan.available, state]);
+  }, [plan.id, plan.stage, plan.available, state, isBillWritable, billId]);
   const hasPending = usePayableDialogPending();
   const unsaved = useUnsavedGuard({ dirty: allowed && !hasPending && stableJson({ amount, date, reference, billId, note, accountId }) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
@@ -150,7 +152,7 @@ export function BackfillDialog({ state, plan, busy, inFlight, allowed, failure, 
     if (!(value > 0)) return setLocal('补登金额必须大于零。');
     if (value > Math.round(plan.available * 100)) return setLocal('补登金额超过计划剩余（已扣除申请和已补登）。');
     if (!date || !reference.trim()) return setLocal('请填写实际付款日期和付款凭证号。');
-    if (plan.stage !== 'prepayment' && !billId) return setLocal('进度款 / 尾款须对应已登记的供应商票据。');
+    if (plan.stage !== 'prepayment' && (!billId || !bills.some(o => o.bill.id === billId))) return setLocal('进度款 / 尾款须对应已登记的供应商票据。');
     const validAccountId = accountId && payingAccounts(state, plan.currency, date).some(a => a.id === accountId) ? accountId : '';
     setLocal(''); execute({ type: 'payable.payment.backfill', payload: { planId: plan.id, date, amount: value / 100, reference, note, ...(validAccountId ? { accountId: validAccountId } : {}), ...(plan.stage !== 'prepayment' ? { billId } : {}) } }, r => { unsaved.release(); onDone(r); });
   };
@@ -176,20 +178,23 @@ export function BackfillDialog({ state, plan, busy, inFlight, allowed, failure, 
 }
 
 /** 审批规则前登记的旧付款：事后对应到付款计划，用于计划的已付跟踪。 */
-export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, canReadSuppliers = true, failure, failureIsServer, onClose, execute, onDone }: Common & { payment: SupplierPaymentView; canReadSuppliers?: boolean }) {
-  const options = legacyPaymentPlanOptions(state, payment);
+export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, canReadSuppliers = true, isPurchaseWritable, failure, failureIsServer, onClose, execute, onDone }: Common & { payment: SupplierPaymentView; canReadSuppliers?: boolean; isPurchaseWritable?: (purchaseId?: string) => boolean }) {
+  const options = legacyPaymentPlanOptions(state, payment).filter(p => !isPurchaseWritable || isPurchaseWritable(p.purchaseId));
   const initialPlanId = options[0]?.id || '';
   const [planId, setPlanId] = React.useState(initialPlanId), [note, setNote] = React.useState(''), [local, setLocal] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState(() => stableJson({ planId: initialPlanId, note: '' }));
   const prevIdRef = React.useRef(payment.id);
   React.useEffect(() => {
+    const nextOptions = legacyPaymentPlanOptions(state, payment).filter(p => !isPurchaseWritable || isPurchaseWritable(p.purchaseId));
     if (prevIdRef.current !== payment.id) {
       prevIdRef.current = payment.id;
-      const nextPlanId = legacyPaymentPlanOptions(state, payment)[0]?.id || '';
+      const nextPlanId = nextOptions[0]?.id || '';
       setPlanId(nextPlanId); setNote(''); setLocal('');
       setInitialSnapshot(stableJson({ planId: nextPlanId, note: '' }));
+    } else if (planId && !nextOptions.some(p => p.id === planId)) {
+      setPlanId(nextOptions[0]?.id || '');
     }
-  }, [payment.id, payment, state]);
+  }, [payment.id, payment, state, isPurchaseWritable, planId]);
   const hasPending = usePayableDialogPending();
   const unsaved = useUnsavedGuard({ dirty: allowed && !hasPending && stableJson({ planId, note }) !== initialSnapshot });
   const closeBusy = inFlight ?? busy;
@@ -200,7 +205,7 @@ export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, canRea
     if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
   }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
-  const submit = () => { if (busy || !allowed || !options.length) return; if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, r => { unsaved.release(); onDone(r); }); };
+  const submit = () => { if (busy || !allowed || !options.length) return; if (!planId || !options.some(p => p.id === planId)) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, r => { unsaved.release(); onDone(r); }); };
   const message = local || failure;
   const formLocked = busy || !allowed;
   const displayPaymentSupplier = canReadSuppliers ? payment.supplier : uiText('已隐藏');

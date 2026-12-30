@@ -14,6 +14,7 @@ type Go = (view: string, id?: string, target?: Record<string, string | undefined
 export function OrderChangeImpactList({ state, order, lines, go, note, due, guideKey }: { state: MistState; order: MistOrder; lines: OrderGovernanceLine[]; go: Go; note?: string; /** 拟议交期；与当前交期不同时提示交期核对 */ due?: string; guideKey?: string }) {
   const locale = useInterfaceLanguage();
   const session = useOptionalMistSession();
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canOpenView = (view: View) => !session?.canAccessView || session.canAccessView(view);
   const sep = locale === 'en-US' ? '; ' : '；';
   const impact = orderChangeImpact(state, order, lines);
@@ -44,7 +45,7 @@ export function OrderChangeImpactList({ state, order, lines, go, note, due, guid
         {line.warning && <Banner variant="notice" tone="warn" title={uiText("需同步调整生产分配")}>{line.warning}</Banner>}
         <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>
           {line.purchases.map(p => <React.Fragment key={p.id}>{link(View.Procurement, <>{uiText("采购 ")}<Mono>{p.code}</Mono> · {impactStateLabel(p.state)} · {q(p.quantity)} {uiText(p.unit)}</>, () => go('procurement', p.id, { orderLineId: line.lineId }))}</React.Fragment>)}
-          {line.productions.map(p => <React.Fragment key={p.id}>{link(View.ProductionBoard, <>{uiText("生产 ")}<Mono>{p.code}</Mono> · {p.factory} · {impactStateLabel(p.col)}{uiText(" · 分配 ")}{q(p.qty)}{uiText(" · 已完工 ")}{q(p.completed)}</>, () => go('production-board', undefined, { productionId: p.id, orderLineId: line.lineId }))}</React.Fragment>)}
+          {line.productions.map(p => <React.Fragment key={p.id}>{link(View.ProductionBoard, <>{uiText("生产 ")}<Mono>{p.code}</Mono> · {canReadSuppliers ? p.factory : uiText('已隐藏')} · {impactStateLabel(p.col)}{uiText(" · 分配 ")}{q(p.qty)}{uiText(" · 已完工 ")}{q(p.completed)}</>, () => go('production-board', undefined, { productionId: p.id, orderLineId: line.lineId }))}</React.Fragment>)}
           {line.shipments.map(s => <React.Fragment key={s.id}>{link(View.Shipments, <>{uiText("出运 ")}<Mono>{s.code}</Mono> · {impactStateLabel(s.state)} · {q(s.quantity)} {uiText(line.unit)}</>, () => go('shipments', s.id))}</React.Fragment>)}
           {line.shippingPlans.map(p => <React.Fragment key={p.id}>{link(View.Shipments, <>{uiText("出运计划 ")}<Mono>{p.code}</Mono> · {impactStateLabel(p.state)}{p.targetDate ? ` · ${p.targetDate}` : ''} · {q(p.quantity)} {uiText(line.unit)}</>, () => go('shipments', undefined, { section: 'plans', customerId: order.customerId, orderLineId: line.lineId }))}</React.Fragment>)}
         </div>

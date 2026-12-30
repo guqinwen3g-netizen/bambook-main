@@ -2301,23 +2301,47 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     const pid = typeof p.id === 'string' ? p.id : '';
     const po = (state.fulfillment?.purchases || []).find(x => x.id === pid);
     const keys: string[][] = [['k:market', 'k:relations']];
+    const supplierIds = new Set<string>();
+    const fileIds = new Set<string>();
+    if (Array.isArray(p.fileIds)) {
+      for (const fid of p.fileIds) if (typeof fid === 'string' && fid) fileIds.add(fid);
+    }
     if (pid) keys.push(['k:fulfillment', 'k:purchases', 'i:' + pid], ...payableLedgerReadKeys(state, { purchaseIds: new Set([pid]) }));
     if (po) {
       if (po.orderId) keys.push(['k:orders', 'i:' + po.orderId]);
       if (po.lineId) keys.push(['k:orderLines', 'i:' + po.lineId]);
-      if (po.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + po.supplierId]);
+      if (po.supplierId) supplierIds.add(po.supplierId);
+      if (po.stageTerms?.deliverToSupplierId) supplierIds.add(po.stageTerms.deliverToSupplierId);
       for (const r of state.fulfillment?.receipts || []) if (r.purchaseId === po.id) keys.push(['k:fulfillment', 'k:receipts', 'i:' + r.id]);
       for (const br of state.productions || []) {
         if (br.sourcePurchaseId === po.id || (po.lineId && br.lineId === po.lineId)) {
           keys.push(['k:productions', 'i:' + br.id], ['k:fulfillment', 'k:productionFacts', 'i:' + br.id]);
         }
       }
+      for (const alloc of state.internalFabricAllocations || []) {
+        if ((po.lineId && (alloc.lineId === po.lineId || alloc.fabricLineId === po.lineId)) || (po.orderId && (alloc.orderId === po.orderId || alloc.fabricOrderId === po.orderId))) {
+          keys.push(['k:internalFabricAllocations', 'i:' + alloc.id]);
+        }
+      }
+      for (const other of state.fulfillment?.purchases || []) {
+        if (other.id !== po.id && ((po.lineId && other.lineId === po.lineId) || (po.groupId && other.groupId === po.groupId))) {
+          keys.push(['k:fulfillment', 'k:purchases', 'i:' + other.id]);
+        }
+      }
     }
+    for (const sid of supplierIds) keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
+    for (const fid of fileIds) keys.push(['k:files', 'i:' + fid]);
     return keys;
   }
   if (command.type === 'fulfillment.procurement.save' || command.type === 'fulfillment.procurement.saveBatch' || command.type === 'fulfillment.procurement.submit') {
     const keys: string[][] = [['k:market', 'k:relations']];
-    const orderIds = new Set<string>(), lineIds = new Set<string>(), supplierIds = new Set<string>(), groupIds = new Set<string>();
+    const orderIds = new Set<string>(), lineIds = new Set<string>(), supplierIds = new Set<string>(), groupIds = new Set<string>(), fileIds = new Set<string>();
+    const collectStageSupplier = (rawStageTerms: unknown) => {
+      if (rawStageTerms && typeof rawStageTerms === 'object' && !Array.isArray(rawStageTerms)) {
+        const subSid = (rawStageTerms as { deliverToSupplierId?: unknown }).deliverToSupplierId;
+        if (typeof subSid === 'string' && subSid.trim()) supplierIds.add(subSid.trim());
+      }
+    };
     const pid = typeof p.id === 'string' ? p.id : '';
     if (pid) {
       keys.push(['k:fulfillment', 'k:purchases', 'i:' + pid]);
@@ -2327,24 +2351,60 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
         if (existing.lineId) lineIds.add(existing.lineId);
         if (existing.supplierId) supplierIds.add(existing.supplierId);
         if (existing.groupId) groupIds.add(existing.groupId);
+        collectStageSupplier(existing.stageTerms);
       }
     }
     if (typeof p.orderId === 'string' && p.orderId) orderIds.add(p.orderId);
     if (typeof p.lineId === 'string' && p.lineId) lineIds.add(p.lineId);
     if (typeof p.supplierId === 'string' && p.supplierId) supplierIds.add(p.supplierId);
+    collectStageSupplier(p.stageTerms);
+    if (Array.isArray(p.fileIds)) {
+      for (const fid of p.fileIds) if (typeof fid === 'string' && fid) fileIds.add(fid);
+    }
     if (command.type === 'fulfillment.procurement.saveBatch' && Array.isArray(p.items)) {
       for (const item of p.items as Array<Record<string, unknown>>) {
         if (item && typeof item.orderId === 'string' && item.orderId) orderIds.add(item.orderId);
         if (item && typeof item.lineId === 'string' && item.lineId) lineIds.add(item.lineId);
+        if (item) collectStageSupplier(item.stageTerms);
+        if (item && Array.isArray(item.fileIds)) {
+          for (const fid of item.fileIds) if (typeof fid === 'string' && fid) fileIds.add(fid);
+        }
+      }
+    }
+    if (groupIds.size) {
+      for (const po of state.fulfillment?.purchases || []) {
+        if (po.groupId && groupIds.has(po.groupId)) {
+          keys.push(['k:fulfillment', 'k:purchases', 'i:' + po.id]);
+          if (po.orderId) orderIds.add(po.orderId);
+          if (po.lineId) lineIds.add(po.lineId);
+          if (po.supplierId) supplierIds.add(po.supplierId);
+          collectStageSupplier(po.stageTerms);
+        }
       }
     }
     for (const oid of orderIds) keys.push(['k:orders', 'i:' + oid]);
     for (const lid of lineIds) keys.push(['k:orderLines', 'i:' + lid]);
     for (const sid of supplierIds) keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
-    if (lineIds.size || groupIds.size) {
+    for (const fid of fileIds) keys.push(['k:files', 'i:' + fid]);
+    if (lineIds.size) {
       for (const po of state.fulfillment?.purchases || []) {
-        if ((po.lineId && lineIds.has(po.lineId)) || (po.groupId && groupIds.has(po.groupId))) {
+        if (po.lineId && lineIds.has(po.lineId)) {
           keys.push(['k:fulfillment', 'k:purchases', 'i:' + po.id]);
+        }
+      }
+      for (const br of state.productions || []) {
+        if (br.lineId && lineIds.has(br.lineId)) {
+          keys.push(['k:productions', 'i:' + br.id], ['k:fulfillment', 'k:productionFacts', 'i:' + br.id]);
+        }
+      }
+    }
+    if (lineIds.size || orderIds.size) {
+      for (const alloc of state.internalFabricAllocations || []) {
+        if ((alloc.lineId && lineIds.has(alloc.lineId))
+          || (alloc.fabricLineId && lineIds.has(alloc.fabricLineId))
+          || (alloc.orderId && orderIds.has(alloc.orderId))
+          || (alloc.fabricOrderId && orderIds.has(alloc.fabricOrderId))) {
+          keys.push(['k:internalFabricAllocations', 'i:' + alloc.id]);
         }
       }
     }
@@ -4938,8 +4998,10 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   }
   if (command.type === 'team.weekly.archive') {
     return [
-      ['k:teamReports'], ['k:orders'], ['k:devs'], ['k:market', 'k:quotations'],
-      ['k:crm'], ['k:invoices'], ['k:receipts'], ['k:allocations'], ['k:tasks'], ['k:members'],
+      ['k:teamReports'], ['k:orders'], ['k:orderLines'], ['k:fulfillment', 'k:shipments'],
+      ['k:customers'], ['k:devs'], ['k:fabrics'], ['k:market', 'k:suppliers'], ['k:market', 'k:quotations'],
+      ['k:crm'], ['k:invoices'], ['k:receipts'], ['k:allocations'], ['k:financeReversals'],
+      ['k:tasks'], ['k:members'],
     ];
   }
   if (command.type === 'member.groups.set') {

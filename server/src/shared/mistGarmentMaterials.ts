@@ -5,7 +5,7 @@ import { MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistState, MistVersion, MistDev } from './mistWorkspace';
 import type {TrimCatalogProfile,TrimQuoteTerms} from './mistTrimCatalog';
 import {supplierUnavailableReason} from './mistSupplierStatus';
-import {relationHoldReason} from './mistRelationHold';
+import {relationHoldReason,supplierRelationArchivedReason} from './mistRelationHold';
 import {mistBusinessDate as platformBusinessDate} from './mistBusinessClock';
 
 export type MaterialProvider='company'|'factory';
@@ -63,6 +63,8 @@ function freezeOffer(state:MistState,p:MarketProduct,sourceId:string,ctx:MistCon
   if(!supplier||!offer?.quoteTerms)return fail('所选供应报价缺少有效来源、报价日期或计价单位','PRECONDITION');
   const blocked=supplierUnavailableReason(supplier,platformBusinessDate(ctx.now));
   if(blocked)return fail(blocked,'PRECONDITION');
+  const archived=supplierRelationArchivedReason(state,supplier.id);
+  if(archived)return fail(archived,'PRECONDITION');
   const held=relationHoldReason(state,{supplierId:supplier.id});
   if(held)return fail(held,'PRECONDITION');
   return {supplierId:supplier.id,supplierName:supplier.name,supplierCode:offer.supplierCode,price:offer.price,currency:offer.currency,moq:offer.moq,leadDays:offer.leadDays,terms:structuredClone(offer.quoteTerms)};

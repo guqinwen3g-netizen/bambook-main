@@ -40,6 +40,7 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
       platformCompany?: { companyId: string; companyName: string; startedAt: string },
       platformOnly?: boolean,
       forceScoped = opts.requireAuth !== false,
+      platformActorId?: string,
     ) => {
       const resolved = platformOnly
         ? null
@@ -47,7 +48,7 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
           ? (companyId === '' ? null : companyId)
           : (platformCompany?.companyId ?? (forceScoped || currentCompanyId() !== undefined ? null : undefined));
       if (resolved === undefined) return next();
-      return runWithCompanyContext(resolved, () => next(), platformOnly ? undefined : platformCompany);
+      return runWithCompanyContext(resolved, () => next(), platformOnly ? undefined : platformCompany, platformOnly ? undefined : platformActorId);
     };
     if (!opts.requireAuth) {
       // Even in dev mode, a real JWT principal always wins over a synthesized dev actor
@@ -56,12 +57,12 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
       if (actor) {
         (req as any).actor = actor;
         (req as any).authSource = 'user-session';
-        return proceed(actor.companyId, actor.platformCompany, actor.platformOnly, true);
+        return proceed(actor.companyId, actor.platformCompany, actor.platformOnly, true, actor.userId);
       }
       if (opts.devActorFactory) {
         (req as any).actor = opts.devActorFactory(req);
         (req as any).authSource = 'dev';
-        return proceed((req as any).actor?.companyId, (req as any).actor?.platformCompany, (req as any).actor?.platformOnly);
+        return proceed((req as any).actor?.companyId, (req as any).actor?.platformCompany, (req as any).actor?.platformOnly, undefined, (req as any).actor?.userId);
       }
       // 无 actor 也要打上 dev 标记：否则下游 requirePermission 会因拿不到 actor 返回 401，
       // 出现「dev 模式 guard 放行、scope 守卫却拒绝」的自相矛盾（且写操作走
@@ -75,7 +76,7 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
     if (actor) {
       (req as any).actor = actor;
       (req as any).authSource = 'user-session';
-      return proceed(actor.companyId, actor.platformCompany, actor.platformOnly);
+      return proceed(actor.companyId, actor.platformCompany, actor.platformOnly, undefined, actor.userId);
     }
 
     // Priority 2: API key (header-only; never accept URL query ?apiKey= to prevent access log / Referer leakage)
@@ -116,7 +117,7 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
         && hydrated?.authorizationLoaded === true && hydrated.userId === apiKeyActor.userId
         ? hydrated : apiKeyActor;
       (req as any).authSource = 'api-key';
-      return proceed((req as any).actor?.companyId, (req as any).actor?.platformCompany, (req as any).actor?.platformOnly);
+      return proceed((req as any).actor?.companyId, (req as any).actor?.platformCompany, (req as any).actor?.platformOnly, undefined, (req as any).actor?.userId);
     }
 
     return proceed((req as any).actor?.companyId ?? null);

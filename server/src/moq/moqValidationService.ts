@@ -19,6 +19,7 @@ import { hashMoqBasis, findCurrentMoqApproval } from './moqApprovalBasis';
 import type { PrismaClient } from '@prisma/client';
 import { logger } from '../lib/logger';
 import { SYSTEM_AUDIT_ACTOR, writeRouteAuditLog } from '../audit/routeAudit';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 import type { ApprovalCreateService, ApprovalDbClient } from '../approvals/approvalCreateService';
 import {
   MOQ_SCOPE_DENIED,
@@ -331,13 +332,13 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
     }
 
     // 低于 effectiveMoq → 经 approvalCreateService 走豁免审批链（DR-007 单人单次）
+    const resolvedCompanyId = options.companyId !== undefined ? options.companyId : (actor?.companyId ?? undefined);
     if (!result.ok && !verdicts.some(v => v.unresolvedReason) && options.autoCreateApproval && actor?.userId
-      && !(options.targetId && await findCurrentMoqApproval(db, options.targetType ?? 'Order', options.targetId, result))) {
+      && !(options.targetId && await findCurrentMoqApproval(db, options.targetType ?? 'Order', options.targetId, result, resolvedCompanyId !== undefined ? { companyId: resolvedCompanyId } : undefined))) {
       const worst = verdicts.reduce<MoqGapSeverity>(
         (acc, v) => (v.severity === 'high' ? 'high' : v.severity === 'medium' && acc !== 'high' ? 'medium' : acc),
         'none',
       );
-      const resolvedCompanyId = options.companyId !== undefined ? options.companyId : (actor.companyId ?? undefined);
       const resolvedClient = options.client ?? (typeof db.$transaction !== 'function' ? db : undefined);
       const { approvalRequestId, approvalError } = await createExemptionApproval({
         actorId: actor.userId,
@@ -371,6 +372,21 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
   // ══════════════════════════════════════════════════════════════════
   async function validatePatch(input: ValidatePatchInput): Promise<MoqPatchValidation> {
     const { orderId, beforeQty, afterQty, actorId } = input;
+    const normalizeOptCompanyId = (raw: string | null | undefined): string | null | undefined => {
+      if (raw === undefined) return undefined;
+      if (raw === null) return null;
+      const trimmed = typeof raw === 'string' ? raw.trim() : '';
+      return trimmed || null;
+    };
+    const alsCompanyId = normalizeOptCompanyId(currentCompanyId());
+    const inputCompanyId = normalizeOptCompanyId(input.companyId);
+    if (typeof input.companyId === 'string' && !input.companyId.trim()) {
+      throw moqError(MOQ_SCOPE_DENIED, '公司标识无效，无法执行 MOQ 校验');
+    }
+    if (alsCompanyId !== undefined && inputCompanyId !== undefined && alsCompanyId !== inputCompanyId) {
+      throw moqError(MOQ_SCOPE_DENIED, '请求公司上下文与目标公司不一致，无法执行 MOQ 校验');
+    }
+    const scopedCompanyId = inputCompanyId !== undefined ? inputCompanyId : alsCompanyId;
 
     const orderSelect = {
       id: true, status: true, type: true, businessLine: true,
@@ -394,11 +410,11 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
     if (!user || user.status !== 'active' || user.deletedAt != null) {
       throw moqError(MOQ_SCOPE_DENIED, '当前账号已停用、删除或不存在，无法执行 MOQ 校验');
     }
-    const actor = await buildLoadedAuthTokenPayload(db, user, input.companyId);
-    const resolvedCompanyId = input.companyId !== undefined ? input.companyId : (actor.companyId ?? undefined);
-    const check = await validateCreate({ type: order.type, businessLine: order.businessLine, capsuleExemption: order.capsuleExemption, customerRelationId: order.customerRelationId, snapshot: order.moqSnapshot, lines: await buildActualMoqLines(db, lines, actualMoqFamily(order)) }, { actor, autoCreateApproval: true, targetType: 'Order', targetId: orderId, approvalReason: 'qty_change_below_moq', companyId: resolvedCompanyId });
-    if (check.ok) return { blocked: false, cancelledCount: await cancelPendingMoqExemptionIfAny(orderId, { actorId, companyId: resolvedCompanyId ?? null }), reason: 'restored_compliance' };
-    const approved = await findCurrentMoqApproval(db, 'Order', orderId, check);
+    const actor = await buildLoadedAuthTokenPayload(db, user, scopedCompanyId);
+    const effectiveCompanyId = scopedCompanyId !== undefined ? scopedCompanyId : (actor.companyId ?? undefined);
+    const check = await validateCreate({ type: order.type, businessLine: order.businessLine, capsuleExemption: order.capsuleExemption, customerRelationId: order.customerRelationId, snapshot: order.moqSnapshot, lines: await buildActualMoqLines(db, lines, actualMoqFamily(order)) }, { actor, autoCreateApproval: true, targetType: 'Order', targetId: orderId, approvalReason: 'qty_change_below_moq', companyId: effectiveCompanyId });
+    if (check.ok) return { blocked: false, cancelledCount: await cancelPendingMoqExemptionIfAny(orderId, { actorId, companyId: effectiveCompanyId ?? null }), reason: 'restored_compliance' };
+    const approved = await findCurrentMoqApproval(db, 'Order', orderId, check, effectiveCompanyId !== undefined ? { companyId: effectiveCompanyId } : undefined);
     const worst = check.lines.find(line => !line.compliant);
     return { blocked: !approved, approvalRequestId: check.approvalRequestId, approvalError: check.approvalError ?? worst?.unresolvedReason, effectiveMoq: worst?.effectiveMoq, source: worst?.source, capsuleActive: check.capsuleActive, reason: beforeQty >= (worst?.effectiveMoq ?? Infinity) ? 'below_threshold' : 'still_below_threshold' };
   }

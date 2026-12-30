@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import type { PrismaClient } from '@prisma/client';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
-import { writeRouteAuditLog } from '../audit/routeAudit';
+import { SYSTEM_AUDIT_ACTOR, writeRouteAuditLog } from '../audit/routeAudit';
 import { syncOrderEntityReferences } from '../entities/sync';
 import { persistBusinessEventInTransaction, publishBusinessEvent } from '../events/businessEventBus';
 import { evaluateOrderConfirmGates } from './orderLifecycleService';
@@ -376,14 +376,42 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       if (!order || !approval || approval.targetId !== order.id) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       if (approval.requesterId !== actor.userId && !(await resolveEligibleReviewerIds(tx, orderApprovalBusinessLine(order), actor?.companyId ?? input.actor.companyId)).includes(actor.userId))
         throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '只有原提交人或当前同域审批负责人可撤回。');
-      const original = await tx.auditLog.findFirst({
+      const matchesWithdrawActor = (row: any) =>
+        typeof actor.userId === 'string' && actor.userId.length > 0
+        && (row?.actorId === actor.userId || (row?.actorId === SYSTEM_AUDIT_ACTOR && row?.detail?.unknownActorClaim === actor.userId));
+      const directOriginal = await tx.auditLog.findFirst({
         where: {
           actorId: actor.userId,
           action: 'withdraw_order_main_approval',
           ...(withdrawCompanyId ? { companyId: withdrawCompanyId } : {}),
           detail: { path: ['after', 'requestKey'], equals: input.requestKey },
         },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
+      const rawSysOriginal = await tx.auditLog.findFirst({
+        where: {
+          actorId: SYSTEM_AUDIT_ACTOR,
+          action: 'withdraw_order_main_approval',
+          ...(withdrawCompanyId ? { companyId: withdrawCompanyId } : {}),
+          AND: [
+            { detail: { path: ['after', 'requestKey'], equals: input.requestKey } },
+            { detail: { path: ['unknownActorClaim'], equals: actor.userId } },
+          ],
+        },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      });
+      const pickNewest = (a: any, b: any) => {
+        if (!a) return b;
+        if (!b) return a;
+        const ta = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+        const tb = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+        if (tb !== ta) return tb > ta ? b : a;
+        return String(b.id ?? '') > String(a.id ?? '') ? b : a;
+      };
+      const original = pickNewest(
+        matchesWithdrawActor(directOriginal) ? directOriginal : null,
+        matchesWithdrawActor(rawSysOriginal) ? rawSysOriginal : null,
+      );
       if (original) {
         if (original.targetId !== approval.id || original.detail?.after?.commandHash !== commandHash)
           throw new OrderMainApprovalError('ORDER_APPROVAL_CONFLICT', 409, '该请求键已经用于不同的撤回内容。');

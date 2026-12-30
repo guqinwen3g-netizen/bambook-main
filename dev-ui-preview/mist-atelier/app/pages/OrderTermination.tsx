@@ -16,6 +16,17 @@ import { isRevisionConflictError } from './modules/useRevisionLock';
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
 type Governed = MistOrder & { governance?: OrderGovernanceFields };
 
+const validRevision = (rev: unknown): number | undefined =>
+  typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 0 ? rev : undefined;
+const maxValidRevision = (...values: unknown[]): number | undefined => {
+  let best: number | undefined;
+  for (const v of values) {
+    const rev = validRevision(v);
+    if (rev !== undefined && (best === undefined || rev > best)) best = rev;
+  }
+  return best;
+};
+
 /** 订单是否已终止（作废 / 取消）或取消审批中：页面所有编辑入口据此锁定。 */
 export function orderLocked(order: Governed) {
   const g = order.governance;
@@ -144,8 +155,8 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
     catch (problem) {
       if (!mountedRef.current || opEpochRef.current !== epoch) return;
       if (isRevisionConflictError(problem)) {
-        const liveNow = getLiveRevision?.() ?? workspace?.revision;
-        if (typeof liveNow === 'number' && Number.isSafeInteger(liveNow) && liveNow >= 0) {
+        const liveNow = maxValidRevision(getLiveRevision?.(), workspace?.revision);
+        if (liveNow !== undefined) {
           expectedRevisionRef.current = liveNow;
         }
       }
@@ -172,7 +183,7 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
             ? '请先处理变更审批，再申请取消。'
             : undefined;
   return <>
-    {canTerminate && mode && g && <Button icon={mode === 'void' ? Ban : XCircle} variant="danger" disabled={busy} title={busy ? uiText('正在保存，请稍候') : undefined} onClick={() => { const rev = getLiveRevision?.() ?? workspace?.revision; expectedRevisionRef.current = typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 0 ? rev : undefined; unsaved.restore(); setFailedAfterSubmit(false); setOpen(true); setFailure(''); }}>{uiText(title)}</Button>}
+    {canTerminate && mode && g && <Button icon={mode === 'void' ? Ban : XCircle} variant="danger" disabled={busy} title={busy ? uiText('正在保存，请稍候') : undefined} onClick={() => { expectedRevisionRef.current = maxValidRevision(getLiveRevision?.(), workspace?.revision); unsaved.restore(); setFailedAfterSubmit(false); setOpen(true); setFailure(''); }}>{uiText(title)}</Button>}
     <Dialog open={open} onClose={requestClose} title={`${uiText(title)} · ${order.code}`} preserveTitle width={720}
       footer={<><Button disabled={working} title={working ? uiText('正在提交，请稍候') : undefined} onClick={requestClose}>{uiText("返回")}</Button><Button variant="danger" loading={working} disabled={busy || working || !canTerminate || blockers.length > 0 || changePending} title={submitDisabledReason ? uiText(submitDisabledReason) : undefined} onClick={() => void submit()}>{uiText(activeMode === 'void' ? '确认作废' : '提交取消审批')}</Button></>}>
       {failure && <Banner tone="bad" title={uiText("未能提交")} preserveText>{uiText(failure)}</Banner>}

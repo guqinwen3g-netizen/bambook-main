@@ -44,7 +44,7 @@ import type { MistState, MistContext, MistCommandResult, MistQc, MistTarget, Mis
 import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
 import { supplierBusinessDay, productionSupplierUnavailableReason, supplierUnavailableReason } from './mistSupplierStatus';
 import {procurementCurrencyProblem} from './mistProcurementCurrency';
-import { heldShipmentRelease, relationHoldReason } from './mistRelationHold';
+import { heldShipmentRelease, relationHoldReason, supplierRelationArchivedReason } from './mistRelationHold';
 import { assertOrderLineOpen, assertShipmentWithinTolerance, isLineClosed, orderInvoiceCapProblem } from './mistOrderClosure';
 import {applyCustomsDeclarationCommand,customsItemsStale,CUSTOMS_DECLARATION_COMMANDS,type CustomsClassification,type CustomsDeclarationCommand,type CustomsDeclarationItem} from './mistCustomsDeclaration';
 import {applyClaimInventoryCommand,claimInventoryPermission,type ClaimInventoryCommand,type ClaimInventoryWarehouse,type ClaimReturnReceipt,type ClaimReceivedRecord} from './mistClaimInventory';
@@ -2144,9 +2144,6 @@ export function applyFulfillmentSampleMove(
     if (!root.fulfillment) fail('样品不存在', 'NOT_FOUND');
     const f = root.fulfillment;
     const s = get(f.samples, p.id, '样品');
-    f.shippingTerms ||= [];
-    f.shippingPlans ||= [];
-    f.productionFacts ||= [];
     if (['sampleLoan', 'commercialLoan', 'commercialReturn', 'commercialHolds', 'reservationIds'].some(key => Object.prototype.hasOwnProperty.call(p, key))) fail('商业借样占用由系统按原实物建立');
     if (p.kind !== 'lend' && (p as any).commercialSources !== undefined) fail('归还或移位不得改选原商业借出来源');
     const custodyBlocker = shippingSampleMovementBlocker(root as MistState, s, p.kind); if (custodyBlocker) fail(custodyBlocker, 'PRECONDITION');
@@ -2240,10 +2237,29 @@ export function applyFulfillmentSampleMove(
 export function applyFulfillmentCommand(root: MistState, command: FulfillmentCommand, ctx: MistContext, options?:{externalBorrower?:boolean;loanStartedOn?:string;developmentIncomingCustody?:boolean}): MistCommandResult {
     if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
     fulfillmentCommandPermission(command);
+    const createdFulfillment = !root.fulfillment;
+    const hadShippingTerms = !createdFulfillment && root.fulfillment.shippingTerms !== undefined;
+    const hadShippingPlans = !createdFulfillment && root.fulfillment.shippingPlans !== undefined;
+    const hadProductionFacts = !createdFulfillment && root.fulfillment.productionFacts !== undefined;
     const f = root.fulfillment || (root.fulfillment = createFulfillmentState(ctx, root));
     f.shippingTerms ||= [];
     f.shippingPlans ||= [];
     f.productionFacts ||= [];
+    try {
+        return applyFulfillmentCommandInner(root, f, command, ctx, options);
+    } catch (err) {
+        if (createdFulfillment) {
+            delete (root as Partial<MistState>).fulfillment;
+        } else {
+            if (!hadShippingTerms && f.shippingTerms?.length === 0) delete (f as Partial<FulfillmentState>).shippingTerms;
+            if (!hadShippingPlans && f.shippingPlans?.length === 0) delete (f as Partial<FulfillmentState>).shippingPlans;
+            if (!hadProductionFacts && f.productionFacts?.length === 0) delete (f as Partial<FulfillmentState>).productionFacts;
+        }
+        throw err;
+    }
+}
+
+function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, command: FulfillmentCommand, ctx: MistContext, options?:{externalBorrower?:boolean;loanStartedOn?:string;developmentIncomingCustody?:boolean}): MistCommandResult {
     if ((SHIPPING_PLAN_COMMANDS as readonly string[]).includes(command.type)) return applyShippingPlanCommand(root, command as ShippingPlanCommand, ctx);
     if (command.type === 'fulfillment.production.intake' || command.type === 'fulfillment.production.observe' || command.type === 'fulfillment.production.intake.decide') return applyProductionIntake(root, command, ctx);
     if (command.type === 'fulfillment.qc.dispose' || command.type === 'fulfillment.qc.concession.decide') {
@@ -2831,6 +2847,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
                 const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
                 if (supplierBlocked) fail(supplierBlocked);
+                const supplierArchived = supplierRelationArchivedReason(root, purchase.supplierId);
+                if (supplierArchived) fail(supplierArchived);
                 const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
                 if (supplierHeld) fail(supplierHeld);
             }
@@ -2886,6 +2904,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
             const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
             if (supplierBlocked) fail(supplierBlocked);
+            const supplierArchived = supplierRelationArchivedReason(root, purchase.supplierId);
+            if (supplierArchived) fail(supplierArchived);
             const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
             if (supplierHeld) fail(supplierHeld);
             if (purchase.amendments?.some(a => a.state === 'pending')) fail('已有待审批的合同变更', 'CONFLICT');
@@ -2921,6 +2941,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
                 const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
                 if (supplierBlocked) fail(supplierBlocked);
+                const supplierArchived = supplierRelationArchivedReason(root, purchase.supplierId);
+                if (supplierArchived) fail(supplierArchived);
                 const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
                 if (supplierHeld) fail(supplierHeld);
                 if (purchase.quantity !== amendment.from.quantity || purchase.price !== amendment.from.price || purchase.due !== amendment.from.due) fail('合同已在申请后变化，请撤回后按当前合同重新提交', 'CONFLICT');
@@ -3033,6 +3055,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
             if (supplierBlocked)
                 fail(supplierBlocked);
+            const supplierArchived = !existing || existing.supplierId !== supplierId ? supplierRelationArchivedReason(root, supplierId) : '';
+            if (supplierArchived)
+                fail(supplierArchived);
             const supplierHeld = !existing || existing.supplierId !== supplierId ? relationHoldReason(root, { supplierId }) : '';
             if (supplierHeld)
                 fail(supplierHeld);
@@ -3076,6 +3101,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const supplierId = text(p.supplierId, '供应商ID'), supplierRecord = get(root.market.suppliers, supplierId, '供应商');
             const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
             if (supplierBlocked) fail(supplierBlocked);
+            const supplierArchived = supplierRelationArchivedReason(root, supplierId);
+            if (supplierArchived) fail(supplierArchived);
             const supplierHeld = relationHoldReason(root, { supplierId });
             if (supplierHeld) fail(supplierHeld);
             const currency = text(p.currency, '币种').toUpperCase();
@@ -3193,6 +3220,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
                 const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
                 if (supplierBlocked) fail(supplierBlocked);
+                const supplierArchived = supplierRelationArchivedReason(root, purchase.supplierId);
+                if (supplierArchived) fail(supplierArchived);
                 const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
                 if (supplierHeld) fail(supplierHeld);
                 const currencyProblem = procurementCurrencyProblem(supplierRecord, purchase.currency);
@@ -3259,6 +3288,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     const supplierRecord = get(root.market.suppliers, purchase.supplierId, '供应商');
                     const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
                     if (supplierBlocked) fail(supplierBlocked);
+                    const supplierArchived = supplierRelationArchivedReason(root, purchase.supplierId);
+                    if (supplierArchived) fail(supplierArchived);
                     const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
                     if (supplierHeld) fail(supplierHeld);
                     const currencyProblem = procurementCurrencyProblem(supplierRecord, purchase.currency);

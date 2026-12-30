@@ -28,7 +28,7 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
  };
  add('products','数字档案',s.market?.products||[],r=>r.name,r=>r.sku,r=>[r.sku,r.nameEn,r.composition,r.color,r.season,...(canCustomer&&Array.isArray(r.customerCodes)?r.customerCodes.map((c:any)=>c?.code):[])]);
  add('suppliers','供应商',s.market?.suppliers||[],r=>r.name,r=>r.code,r=>[r.type,r.country,r.capabilities]);
- add('relations','关系档案',s.market?.relations||[],r=>r.name,r=>r.category);
+ add('relations','关系档案',(s.market?.relations||[]).filter(r=>canSupplier||r.category!=='Supplier'),r=>r.name,r=>r.category);
  add('quotations','报价',s.market?.quotations||[],r=>r.code,r=>r.status);
  add('marketing','营销活动',s.market?.campaigns||[],r=>r.name,r=>r.code);
  add('seasons','季节',s.market?.seasons||[],r=>r.name,r=>r.code);

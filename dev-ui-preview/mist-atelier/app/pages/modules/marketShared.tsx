@@ -51,6 +51,14 @@ export const marketStatus = (value: string) => (
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+const maxValidRevision = (...values: unknown[]): number | undefined => {
+  let best: number | undefined;
+  for (const v of values) {
+    const rev = validRevision(v);
+    if (rev !== undefined && (best === undefined || rev > best)) best = rev;
+  }
+  return best;
+};
 
 export function useMarket() {
   const w = useMistWorkspace(), session = useMistSession(), nav = useNav(), scope = useRouteScope();
@@ -113,7 +121,7 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
   const rawWs = useMistWorkspace();
   const w = useMarket(), op = useMarketOperation();
   const workspaceScopeKey = JSON.stringify([w.session?.sessionKey ?? '', w.session?.user?.id ?? '', w.workspace?.id ?? '']);
-  const workspaceRevision = validRevision(rawWs.getLiveRevision?.() ?? rawWs.workspace?.revision ?? w.workspace?.revision);
+  const workspaceRevision = maxValidRevision(rawWs.getLiveRevision?.(), rawWs.workspace?.revision, w.workspace?.revision);
   const rowFileSig = row.fileIds.join('\0');
   const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
   const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
@@ -124,7 +132,7 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
   const selfUploadStepsRef = React.useRef(0);
   const prevRowFileSigRef = React.useRef(rowFileSig);
   const computeLiveRevision = () => {
-    const fromWorkspace = workspaceRevisionRef.current;
+    const fromWorkspace = maxValidRevision(rawWs.getLiveRevision?.(), workspaceRevisionRef.current);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
@@ -169,7 +177,7 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
   const save = async (fileIds: string[]) => {
     const boundWsScope = activeWorkspaceScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
-    const liveCurrent = () => validRevision(rawWs.getLiveRevision?.() ?? rawWs.workspace?.revision ?? w.workspace?.revision) ?? computeLiveRevision();
+    const liveCurrent = () => maxValidRevision(rawWs.getLiveRevision?.(), rawWs.workspace?.revision, w.workspace?.revision) ?? computeLiveRevision();
     const baseRevision = validRevision(listRevisionRef.current ?? computeLiveRevision());
     const liveNow = liveCurrent();
     const steps = selfUploadStepsRef.current;
@@ -217,7 +225,7 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
   const w = useMarket(), op = useMarketOperation(), [open, setOpen] = useRouteDraft(false), [selected, setSelected] = useRouteDraft<string[]>(() => [...row.productIds]);
   const workspaceScopeKey = JSON.stringify([w.session?.sessionKey ?? '', w.session?.user?.id ?? '', w.workspace?.id ?? '']);
   const scopeKey = JSON.stringify([workspaceScopeKey, kind, row.id]);
-  const workspaceRevision = validRevision(w.getLiveRevision?.() ?? w.workspace?.revision);
+  const workspaceRevision = maxValidRevision(w.getLiveRevision?.(), w.workspace?.revision);
   const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
   const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
   const activeScopeRef = React.useRef(scopeKey);
@@ -227,7 +235,7 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
   const dialogRevisionRef = React.useRef<number | undefined>(undefined);
   const dialogCapturedRef = React.useRef(false);
   const computeLiveRevision = () => {
-    const fromWorkspace = validRevision(w.getLiveRevision?.()) ?? workspaceRevisionRef.current;
+    const fromWorkspace = maxValidRevision(w.getLiveRevision?.(), workspaceRevisionRef.current);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;

@@ -20,7 +20,7 @@ import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { normalizeFabricQcMeasurements } from './mistQcInspection';
 import {applyOpeningCommand,mistPayerMatchesInvoice,type OpeningCommand} from './mistOpeningBalance';
 import {developmentCharged,developmentDomain,developmentInitiator,emptyFabricRequirements,fabricRequirementError,validFabricSample,sampleUnitAllowsDecimal,type DevelopmentDomain,type DevelopmentInitiator,type DevelopmentRequestType,type FabricDevelopmentRequirements} from './mistDevelopmentDomain';
-import { relationHoldReason } from './mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from './mistRelationHold';
 import {demoAccountRef,ownerChangeText,resolveMember,setMemberGroups,type MistMemberDirectoryEntry,type MistMemberGroupAssignment} from './mistAccounts';
 import { supplierBusinessDay, productionSupplierUnavailableReason, supplierUnavailableReason } from './mistSupplierStatus';
 import {assignFactoryLetters,defaultFactoryTask,developmentClosure,developmentRoundBlocker,duplicateRoundFactories,factoryTaskError,factoryTaskNote,factoryTaskSync,factoryTaskSyncBlocker,minorVersionBlocker,minorVersionLabel,minorVersions,nextRoundNumber,nextPhysicalVersionNumber,physicalVersionLabel,roundVersionLabel,type FactoryTaskInput} from './mistDevelopmentRounds';
@@ -766,6 +766,7 @@ function assertDevelopmentFactories(state: MistState, factories: string[], fabri
     const supplier=state.market.suppliers.find(s=>s.id===id);
     if(!supplier)throw new MistCommandError('VALIDATION','请从供应商档案选择工厂'+(id.length<=60?'：'+id:''));
     const unavailable=productionSupplierUnavailableReason(supplier,supplierBusinessDay(context.now));if(unavailable)throw new MistCommandError('PRECONDITION',unavailable);
+    const archived=supplierRelationArchivedReason(state,supplier.id);if(archived)throw new MistCommandError('PRECONDITION',archived);
     const held=relationHoldReason(state,{supplierId:supplier.id});if(held)throw new MistCommandError('PRECONDITION',held);
     if(fabric&&!/面料|纺织|织造|染整|fabric|textile|weav|dye/i.test(supplier.type+' '+supplier.capabilities))throw new MistCommandError('VALIDATION',`${supplier.name} 不是面料工厂，请选择面料工厂`);
   }
@@ -1531,8 +1532,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(fee.amount<=0)throw new MistCommandError('VALIDATION','金额须大于零');
       if(expenseDate>mistBusinessDate(context.now))throw new MistCommandError('VALIDATION','费用日期不得在未来');
       if((dev.billing?.expenses?.length||0)>=500)throw new MistCommandError('LIMIT_EXCEEDED','单个开发案公司支出记录已达上限（最多 500 条）');
-      const id=context.id();(dev.billing||={makingFees:[]}).expenses||=[];
-      dev.billing.expenses.push({id,...fee,description:text(p.description,'费用说明'),date:expenseDate,...(p.versionId?{versionId:p.versionId}:{}),at:context.now,actor:context.actorName});
+      const description=text(p.description,'费用说明'),id=context.id();
+      (dev.billing||={makingFees:[]}).expenses||=[];
+      dev.billing.expenses.push({id,...fee,description,date:expenseDate,...(p.versionId?{versionId:p.versionId}:{}),at:context.now,actor:context.actorName});
       dev.updatedAt=context.now;event(state,context,'development',dev.id,'登记公司支出 '+fee.amount+' '+fee.currency,{view:'development/detail',id:dev.id},'general',notificationOwners(state,'development',dev.id));result={id,devId:dev.id};break;
     }
     case 'development.charge.add': {
@@ -1545,9 +1547,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const fee=sampleFee({amount:p.amount,currency:p.currency});
       if(fee.amount<=0)throw new MistCommandError('VALIDATION','金额须大于零');
       if((dev.billing?.charges?.length||0)>=500)throw new MistCommandError('LIMIT_EXCEEDED','单个开发案对客收费记录已达上限（最多 500 条）');
-      const id=context.id();
+      const description=text(p.description,'收费内容'),evidence=text(p.evidence,'收费约定依据'),id=context.id();
       (dev.billing||={makingFees:[]}).charges||=[];
-      dev.billing.charges.push({id,versionIds,description:text(p.description,'收费内容'),...fee,evidence:text(p.evidence,'收费约定依据'),at:context.now,actor:context.actorName});
+      dev.billing.charges.push({id,versionIds,description,...fee,evidence,at:context.now,actor:context.actorName});
       dev.updatedAt=context.now;delete dev.billing.settledAt;event(state,context,'development',dev.id,'登记对客收费 '+fee.amount+' '+fee.currency,{view:'development/detail',id:dev.id},'general',notificationOwners(state,'development',dev.id));result={id,devId:dev.id};break;
     }
     case 'development.charge.void': {
@@ -1630,7 +1632,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const candidates=((p.candidates||[]) as Array<Omit<MistFabricCandidate,'id'|'supplier'>>).map(c=>{
         if(!c||typeof c!=='object'||Array.isArray(c))throw new MistCommandError('VALIDATION','候选面料格式无效');
         const sup=find(state.market.suppliers,text(c.supplierId,'候选供应商'),'候选供应商');
-        const supBlocked=supplierUnavailableReason(sup,supplierDay)||relationHoldReason(state,{supplierId:sup.id});
+        const supBlocked=supplierUnavailableReason(sup,supplierDay)||supplierRelationArchivedReason(state,sup.id)||relationHoldReason(state,{supplierId:sup.id});
         if(supBlocked)throw new MistCommandError('PRECONDITION',`候选供应商「${sup.name}」不可用（${supBlocked}）`);
         if(c.productId)find(state.market.products,c.productId,'面料档案');
         const price=text(c.price||'','价格',false,40);if(price&&!/^\d+(\.\d{1,4})?$/.test(price))throw new MistCommandError('VALIDATION','候选价格须为数字');
@@ -1656,7 +1658,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(selectedCandidate){
         const sup=state.market.suppliers.find(s=>s.id===selectedCandidate.supplierId);
         if(!sup)throw new MistCommandError('PRECONDITION',canSeeSuppliers?`所选候选供应商「${selectedCandidate.supplier}」已不存在`:'所选候选供应商已不存在');
-        const supBlocked=supplierUnavailableReason(sup,supplierBusinessDay(context.now))||relationHoldReason(state,{supplierId:sup.id});
+        const supBlocked=supplierUnavailableReason(sup,supplierBusinessDay(context.now))||supplierRelationArchivedReason(state,sup.id,!canSeeSuppliers)||relationHoldReason(state,{supplierId:sup.id},!canSeeSuppliers);
         if(supBlocked)throw new MistCommandError('PRECONDITION',canSeeSuppliers?`所选候选供应商「${sup.name}」不可用（${supBlocked}）`:`所选候选供应商不可用（${supBlocked}）`);
       }
       const sub=text(p.note,'确认意见',!p.approved);

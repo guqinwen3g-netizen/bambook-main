@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { writeRouteAuditLog } from '../audit/routeAudit';
+import { SYSTEM_AUDIT_ACTOR, writeRouteAuditLog } from '../audit/routeAudit';
 import { DevelopmentDomainError } from '../development/developmentOperationalGuard';
 import { assertFabricBatchEvidence, assertFabricSealEligible, fabricBatchEligibility, readFabricHistory } from '../development/fabricBatchHistory';
 import { assertNativeGarmentRound, garmentCaseContent, garmentRoundContent } from '../development/garmentNativeSourceEvidence';
@@ -174,11 +174,14 @@ export async function readSampleOriginContexts(db: any, samples: any[]): Promise
           && item.detail?.source === 'route:samples:garment-gate' && item.detail.after?.roundId === batch.id);
         const confirmation = batch.attachments?.confirmation;
         const exactAudits: string[] = [];
+        const matchesAuditActor = (item: any, expectedActorId: unknown) =>
+          typeof expectedActorId === 'string' && expectedActorId.length > 0
+          && (item?.actorId === expectedActorId || (item?.actorId === SYSTEM_AUDIT_ACTOR && item?.detail?.unknownActorClaim === expectedActorId));
         const versionProven = ['submit_garment_sample_qc','confirm_garment_sample'].every(action => {
           const matching = proofs.filter((item: any) => item.action === action && (action === 'submit_garment_sample_qc'
-            ? item.actorId === batch.qcReviewedBy && item.detail.after.qcStatus === 'passed'
+            ? matchesAuditActor(item, batch.qcReviewedBy) && item.detail.after.qcStatus === 'passed'
               && String(item.detail.after.qcReviewedAt) === String(batch.qcReviewedAt)
-            : item.actorId === confirmation?.registeredBy && item.detail.after.customerStatus === 'approved'
+            : matchesAuditActor(item, confirmation?.registeredBy) && item.detail.after.customerStatus === 'approved'
               && String(item.detail.after.registeredAt) === String(confirmation?.registeredAt)
               && item.detail.after.confirmationDate === confirmation?.date && item.detail.after.channel === confirmation?.channel));
           const latest = [...matching].sort((a: any,b: any) => +new Date(b.createdAt) - +new Date(a.createdAt))[0];

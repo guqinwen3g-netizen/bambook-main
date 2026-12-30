@@ -122,6 +122,14 @@ export function shipmentReturnTarget(state:MistState|null,shipment:FulfillmentSh
 }
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+const maxValidRevision = (...values: unknown[]): number | undefined => {
+  let best: number | undefined;
+  for (const v of values) {
+    const rev = validRevision(v);
+    if (rev !== undefined && (best === undefined || rev > best)) best = rev;
+  }
+  return best;
+};
 const isRevisionConflict = (err: unknown): boolean =>
   Boolean(err && typeof err === 'object' && ((err as { code?: unknown }).code === 'REVISION_CONFLICT' || (err as { status?: unknown }).status === 409));
 type RecordUploadStepState = { workspaceId: string; baseRevision: number | undefined; steps: number };
@@ -146,10 +154,13 @@ export type RecordAttachmentRun = (command:MistCommand,options?:{expectedRevisio
 export function useRecordAttachment(execute?:RecordAttachmentRun){
   const workspace=useMistWorkspace(),scope=useRouteScope();
   const workspaceId = workspace.workspace?.id ?? '';
+  const activeWorkspaceIdRef = React.useRef(workspaceId);
+  activeWorkspaceIdRef.current = workspaceId;
   const source=React.useRef({state:workspace.state,revision:workspace.workspace?.revision});
   React.useLayoutEffect(()=>{source.current={state:workspace.state,revision:workspace.workspace?.revision};},[workspace.state,workspace.workspace?.revision]);
   return async function attach<T extends {fileIds?:string[]}>(resolve:(state:MistState)=>T|undefined,command:(record:T,fileIds:string[],state:MistState)=>MistCommand,addedIds:string[]){
     if(!scope.isCurrent())throw new Error('页面目标已变更，请重新打开后关联附件');
+    const boundWsId = workspaceId;
     const checked=source.current;
     if(!checked.state||!Number.isSafeInteger(checked.revision))throw new Error('业务资料尚未就绪，请稍后重试');
     const record=resolve(checked.state);
@@ -158,21 +169,23 @@ export function useRecordAttachment(execute?:RecordAttachmentRun){
     const added=[...new Set(addedIds)].filter(id=>!record.fileIds?.includes(id));
     if(!added.length)return;
     const fileIds=[...new Set([...(record.fileIds||[]),...added])];
-    const tracked = getTrackedRecordUpload(workspaceId);
+    const tracked = getTrackedRecordUpload(boundWsId);
     const baseRev = validRevision(tracked?.baseRevision ?? checked.revision);
-    const liveRev = validRevision(workspace.getLiveRevision?.() ?? workspace.workspace?.revision);
+    const liveRev = maxValidRevision(workspace.getLiveRevision?.(), workspace.workspace?.revision);
     const expectedRevision =
       baseRev !== undefined && tracked && tracked.steps > 0 && liveRev === baseRev + tracked.steps
         ? liveRev
         : (baseRev ?? checked.revision);
     try {
       const res = await (execute||workspace.run)(command(record,fileIds,checked.state),{expectedRevision});
-      const postRev = validRevision((res as { revision?: unknown } | undefined)?.revision) ?? validRevision(workspace.getLiveRevision?.() ?? workspace.workspace?.revision);
-      if (postRev !== undefined) source.current = { state: source.current.state, revision: postRev };
+      if (scope.isCurrent() && activeWorkspaceIdRef.current === boundWsId) {
+        const postRev = validRevision((res as { revision?: unknown } | undefined)?.revision) ?? maxValidRevision(workspace.getLiveRevision?.(), workspace.workspace?.revision);
+        if (postRev !== undefined) source.current = { state: source.current.state, revision: postRev };
+      }
       return res;
     } catch (err) {
-      if (isRevisionConflict(err)) {
-        const refreshed = validRevision(workspace.getLiveRevision?.() ?? workspace.workspace?.revision);
+      if (isRevisionConflict(err) && scope.isCurrent() && activeWorkspaceIdRef.current === boundWsId) {
+        const refreshed = maxValidRevision(workspace.getLiveRevision?.(), workspace.workspace?.revision);
         if (refreshed !== undefined) source.current = { state: workspace.state ?? source.current.state, revision: refreshed };
       }
       throw err;
@@ -198,7 +211,7 @@ export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])
   const opEpochRef = React.useRef(0);
   const baseRevisionRef = React.useRef<number | undefined>(undefined);
   const selfUploadStepsRef = React.useRef(0);
-  const readLiveRevision = () => validRevision(getLiveRevision?.() ?? workspace?.revision);
+  const readLiveRevision = () => maxValidRevision(getLiveRevision?.(), workspace?.revision);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {

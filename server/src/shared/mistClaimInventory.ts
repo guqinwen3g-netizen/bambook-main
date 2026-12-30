@@ -7,7 +7,7 @@ import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { getExecutedClaimGoodsSource, type PlatformClaimGoodsSource, type PlatformClaimGoods } from './mistPlatform';
 import {canVerifyClaim,claimQcPermission} from './mistClaimCoordination';
 import {supplierBusinessDay,supplierUnavailableReason} from './mistSupplierStatus';
-import {relationHoldReason} from './mistRelationHold';
+import {relationHoldReason,supplierRelationArchivedReason} from './mistRelationHold';
 import {sampleLoanHoldOpen} from './mistStockSampleLoan';
 import type {FulfillmentStock,FulfillmentStockMovement} from './mistFulfillment';
 
@@ -166,6 +166,7 @@ function applyRepairCustodyCommand(root:MistState,command:CustodyCommand,context
   const site=warehouse(root,v.warehouseId),home=warehouse(root,record!.warehouseId),supplier=root.market.suppliers.find(row=>row.id===v.supplierId);
   if(!supplier||!site.supplierId||site.supplierId!==supplier.id||site.id===record!.warehouseId)fail('请选择对应维修单位的外部保管点');
   const unavailable=supplierUnavailableReason(supplier!,supplierBusinessDay(context.now));if(unavailable)fail(unavailable,'PRECONDITION');
+  const archived=supplierRelationArchivedReason(root,supplier!.id);if(archived)fail(archived,'PRECONDITION');
   const held=relationHoldReason(root,{supplierId:supplier!.id});if(held)fail(held,'PRECONDITION');
   const earliest=[record!.receivedAt,previous?.qc?.checkedAt||'',latestRepairDispatch(goods,record!.id)?.returned?.date||''].sort().at(-1)!;
   if((goods.repairDispatches?.length||0)>=200)fail('该退货外修移交记录已达上限（最多 200 条），请联系管理员处理','LIMIT_EXCEEDED');
@@ -223,6 +224,7 @@ function applyRepairCommand(root:MistState,command:RepairCommand,context:MistCon
   if(!supplier)fail('请选择本公司维修工厂','NOT_FOUND');
   if(!returned){
    if(supplier!.status){const unavailable=supplierUnavailableReason(supplier!,supplierBusinessDay(context.now));if(unavailable)fail(unavailable,'PRECONDITION');}
+   const archived=supplierRelationArchivedReason(root,supplier!.id);if(archived)fail(archived,'PRECONDITION');
    const held=relationHoldReason(root,{supplierId:supplier!.id});if(held)fail(held,'PRECONDITION');
   }
   const domain=root.orders.find(row=>row.id===source.orderId)?.type;if(domain!=='fabric'&&domain!=='garment')fail('返修来源业务线无法核实','INVALID_STATE');

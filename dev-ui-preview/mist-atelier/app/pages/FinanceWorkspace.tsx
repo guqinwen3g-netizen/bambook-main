@@ -117,10 +117,33 @@ type FinanceRecordFilter = 'all' | 'receipt' | 'payment' | 'unassigned';
 const recordFilter = (section?: string): FinanceRecordFilter => { const value=section?.split(':')[1]; return value==='receipt'||value==='payment'||value==='unassigned'?value:'all'; };
 const recordSection = (filter: FinanceRecordFilter) => filter==='all'?'records':`records:${filter}`;
 type FinanceRecord = { id: string; code: string; date: string; party: string; amount: number; currency: string; ref: string; direction: 'receipt' | 'payment'; receipt?: MistReceipt; payment?: MistPayment };
-export function financeRecords(state: MistState | null): FinanceRecord[] {
+export function financeRecords(state: MistState | null, canReadSuppliers = true): FinanceRecord[] {
+  let supplierPaymentIds: Set<string> | null = null;
+  let supplierPaymentCodes: Set<string> | null = null;
+  if (!canReadSuppliers && state?.payables) {
+    supplierPaymentIds = new Set<string>();
+    supplierPaymentCodes = new Set<string>();
+    for (const sp of state.payables.payments || []) {
+      if (sp.paymentId) supplierPaymentIds.add(sp.paymentId);
+      if (sp.code) supplierPaymentCodes.add(sp.code);
+    }
+    for (const mv of state.payables.prepaymentMoves || []) {
+      if (mv.paymentId) supplierPaymentIds.add(mv.paymentId);
+    }
+  }
   return [
     ...(state?.receipts || []).map(r => ({ id: r.id, code: r.code, date: r.date, party: r.payer, amount: r.amount, currency: r.currency, ref: r.ref, direction: 'receipt' as const, receipt: r })),
-    ...(state?.payments || []).map(p => ({ id: p.id, code: p.code, date: p.date, party: p.payee, amount: p.amount, currency: p.currency, ref: p.ref, direction: 'payment' as const, payment: p })),
+    ...(state?.payments || []).map(p => {
+      const revHit = supplierPaymentCodes ? /^冲回 (\S+)/.exec(p.ref || '') : null;
+      const hidePayee = Boolean(
+        supplierPaymentIds && (
+          supplierPaymentIds.has(p.id)
+          || (p.reversalOf && supplierPaymentIds.has(p.reversalOf))
+          || (revHit && supplierPaymentCodes?.has(revHit[1]))
+        ),
+      );
+      return { id: p.id, code: p.code, date: p.date, party: hidePayee ? uiText('已隐藏') : p.payee, amount: p.amount, currency: p.currency, ref: p.ref, direction: 'payment' as const, payment: p };
+    }),
   ].sort((a, b) => b.date.localeCompare(a.date) || a.code.localeCompare(b.code));
 }
 export function factoryReceiptUses(state:MistState|null,receiptId:string){
@@ -128,13 +151,13 @@ export function factoryReceiptUses(state:MistState|null,receiptId:string){
 }
 export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void }) {
   useInterfaceLanguage();
-  const workspace = useMistWorkspace(), { state, loading } = workspace, { route, go } = useNav(), session=useMistSession(),canReconcile=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canOpenClaims=session.canAccessView?session.canAccessView(View.Claims):true,accountsVisible=session.hasPermission(MIST_FINANCE_SCOPES.voucher)&&!workspace.workspace?.access?.hidden.some(section=>section.key==='bankAccounts');
+  const workspace = useMistWorkspace(), { state, loading } = workspace, { route, go } = useNav(), session=useMistSession(),canReconcile=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canReadSuppliers=session.hasPermission('suppliers:read'),canOpenClaims=session.canAccessView?session.canAccessView(View.Claims):true,accountsVisible=session.hasPermission(MIST_FINANCE_SCOPES.voucher)&&!workspace.workspace?.access?.hidden.some(section=>section.key==='bankAccounts');
   const [query, setQuery] = React.useState(''), [direction, setDirection] = React.useState<FinanceRecordFilter>(()=>recordFilter(route.section)), [currency, setCurrency] = React.useState('all');
   const [selected, setSelected] = React.useState(route.id || ''), [drawer, setDrawer] = React.useState(!!route.id), full = useListDetailRoute();
   React.useEffect(() => { setSelected(route.id || ''); setDrawer(!!route.id); }, [route.id]);
   React.useEffect(()=>setDirection(recordFilter(route.section)),[route.section]);
   const changeDirection=(value:FinanceRecordFilter)=>{setDirection(value);go('payment-vouchers',undefined,{section:recordSection(value)},{keepScroll:true});};
-  const rows = financeRecords(state), partials = (state?.partialReceipts ?? []).filter(r => (direction === 'all' || direction === 'receipt') && (currency === 'all' || currency === r.currency) && (!query.trim() || `${r.code} ${r.payer} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase()))), currencies = [...new Set([...rows.map(r => r.currency), ...(state?.partialReceipts ?? []).map(r => r.currency)])].sort();
+  const rows = financeRecords(state, canReadSuppliers), partials = (state?.partialReceipts ?? []).filter(r => (direction === 'all' || direction === 'receipt') && (currency === 'all' || currency === r.currency) && (!query.trim() || `${r.code} ${r.payer} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase()))), currencies = [...new Set([...rows.map(r => r.currency), ...(state?.partialReceipts ?? []).map(r => r.currency)])].sort();
   const knownAccounts=new Set((state?.bankAccounts||[]).map(a=>a.id));
   const isUnassigned=(r:FinanceRecord)=>!knownAccounts.has((r.receipt||r.payment)?.accountId||'');
   const shown = rows.filter(r => (direction === 'all' || (direction==='unassigned'?accountsVisible&&isUnassigned(r):r.direction === direction)) && (currency === 'all' || r.currency === currency) && (!query.trim() || `${r.code} ${r.party} ${r.ref} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase())));

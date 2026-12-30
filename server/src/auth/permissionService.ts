@@ -1,4 +1,4 @@
-import { currentCompanyId, currentPlatformCompanyContext, type PlatformCompanyContext } from './requestCompanyContext';
+import { currentCompanyId, currentPlatformCompanyActorId, currentPlatformCompanyContext, type PlatformCompanyContext } from './requestCompanyContext';
 import { departmentAuthorization } from './departmentAuthorization';
 /**
  * permissionService.ts — Phase 0-02 权限服务层（不含 Express 中间件，纯函数+Prisma 查询）
@@ -262,7 +262,11 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     });
     if (!user || user.status !== 'active') return null;
 
-    const management = currentPlatformCompanyContext()
+    const supportActor = currentPlatformCompanyActorId();
+    const contextManagement = !supportActor || supportActor === user.id
+      ? currentPlatformCompanyContext()
+      : undefined;
+    const management = contextManagement
       ?? (companyId && opts?.platformCompany?.companyId === companyId ? opts.platformCompany : null);
     if (management && user.platformRole === 'platform_admin') {
       if (management.companyId !== companyId) return null;

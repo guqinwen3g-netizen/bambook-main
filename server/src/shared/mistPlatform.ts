@@ -20,7 +20,7 @@ import { applyClaimCoordinationCommand, claimCoordinationPermission, assertClaim
 import { applicablePricingParams, freezePricingParams, markupBelowStandard, normalizePricingPercent, PRICING_PARAM_FAMILY_LABEL, PRICING_PARAM_MAX, type FrozenPricingParams, type PricingParamVersion } from './mistPricingParams';
 import { calculateFabricCost, FabricCostError, normalizeFabricCostMaterialInput, normalizeFabricCostStandardInput, type FabricCostCalcInput, type FabricCostMaterial, type FabricCostMaterialInput, type FabricCostSnapshot, type FabricCostStandard, type FabricCostStandardInput } from './mistFabricCosting';
 import { productionSupplierUnavailableReason } from './mistSupplierStatus';
-import { relationHoldReason } from './mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from './mistRelationHold';
 import { stableJson } from './stableJson';
 import { createClaimReturnReceipt, assertClaimGoodsFullyReturned, assertClaimGoodsInventorySettled } from './mistClaimInventory';
 /** A selected, issued CI branch. This is frozen before review and never rebuilt from a later price. */
@@ -518,6 +518,16 @@ case'platform.fabricCost.standard.status':{
  const standards=Array.isArray(p.fabricCostStandards)?p.fabricCostStandards:[];
  const row=item(standards,text(command.payload.id,'核价标准编号',true,120),'面料核价标准');
  if(typeof command.payload.active!=='boolean')fail('启用状态无效');
+ if(command.payload.active&&!row.active&&row.supplierId){
+  const sup=root.market.suppliers.find(s=>s.id===row.supplierId);
+  if(!sup)fail('关联的供应商不存在','NOT_FOUND');
+  const unavail=sup!.status?productionSupplierUnavailableReason(sup!,mistBusinessDate(c.now)):'';
+  if(unavail)fail(unavail,'PRECONDITION');
+  const archived=supplierRelationArchivedReason(root,row.supplierId);
+  if(archived)fail(archived,'PRECONDITION');
+  const holdReason=relationHoldReason(root,{supplierId:row.supplierId});
+  if(holdReason)fail(holdReason,'PRECONDITION');
+ }
  if(command.payload.active)assertFabricCostStandardMaterialsExist(p,row);
  row.active=command.payload.active;row.updatedAt=c.now;row.updatedBy=c.actorName;
  emit(root,c,'pricing',row.id,`${row.active?'启用':'停用'}面料核价标准 ${row.supplierName} V${row.version}`);

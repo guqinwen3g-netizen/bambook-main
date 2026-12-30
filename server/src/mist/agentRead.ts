@@ -221,11 +221,18 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
     path: ['settings'],
     view: 'settings',
     excludeFromOverview: true,
-    flatten: state => {
+    flatten: (state, actor) => {
       const profile = state.settings?.companyProfile;
       const hasCompanyProfile = Boolean(profile?.legalName?.trim() || profile?.englishName?.trim());
+      const canRelations = !actor || hasScope(actor, 'relations:read');
+      const canSuppliers = !actor || hasScope(actor, 'suppliers:read');
+      const canProducts = !actor || hasScope(actor, 'products:read');
+      const canBankAccounts = !actor || hasScope(actor, 'vouchers:write');
+      const canEmails = !actor || hasScope(actor, 'emails:read');
+      const canInvoices = !actor || hasScope(actor, 'invoices:read');
+      const canPayables = !actor || (hasScope(actor, 'invoices:read') && hasScope(actor, 'vouchers:read'));
       const bankAccountCount = Array.isArray(state.bankAccounts) ? state.bankAccounts.length : 0;
-      const hasBankAccount = Boolean(profile?.bankName?.trim() || profile?.bankAccount?.trim() || bankAccountCount > 0);
+      const hasBankAccount = Boolean(profile?.bankName?.trim() || profile?.bankAccount?.trim() || (canBankAccounts && bankAccountCount > 0));
       const reviewerCount = Array.isArray(state.reviewerIds) ? state.reviewerIds.length : 0;
       const sealCount = Array.isArray(state.seals) ? state.seals.length : 0;
       const memberCount = Array.isArray(state.members) ? state.members.length : 0;
@@ -234,6 +241,12 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
       const payableBills = Array.isArray(state.payables?.bills) ? state.payables.bills : [];
       const openingPayableBillCount = payableBills.filter((bill: any) => Boolean(bill?.opening)).length;
       const emailAccountCount = Array.isArray(state.email?.accounts) ? state.email.accounts.length : 0;
+      const openingLedgerSummary = (canInvoices || canPayables)
+        ? {
+            ...(canInvoices ? { invoiceCount: invoices.length, openingInvoiceCount } : {}),
+            ...(canPayables ? { payableBillCount: payableBills.length, openingPayableBillCount } : {}),
+          }
+        : undefined;
       return [{
         id: 'company-settings',
         name: profile?.legalName?.trim() || state.settings?.workspaceName || '公司基础设置',
@@ -253,17 +266,12 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
         hasApprovalReviewers: reviewerCount > 0,
         sealCount,
         memberCount,
-        customerCount: (state.customers ?? []).length,
-        supplierCount: (state.market?.suppliers ?? []).length,
-        productCount: (state.market?.products ?? []).length,
-        bankAccountCount,
-        emailAccountCount,
-        openingLedgerSummary: {
-          invoiceCount: invoices.length,
-          openingInvoiceCount,
-          payableBillCount: payableBills.length,
-          openingPayableBillCount,
-        },
+        ...(canRelations ? { customerCount: (state.customers ?? []).length } : {}),
+        ...(canSuppliers ? { supplierCount: (state.market?.suppliers ?? []).length } : {}),
+        ...(canProducts ? { productCount: (state.market?.products ?? []).length } : {}),
+        ...(canBankAccounts ? { bankAccountCount } : {}),
+        ...(canEmails ? { emailAccountCount } : {}),
+        ...(openingLedgerSummary ? { openingLedgerSummary } : {}),
       }];
     },
   },
@@ -378,8 +386,11 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
   const hiddenRebateReceipts = type.type === 'receipt_record' && actor && !hasScope(actor, 'sensitive:tax_base')
     ? rebateReceiptIds(state)
     : null;
+  const hidePureSupplierRelations = type.type === 'relation' && actor && !hasScope(actor, 'suppliers:read');
   return value
-    .filter(r => r && typeof r === 'object' && typeof r.id === 'string' && (!hiddenRebateReceipts || !hiddenRebateReceipts.has(r.id)))
+    .filter(r => r && typeof r === 'object' && typeof r.id === 'string'
+      && (!hiddenRebateReceipts || !hiddenRebateReceipts.has(r.id))
+      && (!hidePureSupplierRelations || !(r.category === 'Supplier' || (Boolean(r.supplierId) && !r.customerId))))
     .map(row => mailReadRecord(type.type, row, actor));
 }
 /** Only public mail facts are model-visible; request keys and the record-level transport response stay internal. */
@@ -1088,8 +1099,95 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
       : {}),
   };
 }
+function maskMaterialUsesForActor(uses: unknown, canSuppliers: boolean, canCost: boolean) {
+  if (!Array.isArray(uses) || (canSuppliers && canCost)) return uses;
+  const canOfferPrice = canSuppliers && canCost;
+  return uses.map((u: any) => {
+    if (!u || typeof u !== 'object') return u;
+    let nextCatalog = u.catalog;
+    if (!canSuppliers && nextCatalog && typeof nextCatalog === 'object') {
+      const { manufacturerName: _mn, ...catRest } = nextCatalog;
+      nextCatalog = { ...catRest, supplierCode: '' };
+      if (nextCatalog.profile && typeof nextCatalog.profile === 'object') {
+        const tp = { ...nextCatalog.profile, ...(nextCatalog.profile.parameters ? { parameters: { ...nextCatalog.profile.parameters } } : {}) };
+        delete tp.manufacturerRelationId;
+        if (tp.parameters) delete tp.parameters.supplierInformation;
+        nextCatalog.profile = tp;
+      }
+    }
+    let nextOffer = u.offer;
+    if (nextOffer && typeof nextOffer === 'object') {
+      const { terms: _terms, ...offerRest } = nextOffer;
+      const baseOffer = !canOfferPrice ? offerRest : nextOffer;
+      nextOffer = {
+        ...baseOffer,
+        ...(!canOfferPrice ? { price: '', priceMasked: true } : {}),
+        ...(!canSuppliers ? { supplierId: '', supplierName: '已隐藏', supplierCode: '', supplierMasked: true } : {}),
+      };
+    }
+    return {
+      ...u,
+      ...(nextCatalog !== u.catalog ? { catalog: nextCatalog } : {}),
+      ...(nextOffer !== u.offer ? { offer: nextOffer } : {}),
+    };
+  });
+}
 function mailReadRecord(type:string,row:any,actor?:TokenPayload){
-  if(type==='development')return developmentReferenceCaseReadRecord(row);
+  if(type==='relation'&&actor&&!hasScope(actor,'suppliers:read')){
+    const {supplierRelationSource:_srs,...rest}=row;
+    return{...rest,supplierId:'',...(row.supplierId?{supplierMasked:true}:{})};
+  }
+  if(type==='development'){
+    const base=developmentReferenceCaseReadRecord(row);
+    if(!actor||hasScope(actor,'suppliers:read'))return base;
+    const {factoryLetters:_fl,...restBase}=base;
+    const nextValues=restBase.values&&typeof restBase.values==='object'
+      ? {
+          ...restBase.values,
+          ...(Array.isArray(restBase.values.factories)?{factories:[]}:{}),
+          ...(Array.isArray(restBase.values.stages)
+            ? {stages:restBase.values.stages.map((st:any)=>!st||typeof st!=='object'?st:{...st,factoryId:'',...(typeof st.factory==='string'&&st.factory?{factory:'已隐藏'}:{})})}
+            : {}),
+        }
+      : restBase.values;
+    return{
+      ...restBase,
+      ...(restBase.factory?{factory:'已隐藏'}:{}),
+      ...(nextValues!==restBase.values?{values:nextValues}:{}),
+      ...(Array.isArray(restBase.trimTasks)
+        ? {
+            trimTasks:restBase.trimTasks.map((t:any)=>!t||typeof t!=='object'?t:{
+              ...t,
+              supplierId:'',
+              supplierName:t.supplierName?'已隐藏':'',
+              contact:'',
+              supplierMasked:true,
+              ...(Array.isArray(t.notices)
+                ? {
+                    notices:t.notices.map((n:any)=>!n||typeof n!=='object'?n:{
+                      ...n,
+                      fileId:'',
+                      ...(n.snapshot&&typeof n.snapshot==='object'?{snapshot:{...n.snapshot,supplier:'已隐藏',contact:''}}:{}),
+                    }),
+                  }
+                : {}),
+            }),
+          }
+        : {}),
+      ...(restBase.closure&&typeof restBase.closure==='object'&&Array.isArray(restBase.closure.taskResolutions)
+        ? {
+            closure:{
+              ...restBase.closure,
+              taskResolutions:restBase.closure.taskResolutions.map((tr:any)=>!tr||typeof tr!=='object'?tr:{
+                ...tr,
+                factoryId:'',
+                factory:tr.factory?'已隐藏':'',
+              }),
+            },
+          }
+        : {}),
+    };
+  }
   if(type==='bank_account')return bankAccountReadRecord(row);
   if(type==='supplier')return supplierReadRecord(row);
   if(type==='payment_request')return paymentRequestReadRecord(row,actor);
@@ -1119,6 +1217,9 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
         if(tp.parameters)delete tp.parameters.supplierInformation;
         next.trimProfile=tp;
       }
+    }
+    if(Array.isArray(row.materialUses)){
+      next.materialUses=maskMaterialUsesForActor(row.materialUses,canSuppliers,canCost);
     }
     if((!canSourcePrice||!canSuppliers)&&Array.isArray(row.sources)){
       next.sources=row.sources.map((rawSrc:any)=>{
@@ -1292,24 +1393,33 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
   if(type==='warehouse'&&actor&&!hasScope(actor,'suppliers:read')&&(row.custodian==='supplier'||Boolean(row.supplierId))){
     return{...row,supplierId:'',supplierMasked:true};
   }
-  if(type==='dev_version'&&actor&&!hasScope(actor,'suppliers:read')){
-    return{
-      ...row,
-      factoryId:'',
-      factory:row.factory?'已隐藏':'',
-      ...(Array.isArray(row.stages)
-        ? {stages:row.stages.map((st:any)=>!st||typeof st!=='object'?st:{...st,factoryId:'',factory:st.factory?'已隐藏':''})}
-        : {}),
-      ...(Array.isArray(row.notices)
-        ? {
-            notices:row.notices.map((n:any)=>!n||typeof n!=='object'?n:{
-              ...n,
-              fileId:'',
-              ...(n.snapshot&&typeof n.snapshot==='object'?{snapshot:{...n.snapshot,factory:'已隐藏'}}:{}),
-            }),
-          }
-        : {}),
-    };
+  if(type==='dev_version'&&actor){
+    const canSuppliers=hasScope(actor,'suppliers:read');
+    const canCost=canReadProductCost(actor);
+    if(!canSuppliers||(!canCost&&Array.isArray(row.materialUses))){
+      return{
+        ...row,
+        ...(!canSuppliers
+          ? {
+              factoryId:'',
+              factory:row.factory?'已隐藏':'',
+              ...(Array.isArray(row.stages)
+                ? {stages:row.stages.map((st:any)=>!st||typeof st!=='object'?st:{...st,factoryId:'',factory:st.factory?'已隐藏':''})}
+                : {}),
+              ...(Array.isArray(row.notices)
+                ? {
+                    notices:row.notices.map((n:any)=>!n||typeof n!=='object'?n:{
+                      ...n,
+                      fileId:'',
+                      ...(n.snapshot&&typeof n.snapshot==='object'?{snapshot:{...n.snapshot,factory:'已隐藏',...(typeof n.snapshot.stageChain==='string'&&n.snapshot.stageChain?{stageChain:'已隐藏'}:{})}}:{}),
+                    }),
+                  }
+                : {}),
+            }
+          : {}),
+        ...(Array.isArray(row.materialUses)?{materialUses:maskMaterialUsesForActor(row.materialUses,canSuppliers,canCost)}:{}),
+      };
+    }
   }
   if(type==='sample_movement'&&actor&&!hasScope(actor,'suppliers:read')&&(row.incomingTransfer||row.referenceTransfer||row.kind==='returnFactory')){
     return{
@@ -1357,7 +1467,24 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
                 ...(Array.isArray(next.documents)?{documents:next.documents.map(({fileId:_fid,...doc}:any)=>doc)}:{}),
               }
             : {}),
-          ...(maskSupplier?{supplier:'已隐藏',supplierId:'',supplierMasked:true}:{}),
+          ...(maskSupplier
+            ? {
+                supplier:'已隐藏',
+                supplierId:'',
+                supplierMasked:true,
+                ...(next.transferredTo&&typeof next.transferredTo==='object'?{transferredTo:{...next.transferredTo,supplierId:'',supplier:'已隐藏'}}:{}),
+                ...(next.transferredFrom&&typeof next.transferredFrom==='object'?{transferredFrom:{...next.transferredFrom,supplierId:'',supplier:'已隐藏'}}:{}),
+                ...(next.stageTerms&&typeof next.stageTerms==='object'&&(next.stageTerms.deliverToSupplierId||next.stageTerms.deliverToSupplier)
+                  ? {
+                      stageTerms:{
+                        ...next.stageTerms,
+                        ...(next.stageTerms.deliverToSupplierId?{deliverToSupplierId:''}:{}),
+                        ...(next.stageTerms.deliverToSupplier?{deliverToSupplier:'已隐藏'}:{}),
+                      },
+                    }
+                  : {}),
+              }
+            : {}),
           ...(Array.isArray(next.revisionHistory)
             ? {
                 revisionHistory:next.revisionHistory.map((rev:any)=>{
@@ -1367,7 +1494,22 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
                     snapshot:{
                       ...rev.snapshot,
                       ...(maskPrice?{price:0,priceMasked:true,fileIds:[]}:{}),
-                      ...(maskSupplier?{supplier:'已隐藏',supplierId:'',supplierMasked:true}:{}),
+                      ...(maskSupplier
+                        ? {
+                            supplier:'已隐藏',
+                            supplierId:'',
+                            supplierMasked:true,
+                            ...(rev.snapshot.stageTerms&&typeof rev.snapshot.stageTerms==='object'&&(rev.snapshot.stageTerms.deliverToSupplierId||rev.snapshot.stageTerms.deliverToSupplier)
+                              ? {
+                                  stageTerms:{
+                                    ...rev.snapshot.stageTerms,
+                                    ...(rev.snapshot.stageTerms.deliverToSupplierId?{deliverToSupplierId:''}:{}),
+                                    ...(rev.snapshot.stageTerms.deliverToSupplier?{deliverToSupplier:'已隐藏'}:{}),
+                                  },
+                                }
+                              : {}),
+                          }
+                        : {}),
                     },
                   };
                 }),
@@ -1449,7 +1591,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
     if(maskSupplier||(maskProcPrice&&Array.isArray(row.dispositions))){
       return{
         ...row,
-        ...(maskSupplier?{factory:'已隐藏'}:{}),
+        ...(maskSupplier?{factory:'已隐藏',contact:''}:{}),
         ...(Array.isArray(row.dispositions)&&(maskProcPrice||maskSupplier)
           ? {
               dispositions:row.dispositions.map((d:any)=>{
@@ -2181,9 +2323,9 @@ function summary(row: any, type?: ObjectType, state?: MistState, index?: ReadInd
   if (type.type === 'company_settings_summary') {
     return {
       ...base,
-      bankAccountCount: row.bankAccountCount,
-      emailAccountCount: row.emailAccountCount,
-      openingLedgerSummary: row.openingLedgerSummary,
+      ...(row.bankAccountCount !== undefined ? { bankAccountCount: row.bankAccountCount } : {}),
+      ...(row.emailAccountCount !== undefined ? { emailAccountCount: row.emailAccountCount } : {}),
+      ...(row.openingLedgerSummary !== undefined ? { openingLedgerSummary: row.openingLedgerSummary } : {}),
     };
   }
   if (type.type === 'order') {

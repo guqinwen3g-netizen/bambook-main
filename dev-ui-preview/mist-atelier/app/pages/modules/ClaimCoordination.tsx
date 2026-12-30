@@ -51,6 +51,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   const workspaceCtx = useOptionalMistWorkspace();
   const sessionCtx = useOptionalMistSession();
   const canReadSuppliers = !sessionCtx || sessionCtx.hasPermission('suppliers:read');
+  const maskSupplier = (name?: string) => (canReadSuppliers ? (name || '—') : uiText('已隐藏'));
   const workspaceId = workspaceCtx?.workspace?.id ?? '';
   const sessionScope = `${sessionCtx?.sessionKey ?? ''}\0${sessionCtx?.user?.id ?? ''}`;
   const workspaceScope = `${sessionScope}\0${workspaceId}`;
@@ -79,8 +80,12 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
       liveRef.current = false;
     };
   }, []);
+  const maxRev = (a?: number, b?: number) => {
+    const g = validRevision(a), p = validRevision(b);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
   const liveRevision = () => {
-    const liveWs = validRevision(workspaceCtx?.getLiveRevision?.()) ?? workspaceRevision;
+    const liveWs = maxRev(workspaceCtx?.getLiveRevision?.(), workspaceRevision);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = liveWs !== undefined && fromReceipt !== undefined
       ? Math.max(liveWs, fromReceipt)
@@ -120,7 +125,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
         err => {
           if (liveRef.current && scopeEpochRef.current === epoch && activeScopeRef.current === scope && isRevisionConflictError(err)) {
             consumedRevisionRef.current = undefined;
-            const refreshed = validRevision(workspaceCtx?.getLiveRevision?.()) ?? liveRevision();
+            const refreshed = maxRev(workspaceCtx?.getLiveRevision?.(), liveRevision());
             if (refreshed !== undefined) openedRevision = refreshed;
           }
           throw err;
@@ -259,7 +264,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
         return [];
       }
     });
-    openLockedEditor('finance', submit => ({title:cash?'对应工厂到账':'落实补偿',description:`${r.supplierName} · ${uiText('待落实')} ${money(left,r.currency)}`,preserveDescription:true,
+    openLockedEditor('finance', submit => ({title:cash?'对应工厂到账':'落实补偿',description:`${maskSupplier(r.supplierName)} · ${uiText('待落实')} ${money(left,r.currency)}`,preserveDescription:true,
       fields:cash?[f('receiptId','对应到账','select',{options:[{value:'',label:eligibleReceipts.length?'请选择':'暂无可对应到账'},...eligibleReceipts.map(({row,limit})=>({value:row.id,label:row.code+' · '+row.payer+' · '+money(limit,row.currency),preserveLabel:true}))]}),f('amount','本次对应金额','number',{min:0.01,max:left,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,max:left,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
       initialValues:(cash?{receiptId:'',amount:'',payerBasis:''}:{amount:'',date:platformBusinessDate(businessNow()),reference:''}) as ModuleValues,submitLabel:cash?'确认对应':'确认落实',
       submit:v=>cash?submit({type:'platform.claim.recovery.receipt.allocate',payload:{id:r.id,receiptId:s(v,'receiptId'),amount:n(v,'amount'),...(s(v,'payerBasis')?{payerBasis:s(v,'payerBasis')}: {})}}):submit({type:'platform.claim.recovery.settle',payload:{id:r.id,amount:n(v,'amount'),date:s(v,'date'),reference:s(v,'reference')}}),
@@ -267,7 +272,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   };
   const reverse=(r:ClaimRecovery,entry:ClaimRecoverySettlement)=>openLockedEditor('finance',submit=>({title:'冲回对应',description:(entry.receiptCode||entry.reference)+' · '+money(entry.amount,entry.currency),preserveDescription:true,fields:[f('reason','冲回原因','textarea')],initialValues:{reason:''},submitLabel:'确认冲回',submit:v=>submit({type:'platform.claim.recovery.settlement.reverse',payload:{id:r.id,settlementId:entry.id,reason:s(v,'reason')}})}));
   const withdraw = (r: ClaimRecovery) => openLockedEditor('write', submit => ({
-    title: '撤回追偿', description: r.supplierName + ' · ' + money(r.requested, r.currency), preserveDescription: true, fields: [f('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submitLabel: '撤回',
+    title: '撤回追偿', description: maskSupplier(r.supplierName) + ' · ' + money(r.requested, r.currency), preserveDescription: true, fields: [f('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submitLabel: '撤回',
     submit: v => submit({ type: 'platform.claim.recovery.withdraw', payload: { id: r.id, reason: s(v, 'reason') } } as PlatformCommand),
   }));
   const waive = (r: ClaimRecovery) => openLockedEditor('approve', submit => ({
@@ -291,7 +296,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
       <CardHeader title={uiText("通知与核实")} />
       <div className="mist-card-body">
         <Facts cols={3} items={[
-          ...(notice ? [{ label: '相关工厂', value: notice.supplierName }, { label: '通知方式', value: notice.factoryChannel + ' · ' + notice.by }, { label: '备注', value: notice.note || notice.internalNote || '—' }] : []),
+          ...(notice ? [{ label: '相关工厂', value: maskSupplier(notice.supplierName) }, { label: '通知方式', value: notice.factoryChannel + ' · ' + notice.by }, { label: '备注', value: notice.note || notice.internalNote || '—' }] : []),
           ...(!check ? [] : [
           { label: '质检结论', value: <Pill tone={RESULT_TONE[check.result]}>{uiText(CLAIM_RESULT_LABEL[check.result])}</Pill> },
           { label: '影响范围', value: check.scope + (check.affectedQuantity ? ' · ' + check.affectedQuantity + (uiUnit(check.unit) ? ' ' + uiUnit(check.unit) : '') : '') },
@@ -311,7 +316,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
           { label: '公司自担', value: ledger ? money(ledger.companyLoss, ledger.currency) : '—' },
         ]} />}
         {recoveries.length > 0 && <DataTable ariaLabel={uiText("工厂追偿")} rows={recoveries} rowKey={r => r.id} columns={[
-          { key: 'supplier', header: '工厂', preserveCell: true, render: r => r.supplierName },
+          { key: 'supplier', header: '工厂', preserveCell: true, render: r => maskSupplier(r.supplierName) },
           { key: 'requested', header: '提出', align: 'right', render: r => money(r.requested, r.currency) },
           { key: 'agreed', header: '工厂同意', align: 'right', render: r => r.agreed === undefined ? '—' : safeMinor(r.agreed) === null ? '—' : money(r.agreed, r.currency) + (r.method ? ' · ' + uiText(CLAIM_METHOD_LABEL[r.method]) : '') },
           { key: 'state', header: '状态', render: r => { const fm = safeFulfilledMinor(r); return <Pill tone={RECOVERY_TONE[r.state]}>{uiText(r.state==='Agreed'&&fm!==null&&fm>0?'部分落实':CLAIM_RECOVERY_LABEL[r.state])}</Pill>; } },

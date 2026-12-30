@@ -61,7 +61,7 @@ export function createAuthorizationSnapshotGuard(options: {
         } }).then(() => true, () => false);
         if (!recorded) return res.status(503).json({ error: 'AUDIT_UNAVAILABLE', message: '暂时无法记录管理操作，请稍后重试。' });
       }
-      return runWithCompanyContext(current.companyId ?? null, () => next(), current.platformCompany);
+      return runWithCompanyContext(current.companyId ?? null, () => next(), current.platformCompany, current.userId);
     } catch (error) {
       if (error instanceof CompanyAccessError) return res.status(error.status).json({ error: error.code, message: error.message });
       logger.warn('[authorization] current permission load failed', {

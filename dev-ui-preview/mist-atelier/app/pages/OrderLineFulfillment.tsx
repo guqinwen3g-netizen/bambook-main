@@ -43,33 +43,41 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   const session = useOptionalMistSession();
   const ws = useSafeOptionalMistWorkspace();
   const wsLocked = Boolean(ws?.saving || ws?.pending || ws?.pendingCreate);
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const maxLiveRev = () => {
+    const revs = [validRevision(ws?.getLiveRevision?.()), validRevision(workspaceRevision), validRevision(ws?.workspace?.revision)].filter((r): r is number => r !== undefined);
+    return revs.length ? Math.max(...revs) : undefined;
+  };
   const canOpenView = (view: string) => !session?.canAccessView || session.canAccessView(view.split('/')[0] as View);
   const isEn = locale === 'en-US';
   const listSep = isEn ? ', ' : '、';
   const stages = lineStages(state, order, line), shipping = lineShipping(state, line);
   const directFabric = isDirectFabricLine(state, order, line);
-  const directSuppliers = directFabric ? [...new Set((state.fulfillment?.purchases || []).filter(purchase => purchase.orderId === order.id && purchase.lineId === line.id && purchase.state !== 'cancelled').map(purchase => purchase.supplier).filter(Boolean))] : [];
+  const directSuppliers = directFabric ? [...new Set((state.fulfillment?.purchases || []).filter(purchase => purchase.orderId === order.id && purchase.lineId === line.id && purchase.state !== 'cancelled').map(purchase => canReadSuppliers ? purchase.supplier : (purchase.supplier ? uiText('已隐藏') : '')).filter(Boolean))] : [];
   const tolerance = lineToleranceStatus(state, order, line), closure = tolerance.closure;
   const closed=closure?.status==='closed',current=closed?null:currentLineStage(stages);
+  const scopeKey = `${session?.sessionKey ?? ''}\0${session?.user?.id ?? ''}\0${ws?.workspace?.id ?? ''}\0${line.id}`;
   const [openKey, setOpenKey] = React.useState(current?.key), [closing, setClosing] = React.useState(false);
   const [closeBusy, setCloseBusy] = React.useState(false), [closeFailed, setCloseFailed] = React.useState(false);
   const closeRevisionRef = React.useRef<number | undefined>(undefined);
   const closeBusyRef = React.useRef(false);
+  const opEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
   React.useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; closeBusyRef.current = false; };
+    return () => { mountedRef.current = false; opEpochRef.current += 1; closeBusyRef.current = false; };
   }, []);
   React.useEffect(() => {
     setOpenKey(current?.key);
   }, [current?.key]);
   React.useEffect(() => {
+    opEpochRef.current += 1;
     closeRevisionRef.current = undefined;
     closeBusyRef.current = false;
     setCloseBusy(false);
     setCloseFailed(false);
     setClosing(false);
-  }, [line.id]);
+  }, [scopeKey]);
   React.useEffect(() => {
     if (!onCloseLine && !closeBusy && !closeBusyRef.current && !closeFailed) {
       closeRevisionRef.current = undefined;
@@ -77,7 +85,7 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
     }
   }, [!!onCloseLine, closeBusy, closeFailed]);
   const open = stages.find(stage => stage.key === openKey) || current;
-  const factories = [...new Set(state.productions.filter(job => job.lineId === line.id && !job.closed).map(job => job.factory))];
+  const factories = [...new Set(state.productions.filter(job => job.lineId === line.id && !job.closed).map(job => canReadSuppliers ? job.factory : (job.factory ? uiText('已隐藏') : '')).filter(Boolean))];
   const spec = (line as MistOrderLine & { specification?: string }).specification;
   const contract = order.governance?.contract, displayUnit = uiUnit(line.unit), q = formatOrderQuantity;
   const unitSuffix = displayUnit ? ` ${displayUnit}` : '';
@@ -144,27 +152,30 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
                 : activePlans.length > 0
                   ? ui`还有活跃出运计划：${activePlans.map(p => p.code).join(listSep)}`
                   : '';
-        return <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={!!closeBlocker || wsLocked} title={closeBlocker || (wsLocked ? uiText('正在保存，请稍候') : undefined)} onClick={() => { closeRevisionRef.current = validRevision(ws?.getLiveRevision?.()) ?? validRevision(workspaceRevision) ?? validRevision(ws?.workspace?.revision); setCloseFailed(false); setClosing(true); }}>{uiText("按实际完工结案")}</Button>{closeBlocker ? <span className="mist-note">{closeBlocker}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>;
+        return <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={!!closeBlocker || wsLocked} title={closeBlocker || (wsLocked ? uiText('正在保存，请稍候') : undefined)} onClick={() => { closeRevisionRef.current = maxLiveRev(); setCloseFailed(false); setClosing(true); }}>{uiText("按实际完工结案")}</Button>{closeBlocker ? <span className="mist-note">{closeBlocker}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>;
       })()}
       {(onCloseLine || (closing && (closeBusy || closeFailed))) && <LineCloseDialog open={closing} line={line} status={tolerance} canSubmit={Boolean(onCloseLine)} onClose={() => { if (closeBusyRef.current) return; closeRevisionRef.current = undefined; setCloseFailed(false); setClosing(false); }} onSubmit={async reason => {
         if (!onCloseLine) throw new Error('当前账号无条目结案权限');
+        const epoch = opEpochRef.current;
         closeBusyRef.current = true;
         setCloseBusy(true);
         setCloseFailed(false);
         try {
           return await onCloseLine(reason, closeRevisionRef.current);
         } catch (error) {
-          if (mountedRef.current) {
+          if (mountedRef.current && opEpochRef.current === epoch) {
             if (isRevisionConflictError(error)) {
-              const refreshed = validRevision(ws?.getLiveRevision?.()) ?? validRevision(ws?.workspace?.revision) ?? validRevision(workspaceRevision);
+              const refreshed = maxLiveRev();
               if (refreshed !== undefined) closeRevisionRef.current = refreshed;
             }
             setCloseFailed(true);
           }
           throw error;
         } finally {
-          closeBusyRef.current = false;
-          if (mountedRef.current) setCloseBusy(false);
+          if (opEpochRef.current === epoch) {
+            closeBusyRef.current = false;
+            if (mountedRef.current) setCloseBusy(false);
+          }
         }
       }} />}
     </DetailBlock>

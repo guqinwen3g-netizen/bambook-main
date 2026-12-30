@@ -1,6 +1,6 @@
 import { teamBusinessFamilies } from '../hr/departmentBusinessAttributes';
 import { createPermissionService } from '../auth/permissionService';
-import { currentCompanyId, currentPlatformCompanyContext, runWithCompanyContext } from '../auth/requestCompanyContext';
+import { currentCompanyId, runWithCompanyContext } from '../auth/requestCompanyContext';
 
 export interface ResolveQuotationBusinessLeaderOptions {
   companyId?: string | null;
@@ -111,12 +111,10 @@ export async function resolveQuotationBusinessLeader(
   const head = await db.userAccount.findFirst({
     where: { id: reviewerId, status: 'active', deletedAt: null, ...activeMemberWhere },
   });
-  const platformCtx = currentPlatformCompanyContext();
   const permissions = head && await (companyId
     ? runWithCompanyContext(
       companyId,
       () => createPermissionService({ prisma: db }).getUserPermissionContext(reviewerId),
-      platformCtx?.companyId === companyId ? platformCtx : undefined,
     )
     : createPermissionService({ prisma: db }).getUserPermissionContext(reviewerId));
   if (!head || !permissions?.scopes.includes('quotations:write')) return fail('对应业务负责人已停用或缺少报价权限。');

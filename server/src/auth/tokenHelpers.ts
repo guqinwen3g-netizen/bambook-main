@@ -4,7 +4,7 @@ import { PrismaClient } from '@prisma/client';
 import { AgentRole } from '../agent/types';
 import { ROLE_ID_TO_LEGACY_AGENT_ROLE, legacyAgentRoleForId, loadEffectivePermissionScopes } from './permissionService';
 import { PERMISSION_SCOPES, SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
-import { currentCompanyId, currentPlatformCompanyContext, type PlatformCompanyContext } from './requestCompanyContext';
+import { currentCompanyId, currentPlatformCompanyActorId, currentPlatformCompanyContext, type PlatformCompanyContext } from './requestCompanyContext';
 import type { TokenPayload } from './service';
 
 /**
@@ -155,7 +155,10 @@ export async function buildLoadedAuthTokenPayload(prisma: PrismaClient, user: an
   if (user.status !== 'active' || user.deletedAt != null) throw new Error('AUTHORIZATION_ACCOUNT_INACTIVE');
   const normalizedCompanyId = normalizeOptCompanyId(companyId);
   // 请求里的“平台人员进入公司”上下文只属于平台人员本人；重载其他账号（如审批候选人）时按普通成员计算。
-  const contextSupport = user.platformRole === 'platform_admin' ? currentPlatformCompanyContext() : undefined;
+  const supportActor = currentPlatformCompanyActorId();
+  const contextSupport = user.platformRole === 'platform_admin' && (!supportActor || supportActor === user.id)
+    ? currentPlatformCompanyContext()
+    : undefined;
   const activeSupport = platformCompany ?? (normalizedCompanyId === undefined || normalizedCompanyId === contextSupport?.companyId ? contextSupport : undefined);
   if (activeSupport) {
     const acting = await platformCompanyUser(prisma, user, activeSupport, normalizedCompanyId === undefined ? activeSupport.companyId : normalizedCompanyId);

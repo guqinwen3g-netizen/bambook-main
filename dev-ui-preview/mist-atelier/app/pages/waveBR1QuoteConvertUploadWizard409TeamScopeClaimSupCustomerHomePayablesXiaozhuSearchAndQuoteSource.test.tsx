@@ -327,7 +327,7 @@ describe('Wave BR1: QuotationConvertDialog self-upload lock, wizard/dialog 409 r
     } as any);
     mocks.workspace.workspace.access = { manageableCustomerIds: ['c-own', 'c-arch'], hidden: [] };
 
-    const teamRow = {
+    const teamRowOutOfScope = {
       id: 'team-1',
       name: '成衣一组',
       counts: { order: 0, quotation: 0, development: 0, opportunity: 0 },
@@ -340,11 +340,25 @@ describe('Wave BR1: QuotationConvertDialog self-upload lock, wizard/dialog 409 r
         updatedById: 'u-admin',
       },
     };
+    const teamRowWritable = {
+      id: 'team-2',
+      name: '成衣二组',
+      counts: { order: 0, quotation: 0, development: 0, opportunity: 0 },
+      scope: {
+        teamId: 'team-2',
+        conditions: [{ customerId: 'c-own', line: 'garment' }],
+        picks: [],
+        exclusions: [],
+        updatedAt: '2026-10-20T00:00:00Z',
+        updatedById: 'u-admin',
+      },
+    };
     mocks.apiHandler.mockImplementation(async (url: string) => {
       if (url.endsWith('/preview')) return { preview: { counts: { order: 0, quotation: 0, development: 0, opportunity: 0 }, readonlyCounts: { order: 0, quotation: 0, development: 0, opportunity: 0 }, warnings: [] } };
-      return { teams: [teamRow] };
+      return { teams: [teamRowOutOfScope, teamRowWritable] };
     });
 
+    // Team with existing out-of-scope condition is locked read-only (aligned with backend scopedTargetViolation)
     await mount(<TeamScopesSection canEdit initialTeamId="team-1" />);
     await act(async () => { await Promise.resolve(); });
 
@@ -352,9 +366,13 @@ describe('Wave BR1: QuotationConvertDialog self-upload lock, wizard/dialog 409 r
     expect(cond1Select).toBeTruthy();
     expect(cond1Select.value).toBe('c-legacy-out');
     expect(cond1Select.disabled).toBe(true);
+    expect(host.querySelector('[data-ai-guide="team-scopes.add-condition"]')).toBeNull();
 
-    // Add a new blank condition: dropdown lists only active writable c-own (not archived c-arch or out-of-scope c-other)
+    // Writable team with in-scope conditions allows adding a condition: dropdown lists only active writable c-own (not archived c-arch or out-of-scope c-other)
+    await mount(<TeamScopesSection canEdit initialTeamId="team-2" />);
+    await act(async () => { await Promise.resolve(); });
     const addBtn = host.querySelector('[data-ai-guide="team-scopes.add-condition"]') as HTMLButtonElement;
+    expect(addBtn).toBeTruthy();
     await act(async () => addBtn.click());
     const cond2Select = host.querySelector('select[aria-label="条件 2 客户"]') as HTMLSelectElement;
     const optionValues = [...cond2Select.options].map(o => o.value);

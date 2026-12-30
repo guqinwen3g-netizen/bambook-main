@@ -339,7 +339,7 @@ export function FinancePayables() {
   } = derived;
   const payableAccess = workspace?.access;
   const payableMeId = session.user?.id || '';
-  const isPayableRowScoped = Array.isArray(payableAccess?.manageableCustomerIds) && payableAccess?.teamViews !== undefined;
+  const isPayableRowScoped = Array.isArray(payableAccess?.manageableCustomerIds);
   const isPurchaseGroupWritable = React.useCallback((purchaseId?: string) => {
     if (!isPayableRowScoped || !state) return true;
     if (!purchaseId) return false;
@@ -354,15 +354,15 @@ export function FinancePayables() {
     if (b.lines?.length) return b.lines.every(l => isPurchaseGroupWritable(l.purchaseId));
     if (b.expenseId) {
       const exp = (state.orderCosts?.expenses || []).find(e => e.id === b.expenseId);
-      if (!exp) return false;
+      if (!exp || Boolean((exp as { hiddenCount?: number }).hiddenCount)) return false;
       if (exp.shipmentId) {
         const sh = (state.fulfillment?.shipments || []).find(s => s.id === exp.shipmentId);
-        if (!sh || Boolean((sh as { hiddenCount?: number }).hiddenCount)) return false;
-        if ((sh.lines || []).some(l => !isOrderWritableInScope(state.orders.find(o => o.id === l.orderId), state, payableAccess, payableMeId))) return false;
+        if (!sh || Boolean((sh as { hiddenCount?: number }).hiddenCount) || !sh.lines?.length) return false;
+        if (sh.lines.some(l => !l.orderId || !isOrderWritableInScope(state.orders.find(o => o.id === l.orderId), state, payableAccess, payableMeId))) return false;
       }
-      return (exp.shares || []).every(sh => isOrderWritableInScope(state.orders.find(o => o.id === sh.orderId), state, payableAccess, payableMeId));
+      return Boolean(exp.shares?.length) && exp.shares.every(sh => Boolean(sh.orderId) && isOrderWritableInScope(state.orders.find(o => o.id === sh.orderId), state, payableAccess, payableMeId));
     }
-    return true;
+    return false;
   }, [isPayableRowScoped, state, isPurchaseGroupWritable, payableAccess, payableMeId]);
   const isRequestWritable = React.useCallback((r?: PaymentRequest) => {
     if (!r) return false;
@@ -1143,8 +1143,8 @@ export function FinancePayables() {
     {deductId && state && billById.get(deductId) && <DeductionDialog bill={billById.get(deductId)!} state={state} busy={busy} inFlight={inFlight} allowed={canAllocate && isBillWritable(billById.get(deductId))} canReadSuppliers={canReadSuppliers} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('deduct'); setDeductId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'deduct')} onDone={() => { clearRevision('deduct'); setDeductId(''); toast('索赔扣款已登记'); }} />}
     {moveDraft && state && <PrepaymentMoveDialog kind={moveDraft.kind} purchaseId={moveDraft.purchaseId} state={state} busy={busy} inFlight={inFlight} allowed={(moveDraft.kind === 'refund' ? canPay && canConfirm : canConfirm) && isPurchaseGroupWritable(moveDraft.purchaseId)} canReadSuppliers={canReadSuppliers} isPurchaseWritable={isPurchaseGroupWritable} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('move'); setMoveDraft(null); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'move')} onDone={() => { clearRevision('move'); const k = moveDraft.kind; setMoveDraft(null); toast(k === 'refund' ? '剩余预付退款已登记' : '剩余预付已转抵'); }} />}
     {advanceId && state && settlementById.get(advanceId) && <AdvanceRequestDialog settlement={settlementById.get(advanceId)!} state={state} busy={busy} inFlight={inFlight} allowed={Boolean(canRequest && isPurchaseGroupWritable(settlementById.get(advanceId)?.purchaseId))} canReadSuppliers={canReadSuppliers} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('advance'); setAdvanceId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'advance')} onDone={r => { clearRevision('advance'); setAdvanceId(''); setView('requests'); open(String(r.id)); toast('不等票付款申请已提交，等待主管审批'); }} />}
-    {backfillId && state && planById.get(backfillId) && <BackfillDialog plan={planById.get(backfillId)!} state={state} busy={busy} inFlight={inFlight} allowed={Boolean(backfillAllowed && isPurchaseGroupWritable(planById.get(backfillId)?.purchaseId))} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('backfill'); setBackfillId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'backfill')} onDone={r => { clearRevision('backfill'); setBackfillId(''); setView('payments'); open(String(r.id)); toast('历史付款已补登'); }} />}
-    {planLinkId && state && paymentById.get(planLinkId) && <PlanLinkDialog payment={paymentById.get(planLinkId)!} state={state} busy={busy} inFlight={inFlight} allowed={Boolean(canBill && isPaymentWritable(paymentById.get(planLinkId)))} canReadSuppliers={canReadSuppliers} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('planLink'); setPlanLinkId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'planLink')} onDone={() => { clearRevision('planLink'); setPlanLinkId(''); toast('旧付款已对应到付款计划'); }} />}
+    {backfillId && state && planById.get(backfillId) && <BackfillDialog plan={planById.get(backfillId)!} state={state} busy={busy} inFlight={inFlight} allowed={Boolean(backfillAllowed && isPurchaseGroupWritable(planById.get(backfillId)?.purchaseId))} isBillWritable={b => isBillWritable(billById.get(b.id) ?? (b as unknown as PayableBillView))} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('backfill'); setBackfillId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'backfill')} onDone={r => { clearRevision('backfill'); setBackfillId(''); setView('payments'); open(String(r.id)); toast('历史付款已补登'); }} />}
+    {planLinkId && state && paymentById.get(planLinkId) && <PlanLinkDialog payment={paymentById.get(planLinkId)!} state={state} busy={busy} inFlight={inFlight} allowed={Boolean(canBill && isPaymentWritable(paymentById.get(planLinkId)))} canReadSuppliers={canReadSuppliers} isPurchaseWritable={isPurchaseGroupWritable} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('planLink'); setPlanLinkId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'planLink')} onDone={() => { clearRevision('planLink'); setPlanLinkId(''); toast('旧付款已对应到付款计划'); }} />}
     <Dialog open={!!unlinkPlanId} onClose={() => { if (!inFlight) { clearRevision('unlinkPlan'); setUnlinkPlanId(''); setFailure(''); } }} title={uiText('取消计划对应')} description={uiText('付款与计划解除后，计划重新显示为待付。')} footer={<><Button disabled={inFlight} onClick={() => { clearRevision('unlinkPlan'); setUnlinkPlanId(''); setFailure(''); }}>{uiText('取消')}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canBill || (Boolean(unlinkPlanId) && !isPaymentWritable(paymentById.get(unlinkPlanId)))} onClick={() => { const id = unlinkPlanId; void execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: id, planId: null } }, () => { clearRevision('unlinkPlan'); setUnlinkPlanId(''); toast('已取消与付款计划的对应'); }, undefined, undefined, 'unlinkPlan'); }}>{uiText('确认取消')}</Button></>}>
       {failure && <Banner tone="bad" title={uiText('未能完成')}>{renderFailure()}</Banner>}
     </Dialog>

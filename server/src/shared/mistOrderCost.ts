@@ -308,10 +308,12 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
   }
   const shares = allocate(root, p, totalMinor, basis);
   const year = date.slice(0, 4);
-  r.orderCosts = r.orderCosts || { expenses: [] };
-  if (r.orderCosts.expenses.length >= 20000) throw new MistCommandError('LIMIT_EXCEEDED', '订单费用记录数量已达上限（20000）', 409);
-  const row: OrderExpense = { id: c.id(), code: nextSerialCode(`FY-${year}-`, r.orderCosts.expenses.map(e => e.code), 4), category, vendor: text(p.vendor, '收款方'), ref: text(p.ref, '发票/单据号', 80), date, currency, amount: major(totalMinor), note: text(p.note, '备注', 500),
+  const existingExpenses = r.orderCosts?.expenses ?? [];
+  if (existingExpenses.length >= 20000) throw new MistCommandError('LIMIT_EXCEEDED', '订单费用记录数量已达上限（20000）', 409);
+  const vendor = text(p.vendor, '收款方'), ref = text(p.ref, '发票/单据号', 80), note = text(p.note, '备注', 500);
+  const row: OrderExpense = { id: c.id(), code: nextSerialCode(`FY-${year}-`, existingExpenses.map(e => e.code), 4), category, vendor, ref, date, currency, amount: major(totalMinor), note,
     scope: p.scope, ...(p.scope === 'shipment' ? { shipmentId: p.shipmentId, shipmentCode } : {}), basis, shares, createdAt: c.now, createdBy: c.actorName, createdById: actorId };
+  r.orderCosts = r.orderCosts || { expenses: [] };
   r.orderCosts.expenses.unshift(row);
   return { id: row.id };
 }
