@@ -125,10 +125,13 @@ export async function loadEffectivePermissionScopes(
   prisma: Pick<PrismaClient, 'userPermissionOverrides'> & Partial<Pick<PrismaClient, 'companyMember' | 'department'>>,
   userId: string,
   roleScopes: Iterable<string>,
-  companyId = currentCompanyId(),
+  rawCompanyId = currentCompanyId(),
 ): Promise<string[]> {
   // Note: legacy single-tenant DB grants pass companyId=null explicitly (companyBaselineGrants.test.ts);
-  // multi-tenant SaaS sessions always carry a validated UUID companyId and platformOnly skips this call.
+  // blank/whitespace companyId fails closed to null; undefined preserves single-tenant compat.
+  const companyId = rawCompanyId === undefined
+    ? undefined
+    : (typeof rawCompanyId === 'string' ? (rawCompanyId.trim() || null) : rawCompanyId);
   const scopes = new Set(Array.from(roleScopes).filter(Boolean));
   const overrides = await prisma.userPermissionOverrides.findMany({
     where: {

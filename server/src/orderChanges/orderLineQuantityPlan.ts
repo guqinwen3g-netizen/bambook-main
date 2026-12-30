@@ -2,6 +2,7 @@ import {isOrderShipped,isShipmentShipped} from '../shared/shippingLock';
 import {createHash} from 'node:crypto';
 import {Prisma} from '@prisma/client';
 import type {TokenPayload} from '../auth/service';
+import {currentCompanyId} from '../auth/requestCompanyContext';
 import {loadUserWithRoles,buildLoadedAuthTokenPayload} from '../auth/tokenHelpers';
 import {hasScope} from '../auth/permissionService';
 import {freshOrderLineScope} from '../orders/orderLineWriteAccess';
@@ -81,14 +82,20 @@ export function assertShippedQuantityFacts(orderStatus:string,plan:OrderLineQuan
  }
  for(const item of plan.lines)if(scaledQuantity(item.afterQuantity)<(totals.get(item.lineId)??BigInt(0)))throw businessError('CONFLICT','变更后行数量不能低于同单位实际已出运数量');
 }
+const normalizeOptCompanyId=(value:unknown):string|null|undefined=>value===undefined?undefined:(typeof value==='string'&&value.trim()?value.trim():null);
 export async function lockAndValidateQuantityPlan(tx:any,orderId:string,raw:unknown,prior:TokenPayload|undefined,scope:'order:change_request:create'|'order:change_request:apply'){
  if(!prior?.userId)throw businessError('UNAUTHORIZED','数量计划需要有效用户登录主体');
+ const contextCompanyId=normalizeOptCompanyId(currentCompanyId());
+ const priorCompanyId=normalizeOptCompanyId(prior.companyId);
+ if(contextCompanyId!==undefined&&priorCompanyId!==undefined&&contextCompanyId!==priorCompanyId)throw businessError('FORBIDDEN','跨公司会话不能执行数量计划操作');
+ const effectiveCompanyId=priorCompanyId!==undefined?priorCompanyId:contextCompanyId;
+ const matchingPlatformCompany=effectiveCompanyId&&prior.platformCompany?.companyId===effectiveCompanyId?prior.platformCompany:undefined;
  const ceiling=quantityCredentialCeiling(prior);
  const user=await loadUserWithRoles(tx,prior.userId);if(!user||user.deletedAt!=null||user.status!=='active')throw businessError('ACCOUNT_DISABLED','当前账号已失效');
- let actor=await buildLoadedAuthTokenPayload(tx,user,prior.companyId,prior.platformCompany);if(ceiling!==undefined)actor.permissionCeiling=[...ceiling];if(!hasScope(actor,scope))throw businessError('FORBIDDEN','当前账号没有数量计划操作权限');
+ let actor=matchingPlatformCompany?await buildLoadedAuthTokenPayload(tx,user,effectiveCompanyId,matchingPlatformCompany):await buildLoadedAuthTokenPayload(tx,user,effectiveCompanyId);if(ceiling!==undefined)actor.permissionCeiling=[...ceiling];if(!hasScope(actor,scope))throw businessError('FORBIDDEN','当前账号没有数量计划操作权限');
  const where=await freshOrderLineScope(tx,actor);let order=await tx.order.findFirst({where:{AND:[{id:orderId,deletedAt:null},where]}});if(!order)throw businessError('NOT_FOUND','订单不存在或不可操作');
  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Order" WHERE "id"=${orderId} FOR UPDATE`);order=await tx.order.findFirst({where:{AND:[{id:orderId,deletedAt:null},await freshOrderLineScope(tx,actor)]}});if(!order)throw businessError('NOT_FOUND','订单已不在当前范围');
- const latestUser=await loadUserWithRoles(tx,prior.userId);if(!latestUser||latestUser.status!=='active'||latestUser.deletedAt!=null)throw businessError('ACCOUNT_DISABLED','锁后账号已失效');actor=await buildLoadedAuthTokenPayload(tx,latestUser,prior.companyId,prior.platformCompany);if(ceiling!==undefined)actor.permissionCeiling=[...ceiling];if(!hasScope(actor,scope))throw businessError('FORBIDDEN','锁后数量计划权限已撤销');
+ const latestUser=await loadUserWithRoles(tx,prior.userId);if(!latestUser||latestUser.status!=='active'||latestUser.deletedAt!=null)throw businessError('ACCOUNT_DISABLED','锁后账号已失效');actor=matchingPlatformCompany?await buildLoadedAuthTokenPayload(tx,latestUser,effectiveCompanyId,matchingPlatformCompany):await buildLoadedAuthTokenPayload(tx,latestUser,effectiveCompanyId);if(ceiling!==undefined)actor.permissionCeiling=[...ceiling];if(!hasScope(actor,scope))throw businessError('FORBIDDEN','锁后数量计划权限已撤销');
  const p=canonicalQuantityPlan(raw);if(p.orderId!==orderId||p.expectedUpdatedAt!==order.updatedAt?.toString())throw businessError('CONFLICT','数量计划原订单版本已变化，请重新核对');
  await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "OrderLine" WHERE "orderId"=${orderId} ORDER BY "id" FOR UPDATE`);const actual=await tx.orderLine.findMany({where:{orderId},orderBy:{id:'asc'}});if(actual.length!==p.lines.length)throw businessError('CONFLICT','数量计划必须完整绑定当前全部订单行');
  for(const line of actual){const item=p.lines.find(l=>l.lineId===line.id);if(!item||item.beforeQuantity!==parseOrderQuantity(line.quantity.toString(),{allowZero:true})||item.unit!==normalizeOrderQuantityUnit(line.unit))throw businessError('CONFLICT','数量计划原行数量或单位已变化');if(p.version===2&&(item.beforeUnitPrice!==(line.unitPrice?.toString()??null)||item.beforeNetValue!==(line.netValue?.toString()??null)))throw businessError('CONFLICT','数量金额计划原行价格或金额已变化');}

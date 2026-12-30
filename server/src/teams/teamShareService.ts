@@ -383,10 +383,14 @@ export function createTeamShareService(prisma: PrismaClient) {
       const nextDetail = resolvedActor.unknownClaim
         ? { ...detail, rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim }
         : detail;
+      const rawCompanyId = typeof detail.companyId === 'string' && detail.companyId.trim()
+        ? detail.companyId.trim()
+        : (typeof currentCompanyId() === 'string' && currentCompanyId()!.trim() ? currentCompanyId()!.trim() : undefined);
       await prisma.auditLog.create({
         data: {
           id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
           actorId: resolvedActor.actorId,
+          ...(rawCompanyId ? { companyId: rawCompanyId } : {}),
           action,
           targetType: String(detail.targetType || 'TeamDataGrant'),
           targetId: detail.targetId ? String(detail.targetId) : null,

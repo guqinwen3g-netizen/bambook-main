@@ -386,9 +386,12 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     { key: 'dates', header: '最晚装运 / 有效期', width: '140px', hideOnMobile: true, render: lc => <div className="mist-col" style={{ gap: 2 }}><span>{lc.latestShipmentDate}</span><small className="mist-muted">{uiText("有效至 ")}{lc.expiryDate}</small></div> },
     { key: 'status', header: '状态', width: 'minmax(130px,1.2fr)', render: lc => { const st = safeLcStatus(lc, day); const alerts = safeLcAlerts(lc, day); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st ? STATUS_TONE[st] : 'bad'}>{st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常')}</Pill>{alerts.map(a => <small key={a} className="mist-tone-bad">{uiText(a)}</small>)}</div>; } },
   ];
+  const isRowScoped = Array.isArray(ws.workspace?.access?.manageableCustomerIds);
+  const partialReceiptIds = new Set((state?.partialReceipts ?? []).map(r => r.id));
   const linkedReceiptIds = state ? lcLinkedReceiptIds(state) : new Set<string>();
   const linkableReceipts = (lc: MistLetterOfCredit, p: MistLcPresentation) => !state ? [] : (state.receipts || []).filter(r => {
     if (r.currency !== lc.currency || (p.receiptIds || []).includes(r.id) || linkedReceiptIds.has(r.id)) return false;
+    if (isRowScoped && (r.remaining > 0 || partialReceiptIds.has(r.id))) return false;
     try {
       return rebateReceiptUsedMinor(state, r.id) <= 0 && claimRecoveryReceiptUsedMinor(state, r.id) <= 0;
     } catch {

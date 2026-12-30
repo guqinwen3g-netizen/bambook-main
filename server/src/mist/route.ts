@@ -1904,7 +1904,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/workspaces/:id/agent/query', run(async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
     const { workspace, actor: current } = await repository.getForAgent(applyAgentReadRateLimit(req), req.params.id);
-    const result={ workspace: { id: workspace.id, name: workspace.name, revision: workspace.revision }, ...agentQuery(workspace.state, current, { type: req.query.type, q: req.query.q, limit: req.query.limit },mailRecordReadOptions(req)) };await repository.recordAgentTaskRead(actor(req),req.params.id,result);res.json(result);
+    const result={ workspace: { id: workspace.id, name: workspace.name, revision: workspace.revision }, ...agentQuery(workspace.state, current, { type: req.query.type, q: req.query.q, status: req.query.status, onlyOpen: req.query.onlyOpen ?? req.query.openOnly, overdueOnly: req.query.overdueOnly ?? req.query.overdue, sortBy: req.query.sortBy, sortOrder: req.query.sortOrder, limit: req.query.limit, offset: req.query.offset },mailRecordReadOptions(req)) };await repository.recordAgentTaskRead(actor(req),req.params.id,result);res.json(result);
   }));
   router.get('/workspaces/:id/agent/objects/:type/:objectId', run(async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');

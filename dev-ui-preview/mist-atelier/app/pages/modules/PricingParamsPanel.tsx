@@ -34,7 +34,7 @@ export function PricingParamsPanel() {
   const englishReady = isEnglishCatalogueLoaded();
   const rows: PricingParamVersion[] = w.state?.platform.pricingParams || [];
   const today = platformBusinessDate(businessNow());
-  const canAdmin = session.hasPermission('pricing:admin');
+  const canAdmin = session.hasPermission('pricing:admin') && !Array.isArray(w.workspace?.access?.manageableCustomerIds);
   const canAdminRef = React.useRef(canAdmin);
   canAdminRef.current = canAdmin;
   const [input, setInput] = React.useState<PricingParamsInput>(() => emptyPricingParamsInput(today));

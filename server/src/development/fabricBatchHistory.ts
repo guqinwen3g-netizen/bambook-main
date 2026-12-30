@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
+import { currentCompanyId } from '../auth/requestCompanyContext';
+import { SYSTEM_AUDIT_ACTOR } from '../audit/routeAudit';
 import { createPermissionService, hasScope } from '../auth/permissionService';
 import { assertDevelopmentExpenseAccess } from './developmentExpenseAccess';
 import { DevelopmentDomainError } from './developmentOperationalGuard';
@@ -72,9 +74,16 @@ export async function assertFabricBatchEvidence(db: any, batch: any, requireAsse
   const approval = [...events].reverse().find(event => event.kind === 'approve');
   const conversion = requireAsset ? [...events].reverse().find(event => event.kind === 'convert') : undefined;
   for (const event of [approval, conversion].filter(Boolean) as FabricHistoryEvent[]) {
-    const audit = await db.auditLog.findFirst({ where: { id: event.auditId, actorId: event.actorId,
+    const baseWhere = {
+      id: event.auditId,
       targetType: event.kind === 'convert' ? 'ProductAsset' : 'SampleBatch',
-      targetId: event.kind === 'convert' ? event.after.convertedProductAssetId : batch.id } });
+      targetId: event.kind === 'convert' ? event.after.convertedProductAssetId : batch.id,
+    };
+    let audit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: event.actorId } });
+    if (!audit) {
+      const sysAudit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR } });
+      if (sysAudit?.detail?.unknownActorClaim === event.actorId) audit = sysAudit;
+    }
     const fact = audit?.detail?.after?.roundFact;
     if (fact?.kind !== event.kind || !sameFact(fact.before, event.before) || !sameFact(fact.after, event.after)) {
       rejected('DEVELOPMENT_SOURCE_CHANGED', '本轮认可或转档审计依据缺失，请核对原样品记录');
@@ -84,10 +93,34 @@ export async function assertFabricBatchEvidence(db: any, batch: any, requireAsse
 
 export async function assertFabricCurrentWrite(tx: any, caseId: string, actorId: string, trustedActor?: TokenPayload) {
   if (!trustedActor?.userId || trustedActor.userId !== actorId) return rejected('FORBIDDEN', '请使用当前登录身份处理样品');
+  const normOpt = (v: unknown): string | null | undefined => v === undefined ? undefined : (typeof v === 'string' && v.trim() ? v.trim() : null);
+  const ctxCompanyId = normOpt(currentCompanyId());
+  const actorCompanyId = normOpt(trustedActor.companyId);
+  if (ctxCompanyId !== undefined && actorCompanyId !== undefined && ctxCompanyId !== actorCompanyId) {
+    return rejected('FORBIDDEN', '跨公司会话不能处理开发样品');
+  }
+  const companyId = actorCompanyId !== undefined ? actorCompanyId : ctxCompanyId;
+  const platformCompany = companyId && trustedActor.platformCompany?.companyId === companyId ? trustedActor.platformCompany : undefined;
   const user = await tx.userAccount.findFirst({ where: { id: actorId, status: 'active', deletedAt: null }, select: { id: true } });
-  const current = await createPermissionService({ prisma: tx }).getUserPermissionContext(actorId);
+  const permSvc = createPermissionService({ prisma: tx });
+  const scopeOpts = companyId !== undefined || platformCompany
+    ? { ...(companyId !== undefined ? { companyId } : {}), ...(platformCompany ? { platformCompany } : {}) }
+    : undefined;
+  const current = scopeOpts
+    ? await permSvc.getUserPermissionContext(actorId, scopeOpts)
+    : await permSvc.getUserPermissionContext(actorId);
   if (!user || !current) return rejected('FORBIDDEN', '账号当前不可处理开发样品');
-  const actor: TokenPayload = { ...trustedActor, roles: [], roleIds: current.roleIds, permissions: current.scopes, departmentIds: current.departmentIds, authorizationLoaded: true };
+  const actor: TokenPayload = {
+    ...trustedActor,
+    roles: current.legacyRoleCodes,
+    roleIds: current.roleIds,
+    permissions: current.scopes,
+    departmentIds: current.departmentIds,
+    ...(companyId !== undefined ? { companyId } : {}),
+    ...(platformCompany ? { platformCompany } : { platformCompany: undefined }),
+    ...(trustedActor.permissionCeiling !== undefined ? { permissionCeiling: [...trustedActor.permissionCeiling] } : {}),
+    authorizationLoaded: true,
+  };
   if (!hasScope(actor, 'products:write')) rejected('FORBIDDEN', '当前账号没有开发样品写入权限');
   await assertDevelopmentExpenseAccess(tx, actor, caseId, 'write');
 }
@@ -166,7 +199,12 @@ export async function assertFabricSealEligible(db: any, seal: any) {
     if (batch.sampleVersionId && sealIndex < 0) rejected('DEVELOPMENT_SOURCE_CHANGED', '历史封样未冻结准确版本的原生封样依据');
     if (sealIndex >= 0) {
       const event = events[sealIndex];
-      const audit = await db.auditLog.findFirst({ where: { id: event.auditId, actorId: event.actorId, action: 'seal_sample_confirm', targetType: 'SealSample', targetId: seal.id } });
+      const baseWhere = { id: event.auditId, action: 'seal_sample_confirm', targetType: 'SealSample', targetId: seal.id };
+      let audit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: event.actorId } });
+      if (!audit) {
+        const sysAudit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR } });
+        if (sysAudit?.detail?.unknownActorClaim === event.actorId) audit = sysAudit;
+      }
       const fact = audit?.detail?.after?.batchFacts?.find((row: any) => row.batchId === batch.id);
       if (!fact || !sameFact(fact.snapshot, event.before)) rejected('DEVELOPMENT_SOURCE_CHANGED', '封样的轮次审计依据缺失，请核对原封样记录');
       if (batch.sampleVersionId && (fact.exactDevelopmentVersionProof?.sampleVersionId !== batch.sampleVersionId

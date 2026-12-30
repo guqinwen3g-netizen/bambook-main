@@ -575,7 +575,7 @@ describe('agentRead Track M extensions', () => {
         },
       ],
     };
-    const reader = actorWith(['invoices:read', 'vouchers:read']);
+    const reader = actorWith(['invoices:read', 'vouchers:read', 'suppliers:read']);
     const detail = agentGet(state, reader, 'payment_request', 'pr-1');
     const serialized = JSON.stringify(detail);
     expect(serialized).not.toContain('6222');
@@ -589,6 +589,11 @@ describe('agentRead Track M extensions', () => {
     expect((detail.data as any).snapshot.find((s: any) => s.label === '收款账户').value).toBe(
       'Mock Vendor Co · Mock Bank Branch · ****4455 · SWIFT ****（30 天内新增或变更，付款前请按已知电话核实）',
     );
+    const noSupReader = actorWith(['invoices:read', 'vouchers:read']);
+    const maskedDetail = agentGet(state, noSupReader, 'payment_request', 'pr-1');
+    expect((maskedDetail.data as any).payee.accountName).toBe('已隐藏');
+    expect((maskedDetail.data as any).snapshot.find((s: any) => s.label === '供应商').value).toBe('已隐藏');
+    expect((maskedDetail.data as any).snapshot.find((s: any) => s.label === '收款账户').value).not.toContain('Mock Vendor');
     const legacy = agentGet(state, reader, 'payment_request', 'pr-legacy');
     expect(JSON.stringify(legacy)).not.toContain('6222');
     expect(JSON.stringify(legacy)).not.toContain('OLDBCNBJ');

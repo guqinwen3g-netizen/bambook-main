@@ -27,7 +27,8 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadTarget, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadTarget, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { billHasHistoricalVatSpecial, hasTaxAmount } from './filePrivacy';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
@@ -158,7 +159,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
         payables: state.payables
           ? {
               ...state.payables,
-              requests: Array.isArray(state.payables.requests) ? state.payables.requests.map(paymentRequestReadRecord) : [],
+              requests: Array.isArray(state.payables.requests) ? state.payables.requests.map(r => paymentRequestReadRecord(r, actor)) : [],
             }
           : undefined,
       } as MistState;
@@ -373,7 +374,13 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
   }
   let value: any = state;
   for (const key of type.path) value = value?.[key];
-  return Array.isArray(value) ? value.filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor)) : [];
+  if (!Array.isArray(value)) return [];
+  const hiddenRebateReceipts = type.type === 'receipt_record' && actor && !hasScope(actor, 'sensitive:tax_base')
+    ? rebateReceiptIds(state)
+    : null;
+  return value
+    .filter(r => r && typeof r === 'object' && typeof r.id === 'string' && (!hiddenRebateReceipts || !hiddenRebateReceipts.has(r.id)))
+    .map(row => mailReadRecord(type.type, row, actor));
 }
 /** Only public mail facts are model-visible; request keys and the record-level transport response stay internal. */
 const DOCUMENT_CONTENT_LIMIT = 2_000;
@@ -566,7 +573,7 @@ export function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown
   }
   return outSegments.join(' · ')+maskedNote;
 }
-function paymentRequestReadRecord(row:any){
+function paymentRequestReadRecord(row:any,actor?:TokenPayload){
   let next=row;
   const rawPayee=row.payee&&typeof row.payee==='object'?row.payee:undefined;
   if(rawPayee){
@@ -665,6 +672,50 @@ function paymentRequestReadRecord(row:any){
   if(next.cancelled&&typeof next.cancelled.reason==='string'&&next.cancelled.reason){
     const masked=maskReqFreeText(next.cancelled.reason);
     if(masked!==next.cancelled.reason)next={...next,cancelled:{...next.cancelled,reason:masked}};
+  }
+  if(actor){
+    const isAgent=isAgentActor(actor)||(actor as {actorKind?:string}).actorKind==='agent';
+    const canReadBank=hasScope(actor,'invoices:write')||hasScope(actor,'vouchers:read')||hasScope(actor,'vouchers:write');
+    const canReadPaymentRequestFiles=!isAgent&&(
+      canReadBank
+      ||hasScope(actor,'finance:payment_request:create' as PermissionScope)
+      ||hasScope(actor,'finance:payment_request:approve' as PermissionScope)
+    );
+    if(!canReadPaymentRequestFiles&&Array.isArray(next.fileIds)){
+      next={...next,fileIds:[]};
+    }
+    if(!hasScope(actor,'suppliers:read')){
+      const rawSupplierTerms=[
+        typeof rawPayee?.accountName==='string'?rawPayee.accountName.trim():'',
+        typeof row.supplier==='string'?row.supplier.trim():'',
+      ].filter(Boolean).sort((a,b)=>b.length-a.length);
+      const maskSnapshotSupplier=(val:string)=>{
+        let out=val;
+        for(const term of rawSupplierTerms){
+          if(term&&out.includes(term))out=out.split(term).join('已隐藏');
+        }
+        return out;
+      };
+      next={
+        ...next,
+        ...('supplier' in next?{supplier:'已隐藏'}:{}),
+        ...('supplierId' in next?{supplierId:''}:{}),
+        ...(next.payee&&typeof next.payee==='object'?{payee:{...next.payee,accountName:'已隐藏'}}:{}),
+        ...(Array.isArray(next.snapshot)
+          ? {
+              snapshot:next.snapshot.map((entry:any)=>{
+                if(!entry||typeof entry!=='object')return entry;
+                if(entry.label==='供应商')return{...entry,value:'已隐藏'};
+                if(typeof entry.value==='string'&&rawSupplierTerms.length){
+                  const maskedVal=maskSnapshotSupplier(entry.value);
+                  if(maskedVal!==entry.value)return{...entry,value:maskedVal};
+                }
+                return entry;
+              }),
+            }
+          : {}),
+      };
+    }
   }
   return next;
 }
@@ -1041,7 +1092,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
   if(type==='development')return developmentReferenceCaseReadRecord(row);
   if(type==='bank_account')return bankAccountReadRecord(row);
   if(type==='supplier')return supplierReadRecord(row);
-  if(type==='payment_request')return paymentRequestReadRecord(row);
+  if(type==='payment_request')return paymentRequestReadRecord(row,actor);
   if(type==='fabric_cost_standard')return fabricCostStandardReadRecord(row,actor);
   if(type==='fabric_cost_material')return fabricCostMaterialReadRecord(row,actor);
   if(type==='fabric_cost_snapshot')return fabricCostSnapshotReadRecord(row,actor);
@@ -1095,14 +1146,196 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
     }
     return next;
   }
-  if(type==='rebate_claim'&&actor&&(!hasScope(actor,'sensitive:tax_base')||row.taxMasked)){
+  if(type==='rebate_claim'&&actor){
+    const maskTax=!hasScope(actor,'sensitive:tax_base')||Boolean(row.taxMasked);
+    const maskSupplier=!hasScope(actor,'suppliers:read');
+    if(maskTax||maskSupplier){
+      if(maskTax){
+        const {billAllocations:_billAllocations,...restClaim}=row;
+        return{
+          ...restClaim,
+          taxable:0,
+          expected:0,
+          taxMasked:true,
+          note:'',
+          ...(row.approved!==undefined
+            ? {
+                approved:row.approved&&typeof row.approved==='object'
+                  ? {...row.approved,amount:0,reason:''}
+                  : 0,
+              }
+            : {}),
+          ...(row.received!==undefined?{received:0}:{}),
+          ...(row.withdrawn&&typeof row.withdrawn==='object'?{withdrawn:{...row.withdrawn,reason:''}}:{}),
+          ...(row.settled&&typeof row.settled==='object'?{settled:{...row.settled,reason:''}}:{}),
+          ...(Array.isArray(row.receipts)
+            ? {
+                receipts:row.receipts.map((r:any)=>!r||typeof r!=='object'?r:{
+                  ...r,
+                  receiptId:'',
+                  amount:0,
+                  ...(r.reversed&&typeof r.reversed==='object'?{reversed:{...r.reversed,reason:''}}:{}),
+                }),
+              }
+            : {}),
+          ...(Array.isArray(row.lines)
+            ? {
+                lines:row.lines.map((l:any)=>{
+                  if(!l||typeof l!=='object')return l;
+                  const {parts:_parts,inputTaxCap:_cap,excluded:_excluded,taxLimited:_limited,billTotalTaxable:_billTotal,...lineRest}=l;
+                  return{
+                    ...lineRest,
+                    taxable:0,
+                    rebate:0,
+                    ...(maskSupplier?{supplier:'已隐藏'}:{}),
+                  };
+                }),
+              }
+            : {}),
+        };
+      }
+      if(maskSupplier&&Array.isArray(row.lines)){
+        return{
+          ...row,
+          lines:row.lines.map((l:any)=>!l||typeof l!=='object'?l:{...l,supplier:'已隐藏'}),
+        };
+      }
+    }
+  }
+  if(type==='payable_bill'&&actor){
+    const isAgent=isAgentActor(actor)||(actor as {actorKind?:string}).actorKind==='agent';
+    const canReadBank=hasScope(actor,'invoices:write')||hasScope(actor,'vouchers:read')||hasScope(actor,'vouchers:write');
+    const canProcPrice=hasScope(actor,'procurement:write')||hasScope(actor,'reports:admin');
+    const maskTax=!hasScope(actor,'sensitive:tax_base')||Boolean(row.taxMasked);
+    const taxDocument=row.invoiceType==='vat-special'||hasTaxAmount(row.taxAmount)||billHasHistoricalVatSpecial(row);
+    const stripFiles=isAgent
+      ||(!canProcPrice&&!canReadBank&&!hasScope(actor,'invoices:reconcile')&&!hasScope(actor,'sensitive:tax_base'))
+      ||(maskTax&&taxDocument);
+    const maskSupplier=!hasScope(actor,'suppliers:read');
+    if(maskTax||stripFiles||maskSupplier){
+      return{
+        ...row,
+        ...(maskTax
+          ? {
+              taxAmount:0,
+              taxRate:'',
+              taxMasked:true,
+              ...(taxDocument
+                ? {
+                    note:'',
+                    ...(row.voided&&typeof row.voided==='object'?{voided:{...row.voided,reason:''}}:{}),
+                  }
+                : {}),
+            }
+          : {}),
+        ...(stripFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
+        ...(Array.isArray(row.invoiceTypeHistory)&&((maskTax&&taxDocument)||stripFiles)
+          ? {
+              invoiceTypeHistory:row.invoiceTypeHistory.map((entry:any)=>!entry||typeof entry!=='object'?entry:{
+                ...entry,
+                ...(maskTax&&taxDocument?{reason:''}:{}),
+                ...(stripFiles&&Array.isArray(entry.fileIds)?{fileIds:[]}:{}),
+              }),
+            }
+          : {}),
+        ...(maskSupplier?{supplier:'已隐藏',...('supplierId' in row?{supplierId:''}:{})}:{}),
+      };
+    }
+  }
+  if(type==='payable_settlement'&&actor){
+    const isAgent=isAgentActor(actor)||(actor as {actorKind?:string}).actorKind==='agent';
+    const canReadBank=hasScope(actor,'invoices:write')||hasScope(actor,'vouchers:read')||hasScope(actor,'vouchers:write');
+    const canProcPrice=hasScope(actor,'procurement:write')||hasScope(actor,'reports:admin');
+    const stripFiles=isAgent||(!canProcPrice&&!canReadBank&&!hasScope(actor,'invoices:reconcile'));
+    const maskSupplier=!hasScope(actor,'suppliers:read');
+    if(stripFiles||maskSupplier){
+      return{
+        ...row,
+        ...(stripFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
+        ...(stripFiles&&row.confirmation&&typeof row.confirmation==='object'&&Array.isArray(row.confirmation.deductionFileIds)
+          ? {confirmation:{...row.confirmation,deductionFileIds:[]}}
+          : {}),
+        ...(maskSupplier?{supplier:'已隐藏',...('supplierId' in row?{supplierId:''}:{})}:{}),
+      };
+    }
+  }
+  if(type==='supplier_payment'&&actor){
+    const isAgent=isAgentActor(actor)||(actor as {actorKind?:string}).actorKind==='agent';
+    const canReadBank=hasScope(actor,'invoices:write')||hasScope(actor,'vouchers:read')||hasScope(actor,'vouchers:write');
+    const stripFiles=isAgent||!canReadBank;
+    const maskSupplier=!hasScope(actor,'suppliers:read');
+    if(stripFiles||maskSupplier){
+      return{
+        ...row,
+        ...(stripFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
+        ...(maskSupplier?{supplier:'已隐藏',...('supplierId' in row?{supplierId:''}:{})}:{}),
+      };
+    }
+  }
+  if((type==='payment_plan'||type==='payable_deduction'||type==='prepayment_move')&&actor&&!hasScope(actor,'suppliers:read')){
+    return{...row,supplier:'已隐藏',...('supplierId' in row?{supplierId:''}:{})};
+  }
+  if(type==='claim'&&actor&&!hasScope(actor,'suppliers:read')&&row.coordination&&typeof row.coordination==='object'){
     return{
       ...row,
-      taxable:0,
-      expected:0,
-      ...(row.approved!==undefined?{approved:0}:{}),
-      ...(row.received!==undefined?{received:0}:{}),
-      taxMasked:true,
+      coordination:{
+        ...row.coordination,
+        ...(Array.isArray(row.coordination.notices)
+          ? {notices:row.coordination.notices.map((n:any)=>!n||typeof n!=='object'?n:{...n,supplierId:'',supplierName:'已隐藏'})}
+          : {}),
+        ...(Array.isArray(row.coordination.recoveries)
+          ? {recoveries:row.coordination.recoveries.map((r:any)=>!r||typeof r!=='object'?r:{...r,supplierId:'',supplierName:'已隐藏'})}
+          : {}),
+      },
+    };
+  }
+  if(type==='warehouse'&&actor&&!hasScope(actor,'suppliers:read')&&(row.custodian==='supplier'||Boolean(row.supplierId))){
+    return{...row,supplierId:'',supplierMasked:true};
+  }
+  if(type==='dev_version'&&actor&&!hasScope(actor,'suppliers:read')){
+    return{
+      ...row,
+      factoryId:'',
+      factory:row.factory?'已隐藏':'',
+      ...(Array.isArray(row.stages)
+        ? {stages:row.stages.map((st:any)=>!st||typeof st!=='object'?st:{...st,factoryId:'',factory:st.factory?'已隐藏':''})}
+        : {}),
+      ...(Array.isArray(row.notices)
+        ? {
+            notices:row.notices.map((n:any)=>!n||typeof n!=='object'?n:{
+              ...n,
+              fileId:'',
+              ...(n.snapshot&&typeof n.snapshot==='object'?{snapshot:{...n.snapshot,factory:'已隐藏'}}:{}),
+            }),
+          }
+        : {}),
+    };
+  }
+  if(type==='sample_movement'&&actor&&!hasScope(actor,'suppliers:read')&&(row.incomingTransfer||row.referenceTransfer||row.kind==='returnFactory')){
+    return{
+      ...row,
+      ...(row.kind==='returnFactory'&&typeof row.person==='string'&&row.person.trim()?{person:'已隐藏'}:{}),
+      ...(row.incomingTransfer&&typeof row.incomingTransfer==='object'
+        ? {incomingTransfer:{...row.incomingTransfer,supplierId:'',supplierName:'已隐藏'}}
+        : {}),
+      ...(row.referenceTransfer&&typeof row.referenceTransfer==='object'
+        ? {referenceTransfer:{...row.referenceTransfer,supplierId:'',supplierName:'已隐藏'}}
+        : {}),
+    };
+  }
+  if(type==='receipt'&&actor&&!hasScope(actor,'suppliers:read')&&(row.destination==='supplier'||(row.materialDelivery&&typeof row.materialDelivery==='object'))){
+    return{
+      ...row,
+      ...(row.destination==='supplier'?{location:'已隐藏'}:{}),
+      ...(row.materialDelivery&&typeof row.materialDelivery==='object'
+        ? {
+            materialDelivery:{
+              ...row.materialDelivery,
+              supplierId:'',
+              ...(typeof row.materialDelivery.supplier==='string'?{supplier:'已隐藏'}:{}),
+            },
+          }
+        : {}),
     };
   }
   // 报价、订单与采购记录里内嵌的生成文件都不带快照，和单独读取文件一致（同时避免采购合同快照向无单价权限岗位泄漏价格）。
@@ -1217,11 +1450,15 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
       return{
         ...row,
         ...(maskSupplier?{factory:'已隐藏'}:{}),
-        ...(maskProcPrice&&Array.isArray(row.dispositions)
+        ...(Array.isArray(row.dispositions)&&(maskProcPrice||maskSupplier)
           ? {
-              dispositions:row.dispositions.map((d:any)=>d?.kind==='chargeback'
-                ? {...d,amount:0,amountMasked:true,fileIds:[]}
-                : d),
+              dispositions:row.dispositions.map((d:any)=>{
+                if(!d||typeof d!=='object')return d;
+                let nextDisp=d;
+                if(maskProcPrice&&nextDisp.kind==='chargeback')nextDisp={...nextDisp,amount:0,amountMasked:true,fileIds:[]};
+                if(maskSupplier&&typeof nextDisp.factory==='string')nextDisp={...nextDisp,factory:'已隐藏'};
+                return nextDisp;
+              }),
             }
           : {}),
       };
@@ -1231,9 +1468,27 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
     const {unitCost:_uc,currency:_cc,...restOther}=row.otherReceipt;
     return{...row,otherReceipt:restOther};
   }
-  if(type==='stock_movement'&&actor&&!(hasScope(actor,'invoices:read')&&hasScope(actor,'vouchers:read'))&&row.quarantineDisposition?.financeReviews){
-    const {financeReviews:_fr,...restDisp}=row.quarantineDisposition;
-    return{...row,quarantineDisposition:restDisp};
+  if(type==='stock_movement'&&actor){
+    const stripFinanceReviews=!(hasScope(actor,'invoices:read')&&hasScope(actor,'vouchers:read'))&&Boolean(row.quarantineDisposition?.financeReviews);
+    const maskSupplier=!hasScope(actor,'suppliers:read')&&Boolean(row.materialDelivery&&typeof row.materialDelivery==='object');
+    if(stripFinanceReviews||maskSupplier){
+      let next=row;
+      if(stripFinanceReviews){
+        const {financeReviews:_fr,...restDisp}=next.quarantineDisposition;
+        next={...next,quarantineDisposition:restDisp};
+      }
+      if(maskSupplier){
+        next={
+          ...next,
+          materialDelivery:{
+            ...next.materialDelivery,
+            supplierId:'',
+            ...(typeof next.materialDelivery.supplier==='string'?{supplier:'已隐藏'}:{}),
+          },
+        };
+      }
+      return next;
+    }
   }
   if(type==='order'&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
   if(type==='customer_statement'){const{snapshot:_snapshot,...rest}=row;return rest;}
@@ -1898,7 +2153,7 @@ function financialReadBalance(state: MistState, typeName: string, row: any, inde
   }
   return {};
 }
-function summary(row: any, type?: ObjectType, state?: MistState, index?: ReadIndex) {
+function summary(row: any, type?: ObjectType, state?: MistState, index?: ReadIndex, actor?: TokenPayload) {
   // Draft values stay nested in detail reads so task source fingerprints still match storage.
   if(type?.type==='development_draft')return Object.fromEntries(Object.entries({id:row.id,name:row.values?.name,customer:row.values?.customer,style:row.values?.style,domain:row.values?.domain,updatedAt:row.updatedAt}).filter(([,v])=>v!==undefined).map(([k,v])=>[k,compact(v,0)]));
   const base = Object.fromEntries(Object.entries(row).filter(([k, v]) => k !== 'img' && (v === null || ['string', 'number', 'boolean'].includes(typeof v))).slice(0, 14).map(([k, v]) => [k, compact(v, 0)]));
@@ -1992,6 +2247,7 @@ function summary(row: any, type?: ObjectType, state?: MistState, index?: ReadInd
   }
   if (!state) return base;
   if (type.type === 'customer') {
+    if (actor && !hasScope(actor, 'relations:read')) return base;
     const rels = index
       ? index.relationsByCustomerId().get(row.id)
       : (state.market?.relations ?? []).filter(r => r.customerId === row.id);
@@ -2001,6 +2257,7 @@ function summary(row: any, type?: ObjectType, state?: MistState, index?: ReadInd
       : { ...base, frozen: false, hold };
   }
   if (type.type === 'supplier') {
+    if (actor && !hasScope(actor, 'relations:read')) return base;
     const rels = index
       ? index.relationsBySupplierId().get(row.id)
       : (state.market?.relations ?? []).filter(r => r.supplierId === row.id);
@@ -2468,7 +2725,7 @@ export function agentQuery(
   const today = overdueOnly ? businessTodayDate(state) : '';
   const rowMatches = (type: ObjectType, row: any): { ok: boolean; rowSummary?: Record<string, unknown> } => {
     let rowSummary: Record<string, unknown> | undefined;
-    const ensureSummary = () => (rowSummary ??= summary(row, type, state, readIndex));
+    const ensureSummary = () => (rowSummary ??= summary(row, type, state, readIndex, actor));
     if (terms.length) {
       const s = ensureSummary();
       const hay = Object.values(s)
@@ -2524,7 +2781,7 @@ export function agentQuery(
     total = collected.length;
     for (let i = offset; i < collected.length && matches.length < limit && !budgetFull; i++) {
       const entry = collected[i];
-      const result = { ...ref(entry.type, entry.row), summary: entry.rowSummary ?? summary(entry.row, entry.type, state, readIndex) };
+      const result = { ...ref(entry.type, entry.row), summary: entry.rowSummary ?? summary(entry.row, entry.type, state, readIndex, actor) };
       const length = JSON.stringify(result).length + 1;
       if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
       else { budgetFull = true; }
@@ -2538,7 +2795,7 @@ export function agentQuery(
         if (!matched.ok) continue;
         total++;
         if (total > offset && !budgetFull && matches.length < limit) {
-          const result = { ...ref(type, row), summary: matched.rowSummary ?? summary(row, type, state, readIndex) }, length = JSON.stringify(result).length + 1;
+          const result = { ...ref(type, row), summary: matched.rowSummary ?? summary(row, type, state, readIndex, actor) }, length = JSON.stringify(result).length + 1;
           if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
           else { budgetFull = true; }
         }
@@ -2628,9 +2885,27 @@ function developmentReadMetadata(state:MistState,row:any):{reopenSource:{closure
   const source=developmentReopenSource(state,row),exact=(value:unknown):value is string=>typeof value==='string'&&!!value&&value===value.trim()&&value.length<=200&&!value.startsWith('data:');
   return{reopenSource:source&&exact(source.closureId)&&(source.expectedVersionId===null||exact(source.expectedVersionId))?{closureId:source.closureId,expectedVersionId:source.expectedVersionId}:null};
 }
-function productionReadFact(state: MistState, productionId: string) {
+function productionReadFact(state: MistState, productionId: string, actor?: TokenPayload) {
   const fact = (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === productionId);
   if (!fact) return undefined;
+  const maskSupplier = Boolean(actor && !hasScope(actor, 'suppliers:read'));
+  const intakes = fact.intakes?.length
+    ? (maskSupplier
+        ? fact.intakes.map(it => (
+            it?.scope && typeof it.scope === 'object'
+              ? {
+                  ...it,
+                  scope: {
+                    ...it.scope,
+                    ...(typeof it.scope.factory === 'string' ? { factory: '已隐藏' } : {}),
+                    ...('factoryId' in it.scope ? { factoryId: '' } : {}),
+                    ...('supplierId' in it.scope ? { supplierId: '' } : {}),
+                  },
+                }
+              : it
+          ))
+        : fact.intakes)
+    : undefined;
   return {
     revision: fact.revision,
     onHold: Boolean(fact.hold),
@@ -2643,7 +2918,7 @@ function productionReadFact(state: MistState, productionId: string) {
     customerAccepted: Boolean(fact.customerAcceptance),
     ...(fact.customerAcceptance ? { customerAcceptance: fact.customerAcceptance } : {}),
     ...(fact.sizes?.length ? { sizes: fact.sizes } : {}),
-    ...(fact.intakes?.length ? { intakes: fact.intakes } : {}),
+    ...(intakes?.length ? { intakes } : {}),
     ...(fact.observations?.length ? { observations: fact.observations } : {}),
   };
 }
@@ -2653,12 +2928,14 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
   const files=attachmentsOf(state, rawProductionFact ? [row, rawProductionFact] : row);
   // Keep computed IDs outside data and preserve its existing source-fingerprint contract.
   // Computed identity consumes the existing record budget instead of enlarging it.
-  const prodFact = type.type === 'production' ? productionReadFact(state, row.id) : undefined;
-  const partyHold = type.type === 'customer'
-    ? relationHoldInfo((state.market?.relations ?? []).filter(r => r.customerId === row.id))
-    : type.type === 'supplier'
-      ? relationHoldInfo((state.market?.relations ?? []).filter(r => r.supplierId === row.id))
-      : undefined;
+  const prodFact = type.type === 'production' ? productionReadFact(state, row.id, actor) : undefined;
+  const partyHold = hasScope(actor, 'relations:read')
+    ? (type.type === 'customer'
+        ? relationHoldInfo((state.market?.relations ?? []).filter(r => r.customerId === row.id))
+        : type.type === 'supplier'
+          ? relationHoldInfo((state.market?.relations ?? []).filter(r => r.supplierId === row.id))
+          : undefined)
+    : undefined;
   const existing={...(type.type==='development'?developmentReadMetadata(state,row):{}),...financialReadBalance(state,type.type,row),...(prodFact?{productionFact:prodFact}:{}),...(partyHold?{hold:partyHold}:{})};
   const commandSources=agentCommandSources(state,actor,type.type,row,context);
   const totalAttachments = files.attachmentsTotal ?? files.attachments?.length ?? 0;
@@ -2691,7 +2968,7 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
     if(type.type==='email_send'){Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)});data.recipients=compact(row.recipients,3);}
     text = JSON.stringify(data);
   }
-  if (text.length > dataLimit) { data = summary(row, type, state);if(type.type==='email_send')Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)}); }
+  if (text.length > dataLimit) { data = summary(row, type, state, undefined, actor);if(type.type==='email_send')Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)}); }
   if(JSON.stringify(data).length>dataLimit)data=JSON.stringify({id:row.id}).length<=dataLimit?{id:row.id}:{};
   return { ...baseRef, ...metadata, data, truncated:true,readHint:trimHint,...effectiveFiles };
 }

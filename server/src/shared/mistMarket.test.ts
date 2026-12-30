@@ -648,6 +648,7 @@ describe('Wave 151 BE Pack A regressions (P0-2, P1-6, P2-12)',()=>{
   expect(relAfterEdit.holdHistory).not.toBe(relBeforeEdit.holdHistory);
   expect(relAfterEdit.holdHistory![0]).not.toBe(relBeforeEdit.holdHistory![0]);
   expect(relAfterEdit.holdHistoryKeys).not.toBe(relBeforeEdit.holdHistoryKeys);
+  run(s,{type:'market.relation.hold',payload:{id:rid,frozen:false,reason:'核查通过恢复'}},ctx);
 
   // 2) product.save 深拷贝 sources / priceHistory 内的 quoteTerms / previousTerms / newTerms
   const pid=run(s,{type:'market.product.save',payload:{input:{...productInput,sku:'TR-DC',category:'trimming',unit:'打'}}},ctx).id!;

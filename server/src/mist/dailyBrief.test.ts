@@ -307,7 +307,7 @@ describe('backend AI daily brief (per user × day × scopeHash)', () => {
     }
     const ws: MistWorkspaceEnvelope = { id: 'ws-w4b', ownerId: 'u-boss', name: '演示贸易公司', revision: 1, state };
 
-    // (a) Self-submitted requester without approval permission: approvals urgency is NOT high, and pendingPayments only counts approved unpaid (1, not pending 2)
+    // (a) Self-submitted requester without approval or voucher read permission: approvals urgency is NOT high, and pendingPayments/unmatchedReceipts require BOTH invoices:read && vouchers:read
     const salesActor = {
       userId: 'u-sales',
       companyId: 'c-1',
@@ -319,18 +319,16 @@ describe('backend AI daily brief (per user × day × scopeHash)', () => {
       authorizationLoaded: true,
     } as unknown as TokenPayload;
     const salesFacts = buildDailyBriefFacts(ws, salesActor, '2026-12-22', 'zh-CN');
-    expect(salesFacts.counts.pendingPayments).toBe(1);
+    expect(salesFacts.counts.pendingPayments).toBe(0);
     const salesApproval = salesFacts.facts.find(f => f.category === 'approvals');
     expect(salesApproval?.urgency).toBe('normal');
     // activeDevs/activeOrders remain collectible even when >=3 other facts already exist
     expect(salesFacts.facts.map(f => f.category)).toContain('development');
-    // unmatched_receipts hides amount when caller lacks vouchers:read / invoices:reconcile / finance:read
+    // unmatched_receipts is hidden when caller lacks vouchers:read (aligned with access.ts MIST_READ_SECTIONS)
     const salesUnmatched = salesFacts.facts.find(f => f.category === 'unmatched_receipts');
-    expect(salesUnmatched).toBeDefined();
-    expect(salesUnmatched!.detail).not.toContain('9,876');
-    expect(salesUnmatched!.detail).not.toContain('9876');
+    expect(salesUnmatched).toBeUndefined();
 
-    // (b) Approver with finance/voucher scope gets high urgency on approvals and sees unmatched_receipts amount
+    // (b) Approver with finance/voucher scope gets high urgency on approvals and sees pendingPayments & unmatched_receipts amount
     const bossActor = {
       userId: 'u-boss',
       companyId: 'c-1',
@@ -342,6 +340,7 @@ describe('backend AI daily brief (per user × day × scopeHash)', () => {
       authorizationLoaded: true,
     } as unknown as TokenPayload;
     const bossFacts = buildDailyBriefFacts(ws, bossActor, '2026-12-22', 'zh-CN');
+    expect(bossFacts.counts.pendingPayments).toBe(1);
     expect(bossFacts.facts.find(f => f.category === 'approvals')?.urgency).toBe('high');
     expect(bossFacts.facts.find(f => f.category === 'unmatched_receipts')?.detail).toContain('9876 USD');
     expect(computeDailyBriefFactsHash(salesFacts)).not.toBe(computeDailyBriefFactsHash(bossFacts));

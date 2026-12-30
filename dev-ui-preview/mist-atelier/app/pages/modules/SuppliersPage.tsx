@@ -118,8 +118,15 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       throw err;
     }
   };
+  const readSupplierRevision = (checked: typeof work) => {
+    const g = validRevision(checked.getLiveRevision?.());
+    const p = validRevision(checked.workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
   const runCheckedWithRevision = async (checked: typeof work, command: Parameters<typeof work.run>[0], liveRevision: number, snap: LockSnapshot) => {
-    const expectedRevision = revLock.resolveRevision(validRevision(checked.getLiveRevision?.()) ?? liveRevision);
+    const g = validRevision(checked.getLiveRevision?.());
+    const effectiveLive = g !== undefined ? Math.max(g, liveRevision) : liveRevision;
+    const expectedRevision = revLock.resolveRevision(effectiveLive);
     try {
       const receipt = expectedRevision !== undefined
         ? await checked.run(command, { expectedRevision })
@@ -163,8 +170,9 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   }, [pageFilterKey, page, pages]);
   const currentPage = Math.min(page, pages);
   const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [rows, currentPage]);
+  const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
   // P6：档案 / 认证 / 联系人需 suppliers:write（业务员即有）；评级与暂停 / 停用 / 恢复需 suppliers:admin。服务端同样校验。
-  const can = session.hasPermission('suppliers:write'), canAdmin = session.hasPermission('suppliers:admin'), canContacts = can, canBank = session.hasPermission('invoices:write');
+  const can = session.hasPermission('suppliers:write'), canAdmin = session.hasPermission('suppliers:admin'), canContacts = can, canBank = session.hasPermission('invoices:write') && !isRowScoped;
   const isDialogAllowed = (spec: (ModuleEditorSpec & { requiredPerm?: 'write' | 'admin' | 'bank' }) | null) => {
     if (!spec) return false;
     if (spec.requiredPerm === 'write') return can;
@@ -203,7 +211,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     ],
     submit: async v => {
       if (!live.current.session.hasPermission('suppliers:write')) throw new Error('当前账号没有供应商写权限');
-      const checked=live.current.work,current=s?checked.state?.market.suppliers.find(row=>row.id===s.id):undefined,revision=validRevision(checked.getLiveRevision?.())??validRevision(checked.workspace?.revision);
+      const checked=live.current.work,current=s?checked.state?.market.suppliers.find(row=>row.id===s.id):undefined,revision=readSupplierRevision(checked);
       if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开供应商');
       if(!checked.state||checked.loading||revision===undefined)throw new Error('供应商资料不可用，请重新读取后核对');
       if(s&&(!current||supplierProfileSource(current)!==source))throw new Error('供应商档案已更新，请重新打开后核对');
@@ -221,7 +229,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       fields:remove?[]:[{key:'name',label:'认证名称',type:'choice',options:CERTIFICATES,required:true},{key:'number',label:'证书编号'},{key:'issuer',label:'发证机构'},{key:'validUntil',label:'有效期至',type:'date',required:true},{key:'files',label:'证书扫描件',type:'files'}],
       submit:async v=>{
         if (!live.current.session.hasPermission('suppliers:write')) throw new Error('当前账号没有供应商写权限');
-        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),cert=c?current?.certificates?.find(row=>row.id===c.id):undefined,revision=validRevision(checked.getLiveRevision?.())??validRevision(checked.workspace?.revision);
+        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),cert=c?current?.certificates?.find(row=>row.id===c.id):undefined,revision=readSupplierRevision(checked);
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开认证');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('认证资料不可用，请重新读取后核对');
         if(!current||supplierIdentitySource(current)!==identity||c&&(!cert||supplierCertificateSource(cert)!==source))throw new Error('认证资料已更新，请重新打开后核对');
@@ -239,8 +247,8 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       fields: [{ key: 'currency', label: '币种', type: 'select', required: true, options: CURRENCIES.map(c => ({ value: c.value, label: c.label })) }, { key: 'accountName', label: '账户名称', required: true }, { key: 'bankName', label: '开户行', required: true },
         { key: 'accountNo', label: '账号', required: true, sensitive: true }, { key: 'swift', label: 'SWIFT（境外）', sensitive: true }, { key: 'verification', label: '核实记录', type: 'textarea', required: true, hint: '向谁、通过合同或既有记录中的电话核实，或盖章变更函' }],
       submit: async v => {
-        if (!live.current.session.hasPermission('invoices:write')) throw new Error('当前账号没有收款账户登记权限');
-        const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),selectedCurrency=String(v.currency??'CNY').trim().toUpperCase(),active=source?.bankAccounts?.find(a=>a.state==='active'&&a.currency===selectedCurrency),revision=validRevision(checked.getLiveRevision?.())??validRevision(checked.workspace?.revision);
+        if (!live.current.session.hasPermission('invoices:write') || Array.isArray(live.current.work.workspace?.access?.manageableCustomerIds)) throw new Error('当前账号没有收款账户登记权限');
+        const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),selectedCurrency=String(v.currency??'CNY').trim().toUpperCase(),active=source?.bankAccounts?.find(a=>a.state==='active'&&a.currency===selectedCurrency),revision=readSupplierRevision(checked);
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('收款资料不可用，请重新读取后核对');
         if(!source||supplierIdentitySource(source)!==identity||supplierBankSource(active)!==(sources.get(selectedCurrency)||''))throw new Error('收款账户已更新，请重新打开后核对');
@@ -255,8 +263,8 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     description: '按该账户提交的付款申请需撤回，按新账户重新审批。', initialValues: { reason: '' },
     fields: [{ key: 'reason', label: '停用原因', type: 'textarea', required: true }],
     submit: async v => {
-      if (!live.current.session.hasPermission('invoices:write')) throw new Error('当前账号没有停用收款账户权限');
-      const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),current=source?.bankAccounts?.find(row=>row.id===a.id),revision=validRevision(checked.getLiveRevision?.())??validRevision(checked.workspace?.revision);
+      if (!live.current.session.hasPermission('invoices:write') || Array.isArray(live.current.work.workspace?.access?.manageableCustomerIds)) throw new Error('当前账号没有停用收款账户权限');
+      const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),current=source?.bankAccounts?.find(row=>row.id===a.id),revision=readSupplierRevision(checked);
       if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
       if(!checked.state||checked.loading||revision===undefined)throw new Error('收款资料不可用，请重新读取后核对');
       if(!source||supplierIdentitySource(source)!==identity||!current||current.state!=='active'||supplierBankSource(current)!==original)throw new Error('收款账户已更新，请重新打开后核对');
@@ -294,7 +302,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       fields:remove?[]:[{key:'name',label:'联系人姓名',required:true},{key:'role',label:'岗位'},{key:'email',label:'邮箱'},{key:'phone',label:'电话'},{key:'primary',label:'主联系人',type:'checkbox'}],
       submit:async v=>{
         if (!live.current.session.hasPermission('suppliers:write')) throw new Error('当前账号没有供应商写权限');
-        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),contact=c?current?.contacts.find(row=>row.id===c.id):undefined,revision=validRevision(checked.getLiveRevision?.())??validRevision(checked.workspace?.revision);
+        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),contact=c?current?.contacts.find(row=>row.id===c.id):undefined,revision=readSupplierRevision(checked);
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开联系人');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('联系人资料不可用，请重新读取后核对');
         if(!current||supplierIdentitySource(current)!==identity||c&&(!contact||supplierContactSource(contact)!==source))throw new Error('联系人资料已更新，请重新打开后核对');
@@ -316,7 +324,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     : <EmptyState icon={Building2} title={uiText("还没有供应商")} action={can ? <Button icon={Plus} disabled={locked} onClick={() => setDialog(profileSpec())}>{uiText("新增供应商")}</Button> : undefined} />;
   const canReadBankAccount = session.hasPermission('invoices:write') || session.hasPermission('vouchers:read') || session.hasPermission('vouchers:write');
   const detail = selected && state
-    ? <SupplierDetail s={selected} state={state} day={day} can={can} canAdmin={canAdmin} canContacts={canContacts} locked={locked} perf={perf.get(selected.id)!} canProcure={session.hasPermission('procurement:write')} canReadProcurement={canReadProcurement} canReadPayables={canReadPayables} canReadProducts={canReadProducts} canBank={session.hasPermission('invoices:write')} canReadBankAccount={canReadBankAccount} onBank={currency => setDialog(bankSpec(selected, currency))} onBankDisable={a => setDialog(bankDisableSpec(selected, a))} onRfq={() => go('procurement', undefined, { section: 'rfq:' + selected.id })}
+    ? <SupplierDetail s={selected} state={state} day={day} can={can} canAdmin={canAdmin} canContacts={canContacts} locked={locked} perf={perf.get(selected.id)!} canProcure={session.hasPermission('procurement:write')} canReadProcurement={canReadProcurement} canReadPayables={canReadPayables} canReadProducts={canReadProducts} canBank={canBank} canReadBankAccount={canReadBankAccount} onBank={currency => setDialog(bankSpec(selected, currency))} onBankDisable={a => setDialog(bankDisableSpec(selected, a))} onRfq={() => go('procurement', undefined, { section: 'rfq:' + selected.id })}
         onEdit={() => setDialog(profileSpec(selected))} onRate={() => setDialog(rateSpec(selected))} onCert={c => setDialog(certSpec(selected, c))} onDeleteCert={c => setDialog(deleteCertSpec(selected, c))}
         onStatus={n => setDialog(statusSpec(selected, n))} onContact={c => setDialog(contactSpec(selected, c))} onContactDelete={c => setDialog(contactSpec(selected,c,true))} onOpen={(view, id, extra) => (extra ? go(view, id, extra) : go(view, id))}
         attachments={attachments(selected, !can)} history={history(selected.id)} />

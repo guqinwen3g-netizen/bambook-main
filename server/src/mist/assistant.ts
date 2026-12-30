@@ -2582,23 +2582,32 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
   };
 
+  const canViewTaxBase = hasScope(actor, 'sensitive:tax_base');
+  const rebateReceiptIds = canViewTaxBase
+    ? new Set<string>()
+    : new Set(
+        (state.exportRebate?.claims ?? [])
+          .flatMap(claim => (claim.receipts ?? []).filter(rec => !rec.reversed).map(rec => rec.receiptId))
+          .filter((rid): rid is string => typeof rid === 'string' && Boolean(rid)),
+      );
   const canViewFabricCost = canReadFabricCost(actor);
+  const canViewFabricCostSupplier = canViewFabricCost && canViewSuppliers;
   const canViewBomCost = canReadBomCost(actor);
   const buildFabricCostStandardFact = (std: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['platform']>['fabricCostStandards']>[number]): Fact => ({
     source: {
       id: 'fabricCostStandards:' + std.id,
-      label: canViewFabricCost ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`,
+      label: canViewFabricCostSupplier ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`,
       view: 'pricing',
       entityId: std.id,
     },
     scope: 'pricing:read',
-    matchKeys: (canViewFabricCost ? [std.supplierName, `v${std.version}`, std.effectiveFrom] : [`v${std.version}`, std.effectiveFrom]).filter(Boolean) as string[],
+    matchKeys: (canViewFabricCostSupplier ? [std.supplierName, `v${std.version}`, std.effectiveFrom] : [`v${std.version}`, std.effectiveFrom]).filter(Boolean) as string[],
     orderCodes: [],
     data: {
-      ...(canViewFabricCost ? { supplierName: std.supplierName } : {}),
+      ...(canViewFabricCostSupplier ? { supplierName: std.supplierName } : {}),
       version: std.version, active: std.active, effectiveFrom: std.effectiveFrom,
       orderTierCount: std.orderTiers?.length ?? 0, finishAddonCount: std.finishAddons?.length ?? 0,
-      ...(canViewFabricCost && std.note ? { note: std.note.slice(0, 120) } : {}),
+      ...(canViewFabricCostSupplier && std.note ? { note: std.note.slice(0, 120) } : {}),
     },
   });
 
@@ -2809,7 +2818,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           return r ? buildPaymentRequestFact(r) : undefined;
         }
         case 'receipts': {
-          const r = (state.receipts ?? []).find(item => item.id === entityId);
+          const r = (state.receipts ?? []).find(item => item.id === entityId && !rebateReceiptIds.has(item.id));
           return r ? buildReceiptFact(r) : undefined;
         }
         case 'developments': {
@@ -3092,6 +3101,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           });
         }
         for (const r of state.receipts ?? []) {
+          if (rebateReceiptIds.has(r.id)) continue;
           entries.push({
             id: 'receipts:' + r.id,
             view: 'payment-vouchers',
@@ -3371,9 +3381,9 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         entries.push({
           id: 'fabricCostStandards:' + std.id,
           view: 'pricing',
-          label: () => (canViewFabricCost ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`),
-          matchesKeyExact: target => (canViewFabricCost && exactKey(std.supplierName, target)) || exactKey(`v${std.version}`, target) || exactKey(std.effectiveFrom, target),
-          matchesMessage: () => (canViewFabricCost && hitKey(std.supplierName)) || hitKey(`v${std.version}`) || hitKey(std.effectiveFrom),
+          label: () => (canViewFabricCostSupplier ? `${std.supplierName} v${std.version}`.trim() : `核价标准 v${std.version}`),
+          matchesKeyExact: target => (canViewFabricCostSupplier && exactKey(std.supplierName, target)) || exactKey(`v${std.version}`, target) || exactKey(std.effectiveFrom, target),
+          matchesMessage: () => (canViewFabricCostSupplier && hitKey(std.supplierName)) || hitKey(`v${std.version}`) || hitKey(std.effectiveFrom),
           matchesOrderCodes: () => false,
           build: () => buildFabricCostStandardFact(std),
         });

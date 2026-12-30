@@ -30,11 +30,18 @@ const scopePartsEqual = (a: ScopeParts, b: ScopeParts) =>
 const isColdHydrate = (prev: ScopeParts, next: ScopeParts) =>
   prev.workspaceId === '' && next.workspaceId !== '' && prev.userId === next.userId && prev.sessionKey === next.sessionKey;
 
-function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset?: () => void) {
+function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset?: () => void, getLiveRevision?: () => number | undefined) {
   const scopeKey = scopePartsKey(scope);
   const renderedRevision = validRevision(rawRevision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
   renderedRevisionRef.current = renderedRevision;
+  const getLiveRevisionRef = React.useRef(getLiveRevision);
+  getLiveRevisionRef.current = getLiveRevision;
+  const readLiveRevision = () => {
+    const g = validRevision(getLiveRevisionRef.current?.());
+    const p = renderedRevisionRef.current;
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
   const activeScopeRef = React.useRef(scopeKey);
   activeScopeRef.current = scopeKey;
   const prevScopePartsRef = React.useRef<ScopeParts>(scope);
@@ -81,7 +88,7 @@ function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset
   }, [renderedRevision]);
 
   const captureRevision = (): number | undefined => {
-    const live = renderedRevisionRef.current;
+    const live = readLiveRevision();
     syncRevision(live);
     if (ackRevisionRef.current !== undefined) {
       return live !== undefined && live > ackRevisionRef.current ? live : ackRevisionRef.current;
@@ -155,7 +162,9 @@ function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset
     } catch (err) {
       const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
       if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
-        const refreshed = validRevision(getLiveRevision?.()) ?? renderedRevisionRef.current;
+        const g = validRevision(getLiveRevision?.() ?? getLiveRevisionRef.current?.());
+        const p = renderedRevisionRef.current;
+        const refreshed = g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
         resetConsumedOnConflict(refreshed);
         if (typeof openedRevision === 'object' && openedRevision !== null && refreshed !== undefined) {
           openedRevision.current = refreshed;
@@ -182,6 +191,12 @@ function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset
 export function useBankAccountCommand(onScopeReset?: () => void) {
   const { workspace, run, loading, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), session = useMistSession();
   const hasPending = Boolean(pending || pendingCreate);
+  const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
+  const readLiveRev = () => {
+    const g = validRevision(getLiveRevision?.());
+    const p = validRevision(workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
     userId: session.user?.id != null ? String(session.user.id) : '',
@@ -189,28 +204,28 @@ export function useBankAccountCommand(onScopeReset?: () => void) {
   };
   const [working, setWorking] = React.useState(false), [failure, setFailure] = React.useState('');
   const actionLockRef = React.useRef<symbol | null>(null);
-  const dialogRevisionRef = React.useRef<number | undefined>(validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision));
+  const dialogRevisionRef = React.useRef<number | undefined>(readLiveRev());
   const hasExecutedRef = React.useRef(false);
   const onScopeResetRef = React.useRef(onScopeReset);
   onScopeResetRef.current = onScopeReset;
-  const revLock = useLockedRevision(scope, validRevision(getLiveRevision?.()) ?? workspace?.revision, () => {
+  const revLock = useLockedRevision(scope, readLiveRev(), () => {
     actionLockRef.current = null;
     hasExecutedRef.current = false;
-    dialogRevisionRef.current = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+    dialogRevisionRef.current = readLiveRev();
     setWorking(false);
     setFailure('');
     onScopeResetRef.current?.();
-  });
+  }, getLiveRevision);
   React.useEffect(() => {
     if (!hasExecutedRef.current && dialogRevisionRef.current === undefined) {
       dialogRevisionRef.current = revLock.captureRevision();
     }
   }, [workspace?.revision]);
   // Unknown acknowledgements keep mutations locked, but the user must be able to close the dialog and reach page recovery.
-  const inFlight = working || loading || saving, busy = inFlight || hasPending, canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canLock = session.hasPermission('fx:lock');
+  const inFlight = working || loading || saving, busy = inFlight || hasPending, canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher) && !isRowScoped, canLock = session.hasPermission('fx:lock') && !isRowScoped;
   const execute = async (command: MistCommand, done: () => void, onFail?: () => void) => {
     const permission = mistFinanceCommandPermission(command);
-    if (permission && !session.hasPermission(permission as any)) { setFailure('没有办理此项财务动作的权限。'); onFail?.(); return; }
+    if (isRowScoped || (permission && !session.hasPermission(permission as any))) { setFailure('没有办理此项财务动作的权限。'); onFail?.(); return; }
     if (busy || actionLockRef.current) { onFail?.(); return; }
     const token = Symbol('bankAccountAction');
     const boundScope = revLock.activeScopeRef.current;
@@ -230,7 +245,7 @@ export function useBankAccountCommand(onScopeReset?: () => void) {
       if (!revLock.mountedRef.current || revLock.activeScopeRef.current !== boundScope || revLock.scopeEpochRef.current !== boundEpoch) return;
       const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
       if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
-        const liveNow = validRevision(getLiveRevision?.());
+        const liveNow = readLiveRev();
         revLock.resetConsumedOnConflict(liveNow);
         const refreshed = liveNow ?? revLock.captureRevision();
         if (refreshed !== undefined) dialogRevisionRef.current = refreshed;
@@ -679,9 +694,10 @@ export function FxPeriodRatesCard() {
     workspaceId: workspace?.id ?? '',
   };
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
-  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending || !!pendingCreate;
+  const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
+  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher) && !isRowScoped, busy = loading || saving || !!pending || !!pendingCreate;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
-  const revLock = useLockedRevision(scope, workspace?.revision, () => setSpec(null));
+  const revLock = useLockedRevision(scope, workspace?.revision, () => setSpec(null), getLiveRevision);
   React.useEffect(() => {
     if (!canWrite && !saving && spec) setSpec(null);
   }, [canWrite, saving, spec]);
@@ -701,14 +717,14 @@ export function FxPeriodRatesCard() {
   const deviations = fxRateDeviations(state || {}, market?.fx).filter(d => d.exceeded);
   const deviationText = (d: typeof deviations[number]) => ui`${d.currency}：登记 ${d.month} ${d.registered}（${uiText(d.registeredSource)}），中行现汇买入价 ${d.reference}（${safeBusinessDate(d.publishedAt)} 发布），登记值${uiText(d.deviation > 0 ? '偏高' : '偏低')} ${(Math.abs(d.deviation) * 100).toFixed(2)}%`;
   return <Card>
-    <CardHeader title={ui`月末汇率 · ${rows.filter(r => !r.voided).length}`} tools={canWrite ? <Button size="sm" disabled={busy} data-ai-guide="finance.fx-period-rate" data-ai-guide-label={uiText("登记月末汇率")} data-ai-sensitive="false" onClick={() => setSpec(addSpec({ current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() }))}>{uiText("登记月末汇率")}</Button> : undefined} />
+    <CardHeader title={ui`月末汇率 · ${rows.filter(r => !r.voided).length}`} tools={canWrite ? <Button size="sm" disabled={busy} data-ai-guide="finance.fx-period-rate" data-ai-guide-label={uiText("登记月末汇率")} data-ai-sensitive="false" onClick={() => setSpec(addSpec({ current: revLock.captureRevision() }))}>{uiText("登记月末汇率")}</Button> : undefined} />
     {deviations.length > 0 && <div className="mist-card-body mist-col"><Banner tone="warn" title={uiText(`与市场参考偏离超过 ${FX_DEVIATION_THRESHOLD * 100}%`)}>{deviations.map(deviationText).join(locale === 'en-US' ? '; ' : '；')}</Banner></div>}
     <DataTable ariaLabel={uiText("月末汇率")} rows={rows.slice(start, end)} rowKey={r => r.id} loading={loading} columns={[
       { key: 'month', header: '月份', width: '100px', render: r => r.month },
       { key: 'currency', header: '币种', width: '72px', render: r => r.currency },
       { key: 'rate', header: '汇率', width: '110px', align: 'right', render: r => <span className="mist-num">{r.rate}</span> },
       { key: 'source', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(r.source)}</span><small className="mist-muted">{r.actor} · {safeBusinessDate(r.createdAt)}{r.voided ? <> · {uiText('作废：')}{locale === 'en-US' ? ' ' : ''}{r.voided.reason}</> : null}</small></div> },
-      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(voidSpec(r, { current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() }))}>{uiText("作废此条")}</Button> : null },
+      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(voidSpec(r, { current: revLock.captureRevision() }))}>{uiText("作废此条")}</Button> : null },
     ]} empty={<EmptyState title={uiText("还没有月末汇率")} compact />} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} />
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
   </Card>;
@@ -763,7 +779,8 @@ export function FxRevaluationCard() {
     workspaceId: workspace?.id ?? '',
   };
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
-  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending || !!pendingCreate;
+  const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
+  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher) && !isRowScoped, busy = loading || saving || !!pending || !!pendingCreate;
   const today = platformBusinessDate(businessNow()), curMonth = today.slice(0, 7), last = fxPrevMonth(curMonth);
   const [month, setMonth] = React.useState(last);
   const manualMonth = React.useRef(false);
@@ -782,7 +799,7 @@ export function FxRevaluationCard() {
     setDetail(null);
     manualMonth.current = false;
     setMonth(last);
-  });
+  }, getLiveRevision);
   React.useEffect(() => {
     if (!canWrite && !saving && spec) setSpec(null);
   }, [canWrite, saving, spec]);
@@ -800,7 +817,7 @@ export function FxRevaluationCard() {
   return <Card>
     <CardHeader title={uiText("期末调汇 · 汇兑损益")} tools={<span className="mist-row">
       <Select aria-label={uiText("调汇月份")} value={month} onChange={e => { manualMonth.current = true; setMonth(e.target.value); }} options={months.map(m => ({ value: m, label: m }))} />
-      {canWrite && <Button size="sm" disabled={busy || !!previewError || !view || view.blockers.length > 0} title={previewError ? uiText(previewError) : (blockerText || undefined)} data-ai-guide="finance.fx-reval" data-ai-guide-label={uiText("登记期末调汇")} data-ai-sensitive="false" onClick={() => !previewError && view && view.blockers.length === 0 && setSpec(postSpec(view, { current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() }))}>{uiText("登记期末调汇")}</Button>}</span>} />
+      {canWrite && <Button size="sm" disabled={busy || !!previewError || !view || view.blockers.length > 0} title={previewError ? uiText(previewError) : (blockerText || undefined)} data-ai-guide="finance.fx-reval" data-ai-guide-label={uiText("登记期末调汇")} data-ai-sensitive="false" onClick={() => !previewError && view && view.blockers.length === 0 && setSpec(postSpec(view, { current: revLock.captureRevision() }))}>{uiText("登记期末调汇")}</Button>}</span>} />
     <div className="mist-card-body mist-col">
       {previewError && <Banner variant="notice" tone="bad" title={uiText("数据待核对")}>{uiText(previewError)}</Banner>}
       {blockerText && <Banner variant="notice" tone="warn" title={uiText("暂不能登记")}>{blockerText}</Banner>}
@@ -813,7 +830,7 @@ export function FxRevaluationCard() {
       { key: 'unrealized', header: '未实现', width: '140px', align: 'right', render: r => gain(r.unrealized) },
       { key: 'realized', header: '结汇已实现', width: '140px', align: 'right', hideOnMobile: true, render: r => gain(r.realized) },
       { key: 'total', header: '合计', width: '140px', align: 'right', render: r => gain(r.total) },
-      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={e => { e.stopPropagation(); setSpec(voidSpec(r, { current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() })); }}>{uiText("作废此条")}</Button> : null },
+      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={e => { e.stopPropagation(); setSpec(voidSpec(r, { current: revLock.captureRevision() })); }}>{uiText("作废此条")}</Button> : null },
     ]} empty={<EmptyState title={uiText("还没有登记期末调汇")} compact />} footer={historyPagination.pages > 1 ? <Pagination page={historyPagination.page} pages={historyPagination.pages} onChange={historyPagination.setPage} /> : undefined} />
     {detail && <Dialog open onClose={() => setDetail(null)} width={1180} title={ui`${detail.code} · ${detail.month} 期末调汇明细`} preserveTitle description={ui`截至 ${detail.monthEnd}；登记时冻结，之后的流水变动不影响本记录。合计 ${cny(detail.total)}。`} preserveDescription>
       <RevalLinesTable lines={detail.lines} label={uiText("期末调汇明细")} scopeKey={scopeKey} filterKey={detail.id} />
@@ -830,9 +847,10 @@ export function AccountStatusCell({ account, balance }: { account: MistBankAccou
     userId: session.user?.id != null ? String(session.user.id) : '',
     workspaceId: workspace?.id ?? '',
   };
-  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending || !!pendingCreate;
+  const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
+  const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher) && !isRowScoped, busy = loading || saving || !!pending || !!pendingCreate;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
-  const revLock = useLockedRevision(scope, workspace?.revision, () => setSpec(null));
+  const revLock = useLockedRevision(scope, workspace?.revision, () => setSpec(null), getLiveRevision);
   React.useEffect(() => {
     if (!canWrite && !saving && spec) setSpec(null);
   }, [canWrite, saving, spec]);
@@ -843,7 +861,7 @@ export function AccountStatusCell({ account, balance }: { account: MistBankAccou
     submit: v => revLock.runLocked(run, { type: 'finance.account.reopen', payload: { id: account.id, reason: String(v.reason || '') } }, openedRevision, getLiveRevision) });
   return <span className="mist-row" style={{ flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
     {account.closed ? <Pill tone="neutral">{uiText("已销户 ")}{account.closed.date}</Pill> : <Pill tone="ok">{uiText("使用中")}</Pill>}
-    {canWrite && (account.closed ? <Button size="sm" disabled={busy} onClick={() => setSpec(reopenSpec({ current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() }))}>{uiText("恢复")}</Button> : <Button size="sm" disabled={busy || Math.round(balance * 100) !== 0} title={uiText(Math.round(balance * 100) ? '余额须为零才能销户' : undefined)} onClick={() => setSpec(closeSpec({ current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() }))}>{uiText("销户")}</Button>)}
+    {canWrite && (account.closed ? <Button size="sm" disabled={busy} onClick={() => setSpec(reopenSpec({ current: revLock.captureRevision() }))}>{uiText("恢复")}</Button> : <Button size="sm" disabled={busy || Math.round(balance * 100) !== 0} title={uiText(Math.round(balance * 100) ? '余额须为零才能销户' : undefined)} onClick={() => setSpec(closeSpec({ current: revLock.captureRevision() }))}>{uiText("销户")}</Button>)}
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
   </span>;
 }
@@ -857,10 +875,11 @@ export function PeriodCloseCard() {
     userId: session.user?.id != null ? String(session.user.id) : '',
     workspaceId: workspace?.id ?? '',
   };
-  const canClose = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canReopen = session.hasPermission('invoices:approve:writeoff' as never), busy = loading || saving || !!pending || !!pendingCreate;
+  const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
+  const canClose = session.hasPermission(MIST_FINANCE_SCOPES.voucher) && !isRowScoped, canReopen = session.hasPermission('invoices:approve:writeoff' as never) && !isRowScoped, busy = loading || saving || !!pending || !!pendingCreate;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const specModeRef = React.useRef<'close' | 'reopen' | null>(null);
-  const revLock = useLockedRevision(scope, workspace?.revision, () => { specModeRef.current = null; setSpec(null); });
+  const revLock = useLockedRevision(scope, workspace?.revision, () => { specModeRef.current = null; setSpec(null); }, getLiveRevision);
   React.useEffect(() => {
     if (saving || !spec) return;
     if ((specModeRef.current === 'close' && !canClose) || (specModeRef.current === 'reopen' && !canReopen)) {
@@ -874,7 +893,7 @@ export function PeriodCloseCard() {
   const closeSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: latest ? `结账 ${next}` : '首次期末结账', submitLabel: '结账', description: latest ? `结账后 ${next} 及以前日期的到账、核销、付款、结汇、票据、费用、退税、期末调汇和月末汇率不能再补登或修改。` : '首次结账可选择任一已过去月份；结账后该月及以前日期的财务记录全部锁定。', fields: [...(!latest ? [{ key: 'month', label: '结账月份', type: 'month' as const, required: true }] : []), { key: 'note', label: '结账核对说明', type: 'textarea' as const, required: true }], initialValues: { ...(!latest ? { month: next } : {}), note: '' }, submit: v => revLock.runLocked(run, { type: 'finance.period.close', payload: { month: latest ? next : String(v.month || next), note: String(v.note ?? '') } }, openedRevision, getLiveRevision) });
   const reopenSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `反结账 ${latest}`, submitLabel: '反结账', submitVariant: 'danger', fields: [{ key: 'reason', label: '反结账原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => revLock.runLocked(run, { type: 'finance.period.reopen', payload: { month: latest, reason: String(v.reason ?? '') } }, openedRevision, getLiveRevision) });
   return <Card>
-    <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} data-ai-guide="finance.period-reopen" data-ai-guide-label={uiText('反结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'reopen'; setSpec(reopenSpec({ current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() })); }}>{ui`反结账 ${latest}`}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} data-ai-guide="finance.period-close" data-ai-guide-label={uiText('期末结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'close'; setSpec(closeSpec({ current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() })); }}>{ui`结账 ${next}`}</Button>}</span>} />
+    <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} data-ai-guide="finance.period-reopen" data-ai-guide-label={uiText('反结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'reopen'; setSpec(reopenSpec({ current: revLock.captureRevision() })); }}>{ui`反结账 ${latest}`}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} data-ai-guide="finance.period-close" data-ai-guide-label={uiText('期末结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'close'; setSpec(closeSpec({ current: revLock.captureRevision() })); }}>{ui`结账 ${next}`}</Button>}</span>} />
     {rows.length ? <DataTable ariaLabel={uiText('结账记录')} rows={rows} rowKey={r => r.month + r.closedAt} density="comfy" columns={[
       { key: 'm', header: '月份', render: r => r.month },
       { key: 's', header: '状态', render: r => <Pill tone={r.reopened ? 'neutral' : 'ok'}>{uiText(r.reopened ? '已反结账' : '已结账')}</Pill> },

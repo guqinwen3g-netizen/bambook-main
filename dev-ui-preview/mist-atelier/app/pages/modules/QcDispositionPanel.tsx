@@ -12,12 +12,13 @@ import { useOptionalMistSession } from '../../runtime/auth';
 import { FileName } from '../../runtime/files';
 import { RecordFiles, today } from './fulfillmentKit';
 import { DetailBlock, shortWhen } from './pageKit';
+import { isOrderWritableInScope } from './PricingPage';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { InlineReviewBar } from '../InlineReviewBar';
 
 const STATUS: Record<QcDisposition['status'], { label: string; tone: Tone }> = { open: { label: '已登记', tone: 'neutral' }, pending: { label: '待审批', tone: 'warn' }, approved: { label: '已批准', tone: 'ok' }, rejected: { label: '已退回', tone: 'bad' } };
 const statusMeta = (status: string) => STATUS[status as QcDisposition['status']] ?? { label: status || '未知状态', tone: 'neutral' as const };
-const detail = (d: QcDisposition) => d.kind === 'rework' ? `${d.factory} · ${d.due} 前完成` : d.kind === 'concession' ? `${d.scope} · ${d.customerEvidence}` : d.amountMasked ? `${d.purchaseCode} · ${uiText('已隐藏')}` : `${d.purchaseCode} · ${d.amount} ${d.currency}`;
+const detail = (d: QcDisposition, canReadSuppliers = true) => d.kind === 'rework' ? `${canReadSuppliers ? d.factory : uiText('已隐藏')} · ${d.due} 前完成` : d.kind === 'concession' ? `${d.scope} · ${d.customerEvidence}` : d.amountMasked ? `${d.purchaseCode} · ${uiText('已隐藏')}` : `${d.purchaseCode} · ${d.amount} ${d.currency}`;
 type DispositionForm = { kind: QcDispositionKind; note: string; factory: string; due: string; scope: string; customerEvidence: string; amount: string; fileIds: string[] };
 
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -36,10 +37,25 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     && (task.state === 'blocked' || task.state === 'reported' && current?.kind === 'concession' && current.status === 'approved');
   const chosen = current && current.status !== 'rejected' && current.kind !== 'chargeback';
   const canBranchAction = !chosen && !production?.closed;
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
+  const contractGroupMembers = contract
+    ? (contract.groupId
+        ? state.fulfillment.purchases.filter(p => p.groupId === contract.groupId && p.state !== 'cancelled')
+        : [contract])
+    : [];
+  const contractGroupWritable = Boolean(
+    contract && (
+      !isRowScoped || (
+        contractGroupMembers.length > 0 &&
+        contractGroupMembers.every(m => isOrderWritableInScope(state.orders.find(o => o.id === m.orderId), state, workspace?.access, session?.user?.id ?? ''))
+      )
+    ),
+  );
   const contractFinalSettled = Boolean(contract && (state.payables?.settlements || []).some(s => s.purchaseId === contract.id && s.state === 'confirmed' && s.final));
   const canChargeback = Boolean(
     (!session || session.hasPermission('procurement:write') || session.hasPermission('reports:admin'))
-    && contract && contract.state === 'approved' && !contractFinalSettled,
+    && contract && contract.state === 'approved' && !contractFinalSettled && contractGroupWritable,
   );
   const kinds: QcDispositionKind[] = [
     ...(canBranchAction ? (['rework', 'concession'] as const) : []),
@@ -68,6 +84,11 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   React.useLayoutEffect(() => {
     liveRevisionRef.current = workspaceRevision;
   }, [workspaceRevision]);
+  const readLiveRevision = () => {
+    const g = validRevision(getLiveRevision?.());
+    const p = validRevision(liveRevisionRef.current);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
   const panelMounted = rows.length > 0 || open || !!form;
   const dirty = panelMounted && !!form && canDispose && !locked && !pending && !pendingCreate && stableJson(form) !== initialForm;
   const unsaved = useUnsavedGuard({ dirty });
@@ -110,8 +131,8 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   };
   const start = () => {
     if (locked || busy || busyRef.current || !kinds.length) return;
-    const next: DispositionForm = { kind: kinds[0], note: '', factory: task.factory, due: today(), scope: '', customerEvidence: '', amount: '', fileIds: [] };
-    openRevisionRef.current = validRevision(liveRevisionRef.current);
+    const next: DispositionForm = { kind: kinds[0], note: '', factory: canReadSuppliers ? task.factory : '', due: today(), scope: '', customerEvidence: '', amount: '', fileIds: [] };
+    openRevisionRef.current = readLiveRevision();
     selfUploadStepsRef.current = 0;
     unsaved.restore();
     setError('');
@@ -128,7 +149,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     const capturedEpoch = scopeEpochRef.current;
     const boundTaskId = task.id;
     const baseRevision = validRevision(openRevisionRef.current);
-    const currentLive = validRevision(getLiveRevision?.()) ?? validRevision(liveRevisionRef.current);
+    const currentLive = readLiveRevision();
     const expectedRevision = baseRevision !== undefined && selfUploadStepsRef.current > 0 && currentLive === baseRevision + selfUploadStepsRef.current
       ? currentLive
       : baseRevision;
@@ -152,7 +173,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
         const errObj = cause as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
         if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
           selfUploadStepsRef.current = 0;
-          const refreshed = validRevision(getLiveRevision?.()) ?? validRevision(liveRevisionRef.current);
+          const refreshed = readLiveRevision();
           if (refreshed !== undefined) openRevisionRef.current = refreshed;
         }
         unsaved.restore();
@@ -189,7 +210,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   return <DetailBlock title={uiText('不合格处置')}>
     {rows.slice().reverse().map(d => <div key={d.id} className="mist-col" data-qc-disposition={d.kind} style={{ gap: 4 }}>
       <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><b style={{ fontWeight: 500 }}>{uiText(QC_DISPOSITION_LABEL[d.kind])}</b><Pill tone={statusMeta(d.status).tone}>{uiText(statusMeta(d.status).label)}</Pill><span className="mist-note">{d.requester} · {shortWhen(d.at)}</span></div>
-      <span className="mist-note">{detail(d)}</span><p className="mist-sub">{d.note}</p>
+      <span className="mist-note">{detail(d, canReadSuppliers)}</span><p className="mist-sub">{d.note}</p>
       {d.kind === 'rework' && d.status === 'open' && task.state === 'blocked' && <span className="mist-note">{uiText('已登记返工，待复验报告')}</span>}
       {d === current && d.kind === 'concession' && d.status === 'pending' && <>
         <span className="mist-note">{uiText('让步接收待审批')}</span>

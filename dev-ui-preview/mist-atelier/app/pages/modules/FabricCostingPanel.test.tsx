@@ -252,13 +252,15 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     expect(queryByRole(host, 'button', { name: '删除' })).toBeNull();
     expect(queryByRole(host, 'button', { name: '复制新版' })).toBeNull();
     expect(queryByRole(host, 'button', { name: '停用' })).toBeNull();
-    // 仍正常展示只读数据
+    // 仍正常展示只读数据；缺 suppliers:read 时供应商核价标准名脱敏为「标准 V1」
     expect(host.textContent).toContain('主纤维 A');
-    expect(host.textContent).toContain('合成测试染织厂 A');
+    expect(host.textContent).toContain('标准 V1');
+    expect(host.textContent).not.toContain('合成测试染织厂 A');
 
-    // 切换到 pricing:admin
-    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    // 切换到 pricing:admin + suppliers:read 后可见供应商核价标准名
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin', 'suppliers:read'];
     renderPricing();
+    expect(host.textContent).toContain('合成测试染织厂 A');
     await clickButton('新增原料单价');
     setField('原料名称', '常规纤维 B');
     setField('纤维归类键', 'fiber_b');
@@ -373,15 +375,21 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     renderQuotation('quote-1');
     expect(host.querySelector('[data-quotation-fabric-cost-basis]')).toBeNull();
 
-    // 2. 有 pricing:read + sensitive:cost + sensitive:profit 权限：可见内部核价折叠卡，展开后可见内部工费与原料单价
+    // 2. 有 pricing:read + sensitive:cost + sensitive:profit 但缺 suppliers:read：可见核价拆解但隐藏供应商标准名
     store.permissions = ['quotations:read', 'pricing:read', 'sensitive:cost', 'sensitive:profit'];
     renderQuotation('quote-1');
     const basisBlock = host.querySelector('[data-quotation-fabric-cost-basis]');
     expect(basisBlock).toBeTruthy();
     expect(basisBlock!.textContent).toContain('87.50 CNY/米');
     await clickButton('展开核价拆解');
-    expect(host.querySelector(`[data-fabric-cost-snapshot-detail="${snapId}"]`)?.textContent).toContain('合成测试染织厂 A');
+    expect(host.querySelector(`[data-fabric-cost-snapshot-detail="${snapId}"]`)?.textContent).toContain('标准 V1');
+    expect(host.querySelector(`[data-fabric-cost-snapshot-detail="${snapId}"]`)?.textContent).not.toContain('合成测试染织厂 A');
     expect(host.querySelector(`[data-fabric-cost-snapshot-detail="${snapId}"]`)?.textContent).toContain('1.15');
+
+    // 补充 suppliers:read 后可见完整供应商核价标准名
+    store.permissions = ['quotations:read', 'pricing:read', 'sensitive:cost', 'sensitive:profit', 'suppliers:read'];
+    renderQuotation('quote-1');
+    expect(host.querySelector(`[data-fabric-cost-snapshot-detail="${snapId}"]`)?.textContent).toContain('合成测试染织厂 A');
 
     // 2. 无 pricing:read 权限：彻底隐藏内部核价拆解
     store.permissions = ['quotations:read'];

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
+import { SYSTEM_AUDIT_ACTOR } from '../audit/routeAudit';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import type { ClaimError } from './claimCaseService';
 import { httpStatusOfCode } from '../shared/errorCodes';
@@ -190,12 +191,20 @@ export async function readClaimApprovedFact(tx: any, disposition: any, claimCase
   const decisionActorId = approval.bossFinalBypassBy ?? approval.reviewerId;
   const decidedAt = approval.decidedAt instanceof Date ? approval.decidedAt.toISOString() : null;
   if (!decisionActorId || !decidedAt || approval.requesterId === decisionActorId) claimRefusal('批准缺少有效真实决议主体或属于未授权自批');
-  const audits = await tx.auditLog.findMany({ where: {
+  const directAudits = await tx.auditLog.findMany({ where: {
     actorId: decisionActorId,
     OR: [{ targetType: 'ApprovalRequest', targetId: approval.id }, { detail: { path: ['approvalId'], equals: approval.id } }],
   } });
+  const sysAudits = await tx.auditLog.findMany({ where: {
+    actorId: SYSTEM_AUDIT_ACTOR,
+    OR: [{ targetType: 'ApprovalRequest', targetId: approval.id }, { detail: { path: ['approvalId'], equals: approval.id } }],
+  } });
+  const audits = [...directAudits, ...sysAudits];
   const expected = buildClaimApprovalPayload(disposition, claimCase);
   const validAudits = audits.filter((audit: any) => {
+    const actorMatches = audit.actorId === decisionActorId
+      || (audit.actorId === SYSTEM_AUDIT_ACTOR && audit.detail?.unknownActorClaim === decisionActorId);
+    if (!actorMatches) return false;
     const authority = audit.detail?.decisionActorAuthority;
     const fact = audit.detail?.approvalDecisionFact;
     const roles = approval.bossFinalBypassBy ? CLAIM_BOSS_ROLE_IDS : CLAIM_LEADER_ROLE_IDS;

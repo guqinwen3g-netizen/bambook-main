@@ -43,7 +43,7 @@ import {
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { useMistWorkspace } from '../../runtime/workspace';
-import { useMistSession } from '../../runtime/auth';
+import { useMistSession, useOptionalMistSession } from '../../runtime/auth';
 import { requestMistAuthRecheck } from '../../runtime/authRecheck';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import {
@@ -90,11 +90,12 @@ export function buildFabricCostPricingBasis(
   result: FabricCostCalcResult,
   snapshotCode?: string,
   fabricName?: string,
+  canReadSuppliers = true,
 ): string {
   const compText = Array.isArray(result.rawMaterialLines) && result.rawMaterialLines.length
     ? result.rawMaterialLines.map(l => `${l.label} ${l.ratioPercent}%`).join(' / ')
     : (Array.isArray(input.compositions) ? input.compositions : []).map(c => `${c.label || c.fiberKey} ${c.ratioPercent}%`).join(' / ');
-  const stdLabel = standard.supplierName ? ui`标准 ${standard.supplierName} V${standard.version}` : ui`标准 V${standard.version}`;
+  const stdLabel = canReadSuppliers && standard.supplierName ? ui`标准 ${standard.supplierName} V${standard.version}` : ui`标准 V${standard.version}`;
   const priceText = result.costBreakdownMasked
     ? ui`含税出厂价 ${fmt2(result.finalExFactoryPriceCny)} CNY/米`
     : result.percentFinishTotal
@@ -122,10 +123,12 @@ export function FabricCostSnapshotDetailCard({
   defaultExpanded?: boolean;
 }) {
   useInterfaceLanguage();
+  const session = useOptionalMistSession();
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const [expanded, setExpanded] = React.useState(!collapsible || defaultExpanded);
   const { result, input } = snapshot;
   const breakdownMasked = Boolean(result.costBreakdownMasked);
-  const stdDisplay = snapshot.standardName ? ui`${snapshot.standardName} V${snapshot.standardVersion}` : ui`标准 V${snapshot.standardVersion}`;
+  const stdDisplay = canReadSuppliers && snapshot.standardName ? ui`${snapshot.standardName} V${snapshot.standardVersion}` : ui`标准 V${snapshot.standardVersion}`;
 
   const content = (
     <div className="mist-card-body mist-col" data-fabric-cost-snapshot-detail={snapshot.id}>
@@ -280,7 +283,8 @@ export function FabricCostCalculatorPanel({
   const snapshots = w.state?.platform.fabricCostSnapshots ?? [];
 
   const canWrite = session.hasPermission('pricing:write');
-  const canAdmin = session.hasPermission('pricing:admin');
+  const canAdmin = session.hasPermission('pricing:admin') && !Array.isArray(w.workspace?.access?.manageableCustomerIds);
+  const canReadSuppliers = session.hasPermission('suppliers:read');
   const disabled = w.loading || w.saving || !!w.pending || !!w.pendingCreate;
 
   const [standardId, setStandardId] = React.useState(() => activeStandards[0]?.id || '');
@@ -687,7 +691,7 @@ export function FabricCostCalculatorPanel({
     if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
     calcUnsaved.release();
     setCalcDirty(false);
-    const basis = buildFabricCostPricingBasis(selectedStandard, builtInput.input, preview.result, snap?.code, fabricName.trim());
+    const basis = buildFabricCostPricingBasis(selectedStandard, builtInput.input, preview.result, snap?.code, fabricName.trim(), canReadSuppliers);
     onApplyToPricing({
       purchaseCostCny: preview.result.finalExFactoryPriceCny,
       basis,
@@ -783,7 +787,7 @@ export function FabricCostCalculatorPanel({
   const snapshotCols: Column<FabricCostSnapshot>[] = [
     { key: 'code', header: uiText('核价编号'), render: s => <Mono>{s.code}</Mono> },
     { key: 'fabric', header: uiText('品名 / 规格'), render: s => s.fabricName ? <span>{s.fabricName}</span> : ui`${s.input.meterWeightGsm} g/m · ${s.input.yarnCount} 支` },
-    { key: 'std', header: uiText('核价标准'), hideOnMobile: true, render: s => <span>{s.standardName ? `${s.standardName} V${s.standardVersion}` : ui`标准 V${s.standardVersion}`}</span> },
+    { key: 'std', header: uiText('核价标准'), hideOnMobile: true, render: s => <span>{canReadSuppliers && s.standardName ? `${s.standardName} V${s.standardVersion}` : ui`标准 V${s.standardVersion}`}</span> },
     { key: 'price', header: uiText('含税出厂价'), align: 'right', render: s => <span className="mist-num">{fmt2(s.result.finalExFactoryPriceCny)} {uiText('CNY/米')}</span> },
     {
       key: 'review',
@@ -818,6 +822,7 @@ export function FabricCostCalculatorPanel({
                     s.result,
                     s.code,
                     s.fabricName,
+                    canReadSuppliers,
                   ),
                   fabricCostSnapshotId: s.id,
                 });
@@ -846,7 +851,7 @@ export function FabricCostCalculatorPanel({
                   disabled={disabled}
                   options={activeStandards.map(s => ({
                     value: s.id,
-                    label: s.costCatalogRedacted ? ui`标准 V${s.version}（${s.effectiveFrom}）` : `${s.supplierName} V${s.version}（${s.effectiveFrom}）`,
+                    label: (s.costCatalogRedacted || !canReadSuppliers) ? ui`标准 V${s.version}（${s.effectiveFrom}）` : `${s.supplierName} V${s.version}（${s.effectiveFrom}）`,
                     preserveLabel: true,
                   }))}
                   onChange={e => {
@@ -1621,7 +1626,8 @@ export function FabricCostStandardsPanel() {
   const toast = useToast();
   useInterfaceLanguage();
   const today = platformBusinessDate(businessNow());
-  const canAdmin = session.hasPermission('pricing:admin');
+  const canAdmin = session.hasPermission('pricing:admin') && !Array.isArray(w.workspace?.access?.manageableCustomerIds);
+  const canReadSuppliers = session.hasPermission('suppliers:read');
   const canAdminRef = React.useRef(canAdmin);
   canAdminRef.current = canAdmin;
   const disabled = w.loading || w.saving || !!w.pending || !!w.pendingCreate;
@@ -2235,7 +2241,7 @@ export function FabricCostStandardsPanel() {
   ];
 
   const stdCols: Column<FabricCostStandard>[] = [
-    { key: 'name', header: uiText('核价标准名称'), width: 'minmax(120px, 1.2fr)', preserveCell: true, render: s => s.costCatalogRedacted ? ui`标准 V${s.version}` : s.supplierName },
+    { key: 'name', header: uiText('核价标准名称'), width: 'minmax(120px, 1.2fr)', preserveCell: true, render: s => (s.costCatalogRedacted || !canReadSuppliers) ? ui`标准 V${s.version}` : s.supplierName },
     { key: 'ver', header: uiText('版本'), width: '56px', render: s => <Mono>V{s.version}</Mono> },
     { key: 'eff', header: uiText('生效日期'), width: '100px', render: s => s.effectiveFrom },
     { key: 'active', header: uiText('状态'), width: '76px', render: s => <Pill tone={s.active ? 'ok' : 'neutral'}>{uiText(s.active ? '已启用' : '已停用')}</Pill> },

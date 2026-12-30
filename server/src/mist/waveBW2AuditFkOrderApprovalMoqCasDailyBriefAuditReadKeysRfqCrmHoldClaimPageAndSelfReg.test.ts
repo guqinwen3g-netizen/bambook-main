@@ -175,6 +175,7 @@ describe('Wave BW2 — Admin Audit FK & TOCTOU, OrderApproval decision/CAS, MOQ 
     );
     expect(erpReadKeys(state, { type: 'team.nudge', payload: { target: { view: 'orders/detail', id: 'ord-9' } } } as any)).toEqual([
       ['k:tasks'],
+      ['k:members'],
       ['k:orders', 'i:ord-9'],
     ]);
     expect(erpReadKeys(state, { type: 'calendar.save', payload: { title: 'New Event' } } as any)).toEqual([]);

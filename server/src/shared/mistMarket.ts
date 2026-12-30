@@ -304,6 +304,8 @@ function supplierRef(root:MistState,m:MarketState,id:string,now:string|false,ret
    const unavailable=productionSupplierUnavailableReason(s,supplierBusinessDay(now));
    if(unavailable)fail(unavailable,'PRECONDITION');
    if(m.relations.some(r=>r.supplierId===s.id&&r.status==='archived'))fail('供应商关系档案已归档，请先恢复后再关联','PRECONDITION');
+   const held=relationHoldReason(root,{supplierId:s.id});
+   if(held)fail(held,'PRECONDITION');
   }
  }
  return s.id;

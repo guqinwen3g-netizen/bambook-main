@@ -15,6 +15,7 @@ import { fmt } from '../../data';
 import { moduleSignature, signatureField, type ModuleEditorSpec } from './ModuleWorkbench';
 import { emptyOption, field, number, text, today } from './fulfillmentKit';
 import { ActionBar, DetailBlock, type ReasonedAction } from './pageKit';
+import { isOrderWritableInScope } from './PricingPage';
 import { EXPORT_REBATE_RATES } from '../../runtime/tradeOptions';
 import { rebateDeadlines, type RebateDeadlineRow } from '../../../../../server/src/shared/mistRebateDeadlines';
 import { useOptionalMistSession } from '../../runtime/auth';
@@ -236,13 +237,16 @@ const safeParseMoneyMinor = (value: string | number): number | null => {
 const safeRebateClaimTotals = (claim: RebateClaim) => {
   try { return rebateClaimTotals(claim); } catch { return null; }
 };
-const safeCandidateBills = (state: MistState, c: FulfillmentCustoms) => {
-  try { return { bills: rebateCandidateBills(state, c), skippedCount: 0 }; } catch {
+const safeCandidateBills = (state: MistState, c: FulfillmentCustoms, includeBill?: (b: NonNullable<MistState['payables']>['bills'][number]) => boolean) => {
+  const sourceState = includeBill && state.payables?.bills
+    ? { ...state, payables: { ...state.payables, bills: state.payables.bills.filter(includeBill) } }
+    : state;
+  try { return { bills: rebateCandidateBills(sourceState, c), skippedCount: 0 }; } catch {
     const bills: ReturnType<typeof rebateCandidateBills> = [];
     let skippedCount = 0;
-    for (const b of state.payables?.bills || []) {
+    for (const b of sourceState.payables?.bills || []) {
       try {
-        if (rebateCandidateBills({ ...state, payables: { ...state.payables!, bills: [b] } }, c).length > 0) {
+        if (rebateCandidateBills({ ...sourceState, payables: { ...sourceState.payables!, bills: [b] } }, c).length > 0) {
           bills.push(b);
         }
       } catch {
@@ -322,6 +326,8 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
   useInterfaceLanguage();
   const session = useOptionalMistSession();
   const optionalWorkspace = useOptionalMistWorkspace();
+  const isRowScoped = Array.isArray(optionalWorkspace?.workspace?.access?.manageableCustomerIds);
+  const effectiveCanWrite = canWrite && !isRowScoped;
   const rates = [...readRebate(state).rates].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || a.hsCode.localeCompare(b.hsCode) || b.effectiveFrom.localeCompare(a.effectiveFrom));
   const pageFilterKey = `${scopeKey ?? `${session?.sessionKey ?? session?.user?.id ?? ''}\0${optionalWorkspace?.workspace?.id ?? ''}`}`;
   const revLock = useLockedRevision(pageFilterKey, workspaceRevision ?? optionalWorkspace?.workspace?.revision, optionalWorkspace?.getLiveRevision);
@@ -335,14 +341,14 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
     submit: v => revLock.runLocked(run, { type: 'rebate.rate.void', payload: { id: r.id, reason: text(v, 'reason') } }, openedRevision) });
   return <Card>
     <CardHeader title={ui`退税率版本 · ${rates.filter(r => !r.voided).length}`}
-      tools={canWrite ? <TextLink icon={Plus} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(addSpec(revLock.captureBox())); }}>{uiText("登记退税率")}</TextLink> : undefined} />
+      tools={effectiveCanWrite ? <TextLink icon={Plus} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(addSpec(revLock.captureBox())); }}>{uiText("登记退税率")}</TextLink> : undefined} />
     <DataTable ariaLabel={uiText("退税率版本")} rows={rates.slice(pagination.start, pagination.end)} rowKey={r => r.id} empty={<EmptyState icon={Landmark} title={uiText("还没有退税率")} compact />} columns={[
       { key: 'hs', header: 'HS 编码', width: '120px', render: r => <Mono preserve>{r.hsCode}</Mono> },
       { key: 'rate', header: '退税率', width: '80px', align: 'right', render: r => `${r.rate}%` },
       { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
       { key: 'basis', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.basis}</span>{r.voided && <small className="mist-muted">{uiText("作废：")}{r.voided.reason}</small>}</div> },
       { key: 'state', header: '状态', width: '96px', render: r => r.voided ? <Pill>{uiText("已作废")}</Pill> : used.has(r.id) ? <Pill tone="ok">{uiText("已使用")}</Pill> : <Pill tone="accent">{uiText("有效")}</Pill> },
-      ...(canWrite ? [{ key: 'act', header: '', width: '80px', align: 'right' as const, render: (r: RebateRate) => !r.voided && !used.has(r.id) ? <TextLink icon={Ban} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(voidSpec(r, revLock.captureBox())); }}>{uiText("作废此条")}</TextLink> : null }] : []),
+      ...(effectiveCanWrite ? [{ key: 'act', header: '', width: '80px', align: 'right' as const, render: (r: RebateRate) => !r.voided && !used.has(r.id) ? <TextLink icon={Ban} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(voidSpec(r, revLock.captureBox())); }}>{uiText("作废此条")}</TextLink> : null }] : []),
     ]} footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} />
   </Card>;
 }
@@ -356,11 +362,58 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   const session = useOptionalMistSession();
   const optionalWorkspace = useOptionalMistWorkspace();
   const nav = useOptionalNav();
+  const access = optionalWorkspace?.workspace?.access;
+  const isRowScoped = Array.isArray(access?.manageableCustomerIds);
+  const meUserId = session?.user?.id || '';
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const maskSupplier = (name: string) => canReadSuppliers ? name : uiText(MASKED);
+  const isPurchaseGroupWritable = (purchaseId: string): boolean => {
+    if (!isRowScoped) return true;
+    const po = state.fulfillment.purchases.find(p => p.id === purchaseId);
+    if (!po) return false;
+    const members = po.groupId
+      ? state.fulfillment.purchases.filter(p => p.groupId === po.groupId && p.state !== 'cancelled')
+      : [po];
+    return members.length > 0 && members.every(m => isOrderWritableInScope(state.orders.find(o => o.id === m.orderId), state, access, meUserId));
+  };
+  const isBillWritable = (bill: NonNullable<MistState['payables']>['bills'][number] | undefined): boolean => {
+    if (!isRowScoped) return true;
+    if (!bill) return false;
+    const pids = new Set<string>();
+    for (const line of bill.lines || []) {
+      if (line.purchaseId) pids.add(line.purchaseId);
+      if (line.settlementId) {
+        const st = (state.payables?.settlements || []).find(s => s.id === line.settlementId);
+        if (st?.purchaseId) pids.add(st.purchaseId);
+      }
+    }
+    return pids.size > 0 && [...pids].every(pid => isPurchaseGroupWritable(pid));
+  };
   const canOpenFinance = !!nav && (!session || session.canAccessView?.(View.PaymentVouchers) !== false);
   const canRecordReceipt = canOpenFinance && (!session || session.hasPermission('vouchers:write'));
   const effectiveScopeKey = `${scopeKey ?? `${session?.sessionKey ?? session?.user?.id ?? ''}\0${optionalWorkspace?.workspace?.id ?? ''}`}`;
   const revLock = useLockedRevision(effectiveScopeKey, workspaceRevision ?? optionalWorkspace?.workspace?.revision, optionalWorkspace?.getLiveRevision);
-  const { claim, candidates, skippedCount, exportDate, rate, plan, planError, byItems, preview, previewKnown } = rebateSummary(state, c);
+  const summaryBase = rebateSummary(state, c);
+  const { claim, exportDate, rate, byItems } = summaryBase;
+  const scopedBills = isRowScoped ? safeCandidateBills(state, c, isBillWritable) : { bills: summaryBase.candidates, skippedCount: summaryBase.skippedCount };
+  const candidates = scopedBills.bills;
+  const skippedCount = scopedBills.skippedCount;
+  let plan = summaryBase.plan;
+  let planError = summaryBase.planError;
+  let previewKnown = summaryBase.previewKnown;
+  let preview = summaryBase.preview;
+  if (isRowScoped && candidates.length !== summaryBase.candidates.length) {
+    plan = undefined;
+    planError = undefined;
+    try {
+      plan = exportDate ? rebatePlan(state, c, exportDate, candidates) : undefined;
+    } catch (err) {
+      plan = undefined;
+      planError = err instanceof Error && err.message ? err.message : '退税试算异常';
+    }
+    previewKnown = !!(plan && !plan.blockers.length);
+    preview = previewKnown ? plan!.rebate / 100 : 0;
+  }
   const billPlan = (id: string) => plan?.bills.find(r => r.bill.id === id);
   const rateText = byItems ? (plan?.rates.length ? ui`按商品项：${[...new Set(plan.rates.map(r => r.rate + '%'))].join(' / ')}` : uiText('按商品项（待登记）')) : rate ? ui`${rate.rate}% · ${rate.effectiveFrom} 起` : uiText('未登记');
   const taxBaseDenied = session ? !session.hasPermission('sensitive:tax_base') : false;
@@ -396,8 +449,8 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
           ...field(
             'bill:' + b.id,
             billMasked
-              ? ui`${b.invoiceNo} · ${b.supplier} · ${uiText(MASKED)}`
-              : ui`${b.invoiceNo} · ${b.supplier}${r?.isSplit ? ui` · 拆配 ${splitRatioLabel(r)}` : ''} · 本票计税 ${taxableMinor === null ? '—' : cny(taxableMinor / 100)} → 退 ${r ? cny(r.rebate / 100) : '—'}${r?.excluded && !r.isSplit ? ui`（${cny(r.excluded / 100)} 不在商品项中不计）` : ''}`,
+              ? ui`${b.invoiceNo} · ${maskSupplier(b.supplier)} · ${uiText(MASKED)}`
+              : ui`${b.invoiceNo} · ${maskSupplier(b.supplier)}${r?.isSplit ? ui` · 拆配 ${splitRatioLabel(r)}` : ''} · 本票计税 ${taxableMinor === null ? '—' : cny(taxableMinor / 100)} → 退 ${r ? cny(r.rebate / 100) : '—'}${r?.excluded && !r.isSplit ? ui`（${cny(r.excluded / 100)} 不在商品项中不计）` : ''}`,
             'checkbox',
             false,
           ),
@@ -419,7 +472,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       {skippedCount > 0 && <Banner tone="warn" title={ui`有 ${skippedCount} 张专票金额异常，已跳过`} preserveTitle />}
       {candidates.length > 0 && <DataTable ariaLabel={ui`${c.code} 可配专票`} minWidth={680} rows={candidates} rowKey={b => b.id} columns={[
         { key: 'no', header: '发票号', render: b => onBill ? <TextLink onClick={() => onBill(b.id)}>{b.invoiceNo}</TextLink> : <Mono preserve>{b.invoiceNo}</Mono> },
-        { key: 'supplier', header: '供应商', hideOnMobile: true, render: b => <span>{b.supplier}</span> },
+        { key: 'supplier', header: '供应商', hideOnMobile: true, render: b => <span>{maskSupplier(b.supplier)}</span> },
         ...(hasSplitCandidate ? [{
           key: 'split',
           header: '拆配比例',
@@ -447,13 +500,19 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       )}
     </DetailBlock>;
   }
+  const billForLine = (billId: string) => (state.payables?.bills || []).find(b => b.id === billId);
+  const claimBillsWritable = !isRowScoped || claim.lines.every(l => isBillWritable(billForLine(l.billId)));
+  const effectiveClaimWrite = canWrite && claimBillsWritable;
+  const effectiveClaimApprove = canApprove && claimBillsWritable;
+  const effectiveClaimReconcile = canReconcile && claimBillsWritable && !isRowScoped;
+  const effectiveClaimReverseReceipt = canReconcile && claimBillsWritable;
   const totals = safeRebateClaimTotals(claim), live = claim.receipts.filter(r => !r.reversed), masked = taxBaseDenied || !!claim.taxMasked, amount = (value: number) => masked ? uiText(MASKED) : cny(value);
   const lcReceiptIds = lcLinkedReceiptIds(state);
   const customerReceiptIds = new Set([
     ...(state.orderFunding?.assignments || []).filter(a => a.state === 'active').map(a => a.receiptId),
     ...(state.allocations || []).map(a => a.receiptId),
   ]);
-  const receipts = state.receipts.filter(r => r.currency === 'CNY' && r.remaining > 0 && !lcReceiptIds.has(r.id) && !customerReceiptIds.has(r.id));
+  const receipts = isRowScoped ? [] : state.receipts.filter(r => r.currency === 'CNY' && r.remaining > 0 && !lcReceiptIds.has(r.id) && !customerReceiptIds.has(r.id));
   const approveSpec = (openedRevision: RevisionBox): RebateEditorSpec => ({ requiredPerm: 'rebateApprove', title: '登记税务核准', submitLabel: '登记核准', description: `${claim.code} · ${uiText('应退')} ${amount(claim.expected)}`, preserveDescription: true,
     fields: [field('date', '核准日', 'date'), field('amount', '核准退税额（CNY）', 'number'), field('ref', '审核通知 / 批复文号'), field('reason', '差异原因（核准额不同时必填）', 'textarea', false), signatureField('登记签字')],
     initialValues: { date: today(), amount: masked ? '' : claim.expected, ref: '', reason: '', signature: '' },
@@ -467,7 +526,6 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     submit: v => revLock.runLocked(run, { type: 'rebate.claim.withdraw', payload: { id: claim.id, reason: text(v, 'reason') } }, openedRevision) });
   const reverseSpec = (entryId: string, code: string, openedRevision: RevisionBox): RebateEditorSpec => ({ requiredPerm: 'reconcile', title: '冲回到账勾稽', submitLabel: '冲回', submitVariant: 'danger', description: `${code} · ${uiText('释放流水余额')}`, preserveDescription: true, fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' },
     submit: v => revLock.runLocked(run, { type: 'rebate.claim.reverseReceipt', payload: { id: claim.id, entryId, reason: text(v, 'reason') } }, openedRevision) });
-  const billForLine = (billId: string) => (state.payables?.bills || []).find(b => b.id === billId);
   const isLineMasked = (billId: string) => masked || !!billForLine(billId)?.taxMasked;
   const done = claim.state === 'received';
   return <DetailBlock title={uiText("退税申报")} aside={<Pill tone={REBATE_TONE[claim.state]}>{uiText(REBATE_STATE_LABEL[claim.state])}</Pill>}>
@@ -485,7 +543,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     {claim.settled && <p className="mist-sub">{uiText("少收结清：")}{claim.settled.reason}{masked || !totals ? null : <>{uiText("（较应退 ")}{cny(totals.difference)}）</>}</p>}
     <DataTable ariaLabel={ui`${claim.code} 配单专票`} minWidth={claim.byItems || claim.lines.some(l => l.isSplit) ? 760 : 620} rows={claim.lines} rowKey={l => l.billId} columns={[
       { key: 'no', header: '专票', render: l => onBill ? <TextLink onClick={() => onBill(l.billId)}>{l.invoiceNo}</TextLink> : <Mono preserve>{l.invoiceNo}</Mono> },
-      { key: 'supplier', header: '供应商', hideOnMobile: true, render: l => <span>{l.supplier}</span> },
+      { key: 'supplier', header: '供应商', hideOnMobile: true, render: l => <span>{maskSupplier(l.supplier)}</span> },
       ...(claim.lines.some(l => l.isSplit) ? [{
         key: 'split',
         header: '拆配比例',
@@ -512,18 +570,18 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       { key: 'receipt', header: '到账流水', render: r => onReceipt && r.receiptId ? <TextLink onClick={() => onReceipt(r.receiptId)}>{r.receiptCode}</TextLink> : <Mono preserve>{r.receiptCode}</Mono> },
       { key: 'date', header: '到账日', render: r => r.date },
       { key: 'amount', header: '金额', align: 'right', render: r => r.reversed ? <span className="mist-muted"><s>{amount(r.amount)}</s>{uiText(" 已冲回")}</span> : amount(r.amount) },
-      ...(canReconcile ? [{ key: 'act', header: '', width: '72px', align: 'right' as const, render: (r: RebateClaim['receipts'][number]) => !r.reversed ? <TextLink icon={RotateCcw} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(reverseSpec(r.id, r.receiptCode, revLock.captureBox())); }}>{uiText("冲回")}</TextLink> : null }] : []),
+      ...(effectiveClaimReverseReceipt ? [{ key: 'act', header: '', width: '72px', align: 'right' as const, render: (r: RebateClaim['receipts'][number]) => !r.reversed ? <TextLink icon={RotateCcw} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(reverseSpec(r.id, r.receiptCode, revLock.captureBox())); }}>{uiText("冲回")}</TextLink> : null }] : []),
     ]} />}
     {claim.state !== 'withdrawn' && (() => {
       const selfApprove = Boolean(claim.actorId && session?.user?.id && claim.actorId === session.user.id);
       return <ActionBar busy={locked} actions={[
       // 计税依据被隐藏时服务端拒绝核准与勾稽（须 sensitive:tax_base），与申报入口一致不提供入口。
-      { label: '登记税务核准', icon: BadgeCheck, primary: claim.state === 'filed', sensitive: false, onClick: () => open(approveSpec(revLock.captureBox())), reason: selfApprove ? '不能核准本人登记的退税申报' : false, hidden: masked||!canApprove||claim.state !== 'filed' },
-      { label: '勾稽到账', icon: Landmark, primary: claim.state === 'approved', sensitive: false, onClick: () => open(receiveSpec(revLock.captureBox())), reason: !receipts.length ? '没有未分配的人民币到账流水，请先导入退税到账水单' : false, hidden: masked||!canReconcile||done },
-      { label: '撤回申报', icon: Undo2, danger: true, sensitive: false, onClick: () => open(withdrawSpec(revLock.captureBox())), reason: live.length ? '已有到账勾稽，请先冲回' : false, hidden: !canWrite||done||(claim.state === 'approved' && !canApprove) },
+      { label: '登记税务核准', icon: BadgeCheck, primary: claim.state === 'filed', sensitive: false, onClick: () => open(approveSpec(revLock.captureBox())), reason: selfApprove ? '不能核准本人登记的退税申报' : false, hidden: masked||!effectiveClaimApprove||claim.state !== 'filed' },
+      { label: '勾稽到账', icon: Landmark, primary: claim.state === 'approved', sensitive: false, onClick: () => open(receiveSpec(revLock.captureBox())), reason: !receipts.length ? '没有未分配的人民币到账流水，请先导入退税到账水单' : false, hidden: masked||!effectiveClaimReconcile||done },
+      { label: '撤回申报', icon: Undo2, danger: true, sensitive: false, onClick: () => open(withdrawSpec(revLock.captureBox())), reason: live.length ? '已有到账勾稽，请先冲回' : false, hidden: !effectiveClaimWrite||done||(claim.state === 'approved' && !effectiveClaimApprove) },
     ] as ReasonedAction[]} />;
     })()}
-    {claim.state !== 'withdrawn' && !masked && canReconcile && !done && !receipts.length && canRecordReceipt && (
+    {claim.state !== 'withdrawn' && !masked && effectiveClaimReconcile && !done && !receipts.length && canRecordReceipt && (
       <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
         <Button size="sm" variant="quiet" onClick={() => nav!.go('payment-vouchers')}>{uiText('前往登记退税到账')}</Button>
       </div>

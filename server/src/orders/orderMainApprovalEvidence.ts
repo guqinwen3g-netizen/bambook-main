@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import type { TokenPayload } from '../auth/service';
+import { SYSTEM_AUDIT_ACTOR } from '../audit/routeAudit';
 import { loadOrderQueryReadAccess } from './orderQueryReadAccess';
 import { businessError } from '../shared/errorCodes';
 
@@ -39,8 +40,13 @@ export function verifyOrderMainFrozenEvidence(approval: any, currentOrder: any):
 
 export async function readOrderMainRejection(tx: any, approval: any) {
   if (approval.status !== 'rejected') return { rejectionReason: null, requestedChanges: null };
-  const audit = await tx.auditLog.findFirst({ where: { targetType: 'ApprovalRequest', targetId: approval.id,
+  let audit = await tx.auditLog.findFirst({ where: { targetType: 'ApprovalRequest', targetId: approval.id,
     action: 'reject_order_main_approval', actorId: approval.reviewerId }, orderBy: { createdAt: 'desc' } });
+  if (!audit && approval.reviewerId) {
+    const sysAudit = await tx.auditLog.findFirst({ where: { targetType: 'ApprovalRequest', targetId: approval.id,
+      action: 'reject_order_main_approval', actorId: SYSTEM_AUDIT_ACTOR }, orderBy: { createdAt: 'desc' } });
+    if (sysAudit?.detail?.unknownActorClaim === approval.reviewerId) audit = sysAudit;
+  }
   const values = audit?.detail?.after;
   return { rejectionReason: typeof values?.rejectionReason === 'string' ? values.rejectionReason : null,
     requestedChanges: typeof values?.requestedChanges === 'string' ? values.requestedChanges : null };
@@ -52,9 +58,12 @@ export async function readOrderMainWithdrawal(tx: any, approval: any) {
   const audit = await tx.auditLog.findFirst({ where: { targetType: 'ApprovalRequest', targetId: approval.id,
     action: 'withdraw_order_main_approval' }, orderBy: { createdAt: 'desc' } });
   const after = audit?.detail?.after;
-  if (!after || after.withdrawnBy !== audit.actorId || after.commandAck?.approvalId !== approval.id
-    || after.commandAck?.actorId !== audit.actorId || after.commandAck?.status !== 'cancelled') return unknown;
-  return { withdrawnBy: audit.actorId as string, withdrawnAt: audit.createdAt instanceof Date ? String(audit.createdAt.getTime()) : String(audit.createdAt),
+  const effectiveActorId = audit?.actorId === SYSTEM_AUDIT_ACTOR && typeof audit?.detail?.unknownActorClaim === 'string'
+    ? audit.detail.unknownActorClaim
+    : audit?.actorId;
+  if (!after || !effectiveActorId || after.withdrawnBy !== effectiveActorId || after.commandAck?.approvalId !== approval.id
+    || after.commandAck?.actorId !== effectiveActorId || after.commandAck?.status !== 'cancelled') return unknown;
+  return { withdrawnBy: effectiveActorId as string, withdrawnAt: audit.createdAt instanceof Date ? String(audit.createdAt.getTime()) : String(audit.createdAt),
     withdrawalReason: typeof after.reason === 'string' ? after.reason : null };
 }
 

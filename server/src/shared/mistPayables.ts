@@ -1318,6 +1318,28 @@ function invoiceOriginals(invoiceType:SupplierInvoiceType|undefined,currency:str
 
 export function applyPayablesCommand(root: Root, command: PayablesCommand, c: MistContext): { id: string; applied?: number } {
   if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
+  const hadPayables = Object.prototype.hasOwnProperty.call(root, 'payables') && root.payables !== undefined;
+  const optKeys = ['plans', 'requests', 'reversals', 'settlements', 'deductions', 'prepaymentMoves'] as const;
+  const prevOptKeys = hadPayables && root.payables
+    ? Object.fromEntries(optKeys.map(k => [k, Object.prototype.hasOwnProperty.call(root.payables, k) && (root.payables as any)[k] !== undefined]))
+    : null;
+  try {
+    return applyPayablesCommandInner(root, command, c);
+  } catch (err) {
+    if (!hadPayables) {
+      delete (root as any).payables;
+    } else if (prevOptKeys && root.payables) {
+      for (const k of optKeys) {
+        if (!prevOptKeys[k] && Array.isArray((root.payables as any)[k]) && (root.payables as any)[k].length === 0) {
+          delete (root.payables as any)[k];
+        }
+      }
+    }
+    throw err;
+  }
+}
+
+function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: MistContext): { id: string; applied?: number } {
   const today = platformBusinessDate(c.now), s = ledger(root), p = command.payload as any;
   switch (command.type) {
     case 'payable.disposal.review': {

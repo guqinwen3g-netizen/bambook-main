@@ -1858,14 +1858,22 @@ describe('runMistScopedCompletion direct lane', () => {
     expect(capturedPrompts[0]).not.toContain('机密合作染厂');
     expect(capturedPrompts[0]).not.toContain('内部协议返点');
 
-    const adminActor = { ...f.actor, permissions: ['ai:chat', 'pricing:read', 'sensitive:cost'] } as TokenPayload;
+    const costNoSupActor = { ...f.actor, permissions: ['ai:chat', 'pricing:read', 'sensitive:cost'] } as TokenPayload;
+    const costNoSupRes = await runMistAssistant(
+      { workspace: f.workspace, actor: costNoSupActor, body: { message: '查看核价标准', sourceIds: ['fabricCostStandards:std-nit-1'] } },
+      deps,
+    );
+    expect(costNoSupRes.sources[0].label).toBe('核价标准 v3');
+    expect(capturedPrompts[1]).not.toContain('机密合作染厂');
+
+    const adminActor = { ...f.actor, permissions: ['ai:chat', 'pricing:read', 'sensitive:cost', 'suppliers:read'] } as TokenPayload;
     const adminRes = await runMistAssistant(
       { workspace: f.workspace, actor: adminActor, body: { message: '查看核价标准', sourceIds: ['fabricCostStandards:std-nit-1'] } },
       deps,
     );
     expect(adminRes.sources[0].label).toBe('机密合作染厂 v3');
-    expect(capturedPrompts[1]).toContain('机密合作染厂');
-    expect(capturedPrompts[1]).toContain('内部协议返点');
+    expect(capturedPrompts[2]).toContain('机密合作染厂');
+    expect(capturedPrompts[2]).toContain('内部协议返点');
   });
 
   it('W161-P1-3: rejects queued AssistantSlotQueue requests immediately with 429 when full and recovers after release', async () => {

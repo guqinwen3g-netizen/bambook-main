@@ -1,6 +1,7 @@
 import { teamBusinessFamilies } from '../hr/departmentBusinessAttributes';
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { CompanyAccessError } from '../auth/companyAccess';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 import type { TokenPayload } from '../auth/service';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
 import { freshOrderLineScope } from '../orders/orderLineWriteAccess';
@@ -13,18 +14,27 @@ export function hasActualSupplierScope(actor: TokenPayload, scope: string): bool
   return Array.isArray(actor.permissions) && (actor.permissions.includes('*') || actor.permissions.includes(scope))
     && (actor.permissionCeiling === undefined || Array.isArray(actor.permissionCeiling) && (actor.permissionCeiling.includes('*') || actor.permissionCeiling.includes(scope)));
 }
+const normalizeOptCompanyId = (value: unknown): string | null | undefined =>
+  value === undefined ? undefined : (typeof value === 'string' && value.trim() ? value.trim() : null);
+
 /** The legacy auth loader only uses delegates. No token role/name defaults. */
 export async function freshSupplierActor(tx: SupplierContractTx, prior: TokenPayload | null | undefined, mode: SupplierAccessMode): Promise<TokenPayload> {
   if (!prior?.userId) return supplierFail('UNAUTHORIZED', '供应商业务操作需要真实登录账号。', 401);
   try {
+    const contextCompanyId = normalizeOptCompanyId(currentCompanyId());
+    const priorCompanyId = normalizeOptCompanyId(prior.companyId);
+    if (contextCompanyId !== undefined && priorCompanyId !== undefined && contextCompanyId !== priorCompanyId) {
+      return supplierFail('FORBIDDEN', '跨公司会话不能执行该供应商操作。', 403);
+    }
+    const effectiveCompanyId = priorCompanyId !== undefined ? priorCompanyId : contextCompanyId;
     const user = await loadUserWithRoles(tx as PrismaClient, prior.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) return supplierFail('ACCOUNT_DISABLED', '账号已失效，请重新登录。', 401);
-    const matchingPlatformCompany = prior.companyId && prior.platformCompany?.companyId === prior.companyId
+    const matchingPlatformCompany = effectiveCompanyId && prior.platformCompany?.companyId === effectiveCompanyId
       ? prior.platformCompany
       : undefined;
     const current = matchingPlatformCompany
-      ? await buildLoadedAuthTokenPayload(tx as PrismaClient, user, prior.companyId, matchingPlatformCompany)
-      : await buildLoadedAuthTokenPayload(tx as PrismaClient, user, prior.companyId);
+      ? await buildLoadedAuthTokenPayload(tx as PrismaClient, user, effectiveCompanyId, matchingPlatformCompany)
+      : await buildLoadedAuthTokenPayload(tx as PrismaClient, user, effectiveCompanyId);
     if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
     if (!hasActualSupplierScope(current, mode === 'config' ? 'dictionary:write' : `procurement:${mode}`)
       || mode === 'config' && !current.roles.some(role => role === 'admin' || role === 'owner'))

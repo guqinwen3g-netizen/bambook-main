@@ -44,6 +44,7 @@ function day(value:unknown,label:string){const result=text(value,label,10);if(!/
 function files(root:MistState,ids:unknown){if(!Array.isArray(ids)||ids.length>100)fail('凭据附件格式无效');return [...new Set((ids as unknown[]).map(id=>{const value=text(id,'附件编号',200);if(!root.files.some(file=>file.id===value))fail('凭据附件不属于本公司');return value;}))];}
 function repairEvidence(root:MistState,ids:unknown,allowed:string[]){const result=files(root,ids);if(result.some(id=>!allowed.includes(id)))fail('返修凭据须已归入本案件');return result;}
 function actor(context:MistContext){return {actorId:text(context.actorId,'实际登录账号',200),actor:text(context.actorName,'实际经手业务员',200)};}
+function readData(root:MistState){const f=root.fulfillment;return{...f,warehouses:f.warehouses??[],returnReceipts:f.returnReceipts??[],receivedRecords:f.receivedRecords??[]};}
 function data(root:MistState){const f=root.fulfillment;f.warehouses||=[];f.returnReceipts||=[];f.receivedRecords||=[];return f;}
 function warehouse(root:MistState,id:string){const row=data(root).warehouses.find(item=>item.id===id);if(!row||!row.active)fail('请选择本公司真实启用的仓库','PRECONDITION');return row!;}
 function active(root:MistState,goodsId:string){const scope=getExecutedClaimGoodsSource(root,goodsId);if(['Closed','Cancelled'].includes(scope.claim.state))fail('案件已结束，不能再办理实物收货或处置','PRECONDITION');return scope;}
@@ -260,9 +261,20 @@ function applyRepairCommand(root:MistState,command:RepairCommand,context:MistCon
 
 export function applyClaimInventoryCommand(root:MistState,command:ClaimInventoryCommand,context:MistContext):MistCommandResult{
  if(!command||typeof command.type!=='string'||!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))fail('请求参数格式无效');
- const f=data(root),who=actor(context);
- if(command.type==='fulfillment.claimInventory.repair.dispatch'||command.type==='fulfillment.claimInventory.repair.return')return applyRepairCustodyCommand(root,command,context);
- if(command.type==='fulfillment.claimInventory.repair.record'||command.type==='fulfillment.claimInventory.repair.qc'||command.type==='fulfillment.claimInventory.repair.handback')return applyRepairCommand(root,command,context);
+ const f0=root.fulfillment;
+ const hadWh=Object.prototype.hasOwnProperty.call(f0,'warehouses')&&f0.warehouses!==undefined;
+ const hadRr=Object.prototype.hasOwnProperty.call(f0,'returnReceipts')&&f0.returnReceipts!==undefined;
+ const hadRec=Object.prototype.hasOwnProperty.call(f0,'receivedRecords')&&f0.receivedRecords!==undefined;
+ const cleanupEmpty=()=>{
+  if(!hadWh&&Array.isArray(f0.warehouses)&&f0.warehouses.length===0)delete (f0 as any).warehouses;
+  if(!hadRr&&Array.isArray(f0.returnReceipts)&&f0.returnReceipts.length===0)delete (f0 as any).returnReceipts;
+  if(!hadRec&&Array.isArray(f0.receivedRecords)&&f0.receivedRecords.length===0)delete (f0 as any).receivedRecords;
+ };
+ try{
+  const who=actor(context);
+  if(command.type==='fulfillment.claimInventory.repair.dispatch'||command.type==='fulfillment.claimInventory.repair.return')return applyRepairCustodyCommand(root,command,context);
+  if(command.type==='fulfillment.claimInventory.repair.record'||command.type==='fulfillment.claimInventory.repair.qc'||command.type==='fulfillment.claimInventory.repair.handback')return applyRepairCommand(root,command,context);
+  const f=readData(root);
   if(command.type==='fulfillment.claimInventory.warehouse.save'){
   const p=command.payload,code=text(p.code,'仓库代码',80),name=text(p.name,'仓库名称',200),address=text(p.address,'实际仓库地址',1000);if(typeof p.active!=='boolean')fail('仓库启用状态无效');if(f.warehouses.some(row=>row.id!==p.id&&row.code.toLocaleLowerCase()===code.toLocaleLowerCase()))fail('仓库代码已被使用');
   const old=p.id?f.warehouses.find(row=>row.id===p.id):undefined;if(p.id&&!old)fail('仓库不存在','NOT_FOUND');
@@ -467,12 +479,24 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
   if(p.custodian!==undefined&&!['company','supplier'].includes(p.custodian))fail('请选择保管方');
   const custodian=p.custodian??(p.supplierId?'supplier':p.supplierId===undefined?old?.custodian:'company');
   if(custodian==='company'&&p.supplierId)fail('公司保管点不能选择合作方');
-  const supplierId=custodian==='supplier'?text(p.supplierId??old?.supplierId,'保管单位'):'';if(supplierId&&!root.market.suppliers.some(row=>row.id===supplierId))fail('请选择本公司已建档的保管单位');
+  const supplierId=custodian==='supplier'?text(p.supplierId??old?.supplierId,'保管单位'):'';
+  const supplier=supplierId?root.market.suppliers.find(row=>row.id===supplierId):undefined;
+  if(supplierId&&!supplier)fail('请选择本公司已建档的保管单位');
+  const retainingSupplier=Boolean(old&&old.active&&old.custodian==='supplier'&&old.supplierId===supplierId);
+  if(p.active&&custodian==='supplier'&&supplier&&!retainingSupplier){
+   const unavailable=supplierUnavailableReason(supplier,supplierBusinessDay(context.now));
+   if(unavailable)fail(unavailable,'PRECONDITION');
+   if((root.market.relations||[]).some(r=>r.supplierId===supplier.id&&r.status==='archived'))fail('保管单位关系档案已归档，请先恢复后再关联','PRECONDITION');
+   const held=relationHoldReason(root,{supplierId:supplier.id});
+   if(held)fail(held,'PRECONDITION');
+  }
   if(old&&(old.supplierId||'')!==supplierId&&(awaitingHome||hasStock||hasInTransitTransfer||hasOpenReturnReceipt||hasOpenFactoryTransfer||hasPendingStockCount||hasOpenSampleLoan))fail(hasInTransitTransfer&&!hasStock&&!awaitingHome&&!hasOpenReturnReceipt?'仓库仍有在途调拨单，不能变更保管单位':hasOpenReturnReceipt&&!hasStock&&!awaitingHome?'仓库仍有尚未收齐的退货单，不能变更保管单位':hasOpenFactoryTransfer&&!hasStock&&!awaitingHome?'仓库仍有尚未收齐的工厂发仓在途货物，不能变更保管单位':hasPendingStockCount&&!hasStock&&!awaitingHome?'仓库仍有待审批的库存盘点单，不能变更保管单位':hasOpenSampleLoan&&!hasStock&&!awaitingHome?'仓库仍有未归还的商业借样占用，不能变更保管单位':'仓库仍有实际库存，不能变更保管单位');
   if(!old&&f.warehouses.length>=500)fail('仓库档案已达上限（最多 500 个），请停用或整理后再建','LIMIT_EXCEEDED');
-  const id=old?.id||context.id();if(old){for(const applyRename of renameMutations)applyRename();Object.assign(old,{code,name,address,active:p.active,updatedAt:context.now,...(custodian?{custodian}:{})});if(supplierId)old.supplierId=supplierId;else delete old.supplierId;}else f.warehouses.push({id,code,name,address,active:p.active,...(supplierId?{supplierId}:{}),...(custodian?{custodian}:{}),createdAt:context.now,updatedAt:context.now});root.events.unshift({id:context.id(),entityType:'inventory',entityId:id,actor:who.actor,at:context.now,text:'保存真实仓库资料 '+name,fileIds:[]});return{id};
+  const live=data(root);
+  const id=old?.id||context.id();if(old){for(const applyRename of renameMutations)applyRename();Object.assign(old,{code,name,address,active:p.active,updatedAt:context.now,...(custodian?{custodian}:{})});if(supplierId)old.supplierId=supplierId;else delete old.supplierId;}else live.warehouses.push({id,code,name,address,active:p.active,...(supplierId?{supplierId}:{}),...(custodian?{custodian}:{}),createdAt:context.now,updatedAt:context.now});root.events.unshift({id:context.id(),entityType:'inventory',entityId:id,actor:who.actor,at:context.now,text:'保存真实仓库资料 '+name,fileIds:[]});return{id};
  }
  if(command.type==='fulfillment.claimInventory.receive'){
+  const live=data(root);
   const p=command.payload,{goods,source,claim,disposition}=active(root,p.goodsId),current=ledger(root,p.goodsId),place=warehouse(root,p.warehouseId);if(p.warehouseId!==current.receipt.warehouseId)fail('实际收货仓库必须与正式退货单一致');const quantity=amount(p.quantity);if(p.unit!==source.unit)fail('实收单位必须保持批准来源单位，本次不自动换算');if(units(current.received)+units(quantity)>units(source.quantity))fail('累计实收超过批准退回数量');if(!['Owned','Transferred'].includes(p.ownership))fail('请明确选择我方或客户货权');const location=text(p.location,'实际仓内位置',500),batchNumber=text(p.batchNumber,'真实退回批号',200),basis=text(p.basis,'实际点数与交接依据'),ownershipDate=day(p.ownershipDate,'货权确认日期'),ownershipEvidence=text(p.ownershipEvidence,'货权确认依据'),receivedAt=day(p.receivedAt,'实际收货日期'),fileIds=files(root,p.fileIds);if(p.ownership==='Transferred'&&!root.customers.some(row=>row.id===source.customerId))fail('客户货权缺少实际来源客户','INVALID_STATE');
   if(receivedAt>platformBusinessDate(context.now))fail('收货日期不能在未来');if(ownershipDate>platformBusinessDate(context.now))fail('货权确认日期不能在未来');if(disposition.kind==='Repair'&&p.ownership!=='Transferred')fail('返修交还须保留来源客户货权');
   const isFinalFullReceive=units(quantity)>BigInt(0)&&units(current.received)+units(quantity)>=units(source.quantity);
@@ -487,9 +511,9 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
   const movement=(movementId:string,kind:'receive'|'lock',onHandBefore:number,lockedAfter:number):FulfillmentStockMovement=>({id:movementId,stockId,kind,quantity,unit:source.unit,warehouseId:place.id,goodsId:goods.id,receivedEventId:id,location,person:claim.code,note:basis,at:context.now,actor:who.actor,onHandBefore,onHandAfter:quantity,lockedBefore:0,lockedAfter});
   const prevStock=structuredClone(f.stock),prevMovements=structuredClone(f.stockMovements),prevReceived=structuredClone(f.receivedRecords),prevClaimGoods=structuredClone(root.platform!.claimGoods),prevTasks=structuredClone(root.tasks);
   try{
-   f.stock.push(stock);f.stockMovements.push(movement(inboundMovementId,'receive',0,0),movement(holdMovementId,'lock',quantity,quantity));f.receivedRecords.push(record);goods.receivedQuantity=total([current.received,quantity]);const receiveAction:'Received'|'PartiallyReceived'=units(goods.receivedQuantity)===units(source.quantity)?'Received':'PartiallyReceived';if(goods.destination==='Repair'&&((goods.repairs?.length??0)>0||(goods.repairDispatches?.length??0)>0)){refreshRepairProgress(root,goods);}else{goods.state=receiveAction;}goods.events.push({at:context.now,actor:who.actor,action:receiveAction,basis,fileIds});ledger(root,goods.id);
+   live.stock.push(stock);live.stockMovements.push(movement(inboundMovementId,'receive',0,0),movement(holdMovementId,'lock',quantity,quantity));live.receivedRecords.push(record);goods.receivedQuantity=total([current.received,quantity]);const receiveAction:'Received'|'PartiallyReceived'=units(goods.receivedQuantity)===units(source.quantity)?'Received':'PartiallyReceived';if(goods.destination==='Repair'&&((goods.repairs?.length??0)>0||(goods.repairDispatches?.length??0)>0)){refreshRepairProgress(root,goods);}else{goods.state=receiveAction;}goods.events.push({at:context.now,actor:who.actor,action:receiveAction,basis,fileIds});ledger(root,goods.id);
   }catch(err){
-   f.stock=prevStock;f.stockMovements=prevMovements;f.receivedRecords=prevReceived;root.platform!.claimGoods=prevClaimGoods;root.tasks=prevTasks;
+   live.stock=prevStock;live.stockMovements=prevMovements;live.receivedRecords=prevReceived;root.platform!.claimGoods=prevClaimGoods;root.tasks=prevTasks;
    throw err;
   }
   event(root,context,claim.id,stockId,claim.code+' 实际退货入库并隔离 '+quantity+source.unit,fileIds,notificationOwners(root,'claim',claim.id));return{id,stockId,receivedEventId:id,receivedQuantity:goods.receivedQuantity,returnReceiptId:current.receipt.id};
@@ -499,13 +523,18 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
   const movement=(movementId:string,kind:'unlock'|'scrap',onHandAfter:number,lockedBefore:number):FulfillmentStockMovement=>({id:movementId,stockId:stock.id,kind,quantity:record!.quantity,unit:record!.unit,warehouseId:record!.warehouseId,goodsId:goods.id,receivedEventId:record!.id,location:record!.location,person:claim.code,note:basis,at:context.now,actor:who.actor,onHandBefore:record!.quantity,onHandAfter,lockedBefore,lockedAfter:0});
   // 退货报废清退隔离库存，不因库存流水上限卡死
   const prevStock=structuredClone(f.stock),prevMovements=structuredClone(f.stockMovements),prevReceived=structuredClone(f.receivedRecords),prevClaimGoods=structuredClone(root.platform!.claimGoods),prevTasks=structuredClone(root.tasks);
+  const live=data(root);
   try{
-   f.stockMovements.push(movement(unlockMovementId,'unlock',record!.quantity,record!.quantity),movement(outboundMovementId,'scrap',0,0));stock.onHand=0;stock.locked=0;stock.available=0;record!.disposal={id,basis,fileIds,at:context.now,...who,unlockMovementId,outboundMovementId};if(units(current.received)===units(current.source.quantity)&&current.records.every(row=>row.disposal)){goods.state='Scrapped';root.tasks.filter(task=>task.kind==='claim-inventory:'+goods.id).forEach(task=>task.done=true);}goods.events.push({at:context.now,actor:who.actor,action:'Scrapped',basis,fileIds});ledger(root,goods.id);
+   live.stockMovements.push(movement(unlockMovementId,'unlock',record!.quantity,record!.quantity),movement(outboundMovementId,'scrap',0,0));stock.onHand=0;stock.locked=0;stock.available=0;record!.disposal={id,basis,fileIds,at:context.now,...who,unlockMovementId,outboundMovementId};if(units(current.received)===units(current.source.quantity)&&current.records.every(row=>row.disposal)){goods.state='Scrapped';root.tasks.filter(task=>task.kind==='claim-inventory:'+goods.id).forEach(task=>task.done=true);}goods.events.push({at:context.now,actor:who.actor,action:'Scrapped',basis,fileIds});ledger(root,goods.id);
   }catch(err){
-   f.stock=prevStock;f.stockMovements=prevMovements;f.receivedRecords=prevReceived;root.platform!.claimGoods=prevClaimGoods;root.tasks=prevTasks;
+   live.stock=prevStock;live.stockMovements=prevMovements;live.receivedRecords=prevReceived;root.platform!.claimGoods=prevClaimGoods;root.tasks=prevTasks;
    throw err;
   }
   event(root,context,claim.id,stock.id,claim.code+' 本批退货已实际报废 '+record!.quantity+record!.unit,fileIds,notificationOwners(root,'claim',claim.id));return{id,stockId:stock.id,disposedEventId:id,receivedEventId:record!.id,returnReceiptId:current.receipt.id};
  }
  return fail('未知退货库存操作');
+ }catch(err){
+  cleanupEmpty();
+  throw err;
+ }
 }

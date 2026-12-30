@@ -40,7 +40,7 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
  if(command.type==='development.reference.add'){
   const p=command.payload;exact(p,['devId','sampleId','purpose','fileIds']);const sample=sampleOf(state,p.sampleId),purpose=text(p.purpose,'参考用途'),fileIds=p.fileIds===undefined?[]:p.fileIds;
   if(!Array.isArray(fileIds)||fileIds.length>100||new Set(fileIds).size!==fileIds.length||fileIds.some(id=>!sample.fileIds.includes(id)||!state.files.some(f=>f.id===id)))fail('原件须来自当前参考实物');
-  const refs=dev!.sampleReferences||=[],existing=refs.find(r=>r.sampleId===sample.id),facts=developmentReferenceFacts(sample,fileIds),sourceHash=developmentReferenceSourceHash(sample),hash=creditDocumentFingerprint({facts,purpose});
+  const refs=dev!.sampleReferences??[],existing=refs.find(r=>r.sampleId===sample.id),facts=developmentReferenceFacts(sample,fileIds),sourceHash=developmentReferenceSourceHash(sample),hash=creditDocumentFingerprint({facts,purpose});
   if(existing&&!existing.withdrawn&&existing.snapshots.at(-1)?.hash===hash&&existing.snapshots.at(-1)?.sourceHash===sourceHash)return{devId:dev!.id,referenceId:existing.id,id:existing.id,unchanged:true};
   if(!existing&&refs.length>=100)fail('本案最多引用100件实物');
   let keepSnapshots=existing?.snapshots;

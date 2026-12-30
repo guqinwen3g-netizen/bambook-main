@@ -88,9 +88,10 @@ export const translateCustomsBlocker = (message: string, locale: string) => {
   return translated.replace(LEGAL_UNIT_PATTERN, (_, prefix: string, unit: string, suffix: string) => `${prefix}${uiUnit(unit) || unit}${suffix}`);
 };
 
-export function classificationSpec(family: CustomsFamily, run: MistRunFn, old?: CustomsClassification, seed?: { hsCode: string; declaredName: string; styles: string[] }, expectedRevision?: number): ModuleEditorSpec {
+export function classificationSpec(family: CustomsFamily, run: MistRunFn, old?: CustomsClassification, seed?: { hsCode: string; declaredName: string; styles: string[] }, expectedRevision?: number): ModuleEditorSpec & { requiredPerm?: 'customsCompany' } {
   const labels = CUSTOMS_ELEMENT_LABELS[family], defaults = defaultLegalUnits(family === 'garment' ? '6203' : '5112');
   return {
+    requiredPerm: 'customsCompany',
     title: old ? `修改商品归类 ${old.code}` : `新建${uiText(CUSTOMS_FAMILY_LABEL[family])}商品归类`, submitLabel: old ? '保存修改' : '建立归类',
     fields: [
       field('hsCode', '商品编号（10 位）'),
@@ -250,18 +251,20 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
     const { runner: guardedRun } = guardClassification(c);
     return { title: `作废商品归类 ${c.code}`, submitLabel: '作废此条', submitVariant: 'danger', description: '作废后不再用于新生成的申报商品项；已生成的保留原样。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => guardedRun({ type: 'fulfillment.customs.classify.void', payload: { id: c.id, reason: text(v, 'reason') } } as MistCommand) };
   };
+  const isRowScopedLedger = Array.isArray(workspace?.access?.manageableCustomerIds);
+  const canClassify = can && !isRowScopedLedger;
   const columns: Column<CustomsClassification>[] = [
     { key: 'code', header: '归类 / 商品编号', width: 'minmax(150px,1fr)', render: c => <div className="mist-col" style={{ gap: 2 }}><Mono>{hsText(c.hsCode)}</Mono><small className="mist-muted">{c.code}{uiText(c.voided ? ' · 已作废' : '')}</small></div> },
     { key: 'name', header: '申报品名', width: 'minmax(140px,1.2fr)', render: c => <span>{c.declaredName}</span> },
     { key: 'elements', header: '申报要素', hideOnMobile: true, render: c => <small>{[c.brandType, c.preference, ...c.elements].join('|')}</small> },
     { key: 'unit', header: '法定单位', width: '100px', hideOnMobile: true, render: c => [uiUnit(c.legalUnit), uiUnit(c.secondUnit)].filter(Boolean).join(' / ') },
     { key: 'styles', header: '适用款号', width: 'minmax(120px,1fr)', preserveCell: true, render: c => c.styles.join(locale === 'en-US' ? ', ' : '、')+(c.family==='fabric'?` · ${c.colors?.length?c.colors.join(locale === 'en-US' ? ', ' : '、'):uiText('全部颜色')}`:'') },
-    ...(can ? [{ key: 'act', header: '', width: 'minmax(160px, 200px)', align: 'right' as const, render: (c: CustomsClassification) => c.voided ? <span className="mist-muted">{c.voided.reason}</span> : <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}><Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`修改 ${c.code}`} onClick={() => { const g = guardClassification(c); open(classificationSpec(c.family, g.runner, c)); }}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废此条 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废此条")}</Button></span> }] : []),
+    ...(canClassify ? [{ key: 'act', header: '', width: 'minmax(160px, 200px)', align: 'right' as const, render: (c: CustomsClassification) => c.voided ? <span className="mist-muted">{c.voided.reason}</span> : <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}><Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`修改 ${c.code}`} onClick={() => { const g = guardClassification(c); open(classificationSpec(c.family, g.runner, c)); }}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废此条 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废此条")}</Button></span> }] : []),
   ];
   return <div className="mist-section"><Card data-customs-classifications>
     <CardHeader title={ui`${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类 · ${all.filter(c => !c.voided).length}`}
-      tools={<span className="mist-row"><Button size="sm" onClick={() => setShowVoided(v => !v)}>{uiText(showVoided ? '隐藏已作废' : '显示已作废')}</Button>{can && <Button size="sm" variant="primary" icon={Plus} disabled={locked} onClick={openNewClassification}>{uiText("新建归类")}</Button>}</span>} />
-    <DataTable ariaLabel={uiText("商品归类库")} rows={pagedRows} rowKey={c => c.id} columns={columns} footer={pagination.pages > 1 ? <Pagination page={pagination.page} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} empty={all.length ? <EmptyState compact title={uiText('没有符合条件的归类')} /> : otherCount > 0 && onSwitchDomain ? <EmptyState compact title={ui`尚未建立${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类`} description={ui`${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务已有 ${otherCount} 条有效归类`} action={<span className="mist-row"><Button size="sm" onClick={() => onSwitchDomain(otherDomain)}>{ui`切换到${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务`}</Button>{can && <Button size="sm" icon={Plus} disabled={locked} onClick={openNewClassification}>{uiText("新建归类")}</Button>}</span>} /> : <EmptyState compact title={uiText('尚未建立商品归类')} action={can ? <Button size="sm" icon={Plus} disabled={locked} onClick={openNewClassification}>{uiText("新建归类")}</Button> : undefined} />} />
+      tools={<span className="mist-row"><Button size="sm" onClick={() => setShowVoided(v => !v)}>{uiText(showVoided ? '隐藏已作废' : '显示已作废')}</Button>{canClassify && <Button size="sm" variant="primary" icon={Plus} disabled={locked} onClick={openNewClassification}>{uiText("新建归类")}</Button>}</span>} />
+    <DataTable ariaLabel={uiText("商品归类库")} rows={pagedRows} rowKey={c => c.id} columns={columns} footer={pagination.pages > 1 ? <Pagination page={pagination.page} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} empty={all.length ? <EmptyState compact title={uiText('没有符合条件的归类')} /> : otherCount > 0 && onSwitchDomain ? <EmptyState compact title={ui`尚未建立${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类`} description={ui`${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务已有 ${otherCount} 条有效归类`} action={<span className="mist-row"><Button size="sm" onClick={() => onSwitchDomain(otherDomain)}>{ui`切换到${uiText(CUSTOMS_FAMILY_LABEL[otherDomain])}业务`}</Button>{canClassify && <Button size="sm" icon={Plus} disabled={locked} onClick={openNewClassification}>{uiText("新建归类")}</Button>}</span>} /> : <EmptyState compact title={uiText('尚未建立商品归类')} action={canClassify ? <Button size="sm" icon={Plus} disabled={locked} onClick={openNewClassification}>{uiText("新建归类")}</Button> : undefined} />} />
   </Card></div>;
 }
 
@@ -460,6 +463,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
   const statusLocked = c.status === 'submitted' || c.status === 'cleared';
   const statusLockReason = c.status === 'cleared' ? '已放行的报关记录不可改动' : c.status === 'submitted' ? '已申报的报关记录不可改动，请先由后勤退回草稿' : false;
   const reason = !can ? '需要报关单证权限' : statusLockReason || (closed ? '出运已离港或已取消' : draft?.blockers.length ? '先处理下列问题' : false);
+  const isRowScopedItems = Array.isArray(workspace?.access?.manageableCustomerIds);
   const editable = can && !statusLocked && !closed;
   const busy = locked || submitting;
   // 本票尚未归类的款号：从报关记录直接建立归类，预填款号、品名与记录上的 10 位商品编号。
@@ -494,7 +498,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}><span>{draft.blockers.map(b => translateCustomsBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；')}</span></Banner>}
     {can && c.status !== 'cleared' && <ActionBar busy={busy} actions={[
       { label: items.length ? '重新生成商品项' : '生成申报商品项', icon: ListChecks, primary: editable && (!items.length || stale), reason, guideKey: 'customs.items-generate', sensitive: true, onClick: () => executeAction({ type: 'fulfillment.customs.items', payload: { id: c.id } } as MistCommand) },
-      ...(seed && editable ? [{ label: '为本票款号建立归类', icon: Plus, onClick: () => { const g = guardDialogRun(); open(classificationSpec(family, g.runner, undefined, seed)); } }] : []),
+      ...(seed && editable && !isRowScopedItems ? [{ label: '为本票款号建立归类', icon: Plus, onClick: () => { const g = guardDialogRun(); open(classificationSpec(family, g.runner, undefined, seed)); } }] : []),
       { label: '维护商品归类', onClick: onClassify },
     ] as ReasonedAction[]} />}
     {s && <ActionBar busy={busy} actions={[

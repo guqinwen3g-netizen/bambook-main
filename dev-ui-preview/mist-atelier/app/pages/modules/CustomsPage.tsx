@@ -66,7 +66,7 @@ type CustomsStatus = FulfillmentCustoms['status'];
 type StatusFilter = 'all' | CustomsStatus;
 type FlagKey = 'awaiting' | 'unpacked' | 'packing' | 'cancelled';
 type FlagFilter = 'all' | 'attention' | 'awaiting' | 'packing';
-type CustomsDialogPerm = 'customs' | 'clear' | 'customsClear' | 'rebateWrite' | 'rebateApprove' | 'reconcile';
+type CustomsDialogPerm = 'customs' | 'customsCompany' | 'clear' | 'customsClear' | 'rebateWrite' | 'rebateRate' | 'rebateApprove' | 'reconcile';
 type CustomsEditorSpec = ModuleEditorSpec & { requiredPerm?: CustomsDialogPerm };
 const round = (value: number) => Math.round(value * 10000) / 10000;
 const isOpenShipment = (s: FulfillmentShipment) => s.state === 'preparing' || s.state === 'ready';
@@ -373,11 +373,14 @@ export function CustomsPage() {
   }, [records, customsIndex]);
   const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (recordDomainCounts.garment > 0 || recordDomainCounts.fabric === 0 ? 'garment' : 'fabric');
   const tab: Tab = hasContext ? (tabChoice==='hs'?'hs':'declarations') : tabChoice === 'lc' || tabChoice === 'hs' || !routed ? tabChoice : routed.status === 'draft' ? 'declarations' : tabChoice;
+  const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
   const hasDialogPerm = (perm?: CustomsDialogPerm) => {
     if (perm === 'customs') return can;
+    if (perm === 'customsCompany') return can && !isRowScoped;
     if (perm === 'clear') return canClear;
     if (perm === 'customsClear') return can && canClear;
     if (perm === 'rebateWrite') return canRebate;
+    if (perm === 'rebateRate') return canRebate && !isRowScoped;
     if (perm === 'rebateApprove') return canRebateApprove;
     if (perm === 'reconcile') return canReconcile;
     return can || canClear || canRebate || canRebateApprove || canReconcile;
@@ -385,8 +388,9 @@ export function CustomsPage() {
   React.useEffect(() => {
     if (saving || !dialog) return;
     if (!hasDialogPerm(dialog.requiredPerm)) closeDialog();
-    else if ((tab === 'lc' || tab === 'hs') && !can) closeDialog();
-  }, [saving, dialog, tab, can, canClear, canRebate, canRebateApprove, canReconcile]);
+    else if (tab === 'lc' && !can) closeDialog();
+    else if (tab === 'hs' && (!can || isRowScoped)) closeDialog();
+  }, [saving, dialog, tab, can, canClear, canRebate, canRebateApprove, canReconcile, isRowScoped]);
   React.useEffect(()=>{if(!saving&&(tab!=='lc'||!canReconcile))closeLcLinkDialog();},[saving,tab,canReconcile]);
   const inDomain = React.useMemo(
     () => (hasContext ? records : records.filter(c => (customsIndex.domainByCustomsId.get(c.id) ?? 'garment') === domain)),
@@ -563,7 +567,7 @@ export function CustomsPage() {
   const selectedShipment = selected ? shipmentOf(selected) : undefined;
   const selectedShipmentWritable = selectedShipment ? isShipmentWritableForCustoms(selectedShipment) : false;
   const detail = selected && state
-    ? <CustomsDetail record={selected} state={state} onAmend={kind => openDialog(amendSpec(selected, kind))} can={can && selectedShipmentWritable} canClear={canClear && selectedShipmentWritable} canInvoices={canInvoices} canTaxRead={canTaxRead} canRebate={canRebate && selectedShipmentWritable} canRebateApprove={canRebateApprove} canReconcile={canReconcile} canShipments={canShipments} locked={locked} open={openDialog} run={scopedRunner(selected)} scopeKey={scopeKey} workspaceRevision={workspace?.revision}
+    ? <CustomsDetail record={selected} state={state} onAmend={kind => openDialog(amendSpec(selected, kind))} can={can && selectedShipmentWritable} canClear={canClear && selectedShipmentWritable} canInvoices={canInvoices} canTaxRead={canTaxRead} canRebate={canRebate && selectedShipmentWritable} canRebateApprove={canRebateApprove && selectedShipmentWritable} canReconcile={canReconcile && selectedShipmentWritable} canShipments={canShipments} locked={locked} open={openDialog} run={scopedRunner(selected)} scopeKey={scopeKey} workspaceRevision={workspace?.revision}
         onBill={canVouchers ? id => go('payment-vouchers', id, { section: 'payables' }) : undefined} onReceipt={canVouchers ? id => go('payment-vouchers', id) : undefined}
         onEdit={() => openDialog(editSpec(selected))} onDeclare={() => openDialog(declareSpec(selected, selected.status === 'submitted'))} onRelease={() => { if (canClear) openDialog(releaseSpec(selected)); }}
         onAttach={added => attachFiles(root=>root.fulfillment.customs.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status==='cleared')throw new Error('报关记录已放行，请重新打开后核对附件');return {type:'fulfillment.customs.save',payload:payload(current,{fileIds})};},added)}
@@ -631,7 +635,7 @@ export function CustomsPage() {
     exportRecords(uiText('报关台账'), ['记录', '报关单号', '出运', '客户', 'HS编码', '报关行', '原产地', '成交方式', '状态', '申报日', '放行日'].map(uiText), rows.map(c => [c.code, c.declarationNo, shipmentOf(c)?.code || '', shipmentOf(c)?.customer || '', c.hsCode, c.broker, c.origin, c.tradeMode, uiText(CUSTOMS_LABEL[c.status]), c.declaredAt, c.clearedAt]));
   };
 
-  const activeDialog = dialog && (saving || (hasDialogPerm(dialog.requiredPerm) && !((tab === 'lc' || tab === 'hs') && !can))) ? dialog : null;
+  const activeDialog = dialog && (saving || (hasDialogPerm(dialog.requiredPerm) && !(tab === 'lc' && !can) && !(tab === 'hs' && (!can || isRowScoped)))) ? dialog : null;
   if(activeDialog?.sections?.length)return <ModuleEditorPage spec={activeDialog} onClose={closeDialog}/>;
   return <MistPage width="wide">
     <PageHeader description={invalidContext ? uiText('出运记录不存在') : contextShipment ? <span>{contextShipment.code} · {contextShipment.customer}</span> : undefined} eyebrow={uiText("订单履约 · 出口")} title={uiText("外贸与报关")}
@@ -668,12 +672,12 @@ export function CustomsPage() {
       {tab === 'declarations' && <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'attention', label: '需要关注' }, { value: 'awaiting', label: '离港等待放行' }, { value: 'packing', label: '装箱未完成或不符' }]} />}
     </Toolbar>
     {tab === 'rebate' && state && <div className="mist-section"><RebateDeadlinesCard state={state} today={today()} domain={hasContext ? undefined : domain} selectedId={selected?.id} scopeKey={scopeKey} onSelect={id => { const c = records.find(r => r.id === id); if (c) pick(c); }} /></div>}
-    {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate} locked={locked} open={spec => openDialog(spec, 'rebateWrite')} run={scopedRunner()} scopeKey={scopeKey} workspaceRevision={workspace?.revision} /></div>}
+    {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate && !isRowScoped} locked={locked} open={spec => openDialog(spec, 'rebateRate')} run={scopedRunner()} scopeKey={scopeKey} workspaceRevision={workspace?.revision} /></div>}
     {tab === 'lc'
       ? <>
         <LetterOfCreditLedger state={state || undefined} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={spec => openDialog(spec, 'customs')} openLink={openLcLinkDialog} run={scopedRunner()} onOrder={canOrdersView ? o => go('orders/detail', o.id, { customerId: o.customerId, section: o.type }) : undefined} onShipment={canShipments ? id => go('shipments', id) : undefined} onClearFilter={() => setQuery('')} />
       </>
-      : tab === 'hs' ? (state ? <CustomsClassificationLedger state={state} domain={domain} needle={needle} can={can} locked={locked} open={spec => openDialog(spec, 'customs')} run={scopedRunner()} onSwitchDomain={changeDomain} scopeKey={scopeKey} /> : null)
+      : tab === 'hs' ? (state ? <CustomsClassificationLedger state={state} domain={domain} needle={needle} can={can && !isRowScoped} locked={locked} open={spec => openDialog(spec, 'customs')} run={scopedRunner()} onSwitchDomain={changeDomain} scopeKey={scopeKey} /> : null)
       : <ListDetail freezeLayout={!!activeDialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? <span>{`${selected.declarationNo || selected.code} · ${shipmentOf(selected)?.customer || ''}`}</span> : uiText('报关详情')} drawerSub={selected ? <span>{`${shipmentOf(selected)?.code || ''} · ${uiText(CUSTOMS_LABEL[selected.status])}`}</span> : undefined}
           list={<Card><DataTable ariaLabel={uiText(tab === 'rebate' ? '退税资料核对' : '报关列表')} loading={loading} rows={pagedRows} rowKey={c => c.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={tab === 'rebate' ? rebateColumns : declarationColumns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
           detail={detail} />}

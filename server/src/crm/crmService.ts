@@ -24,8 +24,14 @@ import { deactivateEntityLinks, syncOpportunityReferences } from '../entities/sy
 import { syncOrganizationPrimaryContact } from '../relations/contactSync';
 import { computeNetOpenReceivables, appendCreditLimitHistory } from '../credit/creditService';
 import { writeFieldAuditDiff, writeRouteAuditLog, resolveAuditActorId } from '../audit/routeAudit';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 import { todayLocalKey, localDateKey } from '../shared/localDate';
 import { isCalendarDay } from '../shared/mistBusinessClock';
+
+const auditCompanyField = () => {
+  const cid = currentCompanyId();
+  return typeof cid === 'string' && cid.trim() ? { companyId: cid.trim() } : {};
+};
 
 
 // ────────────────────────────────────────────────────────────────
@@ -313,12 +319,14 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'create_contact',
           targetType: 'Contact',
           targetId: row.id,
           detail: {
             source: 'api:crm',
             after: { relationId, name: input.name, isPrimary: row.isPrimary },
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -585,12 +593,14 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'set_credit_limit',
           targetType: 'CreditLimit',
           targetId: clId,
           detail: {
             source: 'api:crm',
             after: { relationId, totalLimit: input.totalLimit, usedAmount },
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -711,6 +721,7 @@ export function createCrmService(prisma: PrismaClient) {
           data: {
             id: generateId('alog'),
             actorId: auditActorId,
+            ...auditCompanyField(),
             action: 'update_credit_limit_status',
             targetType: 'CreditLimit',
             targetId: id,
@@ -718,6 +729,7 @@ export function createCrmService(prisma: PrismaClient) {
               source: 'api:crm',
               before: existing ? { status: existing.status } : null,
               after: { status },
+              ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
               ...(auditNote ? { note: auditNote } : {}),
             } as any,
             ip: null,
@@ -787,12 +799,14 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'create_follow_up',
           targetType: 'FollowUpRecord',
           targetId: fuId,
           detail: {
             source: 'api:crm',
             after: { relationId, type: input.type, followUpAt: input.followUpAt },
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -909,12 +923,14 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'update_follow_up',
           targetType: 'FollowUpRecord',
           targetId: id,
           detail: {
             source: 'api:crm',
             after: patchData,
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -954,12 +970,14 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'delete_follow_up',
           targetType: 'FollowUpRecord',
           targetId: id,
           detail: {
             source: 'api:crm',
             before: { relationId: existing.relationId, type: existing.type },
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -1060,12 +1078,14 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'create_opportunity',
           targetType: 'Opportunity',
           targetId: oppId,
           detail: {
             source: 'api:crm',
             after: { relationId, title: input.title, amount: input.amount, stage },
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -1174,6 +1194,7 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'update_opportunity',
           targetType: 'Opportunity',
           targetId: id,
@@ -1181,6 +1202,7 @@ export function createCrmService(prisma: PrismaClient) {
             source: 'api:crm',
             before: { title: existing.title, amount: existing.amount, probability: existing.probability, orderId: existing.orderId },
             after: patchData,
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -1252,6 +1274,7 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'transition_opportunity_stage',
           targetType: 'Opportunity',
           targetId: id,
@@ -1259,6 +1282,7 @@ export function createCrmService(prisma: PrismaClient) {
             source: 'api:crm',
             before: { stage: fromStage },
             after: { stage: toStage },
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -1327,12 +1351,14 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'delete_opportunity',
           targetType: 'Opportunity',
           targetId: id,
           detail: {
             source: 'api:crm',
             before: { relationId: existing.relationId, title: existing.title, stage: existing.stage },
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -1462,12 +1488,14 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'assign_customer_tier',
           targetType: 'CustomerTier',
           targetId: tierId,
           detail: {
             source: 'api:crm',
             after: { relationId, level },
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -1538,12 +1566,14 @@ export function createCrmService(prisma: PrismaClient) {
         data: {
           id: generateId('alog'),
           actorId: auditActorId,
+          ...auditCompanyField(),
           action: 'delete_customer_tier',
           targetType: 'CustomerTier',
           targetId: id,
           detail: {
             source: 'api:crm',
             before: { relationId: existing.relationId, level: existing.level },
+            ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,

@@ -524,7 +524,7 @@ describe('Wave BG2: CRM hidden links, supplier privacy decoupling, trial approva
     if (prod) expect(sendWhKeys).toContain(`k:productions/i:${prod.id}`);
 
     // Malformed lines in shipments.save must not throw in shipmentReadKeys
-    expect(shipmentReadKeys(state, { type: 'fulfillment.shipments.save', payload: { lines: [null] } } as any)).toEqual([['k:platform', 'k:risks']]);
+    expect(shipmentReadKeys(state, { type: 'fulfillment.shipments.save', payload: { lines: [null] } } as any)).toEqual([['k:market', 'k:relations'], ['k:fulfillment', 'k:warehouses'], ['k:platform', 'k:risks']]);
     const shp = state.fulfillment.shipments[0];
     state.invoices.push({ id: 'inv-dom-bg-a3', code: 'DVI-BG-A3', orderId: 'other-order', domesticShipmentId: shp.id, customer: '客户', currency: 'CNY', amount: 100, open: 100, due: '2026-12-31', issuedAt: '2026-12-29' } as any);
     const saveShpKeys = shipmentReadKeys(state, { type: 'fulfillment.shipments.save', payload: { id: shp.id, shippingPlanId: 'sp-explicit', lines: [] } } as any).map(k => k.join('/'));

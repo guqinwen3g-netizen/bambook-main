@@ -110,6 +110,7 @@ function saveRequest(state: MistState, input: Extract<GarmentTrimTaskCommand, { 
     if (isServiceSupplier(supplier)) throw new MistCommandError('PRECONDITION', '服务商不能作为生产供应商');
   } else {
     const blocked = productionSupplierUnavailableReason(supplier, supplierBusinessDay(ctx.now))
+      || ((state.market.relations || []).some(r => r.supplierId === supplier.id && r.status === 'archived') ? '供应商关系档案已归档，请先恢复后再关联' : undefined)
       || relationHoldReason(state, { supplierId: supplier.id });
     if (blocked) throw new MistCommandError('PRECONDITION', blocked);
   }

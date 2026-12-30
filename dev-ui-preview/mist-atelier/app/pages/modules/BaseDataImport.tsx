@@ -355,7 +355,9 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
     importLockRef.current = null;
   }, workspace.getLiveRevision);
   const [parsing, setParsing] = React.useState(false);
-  const canImport = !session || session.hasPermission(mistImportPermission(kind));
+  const isRowScoped = Array.isArray(workspace.workspace?.access?.manageableCustomerIds);
+  const isOpeningKind = kind === 'openingReceivable' || kind === 'openingPayable';
+  const canImport = (!session || session.hasPermission(mistImportPermission(kind))) && !(isOpeningKind && isRowScoped);
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canAdminRelations = !session || session.hasPermission('relations:admin');
   const canAdminRisk = !session || session.hasPermission('risk:admin');
@@ -516,6 +518,22 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       }
     }
     if (kind === 'customer') {
+      if (isRowScoped) {
+        const manageable = new Set(workspace.workspace?.access?.manageableCustomerIds ?? []);
+        const existingByCode = new Map(
+          (workspace.state?.customers ?? [])
+            .filter(c => typeof c.code === 'string' && c.code.trim())
+            .map(c => [c.code.trim().toLowerCase(), c.id]),
+        );
+        if (parsed.rows.some(row => {
+          const code = (row.code || '').trim().toLowerCase();
+          if (!code) return false;
+          const existingId = existingByCode.get(code);
+          return Boolean(existingId && !manageable.has(existingId));
+        })) {
+          return uiText('表格包含当前业务范围外的既有客户编码，不能通过批量导入修改');
+        }
+      }
       if (!canAdminRelations && parsed.rows.some(row => Boolean((row.grade || '').trim()))) {
         return uiText('表格包含客户等级，当前账号缺少客户管理权限');
       }
@@ -527,7 +545,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       }
     }
     return '';
-  }, [kind, parsed, canReadSuppliers, canWriteProductCost, canAdminRelations, canAdminRisk]);
+  }, [kind, parsed, isRowScoped, workspace.workspace?.access?.manageableCustomerIds, workspace.state?.customers, canReadSuppliers, canWriteProductCost, canAdminRelations, canAdminRisk]);
   const blocked = !canImport
     ? uiText('当前账号没有批量导入权限')
     : parsing

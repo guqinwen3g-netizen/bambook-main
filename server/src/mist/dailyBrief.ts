@@ -379,7 +379,8 @@ export function buildDailyBriefFacts(
     });
   };
 
-  const customerNameById = new Map((state.customers ?? []).map(c => [c.id, c.name]));
+  const canReadRelations = hasScope(actor, 'relations:read');
+  const customerNameById = canReadRelations ? new Map((state.customers ?? []).map(c => [c.id, c.name])) : new Map<string, string>();
 
   const isActionableApproval = (
     requesterId: string | undefined,
@@ -417,6 +418,8 @@ export function buildDailyBriefFacts(
   const canReadAftersales = hasScope(actor, 'aftersales:read');
   const canReadRisk = hasScope(actor, 'risk:read');
   const canReadInvoices = hasScope(actor, 'invoices:read');
+  const canReadVouchers = hasScope(actor, 'vouchers:read');
+  const canReadTaxBase = hasScope(actor, 'sensitive:tax_base');
   const canReadTax = hasScope(actor, 'tax:read');
   const canReadEmails = hasScope(actor, 'emails:read');
 
@@ -499,7 +502,7 @@ export function buildDailyBriefFacts(
       }
     }
   }
-  const pendingPayments = canReadInvoices ? (state.payables?.requests ?? []).filter(r => r.state === 'pending') : [];
+  const pendingPayments = (canReadInvoices && canReadVouchers) ? (state.payables?.requests ?? []).filter(r => r.state === 'pending') : [];
   const pendingPurchases = canReadProcurement
     ? (state.fulfillment?.purchases ?? []).filter(
         p => p.state === 'pending' || (Array.isArray(p.amendments) && p.amendments.some(a => a.state === 'pending')),
@@ -695,7 +698,16 @@ export function buildDailyBriefFacts(
       { view: 'payment-vouchers', id: first.id },
     );
   }
-  const unmatchedReceipts = canReadInvoices ? (state.receipts ?? []).filter(r => typeof r.remaining === 'number' && Number.isFinite(r.remaining) && r.remaining > 0) : [];
+  const rebateReceiptIds = canReadTaxBase
+    ? new Set<string>()
+    : new Set(
+        (state.exportRebate?.claims ?? [])
+          .flatMap(claim => (claim.receipts ?? []).filter(rec => !rec.reversed).map(rec => rec.receiptId))
+          .filter((rid): rid is string => typeof rid === 'string' && Boolean(rid)),
+      );
+  const unmatchedReceipts = (canReadInvoices && canReadVouchers)
+    ? (state.receipts ?? []).filter(r => !rebateReceiptIds.has(r.id) && typeof r.remaining === 'number' && Number.isFinite(r.remaining) && r.remaining > 0)
+    : [];
   const canReadReceiptAmount =
     (hasScope(actor, 'invoices:read') && (hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write') || hasScope(actor, 'invoices:reconcile')))
     || hasScope(actor, 'reports:admin');

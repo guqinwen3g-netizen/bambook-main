@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { canonicalClaimJson } from '../claims/claimApprovalFact';
+import { SYSTEM_AUDIT_ACTOR } from '../audit/routeAudit';
 
 export function hashMoqBasis(basis: unknown): string {
   return createHash('sha256').update(canonicalClaimJson(basis)).digest('hex');
@@ -80,7 +81,7 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
       if(options?.plannedReference){if(cr.status!=='Approved'||canonicalClaimJson(ref)!==canonicalClaimJson(options.plannedReference))continue;}else if(cr.status!=='Applied')continue;
     }
     const audits = await db.auditLog.findMany({ where: { targetType: 'ApprovalRequest', targetId: approval.id } });
-    const decisions = audits.filter((audit: any) => { const fact = audit.detail?.approvalDecisionFact; return audit.actorId === actorId && fact?.schemaVersion === 1 && fact.decisionActorId === actorId && fact.status === 'approved' && fact.actionType === approval.actionType && fact.targetType === targetType && fact.targetId === targetId && fact.decidedAt === approval.decidedAt.toISOString() && fact.contentFingerprint === fingerprint; });
+    const decisions = audits.filter((audit: any) => { const fact = audit.detail?.approvalDecisionFact; const actorMatches = audit.actorId === actorId || (audit.actorId === SYSTEM_AUDIT_ACTOR && audit.detail?.unknownActorClaim === actorId); return actorMatches && fact?.schemaVersion === 1 && fact.decisionActorId === actorId && fact.status === 'approved' && fact.actionType === approval.actionType && fact.targetType === targetType && fact.targetId === targetId && fact.decidedAt === approval.decidedAt.toISOString() && fact.contentFingerprint === fingerprint; });
     if (decisions.length !== 1) continue;
     if (approval.bossFinalBypassBy) {
       const { legacyAgentRoleForId } = await import('../auth/permissionService');

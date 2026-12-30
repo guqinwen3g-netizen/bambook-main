@@ -32,7 +32,7 @@ export function QuoteMarginFloorPanel() {
   const w = useMistWorkspace(), session = useMistSession(), toast = useToast();
   const floors: QuoteMarginFloor[] = ((w.state as (typeof w.state & { market?: MarketState }) | null)?.market?.marginFloors) || [];
   const today = marketBusinessDate(businessNow());
-  const canAdmin = session.hasPermission('pricing:admin');
+  const canAdmin = session.hasPermission('pricing:admin') && !Array.isArray(w.workspace?.access?.manageableCustomerIds);
   const canAdminRef = React.useRef(canAdmin);
   canAdminRef.current = canAdmin;
   const [input, setInput] = React.useState<MarginFloorInput>(() => emptyMarginFloorInput(today));

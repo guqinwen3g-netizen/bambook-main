@@ -143,6 +143,7 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
       throw new MistCommandError('FORBIDDEN', '导入期初应付需要供应商查看权限', 403);
     }
     const root = state as MistState & { payables?: ReturnType<typeof createPayablesState>; market?: { suppliers: Array<{ id: string; code: string; name: string }> } };
+    const hadPayables = Boolean(root.payables);
     root.payables = root.payables || createPayablesState();
     const bills = root.payables.bills, suppliers = root.market?.suppliers || [], created: string[] = [];
     const importPayableRow = (row: MistImportRow) => {
@@ -181,6 +182,7 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
     } catch (err) {
       bills.length = prevBillsLen;
       if (state.events.length > prevEventsLen) state.events.splice(0, state.events.length - prevEventsLen);
+      if (!hadPayables) delete root.payables;
       throw err;
     }
   }

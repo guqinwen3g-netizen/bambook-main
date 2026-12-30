@@ -4,6 +4,7 @@ import type { PrismaClient, Prisma } from '@prisma/client';
 import { createAuthService } from '../auth/service';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
+import { resolveAuditActorId } from '../audit/routeAudit';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { DEFAULT_LIST_TAKE, MAX_LIST_TAKE, parseListPagination, slicePaginatedRows } from '../shared/pagination';
 
@@ -62,7 +63,8 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
         if (before.version !== version) return null;
         const value = { plan: plan.trim(), seatLimit };
         const row = await tx.systemConfig.upsert({ where: { id: CONFIG_ID }, create: { id: CONFIG_ID, scope: 'platform', key: 'company-defaults', group: 'provisioning', label: '公司开户默认设置', valueType: 'json', value, updatedAt: BigInt(Date.now()), updatedBy: actor.userId }, update: { value, version: { increment: 1 }, updatedAt: BigInt(Date.now()), updatedBy: actor.userId } });
-        await tx.auditLog.create({ data: { id: randomUUID(), actorId: actor.userId, action: 'platform.settings.update', targetType: 'SystemConfig', targetId: CONFIG_ID, detail: { before, after: value } } });
+        const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actor.userId);
+        await tx.auditLog.create({ data: { id: randomUUID(), actorId: auditActorId, action: 'platform.settings.update', targetType: 'SystemConfig', targetId: CONFIG_ID, detail: { before, after: value, ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}) } } });
         return { ...value, version: row.version };
       });
       if (result === 'forbidden') { res.status(403).json({ ok: false, message: '当前平台账号已停用或失效，请重新登录。' }); return; }
@@ -104,7 +106,8 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
         if (!await isActivePlatformAdminInTx(tx, actor.userId)) return 'forbidden' as const;
         if (await tx.userAccount.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } })) return null;
         const row = await tx.userAccount.create({ data: { id: 'platform_' + randomUUID(), displayName, email, passwordHash, platformRole: 'platform_admin', status: 'active', metadata: { forceChangePassword: true } }, select: { id: true, displayName: true, email: true, status: true, lastLoginAt: true } });
-        await tx.auditLog.create({ data: { id: randomUUID(), actorId: actor.userId, action: 'platform.staff.create', targetType: 'UserAccount', targetId: row.id, detail: { displayName, email } } });
+        const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actor.userId);
+        await tx.auditLog.create({ data: { id: randomUUID(), actorId: auditActorId, action: 'platform.staff.create', targetType: 'UserAccount', targetId: row.id, detail: { displayName, email, ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}) } } });
         return row;
       });
       if (staff === 'forbidden') { res.status(403).json({ ok: false, message: '当前平台账号已停用或失效，请重新登录。' }); return; }
@@ -151,7 +154,8 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
         if (!account) return 'missing';
         if (status !== 'active' && await tx.userAccount.count({ where: { ...where, status: 'active' } }) <= 1) return 'last';
         await tx.userAccount.update({ where: { id: account.id }, data: account.status === status ? { status } : { status, metadata: revokeAllSessions(account.metadata) as any } });
-        await tx.auditLog.create({ data: { id: randomUUID(), actorId: actor.userId, action: 'platform.staff.update', targetType: 'UserAccount', targetId: account.id, detail: { before: account.status, after: status } } });
+        const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actor.userId);
+        await tx.auditLog.create({ data: { id: randomUUID(), actorId: auditActorId, action: 'platform.staff.update', targetType: 'UserAccount', targetId: account.id, detail: { before: account.status, after: status, ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}) } } });
         return 'ok';
       });
       if (result === 'forbidden') { res.status(403).json({ ok: false, message: '当前平台账号已停用或失效，请重新登录。' }); return; }

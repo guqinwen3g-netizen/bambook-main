@@ -46,7 +46,7 @@ import { deliveryContractId, materialDeliveryRows } from '../shared/mistInternal
 import { readFileTextWindow } from './agentFileWindow';
 import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, canReadFabricCost, maskCommandOutputResult, maskCommandOutputText, projectReviewTask, projectReviewEscalation, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, canReadQuotationCost, canReadProcurementPrice, canReadSupplierBank, collectCompanyBankMaskHints, maskSupplierBankTextWithHints, maskSharedMailProseForActor, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, type FabricCostCalcInput } from '../shared/mistFabricCosting';
-import { maskFabricCostCalcResult } from './agentRead';
+import { maskFabricCostCalcResult, MAX_AGENT_QUERY_OFFSET } from './agentRead';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
 import { payablesCommandPermissions, financialDisposalViews, effectivePaymentRequestReviewers, type PaymentTierAuthority } from '../shared/mistPayables';
 import { MIST_FINANCE_SCOPES } from '../shared/mistFinancePermissions';
@@ -452,8 +452,29 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) return [];
   const p = command.payload as Record<string, any>;
   if (command.type === 'fulfillment.claimInventory.warehouse.save') {
-    const keys: string[][] = [['k:fulfillment', 'k:warehouses'], ['k:market', 'k:relations']];
-    if (typeof p.id === 'string' && p.id) keys.push(['k:fulfillment', 'k:warehouses', 'i:' + p.id]);
+    const keys: string[][] = [
+      ['k:fulfillment', 'k:warehouses'],
+      ['k:market', 'k:relations'],
+      ['k:fulfillment', 'k:stock'],
+      ['k:fulfillment', 'k:stockMovements'],
+      ['k:fulfillment', 'k:stockTransfers'],
+      ['k:fulfillment', 'k:stockCounts'],
+      ['k:fulfillment', 'k:shipments'],
+      ['k:fulfillment', 'k:sampleMovements'],
+    ];
+    const wid = typeof p.id === 'string' && p.id ? p.id : '';
+    const oldWh = wid ? (state.fulfillment?.warehouses || []).find(w => w.id === wid) : undefined;
+    if (wid) {
+      keys.push(
+        ['k:fulfillment', 'k:warehouses', 'i:' + wid],
+        ['k:fulfillment', 'k:returnReceipts'],
+        ['k:fulfillment', 'k:receivedRecords'],
+        ['k:fulfillment', 'k:purchases'],
+        ['k:fulfillment', 'k:receipts'],
+        ['k:platform', 'k:claimGoods'],
+      );
+    }
+    if (oldWh?.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + oldWh.supplierId]);
     if (typeof p.supplierId === 'string' && p.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + p.supplierId]);
     return keys;
   }
@@ -2027,15 +2048,24 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     const count = (state.fulfillment?.stockCounts || []).find(c => c.id === cid);
     const keys: string[][] = cid ? [['k:fulfillment', 'k:stockCounts', 'i:' + cid]] : [];
     if (count) {
+      if (count.warehouseId) keys.push(['k:fulfillment', 'k:warehouses', 'i:' + count.warehouseId]);
       const stockIds = new Set(count.lines.map(l => l.stockId).filter(Boolean));
       for (const sid of stockIds) {
         keys.push(['k:fulfillment', 'k:stock', 'i:' + sid]);
         const st = (state.fulfillment?.stock || []).find(x => x.id === sid);
         if (st?.receiptId) keys.push(['k:fulfillment', 'k:receipts', 'i:' + st.receiptId]);
       }
+      for (const tr of state.fulfillment?.stockTransfers || []) {
+        if (stockIds.has(tr.stockId)) keys.push(['k:fulfillment', 'k:stockTransfers', 'i:' + tr.id]);
+      }
       for (const qt of state.fulfillment?.qcTasks || []) {
         if (qt.kind === 'incoming' && qt.incoming?.stockId && stockIds.has(qt.incoming.stockId)) {
           keys.push(['k:fulfillment', 'k:qcTasks', 'i:' + qt.id]);
+        }
+      }
+      for (const sh of state.fulfillment?.shipments || []) {
+        if ((sh.warehouseIssues || []).some(w => stockIds.has(w.stockId)) || (sh.lines || []).some(l => (l.sources || []).some(src => src.kind === 'warehouse' && stockIds.has(src.stockId)))) {
+          keys.push(['k:fulfillment', 'k:shipments', 'i:' + sh.id]);
         }
       }
     }
@@ -4847,7 +4877,7 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     ];
   }
   if (command.type === 'team.nudge') {
-    const keys: string[][] = [['k:tasks']];
+    const keys: string[][] = [['k:tasks'], ['k:members']];
     const kind = typeof p.kind === 'string' ? p.kind : '';
     const tid = typeof p.targetId === 'string' && p.targetId ? p.targetId : (typeof p.id === 'string' && p.id ? p.id : '');
     const target = p.target && typeof p.target === 'object' && !Array.isArray(p.target) ? (p.target as { view?: unknown; id?: unknown }) : null;
@@ -5002,9 +5032,17 @@ export function shipmentReadKeys(state:MistState,command:MistCommand|undefined):
     return !!src&&((src.orderId&&orderIds.has(src.orderId))||(src.lineId&&sameOrderLineIds.has(src.lineId))||(src.productionId&&branchIds.has(src.productionId))||(src.purchaseId&&purchaseIds.has(src.purchaseId)));
   });
   const qcTaskIds=new Set(qcTasks.map(qt=>qt.id));
+  const fileIds = Array.isArray(command.payload.fileIds)
+    ? command.payload.fileIds.filter((fid): fid is string => typeof fid === 'string' && Boolean(fid))
+    : [];
   return[
+    ['k:market','k:relations'],
+    ['k:fulfillment','k:warehouses'],
+    ...fileIds.map(fid=>['k:files','i:'+fid]),
     ...[...orderIds].map(id=>['k:orders','i:'+id]),...[...sameOrderLineIds].map(id=>['k:orderLines','i:'+id]),...[...branchIds].map(id=>['k:productions','i:'+id]),
     ...[...purchaseIds].map(id=>['k:fulfillment','k:purchases','i:'+id]),...[...stockIds].map(id=>['k:fulfillment','k:stock','i:'+id]),
+    ...(stockIds.size?(state.fulfillment.stockTransfers||[]).filter(tr=>stockIds.has(tr.stockId)).map(tr=>['k:fulfillment','k:stockTransfers','i:'+tr.id]):[]),
+    ...(stockIds.size?(state.fulfillment.stockCounts||[]).filter(cnt=>(cnt.lines||[]).some(l=>stockIds.has(l.stockId))).map(cnt=>['k:fulfillment','k:stockCounts','i:'+cnt.id]):[]),
     ...(state.fulfillment.receipts||[]).filter(r=>purchaseIds.has(r.purchaseId)).map(r=>['k:fulfillment','k:receipts','i:'+r.id]),
     ...qcTasks.map(qt=>['k:fulfillment','k:qcTasks','i:'+qt.id]),
     ...(state.fulfillment.qcReports||[]).filter(qr=>qcTaskIds.has(qr.taskId)).map(qr=>['k:fulfillment','k:qcReports','i:'+qr.id]),
@@ -7431,7 +7469,7 @@ export class MistRepository {
     const integer=(value:unknown,fallback:number,min:number,max:number)=>{if(value===undefined)return fallback;if((typeof value!=='string'&&typeof value!=='number')||!/^\d+$/.test(String(value))||Number(value)<min||Number(value)>max)fail('INVALID_INPUT','明细翻页参数无效',400);return Number(value);};
     if(input.includeCommand!==undefined&&![true,false,'true','false'].includes(input.includeCommand as any))fail('INVALID_INPUT','查询参数无效',400);
     const visible=this.accessView(row, actor, scopeOf(row)).state;
-    return projectAgentAudit(audit!,{actor,current:row.state,visible,project:s=>this.accessView(row,actor,scopeOf(row),s).state,permission:c=>this.contract.mistCommandPermission(c),unrestricted:!scopeOf(row),offset:integer(input.offset,0,0,1000000),limit:integer(input.limit,25,1,50),includeCommand:input.includeCommand===true||input.includeCommand==='true'});
+    return projectAgentAudit(audit!,{actor,current:row.state,visible,project:s=>this.accessView(row,actor,scopeOf(row),s).state,permission:c=>this.contract.mistCommandPermission(c),unrestricted:!scopeOf(row),offset:integer(input.offset,0,0,MAX_AGENT_QUERY_OFFSET),limit:integer(input.limit,25,1,50),includeCommand:input.includeCommand===true||input.includeCommand==='true'});
   });}
   async execute(prior: TokenPayload, workspaceId: string, input: MistCommandRequest) {
     if (!input.command || typeof input.command.type !== 'string' || !input.command.payload || typeof input.command.payload !== 'object' || Array.isArray(input.command.payload)) fail('INVALID_COMMAND', '业务命令格式无效', 400);

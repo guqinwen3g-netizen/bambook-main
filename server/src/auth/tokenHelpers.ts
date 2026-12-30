@@ -98,29 +98,34 @@ export async function loadUserWithRoles(prisma: PrismaClient, userId: string) {
   });
 }
 
+const normalizeOptCompanyId = (companyId?: string | null): string | null | undefined =>
+  companyId === undefined ? undefined : (typeof companyId === 'string' && companyId.trim() ? companyId.trim() : null);
+
 /** Project department metadata from the same company as the loaded role grant. */
 export function companyScopedUser(user: any, companyId?: string | null) {
-  if (companyId === null) {
+  const cid = normalizeOptCompanyId(companyId);
+  if (cid === null) {
     const legacyRoles = (user.roles || []).filter((r: any) => (r.role?.companyId ?? null) === null);
     if (!legacyRoles.length) return { ...user, roles: [], primaryDepartment: null, primaryDeptId: null };
     return { ...user, roles: legacyRoles };
   }
-  if (!companyId) return user;
-  const roles = (user.roles || []).filter((r: any) => r.role?.companyId === companyId);
-  const department = roles.find((r: any) => r.department?.companyId === companyId)?.department
-    ?? (user.primaryDepartment?.companyId === companyId ? user.primaryDepartment : null);
+  if (!cid) return user;
+  const roles = (user.roles || []).filter((r: any) => r.role?.companyId === cid);
+  const department = roles.find((r: any) => r.department?.companyId === cid)?.department
+    ?? (user.primaryDepartment?.companyId === cid ? user.primaryDepartment : null);
   return { ...user, roles, primaryDepartment: department, primaryDeptId: department?.id ?? null };
 }
 
 /** Compatibility projection only; it cannot certify a current DB grant load. */
 export function buildAuthTokenPayload(user: any, companyId?: string | null): TokenPayload {
-  // 指定公司时只取该公司的角色；显式传入 null 时仅匹配未归属公司的旧单库角色（严禁泄露任何真实公司 UUID 角色）。
+  // 指定公司时只取该公司的角色；显式传入 null/空白串时仅匹配未归属公司的旧单库角色（严禁泄露任何真实公司 UUID 角色）。
   // 未指定公司（undefined，历史会话 / 兼容投影）保持原行为。
-  const scopedUser = companyScopedUser(user, companyId);
-  const scopedRoles = companyId === null
+  const cid = normalizeOptCompanyId(companyId);
+  const scopedUser = companyScopedUser(user, cid);
+  const scopedRoles = cid === null
     ? (user.roles || []).filter((ur: any) => (ur.role?.companyId ?? null) === null)
-    : companyId
-      ? (user.roles || []).filter((ur: any) => (ur.role?.companyId ?? null) === companyId)
+    : cid
+      ? (user.roles || []).filter((ur: any) => (ur.role?.companyId ?? null) === cid)
       : (user.roles || []);
   const { legacy: roles, newRoleIds } = userRolesToLegacyAgentRoles(
     scopedRoles.map((ur: any) => ({ roleId: ur.roleId, role: ur.role })),
@@ -131,13 +136,13 @@ export function buildAuthTokenPayload(user: any, companyId?: string | null): Tok
   return {
     userId: user.id,
     ...(typeof user.metadata?.credentialVersion === 'string' ? {credentialVersion:user.metadata.credentialVersion} : {}),
-    ...(companyId ? { companyId } : {}),
+    ...(cid ? { companyId: cid } : {}),
     displayName: user.displayName,
     roles,
     roleIds: newRoleIds,
     permissions,
     ...(isDepartmentHead ? { isDepartmentHead: true } : {}),
-    departmentIds: companyId === null && scopedRoles.length === 0 ? [] : (departmentIds.length ? departmentIds : [scopedUser.primaryDeptId || 'company']),
+    departmentIds: cid === null && scopedRoles.length === 0 ? [] : (departmentIds.length ? departmentIds : [scopedUser.primaryDeptId || 'company']),
   };
 }
 
@@ -148,11 +153,12 @@ export function buildAuthTokenPayload(user: any, companyId?: string | null): Tok
  */
 export async function buildLoadedAuthTokenPayload(prisma: PrismaClient, user: any, companyId?: string | null, platformCompany?: PlatformCompanyContext): Promise<TokenPayload> {
   if (user.status !== 'active' || user.deletedAt != null) throw new Error('AUTHORIZATION_ACCOUNT_INACTIVE');
+  const normalizedCompanyId = normalizeOptCompanyId(companyId);
   // 请求里的“平台人员进入公司”上下文只属于平台人员本人；重载其他账号（如审批候选人）时按普通成员计算。
   const contextSupport = user.platformRole === 'platform_admin' ? currentPlatformCompanyContext() : undefined;
-  const activeSupport = platformCompany ?? (companyId === undefined || companyId === contextSupport?.companyId ? contextSupport : undefined);
+  const activeSupport = platformCompany ?? (normalizedCompanyId === undefined || normalizedCompanyId === contextSupport?.companyId ? contextSupport : undefined);
   if (activeSupport) {
-    const acting = await platformCompanyUser(prisma, user, activeSupport, companyId === undefined ? activeSupport.companyId : companyId);
+    const acting = await platformCompanyUser(prisma, user, activeSupport, normalizedCompanyId === undefined ? activeSupport.companyId : normalizedCompanyId);
     const payload = buildAuthTokenPayload(acting, activeSupport.companyId);
     return { ...payload, platformCompany: activeSupport, ...departmentAuthorization(acting, payload.roleIds || [], payload.permissions, activeSupport.companyId), authorizationLoaded: true };
   }
@@ -160,7 +166,7 @@ export async function buildLoadedAuthTokenPayload(prisma: PrismaClient, user: an
     throw new Error('AUTHORIZATION_ROLE_TREE_NOT_LOADED');
   }
   // 未显式指定公司时沿用请求级会话公司，避免各处重载把别家公司的角色也算进来。
-  const scopedCompany = companyId !== undefined ? companyId : currentCompanyId();
+  const scopedCompany = normalizedCompanyId !== undefined ? normalizedCompanyId : normalizeOptCompanyId(currentCompanyId());
   await validateCompanySession(prisma, user, scopedCompany);
   const payload = buildAuthTokenPayload(!scopedCompany && user.platformRole === 'platform_admin' ? { ...user, roles: [], primaryDepartment: null, primaryDeptId: null } : user, scopedCompany);
   user = companyScopedUser(user, scopedCompany);
