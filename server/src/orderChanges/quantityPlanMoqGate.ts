@@ -7,6 +7,7 @@ import { isValidSnapshot, createMoqResolutionService } from '../moq/moqResolutio
 import { createMoqValidationService } from '../moq/moqValidationService';
 import { loadUserWithRoles, buildLoadedAuthTokenPayload } from '../auth/tokenHelpers';
 import { currentCompanyId } from '../auth/requestCompanyContext';
+import { resolveAuditActorId, SYSTEM_AUDIT_ACTOR } from '../audit/routeAudit';
 import { canonicalQuantityPlan, lockAndValidateQuantityPlan, quantityPlanApprovalHash, quantityPlanCommercialFacts, validateProposedQuantityPlanMoney } from './orderLineQuantityPlan';
 
 export function quantityApprovalFingerprint(payload:any):string {const {contentFingerprint,...facts}=payload;return hashMoqBasis(facts);}
@@ -72,14 +73,15 @@ export async function requireProposedPlanMoq(tx:any,cr:any,validated:any,approva
  const pending=await tx.approvalRequest.findFirst({where:{requesterId:cr.requesterId,targetType:'Order',targetId:cr.orderId,actionType:'order:moq-exemption',status:'pending'},orderBy:{createdAt:'desc'}});
  if(pending){if(canonicalClaimJson(pending.payload)!==canonicalClaimJson(payload))return {approvalRequestId:pending.id,message:'原 MOQ 未决审批依据不同，请先处理原审批，再申请当前数量计划豁免'};return {approvalRequestId:pending.id,message:'数量变更后低于 MOQ，请先批准该数量计划的 MOQ 豁免'};}
  const approval=await approvalCreateService.createBusinessApproval({client:tx,requesterId:cr.requesterId,targetType:'Order',targetId:cr.orderId,actionType:'order:moq-exemption',risk:'high',...(companyId!==undefined?{companyId}:{}),payload});
- await tx.auditLog.create({data:{id:`audit_${randomUUID()}`,actorId:validated.actor.userId,action:'request_quantity_plan_moq_exemption',targetType:'ApprovalRequest',targetId:approval.id,detail:{source:'service:order-change:quantity-moq',plannedQuantityMoqRequestFact:{schemaVersion:1,changeRequestId:cr.id,orderId:cr.orderId,requesterId:cr.requesterId,creationActorId:validated.actor.userId,lineQuantityPlanHash:validated.hash,originalMoqBasisHash:original.basisHash,proposedMoqBasisHash:proposed.basisHash,contentFingerprint:payload.contentFingerprint,authority:{scope:'order:change_request:apply',signedCeiling:validated.actor.permissionCeiling??null,storedPermissions:validated.actor.permissions??[]}}},operationType:'create'}});
+ const {actorId:auditActorId,unknownClaim}=await resolveAuditActorId(tx,validated.actor.userId);
+ await tx.auditLog.create({data:{id:`audit_${randomUUID()}`,actorId:auditActorId,action:'request_quantity_plan_moq_exemption',targetType:'ApprovalRequest',targetId:approval.id,detail:{source:'service:order-change:quantity-moq',...(unknownClaim?{unknownActorClaim:unknownClaim}:{}),plannedQuantityMoqRequestFact:{schemaVersion:1,changeRequestId:cr.id,orderId:cr.orderId,requesterId:cr.requesterId,creationActorId:validated.actor.userId,lineQuantityPlanHash:validated.hash,originalMoqBasisHash:original.basisHash,proposedMoqBasisHash:proposed.basisHash,contentFingerprint:payload.contentFingerprint,authority:{scope:'order:change_request:apply',signedCeiling:validated.actor.permissionCeiling??null,storedPermissions:validated.actor.permissions??[]}}},operationType:'create'}});
  return {approvalRequestId:approval.id,message:'数量变更后低于 MOQ，已创建对应计划的 MOQ 豁免审批，数量尚未生效'};
 }
 /** Real approval kernel validates future facts without changing stored business quantity. */
 export async function assertPlannedMoqRequestFact(tx:any,approval:any,cr:any){
  const payload=approval.payload,ref=payload.plannedQuantityChange;
  const rows=await tx.auditLog.findMany({where:{targetType:'ApprovalRequest',targetId:approval.id}});
- const facts=rows.filter((a:any)=>{const fact=a.detail?.plannedQuantityMoqRequestFact;return a.action==='request_quantity_plan_moq_exemption'&&a.detail?.source==='service:order-change:quantity-moq'&&fact?.schemaVersion===1&&a.actorId===fact.creationActorId&&fact.authority?.scope==='order:change_request:apply'&&fact.changeRequestId===cr.id&&fact.orderId===cr.orderId&&fact.requesterId===cr.requesterId&&fact.lineQuantityPlanHash===ref.lineQuantityPlanHash&&fact.originalMoqBasisHash===ref.originalMoqBasisHash&&fact.proposedMoqBasisHash===payload.moqBasisHash&&fact.contentFingerprint===payload.contentFingerprint;});
+ const facts=rows.filter((a:any)=>{const fact=a.detail?.plannedQuantityMoqRequestFact;const actorMatches=a.actorId===fact?.creationActorId||(a.actorId===SYSTEM_AUDIT_ACTOR&&a.detail?.unknownActorClaim===fact?.creationActorId);return a.action==='request_quantity_plan_moq_exemption'&&a.detail?.source==='service:order-change:quantity-moq'&&fact?.schemaVersion===1&&actorMatches&&fact.authority?.scope==='order:change_request:apply'&&fact.changeRequestId===cr.id&&fact.orderId===cr.orderId&&fact.requesterId===cr.requesterId&&fact.lineQuantityPlanHash===ref.lineQuantityPlanHash&&fact.originalMoqBasisHash===ref.originalMoqBasisHash&&fact.proposedMoqBasisHash===payload.moqBasisHash&&fact.contentFingerprint===payload.contentFingerprint;});
  if(facts.length!==1)throw businessError('CONFLICT','MOQ 数量计划原申请授权事实未核实（legacy_unverified）');
  return facts[0].detail.plannedQuantityMoqRequestFact;
 }

@@ -297,7 +297,13 @@ export async function decideLcGate(params: {
         }),
       }),
     });
-    const chk = await excSvc.hasActiveException({ targetType: 'Order', targetId: orderId, action: exceptionAction, at: params.at });
+    const chk = await excSvc.hasActiveException({
+      targetType: 'Order',
+      targetId: orderId,
+      action: exceptionAction,
+      at: params.at,
+      ...(scopedCompanyId !== undefined ? { companyId: scopedCompanyId } : {}),
+    });
     if (chk.active && chk.exception) {
       return { allowed: true, via: 'exception', reasons: elig.blockingReasons, notices: elig.notices ?? [], exceptionNumber: chk.exception.exceptionNumber };
     }

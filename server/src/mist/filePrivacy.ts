@@ -153,6 +153,11 @@ export function garmentTrimNoticeFileIds(state: MistState): Set<string> {
     (state.devs || []).flatMap(d => (d.trimTasks || []).flatMap(t => (t.notices || []).map(n => n.fileId))).filter(Boolean),
   );
 }
+export function developmentNoticeFileIds(state: MistState): Set<string> {
+  return new Set(
+    (state.versions || []).flatMap(v => (v.notices || []).map(n => n?.fileId)).filter((id): id is string => Boolean(id)),
+  );
+}
 export function supplierArchiveFileIds(state: MistState): Set<string> {
   const ids = new Set<string>();
   for (const s of state.market?.suppliers || []) {
@@ -276,6 +281,7 @@ export function sensitiveOriginalFileIds(state: MistState): Set<string> {
     ...productSourceTermFileIds(state),
     ...quotationCostFileIds(state),
     ...garmentTrimNoticeFileIds(state),
+    ...developmentNoticeFileIds(state),
     ...supplierArchiveFileIds(state),
     ...companyBankArchivePdfFileIds(state),
     ...sharedMailAllSensitiveAttachmentFileIds(state),
@@ -385,6 +391,7 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   }
   if (!hasScope(actor, 'suppliers:read')) {
     for (const fileId of garmentTrimNoticeFileIds(state)) denied.add(fileId);
+    for (const fileId of developmentNoticeFileIds(state)) denied.add(fileId);
     for (const fileId of supplierArchiveFileIds(state)) denied.add(fileId);
   }
   for (const fileId of sharedMailSensitiveAttachmentFileIds(state, actor)) denied.add(fileId);

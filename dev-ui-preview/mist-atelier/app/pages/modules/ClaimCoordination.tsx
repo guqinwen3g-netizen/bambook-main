@@ -49,6 +49,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   const locale = useInterfaceLanguage();
   const workspaceCtx = useOptionalMistWorkspace();
   const sessionCtx = useOptionalMistSession();
+  const canReadSuppliers = !sessionCtx || sessionCtx.hasPermission('suppliers:read');
   const workspaceId = workspaceCtx?.workspace?.id ?? '';
   const sessionScope = `${sessionCtx?.sessionKey ?? ''}\0${sessionCtx?.user?.id ?? ''}`;
   const workspaceScope = `${sessionScope}\0${workspaceId}`;
@@ -269,7 +270,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     {open && ledger?.customerSettled && ledger.recoveryOpen && <Banner tone="warn" title={uiText("客户这边已解决，但还在等工厂补偿")}>{uiText("工厂补偿落实或经负责人批准放弃后，案件才能关闭。")}</Banner>}
     <Card>
       <CardHeader title={uiText("处理进度")} tools={<div className="mist-row">
-        {can.write && open && <Button disabled={busy} data-ai-sensitive="false" onClick={notify}>{uiText(notice ? '再次通知' : '记录通知')}</Button>}
+        {can.write && open && <Button disabled={busy || !canReadSuppliers} title={!canReadSuppliers ? uiText('需要供应商档案查看权限') : undefined} data-ai-sensitive="false" onClick={() => { if (canReadSuppliers) notify(); }}>{uiText(notice ? '再次通知' : '记录通知')}</Button>}
         {can.qc && open && <Button disabled={busy} data-ai-sensitive="false" onClick={verify}>{uiText(check ? '更新质检核实' : '记录质检核实')}</Button>}
       </div>} />
       <div className="mist-card-body"><Checklist items={steps} /></div>
@@ -288,9 +289,9 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
         ]} />
       </div>
     </Card>}
-    {!customerMoney&&!recoveries.length&&can.write&&open&&<div className="mist-row"><Button disabled={busy} data-ai-sensitive="false" onClick={openRecovery}>{uiText("向工厂追偿")}</Button></div>}
+    {!customerMoney&&!recoveries.length&&can.write&&open&&<div className="mist-row"><Button disabled={busy || !canReadSuppliers} title={!canReadSuppliers ? uiText('需要供应商档案查看权限') : undefined} data-ai-sensitive="false" onClick={() => { if (canReadSuppliers) openRecovery(); }}>{uiText("向工厂追偿")}</Button></div>}
     {(customerMoney||recoveries.length>0)&&<Card>
-      <CardHeader title={uiText(customerMoney?"两笔账":"工厂补偿")} tools={can.write && open ? <Button disabled={busy} data-ai-sensitive="false" onClick={openRecovery}>{uiText("向工厂追偿")}</Button> : undefined} />
+      <CardHeader title={uiText(customerMoney?"两笔账":"工厂补偿")} tools={can.write && open ? <Button disabled={busy || !canReadSuppliers} title={!canReadSuppliers ? uiText('需要供应商档案查看权限') : undefined} data-ai-sensitive="false" onClick={() => { if (canReadSuppliers) openRecovery(); }}>{uiText("向工厂追偿")}</Button> : undefined} />
       <div className="mist-card-body">
         {customerMoney&&<Facts cols={3} items={[
           { label: '对客户（已批准）', value: ledger ? money(ledger.customer, ledger.currency) + (ledger.customerPending ? ` · ${ui`另有 ${money(ledger.customerPending, ledger.currency)} 待批`}` : '') : '—' },

@@ -119,7 +119,10 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     }
   }, [scopeKey, renderedRevision, dirty, unsaved.release, unsaved.restore]);
   const captureRevision = (): RevisionToken => {
-    const live = renderedRevisionRef.current;
+    const liveGetter = validRevision(workspace.getLiveRevision?.());
+    const live = renderedRevisionRef.current !== undefined && liveGetter !== undefined
+      ? Math.max(renderedRevisionRef.current, liveGetter)
+      : (liveGetter ?? renderedRevisionRef.current);
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;
@@ -273,7 +276,20 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       await runWithLock({ type: 'seal.save', payload: { ...(draft.id ? { id: draft.id } : {}), name: draft.name.trim(), kind: draft.kind, fileId: draft.fileId, userIds: draft.userIds } } as never, lockToken);
       if (isTokenCurrent(lockToken) && opEpochRef.current === token) { if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; } draftRevisionRef.current = null; selfUploadStepsRef.current = 0; setInitialDraftSnapshot(null); setDraft(null); toast('印章已保存'); }
     }
-    catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) { unsavedRestoreRef.current(); setFailure(e instanceof Error ? e.message : '印章保存失败'); } }
+    catch (e) {
+      if (isTokenCurrent(lockToken) && opEpochRef.current === token) {
+        const errObj = e as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          selfUploadStepsRef.current = 0;
+          consumedRevisionRef.current = undefined;
+          const liveNow = validRevision(workspace.getLiveRevision?.());
+          if (liveNow !== undefined) renderedRevisionRef.current = liveNow;
+          draftRevisionRef.current = captureRevision();
+        }
+        unsavedRestoreRef.current();
+        setFailure(e instanceof Error ? e.message : '印章保存失败');
+      }
+    }
     finally { if (isTokenCurrent(lockToken) && opEpochRef.current === token) busyRef.current = false; }
   };
   const confirmDisable = async () => {
@@ -287,7 +303,19 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       await runWithLock({ type: 'seal.disable', payload: { id: disable.id, reason: reason.trim() } } as never, lockToken);
       if (isTokenCurrent(lockToken) && opEpochRef.current === token) { if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; } disableRevisionRef.current = null; setInitialDisableSnapshot(null); setDisable(null); setReason(''); toast('印章已停用'); }
     }
-    catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) { unsavedRestoreRef.current(); setFailure(e instanceof Error ? e.message : '印章停用失败'); } }
+    catch (e) {
+      if (isTokenCurrent(lockToken) && opEpochRef.current === token) {
+        const errObj = e as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          consumedRevisionRef.current = undefined;
+          const liveNow = validRevision(workspace.getLiveRevision?.());
+          if (liveNow !== undefined) renderedRevisionRef.current = liveNow;
+          disableRevisionRef.current = captureRevision();
+        }
+        unsavedRestoreRef.current();
+        setFailure(e instanceof Error ? e.message : '印章停用失败');
+      }
+    }
     finally { if (isTokenCurrent(lockToken) && opEpochRef.current === token) busyRef.current = false; }
   };
   const columns: Column<MistSealView>[] = [

@@ -581,19 +581,22 @@ export function InventoryPage() {
     const recUnit = uiUnit(record.unit);
     return { title: '报废登记', submitVariant: 'danger', fields: [{ ...field('batch', '收货批次'), readonly: true }, field('basis', '报废依据', 'textarea'), confirmField('报废后不可撤销')], initialValues: { batch: `${stock.batchNumber} · ${record.quantity}${recUnit ? ` ${recUnit}` : ''}`, basis: '', confirm: false }, submit: v => confirmed(v) && runWithLock({ type: 'fulfillment.claimInventory.scrap', payload: { goodsId: record.goodsId, receivedEventId: record.id, basis: text(v, 'basis'), fileIds: [] } }, snap) };
   };
+  const canReadSuppliers = session.hasPermission('suppliers:read');
   const repairSpec = (stock:FulfillmentStock,handback=false):ModuleEditorSpec|null => {
     const record=f?.receivedRecords.find(row=>row.stockId===stock.id),goods=state?.platform.claimGoods.find(row=>row.id===stock.goodsId);
     if(!state||!record||!goods)return null;const job=latestClaimRepair(goods,record.id);
+    if(!handback&&!unrecordedRepairDispatch(goods,record.id)&&!canReadSuppliers)return null;
     const snap=revLock.capture();
     const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>runWithLock(cmd,snap,opts);
-    return handback&&job?repairHandbackSpec(state,goods,job,boundRun,snap.expectedRevision):repairRecordSpec(state,goods,record,boundRun,snap.expectedRevision);
+    return handback&&job?repairHandbackSpec(state,goods,job,boundRun,snap.expectedRevision):repairRecordSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers);
   };
   const custodySpec=(stock:FulfillmentStock,returning=false):ModuleEditorSpec|null=>{
     const record=f?.receivedRecords.find(row=>row.stockId===stock.id),goods=state?.platform.claimGoods.find(row=>row.id===stock.goodsId);
     if(!state||!record||!goods)return null;const trip=pendingRepairDispatch(goods,record.id);
+    if(!returning&&!canReadSuppliers)return null;
     const snap=revLock.capture();
     const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>runWithLock(cmd,snap,opts);
-    return returning?(trip?repairReturnSpec(state,goods,record,trip,boundRun,snap.expectedRevision):null):repairDispatchSpec(state,goods,record,boundRun,snap.expectedRevision);
+    return returning?(trip?repairReturnSpec(state,goods,record,trip,boundRun,snap.expectedRevision):null):repairDispatchSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers);
   };
   const canStockWrite = (_stock: FulfillmentStock) => {
     return can;
@@ -782,7 +785,7 @@ export function InventoryPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的库存")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStateFilter('all'); setSourceFilter('all'); setWarehouseFilter(''); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Boxes} title={invalidSource ? uiText('来源不匹配') : sourceMode ? uiText('本来源还没有入库批次') : ui`${uiText(DOMAIN_LABEL[domain])}还没有库存`} description={uiText(invalidSource ? '请返回来源案件重新选择准确退货单。' : '')} action={!sourceMode && session.canAccessView(View.Procurement) ? <Button onClick={() => go('procurement')}>{uiText("前往采购管理")}</Button> : undefined} />;
   const detail = selected && state
-    ? <StockDetail stock={selected} issueBlocker={issueBlocker(selected)} state={state} can={canStockWrite(selected)} canFinance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
+    ? <StockDetail stock={selected} issueBlocker={issueBlocker(selected)} state={state} can={canStockWrite(selected)} canReadSuppliers={canReadSuppliers} canFinance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onMove={kind => openDialog('inventory', moveSpec(selected, kind))} onScrap={() => openDialog('inventory', scrapSpec(selected))} onRepair={() => {const spec=repairSpec(selected);if(spec)editor.open(spec);}} onHandback={() => {const spec=repairSpec(selected,true);if(spec)editor.open(spec);}} onDispatch={()=>{const spec=custodySpec(selected);if(spec)editor.open(spec);}} onRepairReturn={()=>{const spec=custodySpec(selected,true);if(spec)editor.open(spec);}}
         onInspect={returnId => { const snap = revLock.capture(); openDialog('inventory', {title:'隔离料送复检',submitLabel:'发起复检',fields:[field('due','预计检查日','date')],initialValues:{due:today()},submit:v=>runWithLock({type:'fulfillment.inventory.quarantine.request',payload:{returnId,due:text(v,'due')}},snap)}); }}
         onRelease={returnId => { const snap = revLock.capture(); openDialog('inventory', {title:'恢复可用库存',submitLabel:'确认恢复',fields:[field('evidence','处置依据','textarea')],initialValues:{evidence:''},submit:v=>runWithLock({type:'fulfillment.inventory.quarantine.dispose',payload:{returnId,decision:'release',evidence:text(v,'evidence')}},snap)}); }}
@@ -874,8 +877,8 @@ export function InventoryPage() {
   </MistPage></Nav.Provider>;
 }
 
-function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc, canFinance, canDecideRecovery, onDecideRecovery, canReserve, canCost, canTransfer, onTransfer, onTransferReceive, onCount, onReserve, onReleaseReservation, onMove, onScrap, onRepair, onHandback, onDispatch, onRepairReturn, onInspect, onRelease, onDispose, onRevokeRecovery, onQc, onPurchase, onClaim, onLinkShipment, onUnlinkShipment, onCorrectShipment }: {
-  stock: FulfillmentStock; issueBlocker?: string; state: MistState; can: boolean; locked: boolean; canClaims: boolean; canFinance: boolean;
+function StockDetail({ stock, issueBlocker, state, can, canReadSuppliers = true, locked, canClaims, canQc, canFinance, canDecideRecovery, onDecideRecovery, canReserve, canCost, canTransfer, onTransfer, onTransferReceive, onCount, onReserve, onReleaseReservation, onMove, onScrap, onRepair, onHandback, onDispatch, onRepairReturn, onInspect, onRelease, onDispose, onRevokeRecovery, onQc, onPurchase, onClaim, onLinkShipment, onUnlinkShipment, onCorrectShipment }: {
+  stock: FulfillmentStock; issueBlocker?: string; state: MistState; can: boolean; canReadSuppliers?: boolean; locked: boolean; canClaims: boolean; canFinance: boolean;
   onMove: (kind: 'issue' | 'return' | 'move') => void; onScrap: () => void; onRepair:()=>void; onHandback:()=>void; onDispatch:()=>void; onRepairReturn:()=>void; onPurchase?: (id: string) => void; onClaim: (id: string, section?: string) => void;
   onInspect:(id:string)=>void; onRelease:(id:string)=>void; onQc:(id:string)=>void; canQc:boolean;
   onLinkShipment:(id:string)=>void; onUnlinkShipment:(id:string)=>void;
@@ -924,9 +927,9 @@ function StockDetail({ stock, issueBlocker, state, can, locked, canClaims, canQc
       { label: '仓库调拨', icon: Truck, onClick: onTransfer, guideKey: 'inventory.transfer', sensitive: false, reason: writeReason || loanSourceBlocker || (free <= 0 ? '当前没有可调拨数量' : !canTransfer ? '没有其他启用仓库' : false), hidden: returned },
       { label: '预留', icon: Bookmark, onClick: onReserve, sensitive: false, reason: !canReserve ? '需要订单写权限' : loanSourceBlocker || (free <= 0 ? '当前没有可预留数量' : false), hidden: returned },
       { label: '盘点', icon: ClipboardCheck, onClick: onCount, guideKey: 'inventory.count', sensitive: false, reason: writeReason || loanSourceBlocker || (counting ? '有盘点待审批' : stock.pendingBranchQc ? '尚待委外终期 QC 放行，不能盘点调整' : (stock.locked || 0) > 0 ? '存在待检或锁定库存，不能盘点调整' : stockAwaitingIqc(state, stock) ? '存在未放行的来料检验任务，不能盘点调整' : stock.receiptId && f.receipts.some(r => r.id === stock.receiptId && r.reversed) ? '来源收货已冲回，不能盘点调整' : stock.available <= 0 ? '当前没有在库数量' : false), hidden: returned },
-      {label:'外送维修',onClick:onDispatch,hidden:!isRepair||!record||!!record.releasedRepairId||!!dispatch||!!unrecorded||!!repair&&!repair.qc||!can,reason:!claimOpen?'来源案件已结束':false},
+      {label:'外送维修',onClick:onDispatch,hidden:!isRepair||!record||!!record.releasedRepairId||!!dispatch||!!unrecorded||!!repair&&!repair.qc||!can,reason:!claimOpen?'来源案件已结束':!canReadSuppliers?'需要供应商档案查看权限':false},
       {label:'送修返库',onClick:onRepairReturn,primary:true,hidden:!isRepair||!record||!dispatch||!can,reason:!claimOpen?'来源案件已结束':false},
-      {label:!unrecorded&&repair?.qc?.result==='pass'?'重新维修':'登记维修',onClick:onRepair,primary:repair?.qc?.result!=='pass',hidden:!isRepair||!record||!!record.releasedRepairId||!!dispatch||!!repair&&!repair.qc&&!unrecorded||!can,reason:!claimOpen?'来源案件已结束':false},
+      {label:!unrecorded&&repair?.qc?.result==='pass'?'重新维修':'登记维修',onClick:onRepair,primary:repair?.qc?.result!=='pass',hidden:!isRepair||!record||!!record.releasedRepairId||!!dispatch||!!repair&&!repair.qc&&!unrecorded||!can,reason:!claimOpen?'来源案件已结束':!unrecorded&&!canReadSuppliers?'需要供应商档案查看权限':false},
       {label:'登记交还',onClick:onHandback,primary:true,hidden:!isRepair||!record||!!record.releasedRepairId||repair?.qc?.result!=='pass'||!!dispatch||!!unrecorded||!can,reason:!claimOpen?'来源案件已结束':false},
       { label: '登记本批报废', icon: Trash2, onClick: onScrap, danger: true, reason: writeReason || (!claimOpen ? '来源案件已结束' : false), hidden: !returned || !record || !!record.disposal || goods?.destination !== 'Scrap' || disposition?.kind === 'Repair' || !can },
     ]} />

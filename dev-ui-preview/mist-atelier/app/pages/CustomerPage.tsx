@@ -375,8 +375,10 @@ export function CustomerPage() {
     const isPrimary = primaryContactIds.has(item.id);
     return <button key={item.id} type="button" onClick={() => { openContact({ ...item, primary: isPrimary }); setFailure(''); }}><Avatar name={item.name} identityKey={`contact:${item.id}`} tone={item.tone} /><span><b style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>{item.name}{isPrimary && <Pill tone="accent" plain>{uiText('主联系人')}</Pill>}</b><small>{item.role} · {item.email || item.phone || uiText('待补充联系方式')}</small></span></button>;
   }) : <EmptyState compact title={uiText("还没有联系人")} action={canMaintainContacts?<Button onClick={() => openContact({ name: '', role: '', email: '', phone: '' })}>{uiText("添加联系人")}</Button>:undefined} />}</div>;
-  const newTradeBlocked = customerArchived ? '客户已停用，请先在关系档案恢复后再新建业务' : customerHeld || '';
-  const newDevBlocked = customerArchived ? '客户已停用，请先在关系档案恢复后再新建开发案' : '';
+  const inCustomerTradeScope = Boolean(customer) && (!manageableCustomers || manageableCustomers.includes(customer.id));
+  const outOfScopeBlocked = !inCustomerTradeScope ? '所选客户不在当前可维护范围内' : '';
+  const newTradeBlocked = outOfScopeBlocked || (customerArchived ? '客户已停用，请先在关系档案恢复后再新建业务' : customerHeld || '');
+  const newDevBlocked = outOfScopeBlocked || (customerArchived ? '客户已停用，请先在关系档案恢复后再新建开发案' : '');
   return <MistPage>
     <IdentityHeader thumb={<span className="mist-thumb" data-size="lg" style={{ fontSize: 22, fontWeight: 300, color: 'var(--mist-accent-ink)', background: 'var(--mist-accent-tint)' }}>{customer.name.slice(0, 2)}</span>}
       meta={[[customer.country, customer.city].filter(Boolean).join(' · '), customer.industry, <Mono key="code">{customer.code}</Mono>].filter(Boolean)} title={<>{customer.name}</>}

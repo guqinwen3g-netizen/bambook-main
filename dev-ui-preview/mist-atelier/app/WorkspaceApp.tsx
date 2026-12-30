@@ -1222,7 +1222,16 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const baseRoles = !sessionActor ? '' : platformOnly ? uiText('平台管理员') : platformCompany ? uiText('平台管理') : sessionActor.roleLabels?.filter(role => !role.name.endsWith('标准岗位补充')).map(role => uiText(role.name)).join(' · ') || sessionActor.roles.map(role => uiText({ owner: '负责人', admin: '管理员', manager: '管理者', merchandiser: '业务员', finance: '财务', sales: '业务员', viewer: '查看人员', agent_operator: '助手操作员' }[role])).join(' · ');
   const roles = sessionActor && !platformOnly && !platformCompany && sessionActor.isDepartmentHead && !baseRoles.includes('部门主管') && !baseRoles.includes(uiText('部门主管')) ? (baseRoles ? ui`部门主管 · ${baseRoles}` : uiText('部门主管')) : baseRoles;
   const currentAiSource = resolveCurrentAiSource(route, state, session);
-  const drawerRecordIndex = React.useMemo(() => recordIndex(state), [state]);
+  const canOpenAiTarget = React.useCallback((view: string, id?: string, section?: string) =>
+    !session?.canAccessView || canOpenMistView(
+      { view, id, section },
+      { canAccessView: session.canAccessView, platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission },
+      REFERENCE_PREVIEW,
+    ), [session?.canAccessView, session?.hasPermission, session?.user?.platformRole]);
+  const drawerRecordIndex = React.useMemo(
+    () => recordIndex(state, ref => canOpenAiTarget(ref.view, ref.id, ref.section)),
+    [state, canOpenAiTarget],
+  );
   const guideView = resolveGuideViewKey(route);
   React.useEffect(() => {
     if (!coPilotActiveViewRef.current || coPilotActiveViewRef.current === guideView) return;
@@ -1248,12 +1257,6 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   latestGuideViewRef.current = guideView;
   const latestPageContextRef = React.useRef(pageContext);
   latestPageContextRef.current = pageContext;
-  const canOpenAiTarget = (view: string, id?: string, section?: string) =>
-    !session?.canAccessView || canOpenMistView(
-      { view, id, section },
-      { canAccessView: session.canAccessView, platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission },
-      REFERENCE_PREVIEW,
-    );
   const canOpenAiTargetRef = React.useRef(canOpenAiTarget);
   canOpenAiTargetRef.current = canOpenAiTarget;
   const noticeOpenBusyRef = React.useRef(false);

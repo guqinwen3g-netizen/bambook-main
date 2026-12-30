@@ -47,9 +47,15 @@ export const MOQ_LINE_OVERRIDE_SCOPE = 'moq:line_override' as const;
 /** 已确认及以上状态：数量变更触发 §X 重算（草稿/已取消不触发） */
 const PATCH_REVALIDATE_STATUSES = new Set(['Confirmed', 'Production', 'Shipping']);
 
-function moqError(code: string, message: string): Error & { code: string } {
-  const err = new Error(`${code}: ${message}`) as Error & { code: string };
+function moqError(code: string, message: string): Error & { code: string; statusCode: number } {
+  const statusCode = code === MOQ_SCOPE_DENIED || code === MOQ_CAPSULE_NOT_ALLOWED
+    ? 403
+    : code === MOQ_ORDER_NOT_FOUND
+      ? 404
+      : 400;
+  const err = new Error(`${code}: ${message}`) as Error & { code: string; statusCode: number };
   err.code = code;
+  err.statusCode = statusCode;
   return err;
 }
 
@@ -240,7 +246,9 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
     options: ValidateCreateOptions = {},
   ): Promise<MoqCreateValidation> {
     const actor = options.actor ?? null;
-    if (!input.lines.length) throw moqError(MOQ_INVALID_VALUE, 'MOQ 核验缺少实际业务行，不能用整单汇总替代');
+    if (!input || !Array.isArray(input.lines) || !input.lines.length) {
+      throw moqError(MOQ_INVALID_VALUE, 'MOQ 核验缺少实际业务行，不能用整单汇总替代');
+    }
     const businessLine = deriveBusinessLine(input);
     const capsuleRequested = input.capsuleExemption === true;
 
@@ -249,11 +257,17 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
       throw moqError(MOQ_CAPSULE_NOT_ALLOWED, 'Capsule 豁免仅适用于服装订单');
     }
 
-    // 门禁 2：行级 override 需登录 + scope moq:line_override（B6 越权守卫）
-    const hasOverride = input.lines.some((l) => typeof l.moqOverride === 'number' && l.moqOverride > 0);
+    // 门禁 2：行级 override 需登录 + scope moq:line_override（B6 越权守卫：先验权，再验正有限数，堵死 0/负数/非数字绕过）
+    const hasOverride = input.lines.some((l) => l != null && l.moqOverride !== undefined && l.moqOverride !== null);
     if (hasOverride && (!actor?.userId || !moqActorHasScope(actor, MOQ_LINE_OVERRIDE_SCOPE))) {
       logger.warn('[MoqValidation] 越权行级 MOQ override 被拒绝', { actorId: actor?.userId });
       throw moqError(MOQ_SCOPE_DENIED, `INSUFFICIENT_SCOPE ${MOQ_LINE_OVERRIDE_SCOPE}（行级 MOQ 覆盖需授权）`);
+    }
+    for (let idx = 0; idx < input.lines.length; idx++) {
+      const ov = input.lines[idx]?.moqOverride;
+      if (ov !== undefined && ov !== null && (typeof ov !== 'number' || !Number.isFinite(ov) || ov <= 0)) {
+        throw moqError(MOQ_INVALID_VALUE, `行 ${idx + 1} moqOverride 必须为大于 0 的有限数值`);
+      }
     }
 
     // 口径快照：合法输入快照优先（不追溯），否则实时配置/兜底（一次构建，全行共用）
@@ -358,14 +372,14 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
   async function validatePatch(input: ValidatePatchInput): Promise<MoqPatchValidation> {
     const { orderId, beforeQty, afterQty, actorId } = input;
 
-    const order = await db.order.findUnique({
-      where: { id: orderId },
-      select: {
-        id: true, status: true, type: true, businessLine: true,
-        capsuleExemption: true, moqSnapshot: true, customerRelationId: true,
-      },
-    });
-    if (!order) throw moqError(MOQ_ORDER_NOT_FOUND, `订单 ${orderId} 不存在`);
+    const orderSelect = {
+      id: true, status: true, type: true, businessLine: true,
+      capsuleExemption: true, moqSnapshot: true, customerRelationId: true, deletedAt: true,
+    };
+    const order = typeof db.order?.findFirst === 'function'
+      ? await db.order.findFirst({ where: { id: orderId, deletedAt: null }, select: orderSelect })
+      : await db.order.findUnique({ where: { id: orderId }, select: orderSelect });
+    if (!order || order.deletedAt != null) throw moqError(MOQ_ORDER_NOT_FOUND, `订单 ${orderId} 不存在`);
 
     // 草稿/已取消订单不触发（§X.1 前置条件）
     if (!PATCH_REVALIDATE_STATUSES.has(order.status)) {

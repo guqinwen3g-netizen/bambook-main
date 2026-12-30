@@ -476,7 +476,12 @@ export async function evaluateOrderConfirmGates(params: {
         // DE-5：DR-013 信用例外闭环 — 生效例外放行；仅在非事务上下文（allowAutoCreate=true）下自动发起 credit_exemption 申请，
         // 事务内只做只读校验，防止回滚后留下幽灵审批单或嵌套 $transaction。
         const exceptionSvc = createCreditExceptionService(prisma as any, params.companyId);
-        const scope: ExceptionScopeMatch = { targetType: 'Order', targetId: orderId, action: 'order:confirm' };
+        const scope: ExceptionScopeMatch = {
+          targetType: 'Order',
+          targetId: orderId,
+          action: 'order:confirm',
+          ...(params.companyId !== undefined ? { companyId: params.companyId } : {}),
+        };
         if (allowAutoCreate) {
           const exemption = await resolveCreditException({
             exceptionService: exceptionSvc,

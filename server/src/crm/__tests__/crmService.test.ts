@@ -37,6 +37,8 @@ function makePrisma(overrides: Record<string, any> = {}) {
   //   否则测试里 mock 了 prisma.contact.findMany、服务在 tx 里读的却是另一把桩（静默空转）。
   const contactFindMany = overrides.contactFindMany ?? vi.fn().mockResolvedValue([]);
   const contactFindFirst = overrides.contactFindFirst ?? vi.fn().mockResolvedValue(null);
+  const oppFindFirst = overrides.oppFindFirst ?? vi.fn().mockResolvedValue(null);
+  const tierFindFirst = overrides.tierFindFirst ?? vi.fn().mockResolvedValue(null);
 
   const tx = {
     contact: {
@@ -72,12 +74,13 @@ function makePrisma(overrides: Record<string, any> = {}) {
     opportunity: {
       create: vi.fn().mockImplementation(async ({ data }: any) => ({ ...data, deletedAt: null })),
       update: vi.fn().mockImplementation(async ({ where, data }: any) => ({ id: where.id, ...data })),
-      findFirst: overrides.oppFindFirst ?? vi.fn().mockResolvedValue(null),
+      findFirst: oppFindFirst,
     },
     customerTier: {
       create: vi.fn().mockImplementation(async ({ data }: any) => ({ ...data, deletedAt: null })),
-      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       update: vi.fn().mockImplementation(async ({ where, data }: any) => ({ id: where.id, ...data })),
+      findFirst: tierFindFirst,
     },
     invoice: {
       // 修复1：calculateUsedCredit 净额口径（Σ amount − Σ核销，经 computeNetOpenReceivables）
@@ -135,12 +138,12 @@ function makePrisma(overrides: Record<string, any> = {}) {
     opportunity: {
       ...tx.opportunity,
       findMany: vi.fn().mockResolvedValue([]),
-      findFirst: overrides.oppFindFirst ?? vi.fn().mockResolvedValue(null),
+      findFirst: oppFindFirst,
       update: tx.opportunity.update,
     },
     customerTier: {
       ...tx.customerTier,
-      findFirst: vi.fn().mockResolvedValue(null),
+      findFirst: tierFindFirst,
       findMany: vi.fn().mockResolvedValue([]),
       update: tx.customerTier.update,
     },
@@ -437,14 +440,17 @@ describe('CrmService', () => {
     });
 
     it('updates a follow-up', async () => {
+      prisma.followUpRecord.findFirst.mockResolvedValue({ id: 'fu_1', relationId: 'rel_1', type: 'Call', deletedAt: null });
       const service = createCrmService(prisma);
       await service.updateFollowUp('fu_1', { content: '更新内容' }, 'user_1');
       expect(prisma.followUpRecord.update).toHaveBeenCalledWith(
         expect.objectContaining({ where: { id: 'fu_1' } }),
       );
+      expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
     });
 
     it('soft-deletes a follow-up', async () => {
+      prisma.followUpRecord.findFirst.mockResolvedValue({ id: 'fu_1', relationId: 'rel_1', type: 'Call', deletedAt: null });
       const service = createCrmService(prisma);
       await service.deleteFollowUp('fu_1', 'user_1');
       expect(prisma.followUpRecord.update).toHaveBeenCalledWith(
@@ -453,6 +459,7 @@ describe('CrmService', () => {
           data: expect.objectContaining({ deletedAt: expect.any(Number) }),
         }),
       );
+      expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
     });
 
     it('queries overdue follow-ups', async () => {
@@ -750,6 +757,13 @@ describe('CrmService', () => {
     });
 
     it('soft-deletes an opportunity', async () => {
+      prisma.opportunity.findFirst.mockResolvedValue({
+        id: 'opp_1',
+        relationId: 'rel_1',
+        title: '商机X',
+        stage: 'Prospecting',
+        deletedAt: null,
+      });
       const service = createCrmService(prisma);
       await service.deleteOpportunity('opp_1', 'user_1');
       expect(prisma.opportunity.update).toHaveBeenCalledWith(
@@ -758,6 +772,7 @@ describe('CrmService', () => {
           data: expect.objectContaining({ deletedAt: expect.any(Number) }),
         }),
       );
+      expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
     });
   });
 
@@ -829,14 +844,16 @@ describe('CrmService', () => {
     });
 
     it('soft-deletes a tier', async () => {
+      prisma.customerTier.findFirst.mockResolvedValue({ id: 'tier_1', relationId: 'rel_1', level: 'Gold', deletedAt: null });
       const service = createCrmService(prisma);
       await service.deleteCustomerTier('tier_1', 'user_1');
-      expect(prisma.customerTier.update).toHaveBeenCalledWith(
+      expect(prisma.customerTier.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'tier_1' },
+          where: { id: 'tier_1', deletedAt: null },
           data: expect.objectContaining({ deletedAt: expect.any(Number) }),
         }),
       );
+      expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
     });
   });
 

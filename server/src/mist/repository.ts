@@ -4096,11 +4096,19 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     const customs = customsId ? (state.fulfillment?.customs || []).find(c => c.id === customsId) : undefined;
     const keys: string[][] = [
       ['k:exportRebate', 'k:claims'], ['k:exportRebate', 'k:rates'], ['k:payables', 'k:bills'],
+      ['k:payables', 'k:settlements'], ['k:fulfillment', 'k:purchases'], ['k:fulfillment', 'k:shipments'],
+      ['k:orders'], ['k:orderLines'], ['k:productions'],
       ['k:platform', 'k:claims'], ['k:platform', 'k:claimGoods'], ['k:periodCloses'],
       ['k:invoices'], ['k:allocations'],
     ];
     if (customsId) keys.push(['k:fulfillment', 'k:customs', 'i:' + customsId]);
     if (customs?.shipmentId) keys.push(['k:fulfillment', 'k:shipments', 'i:' + customs.shipmentId]);
+    if (Array.isArray(p.fileIds) && p.fileIds.length > 0) {
+      keys.push(['k:files']);
+      for (const fid of p.fileIds) {
+        if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+      }
+    }
     return keys;
   }
   if (command.type === 'finance.domesticInvoice.issue') {
@@ -5255,10 +5263,75 @@ export class MistRepository {
       });
     }
     const access: MistWorkspaceAccess = { role: owner ? 'owner' : 'member', canManageMembers: owner && !company, canManageCompany: company ? canMaintainCompany(actor) : owner, ...(company ? { companyLibrary: true, teamViews } : {}), ...(scopeOf(row) ? {manageableCustomerIds: (row.state.customers??[]).filter(customer=>scopeOf(row)!.userIds.includes(customer.ownerId)).map(customer=>customer.id)} : {}), hidden: projected.hidden.map(s => ({ key: s.key, label: s.label, permissions: [...s.permissions] })) };
-    const scope=scopeOf(row), materialIssueTargets=scope&&hasScope(actor,'inventory:read')&&hasScope(actor,'inventory:write')?scopedMaterialIssueTargets(row.state,scope):undefined;
-    const directTargets=scope&&hasScope(actor,'procurement:read')&&hasScope(actor,'procurement:write')?Object.fromEntries(Object.entries(scopedMaterialDeliveryTargets(row.state,scope)).filter(([id])=>viewState.fulfillment.purchases.some(p=>p.id===id))):undefined;
-    const financialDisposals=hasScope(actor,'invoices:read')&&hasScope(actor,'vouchers:read')&&hasScope(actor,'procurement:read')?financialDisposalViews(row.state,new Set((viewState.fulfillment?.purchases||[]).map(p=>p.id))):undefined;
-    const fabricAccess=scope&&hasScope(actor,'orders:read')&&hasScope(actor,'orders:write')?scopedFabricAccess(row.state,scope,actor.userId,actor.displayName||actor.userId,hasScope(actor,'production:read')&&hasScope(actor,'products:read')&&hasScope(actor,'qc:read')):undefined;
+    const canReadSuppliers = hasScope(actor, 'suppliers:read');
+    const knownSupNamesForView = !canReadSuppliers
+      ? [
+          ...new Set(
+            [
+              ...(row.state.market?.suppliers || []).map(s => s?.name),
+              ...(row.state.market?.relations || [])
+                .filter(rel => !rel.customerId && (rel.supplierId || rel.category === 'Supplier'))
+                .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
+              ...(row.state.fulfillment?.purchases || []).flatMap(p => [p?.supplier, p?.transferredTo?.supplier, p?.transferredFrom?.supplier]),
+              ...(row.state.versions || []).map(v => v?.factory),
+            ]
+              .map(v => (typeof v === 'string' ? v.trim() : ''))
+              .filter(Boolean),
+          ),
+        ].sort((a, b) => b.length - a.length)
+      : [];
+    const maskViewSupStr = (val: string | undefined) => {
+      if (canReadSuppliers || typeof val !== 'string' || !val) return val;
+      let out = val;
+      for (const name of knownSupNamesForView) {
+        if (out.includes(name)) out = out.split(name).join('已隐藏');
+      }
+      return out;
+    };
+    const maskMaterialTargetsMap = <T extends Record<string, Array<Record<string, any>>> | undefined>(map: T): T => {
+      if (canReadSuppliers || !map) return map;
+      return Object.fromEntries(
+        Object.entries(map).map(([k, list]) => [
+          k,
+          list.map(item => ({
+            ...item,
+            ...(typeof item.label === 'string' ? { label: maskViewSupStr(item.label) } : {}),
+            ...(typeof item.supplier === 'string' ? { supplier: '已隐藏' } : {}),
+            ...('supplierId' in item ? { supplierId: '' } : {}),
+          })),
+        ]),
+      ) as T;
+    };
+    const scope=scopeOf(row), materialIssueTargets=maskMaterialTargetsMap(scope&&hasScope(actor,'inventory:read')&&hasScope(actor,'inventory:write')?scopedMaterialIssueTargets(row.state,scope):undefined);
+    const directTargets=maskMaterialTargetsMap(scope&&hasScope(actor,'procurement:read')&&hasScope(actor,'procurement:write')?Object.fromEntries(Object.entries(scopedMaterialDeliveryTargets(row.state,scope)).filter(([id])=>viewState.fulfillment.purchases.some(p=>p.id===id))):undefined);
+    const rawFinancialDisposals=hasScope(actor,'invoices:read')&&hasScope(actor,'vouchers:read')&&hasScope(actor,'procurement:read')?financialDisposalViews(row.state,new Set((viewState.fulfillment?.purchases||[]).map(p=>p.id))):undefined;
+    const financialDisposals=!canReadSuppliers&&rawFinancialDisposals
+      ? rawFinancialDisposals.map(fd=>({
+          ...fd,
+          supplier:'已隐藏',
+          ...(typeof fd.disposalEvidence==='string'?{disposalEvidence:maskViewSupStr(fd.disposalEvidence)!}:{}),
+          ...(typeof fd.report==='string'?{report:maskViewSupStr(fd.report)!}:{}),
+          ...(fd.recovery&&typeof (fd.recovery as any).reason==='string'?{recovery:{...fd.recovery,reason:maskViewSupStr((fd.recovery as any).reason)}}:{}),
+          ...(fd.noRecovery&&typeof fd.noRecovery.evidence==='string'?{noRecovery:{...fd.noRecovery,evidence:maskViewSupStr(fd.noRecovery.evidence)!}}:{}),
+          ...(fd.review&&typeof fd.review.evidence==='string'?{review:{...fd.review,evidence:maskViewSupStr(fd.review.evidence)!}}:{}),
+        }))
+      : rawFinancialDisposals;
+    const rawFabricAccess=scope&&hasScope(actor,'orders:read')&&hasScope(actor,'orders:write')?scopedFabricAccess(row.state,scope,actor.userId,actor.displayName||actor.userId,hasScope(actor,'production:read')&&hasScope(actor,'products:read')&&hasScope(actor,'qc:read')):undefined;
+    const fabricAccess=!canReadSuppliers&&rawFabricAccess
+      ? Object.fromEntries(Object.entries(rawFabricAccess).map(([lineId,entry])=>[lineId,{
+          ...entry,
+          deliveries:(entry.deliveries||[]).map(d=>({
+            ...d,
+            ...(d.delivery?{delivery:{
+              ...d.delivery,
+              supplierId:'',
+              ...(typeof d.delivery.supplier==='string'?{supplier:'已隐藏'}:{}),
+              ...(d.delivery.confirmation&&typeof d.delivery.confirmation.evidence==='string'?{confirmation:{...d.delivery.confirmation,evidence:maskViewSupStr(d.delivery.confirmation.evidence)!}}:{}),
+              ...(Array.isArray(d.delivery.receivingChecks)?{receivingChecks:d.delivery.receivingChecks.map(chk=>typeof chk?.evidence==='string'?{...chk,evidence:maskViewSupStr(chk.evidence)!}:chk)}:{}),
+            }}:{}),
+          })),
+        }]))
+      : rawFabricAccess;
     const fabricDestinations=scope&&hasScope(actor,'orders:read')?scopedFabricDestinations(row.state,scope):undefined;
     const shipmentReleaseGates=projectShipmentReleaseGates(row.state,viewState,actor,row.companyId);
     const shipmentStockOptions=hasScope(actor,'shipments:read')||hasScope(actor,'orders:read')?warehouseShipmentStockOptions(row.state,viewState):undefined;
@@ -5268,7 +5341,7 @@ export class MistRepository {
     const developmentIncomingAccess={readableDevIds:incomingReadable,writableDevIds:hasScope(actor,'products:write')?[...incomingReadable]:[]};
     const developmentReferenceAccess=projectDevelopmentReferenceAccess(row.state,viewState,actor,scope);
     const visibleVersions=new Set((viewState.versions??[]).map(v=>v.id));
-    const developmentTaskClosePlans=hasScope(actor,'products:read')&&hasScope(actor,'products:write')?Object.fromEntries((viewState.devs??[]).filter(dev=>incomingScope.has(dev.id)).map(dev=>{const plan=developmentTaskClosePlan(row.state,dev),visible=plan.tasks.filter(task=>visibleVersions.has(task.versionId));return[dev.id,visible.length===plan.tasks.length?plan:{...plan,tasks:visible,unavailable:true}];})):{};
+    const developmentTaskClosePlans=hasScope(actor,'products:read')&&hasScope(actor,'products:write')?Object.fromEntries((viewState.devs??[]).filter(dev=>incomingScope.has(dev.id)).map(dev=>{const plan=developmentTaskClosePlan(row.state,dev),visible=plan.tasks.filter(task=>visibleVersions.has(task.versionId)).map(task=>!canReadSuppliers?{...task,factory:task.factory?'已隐藏':'',...('factoryId' in task?{factoryId:''}:{})}:task);return[dev.id,visible.length===plan.tasks.length?{...plan,tasks:visible}:{...plan,tasks:visible,unavailable:true}];})):{};
 
     return { ...publicWorkspace({ ...row, state: viewState }), access,developmentIncomingAccess,developmentReferenceAccess,developmentTaskClosePlans,...(shipmentReleaseGates?{shipmentReleaseGates}:{}),...(shipmentStockOptions?{shipmentStockOptions}:{}),...(projected.costMaterialBasis!==undefined?{costMaterialBasis:projected.costMaterialBasis}:{}),...(projected.costClaimBasis!==undefined?{costClaimBasis:projected.costClaimBasis}:{}),...(materialIssueTargets?{materialIssueTargets}:{}),...(directTargets?{materialDeliveryTargets:directTargets}:{}),...(financialDisposals?{financialDisposals}:{}),...(fabricAccess?{scopedFabricAccess:fabricAccess}:{}),...(fabricDestinations?{scopedFabricDestinations:fabricDestinations}:{}) };
   }
@@ -7009,6 +7082,19 @@ export class MistRepository {
   private async executeInternal(prior: TokenPayload, workspaceId: string, input: Omit<MistCommandRequest, 'command'> & { command?: any; claimId?: string }, hashPayload: any, upload?: MistFileInput, dryRun = false, confirmProposalId = '', reauthGrant?: ReauthGrant, signatureSvg?: string) {
     if(isAgentActor(prior)&&prior.agentTaskLease&&!prior.agentTaskOperation)fail('FORBIDDEN','任务业务请求缺少操作编号',403);
     if (signatureSvg && (dryRun || !input.command || !mistCommandRequiresSignature(input.command))) fail('INVALID_INPUT', '该操作不需要签字', 422);
+    if (input.command?.type === 'agent.proposal.create') {
+      const propPayload = input.command.payload;
+      const innerCmd = plainRecord(propPayload) ? propPayload.command : undefined;
+      if (
+        !plainRecord(propPayload)
+        || !plainRecord(innerCmd)
+        || typeof innerCmd.type !== 'string'
+        || !innerCmd.type.trim()
+        || (innerCmd.payload !== undefined && !plainRecord(innerCmd.payload))
+      ) {
+        fail('VALIDATION', 'AI 提议命令格式无效', 422);
+      }
+    }
     if (input.command && (requestsSeal(input.command) || (input.command.type === 'agent.proposal.create' && input.command.payload?.command && (SEAL_COMMANDS.includes(input.command.payload.command.type) || requestsSeal(input.command.payload.command)))) && isAgentActor(prior)) fail('FORBIDDEN', 'Agent 不能使用印章', 403);
     if (isAgentActor(prior)) identifier(prior.agentSessionId, 'Agent会话编号');
     requestIdentifier(input.requestId); revision(input.expectedRevision);
@@ -7132,6 +7218,19 @@ export class MistRepository {
         // 版本落后时只在能证明安全时把本命令重新应用到最新状态；否则照旧明确拒绝。
         const concurrent = row.revision === input.expectedRevision ? undefined : await this.concurrentChanges(db, workspaceId, row.revision, input.expectedRevision, upload ? 'files.add' : input.command?.type);
         const isProposalCreate = input.command?.type === 'agent.proposal.create';
+        if (isProposalCreate) {
+          const propPayload = input.command?.payload;
+          const innerCmd = plainRecord(propPayload) ? propPayload.command : undefined;
+          if (
+            !plainRecord(propPayload)
+            || !plainRecord(innerCmd)
+            || typeof innerCmd.type !== 'string'
+            || !innerCmd.type.trim()
+            || (innerCmd.payload !== undefined && !plainRecord(innerCmd.payload))
+          ) {
+            fail('VALIDATION', 'AI 提议命令格式无效', 422);
+          }
+        }
         let effectiveCommand = isProposalCreate ? input.command.payload?.command : input.command;
         // BH2-01 + BH-B1: 覆盖直接执行与 agent.proposal.create 包装的邮件脱敏内容写保护（含 Agent 个人/共享邮箱、草稿发信消耗与邮件模板）
         const guardMaskedMailCommand = (cmd: MistCommand | undefined) => {
@@ -7613,7 +7712,8 @@ export class MistRepository {
         const crossRefs=new Set([...(crossTarget?[crossTarget]:[]),...(crossDirectTarget?[crossDirectTarget]:[]),...(fabricCandidate?[fabricCandidate.fabricOrderId,fabricCandidate.fabricLineId]:[]),...(incoming?[incoming.id]:[]),...crmPreservedHiddenRefs]);
         if (earlyScope && !scopeManagement && scopedReferenceViolation(row.state, earlyScope, input.command?.payload, ['market.quotation.save','order.create','order.governance.saveDraft'].includes(effectiveCommand?.type),crossRefs)) fail('NOT_FOUND', '来源记录不存在或不在当前账号的业务范围内', 404);
         const sampleCommand=effectiveCommand;
-        if((sampleCommand?.type==='fulfillment.samples.create'||sampleCommand?.type==='fulfillment.samples.edit')&&sampleCommand.payload?.manualLinks){
+        if((sampleCommand?.type==='fulfillment.samples.create'||sampleCommand?.type==='fulfillment.samples.edit')&&sampleCommand.payload?.manualLinks!==undefined){
+          if(!plainRecord(sampleCommand.payload.manualLinks))fail('VALIDATION','手工关联资料格式无效',422);
           const visible=readView().state;
           const previous=sampleCommand.type==='fulfillment.samples.edit'?row.state.fulfillment.samples.find(s=>s.id===sampleCommand.payload.id)?.manualLinks:undefined;
           const links=sampleCommand.payload.manualLinks;

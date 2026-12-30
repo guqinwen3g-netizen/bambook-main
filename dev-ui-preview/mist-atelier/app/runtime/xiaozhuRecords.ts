@@ -2,10 +2,22 @@
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 
 export type RecordRef = { text: string; view: string; id: string; section?: string };
-export function recordIndex(state: MistState | null | undefined): RecordRef[] {
+export function recordIndex(
+  state: MistState | null | undefined,
+  canOpen?: (ref: RecordRef) => boolean,
+): RecordRef[] {
   if (!state) return [];
   const s: any = state, out: RecordRef[] = [], seen = new Set<string>();
-  const add = (text: unknown, view: string, id: unknown, section?: string) => { if (typeof text !== 'string' || typeof id !== 'string') return; const t = text.trim(); if (t.length < 4 || seen.has(t)) return; seen.add(t); out.push({ text: t, view, id, ...(section ? { section } : {}) }); };
+  const add = (text: unknown, view: string, id: unknown, section?: string) => {
+    if (typeof text !== 'string' || typeof id !== 'string') return;
+    const t = text.trim();
+    if (t.length < 4) return;
+    const entry: RecordRef = { text: t, view, id, ...(section ? { section } : {}) };
+    if (canOpen && !canOpen(entry)) return;
+    if (seen.has(t)) return;
+    seen.add(t);
+    out.push(entry);
+  };
   for (const o of s.orders ?? []) add(o.code, 'orders/detail', o.id);
   for (const d of s.devs ?? []) add(d.code, 'development/detail', d.id);
   for (const c of s.customers ?? []) { add(c.code, 'crm', c.id); add(c.name, 'crm', c.id); }

@@ -23,7 +23,7 @@ type DispositionForm = { kind: QcDispositionKind; note: string; factory: string;
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
 export function QcDispositionPanel({ task, state, canDispose, locked }: { task: FulfillmentQcTask; state: MistState; canDispose: boolean; locked: boolean }) {
-  const { run, uploadFile, downloadFile, workspace, pending, pendingCreate } = useMistWorkspace(), toast = useToast();
+  const { run, uploadFile, downloadFile, workspace, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), toast = useToast();
   const session = useOptionalMistSession();
   const rows = qcDispositions(task), current = currentQcDisposition(task);
   const latest = state.fulfillment.qcReports.find(report => report.id === task.reportIds.at(-1));
@@ -128,7 +128,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     const capturedEpoch = scopeEpochRef.current;
     const boundTaskId = task.id;
     const baseRevision = validRevision(openRevisionRef.current);
-    const currentLive = validRevision(liveRevisionRef.current);
+    const currentLive = validRevision(getLiveRevision?.()) ?? validRevision(liveRevisionRef.current);
     const expectedRevision = baseRevision !== undefined && selfUploadStepsRef.current > 0 && currentLive === baseRevision + selfUploadStepsRef.current
       ? currentLive
       : baseRevision;
@@ -149,6 +149,12 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
       }
     } catch (cause) {
       if (isCurrent()) {
+        const errObj = cause as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          selfUploadStepsRef.current = 0;
+          const refreshed = validRevision(getLiveRevision?.()) ?? validRevision(liveRevisionRef.current);
+          if (refreshed !== undefined) openRevisionRef.current = refreshed;
+        }
         unsaved.restore();
         setError(cause instanceof Error && cause.message.trim() ? cause.message.trim() : uiText('处置尚未保存'));
       }

@@ -83,16 +83,19 @@ const customerTerms = (h: { deliveryTerms: string; paymentTerms: string }, custo
 
 /** Explicit customer context wins. Product/development origins and unique customer codes are exact references; list order is not. */
 function quotationSourceCustomer(state: MistState | null, product: MarketProduct | undefined, requested?: string, manageableCustomerIds?: string[], dev?: { customerId?: string }): string {
-  const customers = (state?.customers || []).filter(customer => !manageableCustomerIds || manageableCustomerIds.includes(customer.id)), exists = (id: string | undefined) => customers.some(customer => customer.id === id);
-  if (requested) return exists(requested) ? requested : '';
-  if (dev?.customerId && exists(dev.customerId)) return dev.customerId;
+  const scopedCustomers = (state?.customers || []).filter(customer => !manageableCustomerIds || manageableCustomerIds.includes(customer.id));
+  const activeScopedCustomers = activeCustomers(state).filter(customer => !manageableCustomerIds || manageableCustomerIds.includes(customer.id));
+  const existsInScope = (id: string | undefined) => scopedCustomers.some(customer => customer.id === id);
+  const existsActive = (id: string | undefined) => activeScopedCustomers.some(customer => customer.id === id);
+  if (requested) return existsInScope(requested) ? requested : '';
+  if (dev?.customerId && existsActive(dev.customerId)) return dev.customerId;
   if (product) {
     const source = state?.devs.find(dev => dev.id === product.sourceDevId)?.customerId;
-    if (exists(source)) return source!;
-    const ids = [...new Set((product.customerCodes || []).map(row => row.customerId).filter(exists))];
+    if (existsActive(source)) return source!;
+    const ids = [...new Set((product.customerCodes || []).map(row => row.customerId).filter(existsActive))];
     return ids.length === 1 ? ids[0] : '';
   }
-  return customers.length === 1 ? customers[0].id : '';
+  return activeScopedCustomers.length === 1 ? activeScopedCustomers[0].id : '';
 }
 
 type QuoteDraftLine = Omit<MarketQuoteLine, 'id' | 'amount'> & { id?: string };

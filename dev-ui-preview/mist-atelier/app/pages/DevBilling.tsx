@@ -82,7 +82,10 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
   const seenFileIdsRef = React.useRef<Set<string>>(new Set());
   const pendingSelfUploadRef = React.useRef<{ expectedBefore: number; addedCount: number; epoch: number; dialogGen: number } | null>(null);
   const computeLiveRevision = () => {
-    const fromWorkspace = workspaceRevisionRef.current;
+    const fromGetter = validRevision(ws?.getLiveRevision?.());
+    const fromWorkspace = workspaceRevisionRef.current !== undefined && fromGetter !== undefined
+      ? Math.max(workspaceRevisionRef.current, fromGetter)
+      : (fromGetter ?? workspaceRevisionRef.current);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
@@ -247,6 +250,18 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
     const token = {};
     const boundEpoch = scopeEpochRef.current;
     const boundWsScope = activeWorkspaceScopeRef.current;
+    const pendingUpload = pendingSelfUploadRef.current;
+    const currentLive = computeLiveRevision();
+    if (
+      pendingUpload
+      && pendingUpload.epoch === boundEpoch
+      && pendingUpload.dialogGen === dialogGenRef.current
+      && currentLive !== undefined
+      && currentLive === pendingUpload.expectedBefore + pendingUpload.addedCount
+    ) {
+      dialogRevisionRef.current = currentLive;
+      pendingSelfUploadRef.current = null;
+    }
     const expectedRevision = validRevision(dialogRevisionRef.current);
     const submittedAction = action;
     lock.current = token; setBusy(true); setFailure('');
@@ -265,7 +280,19 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
         if (submittedAction === 'invoice') setSelected([]);
       }
     }
-    catch (error) { if (live.current && scopeEpochRef.current === boundEpoch) { unsavedRestoreRef.current(); setFailure(error instanceof Error ? error.message : '未能保存'); } }
+    catch (error) {
+      if (live.current && scopeEpochRef.current === boundEpoch) {
+        const errObj = error as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          pendingSelfUploadRef.current = null;
+          consumedRevisionRef.current = undefined;
+          const refreshed = computeLiveRevision();
+          if (refreshed !== undefined) dialogRevisionRef.current = refreshed;
+        }
+        unsavedRestoreRef.current();
+        setFailure(error instanceof Error ? error.message : '未能保存');
+      }
+    }
     finally { if (lock.current === token) lock.current = null; if (live.current && scopeEpochRef.current === boundEpoch) setBusy(false); }
   };
   const title = action === 'making' ? '登记制作费' : action === 'expense' ? '添加额外费用' : action === 'charge' ? '添加客户收费' : action === 'invoice' ? '开具开发发票' : action === 'void' ? '作废收费项' : '撤回原费用申请';

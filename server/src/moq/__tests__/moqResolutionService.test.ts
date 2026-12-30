@@ -115,8 +115,8 @@ describe('resolveEffectiveMoq — 优先级链（§15.2）', () => {
     const prisma = makePrisma({ garmentProfile: { moqValue: 150, moqUnit: 'SET' } });
     const svc = createMoqResolutionService({ prisma, configService: makeConfigSvc() });
     const r = await svc.resolveEffectiveMoq({ businessLine: 'garment', productAssetId: 'PA-G1', snapshot: SNAP });
-    expect(prisma.garmentProfile.findUnique).toHaveBeenCalledWith(
-      expect.objectContaining({ where: { productAssetId: 'PA-G1' } }),
+    expect(prisma.garmentProfile.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ productAssetId: 'PA-G1', deletedAt: null }) }),
     );
     expect(r.effectiveMoq).toBe(150);
     expect(r.unit).toBe('SET');

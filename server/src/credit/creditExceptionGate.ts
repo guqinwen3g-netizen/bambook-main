@@ -119,6 +119,7 @@ export async function resolveCreditException(params: {
     maxUses: 1,
     responsibleOwnerId: actorId,
     requesterId: actorId,
+    ...(scope.companyId !== undefined ? { companyId: scope.companyId } : {}),
   }).catch((e: any) => {
     logger.error('[CreditException] 信用例外申请自动发起异常（保持阻断）', { error: e?.message });
     return null;
@@ -166,6 +167,7 @@ export async function consumeCreditException(params: {
     action: scope.action,
     consumedBy: actorId,
     note: note ?? '信用例外放行后动作执行核销',
+    ...(scope.companyId !== undefined ? { companyId: scope.companyId } : {}),
     tx,
   }).catch((e: any) => {
     logger.error('[CreditException] 业务事务中的例外核销异常，订单动作保持未确认', { exceptionId, error: e?.message });

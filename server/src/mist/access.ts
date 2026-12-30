@@ -3416,6 +3416,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           supplierMasked: true,
           notices: (task.notices || []).map(notice => ({
             ...notice,
+            fileId: '',
             snapshot: {
               ...notice.snapshot,
               supplier: PROCUREMENT_PRICE_MASKED_TEXT,
@@ -3568,12 +3569,540 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...(state.fulfillment?.warehouses || [])
             .filter(w => w.custodian === 'supplier' || Boolean(w.supplierId))
             .map(w => w?.name),
+          ...(state.versions || []).flatMap(v => [
+            v?.factory,
+            ...(v?.stages || []).map(st => st?.factory),
+            ...(v?.notices || []).map(n => n?.snapshot?.factory),
+          ]),
+          ...(state.devs || []).flatMap(d => [
+            d?.factory && d.factory !== '待定' ? d.factory : '',
+            ...(d?.values?.factories || []),
+            ...(d?.trimTasks || []).map(t => t?.supplierName),
+            ...(((d?.closure as any)?.taskResolutions as Array<{ factory?: string }> | undefined) || []).map(tr => tr?.factory),
+          ]),
+          ...(state.fabrics || []).flatMap(f => (f?.candidates || []).map(c => c?.supplier)),
+          ...(state.fulfillment?.purchases || []).flatMap(p => [
+            p?.supplier,
+            p?.transferredTo?.supplier,
+            p?.transferredFrom?.supplier,
+            ...(p?.revisionHistory || []).map(rev => rev?.snapshot?.supplier),
+          ]),
+          ...(state.fulfillment?.receipts || []).map(rc => rc?.materialDelivery?.supplier),
+          ...(state.fulfillment?.stockMovements || []).map(mv => mv?.materialDelivery?.supplier),
+          ...(state.rfqs || []).flatMap(r => [
+            ...(r?.quotes || []).flatMap((q: any) => [q?.supplier, q?.supplierName]),
+            (r?.award as any)?.supplier,
+          ]),
+          ...(state.productions || []).map(p => p?.factory),
+          ...(state.fulfillment?.productionFacts || []).flatMap((f: any) => [
+            f?.factory,
+            ...(f?.intakes || []).map((it: any) => it?.scope?.factory),
+          ]),
+          ...(state.fulfillment?.qcTasks || []).flatMap(t => [
+            t?.factory,
+            ...(t?.dispositions || []).map((d: any) => d?.factory),
+          ]),
+          ...(state.payables?.bills || []).map(b => b?.supplier),
+          ...(state.payables?.settlements || []).map(s => s?.supplier),
+          ...(state.payables?.requests || []).flatMap(r => [r?.supplier, r?.payee?.accountName]),
+          ...(state.payables?.payments || []).map(p => p?.supplier),
+          ...(state.payables?.plans || []).map(p => p?.supplier),
+          ...(state.payables?.deductions || []).map(d => d?.supplier),
+          ...(state.payables?.prepaymentMoves || []).map(m => m?.supplier),
+          ...(((state as any).payments as Array<Record<string, any>> | undefined) || []).flatMap(p => [p?.supplier, p?.payee]),
         ]
           .map(v => (typeof v === 'string' ? v.trim() : ''))
           .filter(v => Boolean(v) && !activeCustNameSet.has(v)),
       ),
     ].sort((a, b) => b.length - a.length);
     const redactSupStr = (val: string | undefined) => (typeof val === 'string' && val ? replaceKnownSupplierNames(val, allSupplierNames) : val);
+    if (next.versions?.length) {
+      next.versions = next.versions.map(v => ({
+        ...v,
+        factoryId: '',
+        factory: v.factory ? PROCUREMENT_PRICE_MASKED_TEXT : '',
+        ...(Array.isArray(v.stages)
+          ? {
+              stages: v.stages.map(st => ({
+                process: st.process,
+                factoryId: '',
+                factory: st.factory ? PROCUREMENT_PRICE_MASKED_TEXT : '',
+              })),
+            }
+          : {}),
+        ...(Array.isArray(v.stageHandovers)
+          ? {
+              stageHandovers: v.stageHandovers.map(h => (
+                typeof h.note === 'string' ? { ...h, note: redactSupStr(h.note)! } : h
+              )),
+            }
+          : {}),
+        ...(Array.isArray(v.notices)
+          ? {
+              notices: v.notices.map(n => ({
+                ...n,
+                fileId: '',
+                ...(n.snapshot
+                  ? {
+                      snapshot: {
+                        ...n.snapshot,
+                        factory: PROCUREMENT_PRICE_MASKED_TEXT,
+                        ...(typeof n.snapshot.stageChain === 'string' ? { stageChain: redactSupStr(n.snapshot.stageChain) } : {}),
+                      },
+                    }
+                  : {}),
+              })),
+            }
+          : {}),
+      }));
+    }
+    if (next.rounds?.length) {
+      next.rounds = next.rounds.map(r => ({
+        ...r,
+        factories: [],
+        ...('factoryIds' in r ? { factoryIds: [] } : {}),
+        ...(Array.isArray(r.stages)
+          ? {
+              stages: r.stages.map(st => ({
+                process: st.process,
+                factoryId: '',
+              })),
+            }
+          : {}),
+      }));
+    }
+    if (next.devs?.length) {
+      next.devs = next.devs.map(d => {
+        const { factoryLetters: _dropLetters, ...restDev } = d;
+        return {
+          ...restDev,
+          ...(d.factory && d.factory !== '待定' ? { factory: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+          ...(d.values && (d.values.factories?.length || d.values.stages?.length)
+            ? {
+                values: {
+                  ...d.values,
+                  ...(Array.isArray(d.values.factories) ? { factories: [] } : {}),
+                  ...(Array.isArray(d.values.stages)
+                    ? {
+                        stages: d.values.stages.map(st => ({
+                          process: st.process,
+                          factoryId: '',
+                        })),
+                      }
+                    : {}),
+                },
+              }
+            : {}),
+          ...((d.closure as any)?.taskResolutions?.length
+            ? {
+                closure: {
+                  ...d.closure!,
+                  taskResolutions: ((d.closure as any).taskResolutions as Array<Record<string, any>>).map(tr => ({
+                    ...tr,
+                    factoryId: '',
+                    factory: tr.factory ? PROCUREMENT_PRICE_MASKED_TEXT : '',
+                    ...(typeof tr.reason === 'string' ? { reason: redactSupStr(tr.reason) } : {}),
+                  })),
+                } as typeof d.closure,
+              }
+            : {}),
+        };
+      });
+    }
+    if (next.events?.some(e => Boolean((e as any).developmentTaskLifecycle?.factoryId))) {
+      next.events = next.events.map(e => (
+        (e as any).developmentTaskLifecycle?.factoryId
+          ? {
+              ...e,
+              developmentTaskLifecycle: {
+                ...(e as any).developmentTaskLifecycle,
+                factoryId: '',
+              },
+            }
+          : e
+      ));
+    }
+    if (next.fulfillment?.purchases?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        purchases: next.fulfillment.purchases.map(p => ({
+          ...p,
+          supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+          ...(typeof p.note === 'string' ? { note: redactSupStr(p.note)! } : {}),
+          ...(p.decision && typeof p.decision.note === 'string'
+            ? { decision: { ...p.decision, note: redactSupStr(p.decision.note)! } }
+            : {}),
+          ...(p.cancellation && typeof p.cancellation.reason === 'string'
+            ? { cancellation: { ...p.cancellation, reason: redactSupStr(p.cancellation.reason)! } }
+            : {}),
+          ...(p.transferredTo
+            ? {
+                transferredTo: {
+                  ...p.transferredTo,
+                  supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                  ...(typeof p.transferredTo.reason === 'string' ? { reason: redactSupStr(p.transferredTo.reason)! } : {}),
+                },
+              }
+            : {}),
+          ...(p.transferredFrom
+            ? {
+                transferredFrom: {
+                  ...p.transferredFrom,
+                  supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                  ...(typeof p.transferredFrom.reason === 'string' ? { reason: redactSupStr(p.transferredFrom.reason)! } : {}),
+                },
+              }
+            : {}),
+          ...(p.dueChanges?.length
+            ? {
+                dueChanges: p.dueChanges.map(dc => ({
+                  ...dc,
+                  ...(typeof dc.reason === 'string' ? { reason: redactSupStr(dc.reason)! } : {}),
+                })),
+              }
+            : {}),
+          ...(p.offlineSend
+            ? {
+                offlineSend: {
+                  ...p.offlineSend,
+                  ...(typeof p.offlineSend.evidence === 'string' ? { evidence: redactSupStr(p.offlineSend.evidence)! } : {}),
+                },
+              }
+            : {}),
+          ...(p.supplierConfirmation
+            ? {
+                supplierConfirmation: {
+                  ...p.supplierConfirmation,
+                  ...(typeof p.supplierConfirmation.evidence === 'string' ? { evidence: redactSupStr(p.supplierConfirmation.evidence)! } : {}),
+                },
+              }
+            : {}),
+          ...(p.revisionHistory?.length
+            ? {
+                revisionHistory: p.revisionHistory.map(rev => {
+                  const revAny = rev as unknown as Record<string, unknown>;
+                  return {
+                    ...rev,
+                    ...(typeof revAny.note === 'string' ? { note: redactSupStr(revAny.note)! } : {}),
+                    ...(typeof revAny.evidence === 'string' ? { evidence: redactSupStr(revAny.evidence)! } : {}),
+                    ...(typeof revAny.reason === 'string' ? { reason: redactSupStr(revAny.reason)! } : {}),
+                    ...(rev.snapshot
+                      ? {
+                          snapshot: {
+                            ...rev.snapshot,
+                            supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                            ...(typeof rev.snapshot.note === 'string' ? { note: redactSupStr(rev.snapshot.note)! } : {}),
+                          },
+                        }
+                      : {}),
+                  };
+                }),
+              }
+            : {}),
+          ...(p.amendments?.length
+            ? {
+                amendments: p.amendments.map(am => {
+                  const amAny = am as unknown as Record<string, unknown>;
+                  return {
+                    ...am,
+                    ...(typeof am.reason === 'string' ? { reason: redactSupStr(am.reason)! } : {}),
+                    ...(typeof am.evidence === 'string' ? { evidence: redactSupStr(am.evidence)! } : {}),
+                    ...(am.decision && typeof am.decision.note === 'string'
+                      ? { decision: { ...am.decision, note: redactSupStr(am.decision.note)! } }
+                      : {}),
+                    ...(typeof amAny.note === 'string' ? { note: redactSupStr(amAny.note)! } : {}),
+                  };
+                }),
+              }
+            : {}),
+          ...(p.documents?.length
+            ? {
+                documents: p.documents.map(doc => ({
+                  ...doc,
+                  ...(doc.snapshot?.supplier
+                    ? {
+                        snapshot: {
+                          ...doc.snapshot,
+                          supplier: {
+                            ...doc.snapshot.supplier,
+                            name: PROCUREMENT_PRICE_MASKED_TEXT,
+                            code: '',
+                            contact: '',
+                            phone: '',
+                            email: '',
+                            address: '',
+                          },
+                        },
+                      }
+                    : {}),
+                })),
+              }
+            : {}),
+        })),
+      };
+    }
+    if (next.rfqs?.length) {
+      next.rfqs = next.rfqs.map(r => ({
+        ...r,
+        supplierIds: [],
+        ...(r.quotes?.length
+          ? {
+              quotes: r.quotes.map(q => ({
+                ...q,
+                supplierId: '',
+                ...(typeof (q as any).supplier === 'string' ? { supplier: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                ...(typeof (q as any).supplierName === 'string' ? { supplierName: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                ...(typeof q.note === 'string' ? { note: redactSupStr(q.note)! } : {}),
+              })),
+            }
+          : {}),
+        ...(r.award
+          ? {
+              award: {
+                ...r.award,
+                supplierId: '',
+                ...(typeof (r.award as any).supplier === 'string' ? { supplier: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                ...(typeof r.award.reason === 'string' ? { reason: redactSupStr(r.award.reason)! } : {}),
+              },
+            }
+          : {}),
+      }));
+    }
+    if (next.productions?.length) {
+      next.productions = next.productions.map(prod => ({
+        ...prod,
+        factory: PROCUREMENT_PRICE_MASKED_TEXT,
+        ...('supplierId' in prod ? { supplierId: '' } : {}),
+        ...('factoryId' in prod ? { factoryId: '' } : {}),
+      }));
+    }
+    const maskMaterialDelivery = <T extends Record<string, any> | undefined>(md: T): T => {
+      if (!md || typeof md !== 'object') return md;
+      return {
+        ...md,
+        supplierId: '',
+        ...(typeof md.supplier === 'string' ? { supplier: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+        ...(md.confirmation && typeof md.confirmation.evidence === 'string'
+          ? { confirmation: { ...md.confirmation, evidence: redactSupStr(md.confirmation.evidence)! } }
+          : {}),
+        ...(Array.isArray(md.receivingChecks)
+          ? {
+              receivingChecks: md.receivingChecks.map((chk: any) => (
+                typeof chk?.evidence === 'string' ? { ...chk, evidence: redactSupStr(chk.evidence)! } : chk
+              )),
+            }
+          : {}),
+      };
+    };
+    if (next.fulfillment?.receipts?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        receipts: next.fulfillment.receipts.map(rc => ({
+          ...rc,
+          ...(rc.destination === 'supplier' ? { location: PROCUREMENT_PRICE_MASKED_TEXT } : (typeof rc.location === 'string' ? { location: redactSupStr(rc.location)! } : {})),
+          ...(typeof rc.evidence === 'string' ? { evidence: redactSupStr(rc.evidence)! } : {}),
+          ...(rc.materialDelivery ? { materialDelivery: maskMaterialDelivery(rc.materialDelivery) } : {}),
+        })),
+      };
+    }
+    if (next.fulfillment?.stockMovements?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        stockMovements: next.fulfillment.stockMovements.map(mv => ({
+          ...mv,
+          ...(typeof mv.location === 'string' ? { location: redactSupStr(mv.location)! } : {}),
+          ...(typeof mv.note === 'string' ? { note: redactSupStr(mv.note)! } : {}),
+          ...(mv.materialDelivery ? { materialDelivery: maskMaterialDelivery(mv.materialDelivery) } : {}),
+        })),
+      };
+    }
+    if (next.fulfillment?.samples?.some(smp => Boolean((smp as any).materialPlan))) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        samples: next.fulfillment.samples.map(smp => {
+          const rawPlan = (smp as any).materialPlan;
+          if (typeof rawPlan !== 'string' || !rawPlan) return smp;
+          try {
+            const parsed = JSON.parse(rawPlan);
+            if (parsed && typeof parsed === 'object') {
+              const cleanNode = (node: any): any => {
+                if (Array.isArray(node)) return node.map(cleanNode);
+                if (!node || typeof node !== 'object') return typeof node === 'string' ? redactSupStr(node) : node;
+                const copy: Record<string, any> = {};
+                for (const [k, v] of Object.entries(node)) {
+                  if (k === 'supplierId') copy[k] = '';
+                  else if (k === 'supplier' && typeof v === 'string') copy[k] = PROCUREMENT_PRICE_MASKED_TEXT;
+                  else copy[k] = cleanNode(v);
+                }
+                return copy;
+              };
+              return { ...smp, materialPlan: JSON.stringify(cleanNode(parsed)) };
+            }
+          } catch {
+            // fall through to string redaction
+          }
+          return { ...smp, materialPlan: redactSupStr(rawPlan)! };
+        }),
+      };
+    }
+    if (next.fulfillment?.productionFacts?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        productionFacts: next.fulfillment.productionFacts.map((fact: any) => ({
+          ...fact,
+          ...(typeof fact.factory === 'string' ? { factory: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+          ...('supplierId' in fact ? { supplierId: '' } : {}),
+          ...('factoryId' in fact ? { factoryId: '' } : {}),
+          ...(fact.release && typeof fact.release.note === 'string'
+            ? { release: { ...fact.release, note: redactSupStr(fact.release.note) } }
+            : {}),
+          ...(fact.completion && typeof fact.completion.evidence === 'string'
+            ? { completion: { ...fact.completion, evidence: redactSupStr(fact.completion.evidence) } }
+            : {}),
+          ...(Array.isArray(fact.observations)
+            ? {
+                observations: fact.observations.map((obs: any) => ({
+                  ...obs,
+                  ...(typeof obs?.sourceName === 'string' ? { sourceName: redactSupStr(obs.sourceName) } : {}),
+                  ...(typeof obs?.evidence === 'string' ? { evidence: redactSupStr(obs.evidence) } : {}),
+                })),
+              }
+            : {}),
+          ...(Array.isArray(fact.intakes)
+            ? {
+                intakes: fact.intakes.map((it: any) => ({
+                  ...it,
+                  ...(it?.scope && typeof it.scope === 'object'
+                    ? { scope: { ...it.scope, ...(typeof it.scope.factory === 'string' ? { factory: PROCUREMENT_PRICE_MASKED_TEXT } : {}) } }
+                    : {}),
+                  ...(it?.snapshot && typeof it.snapshot === 'object'
+                    ? {
+                        snapshot: {
+                          ...it.snapshot,
+                          ...(typeof it.snapshot.sourceName === 'string' ? { sourceName: redactSupStr(it.snapshot.sourceName) } : {}),
+                          ...(typeof it.snapshot.evidence === 'string' ? { evidence: redactSupStr(it.snapshot.evidence) } : {}),
+                        },
+                      }
+                    : {}),
+                })),
+              }
+            : {}),
+        })),
+      };
+    }
+    if (next.fulfillment?.qcTasks?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        qcTasks: next.fulfillment.qcTasks.map(t => ({
+          ...t,
+          factory: PROCUREMENT_PRICE_MASKED_TEXT,
+          ...('contact' in t && typeof (t as any).contact === 'string' ? { contact: '' } : {}),
+          ...('location' in t && typeof (t as any).location === 'string' ? { location: redactSupStr((t as any).location) } : {}),
+          ...(t.dispositions?.length
+            ? {
+                dispositions: t.dispositions.map(d => ({
+                  ...d,
+                  ...(typeof (d as any).factory === 'string' ? { factory: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                  ...(typeof d.note === 'string' ? { note: redactSupStr(d.note)! } : {}),
+                })),
+              }
+            : {}),
+        })),
+      };
+    }
+    if (next.payables) {
+      next.payables = {
+        ...next.payables,
+        ...(next.payables.bills?.length
+          ? {
+              bills: next.payables.bills.map(b => ({
+                ...b,
+                supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                ...(typeof b.note === 'string' ? { note: redactSupStr(b.note)! } : {}),
+              })),
+            }
+          : {}),
+        ...(next.payables.settlements?.length
+          ? {
+              settlements: next.payables.settlements.map(s => ({
+                ...s,
+                supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                ...(typeof s.note === 'string' ? { note: redactSupStr(s.note) } : {}),
+              })),
+            }
+          : {}),
+        ...(next.payables.requests?.length
+          ? {
+              requests: next.payables.requests.map(r => ({
+                ...r,
+                supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                ...(r.payee ? { payee: { ...r.payee, accountName: PROCUREMENT_PRICE_MASKED_TEXT } } : {}),
+                ...(Array.isArray(r.snapshot)
+                  ? {
+                      snapshot: r.snapshot.map(entry => {
+                        if (!entry || typeof entry.value !== 'string') return entry;
+                        if (entry.label === '供应商') return { ...entry, value: PROCUREMENT_PRICE_MASKED_TEXT };
+                        return { ...entry, value: redactSupStr(entry.value)! };
+                      }),
+                    }
+                  : {}),
+                ...(typeof r.reason === 'string' ? { reason: redactSupStr(r.reason)! } : {}),
+              })),
+            }
+          : {}),
+        ...(next.payables.payments?.length
+          ? {
+              payments: next.payables.payments.map(p => ({
+                ...p,
+                supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                ...(typeof p.note === 'string' ? { note: redactSupStr(p.note) } : {}),
+              })),
+            }
+          : {}),
+        ...(next.payables.plans?.length
+          ? {
+              plans: next.payables.plans.map(p => ({
+                ...p,
+                supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                ...(typeof p.note === 'string' ? { note: redactSupStr(p.note) } : {}),
+              })),
+            }
+          : {}),
+        ...(next.payables.deductions?.length
+          ? {
+              deductions: next.payables.deductions.map(d => ({
+                ...d,
+                supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                ...(typeof d.note === 'string' ? { note: redactSupStr(d.note)! } : {}),
+                ...(d.reversed && typeof d.reversed.reason === 'string'
+                  ? { reversed: { ...d.reversed, reason: redactSupStr(d.reversed.reason)! } }
+                  : {}),
+              })),
+            }
+          : {}),
+        ...(next.payables.prepaymentMoves?.length
+          ? {
+              prepaymentMoves: next.payables.prepaymentMoves.map(m => ({
+                ...m,
+                supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                ...(typeof m.reason === 'string' ? { reason: redactSupStr(m.reason)! } : {}),
+                ...(m.reversed && typeof m.reversed.reason === 'string'
+                  ? { reversed: { ...m.reversed, reason: redactSupStr(m.reversed.reason)! } }
+                  : {}),
+              })),
+            }
+          : {}),
+      };
+    }
+    if (Array.isArray((next as any).payments) && ((next as any).payments as Array<Record<string, any>>).length > 0) {
+      (next as any).payments = ((next as any).payments as Array<Record<string, any>>).map(p => ({
+        ...p,
+        ...('supplierId' in p ? { supplierId: '' } : {}),
+        ...(typeof p.supplier === 'string' ? { supplier: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+        ...(typeof p.payee === 'string' ? { payee: redactSupStr(p.payee) } : {}),
+        ...(typeof p.note === 'string' ? { note: redactSupStr(p.note) } : {}),
+      }));
+    }
     if (next.platform?.claims?.some(c => c.coordination && (c.coordination.notices?.length || c.coordination.verifications?.length || c.coordination.recoveries?.length))) {
       next.platform = {
         ...next.platform,
@@ -3757,7 +4286,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       next.fulfillment = nextFulfillment;
     }
     if (allSupplierNames.length > 0) {
-      const claimRebateInvEntityTypes = new Set(['claim', 'claimGoods', 'inventory', 'stock', 'rebate']);
+      const claimRebateInvEntityTypes = new Set(['claim', 'claimGoods', 'inventory', 'stock', 'rebate', 'procurement', 'rfq', 'production', 'qc', 'payable', 'development']);
       if (next.events?.some(e => claimRebateInvEntityTypes.has(e.entityType) && typeof e.text === 'string' && Boolean(e.text))) {
         next.events = next.events.map(e => (
           claimRebateInvEntityTypes.has(e.entityType) && typeof e.text === 'string' && e.text
@@ -3765,7 +4294,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             : e
         ));
       }
-      const claimRebateInvViews = new Set(['claims', 'inventory', 'rebates']);
+      const claimRebateInvViews = new Set(['claims', 'inventory', 'rebates', 'procurement', 'production-board', 'qc-workbench', 'payment-vouchers', 'development', 'development/detail']);
       if (next.notifications?.some(n => claimRebateInvViews.has(String((n.target as { view?: string } | undefined)?.view || '')))) {
         next.notifications = next.notifications.map(n => {
           const view = String((n.target as { view?: string } | undefined)?.view || '');
@@ -3777,7 +4306,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           };
         });
       }
-      const claimInvTaskViews = new Set(['claims', 'inventory']);
+      const claimInvTaskViews = new Set(['claims', 'inventory', 'procurement', 'production-board', 'qc-workbench', 'payment-vouchers', 'development', 'development/detail']);
       if (next.tasks?.some(t => claimInvTaskViews.has(String((t.target as { view?: string } | undefined)?.view || '')))) {
         next.tasks = next.tasks.map(t => (
           claimInvTaskViews.has(String((t.target as { view?: string } | undefined)?.view || ''))

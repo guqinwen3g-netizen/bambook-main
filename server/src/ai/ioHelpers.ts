@@ -47,6 +47,7 @@ export async function readResponseTextLimited(
   }
 
   const reader = res.body.getReader();
+  reader.closed?.catch(() => {});
   const decoder = new TextDecoder();
   let totalBytes = 0;
   let text = '';
@@ -98,7 +99,7 @@ export async function readResponseTextLimited(
     throw err;
   } finally {
     if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-    reader.releaseLock();
+    try { reader.releaseLock(); } catch { /* pending read after Promise.race abort */ }
   }
 }
 

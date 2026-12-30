@@ -951,6 +951,7 @@ async function streamChatCompletion(params: {
     throw new Error('模型服务未返回流式响应，请稍后重试');
   }
   const reader = res.body.getReader();
+  reader.closed?.catch(() => {});
   const decoder = new TextDecoder();
   const MAX_STREAM_RAW_BYTES = 4 * 1024 * 1024;
   let buffer = '';
@@ -1012,7 +1013,7 @@ async function streamChatCompletion(params: {
     throw mapProviderNetworkError(err, params.signal);
   } finally {
     clearTimeout(timer);
-    reader.releaseLock();
+    try { reader.releaseLock(); } catch { /* pending read after raceWithAbort */ }
   }
   const text = fullText.trim();
   if (!text) throw new Error('模型服务未返回有效内容，请稍后重试');

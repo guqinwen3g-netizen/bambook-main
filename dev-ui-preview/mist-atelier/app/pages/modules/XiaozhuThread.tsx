@@ -12,6 +12,7 @@ import type { RecordRef } from '../../runtime/xiaozhuRecords';
 import { commandRequiresSignature } from '../../runtime/signatureRules';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
+import { canOpenMistView } from '../../routeAccess';
 import { isBatchConfirmableDraftProposal, mailProposalDetails } from '../AgentProposalDialog';
 import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { useTypewriterText } from '../../runtime/useTypewriterText';
@@ -120,8 +121,9 @@ function Elapsed({ since }: { since: string }) {
   return <span className="mist-xz-elapsed" role="timer" aria-live="off">· {ui`${seconds} 秒`}</span>;
 }
 
-function Trail({ task, items, active, activeLabel, since, recovering, onOpen, onPreviewAttachment }: {
+function Trail({ task, items, active, activeLabel, since, recovering, onOpen, canOpen, onPreviewAttachment }: {
   task: AgentTaskView; items: AgentTaskTrailItem[]; active: boolean; activeLabel?: string; since?: string; recovering?: boolean; onOpen: OpenRecord;
+  canOpen?: (view: string, id: string, target?: import('../../nav').RouteTarget) => boolean;
   onPreviewAttachment?: ThreadActions['onPreviewAttachment'];
 }) {
   const [expanded, setExpanded] = React.useState<boolean>();
@@ -139,22 +141,26 @@ function Trail({ task, items, active, activeLabel, since, recovering, onOpen, on
       {items.map((step, n) => {
         const ref = step.ref;
         const view = ref && (ref.view ?? VIEW[ref.type]);
+        const canOpenStepRef = Boolean(ref && view && (!canOpen || canOpen(view, ref.id, ref.section ? { section: ref.section } : undefined)));
         const attachment = step.taskAttachmentId && task.attachments?.find(file => file.id === step.taskAttachmentId);
         return <li key={n} data-failed={step.failed || undefined}>
           <Icon icon={KIND_ICON[step.kind]} size="xs" />
           <div className="mist-xz-step-body">
-            {ref && view
+            {ref && view && canOpenStepRef
               ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(view, ref.id, ref.section ? { section: ref.section } : undefined)}>{step.label}</button>
               : attachment && onPreviewAttachment ? <button type="button" className="mist-xz-ref" onClick={() => step.taskAttachmentPage === undefined
                 ? onPreviewAttachment(task, attachment) : onPreviewAttachment(task, attachment, step.taskAttachmentPage)}>{uiText(step.label)}</button>
               : <span>{uiText(step.label)}</span>}
             {step.progress && <p>{step.progress}</p>}
-            {!!step.refs?.length && <p>{step.refs.map(({ id, label, view, section }, index) => <React.Fragment key={id}>
-              {index > 0 && ' · '}
-              {view
-                ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(view, id, section ? { section } : undefined)}>{label}</button>
-                : label}
-            </React.Fragment>)}</p>}
+            {!!step.refs?.length && <p>{step.refs.map(({ id, label, type, view, section }, index) => {
+              const targetView = view ?? VIEW[type];
+              return <React.Fragment key={id}>
+                {index > 0 && ' · '}
+                {targetView && (!canOpen || canOpen(targetView, id, section ? { section } : undefined))
+                  ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(targetView, id, section ? { section } : undefined)}>{label}</button>
+                  : <span>{label}</span>}
+              </React.Fragment>;
+            })}</p>}
             {step.detail && <p>{uiText(step.detail)}</p>}
           </div>
         </li>;
@@ -238,6 +244,7 @@ export type ThreadActions = {
   onDraft: (text: string) => void;
   onAutomate: (text: string) => void;
   onOpenRecord: OpenRecord;
+  canOpenRecord?: (view: string, id: string, target?: import('../../nav').RouteTarget) => boolean;
   onProposal: (id: string) => void;
   onBatchConfirm?: (proposals: AgentProposal[]) => void;
   onDecide?: (id: string, confirm: boolean) => Promise<void>;
@@ -289,6 +296,15 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
   const session = useOptionalMistSession();
   const state = stateProp !== undefined ? stateProp : workspaceState;
   const currentUserId = userIdProp ?? session?.user?.id;
+  const canOpenTrailRecord = actions.canOpenRecord ?? (
+    session?.canAccessView
+      ? (view: string, id: string, target?: import('../../nav').RouteTarget) => canOpenMistView(
+          { view, id, section: target?.section },
+          { canAccessView: session.canAccessView, platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission },
+          false,
+        )
+      : undefined
+  );
   const convKey = tasks[0]?.conversationId ?? tasks[0]?.id ?? '';
   const liveTrackRef = React.useRef<{ convKey: string; seenIds: Set<string>; animatableIds: Set<string> }>({
     convKey,
@@ -355,7 +371,7 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
         </div>}
       </div>
       <XiaozhuTurnShell status={status}>
-        {(!!t.trail?.length || (working && !shownResult)) && <Trail task={t} items={t.trail ?? []} active={working} activeLabel={activeLabel} recovering={!!t.runnerStatus} since={t.runnerStatus==='heartbeat_stale'?t.lastHeartbeatAt??undefined:t.executionStageSince} onOpen={actions.onOpenRecord} onPreviewAttachment={actions.onPreviewAttachment} />}
+        {(!!t.trail?.length || (working && !shownResult)) && <Trail task={t} items={t.trail ?? []} active={working} activeLabel={activeLabel} recovering={!!t.runnerStatus} since={t.runnerStatus==='heartbeat_stale'?t.lastHeartbeatAt??undefined:t.executionStageSince} onOpen={actions.onOpenRecord} canOpen={canOpenTrailRecord} onPreviewAttachment={actions.onPreviewAttachment} />}
         {shownResult && <XiaozhuResultMarkdown text={shownResult} active={active} animate={!initialCompletedIds.has(t.id)} index={index} onOpen={actions.onOpenRecord} attachments={t.attachments}
           onOpenAttachment={actions.onPreviewAttachment ? file => actions.onPreviewAttachment?.(t, file) : undefined} />}
         {active && t.checkpoint && !shownResult && !working && <p className="mist-xz-note">{t.checkpoint}</p>}

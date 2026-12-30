@@ -123,7 +123,7 @@ const validRevision = (revision: unknown): number | undefined =>
 
 export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, history }: QuotationWorkbenchProps) {
   useInterfaceLanguage();
-  const { state, run, error, refresh, loading, saving, pending, pendingCreate, uploadFile, downloadFile, readFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const { state, run, error, refresh, loading, saving, pending, pendingCreate, uploadFile, downloadFile, readFile, fileUrl, workspace: activeWorkspace, getLiveRevision } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const quoteScopeKey = `${session.sessionKey}:${activeWorkspace?.id || ''}`;
   const quoteScopeRef = React.useRef(quoteScopeKey);
   const scopeEpochRef = React.useRef(0);
@@ -322,7 +322,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   };
   const checkedLines = (v: Record<string, unknown>) => Object.keys(v).filter(k => k.startsWith('line:') && v[k]).map(k => k.slice(5));
   const liveConvertQuotation = convertState ? (quoteIndex.quotationById.get(convertState.quotation.id) ?? convertState.quotation) : null;
-  const convertDialog = <QuotationConvertDialog quotation={liveConvertQuotation} openedRevision={convertState?.revision} currentRevision={renderedRevision} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} canOrder={canConvert} uploadFile={uploadFile} onClose={() => setConvertState(null)} onSubmit={async (payload, release, expectedRevision) => {
+  const convertDialog = <QuotationConvertDialog quotation={liveConvertQuotation} openedRevision={convertState?.revision} currentRevision={renderedRevision} getLiveRevision={getLiveRevision} state={state} members={members} defaultOwnerId={defaultMemberId(members, session.user?.id)} domainOf={domainOf} lineChoices={lineChoices} locked={locked} canOrder={canConvert} uploadFile={uploadFile} onClose={() => setConvertState(null)} onSubmit={async (payload, release, expectedRevision) => {
     const boundScope = quoteScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
     const r = await runWithRevision({ type: 'market.quotation.convert', payload }, expectedRevision);
@@ -445,6 +445,7 @@ export function QuotationConvertDialog({
   quotation,
   openedRevision,
   currentRevision,
+  getLiveRevision,
   state,
   members,
   defaultOwnerId,
@@ -459,6 +460,7 @@ export function QuotationConvertDialog({
   quotation: MarketQuotation | null;
   openedRevision?: number;
   currentRevision?: number;
+  getLiveRevision?: () => number | undefined;
   state: MistState | null;
   members: ReturnType<typeof workspaceMembers>;
   defaultOwnerId: string;
@@ -511,8 +513,11 @@ export function QuotationConvertDialog({
   const activeQuoteIdRef = React.useRef(activeQuotation?.id || '');
   activeQuoteIdRef.current = activeQuotation?.id || '';
   const dialogRevisionRef = React.useRef<number | undefined>(validRevision(openedRevision ?? currentRevision));
+  const selfUploadStepsRef = React.useRef(0);
   const currentRevisionRef = React.useRef<number | undefined>(validRevision(currentRevision));
   currentRevisionRef.current = validRevision(currentRevision);
+  const getLiveRevisionRef = React.useRef(getLiveRevision);
+  getLiveRevisionRef.current = getLiveRevision;
   const latestIncomingRef = React.useRef({ quotation, openedRevision });
   latestIncomingRef.current = { quotation, openedRevision };
   const snapshotRef = React.useRef(currentSnapshot);
@@ -536,6 +541,7 @@ export function QuotationConvertDialog({
     uploadLockRef.current = null;
     loadedQuoteIdRef.current = target.id;
     dialogRevisionRef.current = validRevision(nextOpenedRevision ?? currentRevisionRef.current);
+    selfUploadStepsRef.current = 0;
     setActiveQuotation(target);
     const initialDomain = domainOfRef.current(target);
     const initialChoices = lineChoicesRef.current(target);
@@ -578,6 +584,10 @@ export function QuotationConvertDialog({
       uploadLockRef.current = null;
       loadedQuoteIdRef.current = '';
       dialogRevisionRef.current = undefined;
+      selfUploadStepsRef.current = 0;
+      setBusy(false);
+      setUploading(false);
+      setError('');
       setActiveQuotation(null);
       setInitialSnapshot(null);
       return;
@@ -668,20 +678,12 @@ export function QuotationConvertDialog({
     setUploading(true);
     setError('');
     try {
-      const uploadedIds: string[] = [];
       for (const file of files) {
         const stored = await uploadFile(file);
         if (!mountedRef.current || activeQuoteIdRef.current !== boundId || uploadLockRef.current !== token) return;
-        if (!uploadedIds.includes(stored.id)) uploadedIds.push(stored.id);
+        selfUploadStepsRef.current += 1;
+        setConfirmationFileIds(prev => (prev.includes(stored.id) ? prev : [...prev, stored.id]));
       }
-      if (!mountedRef.current || activeQuoteIdRef.current !== boundId || uploadLockRef.current !== token) return;
-      setConfirmationFileIds(prev => {
-        const next = [...prev];
-        for (const id of uploadedIds) {
-          if (!next.includes(id)) next.push(id);
-        }
-        return next;
-      });
     } catch (cause) {
       if (mountedRef.current && activeQuoteIdRef.current === boundId && uploadLockRef.current === token) {
         setError(cause instanceof Error ? cause.message : 'PO 原件上传未完成');
@@ -706,6 +708,11 @@ export function QuotationConvertDialog({
     setBusy(true);
     setError('');
     const effectiveTradeScope = activeQuotation.currency.trim().toUpperCase() === 'CNY' ? tradeScope : 'export';
+    const baseRevision = validRevision(dialogRevisionRef.current);
+    const liveRevision = validRevision(getLiveRevisionRef.current?.()) ?? currentRevisionRef.current;
+    const expectedRevision = baseRevision !== undefined && selfUploadStepsRef.current > 0 && liveRevision === baseRevision + selfUploadStepsRef.current
+      ? liveRevision
+      : baseRevision;
     try {
       await onSubmit({
         id: activeQuotation.id,
@@ -718,9 +725,15 @@ export function QuotationConvertDialog({
         ...(poNumber.trim() ? { poNumber: poNumber.trim() } : {}),
         ...(confirmationFileIds.length ? { confirmationFileIds } : {}),
         ...(confirmationEmailIds.length ? { confirmationEmailIds } : {}),
-      }, unsaved.release, dialogRevisionRef.current);
+      }, unsaved.release, expectedRevision);
     } catch (cause) {
       if (mountedRef.current && activeQuoteIdRef.current === boundId && submitLockRef.current === token) {
+        const errObj = cause as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          selfUploadStepsRef.current = 0;
+          const refreshed = validRevision(getLiveRevisionRef.current?.()) ?? currentRevisionRef.current;
+          if (refreshed !== undefined) dialogRevisionRef.current = refreshed;
+        }
         setError(cause instanceof Error ? cause.message : '订单草稿未创建，请重试');
       }
     } finally {

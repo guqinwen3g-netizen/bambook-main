@@ -290,7 +290,7 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
         })}
       </ol>
     </div>}
-    {detail.result&&<Card><CardHeader title={uiText('Agent执行报告')}/><CardBody><XiaozhuMarkdown text={detail.result} index={recordIndex(w.state)} onOpen={(view,id,target)=>{if(canOpenView({view,id,section:target?.section}))nav.go(view,id,target);}}/></CardBody></Card>}
+    {detail.result&&<Card><CardHeader title={uiText('Agent执行报告')}/><CardBody><XiaozhuMarkdown text={detail.result} index={recordIndex(w.state,ref=>canOpenView({view:ref.view,id:ref.id,section:ref.section}))} onOpen={(view,id,target)=>{if(canOpenView({view,id,section:target?.section}))nav.go(view,id,target);}}/></CardBody></Card>}
     {(detail.questions??[]).map(q=><div className="mist-col" key={q.id}><span className="mist-label">{uiText(q.answeredAt?'Agent提问':'待补充资料')}</span><p className="mist-sub">{q.question}</p>{q.answer&&<><span className="mist-label">{uiText('本人答复')}</span><p className="mist-sub">{q.answer}</p></>}{!q.answeredAt&&detail.canControl&&['waiting_human','paused'].includes(detail.state)&&<Button data-ai-sensitive="false" onClick={()=>begin({kind:'answer',row:detail,questionId:q.id,answer:'',requestId:crypto.randomUUID()})}>{uiText('补充资料')}</Button>}</div>)}
     {detail.state==='waiting_human'&&detail.waitingProposalIds.length>0&&canOpenView('cockpit')&&<Button data-ai-sensitive="false" onClick={()=>nav.go('cockpit')}>{uiText('查看待确认事项')}</Button>}
     <Button variant="quiet" icon={Copy} onClick={()=>void copy(detail.id)}>{uiText('复制任务编号')}</Button>

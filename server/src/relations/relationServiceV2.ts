@@ -45,7 +45,7 @@ import {
   VALID_RELATION_CATEGORIES,
 } from '../relations/relationMutationService';
 import { createTeamShareService } from '../teams/teamShareService';
-import { writeRouteAuditLog } from '../audit/routeAudit';
+import { resolveAuditActorId, writeRouteAuditLog } from '../audit/routeAudit';
 import { createCrmService } from '../crm/crmService';
 import { resolveWriteKind } from '../_shared/rolePermissionMatrix';
 import { logger } from '../lib/logger';
@@ -743,14 +743,19 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         const before = String((existing as any).sensitivity || 'normal');
         const after = input.sensitivity === 'confidential' ? 'confidential' : 'normal';
         if (before !== after) {
+          const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(prisma, actor.userId);
           await (prisma as any).auditLog.create({
             data: {
               id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-              actorId: actor.userId,
+              actorId: auditActorId,
               action: 'relation_sensitivity_change',
               targetType: 'Relation',
               targetId: id,
-              detail: { from: before, to: after },
+              detail: {
+                from: before,
+                to: after,
+                ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
+              },
             },
           }).catch(() => undefined);
         }

@@ -148,7 +148,7 @@ const REASON: Record<ReasonKind, { title: string; label: string; action: string;
 };
 
 export function FinancePayables() {
-  const { state, loading, error, refresh, run, saving, pending, pendingCreate, workspace, recover, dismissError } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), toast = useToast();
+  const { state, loading, error, refresh, run, saving, pending, pendingCreate, workspace, recover, dismissError, getLiveRevision } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), toast = useToast();
   const hasPending = Boolean(pending || pendingCreate);
   const billStatusMeta = (status: string) => STATUS[status as PayableBillView['status']] ?? { label: status || '未知状态', tone: 'neutral' as const };
   const canBill = session.hasPermission(MIST_FINANCE_SCOPES.invoice), canPay = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canAllocate = session.hasPermission(MIST_FINANCE_SCOPES.reconcile), canRequest = session.hasPermission(PAYMENT_REQUEST_SCOPES.create as any), canSettle = session.hasPermission(SETTLEMENT_SCOPES.submit as any), canConfirm = canAllocate, canReviewDisposal = canConfirm && session.hasPermission('invoices:read') && session.hasPermission('vouchers:read') && session.hasPermission('procurement:read'), canReadTaxBase = session.hasPermission('sensitive:tax_base'), day = today();
@@ -414,6 +414,10 @@ export function FinancePayables() {
     if (busy) { onError?.(); return; }
     execLockRef.current = true; setWorking(true); setFailure('');
     const scope=actionScope.current,capturedEpoch=scopeEpochRef.current,available=()=>mounted.current&&scopeEpochRef.current===capturedEpoch;
+    const latestLive = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+    if (latestLive !== undefined && (liveRevisionRef.current === undefined || latestLive > liveRevisionRef.current)) {
+      liveRevisionRef.current = latestLive;
+    }
     const baseDialogRevision = revisionKey && Object.prototype.hasOwnProperty.call(dialogRevisions.current, revisionKey)
       ? dialogRevisions.current[revisionKey]
       : liveRevisionRef.current;
@@ -438,6 +442,19 @@ export function FinancePayables() {
       onError?.();
       const intent=(problem as {mistPendingCommand?:{requestId:string;workspaceId:string;actorId:string}})?.mistPendingCommand;
       if(intent)unresolved.current={...intent,epoch:capturedEpoch,scope,revisionKey,expectedRevision,done};
+      if (!intent) {
+        const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          const refreshed = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+          if (refreshed !== undefined) liveRevisionRef.current = refreshed;
+          if (revisionKey) {
+            delete dialogUploadSteps.current[revisionKey];
+            if (Object.prototype.hasOwnProperty.call(dialogRevisions.current, revisionKey)) {
+              dialogRevisions.current[revisionKey] = refreshed;
+            }
+          }
+        }
+      }
       const message=intent?'':problem instanceof Error ? problem.message : '操作失败，请重试';
       if (!intent && problem instanceof Error) setServerFailure(problem.message);
       else setFailure(message);

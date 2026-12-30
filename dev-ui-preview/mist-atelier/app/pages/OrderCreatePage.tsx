@@ -327,7 +327,8 @@ export function OrderCreatePage() {
     const message = ['basic', 'items', 'plan'].map(validation).find(Boolean);
     if (message) { setFailure(message); return; }
     const bound=scope,boundEpoch=epochRef.current;
-    const liveRev = resolveLiveRevision(renderedRevisionRef.current);
+    const liveFromWorkspace = validRevision(workspace.getLiveRevision?.()) ?? renderedRevisionRef.current;
+    const liveRev = resolveLiveRevision(liveFromWorkspace);
     const baseLocked = resolveLockedRevision(lockedRevisionRef.current);
     const usedRevision = (dirtyRef.current && wasDirtyRef.current)
       ? (baseLocked !== undefined && selfUploadStepsRef.current > 0 && liveRev === baseLocked + selfUploadStepsRef.current ? liveRev : baseLocked)
@@ -344,7 +345,18 @@ export function OrderCreatePage() {
       const id = receipt.result.orderId ?? receipt.result.id;
       if (!id) throw new Error('订单已提交，但回执缺少编号。请返回列表核对，勿重复创建。');
       if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch){unsaved.release();setDirty(false);wasDirtyRef.current=false;lockedRevisionRef.current=undefined;selfUploadStepsRef.current=0;toast('订单草稿已创建，待主单审批'); go('orders/detail', id,{customerId:form.customerId,section:form.type});}
-    } catch (problem) { if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch)setFailure(problem instanceof Error ? problem.message : '订单未能创建，请重试'); } finally { if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch){locked.current=false;setWorking(false);} }
+    } catch (problem) {
+      if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch){
+        const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          selfUploadStepsRef.current = 0;
+          consumedRevisionRef.current = undefined;
+          const refreshed = validRevision(workspace.getLiveRevision?.()) ?? resolveLiveRevision(renderedRevisionRef.current);
+          if (refreshed !== undefined) lockedRevisionRef.current = refreshed;
+        }
+        setFailure(problem instanceof Error ? problem.message : '订单未能创建，请重试');
+      }
+    } finally { if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch){locked.current=false;setWorking(false);} }
   };
   const resolve=async()=>{if(working||saving||locked.current)return;const original=pending,bound=scope,boundEpoch=epochRef.current;locked.current=true;setWorking(true);try{const receipt=await recover();if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch&&receipt){recordCommitted(validRevision(original?.expectedRevision),receipt);if(original?.kind==='upload'){selfUploadStepsRef.current+=1;const fileId=receipt.result.fileId??receipt.result.id;if(fileId)editContract(value=>({...value,confirmationFileIds:[...new Set([...value.confirmationFileIds,fileId])]}));setFailure('');}else{const id=receipt.result.orderId??receipt.result.id;if(id&&original?.command?.type==='order.create'){unsaved.release();setDirty(false);wasDirtyRef.current=false;lockedRevisionRef.current=undefined;selfUploadStepsRef.current=0;go('orders/detail',id,{customerId:form.customerId,section:form.type});}}}}catch(error){if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch)setFailure(error instanceof Error?error.message:'原请求核对失败');}finally{if(epochRef.current===boundEpoch){locked.current=false;if(alive.current&&activeScope.current===bound)setWorking(false);}}};
   const uploadContract=async(files:File[])=>{if(busy||locked.current)return;lockOnFirstEdit();const bound=scope,boundEpoch=epochRef.current;locked.current=true;setWorking(true);setFailure('');try{for(const file of files){const stored=await uploadFile(file);if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch){selfUploadStepsRef.current+=1;editContract(value=>({...value,confirmationFileIds:[...new Set([...value.confirmationFileIds,stored.id])]}));}}}catch(error){if(alive.current&&activeScope.current===bound&&epochRef.current===boundEpoch)setFailure(error instanceof Error?error.message:'合同依据上传未完成');}finally{if(epochRef.current===boundEpoch){locked.current=false;if(alive.current&&activeScope.current===bound)setWorking(false);}}};

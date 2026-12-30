@@ -57,6 +57,9 @@ export interface CreditLimitInput {
   notes?: string;
 }
 
+export const VALID_FOLLOW_UP_TYPES = ['Visit', 'Call', 'Email', 'WeChat', 'Meeting', 'Other'] as const;
+export type FollowUpType = (typeof VALID_FOLLOW_UP_TYPES)[number];
+
 export interface FollowUpInput {
   contactId?: string;
   type: string; // Visit | Call | Email | WeChat | Meeting | Other
@@ -804,10 +807,23 @@ export function createCrmService(prisma: PrismaClient) {
   }
 
   async function updateFollowUp(id: string, input: Partial<FollowUpInput>, actorId: string): Promise<FollowUpRecord> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new CrmValidationError('请求体格式无效');
+    }
+    if (input.type !== undefined && !VALID_FOLLOW_UP_TYPES.includes(input.type as FollowUpType)) {
+      throw new CrmValidationError(`body.type 非法，允许值: ${VALID_FOLLOW_UP_TYPES.join(', ')}`);
+    }
+    if (input.content !== undefined && (typeof input.content !== 'string' || !input.content.trim())) {
+      throw new CrmValidationError('body.content 不能为空');
+    }
+    if (input.followUpAt !== undefined && (typeof input.followUpAt !== 'string' || !input.followUpAt.trim())) {
+      throw new CrmValidationError('body.followUpAt 不能为空');
+    }
     const ts = now();
-    const updated = await prisma.followUpRecord.update({
-      where: { id },
-      data: {
+    const updated = await prisma.$transaction(async (tx) => {
+      const existing = await tx.followUpRecord.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) throw new CrmValidationError(`跟进记录 ${id} 不存在`, 'NOT_FOUND', 404);
+      const patchData = {
         ...(input.contactId !== undefined && { contactId: input.contactId }),
         ...(input.type !== undefined && { type: input.type }),
         ...(input.content !== undefined && { content: input.content }),
@@ -821,7 +837,38 @@ export function createCrmService(prisma: PrismaClient) {
         ...(input.attachments !== undefined && { attachments: input.attachments as any }),
         ...(input.notes !== undefined && { notes: input.notes }),
         updatedAt: ts,
-      },
+      };
+      let row: FollowUpRecord;
+      if (typeof (tx.followUpRecord as any).updateMany === 'function') {
+        const res = await (tx.followUpRecord as any).updateMany({ where: { id, deletedAt: null }, data: patchData });
+        if (res.count !== 1) throw new CrmValidationError(`跟进记录 ${id} 不存在`, 'NOT_FOUND', 404);
+        row = (await tx.followUpRecord.findFirst({ where: { id, deletedAt: null } })) ?? ({ ...existing, ...patchData } as unknown as FollowUpRecord);
+      } else {
+        row = await tx.followUpRecord.update({ where: { id }, data: patchData });
+      }
+      const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+      const auditNote = actorDowngradeNote(unknownClaim);
+      await tx.auditLog.create({
+        data: {
+          id: generateId('alog'),
+          actorId: auditActorId,
+          action: 'update_follow_up',
+          targetType: 'FollowUpRecord',
+          targetId: id,
+          detail: {
+            source: 'api:crm',
+            after: patchData,
+            ...(auditNote ? { note: auditNote } : {}),
+          } as any,
+          ip: null,
+          operationType: 'update',
+          fieldPath: null,
+          beforeValue: null as any,
+          afterValue: null as any,
+          transactionId: null,
+        },
+      });
+      return row;
     });
     logger.info('[CrmService] follow-up updated', { id, actorId });
     return updated;
@@ -829,9 +876,43 @@ export function createCrmService(prisma: PrismaClient) {
 
   async function deleteFollowUp(id: string, actorId: string): Promise<void> {
     const ts = now();
-    await prisma.followUpRecord.update({
-      where: { id },
-      data: { deletedAt: ts, updatedAt: ts },
+    await prisma.$transaction(async (tx) => {
+      const existing = await tx.followUpRecord.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) throw new CrmValidationError(`跟进记录 ${id} 不存在`, 'NOT_FOUND', 404);
+      if (typeof (tx.followUpRecord as any).updateMany === 'function') {
+        const res = await (tx.followUpRecord as any).updateMany({
+          where: { id, deletedAt: null },
+          data: { deletedAt: ts, updatedAt: ts },
+        });
+        if (res.count !== 1) throw new CrmValidationError(`跟进记录 ${id} 不存在`, 'NOT_FOUND', 404);
+      } else {
+        await tx.followUpRecord.update({
+          where: { id },
+          data: { deletedAt: ts, updatedAt: ts },
+        });
+      }
+      const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+      const auditNote = actorDowngradeNote(unknownClaim);
+      await tx.auditLog.create({
+        data: {
+          id: generateId('alog'),
+          actorId: auditActorId,
+          action: 'delete_follow_up',
+          targetType: 'FollowUpRecord',
+          targetId: id,
+          detail: {
+            source: 'api:crm',
+            before: { relationId: existing.relationId, type: existing.type },
+            ...(auditNote ? { note: auditNote } : {}),
+          } as any,
+          ip: null,
+          operationType: 'delete',
+          fieldPath: 'deletedAt',
+          beforeValue: null as any,
+          afterValue: String(ts) as any,
+          transactionId: null,
+        },
+      });
     });
     logger.info('[CrmService] follow-up soft-deleted', { id, actorId });
   }
@@ -954,33 +1035,88 @@ export function createCrmService(prisma: PrismaClient) {
   }
 
   async function updateOpportunity(id: string, input: Partial<OpportunityInput>, actorId: string): Promise<Opportunity> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new CrmValidationError('请求体格式无效');
+    }
     const ts = now();
-    const existing = await prisma.opportunity.findFirst({ where: { id, deletedAt: null } });
-    if (!existing) throw new Error(`商机 ${id} 不存在`);
-
-    // 关联订单存在性校验（商机→订单闭环，防悬空 orderId）
-    if (input.orderId !== undefined && input.orderId !== null && input.orderId !== '') {
-      const order = await prisma.order.findFirst({ where: { id: input.orderId, deletedAt: null }, select: { id: true } });
-      if (!order) throw new CrmValidationError(`body.orderId "${input.orderId}" 对应订单不存在或已删除`);
+    if (input.title !== undefined && (typeof input.title !== 'string' || !input.title.trim())) {
+      throw new CrmValidationError('body.title 必填且不能为空（商机标题）');
+    }
+    if (
+      input.amount !== undefined
+      && (typeof input.amount === 'boolean' || Array.isArray(input.amount) || !Number.isFinite(Number(input.amount)) || Number(input.amount) <= 0)
+    ) {
+      throw new CrmValidationError('body.amount 须为正数');
+    }
+    if (
+      input.probability !== undefined
+      && (
+        typeof input.probability === 'boolean'
+        || Array.isArray(input.probability)
+        || !Number.isFinite(Number(input.probability))
+        || Number(input.probability) < 0
+        || Number(input.probability) > 100
+      )
+    ) {
+      throw new CrmValidationError('body.probability 须在 0–100 之间');
     }
 
     const updated = await prisma.$transaction(async (tx) => {
-      const opp = await tx.opportunity.update({
-        where: { id },
+      // 关联订单存在性校验（收进事务防 TOCTOU）
+      if (input.orderId !== undefined && input.orderId !== null && input.orderId !== '') {
+        const orderFinder = (tx as any).order?.findFirst ?? (prisma as any).order?.findFirst;
+        if (typeof orderFinder === 'function') {
+          const order = await orderFinder.call((tx as any).order ?? (prisma as any).order, { where: { id: input.orderId, deletedAt: null }, select: { id: true } });
+          if (!order) throw new CrmValidationError(`body.orderId "${input.orderId}" 对应订单不存在或已删除`);
+        }
+      }
+      const existing = await tx.opportunity.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) throw new CrmValidationError(`商机 ${id} 不存在`, 'NOT_FOUND', 404);
+      const patchData = {
+        ...(input.title !== undefined && { title: input.title.trim() }),
+        ...(input.description !== undefined && { description: input.description }),
+        ...(input.amount !== undefined && { amount: Number(input.amount) }),
+        ...(input.currency !== undefined && { currency: input.currency }),
+        ...(input.probability !== undefined && { probability: Number(input.probability) }),
+        ...(input.expectedCloseDate !== undefined && { expectedCloseDate: input.expectedCloseDate }),
+        ...(input.source !== undefined && { source: input.source }),
+        ...(input.salesRepId !== undefined && { salesRepId: input.salesRepId }),
+        ...(input.salesRepName !== undefined && { salesRepName: input.salesRepName }),
+        ...(input.orderId !== undefined && { orderId: input.orderId || null }),
+        ...(input.tags !== undefined && { tags: input.tags }),
+        ...(input.notes !== undefined && { notes: input.notes }),
+        updatedAt: ts,
+      };
+      let opp: Opportunity;
+      if (typeof (tx.opportunity as any).updateMany === 'function') {
+        const res = await (tx.opportunity as any).updateMany({ where: { id, deletedAt: null }, data: patchData });
+        if (res.count !== 1) throw new CrmValidationError(`商机 ${id} 不存在`, 'NOT_FOUND', 404);
+        opp = (await tx.opportunity.findFirst({ where: { id, deletedAt: null } })) ?? ({ ...existing, ...patchData } as unknown as Opportunity);
+      } else {
+        opp = await tx.opportunity.update({ where: { id }, data: patchData });
+      }
+
+      const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+      const auditNote = actorDowngradeNote(unknownClaim);
+      await tx.auditLog.create({
         data: {
-          ...(input.title !== undefined && { title: input.title }),
-          ...(input.description !== undefined && { description: input.description }),
-          ...(input.amount !== undefined && { amount: input.amount }),
-          ...(input.currency !== undefined && { currency: input.currency }),
-          ...(input.probability !== undefined && { probability: input.probability }),
-          ...(input.expectedCloseDate !== undefined && { expectedCloseDate: input.expectedCloseDate }),
-          ...(input.source !== undefined && { source: input.source }),
-          ...(input.salesRepId !== undefined && { salesRepId: input.salesRepId }),
-          ...(input.salesRepName !== undefined && { salesRepName: input.salesRepName }),
-          ...(input.orderId !== undefined && { orderId: input.orderId || null }),
-          ...(input.tags !== undefined && { tags: input.tags }),
-          ...(input.notes !== undefined && { notes: input.notes }),
-          updatedAt: ts,
+          id: generateId('alog'),
+          actorId: auditActorId,
+          action: 'update_opportunity',
+          targetType: 'Opportunity',
+          targetId: id,
+          detail: {
+            source: 'api:crm',
+            before: { title: existing.title, amount: existing.amount, probability: existing.probability, orderId: existing.orderId },
+            after: patchData,
+            ...(auditNote ? { note: auditNote } : {}),
+          } as any,
+          ip: null,
+          operationType: 'update',
+          fieldPath: null,
+          beforeValue: null as any,
+          afterValue: null as any,
+          transactionId: null,
         },
       });
 
@@ -994,25 +1130,48 @@ export function createCrmService(prisma: PrismaClient) {
     return updated;
   }
 
-  /** 商机阶段流转（状态机） */
+  /** 商机阶段流转（状态机，单事务 CAS 防并发双流转） */
   async function transitionOpportunityStage(id: string, toStage: string, actorId: string): Promise<Opportunity> {
     const ts = now();
-    const existing = await prisma.opportunity.findFirst({ where: { id, deletedAt: null } });
-    if (!existing) throw new Error(`商机 ${id} 不存在`);
-
-    const fromStage = existing.stage;
-    validateOpportunityTransition(fromStage, toStage);
+    let existingSnap: Opportunity | null = null;
+    let fromStageSnap = '';
 
     const updated = await prisma.$transaction(async (tx) => {
-      const opp = await tx.opportunity.update({
-        where: { id },
-        data: {
-          stage: toStage,
-          probability: STAGE_DEFAULT_PROBABILITY[toStage] ?? existing.probability,
-          ...(toStage === 'ClosedWon' || toStage === 'ClosedLost' ? { closedAt: ts } : {}),
-          updatedAt: ts,
-        },
-      });
+      const existing = await tx.opportunity.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) throw new CrmValidationError(`商机 ${id} 不存在`, 'NOT_FOUND', 404);
+      existingSnap = existing;
+      const fromStage = existing.stage;
+      fromStageSnap = fromStage;
+      validateOpportunityTransition(fromStage, toStage);
+
+      const transitionData = {
+        stage: toStage,
+        probability: STAGE_DEFAULT_PROBABILITY[toStage] ?? existing.probability,
+        ...(toStage === 'ClosedWon' || toStage === 'ClosedLost' ? { closedAt: ts } : {}),
+        updatedAt: ts,
+      };
+      let opp: Opportunity;
+      if (typeof (tx.opportunity as any).updateMany === 'function') {
+        const claimed = await (tx.opportunity as any).updateMany({
+          where: { id, stage: fromStage, deletedAt: null },
+          data: transitionData,
+        });
+        if (claimed.count !== 1) {
+          const latest = await tx.opportunity.findFirst({ where: { id, deletedAt: null } });
+          if (!latest) throw new CrmValidationError(`商机 ${id} 不存在`, 'NOT_FOUND', 404);
+          throw new CrmValidationError(
+            `商机阶段已由 ${fromStage} 变更为 ${latest.stage}，请刷新后重试`,
+            'CONFLICT',
+            409,
+          );
+        }
+        opp = { ...existing, ...transitionData } as unknown as Opportunity;
+      } else {
+        opp = await tx.opportunity.update({
+          where: { id },
+          data: transitionData,
+        });
+      }
 
       const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
       const auditNote = actorDowngradeNote(unknownClaim);
@@ -1045,6 +1204,9 @@ export function createCrmService(prisma: PrismaClient) {
       return opp;
     });
 
+    const existing = existingSnap!;
+    const fromStage = fromStageSnap;
+
     // 事务提交后发布事件
     const eventType = toStage === 'ClosedWon' ? 'OpportunityClosedWon'
       : toStage === 'ClosedLost' ? 'OpportunityClosedLost'
@@ -1073,9 +1235,41 @@ export function createCrmService(prisma: PrismaClient) {
   async function deleteOpportunity(id: string, actorId: string): Promise<void> {
     const ts = now();
     await prisma.$transaction(async (tx) => {
-      await tx.opportunity.update({
-        where: { id },
-        data: { deletedAt: ts, updatedAt: ts },
+      const existing = await tx.opportunity.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) throw new CrmValidationError(`商机 ${id} 不存在`, 'NOT_FOUND', 404);
+      if (typeof (tx.opportunity as any).updateMany === 'function') {
+        const res = await (tx.opportunity as any).updateMany({
+          where: { id, deletedAt: null },
+          data: { deletedAt: ts, updatedAt: ts },
+        });
+        if (res.count !== 1) throw new CrmValidationError(`商机 ${id} 不存在`, 'NOT_FOUND', 404);
+      } else {
+        await tx.opportunity.update({
+          where: { id },
+          data: { deletedAt: ts, updatedAt: ts },
+        });
+      }
+      const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+      const auditNote = actorDowngradeNote(unknownClaim);
+      await tx.auditLog.create({
+        data: {
+          id: generateId('alog'),
+          actorId: auditActorId,
+          action: 'delete_opportunity',
+          targetType: 'Opportunity',
+          targetId: id,
+          detail: {
+            source: 'api:crm',
+            before: { relationId: existing.relationId, title: existing.title, stage: existing.stage },
+            ...(auditNote ? { note: auditNote } : {}),
+          } as any,
+          ip: null,
+          operationType: 'delete',
+          fieldPath: 'deletedAt',
+          beforeValue: null as any,
+          afterValue: String(ts) as any,
+          transactionId: null,
+        },
       });
       // EntityLink 图谱：软删同步失效发出的关联
       await deactivateEntityLinks(tx, 'opportunity', id, BigInt(ts));
@@ -1214,9 +1408,36 @@ export function createCrmService(prisma: PrismaClient) {
 
   async function deleteCustomerTier(id: string, actorId: string): Promise<void> {
     const ts = now();
-    await prisma.customerTier.update({
-      where: { id },
-      data: { deletedAt: ts, updatedAt: ts },
+    await prisma.$transaction(async (tx) => {
+      const existing = await tx.customerTier.findFirst({ where: { id, deletedAt: null } });
+      if (!existing) throw new CrmValidationError(`客户分层记录 ${id} 不存在`, 'NOT_FOUND', 404);
+      const res = await tx.customerTier.updateMany({
+        where: { id, deletedAt: null },
+        data: { deletedAt: ts, updatedAt: ts },
+      });
+      if (res.count !== 1) throw new CrmValidationError(`客户分层记录 ${id} 不存在`, 'NOT_FOUND', 404);
+      const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+      const auditNote = actorDowngradeNote(unknownClaim);
+      await tx.auditLog.create({
+        data: {
+          id: generateId('alog'),
+          actorId: auditActorId,
+          action: 'delete_customer_tier',
+          targetType: 'CustomerTier',
+          targetId: id,
+          detail: {
+            source: 'api:crm',
+            before: { relationId: existing.relationId, level: existing.level },
+            ...(auditNote ? { note: auditNote } : {}),
+          } as any,
+          ip: null,
+          operationType: 'delete',
+          fieldPath: 'deletedAt',
+          beforeValue: null as any,
+          afterValue: String(ts) as any,
+          transactionId: null,
+        },
+      });
     });
     logger.info('[CrmService] customer tier soft-deleted', { id, actorId });
   }

@@ -87,6 +87,8 @@ export interface ExceptionScopeMatch {
   action: string;
   /** 判定时点（缺省=当前时间；服务端校验，绝不取前端值落库） */
   at?: Date;
+  /** 可选：显式公司上下文（缺省读取 requestCompanyContext） */
+  companyId?: string | null;
 }
 
 export interface ActiveExceptionSummary {
@@ -195,7 +197,13 @@ export async function assertGateOrThrow(
  */
 export function bindExceptionChecker(
   hasActiveException: ExceptionChecker,
-  fixed: { targetType: string; action: string },
+  fixed: { targetType: string; action: string; companyId?: string | null },
 ): (targetId: string, at?: Date) => Promise<ExceptionCheckResult> {
-  return (targetId, at) => hasActiveException({ targetType: fixed.targetType, targetId, action: fixed.action, at });
+  return (targetId, at) => hasActiveException({
+    targetType: fixed.targetType,
+    targetId,
+    action: fixed.action,
+    at,
+    ...(fixed.companyId !== undefined ? { companyId: fixed.companyId } : {}),
+  });
 }

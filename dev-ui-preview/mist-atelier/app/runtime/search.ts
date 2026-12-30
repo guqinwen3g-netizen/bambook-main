@@ -53,8 +53,13 @@ export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>
   customer:canAccessView('relations')||canAccessView('crm'),
  };
  const customerCodeById=new Map<string,string>();
- if(can.orders&&can.customer){
-  for(const c of s.customers||[])if(c?.id&&c.code)customerCodeById.set(c.id,c.code);
+ const customerNameById=new Map<string,string>();
+ if(can.customer){
+  for(const c of s.customers||[]){
+   if(!c?.id)continue;
+   if(c.code)customerCodeById.set(c.id,c.code);
+   if(c.name)customerNameById.set(c.id,c.name);
+  }
  }
  const linesByOrderId=new Map<string,MistOrderLine[]>();
  if(can.orders){
@@ -65,8 +70,8 @@ export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>
   }
  }
  return [
-  ...(can.dev?s.devs:[]).map(d=>({view:'development/detail',id:d.id,group:'开发案',label:d.name,hint:d.code,keywords:[d.style,can.customer?d.customer:undefined].filter(Boolean).join(' '),target:{versionId:d.currentVersionId||undefined}})),
-  ...(can.devDraft?s.drafts:[]).map(d=>({view:'development/new',id:d.id,group:'草稿',label:d.values.name||uiText('未命名开发案'),hint:'',keywords:[d.values.style,can.customer?d.values.customer:undefined].filter(Boolean).join(' ')})),
+  ...(can.dev?s.devs:[]).map(d=>({view:'development/detail',id:d.id,group:'开发案',label:d.name,hint:d.code,keywords:[d.style,...(can.customer?[d.customer,customerNameById.get(d.customerId||''),customerNameById.get(d.values?.customer||''),customerCodeById.get(d.customerId||''),customerCodeById.get(d.values?.customer||'')]:[])].filter(Boolean).join(' '),target:{versionId:d.currentVersionId||undefined}})),
+  ...(can.devDraft?s.drafts:[]).map(d=>({view:'development/new',id:d.id,group:'草稿',label:d.values.name||uiText('未命名开发案'),hint:'',keywords:[d.values.style,...(can.customer?[customerNameById.get(d.values.customer||''),customerCodeById.get(d.values.customer||''),d.values.customer]:[])].filter(Boolean).join(' ')})),
   ...(can.orders?s.orders:[]).map(o=>{
    const lineTerms=(linesByOrderId.get(o.id)||[]).flatMap(line=>[line.style,line.name,line.nameEn]);
    return {
