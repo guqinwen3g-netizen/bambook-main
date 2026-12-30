@@ -128,7 +128,10 @@ export function DevSampleFormsCard({ state, dev, version, disabled, pending, can
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const dialogRevisionRef = React.useRef<number | undefined>(undefined);
   const computeLiveRevision = () => {
-    const fromWorkspace = workspaceRevisionRef.current;
+    const liveGetter = validRevision(ws?.getLiveRevision?.());
+    const fromWorkspace = workspaceRevisionRef.current !== undefined && liveGetter !== undefined
+      ? Math.max(workspaceRevisionRef.current, liveGetter)
+      : (liveGetter ?? workspaceRevisionRef.current);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
@@ -259,7 +262,14 @@ export function DevSampleFormsCard({ state, dev, version, disabled, pending, can
         closeDialog();
       }
     } catch (cause) {
-      if (isSameScope()) setFailure(cause instanceof Error ? cause.message : uiText('操作失败，原内容已保留'));
+      if (isSameScope()) {
+        const errObj = cause as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          consumedRevisionRef.current = undefined;
+          dialogRevisionRef.current = computeLiveRevision();
+        }
+        setFailure(cause instanceof Error ? cause.message : uiText('操作失败，原内容已保留'));
+      }
     } finally {
       if (scopeEpochRef.current === capturedEpoch) {
         busyRef.current = false;

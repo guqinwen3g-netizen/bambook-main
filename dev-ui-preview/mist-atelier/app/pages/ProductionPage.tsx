@@ -116,7 +116,7 @@ export function ProductionPage() {
   const [acceptSpec,setAcceptSpec]=React.useState<{productionId:string;expectedRevision:number|undefined}|null>(null);
   const [acceptBusy,setAcceptBusy]=React.useState(false);
   const [intakeMode,setIntakeMode]=React.useState<'initial'|'observe'|null>(null);
-  const { state, workspace, loading, saving, pending, pendingCreate, error, run, refresh } = useMistWorkspace();
+  const { state, workspace, loading, saving, pending, pendingCreate, error, run, refresh, getLiveRevision } = useMistWorkspace();
   const workspaceLocked = saving || !!pending || !!pendingCreate;
   const [q, setQ] = React.useState(''), [orderId, setOrderId] = React.useState('all'), [domainChoice, setDomainChoice] = React.useState<ProductionDomainFilter | null>(null);
   const [range, setRange] = React.useState<ProductionRange>('all'), [gantt, setGantt] = React.useState(false);
@@ -626,7 +626,7 @@ export function ProductionPage() {
     const title = columns.find(column => column.id === col)?.title ?? '';
     const moveEpoch = opEpochRef.current;
     const expectedScope = scopeRef.current;
-    const expectedRevision = validRevision(workspace?.revision);
+    let expectedRevision = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
     setOperation({ requiredPerm: 'release', title: ui`${item.code} 移至${title}`, fields: [{ key: 'note', label: '备注', type: 'textarea', required: false }], initialValues: { note: '' }, submitLabel: '确认移动',
       submit: async values => {
         if (busyRef.current) throw new Error('正在处理其他操作，请稍候重试');
@@ -640,6 +640,13 @@ export function ProductionPage() {
           if (mountedRef.current && opEpochRef.current === moveEpoch && scopeRef.current === expectedScope) {
             toast(ui`${item.code} 已移至${title}`);
           }
+        } catch (err) {
+          const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+          if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+            const refreshed = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+            if (refreshed !== undefined) expectedRevision = refreshed;
+          }
+          throw err;
         } finally {
           if (opEpochRef.current === moveEpoch) {
             busyRef.current = false;
@@ -722,6 +729,11 @@ export function ProductionPage() {
           closeProduction(); toast('生产记录已保存');
         } catch (problem) {
           if (!mountedRef.current || opEpochRef.current !== epoch || scopeRef.current !== expectedScope) return;
+          const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+          if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+            const refreshed = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+            if (refreshed !== undefined) drawerRevisionRef.current = refreshed;
+          }
           if (wasDirty) unsaved.restore();
           setFailure(problem instanceof Error ? problem.message : '生产记录保存失败');
         } finally {
@@ -784,7 +796,7 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
 }) {
   const session = useMistSession();
   const canRelease = session.hasPermission('orders:write');
-  const { workspace, saving, pending, pendingCreate } = useMistWorkspace(), toast = useToast();
+  const { workspace, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), toast = useToast();
   const scopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', workspace?.id ?? '', productionId]);
   const [note, setNote] = React.useState('');
   const [fileIds, setFileIds] = React.useState<string[]>([]);
@@ -798,8 +810,9 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
   const dirtyRef = React.useRef(dirty);
   const activeScopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
-  const liveRevisionRef = React.useRef<number | undefined>(validRevision(workspace?.revision));
-  liveRevisionRef.current = validRevision(workspace?.revision);
+  const liveRevisionRef = React.useRef<number | undefined>(validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision));
+  liveRevisionRef.current = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+  const baseRevisionRef = React.useRef<number | undefined>(expectedRevision);
   const selfUploadedStepsRef = React.useRef(0);
   const unsavedReleaseRef = React.useRef(unsaved.release);
   const unsavedRestoreRef = React.useRef(unsaved.restore);
@@ -807,6 +820,7 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
   unsavedReleaseRef.current = unsaved.release;
   unsavedRestoreRef.current = unsaved.restore;
   React.useEffect(() => {
+    baseRevisionRef.current = expectedRevision;
     selfUploadedStepsRef.current = 0;
   }, [expectedRevision, scopeKey]);
   React.useEffect(() => {
@@ -862,10 +876,11 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
     setError('');
     try {
       const payload = fileIds.length ? { productionId, note: trimmed, fileIds } : { productionId, note: trimmed };
-      const liveRev = liveRevisionRef.current;
-      const effectiveRevision = expectedRevision !== undefined && selfUploadedStepsRef.current > 0 && liveRev === expectedRevision + selfUploadedStepsRef.current
+      const liveRev = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+      const baseRev = baseRevisionRef.current;
+      const effectiveRevision = baseRev !== undefined && selfUploadedStepsRef.current > 0 && liveRev === baseRev + selfUploadedStepsRef.current
         ? liveRev
-        : expectedRevision;
+        : baseRev;
       await onSubmit(payload, effectiveRevision);
       if (!isCurrent()) return;
       unsavedReleaseRef.current();
@@ -876,6 +891,12 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
       toast('已保存');
     } catch (problem) {
       if (!isCurrent()) return;
+      const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+      if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+        selfUploadedStepsRef.current = 0;
+        const refreshed = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+        if (refreshed !== undefined) baseRevisionRef.current = refreshed;
+      }
       unsavedRestoreRef.current();
       lockRef.current = false;
       setBusy(false);

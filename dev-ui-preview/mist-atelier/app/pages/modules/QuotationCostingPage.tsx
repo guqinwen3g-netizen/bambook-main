@@ -371,7 +371,9 @@ export function QuotationCostingPage() {
     lockedRevisionRef = React.useRef<number | undefined>(undefined),
     wasDirtyRef = React.useRef(false);
   const resolveRevision = (liveInput: number | undefined): number | undefined => {
-    const live = validRevision(liveInput);
+    const fromGetter = validRevision(w.getLiveRevision?.());
+    const fromInput = validRevision(liveInput);
+    const live = fromGetter !== undefined && fromInput !== undefined ? Math.max(fromGetter, fromInput) : (fromGetter ?? fromInput);
     const consumed = consumedRevisionRef.current;
     const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
     const ack = ackRevisionRef.current;
@@ -661,8 +663,18 @@ export function QuotationCostingPage() {
       }
     } catch (e) {
       if (isActive()) {
+        const errObj = e as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          selfUploadStepsRef.current = 0;
+          preUploadRevisionRef.current = undefined;
+          consumedRevisionRef.current = undefined;
+          const nextRev = resolveRevision(renderedRevisionRef.current);
+          if (nextRev !== undefined) lockedRevisionRef.current = nextRev;
+        }
         if (released) unsaved.restore();
-        setFailure(e instanceof Error ? e.message : "核算未保存");
+        const msg = e instanceof Error ? e.message : "核算未保存";
+        if (!(e as { mistPendingCommand?: unknown })?.mistPendingCommand) w.dismissError?.(msg);
+        setFailure(msg);
       }
     } finally {
       if (isActive()) {

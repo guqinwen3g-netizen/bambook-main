@@ -126,21 +126,43 @@ function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset
     return undefined;
   };
 
+  const resetConsumedOnConflict = (nextLive?: number | undefined) => {
+    consumedRevisionRef.current = undefined;
+    if (nextLive !== undefined) {
+      renderedRevisionRef.current = nextLive;
+      syncRevision(nextLive);
+    }
+  };
+
   const runLocked = async (
     run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>,
     command: MistCommand,
-    openedRevision: number | undefined,
+    openedRevision: number | { current: number | undefined } | undefined,
+    getLiveRevision?: () => number | undefined,
   ) => {
     const boundScope = activeScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
-    const usedRevision = resolveSubmitRevision(openedRevision);
-    const receipt = usedRevision === undefined
-      ? await run(command)
-      : await run(command, { expectedRevision: usedRevision });
-    if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch) {
-      recordCommitted(usedRevision, receipt);
+    const rawRev = typeof openedRevision === 'object' && openedRevision !== null ? openedRevision.current : openedRevision;
+    const usedRevision = resolveSubmitRevision(rawRev);
+    try {
+      const receipt = usedRevision === undefined
+        ? await run(command)
+        : await run(command, { expectedRevision: usedRevision });
+      if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch) {
+        recordCommitted(usedRevision, receipt);
+      }
+      return receipt;
+    } catch (err) {
+      const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+      if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+        const refreshed = validRevision(getLiveRevision?.()) ?? renderedRevisionRef.current;
+        resetConsumedOnConflict(refreshed);
+        if (typeof openedRevision === 'object' && openedRevision !== null && refreshed !== undefined) {
+          openedRevision.current = refreshed;
+        }
+      }
+      throw err;
     }
-    return receipt;
   };
 
   return {
@@ -151,13 +173,14 @@ function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset
     captureRevision,
     resolveSubmitRevision,
     recordCommitted,
+    resetConsumedOnConflict,
     runLocked,
   };
 }
 
 /** 财务账户动作的执行器：先按命令权限拦截，失败信息留在弹窗里。 */
 export function useBankAccountCommand(onScopeReset?: () => void) {
-  const { workspace, run, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession();
+  const { workspace, run, loading, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), session = useMistSession();
   const hasPending = Boolean(pending || pendingCreate);
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
@@ -166,14 +189,14 @@ export function useBankAccountCommand(onScopeReset?: () => void) {
   };
   const [working, setWorking] = React.useState(false), [failure, setFailure] = React.useState('');
   const actionLockRef = React.useRef<symbol | null>(null);
-  const dialogRevisionRef = React.useRef<number | undefined>(validRevision(workspace?.revision));
+  const dialogRevisionRef = React.useRef<number | undefined>(validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision));
   const hasExecutedRef = React.useRef(false);
   const onScopeResetRef = React.useRef(onScopeReset);
   onScopeResetRef.current = onScopeReset;
-  const revLock = useLockedRevision(scope, workspace?.revision, () => {
+  const revLock = useLockedRevision(scope, validRevision(getLiveRevision?.()) ?? workspace?.revision, () => {
     actionLockRef.current = null;
     hasExecutedRef.current = false;
-    dialogRevisionRef.current = validRevision(workspace?.revision);
+    dialogRevisionRef.current = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
     setWorking(false);
     setFailure('');
     onScopeResetRef.current?.();
@@ -205,6 +228,13 @@ export function useBankAccountCommand(onScopeReset?: () => void) {
       done();
     } catch (problem) {
       if (!revLock.mountedRef.current || revLock.activeScopeRef.current !== boundScope || revLock.scopeEpochRef.current !== boundEpoch) return;
+      const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+      if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+        const liveNow = validRevision(getLiveRevision?.());
+        revLock.resetConsumedOnConflict(liveNow);
+        const refreshed = liveNow ?? revLock.captureRevision();
+        if (refreshed !== undefined) dialogRevisionRef.current = refreshed;
+      }
       setFailure(problem instanceof Error ? problem.message : '操作失败，请重试');
       onFail?.();
     } finally {
@@ -642,7 +672,7 @@ export function FxReverseDialog({ record, onClose }: { record: MistFxRecord; onC
 /** 月末汇率（报表暂估用）：每月每币种一条，依据必填；登错作废后重登。报表“月末暂估”口径取不晚于所选月份的最新一期。 */
 export function FxPeriodRatesCard() {
   const locale = useInterfaceLanguage();
-  const { state, workspace, run, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession();
+  const { state, workspace, run, loading, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), session = useMistSession();
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
     userId: session.user?.id != null ? String(session.user.id) : '',
@@ -659,26 +689,26 @@ export function FxPeriodRatesCard() {
   const { page, pages, setPage, start, end } = useTablePagination(rows.length, scopeKey);
   const currencies = [...new Set([...(state?.orders || []).map(o => o.currency), ...(state?.bankAccounts || []).map(a => a.currency)])].filter(c => c && c !== 'CNY').sort();
   const lastMonth = fxPrevMonth(platformBusinessDate(businessNow()).slice(0, 7));
-  const addSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: '登记月末汇率', submitLabel: '登记', description: '每月每币种一条。',
+  const addSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: '登记月末汇率', submitLabel: '登记', description: '每月每币种一条。',
     fields: [{ key: 'month', label: '月份', type: 'month', required: true }, { key: 'currency', label: '币种', type: 'select', required: true, options: (currencies.length ? currencies : ['USD', 'EUR']).map(c => ({ value: c, label: c })) },
       { key: 'rate', label: '汇率（1 单位外币兑人民币）', type: 'text', required: true, hint: '最多 6 位小数，如 7.1234' }, { key: 'source', label: '依据', type: 'choice', options: FX_RATE_SOURCES, required: true }],
     initialValues: { month: lastMonth, currency: currencies[0] || 'USD', rate: '', source: '' },
-    submit: v => revLock.runLocked(run, { type: 'fxrate.period.save', payload: { month: String(v.month || ''), currency: String(v.currency || ''), rate: String(v.rate || '').trim(), source: String(v.source || '') } }, openedRevision) });
-  const voidSpec = (r: FxPeriodRate, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `作废 ${r.month} ${r.currency} 月末汇率`, submitLabel: '作废此条', description: '作废后保留记录，可重新登记正确汇率。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
-    submit: v => revLock.runLocked(run, { type: 'fxrate.period.void', payload: { id: r.id, reason: String(v.reason || '') } }, openedRevision) });
+    submit: v => revLock.runLocked(run, { type: 'fxrate.period.save', payload: { month: String(v.month || ''), currency: String(v.currency || ''), rate: String(v.rate || '').trim(), source: String(v.source || '') } }, openedRevision, getLiveRevision) });
+  const voidSpec = (r: FxPeriodRate, openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `作废 ${r.month} ${r.currency} 月末汇率`, submitLabel: '作废此条', description: '作废后保留记录，可重新登记正确汇率。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
+    submit: v => revLock.runLocked(run, { type: 'fxrate.period.void', payload: { id: r.id, reason: String(v.reason || '') } }, openedRevision, getLiveRevision) });
   // 市场参考不参与记账；这里只把两侧摆在一起，偏离超过阈值时提示，由财务决定是否作废重登。
   const market = useMarketQuotes();
   const deviations = fxRateDeviations(state || {}, market?.fx).filter(d => d.exceeded);
   const deviationText = (d: typeof deviations[number]) => ui`${d.currency}：登记 ${d.month} ${d.registered}（${uiText(d.registeredSource)}），中行现汇买入价 ${d.reference}（${safeBusinessDate(d.publishedAt)} 发布），登记值${uiText(d.deviation > 0 ? '偏高' : '偏低')} ${(Math.abs(d.deviation) * 100).toFixed(2)}%`;
   return <Card>
-    <CardHeader title={ui`月末汇率 · ${rows.filter(r => !r.voided).length}`} tools={canWrite ? <Button size="sm" disabled={busy} data-ai-guide="finance.fx-period-rate" data-ai-guide-label={uiText("登记月末汇率")} data-ai-sensitive="false" onClick={() => setSpec(addSpec(revLock.captureRevision()))}>{uiText("登记月末汇率")}</Button> : undefined} />
+    <CardHeader title={ui`月末汇率 · ${rows.filter(r => !r.voided).length}`} tools={canWrite ? <Button size="sm" disabled={busy} data-ai-guide="finance.fx-period-rate" data-ai-guide-label={uiText("登记月末汇率")} data-ai-sensitive="false" onClick={() => setSpec(addSpec({ current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() }))}>{uiText("登记月末汇率")}</Button> : undefined} />
     {deviations.length > 0 && <div className="mist-card-body mist-col"><Banner tone="warn" title={uiText(`与市场参考偏离超过 ${FX_DEVIATION_THRESHOLD * 100}%`)}>{deviations.map(deviationText).join(locale === 'en-US' ? '; ' : '；')}</Banner></div>}
     <DataTable ariaLabel={uiText("月末汇率")} rows={rows.slice(start, end)} rowKey={r => r.id} loading={loading} columns={[
       { key: 'month', header: '月份', width: '100px', render: r => r.month },
       { key: 'currency', header: '币种', width: '72px', render: r => r.currency },
       { key: 'rate', header: '汇率', width: '110px', align: 'right', render: r => <span className="mist-num">{r.rate}</span> },
       { key: 'source', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(r.source)}</span><small className="mist-muted">{r.actor} · {safeBusinessDate(r.createdAt)}{r.voided ? <> · {uiText('作废：')}{locale === 'en-US' ? ' ' : ''}{r.voided.reason}</> : null}</small></div> },
-      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(voidSpec(r, revLock.captureRevision()))}>{uiText("作废此条")}</Button> : null },
+      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(voidSpec(r, { current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() }))}>{uiText("作废此条")}</Button> : null },
     ]} empty={<EmptyState title={uiText("还没有月末汇率")} compact />} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} />
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
   </Card>;
@@ -726,7 +756,7 @@ function safeFxRevaluationPreview(
 /** 期末调汇：月初汇率记账、月末汇率重估外币银行存款 / 应收 / 待核销到账，当月结汇差额计已实现损益。 */
 export function FxRevaluationCard() {
   const locale = useInterfaceLanguage();
-  const { state, workspace, run, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession();
+  const { state, workspace, run, loading, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), session = useMistSession();
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
     userId: session.user?.id != null ? String(session.user.id) : '',
@@ -762,15 +792,15 @@ export function FxRevaluationCard() {
   const previewError = previewResult.error;
   const history = [...readFxRevaluations(state || {})].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || b.month.localeCompare(a.month));
   const historyPagination = useTablePagination(history.length, scopeKey);
-  const postSpec = (currentView: NonNullable<typeof view>, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `登记 ${month} 期末调汇`, submitLabel: '登记', description: `按 ${currentView.monthEnd} 账面余额冻结明细：未实现 ${cny(currentView.unrealized)}、结汇已实现 ${cny(currentView.realized)}，合计 ${cny(currentView.total)}（正数为收益）。登记后作为外部账务期末调汇凭证依据；有误可作废重登。`,
-    fields: [{ key: 'note', label: '备注', type: 'textarea' }], initialValues: { note: '' }, submit: v => revLock.runLocked(run, { type: 'fxrate.reval.post', payload: { month, note: String(v.note || '') } }, openedRevision) });
-  const voidSpec = (r: FxRevaluation, openedRevision: number | undefined): ModuleEditorSpec => ({ title: `作废 ${r.month} 期末调汇`, submitLabel: '作废此条', description: '作废后保留记录，可重新登记；须从最近一期倒着作废。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
-    submit: v => revLock.runLocked(run, { type: 'fxrate.reval.void', payload: { id: r.id, reason: String(v.reason || '') } }, openedRevision) });
+  const postSpec = (currentView: NonNullable<typeof view>, openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `登记 ${month} 期末调汇`, submitLabel: '登记', description: `按 ${currentView.monthEnd} 账面余额冻结明细：未实现 ${cny(currentView.unrealized)}、结汇已实现 ${cny(currentView.realized)}，合计 ${cny(currentView.total)}（正数为收益）。登记后作为外部账务期末调汇凭证依据；有误可作废重登。`,
+    fields: [{ key: 'note', label: '备注', type: 'textarea' }], initialValues: { note: '' }, submit: v => revLock.runLocked(run, { type: 'fxrate.reval.post', payload: { month, note: String(v.note || '') } }, openedRevision, getLiveRevision) });
+  const voidSpec = (r: FxRevaluation, openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `作废 ${r.month} 期末调汇`, submitLabel: '作废此条', description: '作废后保留记录，可重新登记；须从最近一期倒着作废。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
+    submit: v => revLock.runLocked(run, { type: 'fxrate.reval.void', payload: { id: r.id, reason: String(v.reason || '') } }, openedRevision, getLiveRevision) });
   const blockerText = view && view.blockers.length > 0 ? view.blockers.map(b => formatRevalBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；') : '';
   return <Card>
     <CardHeader title={uiText("期末调汇 · 汇兑损益")} tools={<span className="mist-row">
       <Select aria-label={uiText("调汇月份")} value={month} onChange={e => { manualMonth.current = true; setMonth(e.target.value); }} options={months.map(m => ({ value: m, label: m }))} />
-      {canWrite && <Button size="sm" disabled={busy || !!previewError || !view || view.blockers.length > 0} title={previewError ? uiText(previewError) : (blockerText || undefined)} data-ai-guide="finance.fx-reval" data-ai-guide-label={uiText("登记期末调汇")} data-ai-sensitive="false" onClick={() => !previewError && view && view.blockers.length === 0 && setSpec(postSpec(view, revLock.captureRevision()))}>{uiText("登记期末调汇")}</Button>}</span>} />
+      {canWrite && <Button size="sm" disabled={busy || !!previewError || !view || view.blockers.length > 0} title={previewError ? uiText(previewError) : (blockerText || undefined)} data-ai-guide="finance.fx-reval" data-ai-guide-label={uiText("登记期末调汇")} data-ai-sensitive="false" onClick={() => !previewError && view && view.blockers.length === 0 && setSpec(postSpec(view, { current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() }))}>{uiText("登记期末调汇")}</Button>}</span>} />
     <div className="mist-card-body mist-col">
       {previewError && <Banner variant="notice" tone="bad" title={uiText("数据待核对")}>{uiText(previewError)}</Banner>}
       {blockerText && <Banner variant="notice" tone="warn" title={uiText("暂不能登记")}>{blockerText}</Banner>}
@@ -783,7 +813,7 @@ export function FxRevaluationCard() {
       { key: 'unrealized', header: '未实现', width: '140px', align: 'right', render: r => gain(r.unrealized) },
       { key: 'realized', header: '结汇已实现', width: '140px', align: 'right', hideOnMobile: true, render: r => gain(r.realized) },
       { key: 'total', header: '合计', width: '140px', align: 'right', render: r => gain(r.total) },
-      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={e => { e.stopPropagation(); setSpec(voidSpec(r, revLock.captureRevision())); }}>{uiText("作废此条")}</Button> : null },
+      { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={e => { e.stopPropagation(); setSpec(voidSpec(r, { current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() })); }}>{uiText("作废此条")}</Button> : null },
     ]} empty={<EmptyState title={uiText("还没有登记期末调汇")} compact />} footer={historyPagination.pages > 1 ? <Pagination page={historyPagination.page} pages={historyPagination.pages} onChange={historyPagination.setPage} /> : undefined} />
     {detail && <Dialog open onClose={() => setDetail(null)} width={1180} title={ui`${detail.code} · ${detail.month} 期末调汇明细`} preserveTitle description={ui`截至 ${detail.monthEnd}；登记时冻结，之后的流水变动不影响本记录。合计 ${cny(detail.total)}。`} preserveDescription>
       <RevalLinesTable lines={detail.lines} label={uiText("期末调汇明细")} scopeKey={scopeKey} filterKey={detail.id} />
@@ -794,7 +824,7 @@ export function FxRevaluationCard() {
 
 /** 账户状态与销户 / 恢复：销户须余额为零、销户日后无流水（服务端校验）。 */
 export function AccountStatusCell({ account, balance }: { account: MistBankAccount; balance: number }) {
-  const { workspace, run, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession();
+  const { workspace, run, loading, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), session = useMistSession();
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
     userId: session.user?.id != null ? String(session.user.id) : '',
@@ -806,14 +836,14 @@ export function AccountStatusCell({ account, balance }: { account: MistBankAccou
   React.useEffect(() => {
     if (!canWrite && !saving && spec) setSpec(null);
   }, [canWrite, saving, spec]);
-  const closeSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: `销户 ${account.code} · ${account.name}`, submitLabel: '销户', description: '须余额为零，销户日后无流水；销户后不再记入新流水、结汇或归属。',
+  const closeSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `销户 ${account.code} · ${account.name}`, submitLabel: '销户', description: '须余额为零，销户日后无流水；销户后不再记入新流水、结汇或归属。',
     fields: [{ key: 'date', label: '销户日期', type: 'date', required: true }, { key: 'reason', label: '销户依据', type: 'textarea', required: true, hint: '如：中行销户回执编号' }], initialValues: { date: platformBusinessDate(businessNow()), reason: '' },
-    submit: v => revLock.runLocked(run, { type: 'finance.account.close', payload: { id: account.id, date: String(v.date || ''), reason: String(v.reason || '') } }, openedRevision) });
-  const reopenSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: `恢复 ${account.code}`, submitLabel: '恢复', description: `原销户日 ${account.closed?.date || ''}。仅在银行撤销销户或销户登记有误时恢复。`, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true }], initialValues: { reason: '' },
-    submit: v => revLock.runLocked(run, { type: 'finance.account.reopen', payload: { id: account.id, reason: String(v.reason || '') } }, openedRevision) });
+    submit: v => revLock.runLocked(run, { type: 'finance.account.close', payload: { id: account.id, date: String(v.date || ''), reason: String(v.reason || '') } }, openedRevision, getLiveRevision) });
+  const reopenSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `恢复 ${account.code}`, submitLabel: '恢复', description: `原销户日 ${account.closed?.date || ''}。仅在银行撤销销户或销户登记有误时恢复。`, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true }], initialValues: { reason: '' },
+    submit: v => revLock.runLocked(run, { type: 'finance.account.reopen', payload: { id: account.id, reason: String(v.reason || '') } }, openedRevision, getLiveRevision) });
   return <span className="mist-row" style={{ flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
     {account.closed ? <Pill tone="neutral">{uiText("已销户 ")}{account.closed.date}</Pill> : <Pill tone="ok">{uiText("使用中")}</Pill>}
-    {canWrite && (account.closed ? <Button size="sm" disabled={busy} onClick={() => setSpec(reopenSpec(revLock.captureRevision()))}>{uiText("恢复")}</Button> : <Button size="sm" disabled={busy || Math.round(balance * 100) !== 0} title={uiText(Math.round(balance * 100) ? '余额须为零才能销户' : undefined)} onClick={() => setSpec(closeSpec(revLock.captureRevision()))}>{uiText("销户")}</Button>)}
+    {canWrite && (account.closed ? <Button size="sm" disabled={busy} onClick={() => setSpec(reopenSpec({ current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() }))}>{uiText("恢复")}</Button> : <Button size="sm" disabled={busy || Math.round(balance * 100) !== 0} title={uiText(Math.round(balance * 100) ? '余额须为零才能销户' : undefined)} onClick={() => setSpec(closeSpec({ current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() }))}>{uiText("销户")}</Button>)}
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
   </span>;
 }
@@ -821,7 +851,7 @@ export function AccountStatusCell({ account, balance }: { account: MistBankAccou
 /** Month-end close: after bank, receivable and payable checks, finance closes the month; later changes need a reopen. */
 export function PeriodCloseCard() {
   const locale = useInterfaceLanguage();
-  const { state, workspace, run, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession();
+  const { state, workspace, run, loading, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), session = useMistSession();
   const scope: ScopeParts = {
     sessionKey: session.sessionKey ?? '',
     userId: session.user?.id != null ? String(session.user.id) : '',
@@ -841,10 +871,10 @@ export function PeriodCloseCard() {
   const rows = [...(state?.periodCloses || [])].sort((a, b) => b.month.localeCompare(a.month) || b.closedAt.localeCompare(a.closedAt));
   const latest = latestClosedMonth(state || {}), today = platformBusinessDate(businessNow()).slice(0, 7);
   const next = latest ? (() => { const [y, m] = latest.split('-').map(Number); return `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}`; })() : fxPrevMonth(today);
-  const closeSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: latest ? `结账 ${next}` : '首次期末结账', submitLabel: '结账', description: latest ? `结账后 ${next} 及以前日期的到账、核销、付款、结汇、票据、费用、退税、期末调汇和月末汇率不能再补登或修改。` : '首次结账可选择任一已过去月份；结账后该月及以前日期的财务记录全部锁定。', fields: [...(!latest ? [{ key: 'month', label: '结账月份', type: 'month' as const, required: true }] : []), { key: 'note', label: '结账核对说明', type: 'textarea' as const, required: true }], initialValues: { ...(!latest ? { month: next } : {}), note: '' }, submit: v => revLock.runLocked(run, { type: 'finance.period.close', payload: { month: latest ? next : String(v.month || next), note: String(v.note ?? '') } }, openedRevision) });
-  const reopenSpec = (openedRevision: number | undefined): ModuleEditorSpec => ({ title: `反结账 ${latest}`, submitLabel: '反结账', submitVariant: 'danger', fields: [{ key: 'reason', label: '反结账原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => revLock.runLocked(run, { type: 'finance.period.reopen', payload: { month: latest, reason: String(v.reason ?? '') } }, openedRevision) });
+  const closeSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: latest ? `结账 ${next}` : '首次期末结账', submitLabel: '结账', description: latest ? `结账后 ${next} 及以前日期的到账、核销、付款、结汇、票据、费用、退税、期末调汇和月末汇率不能再补登或修改。` : '首次结账可选择任一已过去月份；结账后该月及以前日期的财务记录全部锁定。', fields: [...(!latest ? [{ key: 'month', label: '结账月份', type: 'month' as const, required: true }] : []), { key: 'note', label: '结账核对说明', type: 'textarea' as const, required: true }], initialValues: { ...(!latest ? { month: next } : {}), note: '' }, submit: v => revLock.runLocked(run, { type: 'finance.period.close', payload: { month: latest ? next : String(v.month || next), note: String(v.note ?? '') } }, openedRevision, getLiveRevision) });
+  const reopenSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `反结账 ${latest}`, submitLabel: '反结账', submitVariant: 'danger', fields: [{ key: 'reason', label: '反结账原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => revLock.runLocked(run, { type: 'finance.period.reopen', payload: { month: latest, reason: String(v.reason ?? '') } }, openedRevision, getLiveRevision) });
   return <Card>
-    <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} data-ai-guide="finance.period-reopen" data-ai-guide-label={uiText('反结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'reopen'; setSpec(reopenSpec(revLock.captureRevision())); }}>{ui`反结账 ${latest}`}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} data-ai-guide="finance.period-close" data-ai-guide-label={uiText('期末结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'close'; setSpec(closeSpec(revLock.captureRevision())); }}>{ui`结账 ${next}`}</Button>}</span>} />
+    <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} data-ai-guide="finance.period-reopen" data-ai-guide-label={uiText('反结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'reopen'; setSpec(reopenSpec({ current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() })); }}>{ui`反结账 ${latest}`}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} data-ai-guide="finance.period-close" data-ai-guide-label={uiText('期末结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'close'; setSpec(closeSpec({ current: validRevision(getLiveRevision?.()) ?? revLock.captureRevision() })); }}>{ui`结账 ${next}`}</Button>}</span>} />
     {rows.length ? <DataTable ariaLabel={uiText('结账记录')} rows={rows} rowKey={r => r.month + r.closedAt} density="comfy" columns={[
       { key: 'm', header: '月份', render: r => r.month },
       { key: 's', header: '状态', render: r => <Pill tone={r.reopened ? 'neutral' : 'ok'}>{uiText(r.reopened ? '已反结账' : '已结账')}</Pill> },

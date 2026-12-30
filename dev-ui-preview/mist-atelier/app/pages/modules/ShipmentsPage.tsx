@@ -1016,7 +1016,7 @@ export function ShipmentsPage() {
   useInterfaceLanguage();
   isEnglishCatalogueLoaded();
   const presentedError = React.useContext(MistPresentedErrorContext);
-  const { state, workspace, run, error, refresh, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor(), toast = useToast();
+  const { state, workspace, run, error, refresh, loading, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor(), toast = useToast();
   const filePreview = useFilePreview();
   const curWorkspaceId = workspace?.id ?? '';
   const curUserId = session.user?.id ?? '';
@@ -1202,6 +1202,8 @@ export function ShipmentsPage() {
       }
       let hasGarmentBreakdown = false;
       let hasMultiColorFabric = false;
+      const canReadSuppliers = session.hasPermission('suppliers:read');
+      const cleanFactory = (raw?: string) => (canReadSuppliers && raw && raw !== '已隐藏' ? raw : '');
       const factorySet = new Set<string>();
       const orderIdSet = new Set<string>();
       const sourceLabels: string[] = [];
@@ -1219,13 +1221,20 @@ export function ShipmentsPage() {
         }
         if (line.productionId) {
           const prod = productionById.get(line.productionId);
-          if (prod?.factory) factorySet.add(prod.factory);
+          const fName = cleanFactory(prod?.factory);
+          if (fName) factorySet.add(fName);
         } else {
           const prods = activeProductionsByLineId.get(line.lineId);
-          if (prods) for (const prod of prods) if (prod.factory) factorySet.add(prod.factory);
+          if (prods) for (const prod of prods) {
+            const fName = cleanFactory(prod.factory);
+            if (fName) factorySet.add(fName);
+          }
         }
         const pos = activePurchasesByLineId.get(line.lineId);
-        if (pos) for (const po of pos) if (po.supplier) factorySet.add(po.supplier);
+        if (pos) for (const po of pos) {
+          const sName = cleanFactory(po.supplier);
+          if (sName) factorySet.add(sName);
+        }
         const orderCode = order?.code || line.orderId;
         const lineStyle = orderLine?.style || line.lineId;
         sourceLabels.push([orderCode, lineStyle].filter(Boolean).join(' · '));
@@ -1647,7 +1656,7 @@ export function ShipmentsPage() {
   // sup46：离港后的到港与客户签收（POD）。
   const arriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current, dom = !!state && isDomesticShipment(state, s); return { title: dom ? '登记到达目的地' : '登记到港', submitLabel: dom ? '登记到达' : '登记到港', fields: [field('at', dom ? '实际到达时间' : '实际到港时间', 'datetime-local'), field('evidence', dom ? '到达依据' : '到港依据', 'textarea')], initialValues: { at: localNow(), evidence: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.arrive', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } }, openedRevision, boundScopeKey, boundEpoch) }; };
   const reverseArriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current, dom = !!state && isDomesticShipment(state, s); return { title: dom ? '撤回误登记到达' : '撤回误登记到港', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.arrive.reverse', payload: { id: s.id, reason: text(v, 'reason') } }, openedRevision, boundScopeKey, boundEpoch) }; };
-  const deliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; let selfUploaded = 0; return { title: '登记客户签收', submitLabel: '登记签收', onFilesUploaded: count => { if (mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch && count > 0) selfUploaded += count; }, fields: [field('at', '签收时间', 'datetime-local'), field('receiver', '签收人'), field('evidence', '签收依据（POD）', 'textarea'), field('files', 'POD 附件', 'files', false)], initialValues: { at: localNow(), receiver: '', evidence: '', files: '' }, submit: v => { const liveRev = validRevision(liveSource.current.revision); const effectiveRevision = openedRevision !== undefined && selfUploaded > 0 && liveRev === openedRevision + selfUploaded ? liveRev : openedRevision; return runLockedAt({ type: 'fulfillment.shipments.deliver', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), receiver: text(v, 'receiver'), evidence: text(v, 'evidence'), fileIds: moduleFileIds(v.files) } }, effectiveRevision, boundScopeKey, boundEpoch); } }; };
+  const deliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => { let openedRevision = validRevision(getLiveRevision?.()) ?? validRevision(liveSource.current.revision); const boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; let selfUploaded = 0; return { title: '登记客户签收', submitLabel: '登记签收', onFilesUploaded: count => { if (mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch && count > 0) selfUploaded += count; }, fields: [field('at', '签收时间', 'datetime-local'), field('receiver', '签收人'), field('evidence', '签收依据（POD）', 'textarea'), field('files', 'POD 附件', 'files', false)], initialValues: { at: localNow(), receiver: '', evidence: '', files: '' }, submit: async v => { const liveRev = validRevision(getLiveRevision?.()) ?? validRevision(liveSource.current.revision); const effectiveRevision = openedRevision !== undefined && selfUploaded > 0 && liveRev === openedRevision + selfUploaded ? liveRev : openedRevision; try { return await runLockedAt({ type: 'fulfillment.shipments.deliver', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), receiver: text(v, 'receiver'), evidence: text(v, 'evidence'), fileIds: moduleFileIds(v.files) } }, effectiveRevision, boundScopeKey, boundEpoch); } catch (err) { const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null; if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') { selfUploaded = 0; const refreshed = validRevision(getLiveRevision?.()) ?? validRevision(liveSource.current.revision); if (refreshed !== undefined) openedRevision = refreshed; } throw err; } } }; };
   const reverseDeliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; return { title: '撤回误登记客户签收', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.deliver.reverse', payload: { id: s.id, reason: text(v, 'reason') } }, openedRevision, boundScopeKey, boundEpoch) }; };
 
   const sentSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = validRevision(liveSource.current.revision), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; return { title: '登记已向客户发送 CI / PL', submitLabel: '登记发送', fields: [{ ...field('at', '向客户发送时间', 'datetime-local'), hint: '发送的是当前有效签发版本；作废或重签后需重新登记。' }, choiceField('channel', '发送方式', choices(['邮件', '微信 / 即时通讯', '客户门户', '纸质快递']), false), field('recipient', '接收人', 'text', false), field('evidence', '发送依据 / 备注', 'textarea', false)], initialValues: { at: localNow(), channel: '', recipient: '', evidence: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.sent', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), ...(text(v, 'channel').trim() ? { channel: text(v, 'channel').trim() } : {}), ...(text(v, 'recipient').trim() ? { recipient: text(v, 'recipient').trim() } : {}), ...(text(v, 'evidence').trim() ? { evidence: text(v, 'evidence').trim() } : {}) } }, openedRevision, boundScopeKey, boundEpoch) }; };
@@ -2097,7 +2106,7 @@ export function ShipmentsPage() {
     <Toolbar>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索出运号、客户、单号或订单")} />
       {!hasOrderContext && <Dropdown<string> label={uiText("客户")} value={customerFilter} onChange={setCustomerFilter} options={customerOptions} />}
-      {!hasOrderContext && <Dropdown<string> label={uiText("工厂")} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />}
+      {!hasOrderContext && session.hasPermission('suppliers:read') && <Dropdown<string> label={uiText("工厂")} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />}
       <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'mine', label: '我发起的' }, { value: 'overdue', label: '计划出运日已过' }, { value: 'packing', label: '装箱与计划不符' }]} />
     </Toolbar>
     <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.customer}` : '出运详情'} preserveDrawerTitle={!!selected} drawerSub={selected ? (selectedDerived?.domestic ? [uiText('国内物流'), selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ') : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`) : undefined} preserveDrawerSub={!!selected}

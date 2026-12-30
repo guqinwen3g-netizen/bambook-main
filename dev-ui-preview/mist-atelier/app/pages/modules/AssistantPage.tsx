@@ -241,13 +241,16 @@ export function AssistantPage() {
     ? undefined
     : candidateWorkspaceRev;
   const computeLiveRevision = React.useCallback(() => {
-    const fromWorkspace = workspaceRevisionRef.current;
+    const liveGetter = validRevision(w.getLiveRevision?.());
+    const fromWorkspace = workspaceRevisionRef.current !== undefined && liveGetter !== undefined
+      ? Math.max(workspaceRevisionRef.current, liveGetter)
+      : (liveGetter ?? workspaceRevisionRef.current);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
     if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
     return candidate;
-  }, []);
+  }, [w.getLiveRevision]);
   const noteReceiptRevision = React.useCallback((receipt: unknown, usedRevision: number | undefined, boundWsScope: string) => {
     if (usedRevision === undefined && workspaceRevisionRef.current === undefined) return;
     const nextRev = validRevision((receipt as { revision?: unknown } | null)?.revision);
@@ -1386,11 +1389,19 @@ export function AssistantPage() {
   const runProposalCommand = async (command: Parameters<typeof w.run>[0], options?: Parameters<typeof w.run>[1]) => {
     const boundWsScope = activeWorkspaceScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
-    const receipt = await w.run(command, options);
-    if (activeWorkspaceScopeRef.current === boundWsScope && scopeEpochRef.current === boundEpoch) {
-      noteReceiptRevision(receipt, options?.expectedRevision, boundWsScope);
+    try {
+      const receipt = await w.run(command, options);
+      if (activeWorkspaceScopeRef.current === boundWsScope && scopeEpochRef.current === boundEpoch) {
+        noteReceiptRevision(receipt, options?.expectedRevision, boundWsScope);
+      }
+      return receipt;
+    } catch (err) {
+      const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+      if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+        consumedRevisionRef.current = undefined;
+      }
+      throw err;
     }
-    return receipt;
   };
   const activeDialogProposal = proposals.find(p => p.id === proposalId);
   const activeDialogProposalTaskIdRef = React.useRef<string | undefined>(undefined);

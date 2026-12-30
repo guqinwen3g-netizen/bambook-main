@@ -71,7 +71,9 @@ export async function readResponseTextLimited(
       if (signal?.aborted) {
         throw abortError();
       }
-      const { done, value } = abortPromise ? await Promise.race([reader.read(), abortPromise]) : await reader.read();
+      const readPromise = reader.read();
+      if (abortPromise) readPromise.catch(() => {});
+      const { done, value } = abortPromise ? await Promise.race([readPromise, abortPromise]) : await readPromise;
       if (signal?.aborted) {
         throw abortError();
       }

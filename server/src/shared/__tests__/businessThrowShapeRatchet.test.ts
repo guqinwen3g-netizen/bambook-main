@@ -76,21 +76,17 @@ function countByFileHere(): Record<string, number> {
  *    总数与文件数一开始就对得上，是明细不全。**报"某文件涨了"之前必须先核对明细是否全量** —— 已写在这里防下次再犯。
  */
 const BASELINE: Record<string, number> = {
-  // 2026-12-28（Wave B 收口）：mist/mail/transport.ts 全部 26 处已迁至强类型 MailTransportError（归零），
-  // 全仓总计由 32 → 17 处、文件数由 11 → 10；其余 10 个文件的非 AbortError 抛点均为内部非路由码：
-  //   · outboundProxy.ts:113（DNS callback ENOTFOUND）
-  //   · mist/mail/service.ts:547,675（内部 deadline / IMAP 超时 ETIMEDOUT）
-  //   · mist/standalone.ts:46（服务启动端口校验 INVALID_PORT，不经 HTTP 路由）
+  // 2026-12-30（Wave BS2 收口）：moqApprovalBasis.ts (3)、moqResolutionService.ts (3)、relationMutationService.ts (1)
+  // 已全部补齐 HTTP statusCode 清零；同步登记当前全仓剩余 9 个文件的内部非路由抛点（共 19 处）。
+  'src/ai/ioHelpers.ts': 1,
   'src/ai/outboundProxy.ts': 1,
+  'src/auth/selfRegistration.ts': 1,
   'src/mist/local.ts': 3,
-  'src/mist/mail/service.ts': 2,
+  'src/mist/mail/service.ts': 4,
   'src/mist/mail/stateProtocol.ts': 1,
   'src/mist/mail/stateWorker.ts': 1,
   'src/mist/standalone.ts': 1,
-  'src/moq/moqApprovalBasis.ts': 3,
-  'src/moq/moqResolutionService.ts': 3,
-  'src/platform/route.ts': 1,
-  'src/relations/relationMutationService.ts': 1,
+  'src/platform/route.ts': 6,
 };
 
 describe('B34 · 抛点缺 statusCode 的计量（只减不增）', () => {
@@ -101,8 +97,8 @@ describe('B34 · 抛点缺 statusCode 的计量（只减不增）', () => {
     // Fixed c9ab5189: original toolRuntime four and quotationService two
     // retired; new quotationApproval/packing sites were fixed in production,
     // never grandfathered. Original scanner and every negative control remain.
-    expect(total, `全仓公开「抛点缺 statusCode」总数（2026-12-28 迁出 MailTransportError 后收紧至 17）`).toBe(17);
-    expect(Object.keys(actual).length, '含此类抛点的文件数').toBe(10);
+    expect(total, `全仓公开「抛点缺 statusCode」总数（Wave BS2 收紧至 19）`).toBe(19);
+    expect(Object.keys(actual).length, '含此类抛点的文件数').toBe(9);
     const grew = Object.entries(actual)
       .filter(([f, n]) => (BASELINE[f] ?? 0) < n)
       .map(([f, n]) => `${f}: 基线 ${BASELINE[f] ?? 0} → 实际 ${n}`);

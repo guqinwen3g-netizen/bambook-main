@@ -31,6 +31,7 @@ import { useMyDisplayName } from '../runtime/me';
 import { useNav } from '../nav';
 import { developmentFactoryOptions, InlineDevelopmentFactoryDialog } from './DevCreatePage';
 import { devVersions, developmentRoundBlocker, minorParent, minorVersionBlocker, minorVersions } from '../../../../server/src/shared/mistDevelopmentRounds';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import { DevNoticeCard } from './DevNotices';
 import { DevRoundsCard, NewRoundDialog, RoundRequirementsDialog, versionQcFlag, type NewRoundInput } from './DevRounds';
 import { ToProductDialog, developmentVersionLinks, productConversionBlocker } from './DevVersionLinks';
@@ -117,7 +118,7 @@ function DevelopmentDetailReadState({state,loading,error,refresh}:{state:MistSta
 export function DevDetailPage(){
   useInterfaceLanguage();
   const qcSession=useOptionalMistSession();
-  const {go,route}=useNav();const {state,workspace,loading,error,refresh,run,uploadFile,downloadFile,readFile,fileUrl,pending,pendingCreate,recover,saving}=useMistWorkspace();const myName=useMyDisplayName(workspace,state);const toast=useToast();
+  const {go,route}=useNav();const {state,workspace,loading,error,dismissError,refresh,run,uploadFile,downloadFile,readFile,fileUrl,pending,pendingCreate,recover,saving,getLiveRevision}=useMistWorkspace();const myName=useMyDisplayName(workspace,state);const toast=useToast();
   const printAbortRef=React.useRef<Set<AbortController>>(new Set());
   const abortPendingPrints=React.useCallback(()=>{
     for(const controller of printAbortRef.current)controller.abort();
@@ -161,7 +162,8 @@ export function DevDetailPage(){
   const dialogRevisionRef=React.useRef<number|undefined>(undefined),dialogSelfStepsRef=React.useRef(0),roundEditRevisionRef=React.useRef<number|undefined>(undefined),handoverRevisionRef=React.useRef<number|undefined>(undefined),handoverOpenedRef=React.useRef(false),confirmRevisionRef=React.useRef<number|undefined>(undefined);
   const [roundAddedFactory,setRoundAddedFactory]=React.useState<{id:string;seq:number}|null>(null);
   const computeLiveRevision=()=>{
-    const fromWorkspace=workspaceRevisionRef.current;
+    const liveGetter=validRevision(getLiveRevision?.());
+    const fromWorkspace=workspaceRevisionRef.current!==undefined&&liveGetter!==undefined?Math.max(workspaceRevisionRef.current,liveGetter):(liveGetter??workspaceRevisionRef.current);
     const fromReceipt=lastReceiptRevisionRef.current;
     const candidate=fromWorkspace!==undefined&&fromReceipt!==undefined?Math.max(fromWorkspace,fromReceipt):(fromReceipt??fromWorkspace);
     const consumed=consumedRevisionRef.current;
@@ -373,7 +375,7 @@ export function DevDetailPage(){
         unsaved.restore();
       }
       if(isSameScope())finish(({draft:'本版确认草稿已保存',confirm:'已保存本版需求方确认',revise:'新版本已建立，原版记录已保留',minor:'小版本已生成，沿用大版本实物与 QC；需求方确认请对小版本单独记录',archive:'已保存本版成果留档',sample:'已保存本版返样实物',qc:'已保存本版 QC 报告',edit:'开发计划已更新',close:closure.kind==='cancelled'?'开发案已取消':'开发案已归档',reopen:'开发案已恢复',qcDecide:decision.kind==='rework'?'已转为整改复检，原 QC 记录已保留':'本版已标记不采用，其他版本不受影响'})[kind]);
-    }catch(cause){if(isSameScope())setFailure(cause instanceof Error?cause.message:'操作失败，原内容已保留');}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
+    }catch(cause){if(isSameScope()){const errObj=cause as {status?:unknown;statusCode?:unknown;code?:unknown;mistPendingCommand?:unknown}|null;if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){dialogSelfStepsRef.current=0;consumedRevisionRef.current=undefined;const refreshed=liveRevision();if(kind==='reopen'&&refreshed!==undefined)setReopenForm(prev=>prev?{...prev,expectedRevision:refreshed}:prev);else if(kind==='draft')confirmRevisionRef.current=refreshed;else dialogRevisionRef.current=refreshed;}const msg=cause instanceof Error?cause.message:'操作失败，原内容已保留';if(!errObj?.mistPendingCommand)dismissError?.(msg);setFailure(msg);}}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
   };
   const uploadReport=async(files:File[])=>{if(!canRecordQcEarly||busyRef.current||saving||pending)return;if(files.length!==1){setFailure('每次请选择一份 QC 报告');return;}const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current;reportUploadScope.current=scope.current;busyRef.current=true;setBusy(true);try{const file=await uploadFile(files[0]);if(live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope){dialogSelfStepsRef.current+=1;setQc(previous=>({...previous,report:file.id}));reportUploadScope.current=null;}}catch(cause){if(live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope){reportUploadScope.current=null;setFailure(String(cause));}}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}};
   const mediaFile=state?(firstWorkspaceImage(state.files,version?.fileIds)||firstWorkspaceImage(state.files,dev?.fileIds)):undefined;
@@ -424,7 +426,7 @@ export function DevDetailPage(){
       const canAttachSupplier=canReadSuppliers&&Boolean(supplier&&!supplierUnavailable);
       const receipt=await runWithRevision({type:'market.product.fromVersion',payload:{devId:dev.id,versionId:version.id,sku:input.sku,name:input.name,...(canAttachSupplier&&supplier?{supplierId:supplier.id}:{}),...(canAttachSupplier&&input.supplierCode?{supplierCode:input.supplierCode}:{})}},usedRevision);
       if(isSameScope()){noteReceiptRevision(receipt,usedRevision);finish(`已从 ${version.label} 建立产品档案 ${input.sku}`);}}
-    catch(cause){if(isSameScope())setFailure(cause instanceof Error?cause.message:'档案尚未建立，原内容已保留');}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
+    catch(cause){if(isSameScope()){const errObj=cause as {status?:unknown;statusCode?:unknown;code?:unknown;mistPendingCommand?:unknown}|null;if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){dialogSelfStepsRef.current=0;consumedRevisionRef.current=undefined;dialogRevisionRef.current=liveRevision();}const msg=cause instanceof Error?cause.message:'档案尚未建立，原内容已保留';if(!errObj?.mistPendingCommand)dismissError?.(msg);setFailure(msg);}}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
   };
   const createRound=async(input:NewRoundInput,releaseGuard?:()=>void)=>{
     if(!canWrite||!dev||busyRef.current||saving||pending)return;
@@ -433,7 +435,7 @@ export function DevDetailPage(){
     busyRef.current=true;setBusy(true);setFailure('');
     try{const receipt=await runWithRevision({type:'development.round.create',payload:{devId:dev.id,...input}},usedRevision);
       if(isSameScope()){noteReceiptRevision(receipt,usedRevision);setRoundInitial(undefined);const id=receipt.result.versionId;releaseGuard?.();closeDialog();toast('新一轮已建立，之前各轮记录保持不变');if(id){if(confirmDirtyRef.current)unsaved.release();setVersionId(id);go('development/detail',dev.id,{versionId:id,...(route.customerId?{customerId:route.customerId}:{})});}}}
-    catch(cause){if(isSameScope())setFailure(cause instanceof Error?cause.message:'本轮尚未建立，原内容已保留');}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
+    catch(cause){if(isSameScope()){const errObj=cause as {status?:unknown;statusCode?:unknown;code?:unknown;mistPendingCommand?:unknown}|null;if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){dialogSelfStepsRef.current=0;consumedRevisionRef.current=undefined;dialogRevisionRef.current=liveRevision();}const msg=cause instanceof Error?cause.message:'本轮尚未建立，原内容已保留';if(!errObj?.mistPendingCommand)dismissError?.(msg);setFailure(msg);}}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
   };
   const [roundEdit,setRoundEdit]=React.useState<MistRound|null>(null);
   React.useEffect(()=>{if(roundEdit===null)roundEditRevisionRef.current=undefined;},[roundEdit]);
@@ -443,7 +445,7 @@ export function DevDetailPage(){
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope;
     busyRef.current=true;setBusy(true);setFailure('');
     try{const receipt=await runWithRevision({type:'development.round.updateRequirements',payload:{devId:dev.id,roundId:roundEdit.id,requirements}},usedRevision);if(isSameScope()){noteReceiptRevision(receipt,usedRevision);roundEditRevisionRef.current=undefined;setRoundEdit(null);toast('共同要求已修改；各工厂任务需逐厂同步后才更新');}}
-    catch(cause){if(isSameScope())setFailure(cause instanceof Error?cause.message:'共同要求尚未保存，原内容已保留');}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
+    catch(cause){if(isSameScope()){const errObj=cause as {status?:unknown;statusCode?:unknown;code?:unknown;mistPendingCommand?:unknown}|null;if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){consumedRevisionRef.current=undefined;roundEditRevisionRef.current=liveRevision();}const msg=cause instanceof Error?cause.message:'共同要求尚未保存，原内容已保留';if(!errObj?.mistPendingCommand)dismissError?.(msg);setFailure(msg);}}finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
   };
   const syncRoundTask=async(target:MistVersion)=>{
     if(!canWrite||!dev||busyRef.current||saving||pending)return;
@@ -464,8 +466,17 @@ export function DevDetailPage(){
     busyRef.current=true;setBusy(true);setFailure('');
     try{const receipt=await runWithRevision({type:'development.stage.handover',payload:{devId:dev.id,versionId:version.id,...input}},usedRevision);if(isSameScope()){closeHandover();noteReceiptRevision(receipt,usedRevision);toast('前道交接已登记');}}
     catch(cause){
+      if(isSameScope()){
+        const errObj=cause as {status?:unknown;statusCode?:unknown;code?:unknown;mistPendingCommand?:unknown}|null;
+        if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){
+          consumedRevisionRef.current=undefined;
+          handoverRevisionRef.current=liveRevision();
+        }
+        const msg=cause instanceof Error?cause.message:'交接尚未保存';
+        if(!errObj?.mistPendingCommand)dismissError?.(msg);
+        setFailure(msg);
+      }
       // Re-throw so DevStageChainCard keeps its form open and displays the inline error notice.
-      if(isSameScope())setFailure(cause instanceof Error?cause.message:'交接尚未保存');
       throw cause;
     }
     finally{if(scopeEpochRef.current===epoch){busyRef.current=false;if(live.current)setBusy(false);}}
@@ -575,13 +586,14 @@ export function DevDetailPage(){
   const canRecordQc=qcSession?.hasPermission(fabricDomain?'qc:fabric_chain:write':'qc:garment_chain:write')===true;
   const canQuote=qcSession?.hasPermission('quotations:write')===true&&canOpenView(View.Quotations),canOrder=qcSession?.hasPermission('orders:write')===true&&canOpenView(View.Orders);
   const versionApproved=!!version&&last?.result==='approved';
+  const tradeBlockedReason=developmentInitiator(dev.values)==='customer'&&dev.customerId?(reopenCustomerArchived?'客户已停用':(state?relationHoldReason(state,{customerId:dev.customerId}):'')||(workspace?.access?.manageableCustomerIds&&!workspace.access.manageableCustomerIds.includes(dev.customerId)?'所选客户不在当前可维护范围内':'')):'';
   const openQc=()=>{if(!canRecordQc)return;const nextQc=qcForm(version?.qc,myName);setQc(nextQc);setQcBaseline(stableJson(nextQc));dialogRevisionRef.current=liveRevision();dialogSelfStepsRef.current=0;setFailure('');setDialog('qc');};
   const dialogShowsFailure=dialog==='confirm'||dialog==='revise'||dialog==='minor'||dialog==='archive'||dialog==='sample'||dialog==='qc'||dialog==='edit'||dialog==='qcDecide'||dialog==='reopen'||dialog==='close'||dialog==='taskEnd'||dialog==='taskReopen'||dialog==='product'||dialog==='round'||!!roundEdit;
   const pageFailure=(failure&&!dialogShowsFailure)?failure:(error&&dialog!=='reopen'&&dialog!=='close'&&dialog!=='taskEnd'&&dialog!=='taskReopen')?error:'';
   const setMeasurement=(key:string,patch:Partial<MeasurementDraft>)=>setQc(previous=>({...previous,measurements:previous.measurements.map(row=>row.key===key?{...row,...patch}:row)}));
   return <PageNavigationGuardContext.Provider value={registerChildGuard}><MistPage>
     <BackLink onClick={backToSource} onTopbarBack={backToSource}>{uiText(canReturnToCustomer?'返回客户档案':'开发与寻样')}</BackLink>
-    <IdentityHeader thumb={<Thumb src={picture} icon={fabricDomain?Layers:Shirt} size="lg" />} meta={[developmentInitiator(dev.values)==='internal'?uiText(developmentInitiatorLabel(dev.values)):dev.customer,<Mono key="code"><span>{dev.code}</span></Mono>,<Mono key="style"><span>{dev.style}</span></Mono>]} title={<span>{dev.name}</span>} facts={[{label:'负责人',value:<><Avatar name={dev.owner} identityKey={dev.ownerId} size="xs" />{dev.owner}</>},{label:'目标日期',value:dev.due},{label:'发起方',value:uiText(developmentInitiatorLabel(dev.values))},{label:'费用',value:uiText(developmentCharged(dev.values)?'收费':'不收费')},{label:'状态',value:<Pill tone={dev.tone}>{dev.state}</Pill>}]} actions={<>{versionApproved&&canQuote&&<Button icon={FileText} disabled={busy} data-ai-guide="dev-detail.quote" data-ai-guide-label={uiText("发起报价")} onClick={()=>go('quotations',undefined,{section:'version:'+version.id,customerId:dev.customerId||undefined})}>{uiText("发起报价")}</Button>}{versionApproved&&canOrder&&<Button icon={ClipboardList} disabled={busy} data-ai-guide="dev-detail.order" data-ai-guide-label={uiText("直接下单")} onClick={()=>go('orders/new',undefined,{versionId:version.id,customerId:dev.customerId||undefined,section:fabricDomain?'fabric':'garment'})}>{uiText("直接下单")}</Button>}{canWrite&&<IconButton icon={Ellipsis} label={uiText("更多")} onClick={()=>setDialog('actions')} />}</>} />
+    <IdentityHeader thumb={<Thumb src={picture} icon={fabricDomain?Layers:Shirt} size="lg" />} meta={[developmentInitiator(dev.values)==='internal'?uiText(developmentInitiatorLabel(dev.values)):dev.customer,<Mono key="code"><span>{dev.code}</span></Mono>,<Mono key="style"><span>{dev.style}</span></Mono>]} title={<span>{dev.name}</span>} facts={[{label:'负责人',value:<><Avatar name={dev.owner} identityKey={dev.ownerId} size="xs" />{dev.owner}</>},{label:'目标日期',value:dev.due},{label:'发起方',value:uiText(developmentInitiatorLabel(dev.values))},{label:'费用',value:uiText(developmentCharged(dev.values)?'收费':'不收费')},{label:'状态',value:<Pill tone={dev.tone}>{dev.state}</Pill>}]} actions={<>{versionApproved&&canQuote&&<Button icon={FileText} disabled={busy||!!tradeBlockedReason} title={tradeBlockedReason?uiText(tradeBlockedReason):undefined} data-ai-guide="dev-detail.quote" data-ai-guide-label={uiText("发起报价")} onClick={()=>go('quotations',undefined,{section:'version:'+version.id,customerId:dev.customerId||undefined})}>{uiText("发起报价")}</Button>}{versionApproved&&canOrder&&<Button icon={ClipboardList} disabled={busy||!!tradeBlockedReason} title={tradeBlockedReason?uiText(tradeBlockedReason):undefined} data-ai-guide="dev-detail.order" data-ai-guide-label={uiText("直接下单")} onClick={()=>go('orders/new',undefined,{versionId:version.id,customerId:dev.customerId||undefined,section:fabricDomain?'fabric':'garment'})}>{uiText("直接下单")}</Button>}{canWrite&&<IconButton icon={Ellipsis} label={uiText("更多")} onClick={()=>setDialog('actions')} />}</>} />
     {sourceProduct&&(canOpenView(View.Products)?<TextLink onClick={()=>go('products',sourceProduct.id,{detail:'full'})}>{uiText('来源产品档案')} · {sourceProduct.sku} · {sourceProduct.name}</TextLink>:<span className="mist-note">{uiText('来源产品档案')} · {sourceProduct.sku} · {sourceProduct.name}</span>)}
     <Stepper steps={STAGES.map((label,index)=>({label,state:steps[index]}))} onSelect={index=>document.getElementById(['mist-dev-goal','mist-dev-sample','mist-dev-qc','mist-dev-confirmation','mist-dev-archive'][index])?.scrollIntoView({behavior:'smooth',block:'start'})} />
     {pageFailure&&!incomingEditing&&!referenceEditing&&<FailureNotice title={"操作未完成"} detail={pageFailure} />}

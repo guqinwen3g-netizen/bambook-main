@@ -131,9 +131,10 @@ export function moqActorHasScope(actor: MoqActor, scope: typeof MOQ_CONFIG_WRITE
   return hasPermission(roleIds, scope as any, new Set<string>());
 }
 
-function moqError(code: string, message: string): Error & { code: string } {
-  const err = new Error(`${code}: ${message}`) as Error & { code: string };
+function moqError(code: string, message: string, statusCode: number): Error & { code: string; statusCode: number } {
+  const err = new Error(`${code}: ${message}`) as Error & { code: string; statusCode: number };
   err.code = code;
+  err.statusCode = statusCode;
   return err;
 }
 
@@ -209,7 +210,7 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
       return null;
     });
     if (queryError) {
-      throw moqError(MOQ_CONFIG_UNAVAILABLE, 'MOQ 配置暂时无法读取，请稍后重试');
+      throw moqError(MOQ_CONFIG_UNAVAILABLE, 'MOQ 配置暂时无法读取，请稍后重试', 503);
     }
     return row;
   }
@@ -264,14 +265,17 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
    * 并发由 DB 唯一索引兜底（P2002 → MOQ_UPDATE_FAILED）。
    */
   async function updateConfig(actor: MoqActor, input: UpdateMoqConfigInput): Promise<MoqConfigRecord> {
-    if (!actor?.userId) throw moqError(MOQ_SCOPE_DENIED, '变更 MOQ 阈值需登录');
+    if (!actor?.userId) throw moqError(MOQ_SCOPE_DENIED, '变更 MOQ 阈值需登录', 403);
     if (!moqActorHasScope(actor, MOQ_CONFIG_WRITE_SCOPE)) {
       logger.warn('[MoqConfig] 越权写 MOQ 配置被拒绝', { actorId: actor.userId, roles: actor.roles });
-      throw moqError(MOQ_SCOPE_DENIED, `INSUFFICIENT_SCOPE ${MOQ_CONFIG_WRITE_SCOPE}（仅系统管理员/超级管理员可调 MOQ 阈值）`);
+      throw moqError(MOQ_SCOPE_DENIED, `INSUFFICIENT_SCOPE ${MOQ_CONFIG_WRITE_SCOPE}（仅系统管理员/超级管理员可调 MOQ 阈值）`, 403);
+    }
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw moqError(MOQ_INVALID_VALUE, '请求参数格式无效', 400);
     }
     const reason = typeof input.changeReason === 'string' ? input.changeReason.trim() : '';
     if (reason.length < CHANGE_REASON_MIN) {
-      throw moqError(MOQ_INVALID_REASON, `changeReason 至少 ${CHANGE_REASON_MIN} 字（审计强制，fail-closed）`);
+      throw moqError(MOQ_INVALID_REASON, `changeReason 至少 ${CHANGE_REASON_MIN} 字（审计强制，fail-closed）`, 400);
     }
     const values: Array<[string, number]> = [
       ['fabricDefaultMoq', input.fabricDefaultMoq],
@@ -280,7 +284,7 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
     ];
     for (const [name, v] of values) {
       if (!Number.isSafeInteger(v) || v <= 0 || v > PG_INT4_MAX) {
-        throw moqError(MOQ_INVALID_VALUE, `${name} 必须为 1 到 ${PG_INT4_MAX} 之间的正整数`);
+        throw moqError(MOQ_INVALID_VALUE, `${name} 必须为 1 到 ${PG_INT4_MAX} 之间的正整数`, 400);
       }
     }
 
@@ -341,13 +345,20 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
       return created;
     } catch (e: any) {
       logger.error('[MoqConfig] updateConfig 失败（并发由 DB 唯一索引兜底）', { error: e?.message, code: e?.code });
-      throw moqError(MOQ_UPDATE_FAILED, e?.code === 'P2002' ? '存在并发 MOQ 配置更新，请刷新后重试' : 'MOQ 配置更新失败，请稍后重试');
+      const isUniqueConflict = e?.code === 'P2002';
+      throw moqError(
+        MOQ_UPDATE_FAILED,
+        isUniqueConflict ? '存在并发 MOQ 配置更新，请刷新后重试' : 'MOQ 配置更新失败，请稍后重试',
+        isUniqueConflict ? 409 : 500,
+      );
     }
   }
 
   // ── 变更历史（append-only 只读视图，按 changedAt 倒序） ──
   async function listHistory(opts2: { limit?: number } = {}) {
-    const limit = Math.min(Math.max(opts2.limit ?? 50, 1), 200);
+    const rawLimit = opts2 && typeof opts2 === 'object' ? opts2.limit : undefined;
+    const parsed = typeof rawLimit === 'number' && Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50;
+    const limit = Math.min(Math.max(parsed, 1), 200);
     return db.moqThresholdConfigHistory.findMany({
       orderBy: { changedAt: 'desc' },
       take: limit,

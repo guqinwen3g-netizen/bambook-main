@@ -493,7 +493,10 @@ export function ApprovalsPage() {
         busy={!!workspace.saving || !!workspace.pending || !!workspace.pendingCreate}
         onClose={() => setBatchOpen(false)}
         run={(command, options) => workspace.run(command, options)}
-        getRevision={() => revisionRef.current}
+        getRevision={() => {
+          const liveNow = typeof workspace.getLiveRevision === 'function' ? workspace.getLiveRevision() : undefined;
+          return typeof liveNow === 'number' && Number.isSafeInteger(liveNow) && liveNow >= 0 ? liveNow : revisionRef.current;
+        }}
         onDone={(message, confirmedIds) => {
           const doneSet = new Set(confirmedIds);
           setSelectedProposalIds(prev => prev.filter(id => !doneSet.has(id)));

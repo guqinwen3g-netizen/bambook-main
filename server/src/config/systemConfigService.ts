@@ -106,25 +106,34 @@ function encryptValue(rawValue: unknown): string {
   return `${iv.toString('hex')}.${ciphertext.toString('hex')}.${authTag.toString('hex')}`;
 }
 
+function isEvenHex(seg: string): boolean {
+  return seg.length % 2 === 0 && /^[0-9a-f]*$/i.test(seg);
+}
+
 function decryptValue(blob: unknown): string {
   if (typeof blob !== 'string') {
     throw new Error('[SystemConfig] decryptValue: 密文必须是 "iv.cipher.tag" 字符串');
   }
   const parts = blob.split('.');
-  if (parts.length !== 3) {
-    throw new Error('[SystemConfig] decryptValue: 密文格式错误，预期 iv.hex.ciphertext.hextag.hex 三段');
+  if (parts.length !== 3 || !parts.every(isEvenHex)) {
+    throw new Error('[SystemConfig] decryptValue: 密文格式错误，预期 iv.hex.ciphertext.hex.tag.hex 三段合法十六进制');
+  }
+  if (parts[0].length !== 24 || parts[2].length !== 32) {
+    throw new Error('[SystemConfig] decryptValue: iv 必须 12 bytes, authTag 必须 16 bytes');
   }
   const key = loadEncryptionKey();
   const iv = Buffer.from(parts[0], 'hex');
   const ciphertext = Buffer.from(parts[1], 'hex');
   const tag = Buffer.from(parts[2], 'hex');
-  if (iv.length !== 12 || tag.length !== 16) {
-    throw new Error('[SystemConfig] decryptValue: iv 必须 12 bytes, authTag 必须 16 bytes');
-  }
   const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
   decipher.setAuthTag(tag);
   const dec = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
   return dec.toString('utf8');
+}
+
+function cloneOut<T>(val: T): T {
+  if (val === null || typeof val !== 'object') return val;
+  return structuredClone(val);
 }
 
 // ────────────────────────────────────────────────────────────────────
@@ -198,15 +207,15 @@ export function createSystemConfigService(prisma: PrismaClient) {
     const cacheKey = idOf(scope, key);
     if (!opts?.skipCache) {
       const hit = cache.get(cacheKey);
-      if (hit && hit.expiresAt > Date.now()) return { value: hit.value, row: hit.row };
+      if (hit && hit.expiresAt > Date.now()) return { value: cloneOut(hit.value), row: cloneOut(hit.row) };
     }
     const r = await (prisma as any).systemConfig.findUnique({ where: { id: cacheKey } });
     if (!r) return null;
     const { row, decryptFailed } = decodeSystemConfigRow(r, true);
     if (!decryptFailed) {
-      cache.set(cacheKey, { value: row.value, row, expiresAt: Date.now() + CACHE_TTL_MS });
+      cache.set(cacheKey, { value: cloneOut(row.value), row: cloneOut(row), expiresAt: Date.now() + CACHE_TTL_MS });
     }
-    return { value: row.value, row };
+    return { value: cloneOut(row.value), row: cloneOut(row) };
   }
 
   async function getString(key: string, fallback?: string, opts?: { scope?: string }): Promise<string> {
@@ -239,7 +248,7 @@ export function createSystemConfigService(prisma: PrismaClient) {
     for (const k of keys) {
       const cacheKey = idOf(scope, k);
       const hit = cache.get(cacheKey);
-      if (hit && hit.expiresAt > Date.now()) results.set(k, { value: hit.value, row: hit.row });
+      if (hit && hit.expiresAt > Date.now()) results.set(k, { value: cloneOut(hit.value), row: cloneOut(hit.row) });
       else toFetch.push(k);
     }
     if (toFetch.length > 0) {
@@ -248,23 +257,29 @@ export function createSystemConfigService(prisma: PrismaClient) {
       }) || [];
       for (const r of rows) {
         const { row, decryptFailed } = decodeSystemConfigRow(r, true);
-        results.set(r.key, { value: row.value, row });
+        results.set(r.key, { value: cloneOut(row.value), row: cloneOut(row) });
         if (!decryptFailed) {
-          cache.set(idOf(scope, r.key), { value: row.value, row, expiresAt: Date.now() + CACHE_TTL_MS });
+          cache.set(idOf(scope, r.key), { value: cloneOut(row.value), row: cloneOut(row), expiresAt: Date.now() + CACHE_TTL_MS });
         }
       }
     }
     return results;
   }
 
-  async function set(
+  async function runSetOnClient(
+    dbClient: any,
     key: string,
     value: unknown,
     opts: SetOptions = {},
-  ): Promise<{ row: SystemConfigRow; previousValue: unknown; versionChanged: boolean }> {
+    internalOpts?: { skipRowLock?: boolean },
+  ): Promise<{ id: string; row: SystemConfigRow; previousValue: unknown; versionChanged: boolean }> {
     const scope = normalizeScope(opts.scope);
     const id = idOf(scope, key);
-    const existing = await (prisma as any).systemConfig.findUnique({ where: { id } });
+    const inInteractiveTx = typeof dbClient.$transaction !== 'function';
+    if (!internalOpts?.skipRowLock && inInteractiveTx && typeof dbClient.$queryRaw === 'function') {
+      await dbClient.$queryRaw`SELECT "id" FROM "SystemConfig" WHERE "id" = ${id} FOR UPDATE`;
+    }
+    const existing = await dbClient.systemConfig.findUnique({ where: { id } });
 
     let valueStored: unknown;
     const shouldEncrypt = (existing?.encrypted) || (!!opts.encrypted);
@@ -288,7 +303,7 @@ export function createSystemConfigService(prisma: PrismaClient) {
     ) : null;
 
     const newVersion = (existing?.version ?? 0) + 1;
-    const row = await (prisma as any).systemConfig.upsert({
+    const row = await dbClient.systemConfig.upsert({
       where: { id },
       create: {
         id,
@@ -321,8 +336,10 @@ export function createSystemConfigService(prisma: PrismaClient) {
 
     if (existing) {
       const historyId = `SCH_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const useSavepoint = inInteractiveTx && typeof dbClient.$executeRawUnsafe === 'function';
+      if (useSavepoint) await dbClient.$executeRawUnsafe('SAVEPOINT sp_syscfg_hist');
       try {
-        await (prisma as any).systemConfigHistory.create({
+        await dbClient.systemConfigHistory.create({
           data: {
             id: historyId,
             configId: id,
@@ -335,34 +352,78 @@ export function createSystemConfigService(prisma: PrismaClient) {
             sensitiveMasked: !!shouldEncrypt,
           },
         });
+        if (useSavepoint) await dbClient.$executeRawUnsafe('RELEASE SAVEPOINT sp_syscfg_hist');
       } catch (e: any) {
+        if (useSavepoint) {
+          await dbClient.$executeRawUnsafe('ROLLBACK TO SAVEPOINT sp_syscfg_hist');
+          await dbClient.$executeRawUnsafe('RELEASE SAVEPOINT sp_syscfg_hist');
+        }
         console.error(`[SystemConfig] history create failed key=${key}: ${e?.message}`);
       }
     }
 
-    // 缓存失效
-    cache.delete(id);
-
     const finalRow = rowToSystemConfigRow(row, true);
     return {
+      id,
       row: finalRow,
       previousValue,
       versionChanged: !!existing,
     };
   }
 
+  async function set(
+    key: string,
+    value: unknown,
+    opts: SetOptions = {},
+  ): Promise<{ row: SystemConfigRow; previousValue: unknown; versionChanged: boolean }> {
+    const db = prisma as any;
+    const res = typeof db.$transaction === 'function'
+      ? await db.$transaction((tx: any) => runSetOnClient(tx, key, value, opts))
+      : await runSetOnClient(db, key, value, opts);
+    cache.delete(res.id);
+    return {
+      row: cloneOut(res.row),
+      previousValue: cloneOut(res.previousValue),
+      versionChanged: res.versionChanged,
+    };
+  }
+
   async function batchSet(
     items: Array<{ key: string; value: unknown } & SetOptions>,
   ): Promise<{ updated: number; created: number }> {
-    let created = 0;
-    let updated = 0;
-    // 串行（避免 tx 过大 + History 需要每个 existing）
-    for (const it of items) {
-      const { key, value, ...rest } = it;
-      const r = await set(key, value, rest);
-      if (r.versionChanged) updated++; else created++;
+    if (!Array.isArray(items)) {
+      throw new Error('[SystemConfig] batchSet: items must be an array');
     }
-    return { created, updated };
+    for (const it of items) {
+      if (!it || typeof it !== 'object' || typeof it.key !== 'string' || !it.key.trim()) {
+        throw new Error('[SystemConfig] batchSet: invalid item');
+      }
+    }
+    const sortedIds = [...new Set(items.map(it => idOf(normalizeScope(it.scope), it.key)))].sort();
+    const db = prisma as any;
+    const touchedIds: string[] = [];
+    const runBatch = async (client: any) => {
+      const inInteractiveTx = typeof client.$transaction !== 'function';
+      if (inInteractiveTx && typeof client.$queryRaw === 'function') {
+        for (const lockId of sortedIds) {
+          await client.$queryRaw`SELECT "id" FROM "SystemConfig" WHERE "id" = ${lockId} FOR UPDATE`;
+        }
+      }
+      let created = 0;
+      let updated = 0;
+      for (const it of items) {
+        const { key, value, ...rest } = it;
+        const r = await runSetOnClient(client, key, value, rest, { skipRowLock: true });
+        touchedIds.push(r.id);
+        if (r.versionChanged) updated++; else created++;
+      }
+      return { created, updated };
+    };
+    const counts = typeof db.$transaction === 'function'
+      ? await db.$transaction((tx: any) => runBatch(tx))
+      : await runBatch(db);
+    for (const id of touchedIds) cache.delete(id);
+    return counts;
   }
 
   async function listByGroup(group?: string, opts?: { scope?: string; includeSensitiveMasked?: boolean }): Promise<SystemConfigRow[]> {

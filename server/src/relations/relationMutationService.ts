@@ -1,7 +1,7 @@
 import { PrismaClient } from '@prisma/client';
 import { resolveRelationCoordinates } from './geoResolve';
 import { syncRelationEntityReferences, deactivateEntityLinks } from '../entities/sync';
-import { writeRouteAuditLog } from '../audit/routeAudit';
+import { SYSTEM_AUDIT_ACTOR, writeRouteAuditLog } from '../audit/routeAudit';
 
 export const VALID_RELATION_CATEGORIES = new Set(['Customer', 'Supplier', 'Agent', 'Partner', 'Government', 'Internal', 'Other']);
 export const RELATION_UPDATE_FIELDS = ['name', 'category', 'type', 'isOrganization', 'parentId', 'reportsToId', 'role', 'department', 'tags', 'contactInfo', 'rating', 'lastInteraction', 'preferences', 'website', 'chineseName', 'englishName', 'creditLevel', 'summary', 'primaryContactName', 'primaryContactEmail', 'primaryContactPhone', 'backupContacts', 'shipToAddresses', 'financialNotes', 'paymentTerms', 'paymentPreference', 'currency', 'taxId', 'creditLimit', 'officialAddress', 'factoryAddresses', 'warehouseAddress', 'billingAddress', 'shippingAddress', 'coordinates', 'phone', 'mobile', 'wechat', 'whatsapp', 'email', 'otherContacts', 'birthday', 'language', 'timezone', 'personalNote'] as const;
@@ -259,8 +259,8 @@ function toRelationError(e: any, fallback: RelationMutationErrorCode): RelationM
   return { code: fallback, message: safeMessage };
 }
 
-function throwCoded(code: RelationMutationErrorCode, message: string): never {
-  throw Object.assign(new Error(message), { code });
+function throwCoded(code: RelationMutationErrorCode, message: string, statusCode: number): never {
+  throw Object.assign(new Error(message), { code, statusCode });
 }
 
 export async function createRelation(params: {
@@ -280,14 +280,14 @@ export async function createRelation(params: {
     const result = await (prisma as any).$transaction(async (tx: any) => {
       if (typeof tx.relation?.findUnique === 'function') {
         const existing = await tx.relation.findUnique({ where: { id: payload.id }, select: { id: true } });
-        if (existing) throwCoded('CONFLICT', 'relation already exists');
+        if (existing) throwCoded('CONFLICT', 'relation already exists', 409);
       }
       const rel = typeof tx.relation?.create === 'function'
         ? await tx.relation.create({ data: payload })
         : await tx.relation.upsert({ where: { id: payload.id }, update: payload, create: payload });
       await syncRelationEntityReferences(prisma, rel as any, { source: 'relations.create' }, tx);
       const auditId = await writeRouteAuditLog({
-        prisma: tx, actorId: actorId || 'system', source: 'route:relation:create',
+        prisma: tx, actorId: actorId || SYSTEM_AUDIT_ACTOR, source: 'route:relation:create',
         operation: 'create_relation', targetType: 'Relation', targetId: rel.id,
         after: { id: rel.id, name: rel.name, category: rel.category, type: rel.type },
         ip: ip || null,
@@ -315,7 +315,7 @@ export async function updateRelation(params: {
   try {
     const result = await (prisma as any).$transaction(async (tx: any) => {
       const existing = await tx.relation.findUnique({ where: { id: relationId } });
-      if (!existing || existing.deletedAt) throwCoded('NOT_FOUND', 'relation not found');
+      if (!existing || existing.deletedAt) throwCoded('NOT_FOUND', 'relation not found', 404);
       const payload = toRelationUpdatePayload(input || {});
       if (Object.prototype.hasOwnProperty.call(payload, 'creditLimit')) {
         const oldLim = existing.creditLimit === null || existing.creditLimit === undefined ? null : Number(existing.creditLimit);
@@ -329,13 +329,13 @@ export async function updateRelation(params: {
             const rows = await tx.creditLimit.findMany({ where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } } });
             frozenOrRevoked = Array.isArray(rows) && rows.some((r: any) => !r?.status || r.status === 'Frozen' || r.status === 'Revoked');
           }
-          if (frozenOrRevoked) throwCoded('CREDIT_FROZEN_OR_REVOKED', 'customer credit limit is frozen or revoked');
+          if (frozenOrRevoked) throwCoded('CREDIT_FROZEN_OR_REVOKED', 'customer credit limit is frozen or revoked', 409);
         }
       }
       const upd = await tx.relation.update({ where: { id: relationId }, data: payload });
       await syncRelationEntityReferences(prisma, upd as any, { source: 'relations.update' }, tx);
       const auditId = await writeRouteAuditLog({
-        prisma: tx, actorId: actorId || 'api', source: 'route:relation:update',
+        prisma: tx, actorId: actorId || SYSTEM_AUDIT_ACTOR, source: 'route:relation:update',
         operation: 'update_relation', targetType: 'Relation', targetId: upd.id,
         before: { name: existing.name, category: existing.category, type: existing.type },
         after: { name: upd.name, category: upd.category, type: upd.type },
@@ -359,13 +359,13 @@ export async function deleteRelation(params: {
   try {
     const result = await (prisma as any).$transaction(async (tx: any) => {
       const existing = await tx.relation.findUnique({ where: { id: relationId }, select: { id: true, name: true, category: true, type: true, isOrganization: true, deletedAt: true } });
-      if (!existing || existing.deletedAt) throwCoded('NOT_FOUND', 'relation not found');
+      if (!existing || existing.deletedAt) throwCoded('NOT_FOUND', 'relation not found', 404);
       const now = BigInt(Date.now());
       const del = await tx.relation.update({ where: { id: relationId }, data: { deletedAt: now } });
       await deactivateEntityLinks(tx, 'relation', relationId, now);
       await deactivateEntityLinks(tx, existing.isOrganization ? 'relation.organization' : 'relation.contact', relationId, now);
       const auditId = await writeRouteAuditLog({
-        prisma: tx, actorId: actorId || 'api', source: 'route:relation:delete',
+        prisma: tx, actorId: actorId || SYSTEM_AUDIT_ACTOR, source: 'route:relation:delete',
         operation: 'delete_relation', targetType: 'Relation', targetId: del.id,
         before: { id: del.id, name: existing.name, category: existing.category, type: existing.type },
         ip: ip || null,

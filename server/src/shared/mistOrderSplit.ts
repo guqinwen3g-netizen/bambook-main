@@ -79,6 +79,9 @@ function backToDraft(order: Governed, g: OrderGovernanceFields) {
 const event = (root: Root, c: MistContext, id: string, message: string, orderFlow: MistOrderFlow) => root.events.unshift({ id: c.id(), entityType: 'order', entityId: id, actor: c.actorName, at: c.now, text: message, fileIds: [], orderFlow: structuredClone(orderFlow) });
 
 export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c: MistContext): { id: string; orderId: string } {
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) {
+    fail('请求参数格式无效', 'VALIDATION');
+  }
   if (command.type === 'order.split') {
     const p = command.payload, order = (root.orders.find(o => o.id === p.orderId) || fail('订单不存在', 'NOT_FOUND')) as Governed;
     if (Array.isArray(p.lines) && p.lines.length > 200) fail('单次拆分最多移出 200 个订单条目');

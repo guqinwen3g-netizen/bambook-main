@@ -100,11 +100,17 @@ export interface ApprovalCreateServiceOptions {
 export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) {
   const { prisma, routingService } = opts;
 
-  // ── 内部：包装创建失败错误（保留 NO_REVIEWER_RESOLVED 原样上抛语义） ──
-  function wrapCreateError(cause: unknown): Error & { code: string } {
+  // ── 内部：包装创建失败错误（保留 NO_REVIEWER_RESOLVED 原样上抛语义；仅 4xx 客户端校验回显原文，5xx 脱敏防 SQL 泄漏） ──
+  function wrapCreateError(cause: unknown): Error & { code: string; statusCode: number } {
     const message = cause instanceof Error ? cause.message : String(cause);
-    const err = new Error(`${APPROVAL_CREATE_FAILED}: ${message}`) as Error & { code: string; cause?: unknown };
+    const causeStatus = (cause as any)?.statusCode;
+    const isClientError = typeof causeStatus === 'number' && Number.isInteger(causeStatus) && causeStatus >= 400 && causeStatus < 500;
+    const publicMessage = isClientError
+      ? `${APPROVAL_CREATE_FAILED}: ${message}`
+      : `${APPROVAL_CREATE_FAILED}: 审批单创建失败，请稍后重试`;
+    const err = new Error(publicMessage) as Error & { code: string; statusCode: number; cause?: unknown };
     err.code = APPROVAL_CREATE_FAILED;
+    err.statusCode = isClientError ? causeStatus : 500;
     err.cause = cause;
     return err;
   }
@@ -183,10 +189,10 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
       try {
         const claimAction = actionType === CLAIM_APPROVAL_ACTION;
         const claimTarget = targetType === CLAIM_APPROVAL_TARGET;
-        if (claimAction !== claimTarget) throw new Error('索赔审批 actionType/targetType 必须准确匹配');
+        if (claimAction !== claimTarget) throw Object.assign(new Error('索赔审批 actionType/targetType 必须准确匹配'), { statusCode: 400 });
         const quotationTotalAction = actionType === 'quotation:total_approve';
         if (quotationTotalAction && (targetType !== 'Quotation' || !targetId?.trim())) {
-          throw new Error('报价总价审批 actionType/targetType/targetId 必须准确匹配');
+          throw Object.assign(new Error('报价总价审批 actionType/targetType/targetId 必须准确匹配'), { statusCode: 400 });
         }
         const resolve = claimAction ? routingService.resolveClaimLeader : routingService.resolveReviewerByDepartment;
         const callResolve = () => (useExplicitTxClient ? resolve(requesterId, db) : resolve(requesterId));

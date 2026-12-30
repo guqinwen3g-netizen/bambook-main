@@ -46,7 +46,7 @@ export async function buildActualMoqLines(db: any, lines: any[], family?: string
     };
   }));
 
-  } catch { throw Object.assign(new Error('MOQ 实际商品来源暂时无法核验'), { code: 'MOQ_SOURCE_UNAVAILABLE' }); }
+  } catch { throw Object.assign(new Error('MOQ 实际商品来源暂时无法核验'), { code: 'MOQ_SOURCE_UNAVAILABLE', statusCode: 503 }); }
 }
 
 /** Legacy approvals without a verifiable frozen basis never acquire one retroactively. */
@@ -119,7 +119,7 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
   }
   return null;
 
-  } catch { throw Object.assign(new Error('MOQ 原批准依据暂时无法核验'), { code: 'MOQ_SOURCE_UNAVAILABLE' }); }
+  } catch { throw Object.assign(new Error('MOQ 原批准依据暂时无法核验'), { code: 'MOQ_SOURCE_UNAVAILABLE', statusCode: 503 }); }
 }
 
 export function isMoqExemptionApproval(approval: any): boolean {
@@ -150,7 +150,7 @@ export async function lockMoqBasisRows(tx: any, lines: any[], customerRelationId
   }
   if (customerRelationId) await tx.$queryRaw(Prisma.sql`SELECT id FROM "Relation" WHERE id = ${customerRelationId} FOR UPDATE`);
 
-  } catch { throw Object.assign(new Error('MOQ 来源暂时无法锁定核验'), { code: 'MOQ_SOURCE_UNAVAILABLE' }); }
+  } catch { throw Object.assign(new Error('MOQ 来源暂时无法锁定核验'), { code: 'MOQ_SOURCE_UNAVAILABLE', statusCode: 503 }); }
 }
 
 export async function assertCurrentMoqApproval(tx: any, approval: any): Promise<void> {

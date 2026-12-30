@@ -58,7 +58,10 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const selfUploadStepsRef = React.useRef(0);
   const prevLayoutScopeRef = React.useRef(scope);
   const computeLiveRevision = () => {
-    const fromWorkspace = renderedRevisionRef.current;
+    const liveGetter = validRevision(workspace.getLiveRevision?.());
+    const fromWorkspace = renderedRevisionRef.current !== undefined && liveGetter !== undefined
+      ? Math.max(renderedRevisionRef.current, liveGetter)
+      : (liveGetter ?? renderedRevisionRef.current);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
       ? Math.max(fromWorkspace, fromReceipt)
@@ -165,7 +168,17 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
       const receipt = await (expectedRevision !== undefined ? workspace.run(command, { expectedRevision }) : workspace.run(command));
       if (isCurrent()) { noteReceiptRevision(receipt, expectedRevision); openedRevisionRef.current = computeLiveRevision(); selfUploadStepsRef.current = 0; if (dirtyRef.current) unsavedReleaseRef.current(); toast(initial ? '承接已提交' : '实际进度已登记'); onClose(); }
     }
-    catch (problem) { if (isCurrent()) setFailure(problem instanceof Error ? problem.message : '未能保存'); }
+    catch (problem) {
+      if (isCurrent()) {
+        const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          selfUploadStepsRef.current = 0;
+          consumedRevisionRef.current = undefined;
+          openedRevisionRef.current = computeLiveRevision();
+        }
+        setFailure(problem instanceof Error ? problem.message : '未能保存');
+      }
+    }
     finally {
       if (scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope) lock.current = false;
       if (isCurrent()) setBusy(false);

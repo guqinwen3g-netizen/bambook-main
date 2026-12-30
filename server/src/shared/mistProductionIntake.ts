@@ -63,6 +63,15 @@ function reviewers(root: MistState, productionId: string, context: MistContext) 
 }
 export function applyProductionIntake(root: MistState, command: ProductionIntakeCommand, context: MistContext): MistCommandResult {
   if (!context.actorId) fail('请使用当前在职账号登记', 'FORBIDDEN');
+  if (
+    !command
+    || typeof command.type !== 'string'
+    || !command.payload
+    || typeof command.payload !== 'object'
+    || Array.isArray(command.payload)
+  ) {
+    fail('请求参数格式无效', 'VALIDATION');
+  }
   if (command.type === 'fulfillment.production.intake.decide') {
     const fact = root.fulfillment.productionFacts.find(f => f.intakes?.some(r => r.id === command.payload.id));
     const round = fact?.intakes?.find(r => r.id === command.payload.id);

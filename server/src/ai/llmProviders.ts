@@ -810,9 +810,15 @@ async function completeWithProvider(
 }
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  }
   return new Promise<T>((resolve, reject) => {
-    const onAbort = () => reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    const onAbort = () => {
+      promise.catch(() => {});
+      reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    };
     signal.addEventListener('abort', onAbort, { once: true });
     promise.then(
       value => { signal.removeEventListener('abort', onAbort); resolve(value); },
@@ -981,6 +987,9 @@ async function streamChatCompletion(params: {
   };
   try {
     while (true) {
+      if (combinedSignal.aborted) {
+        throw combinedSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+      }
       const { done, value } = await raceWithAbort(reader.read(), combinedSignal);
       if (done) break;
       const chunkBytes = value instanceof Uint8Array ? value.byteLength : 0;
@@ -1014,6 +1023,7 @@ async function streamChatCompletion(params: {
   } finally {
     clearTimeout(timer);
     try { reader.releaseLock(); } catch { /* pending read after raceWithAbort */ }
+    reader.closed?.catch(() => {});
   }
   const text = fullText.trim();
   if (!text) throw new Error('模型服务未返回有效内容，请稍后重试');

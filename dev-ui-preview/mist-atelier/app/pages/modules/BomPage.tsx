@@ -224,6 +224,12 @@ function ReferenceCostPage() {
       if (w.isCurrent() && isLockCurrent(target.scope, target.epoch) && lockOwner.current === token) setConfirm(null);
     } catch (e) {
       if (w.isCurrent() && isLockCurrent(target.scope, target.epoch) && lockOwner.current === token) {
+        const errObj = e as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          consumedRevisionRef.current = undefined;
+          const liveNow = validRevision(w.getLiveRevision?.()) ?? validRevision(w.workspace?.revision);
+          if (liveNow !== undefined) setConfirm(prev => (prev && prev.id === target.id ? { ...prev, expectedRevision: liveNow } : prev));
+        }
         setError(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('操作失败'));
       }
     } finally {
@@ -302,15 +308,25 @@ function ReferenceCostPage() {
         labor: r?.labor ?? '',
         overhead: r?.overhead ?? '',
       },
-      submit: v => {
+      submit: async v => {
         if (!canBomWriteRef.current) throw new Error('当前账号无参考成本编辑权限');
-        return saveReference({
-          type: 'platform.bom.save',
-          payload: {
-            id: r?.id, ...(anchorPayloadMap.get(platformStr(v, 'anchor')) ?? {}), description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
-            lines: parseBomLines(platformStr(v, 'lines')), labor: costNumber(v, 'labor', '单位人工成本'), overhead: costNumber(v, 'overhead', '单位其他费用'),
-          },
-        }, snap.expectedRevision, snap.scope, snap.epoch);
+        try {
+          return await saveReference({
+            type: 'platform.bom.save',
+            payload: {
+              id: r?.id, ...(anchorPayloadMap.get(platformStr(v, 'anchor')) ?? {}), description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
+              lines: parseBomLines(platformStr(v, 'lines')), labor: costNumber(v, 'labor', '单位人工成本'), overhead: costNumber(v, 'overhead', '单位其他费用'),
+            },
+          }, snap.expectedRevision, snap.scope, snap.epoch);
+        } catch (err) {
+          const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+          if ((((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') && isLockCurrent(snap.scope, snap.epoch)) {
+            consumedRevisionRef.current = undefined;
+            const liveNow = validRevision(w.getLiveRevision?.()) ?? validRevision(w.workspace?.revision);
+            if (liveNow !== undefined) snap.expectedRevision = liveNow;
+          }
+          throw err;
+        }
       },
     });
   };

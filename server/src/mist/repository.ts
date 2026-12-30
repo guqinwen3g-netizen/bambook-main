@@ -4114,12 +4114,34 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   if (command.type === 'finance.domesticInvoice.issue') {
     const orderId = typeof p.orderId === 'string' ? p.orderId : '';
     const shipmentId = typeof p.shipmentId === 'string' ? p.shipmentId : '';
-    const keys: string[][] = [['k:invoices'], ['k:periodCloses']];
-    if (orderId) {
-      keys.push(['k:orders', 'i:' + orderId]);
-      for (const line of state.orderLines || []) if (line.orderId === orderId) keys.push(['k:orderLines', 'i:' + line.id]);
+    const shipment = shipmentId ? (state.fulfillment?.shipments || []).find(s => s.id === shipmentId) : undefined;
+    const keys: string[][] = [
+      ['k:invoices'],
+      ['k:periodCloses'],
+      ['k:fxRevaluations'],
+    ];
+    const seenOrders = new Set<string>();
+    if (orderId) seenOrders.add(orderId);
+    for (const sl of shipment?.lines || []) {
+      if (typeof sl?.orderId === 'string' && sl.orderId) seenOrders.add(sl.orderId);
+    }
+    for (const oid of seenOrders) {
+      keys.push(['k:orders', 'i:' + oid]);
+      for (const line of state.orderLines || []) {
+        if (line.orderId === oid) keys.push(['k:orderLines', 'i:' + line.id]);
+      }
+      for (const sibShip of state.fulfillment?.shipments || []) {
+        if ((sibShip.lines || []).some(sl => sl.orderId === oid)) {
+          keys.push(['k:fulfillment', 'k:shipments', 'i:' + sibShip.id]);
+        }
+      }
     }
     if (shipmentId) keys.push(['k:fulfillment', 'k:shipments', 'i:' + shipmentId]);
+    if (Array.isArray(p.fileIds) && p.fileIds.length > 0) {
+      for (const fid of p.fileIds) {
+        if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+      }
+    }
     return keys;
   }
   if (command.type === 'fulfillment.documents.issue') {
@@ -4129,9 +4151,14 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     const keys: string[][] = [
       ['k:seals'], ['k:settings', 'k:companyProfile'], ['k:bankAccounts'], ['k:customers'],
       ['k:fulfillment', 'k:packing'], ['k:fulfillment', 'k:customs'],
-      ['k:invoices'], ['k:letterOfCredits'], ['k:periodCloses'], ['k:platform', 'k:claims'],
+      ['k:invoices'], ['k:letterOfCredits'], ['k:periodCloses'], ['k:fxRevaluations'], ['k:platform', 'k:claims'],
     ];
     if (docId) keys.push(['k:fulfillment', 'k:documents', 'i:' + docId]);
+    if (Array.isArray((doc as any)?.fileIds)) {
+      for (const fid of (doc as any).fileIds) {
+        if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+      }
+    }
     if (doc?.shipmentId) {
       keys.push(['k:fulfillment', 'k:shipments', 'i:' + doc.shipmentId]);
       for (const sibling of state.fulfillment?.documents || []) {
@@ -4141,33 +4168,75 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
         if (cus.shipmentId === doc.shipmentId) keys.push(['k:fulfillment', 'k:customs', 'i:' + cus.id]);
       }
     }
+    const seenOrders = new Set<string>();
+    if (typeof (doc as any)?.orderId === 'string' && (doc as any).orderId) seenOrders.add((doc as any).orderId);
     if (shipment) {
-      const seenOrders = new Set<string>();
       for (const line of shipment.lines || []) {
-        if (line.orderId && !seenOrders.has(line.orderId)) {
-          seenOrders.add(line.orderId);
-          keys.push(['k:orders', 'i:' + line.orderId]);
-        }
+        if (line.orderId) seenOrders.add(line.orderId);
         if (line.lineId) keys.push(['k:orderLines', 'i:' + line.lineId]);
+      }
+    }
+    for (const oid of seenOrders) {
+      keys.push(['k:orders', 'i:' + oid]);
+      for (const ol of state.orderLines || []) {
+        if (ol.orderId === oid) keys.push(['k:orderLines', 'i:' + ol.id]);
+      }
+      for (const sibShip of state.fulfillment?.shipments || []) {
+        if ((sibShip.lines || []).some(sl => sl.orderId === oid)) {
+          keys.push(['k:fulfillment', 'k:shipments', 'i:' + sibShip.id]);
+        }
+      }
+      for (const sibDoc of state.fulfillment?.documents || []) {
+        if ((sibDoc as any).orderId === oid) {
+          keys.push(['k:fulfillment', 'k:documents', 'i:' + sibDoc.id]);
+        }
       }
     }
     return keys;
   }
   if (command.type === 'market.product.save') {
     const inp = (p.input && typeof p.input === 'object') ? p.input : {};
+    const old = (typeof p.id === 'string' && p.id)
+      ? (state.market?.products || []).find(pr => pr.id === p.id)
+      : undefined;
     const keys: string[][] = [];
     if (typeof p.id === 'string' && p.id) keys.push(['k:market', 'k:products', 'i:' + p.id]);
-    if (typeof inp.supplierId === 'string' && inp.supplierId) {
-      keys.push(['k:market', 'k:suppliers', 'i:' + inp.supplierId]);
-      for (const r of state.market?.relations || []) if (r.supplierId === inp.supplierId) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
-    }
-    if (typeof inp.sourceDevId === 'string' && inp.sourceDevId) keys.push(['k:devs', 'i:' + inp.sourceDevId]);
-    if (typeof inp.sourceVersionId === 'string' && inp.sourceVersionId) keys.push(['k:versions', 'i:' + inp.sourceVersionId]);
-    if (Array.isArray(inp.customerCodes)) {
-      for (const entry of inp.customerCodes) {
-        if (entry && typeof entry.customerId === 'string' && entry.customerId) keys.push(['k:customers', 'i:' + entry.customerId]);
+    const supplierIds = new Set<string>();
+    if (typeof inp.supplierId === 'string' && inp.supplierId) supplierIds.add(inp.supplierId);
+    if (typeof (old as any)?.supplierId === 'string' && (old as any).supplierId) supplierIds.add((old as any).supplierId);
+    for (const srcList of [inp.sources, (old as any)?.sources]) {
+      if (Array.isArray(srcList)) {
+        for (const src of srcList) {
+          if (src && typeof src.supplierId === 'string' && src.supplierId) supplierIds.add(src.supplierId);
+        }
       }
     }
+    for (const sid of supplierIds) {
+      keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
+      for (const r of state.market?.relations || []) if (r.supplierId === sid) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+    }
+    for (const devId of [inp.sourceDevId, (old as any)?.sourceDevId]) {
+      if (typeof devId === 'string' && devId) keys.push(['k:devs', 'i:' + devId]);
+    }
+    for (const verId of [inp.sourceVersionId, (old as any)?.sourceVersionId]) {
+      if (typeof verId === 'string' && verId) keys.push(['k:versions', 'i:' + verId]);
+    }
+    for (const ccList of [inp.customerCodes, (old as any)?.customerCodes]) {
+      if (Array.isArray(ccList)) {
+        for (const entry of ccList) {
+          if (entry && typeof entry.customerId === 'string' && entry.customerId) keys.push(['k:customers', 'i:' + entry.customerId]);
+        }
+      }
+    }
+    const fileIds = new Set<string>(
+      [
+        ...(Array.isArray(inp.fileIds) ? inp.fileIds : []),
+        ...(Array.isArray((old as any)?.fileIds) ? (old as any).fileIds : []),
+        ...(typeof inp.imageFileId === 'string' && inp.imageFileId ? [inp.imageFileId] : []),
+        ...(typeof (old as any)?.imageFileId === 'string' && (old as any).imageFileId ? [(old as any).imageFileId] : []),
+      ].filter((fid): fid is string => typeof fid === 'string' && fid.length > 0),
+    );
+    for (const fid of fileIds) keys.push(['k:files', 'i:' + fid]);
     return keys;
   }
   if (command.type === 'market.campaign.status') {
@@ -4215,23 +4284,40 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   }
   if (command.type === 'market.relation.save') {
     const inp = (p.input && typeof p.input === 'object') ? p.input : {};
+    const old = (typeof p.id === 'string' && p.id)
+      ? (state.market?.relations || []).find(r => r.id === p.id)
+      : undefined;
     const keys: string[][] = [];
     if (typeof p.id === 'string' && p.id) keys.push(['k:market', 'k:relations', 'i:' + p.id]);
-    if (typeof inp.customerId === 'string' && inp.customerId) {
-      keys.push(['k:customers', 'i:' + inp.customerId]);
-      for (const r of state.market?.relations || []) if (r.customerId === inp.customerId) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+    for (const cid of new Set([inp.customerId, old?.customerId].filter((x): x is string => typeof x === 'string' && x.length > 0))) {
+      keys.push(['k:customers', 'i:' + cid]);
+      for (const r of state.market?.relations || []) if (r.customerId === cid) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
     }
-    if (typeof inp.supplierId === 'string' && inp.supplierId) {
-      keys.push(['k:market', 'k:suppliers', 'i:' + inp.supplierId]);
-      for (const r of state.market?.relations || []) if (r.supplierId === inp.supplierId) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+    for (const sid of new Set([inp.supplierId, old?.supplierId].filter((x): x is string => typeof x === 'string' && x.length > 0))) {
+      keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
+      for (const r of state.market?.relations || []) if (r.supplierId === sid) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+    }
+    for (const fid of new Set([...(Array.isArray(inp.fileIds) ? inp.fileIds : []), ...(Array.isArray((old as any)?.fileIds) ? (old as any).fileIds : [])])) {
+      if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
     }
     return keys;
   }
   if (command.type === 'market.supplier.save') {
+    const inp = (p.input && typeof p.input === 'object') ? p.input : {};
     const keys: string[][] = [];
     if (typeof p.id === 'string' && p.id) {
+      const old = (state.market?.suppliers || []).find(s => s.id === p.id);
       keys.push(['k:market', 'k:suppliers', 'i:' + p.id]);
       for (const r of state.market?.relations || []) if (r.supplierId === p.id) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+      if (old?.name && typeof inp.name === 'string' && inp.name.trim() && inp.name.trim() !== old.name) {
+        keys.push(['k:devs'], ['k:versions']);
+      }
+      if (Array.isArray((old as any)?.fileIds)) {
+        for (const fid of (old as any).fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+      }
+    }
+    if (Array.isArray(inp.fileIds) && inp.fileIds.length > 0) {
+      for (const fid of inp.fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
     }
     return keys;
   }

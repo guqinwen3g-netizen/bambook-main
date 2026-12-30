@@ -276,7 +276,21 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
       setSaved(true); toast('公司资料已保存');
     } catch (failure) {
       // 保存失败保留草稿（dirty 不清），恢复未保存守卫，用户可修正后重试。
-      if (mounted.current && activeScope.current === bound && opEpochRef.current === token) { unsaved.restore(); const message = failure instanceof Error ? failure.message : '公司资料保存失败'; setProblem({ message }); toast(message, 'bad'); }
+      if (mounted.current && activeScope.current === bound && opEpochRef.current === token) {
+        const errObj = failure as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          consumedRevisionRef.current = undefined;
+          const liveNow = validRevision(workspace.getLiveRevision?.()) ?? renderedRevisionRef.current;
+          if (liveNow !== undefined) {
+            renderedRevisionRef.current = liveNow;
+            expectedRevisionRef.current = liveNow;
+          }
+        }
+        unsaved.restore();
+        const message = failure instanceof Error ? failure.message : '公司资料保存失败';
+        setProblem({ message });
+        toast(message, 'bad');
+      }
     } finally { if (mounted.current && activeScope.current === bound && opEpochRef.current === token) { working.current = false; setBusy(false); } }
   };
   const fieldGuideKeys: Partial<Record<CompanyProfileKey, string>> = {

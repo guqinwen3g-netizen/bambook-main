@@ -770,6 +770,15 @@ export function applyShippingPlanCommand(
   command: ShippingPlanCommand,
   ctx: MistContext,
 ): MistCommandResult {
+  if (
+    !command
+    || typeof command.type !== 'string'
+    || !command.payload
+    || typeof command.payload !== 'object'
+    || Array.isArray(command.payload)
+  ) {
+    throw new MistCommandError('VALIDATION', '请求参数格式无效');
+  }
   const f = root.fulfillment as MistState['fulfillment'] & { shippingPlans?: FulfillmentShippingPlan[] };
   if (!Array.isArray(f.shippingPlans)) f.shippingPlans = [];
 

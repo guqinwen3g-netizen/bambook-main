@@ -240,7 +240,7 @@ describe('MOQ authoritative profile dependency failures', () => {
     const r = await svc.resolveEffectiveMoq({ businessLine: 'garment', styleNo: 'ST-001', snapshot: SNAP });
     expect(r.effectiveMoq).toBe(120);
     expect(prisma.garmentProfile.findFirst).toHaveBeenCalledWith({
-      where: { styleNo: 'ST-001', deletedAt: null },
+      where: { styleNo: 'ST-001', deletedAt: null, productAsset: { deletedAt: null } },
       orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
       select: { moqValue: true, moqUnit: true },
     });

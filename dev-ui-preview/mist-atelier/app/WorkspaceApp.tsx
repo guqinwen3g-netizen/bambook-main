@@ -771,7 +771,7 @@ function PageIdlePreloads({ sections, platformOnly, platformCompany }: { section
     const navSet = new Set(navViews);
     const prioritized: string[] = [];
     for (const view of IDLE_PRELOAD_PRIORITY) {
-      if (navSet.has(view) || (view === 'approvals' && canOpenMistView({ view }, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin' }, REFERENCE_PREVIEW))) {
+      if (navSet.has(view) || (view === 'approvals' && canOpenMistView({ view }, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin', platformCompany: Boolean(platformCompany) }, REFERENCE_PREVIEW))) {
         prioritized.push(view);
       }
     }
@@ -2390,7 +2390,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         ];
       }) : []),
       ...(!(platformOnly || platformCompany) ? [
-        { id: 'approvals', group: '操作', label: '审批与放行', keywords: '审批 待我审批 放行 付款申请', icon: ClipboardList, run: () => go('approvals') },
+        ...(canOpenMistView({ view: 'approvals' }, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin', platformCompany: Boolean(platformCompany) }, REFERENCE_PREVIEW)
+          ? [{ id: 'approvals', group: '操作', label: '审批与放行', keywords: '审批 待我审批 放行 付款申请', icon: ClipboardList, run: () => go('approvals') }]
+          : []),
         { id: 'notifications', group: '操作', label: '通知中心', keywords: '通知 提醒 未读 消息', icon: Bell, run: () => go('notifications') },
         { id: 'manual', group: '操作', label: '使用手册与岗位上手', keywords: '手册 新手 SOP 教程 岗位 引导 指南 怎么用', icon: BookOpen, run: () => { setPalette(false); openManualWindow(currentRole ?? undefined); } },
       ] : []),
@@ -2435,7 +2437,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   // 空间设置只处理本公司；不能为此授予系统设置/后台管理权限。
   // Search and approvals keep input focus / filters when the selected item changes in place.
   const stablePageRoute = MODULE_VIEW_SET.has(route.view)||route.view==='emails'||route.view==='search'||route.view==='approvals'||(COMPANY_ADMIN_VIEWS.has(route.view)&&!personalSection);
-  const permitted = !!personalSection || canOpenMistView(route, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin' }, REFERENCE_PREVIEW) || platformOnly && ['system-settings','settings'].includes(route.view), live = LIVE_VIEWS.has(route.view) || MODULE_VIEW_SET.has(route.view) || COMPANY_ADMIN_VIEWS.has(route.view);
+  const permitted = !!personalSection || canOpenMistView(route, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin', platformCompany: Boolean(platformCompany) }, REFERENCE_PREVIEW) || platformOnly && ['system-settings','settings'].includes(route.view), live = LIVE_VIEWS.has(route.view) || MODULE_VIEW_SET.has(route.view) || COMPANY_ADMIN_VIEWS.has(route.view);
   const Page = personalSection ? AccountPage : platformCompany && COMPANY_ADMIN_VIEWS.has(route.view) ? PlatformCompanySettingsPage : platformOnly && ['system-settings','settings'].includes(route.view) ? PlatformSettingsPage
     : own(PAGES, route.view) ?? null;
   const pageLoading = Page === SettingsPage || Page === PlatformCompanySettingsPage
@@ -2719,6 +2721,7 @@ function WorkspaceGuideHost({
           canAccessView: session.canAccessView,
           hasPermission: session.hasPermission,
           platformOperator: session.user?.platformRole === 'platform_admin',
+          platformCompany: Boolean(session.user?.platformCompany),
         },
         REFERENCE_PREVIEW,
       )

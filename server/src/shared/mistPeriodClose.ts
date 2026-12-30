@@ -197,8 +197,19 @@ export function assertClosedPeriodsUntouched(before: Root, after: Root) {
   }
 }
 
+export const MAX_PERIOD_CLOSES = 2400;
+
 export function applyPeriodClose(root: Root, command: PeriodCloseCommand, ctx: MistContext): { id: string } {
   if (!ctx.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
+  if (
+    !command
+    || (command.type !== 'finance.period.close' && command.type !== 'finance.period.reopen')
+    || !command.payload
+    || typeof command.payload !== 'object'
+    || Array.isArray(command.payload)
+  ) {
+    fail('请求参数格式无效', 'VALIDATION');
+  }
   const m = command.payload.month;
   if (typeof m !== 'string' || !/^\d{4}-(0[1-9]|1[0-2])$/.test(m)) fail('月份格式无效', 'VALIDATION');
   if (Number(m.slice(0, 4)) < 1970) fail('月份年份不能早于 1970 年', 'VALIDATION');
@@ -210,6 +221,7 @@ export function applyPeriodClose(root: Root, command: PeriodCloseCommand, ctx: M
     // Sequential: once something is closed, the next close is the following month.
     if (latest) { const [y, mo] = latest.split('-').map(Number), expect = `${String(mo === 12 ? y + 1 : y).padStart(4, '0')}-${String(mo === 12 ? 1 : mo + 1).padStart(2, '0')}`; if (m !== expect) fail(`请按月顺序结账，下一期为 ${expect}`); }
     const note = typeof command.payload.note === 'string' && command.payload.note.trim() ? command.payload.note.trim().slice(0, 1000) : fail('请填写结账说明（核对结果）', 'VALIDATION');
+    if (list.length >= MAX_PERIOD_CLOSES) fail(`月度结账记录已达上限（最多 ${MAX_PERIOD_CLOSES} 条），请联系管理员处理`, 'LIMIT_EXCEEDED');
     list.push({ month: m, closedAt: ctx.now, closedBy: ctx.actorName, note });
     root.events.unshift({ id: ctx.id(), entityType: 'finance', entityId: 'period:' + m, actor: ctx.actorName, at: ctx.now, text: `${m} 结账：${note}`, fileIds: [] });
     return { id: m };

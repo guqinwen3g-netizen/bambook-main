@@ -409,7 +409,9 @@ export function AgentProposalDialog(props: {
   const hasCapturedOpenRef=React.useRef(false);
   const computeLiveRevision=(sourceOverride?: number | undefined)=>{
     if (hasExplicitRevisionProp) return renderedRevisionRef.current;
-    const fromProp=sourceOverride!==undefined?validRevision(sourceOverride):renderedRevisionRef.current;
+    const fromGetter=validRevision(ws?.getLiveRevision?.());
+    const rawProp=sourceOverride!==undefined?validRevision(sourceOverride):renderedRevisionRef.current;
+    const fromProp=fromGetter!==undefined&&rawProp!==undefined?Math.max(fromGetter,rawProp):(fromGetter??rawProp);
     const fromReceipt=lastReceiptRevisionRef.current;
     const candidate=fromProp!==undefined&&fromReceipt!==undefined?Math.max(fromProp,fromReceipt):(fromReceipt??fromProp);
     const consumed=consumedRevisionRef.current;
@@ -560,6 +562,16 @@ export function AgentProposalDialog(props: {
       setPassword(''); setSignature(null); onDone(message); onClose();
     }
     catch (error) {if(!alive.current||scopeEpochRef.current!==boundEpoch||activeScopeRef.current!==boundScope||active.current!==operation)return;const text=error instanceof Error?error.message:String(error),uncertain=!!(error as {mistPendingCommand?:unknown})?.mistPendingCommand;
+      if(!uncertain){
+        const errObj=error as {status?:unknown;statusCode?:unknown;code?:unknown}|null;
+        if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){
+          consumedRevisionRef.current=undefined;
+          const liveGetter=validRevision(ws?.getLiveRevision?.());
+          const fallback=hasGetRevision?computeLiveRevision(validRevision(getRevisionRef.current?.())):computeLiveRevision();
+          const refreshed=liveGetter!==undefined&&fallback!==undefined?Math.max(liveGetter,fallback):(liveGetter??fallback);
+          if(refreshed!==undefined)openRevisionRef.current=refreshed;
+        }
+      }
       // The provider checks the synchronous intent and exact message; a rendered pending flag may lag a known rejection.
       if(!uncertain)onRejection?.(text);setPassword('');setPendingFailure(uncertain);if(text===failure)failureRef.current?.scrollIntoView?.({block:'nearest'});setFailure(text);
     }

@@ -313,14 +313,16 @@ export function QuotationPage() {
       || hasMatchingHistoryQuoteOrigin(routeOriginKey, originScope)
       || readMatchingCrmOpportunityOrigin(originStorageKey, section, w.route.customerId)
     );
+    const canView = (view: AppView) => !w.session.canAccessView || w.session.canAccessView(view);
+    const backToQuotes = () => w.go('quotations', undefined, w.route.customerId ? { customerId: w.route.customerId } : {});
     const deepLinkBack = (() => {
-      if (fromCrmOpportunity && w.route.customerId) {
+      if (fromCrmOpportunity && w.route.customerId && canView(AppView.CRM)) {
         return {
           label: '返回客户商机',
           goBack: () => w.go('crm', w.route.customerId, { customerId: w.route.customerId, section: 'opportunities' }),
         };
       }
-      if (versionRef) {
+      if (versionRef && canView(AppView.Development)) {
         const version = w.state?.versions.find(v => v.id === versionRef.versionId);
         return {
           label: '返回开发案',
@@ -329,14 +331,14 @@ export function QuotationPage() {
             : w.go('development'),
         };
       }
-      if (section.startsWith('product:')) {
+      if (section.startsWith('product:') && canView(AppView.Products)) {
         const productId = section.slice('product:'.length);
         return {
           label: '返回产品档案',
           goBack: () => productId ? w.go('products', productId, { detail: 'full' }) : w.go('products'),
         };
       }
-      if (section === 'new-for-customer' && w.route.customerId) {
+      if (section === 'new-for-customer' && w.route.customerId && canView(AppView.CRM)) {
         return {
           label: '返回客户档案',
           goBack: () => w.go('crm', w.route.customerId, { customerId: w.route.customerId }),
@@ -344,7 +346,7 @@ export function QuotationPage() {
       }
       return {
         label: '返回报价',
-        goBack: () => w.go('quotations', undefined, w.route.customerId ? { customerId: w.route.customerId } : {}),
+        goBack: backToQuotes,
       };
     })();
     if (!w.state) return <MistPage><BackLink onClick={deepLinkBack.goBack}>{uiText(deepLinkBack.label)}</BackLink><PageHeader title={uiText("新建报价")} />{w.error && <FailureNotice title="读取失败" detail={w.error} retry={w.refresh ? () => void w.refresh() : undefined} retryLabel="重试读取" />}<EmptyState title={uiText(w.loading ? '正在读取报价资料' : '报价资料未读取')} action={<Button onClick={deepLinkBack.goBack}>{uiText(deepLinkBack.label)}</Button>} /></MistPage>;

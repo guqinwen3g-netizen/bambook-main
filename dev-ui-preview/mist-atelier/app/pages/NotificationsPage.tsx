@@ -11,7 +11,7 @@ import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace, type MistCommandRecovery } from '../runtime/workspace';
 import { notificationPermissionView,visibleMistNotifications } from '../runtime/notificationPreferences';
 import { openMistNotice, opensOriginalAgentTask, readAllMistNotices } from '../runtime/agentTaskNotices';
-import { canOpenCompanyAdmin } from '../routeAccess';
+import { canOpenCompanyAdmin, canOpenMistView } from '../routeAccess';
 import { FailureNotice } from '../runtime/FailureNotice';
 
 export type NotificationTab = 'unread' | 'all';
@@ -93,14 +93,45 @@ export function NotificationsPage() {
       ? { requestId: pending.requestId, workspaceId: pending.workspaceId, actorId: pending.actorId } : null);
     setError(message); toast(message, 'bad');
   };
-  const canOpen = (n: MistNotification) => !!n.target?.view && session.canAccessView(notificationPermissionView(n.target.view) as View);
+  const canOpenTarget = (target: MistNotification['target']) => {
+    if (!target?.view) return false;
+    if (!session.canAccessView(notificationPermissionView(target.view) as View)) return false;
+    if (target.section === 'agent-proposal') {
+      const me = session.user?.id;
+      return Boolean(
+        target.id
+        && (state?.agentProposals ?? []).some(p => p.id === target.id && p.state === 'pending' && (!(p as { ownerId?: string }).ownerId || !me || (p as { ownerId?: string }).ownerId === me))
+        && canOpenMistView(
+          { view: target.view },
+          {
+            canAccessView: session.canAccessView,
+            hasPermission: session.hasPermission,
+            platformOperator: session.user?.platformRole === 'platform_admin',
+            platformCompany: Boolean(session.user?.platformCompany),
+          },
+          false,
+        ),
+      );
+    }
+    return canOpenMistView(
+      target,
+      {
+        canAccessView: session.canAccessView,
+        hasPermission: session.hasPermission,
+        platformOperator: session.user?.platformRole === 'platform_admin',
+        platformCompany: Boolean(session.user?.platformCompany),
+      },
+      false,
+    );
+  };
+  const canOpen = (n: MistNotification) => canOpenTarget(n.target);
   const open = (n: MistNotification) => {
     if (!canOpen(n) || busyRef.current || (busy && !opensOriginalAgentTask(n))) return;
     const token = Symbol('notice-open'), bound = scopeKey;
     busyRef.current = true; lockTokenRef.current = token;
     clearFailure();
     void openMistNotice(workspace, n, target => {
-      if (alive.current && activeScope.current === bound && canOpen(n)) go(target.view, target.id, target);
+      if (alive.current && activeScope.current === bound && canOpenTarget(target)) go(target.view, target.id, target);
     }).catch(failure => {
       if (alive.current && activeScope.current === bound) report(failure);
     }).finally(() => {

@@ -9,6 +9,8 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
  // Customer master (`customers` / `market.relations`) is projected under `relations:read` (server/src/mist/access.ts:48);
  // `crm:read` (access.ts:52) only covers follow-ups. Built-in QC holds `relations:read` without `crm:read` (rolePermissionMatrix.ts:730).
  const canCustomer=canAccessView('relations')||canAccessView('crm');
+ const canSupplier=canAccessView('suppliers');
+ const safeSup=(val:unknown)=>canSupplier&&typeof val==='string'&&val&&val!=='已隐藏'?val:'';
  const orderCodeById=new Map<string,string>();
  if(canAccessView('orders')){
   for(const o of s.orders||[])if(o?.id&&o.code)orderCodeById.set(o.id,o.code);
@@ -21,7 +23,7 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
    group,
    label:label(r),
    hint:hint(r),
-   keywords:[r.code,r.name,r.title,canCustomer?r.customer:undefined,r.supplier,r.description,...(extra?extra(r):[])].filter(Boolean).join(' '),
+   keywords:[r.code,r.name,r.title,canCustomer?r.customer:undefined,safeSup(r.supplier)||undefined,r.description,...(extra?extra(r):[])].filter(Boolean).join(' '),
   }));
  };
  add('products','数字档案',s.market?.products||[],r=>r.name,r=>r.sku,r=>[r.sku,r.nameEn,r.composition,r.color,r.season,...(canCustomer&&Array.isArray(r.customerCodes)?r.customerCodes.map((c:any)=>c?.code):[])]);
@@ -31,8 +33,8 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
  add('marketing','营销活动',s.market?.campaigns||[],r=>r.name,r=>r.code);
  add('seasons','季节',s.market?.seasons||[],r=>r.name,r=>r.code);
  add('samples','样品',s.fulfillment?.samples||[],r=>r.name,r=>r.code);
- add('qc-workbench','QC任务',s.fulfillment?.qcTasks||[],r=>r.code,r=>r.factory);
- add('procurement','采购',s.fulfillment?.purchases||[],r=>r.code,r=>r.supplier,r=>[r.groupCode,r.orderId?orderCodeById.get(r.orderId):undefined]);
+ add('qc-workbench','QC任务',s.fulfillment?.qcTasks||[],r=>r.code,r=>safeSup(r.factory));
+ add('procurement','采购',s.fulfillment?.purchases||[],r=>r.code,r=>safeSup(r.supplier),r=>[r.groupCode,r.orderId?orderCodeById.get(r.orderId):undefined]);
  add('shipments','出运',s.fulfillment?.shipments||[],r=>r.code,r=>canCustomer?r.customer:'',r=>[r.booking,canCustomer?r.consignee:undefined,r.portOfLoading,r.portOfDischarge]);
  add('document-center','单据',s.fulfillment?.documents||[],r=>r.title,r=>r.number);
  add('invoices','发票',s.invoices,r=>r.code,r=>canCustomer?r.customer:'',r=>[r.externalRef]);

@@ -5,7 +5,8 @@ export const COMPANY_SETTINGS_VIEWS = new Set(['system-settings', 'settings', 'c
 export const COMPANY_ADMIN_VIEWS = new Set([...COMPANY_SETTINGS_VIEWS, 'admin-panel']);
 export const canOpenCompanyAdmin = (canAccessView: (view: View) => boolean, hasPermission?: (scope: string) => boolean) =>
   canAccessView(View.SystemSettings) || canAccessView(View.AdminPanel) || Boolean(hasPermission?.('hr:write') || hasPermission?.('users:write'));
-const PERSONAL_VIEWS = new Set(['account', 'account-settings', 'approvals', 'notifications', 'search']);
+const ACCOUNT_PERSONAL_VIEWS = new Set(['account', 'account-settings']);
+const WORKSPACE_PERSONAL_VIEWS = new Set(['approvals', 'notifications', 'search']);
 const REGISTERED_VIEWS = new Set<string>(Object.values(View));
 
 /** Old personal-setting links remain personal, even for people without company administration access. */
@@ -17,13 +18,18 @@ export function personalSettingsSection(route: { view: string; section?: string 
 }
 
 /** Read pages and creation URLs have distinct requirements, including query-driven creation. */
-export function canOpenMistView(target: string | { view: string; id?: string; section?: string }, context: { canAccessView: (view: View) => boolean; platformOperator: boolean; hasPermission?: (scope: string) => boolean }, referencePreview: boolean): boolean {
+export function canOpenMistView(
+  target: string | { view: string; id?: string; section?: string },
+  context: { canAccessView: (view: View) => boolean; platformOperator: boolean; platformCompany?: boolean; hasPermission?: (scope: string) => boolean },
+  referencePreview: boolean,
+): boolean {
   const view = typeof target === 'string' ? target : target.view;
   const sourcingCreate = typeof target !== 'string' && view === 'development' && target.section === 'sourcing' && target.id === 'new';
   const write = view === 'development/new' || sourcingCreate ? 'products:write' : view === 'orders/new' ? 'orders:write' : undefined;
   if (write && !context.hasPermission?.(write)) return false;
   if (COMPANY_ADMIN_VIEWS.has(view)) return canOpenCompanyAdmin(context.canAccessView, context.hasPermission);
-  if (PERSONAL_VIEWS.has(view)) return true;
+  if (ACCOUNT_PERSONAL_VIEWS.has(view)) return true;
+  if (WORKSPACE_PERSONAL_VIEWS.has(view)) return !context.platformOperator && !context.platformCompany;
   if (view === 'platform-admin') return context.platformOperator;
   if (view === 'states' || view === 'design-system') return referencePreview;
   const base = view.split('/')[0];

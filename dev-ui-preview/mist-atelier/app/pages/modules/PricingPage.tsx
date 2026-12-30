@@ -136,6 +136,11 @@ function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWr
    pickedRevisionRef.current=undefined;toast('已写入报价单价');setPicked('');setNote('');setError('');
   }).catch(e=>{
    if(!isCurrent())return;
+   const errObj=e as {status?:unknown;statusCode?:unknown;code?:unknown}|null;
+   if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){
+    const refreshed=validRevision(w.getLiveRevision?.())??validRevision(w.workspace?.revision);
+    if(refreshed!==undefined)pickedRevisionRef.current=refreshed;
+   }
    setError(e instanceof Error?e.message:'写入失败');
   }).finally(()=>{
    if(lockRef.current===token){lockRef.current=null;if(isCurrent())setBusy(false);}
@@ -282,7 +287,7 @@ export function PricingPage(){
   const command={type:'platform.pricing.save' as const,payload:{...(input.source.startsWith('q:')?{quotationId:input.source.split(':')[1],lineId:input.source.split(':')[2]}:{orderId:input.orderId}),currency:input.currency,basis:input.basis,purchaseCostCny:Number(input.purchaseCostCny),refundRate:Number(input.refundRate),exchangeRate:Number(input.exchangeRate),profitMargin:Number(input.profitMargin),commissionRate:Number(input.commissionRate),...((below||maskedStandard)&&input.deviationReason.trim()?{deviationReason:input.deviationReason.trim()}:{}),...(input.fabricCostSnapshotId?{fabricCostSnapshotId:input.fabricCostSnapshotId}:{})}};
   lock.current=token;setBusy(true);setError('');calcUnsaved.release();
   try{const receipt=await (rev!==undefined?w.run(command,{expectedRevision:rev}):w.run(command));if(!scope.isCurrent()||activeKey.current!==bound)return;if(typeof receipt.result.id!=='string'||!receipt.result.id)throw new Error('回执未包含准确记录编号，请核对原请求，不能报告保存成功');draftRevisionRef.current=undefined;setSavedInputSnapshot(savedSnap);toast('计算与依据已保存；原有记录未改写');}
-  catch(e){if(scope.isCurrent()&&activeKey.current===bound){calcUnsaved.restore();setError(e instanceof Error?e.message:'保存失败');}}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}
+  catch(e){if(scope.isCurrent()&&activeKey.current===bound){const errObj=e as {status?:unknown;statusCode?:unknown;code?:unknown}|null;if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){const refreshed=validRevision(w.getLiveRevision?.())??validRevision(w.workspace?.revision);if(refreshed!==undefined)draftRevisionRef.current=refreshed;}calcUnsaved.restore();setError(e instanceof Error?e.message:'保存失败');}}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}
  };
  const recover=async()=>{if(busy||w.loading||w.saving||lock.current)return;const token=Symbol('recover'),bound=workspaceKey;lock.current=token;setBusy(true);setError('');try{const recovered=await w.recover();if(!recovered)throw new Error('原请求仍待核对，请保留输入');if(scope.isCurrent()&&activeKey.current===bound)toast('原请求结果已核对');}catch(e){if(scope.isCurrent()&&activeKey.current===bound)setError(e instanceof Error?e.message:'原请求仍待核对');}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}};
  const exportScope=current?[current]:shown;

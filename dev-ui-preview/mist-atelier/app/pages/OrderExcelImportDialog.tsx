@@ -134,7 +134,7 @@ export function OrderExcelImportDialog({
     return () => { onKeepOpenChangeRef.current?.(false); };
   }, [importing, parsing, results]);
 
-  const hasStagedRows = open && !results && !importing && !!(parsed && (parsed.groups.length > 0 || parsed.rows.length > 0));
+  const hasStagedRows = Boolean(open && canWrite && !workspace.pending && !workspace.pendingCreate && !results && !importing && parsed && (parsed.groups.length > 0 || parsed.rows.length > 0));
   const unsaved = useUnsavedGuard({
     dirty: hasStagedRows,
     title: '关闭导入窗口？',
@@ -165,7 +165,9 @@ export function OrderExcelImportDialog({
     hasStagedRowsRef.current = hasStagedRows;
   }, [unsaved.release, unsaved.restore, hasStagedRows]);
   const captureRevision = (): number | undefined => {
-    const live = renderedRevisionRef.current;
+    const fromGetter = validRevision(workspace.getLiveRevision?.());
+    const fromProp = renderedRevisionRef.current;
+    const live = fromGetter !== undefined && fromProp !== undefined ? Math.max(fromGetter, fromProp) : (fromGetter ?? fromProp);
     const consumed = consumedRevisionRef.current;
     const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
     const ack = ackRevisionRef.current;
@@ -485,6 +487,16 @@ export function OrderExcelImportDialog({
           });
         } catch (problem) {
           if (!alive.current || activeScopeRef.current !== boundScope || epochRef.current !== boundEpoch) break;
+          const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+          if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+            consumedRevisionRef.current = undefined;
+            const liveNow = validRevision(workspace.getLiveRevision?.()) ?? captureRevision();
+            if (liveNow !== undefined) {
+              renderedRevisionRef.current = liveNow;
+              batchRevision = liveNow;
+              openedRevisionRef.current = liveNow;
+            }
+          }
           const msg = problem instanceof Error ? uiText(problem.message) : uiText('订单创建失败');
           out.push({
             groupKey: group.groupKey,

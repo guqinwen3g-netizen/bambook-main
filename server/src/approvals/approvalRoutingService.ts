@@ -115,11 +115,12 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
   }
 
   // ── 内部：构造 fail-closed 错误 ──
-  function noReviewerError(requesterId: string, snapshotId: string, reason: string,sourceFailure?:string): Error & { code: string;sourceFailure?:string } {
+  function noReviewerError(requesterId: string, snapshotId: string, reason: string,sourceFailure?:string): Error & { code: string; statusCode: number; sourceFailure?:string } {
     const err = new Error(
       `${NO_REVIEWER_RESOLVED}: 申请人 ${requesterId}（部门快照=${snapshotId}）解析不到任何审批人 — ${reason}`,
-    ) as Error & { code: string };
+    ) as Error & { code: string; statusCode: number };
     err.code = NO_REVIEWER_RESOLVED;
+    err.statusCode = 409;
     if(sourceFailure)Object.assign(err,{sourceFailure});
     return err;
   }

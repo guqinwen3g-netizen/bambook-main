@@ -296,7 +296,7 @@ export function SamplesPage() {
   const englishReady = isEnglishCatalogueLoaded();
   void locale; void englishReady;
   const presentedError = React.useContext(MistPresentedErrorContext);
-  const { state, loading, error, run, saving, pending, pendingCreate, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor(), toast = useToast();
+  const { state, loading, error, run, saving, pending, pendingCreate, workspace, getLiveRevision } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), editor = useEditor(), toast = useToast();
   const sessionRef = React.useRef(session);
   sessionRef.current = session;
   const attachFiles=useRecordAttachment();
@@ -327,8 +327,8 @@ export function SamplesPage() {
   const scopeEpochRef = React.useRef(0);
   const prevScopeRef = React.useRef({ sessionKey: curSessionKey, userId: curUserId, workspaceId: workspace?.id });
   const currentWorkspaceRef = React.useRef(workspace?.id);
-  const liveRevisionRef = React.useRef<number | undefined>(validRevision(workspace?.revision));
-  liveRevisionRef.current = validRevision(workspace?.revision);
+  const liveRevisionRef = React.useRef<number | undefined>(validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision));
+  liveRevisionRef.current = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
   React.useEffect(() => {
     liveRef.current = true;
     return () => {
@@ -770,7 +770,7 @@ export function SamplesPage() {
   };
   const editSpec = (sample: FulfillmentSample): ModuleEditorSpec => {
     const hideSize = sample.category === '面料' && !sample.size;
-    const baseRevision = validRevision(workspace?.revision);
+    let baseRevision = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
     const boundScope = scopeKey;
     const boundEpoch = scopeEpochRef.current;
     let selfUploaded = 0;
@@ -779,16 +779,26 @@ export function SamplesPage() {
       onFilesUploaded: count => { if (isScopeCurrent(boundScope, boundEpoch) && count > 0) selfUploaded += count; },
       fields: [field('name', '样品名称'), choiceField('form', '样品形态', SAMPLE_FORMS), ...(hideSize ? [] : [field('size', '尺码', 'preset', false, GARMENT_SINGLE_SIZES)]), field('color', '颜色', 'preset', false, COMMON_COLORS), field('note', '备注', 'textarea', false),field('files','附件','files',false),...(sample.source.kind==='manual'?manualLinkFields(state,canLinkCustomers,canLinkSuppliers,sample,undefined,allowedCustomerIds):[])],
       initialValues: { ...manualLinkInitial(sample),name: sample.name, form: sample.form, size: sample.size, color: sample.color, note: sample.note, files:sample.fileIds.join(',') },
-      submit: values => {
+      submit: async values => {
         if (!sessionRef.current.hasPermission('products:write')) throw new Error('没有维护样品的权限');
         if (!isScopeCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前上下文已切换，请重新操作'));
         const manualLinks=changedManualLinks(sample,values);
         const command={type:'fulfillment.samples.edit' as const,payload:{id:sample.id,location:sample.location,name:text(values,'name'),form:text(values,'form'),size:hideSize ? '' : text(values,'size'),color:text(values,'color'),note:text(values,'note'),fileIds:moduleFileIds(values.files),...(manualLinks?{manualLinks}:{})}};
-        const liveRevision=liveRevisionRef.current;
+        const liveRevision=validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
         const expectedRevision=baseRevision!==undefined&&selfUploaded>0&&liveRevision===baseRevision+selfUploaded
           ?liveRevision
           :baseRevision;
-        return expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
+        try {
+          return await (expectedRevision!==undefined?run(command,{expectedRevision}):run(command));
+        } catch (err) {
+          const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+          if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+            selfUploaded = 0;
+            const refreshed = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+            if (refreshed !== undefined) baseRevision = refreshed;
+          }
+          throw err;
+        }
       },
     };
   };
@@ -895,12 +905,17 @@ export function SamplesPage() {
     const existing = state.fulfillment.qcTasks.find(task => task.sampleId === sample.id);
     const qcTarget = sample.role === 'shipping' && sample.shipmentId ? { section: 'shipment:' + sample.shipmentId, productionId: source.kind === 'orderLine' ? source.productionId : undefined } : { section: 'sample', ...(source.kind === 'orderLine' ? { orderLineId: source.lineId, productionId: source.productionId } : { versionId: source.versionId }) };
     if (existing) { if (session.canAccessView && !session.canAccessView(AppView.QcWorkbench)) return; go('qc-workbench', existing.id, qcTarget); return; }
-    const expectedRevision = workspace?.revision;
+    let expectedRevision = validRevision(getLiveRevision?.()) ?? workspace?.revision;
     const boundScope = scopeKey;
     const boundEpoch = scopeEpochRef.current;
+    const canReadSuppliers = session.hasPermission('suppliers:read');
+    const rawFactory = source.kind === 'orderLine'
+      ? state.productions.find(branch => branch.id === source.productionId)?.factory || ''
+      : state.versions.find(version => version.id === source.versionId)?.factory || '';
+    const initialFactory = canReadSuppliers && rawFactory && rawFactory !== '已隐藏' ? rawFactory : '';
     openEditor(source.kind === 'orderLine' ? 'qcOrder' : 'qcVersion', { title: locale === 'en-US' ? `Send ${sample.code} for QC` : `送检 ${sample.code}`,
       fields: [field('factory', '工厂'), field('location', '实际检查地点'), field('contact', '现场联系人', 'text', false), field('due', '预计检查日', 'date')],
-      initialValues: { factory: source.kind === 'orderLine' ? state.productions.find(branch => branch.id === source.productionId)?.factory || '' : state.versions.find(version => version.id === source.versionId)?.factory || '', location: sample.location, contact: '', due: today() },
+      initialValues: { factory: initialFactory, location: sample.location, contact: '', due: today() },
       submitLabel: '发起送检',
       submit: async values => {
         const requiredPerm = source.kind === 'orderLine' ? 'orders:write' : 'products:write';
@@ -915,7 +930,17 @@ export function SamplesPage() {
           domain = developmentDomain(sourceDev.values);
         }
         const command = { type: 'fulfillment.qc.request' as const, payload: { source, sampleId: sample.id, domain: domain || 'garment', kind: 'sample' as const, factory: text(values, 'factory'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } };
-        const saved = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+        let saved: Awaited<ReturnType<typeof run>>;
+        try {
+          saved = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+        } catch (err) {
+          const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
+          if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+            const refreshed = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+            if (refreshed !== undefined) expectedRevision = refreshed;
+          }
+          throw err;
+        }
         if (isScopeCurrent(boundScope, boundEpoch)) {
           if (sessionRef.current.canAccessView?.(AppView.QcWorkbench) !== false) {
             go('qc-workbench', String(saved.result.id || ''), qcTarget);

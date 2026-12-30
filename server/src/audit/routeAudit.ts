@@ -41,6 +41,8 @@ export interface RouteAuditInput {
   note?: string | null;
   /** 所属公司；不传时由 auditCompanyStamp 按请求公司上下文补齐。 */
   companyId?: string | null;
+  /** 调用方已在同一事务内执行过 resolveAuditActorId 时置 true，避免重复查库。 */
+  actorAlreadyResolved?: boolean;
 }
 
 /**
@@ -53,15 +55,22 @@ export interface RouteAuditInput {
  */
 export async function writeRouteAuditLog(input: RouteAuditInput): Promise<string> {
   const id = `alog_${randomUUID()}`;
+  const resolved = input.actorAlreadyResolved
+    ? { actorId: String(input.actorId || '').trim() || SYSTEM_AUDIT_ACTOR, unknownClaim: null }
+    : await resolveAuditActorId(input.prisma, input.actorId);
   const detail: Record<string, unknown> = { source: input.source };
   if (input.before != null) detail.before = input.before;
   if (input.after != null) detail.after = input.after;
+  if (resolved.unknownClaim) detail.unknownActorClaim = resolved.unknownClaim;
   if (input.note) detail.note = input.note;
+  else if (resolved.unknownClaim) {
+    detail.note = `审计身份降级：声称的操作人 ${resolved.unknownClaim} 不在 UserAccount`;
+  }
 
   await input.prisma.auditLog.create({
     data: {
       id,
-      actorId: input.actorId || SYSTEM_AUDIT_ACTOR,
+      actorId: resolved.actorId || SYSTEM_AUDIT_ACTOR,
       action: input.operation,
       targetType: input.targetType,
       targetId: input.targetId,
@@ -103,6 +112,7 @@ export interface FieldAuditInput {
   ip?: string | null;
   /** 见 RouteAuditInput.note：一句话说明，落进 detail，界面「详情」列可见 */
   note?: string | null;
+  actorAlreadyResolved?: boolean;
 }
 
 /**
@@ -133,6 +143,7 @@ export async function writeFieldAuditLog(input: FieldAuditInput): Promise<string
     transactionId: input.transactionId,
     ip: input.ip,
     note: input.note,
+    actorAlreadyResolved: input.actorAlreadyResolved,
   });
 }
 
@@ -212,9 +223,14 @@ export async function writeFieldAuditDiff(params: {
   ip?: string | null;
   /** 见 RouteAuditInput.note：一句话说明，随每条字段级记录落进 detail */
   note?: string | null;
+  actorAlreadyResolved?: boolean;
 }): Promise<string[]> {
-  const { prisma, actorId, source, operation, targetType, targetId, before, after, trackedFields, operationType = 'update', transactionId, ip, note } = params;
+  const { prisma, actorId, source, operation, targetType, targetId, before, after, trackedFields, operationType = 'update', transactionId, ip, note, actorAlreadyResolved } = params;
   const ids: string[] = [];
+  const resolved = actorAlreadyResolved
+    ? { actorId: String(actorId || '').trim() || SYSTEM_AUDIT_ACTOR, unknownClaim: null }
+    : await resolveAuditActorId(prisma, actorId);
+  const effectiveNote = note ?? (resolved.unknownClaim ? `审计身份降级：声称的操作人 ${resolved.unknownClaim} 不在 UserAccount` : undefined);
 
   const allKeys = new Set([...Object.keys(before), ...Object.keys(after)]);
   for (const key of allKeys) {
@@ -226,7 +242,7 @@ export async function writeFieldAuditDiff(params: {
 
     const id = await writeFieldAuditLog({
       prisma,
-      actorId,
+      actorId: resolved.actorId,
       source,
       operation,
       targetType,
@@ -237,7 +253,8 @@ export async function writeFieldAuditDiff(params: {
       operationType,
       transactionId,
       ip,
-      note,
+      note: effectiveNote,
+      actorAlreadyResolved: true,
     });
     ids.push(id);
   }
@@ -278,21 +295,26 @@ export function auditActorFrom(params: { actorId?: string | null } | undefined |
  *
  * @returns `actorId` 落库用的身份；`unknownClaim` 非空＝发生了降级（原值不在 UserAccount）
  */
+const INVALID_ACTOR_SENTINELS = new Set(['api', 'agent', 'unknown', 'anonymous']);
+
 export async function resolveAuditActorId(
   prismaOrTx: any,
   claimedId?: string | null,
 ): Promise<{ actorId: string; unknownClaim: string | null }> {
   const claimed = String(claimedId || '').trim();
-  if (!claimed) return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: null };
+  if (!claimed || claimed === SYSTEM_AUDIT_ACTOR) return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: null };
+  if (INVALID_ACTOR_SENTINELS.has(claimed)) return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: claimed };
   if (typeof prismaOrTx?.userAccount?.count === 'function') {
     const hit = await prismaOrTx.userAccount.count({ where: { id: claimed } });
-    if (hit > 0) return { actorId: claimed, unknownClaim: null };
-    return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: claimed };
+    if (typeof hit === 'number') {
+      if (hit > 0) return { actorId: claimed, unknownClaim: null };
+      return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: claimed };
+    }
   }
   if (typeof prismaOrTx?.userAccount?.findUnique === 'function') {
     const row = await prismaOrTx.userAccount.findUnique({ where: { id: claimed }, select: { id: true } });
     if (row) return { actorId: claimed, unknownClaim: null };
-    return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: claimed };
+    if (row === null) return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: claimed };
   }
   return { actorId: claimed, unknownClaim: null };
 }

@@ -20,6 +20,7 @@
 
 import { Prisma, type PrismaClient } from '@prisma/client';
 import { logger } from '../lib/logger';
+import { todayLocalKey } from '../shared/localDate';
 import {
   MOQ_FALLBACK_CONSTANTS,
   type MoqConfigService,
@@ -151,7 +152,7 @@ export function createMoqResolutionService(opts: MoqResolutionServiceOptions) {
         }
         if (!garment && ctx.styleNo) {
           garment = await db.garmentProfile.findFirst({
-            where: { styleNo: ctx.styleNo, deletedAt: null },
+            where: { styleNo: ctx.styleNo, deletedAt: null, productAsset: { deletedAt: null } },
             orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
             select: { moqValue: true, moqUnit: true },
           });
@@ -176,7 +177,7 @@ export function createMoqResolutionService(opts: MoqResolutionServiceOptions) {
       }
     } catch (e: any) {
       logger.error('[MoqResolution] 产品档案查询失败（阻断核验）', { error: e?.message });
-      throw Object.assign(new Error('MOQ 产品档案暂时无法核验'), { code: 'MOQ_SOURCE_UNAVAILABLE' });
+      throw Object.assign(new Error('MOQ 产品档案暂时无法核验'), { code: 'MOQ_SOURCE_UNAVAILABLE', statusCode: 503 });
     }
     return {};
   }
@@ -206,7 +207,7 @@ export function createMoqResolutionService(opts: MoqResolutionServiceOptions) {
       return { value, detail: { agreementKey: key, agreementRef: (agreement as any).agreementRef ?? null } };
     } catch (e: any) {
       logger.error('[MoqResolution] 客户协议查询失败（阻断核验）', { error: e?.message });
-      throw Object.assign(new Error('MOQ 客户协议暂时无法核验'), { code: 'MOQ_SOURCE_UNAVAILABLE' });
+      throw Object.assign(new Error('MOQ 客户协议暂时无法核验'), { code: 'MOQ_SOURCE_UNAVAILABLE', statusCode: 503 });
     }
   }
 
@@ -214,17 +215,27 @@ export function createMoqResolutionService(opts: MoqResolutionServiceOptions) {
   async function loadTierRatio(ctx: MoqLineContext): Promise<{ ratio: number; level: string } | null> {
     if (!ctx.customerRelationId) return null;
     try {
+      const today = todayLocalKey();
       const tier = await db.customerTier.findFirst({
-        where: { relationId: ctx.customerRelationId, deletedAt: null, moqOverrideRatio: { not: null } },
-        orderBy: { createdAt: 'desc' },
-        select: { level: true, moqOverrideRatio: true },
+        where: {
+          relationId: ctx.customerRelationId,
+          deletedAt: null,
+          OR: [
+            { validUntil: null },
+            { validUntil: { gte: today } },
+          ],
+        },
+        orderBy: [{ evaluatedAt: 'desc' }, { createdAt: 'desc' }],
+        select: { level: true, moqOverrideRatio: true, validUntil: true, deletedAt: true },
       });
-      const ratio = toPositiveNumber(tier?.moqOverrideRatio);
-      if (ratio == null || !tier) return null;
+      if (!tier || tier.deletedAt != null) return null;
+      if (typeof tier.validUntil === 'string' && tier.validUntil.trim() && tier.validUntil < today) return null;
+      const ratio = toPositiveNumber(tier.moqOverrideRatio);
+      if (ratio == null) return null;
       return { ratio, level: tier.level };
     } catch (e: any) {
       logger.error('[MoqResolution] CustomerTier 查询失败（阻断核验）', { error: e?.message });
-      throw Object.assign(new Error('MOQ 客户等级暂时无法核验'), { code: 'MOQ_SOURCE_UNAVAILABLE' });
+      throw Object.assign(new Error('MOQ 客户等级暂时无法核验'), { code: 'MOQ_SOURCE_UNAVAILABLE', statusCode: 503 });
     }
   }
 

@@ -361,7 +361,7 @@ export function createCrmService(prisma: PrismaClient) {
       //   `before` 拿到的是"上一版之前的值"，于是变更史把 X→Z 记成 X→Y（业务侧的 lost-update 早就存在，
       //   但我这份审计让同一件事多了一层后果：**留痕本身可能是错的**）。读进事务里，"读—写—痕"同源。
       const existing = await tx.contact.findFirst({ where: { id, deletedAt: null } });
-      if (!existing) throw new Error(`联系人 ${id} 不存在`);
+      if (!existing) throw new CrmValidationError(`联系人 ${id} 不存在`, 'NOT_FOUND', 404);
 
       // ★ v3.110（B218）：审计身份先过存在性闸门 —— actorId 直接来自 token，而账号状态守卫对
       //   "验签有效但库里没这个人"是 fail-open 放行 ⇒ 拿它进 AuditLog.actorId（外键 → UserAccount）
@@ -423,6 +423,7 @@ export function createCrmService(prisma: PrismaClient) {
         after: auditScalar(row) as Record<string, unknown>,
         trackedFields: CONTACT_AUDIT_FIELDS,
         note: auditNote ?? undefined,
+        actorAlreadyResolved: true,
       });
 
       return row;
@@ -436,7 +437,7 @@ export function createCrmService(prisma: PrismaClient) {
     const ts = BigInt(now());
     await prisma.$transaction(async (tx) => {
       const existing = await tx.contact.findFirst({ where: { id, deletedAt: null } });
-      if (!existing) throw new Error(`联系人 ${id} 不存在`);
+      if (!existing) throw new CrmValidationError(`联系人 ${id} 不存在`, 'NOT_FOUND', 404);
       await tx.contact.update({
         where: { id },
         data: { deletedAt: ts, updatedAt: ts, isPrimary: false },
@@ -459,6 +460,7 @@ export function createCrmService(prisma: PrismaClient) {
         before: auditScalar(existing) as Record<string, unknown>,
         operationType: 'delete',
         note: actorDowngradeNote(unknownClaim),
+        actorAlreadyResolved: true,
       });
     });
     logger.info('[CrmService] contact soft-deleted (Contact table)', { id, actorId });
@@ -655,10 +657,24 @@ export function createCrmService(prisma: PrismaClient) {
           );
         }
       }
-      const updatedRow = await tx.creditLimit.update({
-        where: { id },
-        data: { status, updatedAt: ts },
-      });
+      let updatedRow: CreditLimit;
+      if (existing && typeof tx.creditLimit?.updateMany === 'function') {
+        const cas = await tx.creditLimit.updateMany({
+          where: { id, status: existing.status, deletedAt: null },
+          data: { status, updatedAt: ts },
+        });
+        if (typeof cas?.count === 'number' && cas.count !== 1) {
+          throw new CrmValidationError('信用额度状态已变更或已删除，请刷新后重试', 'CONFLICT', 409);
+        }
+        updatedRow = (typeof tx.creditLimit?.findUnique === 'function'
+          ? await tx.creditLimit.findUnique({ where: { id } })
+          : null) ?? ({ ...existing, status, updatedAt: ts } as CreditLimit);
+      } else {
+        updatedRow = await tx.creditLimit.update({
+          where: { id },
+          data: { status, updatedAt: ts },
+        });
+      }
       if (typeof tx.auditLog?.create === 'function') {
         const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
         const auditNote = actorDowngradeNote(unknownClaim);
@@ -698,6 +714,18 @@ export function createCrmService(prisma: PrismaClient) {
   // ══════════════════════════════════════════════════════════════
 
   async function createFollowUp(relationId: string, input: FollowUpInput, actorId: string): Promise<FollowUpRecord> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new CrmValidationError('请求体格式无效');
+    }
+    if (typeof input.type !== 'string' || !(VALID_FOLLOW_UP_TYPES as readonly string[]).includes(input.type)) {
+      throw new CrmValidationError(`body.type "${String((input as any).type ?? '')}" 非法，合法值：${VALID_FOLLOW_UP_TYPES.join(', ')}`);
+    }
+    if (typeof input.content !== 'string' || !input.content.trim()) {
+      throw new CrmValidationError('body.content 必填（跟进内容）');
+    }
+    if (typeof input.followUpAt !== 'string' || !input.followUpAt.trim()) {
+      throw new CrmValidationError('body.followUpAt 必填（跟进时间）');
+    }
     const ts = now();
     const fuId = generateId('FU');
 
@@ -938,18 +966,33 @@ export function createCrmService(prisma: PrismaClient) {
   // ══════════════════════════════════════════════════════════════
 
   async function createOpportunity(relationId: string, input: OpportunityInput, actorId: string): Promise<Opportunity> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new CrmValidationError('请求体格式无效');
+    }
     const ts = now();
     const oppId = generateId('OPP');
-    if (!input?.title?.trim()) {
+    if (typeof input.title !== 'string' || !input.title.trim()) {
       throw new CrmValidationError('body.title 必填（商机标题）');
     }
-    if (!Number.isFinite(Number(input?.amount)) || Number(input?.amount) <= 0) {
+    if (
+      typeof (input as any).amount === 'boolean'
+      || typeof (input as any).amount === 'object'
+      || !Number.isFinite(Number(input.amount))
+      || Number(input.amount) <= 0
+    ) {
       throw new CrmValidationError('body.amount 必填且须为正数');
     }
     const stage = input.stage ?? 'Prospecting';
     // stage 枚举校验：矩阵外的 stage 落库后无法流转（矩阵按终态处理）
-    if (!VALID_OPPORTUNITY_STAGES.includes(stage)) {
-      throw new CrmValidationError(`body.stage "${stage}" 非法，合法值：${VALID_OPPORTUNITY_STAGES.join(', ')}`);
+    if (typeof stage !== 'string' || !VALID_OPPORTUNITY_STAGES.includes(stage)) {
+      throw new CrmValidationError(`body.stage "${String(stage)}" 非法，合法值：${VALID_OPPORTUNITY_STAGES.join(', ')}`);
+    }
+    if (
+      input.probability !== undefined
+      && input.probability !== null
+      && (typeof input.probability !== 'number' || !Number.isFinite(input.probability) || input.probability < 0 || input.probability > 100)
+    ) {
+      throw new CrmValidationError('body.probability 须为 0 到 100 之间的数字');
     }
     const probability = input.probability ?? STAGE_DEFAULT_PROBABILITY[stage] ?? 10;
     // 关联订单存在性校验（商机→订单闭环，防悬空 orderId）
@@ -1296,13 +1339,30 @@ export function createCrmService(prisma: PrismaClient) {
   // ══════════════════════════════════════════════════════════════
 
   async function assignCustomerTier(relationId: string, input: CustomerTierInput, actorId: string): Promise<CustomerTier> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new CrmValidationError('请求体格式无效');
+    }
     const ts = now();
     const tierId = generateId('TIER');
-    if (!input?.level?.trim()) {
+    if (typeof input.level !== 'string' || !input.level.trim()) {
       throw new CrmValidationError('body.level 必填（分层等级）');
     }
-    if (!input?.evaluatedAt?.trim()) {
+    if (typeof input.evaluatedAt !== 'string' || !input.evaluatedAt.trim()) {
       throw new CrmValidationError('body.evaluatedAt 必填（评定日期 YYYY-MM-DD）');
+    }
+    if (
+      input.discountRate !== undefined
+      && input.discountRate !== null
+      && (typeof input.discountRate !== 'number' || !Number.isFinite(input.discountRate) || input.discountRate < 0 || input.discountRate > 100)
+    ) {
+      throw new CrmValidationError('body.discountRate 须为 0 到 100 之间的数字');
+    }
+    if (
+      input.paymentTermsDays !== undefined
+      && input.paymentTermsDays !== null
+      && (typeof input.paymentTermsDays !== 'number' || !Number.isInteger(input.paymentTermsDays) || input.paymentTermsDays < 0)
+    ) {
+      throw new CrmValidationError('body.paymentTermsDays 须为非负整数');
     }
 
     const created = await prisma.$transaction(async (tx) => {

@@ -79,7 +79,7 @@ function fromUnits2(u: bigint): number {
   if (abs > MAX_SAFE_BIGINT) fail('重量汇总超出支持范围', 'VALIDATION');
   return Number(u) / 100;
 }
-const exact = (payload: unknown, keys: string[]) => { if (!payload || typeof payload !== 'object' || Object.keys(payload).some(k => !keys.includes(k))) fail('单据内容只能由服务端按业务记录生成', 'VALIDATION'); };
+const exact = (payload: unknown, keys: string[]) => { if (!payload || typeof payload !== 'object' || Array.isArray(payload) || Object.keys(payload).some(k => !keys.includes(k))) fail('单据内容只能由服务端按业务记录生成', 'VALIDATION'); };
 const EN_TITLE: Record<OwnDocumentType, string> = { CI: 'COMMERCIAL INVOICE', PL: 'PACKING LIST', SO: 'BOOKING REQUEST', SI: 'SHIPPING INSTRUCTIONS', DN: 'SHIPMENT NOTICE', SA: 'SHIPPING ADVICE', BC: "BENEFICIARY'S CERTIFICATE", DFT: 'BILL OF EXCHANGE', CD: 'EXPORT DECLARATION DRAFT', CDA: 'CUSTOMS POWER OF ATTORNEY' };
 const ZH_TITLE: Record<OwnDocumentType, string> = { CI: '商业发票', PL: '装箱单', SO: '订舱委托书', SI: '提单补料', DN: '出货通知', SA: '装船通知', BC: '受益人证明', DFT: '汇票', CD: '报关单草稿', CDA: '报关委托书' };
 const PREFIX: Record<OwnDocumentType, string> = { CI: 'CI', PL: 'PL', SO: 'SO', SI: 'SI', DN: 'DN', SA: 'SA', BC: 'BC', DFT: 'DFT', CD: 'CD', CDA: 'CDA' };

@@ -194,7 +194,7 @@ const PAGE_SIZE = 20;
 
 export function ProcurementPage() {
   useInterfaceLanguage();
-  const { state, workspace, run, recover, error, refresh, loading, saving, pending, pendingCreate, downloadFile } = useMistWorkspace(), session = useMistSession(), reviews = useOptionalMistReviews(), editor = useEditor(), { go, route } = useNav();
+  const { state, workspace, run, recover, error, refresh, loading, saving, pending, pendingCreate, downloadFile, getLiveRevision } = useMistWorkspace(), session = useMistSession(), reviews = useOptionalMistReviews(), editor = useEditor(), { go, route } = useNav();
   const toast = useToast();
   const attachExecRef = React.useRef<RecordAttachmentRun | null>(null);
   const attachFiles = useRecordAttachment((command, options) =>
@@ -435,34 +435,49 @@ export function ProcurementPage() {
     setDialog(null);
     setFailure('');
     editor.open(null);
-  });
+  }, getLiveRevision);
   const advanceUploadLock = (baseSnap: LockSnapshot, selfUploaded: number): LockSnapshot => {
     if (baseSnap.expectedRevision === undefined || selfUploaded <= 0) return baseSnap;
-    const liveRev = revLock.resolveRevision(validRevision(liveSource.current.revision));
-    return liveRev === baseSnap.expectedRevision + selfUploaded
-      ? { ...baseSnap, expectedRevision: liveRev }
-      : baseSnap;
+    const liveRev = revLock.resolveRevision(validRevision(getLiveRevision?.()) ?? validRevision(liveSource.current.revision));
+    if (liveRev === baseSnap.expectedRevision + selfUploaded) {
+      baseSnap.expectedRevision = liveRev;
+    }
+    return baseSnap;
   };
-  const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
+  const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1], onConflictReset?: () => void) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const baseOptions = stripExpectedRevision(options);
     const sendOptions = snap.expectedRevision !== undefined
       ? { ...baseOptions, expectedRevision: snap.expectedRevision }
       : baseOptions;
-    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    try {
+      const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      if (revLock.refreshOnConflict(snap, err, validRevision(getLiveRevision?.()) ?? validRevision(liveSource.current.revision))) {
+        onConflictReset?.();
+      }
+      throw err;
+    }
   };
-  const runWithChecked = async (command: MistCommand, checkedRevision: unknown, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
+  const runWithChecked = async (command: MistCommand, checkedRevision: unknown, snap: LockSnapshot, options?: Parameters<typeof run>[1], onConflictReset?: () => void) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
-    const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
+    const expectedRevision = revLock.resolveRevision(validRevision(getLiveRevision?.()) ?? validRevision(checkedRevision));
     const baseOptions = stripExpectedRevision(options);
     const sendOptions = expectedRevision !== undefined
       ? { ...baseOptions, expectedRevision }
       : baseOptions;
-    const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
-    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    try {
+      const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
+      revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      if (revLock.refreshOnConflict(snap, err, validRevision(getLiveRevision?.()) ?? validRevision(liveSource.current.revision))) {
+        onConflictReset?.();
+      }
+      throw err;
+    }
   };
   const childRun = async (command: MistCommand, options?: Parameters<typeof run>[1]) => {
     if (!mountedRef.current || scopeRef.current !== scopeKey) throw new Error('页面状态已切换，请重新打开后操作');
@@ -737,7 +752,8 @@ export function ProcurementPage() {
             const wh = warehouseName(String(all.warehouseId || '')) || (warehouses.length === 1 ? warehouseName(warehouses[0].value) : '');
             return wh ? { location: wh } : {};
           }
-          return { location: p.supplier || p.destination || '' };
+          const supLoc = session.hasPermission('suppliers:read') && p.supplier && p.supplier !== '已隐藏' ? p.supplier : '';
+          return { location: supLoc || p.destination || '' };
         }
         if (key === 'warehouseId') {
           const wh = warehouseName(String(value || ''));
@@ -758,7 +774,8 @@ export function ProcurementPage() {
         const transferId = destination === 'warehouse' ? text(values, 'factoryTransferId') : '';
         const lot = destination !== 'warehouse' ? {} : { ...(transferId ? { factoryTransferId: transferId } : {}), ...(text(values, 'warehouseId') ? { warehouseId: text(values, 'warehouseId') } : {}), ...(text(values, 'dyeLot').trim() ? { dyeLot: text(values, 'dyeLot').trim() } : {}), ...(text(values, 'shade').trim() ? { shade: text(values, 'shade').trim() } : {}), ...(rolls ? { rolls } : {}) };
         const effectiveSnap = advanceUploadLock(snap, selfUploaded);
-        return linked && destination === 'supplier' && quantity > 0 ? runWithLock({ type: 'fulfillment.materials.deliver', payload: { ...payload, ...deliveryTargetPayload(text(values, 'targetProductionId')) } }, effectiveSnap) : runWithLock({ type: 'fulfillment.procurement.receive', payload: { ...payload, destination, ...lot, ...(destination === 'warehouse' && text(values, 'contact').trim() ? { contact: text(values, 'contact').trim() } : {}) } }, effectiveSnap);
+        const resetUpload = () => { selfUploaded = 0; };
+        return linked && destination === 'supplier' && quantity > 0 ? runWithLock({ type: 'fulfillment.materials.deliver', payload: { ...payload, ...deliveryTargetPayload(text(values, 'targetProductionId')) } }, effectiveSnap, undefined, resetUpload) : runWithLock({ type: 'fulfillment.procurement.receive', payload: { ...payload, destination, ...lot, ...(destination === 'warehouse' && text(values, 'contact').trim() ? { contact: text(values, 'contact').trim() } : {}) } }, effectiveSnap, undefined, resetUpload);
       },
     };
   };
@@ -875,15 +892,18 @@ export function ProcurementPage() {
   // sup11：已批准合同变更数量、单价或交期，审批通过后生效。
   const amendSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
+    let selfUploaded = 0;
     const baseline=stableJson(p);
     return { title: `变更合同 ${p.code}`, submitLabel: '提交审批',
     fields: [{ ...field('quantity', uiUnit(p.unit) ? `数量（${uiUnit(p.unit)}）` : '数量', 'number'), min: 0.0001 }, field('price', `单价（${p.currency}）`, 'number'), field('due', '交期', 'date'), field('reason', '变更原因', 'textarea'), field('evidence', '供应商同意依据', 'textarea'), field('files', '供应商确认件', 'files', false)],
     initialValues: { quantity: p.quantity, price: p.price, due: p.due, reason: '', evidence: '', files: '' },
+    onFilesUploaded: count => { selfUploaded += count; },
     submit: values => {
       const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);
       if(!current||stableJson(current)!==baseline)throw new Error('采购合同已更新，请重新打开后核对');
+      advanceUploadLock(snap, selfUploaded);
       const command:MistCommand={ type: 'fulfillment.procurement.amend', payload: { id: p.id, quantity: number(values, 'quantity'), price: number(values, 'price'), due: text(values, 'due'), reason: text(values, 'reason'), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } };
-      return runWithChecked(command,checked.revision,snap);
+      return runWithChecked(command,snap.expectedRevision ?? checked.revision,snap,undefined,()=>{ selfUploaded = 0; });
     } };
   };
   const decideSpec = (p: FulfillmentPurchase, decision: 'approved' | 'rejected'): ProcurementEditorSpec => {

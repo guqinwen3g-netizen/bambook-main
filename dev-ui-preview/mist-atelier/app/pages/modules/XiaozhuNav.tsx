@@ -213,7 +213,10 @@ export function XiaozhuProposalList({
   const run = runProp ?? workspace?.run;
   const state = stateProp !== undefined ? stateProp : workspace?.state ?? null;
   const currentUserId = userIdProp ?? session?.user?.id;
-  const getRevision = getRevisionProp ?? (() => revisionRef.current);
+  const getRevision = getRevisionProp ?? (() => {
+    const live = workspace?.getLiveRevision?.();
+    return (typeof live === 'number' && Number.isSafeInteger(live) && live >= 0 ? live : undefined) ?? revisionRef.current;
+  });
   const taskById = React.useMemo(() => new Map((tasks ?? []).map(t => [t.id, t])), [tasks]);
   const ruleById = React.useMemo(() => new Map((automationRules ?? []).map(r => [r.id, r])), [automationRules]);
   const sourceLabelOf = (proposal: AgentProposal): string => {

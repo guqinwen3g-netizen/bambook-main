@@ -139,10 +139,19 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
 
   /** 只替换当前公司（或无公司历史配置）的名单；别家公司的授权不读不改，名单里只能是本公司在职成员。 */
   async function replaceAuthorityConfig(input: { businessLine: OrderApprovalBusinessLine; userIds: string[]; actorId: string; companyId?: string | null }) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new OrderMainApprovalError('VALIDATION_FAILED', 400, '请求参数格式无效。');
+    }
+    if (input.businessLine !== 'fabric' && input.businessLine !== 'garment') {
+      throw new OrderMainApprovalError('VALIDATION_FAILED', 400, '业务线参数无效，仅支持面料或成衣。');
+    }
+    if (!Array.isArray(input.userIds) || input.userIds.some(id => typeof id !== 'string' || !id.trim())) {
+      throw new OrderMainApprovalError('VALIDATION_FAILED', 400, '审批人列表格式无效。');
+    }
     if (input.userIds.length > 200) {
       throw new OrderMainApprovalError('VALIDATION_FAILED', 400, '单条业务线最多配置 200 位审批人。');
     }
-    const userIds = [...new Set(input.userIds)], companyId = orderApprovalCompanyScope(input.companyId);
+    const userIds = [...new Set(input.userIds.map(id => id.trim()))], companyId = orderApprovalCompanyScope(input.companyId);
     return prisma.$transaction(async (tx: any) => {
       if (!companyId && typeof tx.company?.count === 'function' && await tx.company.count() > 0) {
         throw new OrderMainApprovalError('FORBIDDEN', 403, '多租户环境必须指定公司上下文后才能调整审批授权名单。');
