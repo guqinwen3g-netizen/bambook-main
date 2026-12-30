@@ -1,4 +1,5 @@
 import {GarmentMaterialRows} from '../GarmentMaterials';
+import { activeCustomers } from '../../runtime/activeCustomers';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import React from 'react';
 import { FlaskConical, Plus, ShoppingCart, Trash2, FileText } from 'lucide-react';
@@ -150,8 +151,16 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
         <Button icon={ShoppingCart} disabled={archived || !canProcure} title={uiText(!canProcure ? '需要采购编辑权限' : archived ? '归档产品须先恢复' : undefined)} data-ai-sensitive="false" onClick={() => go('procurement', undefined, { section: 'trim:' + product.id })}>{uiText('采购下单')}</Button>
         <Button icon={FlaskConical} disabled={archived || !canProcure || !product.supplierId} title={uiText(!canProcure ? '需要采购编辑权限' : !product.supplierId ? '请先指定供应商' : archived ? '归档产品须先恢复' : undefined)} data-ai-sensitive="false" onClick={() => go('procurement', undefined, { section: 'rfq:' + product.supplierId })}>{uiText('询价打样')}</Button>
       </>}
-      {product.category !== 'trimming' && <Button icon={FlaskConical} disabled={archived || !canDevelop} title={uiText(!canDevelop ? '需要开发编辑权限' : archived ? '归档产品须先恢复' : undefined)} onClick={() => go('development/new', 'product:'+product.id, { section: product.category === 'fabric' ? 'fabric' : 'garment', ...(product.customerCodes?.length===1 ? { customerId: product.customerCodes[0].customerId } : {}) })}>{uiText("再次开发")}</Button>}
-      {product.category !== 'trimming' && <Button icon={ShoppingCart} disabled={archived || !canOrder} title={uiText(!canOrder ? '需要订单编辑权限' : archived ? '归档产品须先恢复' : '以本档案为来源创建订单')} onClick={() => go('orders/new', 'product:' + product.id, { section: product.category, ...(product.customerCodes?.[0] ? { customerId: product.customerCodes[0].customerId } : {}) })}>{uiText("复购下单")}</Button>}
+      {product.category !== 'trimming' && (() => {
+        const activeCustomerSet = new Set(activeCustomers(w.state).map(c => c.id));
+        const rawManageable = w.workspace?.access?.manageableCustomerIds;
+        const manageableSet = Array.isArray(rawManageable) ? new Set(rawManageable) : null;
+        const eligibleCodes = (product.customerCodes ?? []).filter(item => activeCustomerSet.has(item.customerId) && (!manageableSet || manageableSet.has(item.customerId)));
+        return <>
+          <Button icon={FlaskConical} disabled={archived || !canDevelop} title={uiText(!canDevelop ? '需要开发编辑权限' : archived ? '归档产品须先恢复' : undefined)} onClick={() => go('development/new', 'product:'+product.id, { section: product.category === 'fabric' ? 'fabric' : 'garment', ...(eligibleCodes.length === 1 ? { customerId: eligibleCodes[0].customerId } : {}) })}>{uiText("再次开发")}</Button>
+          <Button icon={ShoppingCart} disabled={archived || !canOrder} title={uiText(!canOrder ? '需要订单编辑权限' : archived ? '归档产品须先恢复' : '以本档案为来源创建订单')} onClick={() => go('orders/new', 'product:' + product.id, { section: product.category, ...(eligibleCodes[0] ? { customerId: eligibleCodes[0].customerId } : {}) })}>{uiText("复购下单")}</Button>
+        </>;
+      })()}
       <Button icon={FileText} disabled={archived || !canQuote} title={uiText(!canQuote ? '需要报价编辑权限' : archived ? '归档产品须先恢复' : '新建报价并带入本档案')} onClick={() => go('quotations', undefined, { section: 'product:' + product.id })}>{uiText("加入报价")}</Button>
     </div>
     {editing && <CustomerCodeDialog key={`codes:${product.id}`} product={product} snap={editingSnap} revLock={revLock} onClose={() => { setEditing(false); setEditingSnap(null); }} />}
@@ -164,6 +173,18 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
   const w = useMistWorkspace();
   const session = useMistSession();
   const customers = w.state?.customers || [];
+  const manageableCustomerIds = w.workspace?.access?.manageableCustomerIds;
+  const writableCustomerSet = React.useMemo(() => {
+    if (!Array.isArray(manageableCustomerIds)) return null;
+    const ids = new Set(manageableCustomerIds);
+    for (const o of w.state?.crm?.opportunities ?? []) if (o.customerId) ids.add(o.customerId);
+    for (const o of w.state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
+    for (const q of (w.state as (typeof w.state & { market?: MarketState }) | null)?.market?.quotations ?? []) {
+      if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
+    }
+    return ids;
+  }, [manageableCustomerIds, w.state]);
+  const canManageCustomer = (customerId: string) => !writableCustomerSet || writableCustomerSet.has(customerId);
   const [rows, setRows] = React.useState(() => product.customerCodes?.map(c => ({ customerId: c.customerId, code: c.code })) || []);
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
   const lockRef = React.useRef<symbol | null>(null);
@@ -194,7 +215,7 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
       onClose();
     }
   }, [canWrite, busy, onClose, unsaved.release]);
-  const free = customers.filter(c => !rows.some(r => r.customerId === c.id));
+  const free = activeCustomers(w.state).filter(c => canManageCustomer(c.id) && !rows.some(r => r.customerId === c.id));
   const save = async () => {
     if (lockRef.current || submitBlocked) return;
     if (rows.some(r => !r.code.trim())) { setError('请填写每个客户的编码，或删除空行'); return; }
@@ -223,11 +244,20 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
   return <>
     <Dialog open onClose={requestClose} title={uiText("客户编码表")} description={<span>{`${product.sku} · ${product.name}`}</span>} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={submitBlocked} onClick={save}>{uiText(busy ? '保存中…' : '保存')}</Button></>}>
       <div className="mist-col">
-        {rows.map((r, i) => <div key={r.customerId} className="mist-row mist-product-code-row">
-          <Field label={uiText(i === 0 ? '客户' : '')}><Select aria-label={uiText("客户")} disabled={submitBlocked} value={r.customerId} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, customerId: e.target.value } : x))} options={customers.filter(c => c.id === r.customerId || !rows.some(x => x.customerId === c.id)).map(c => ({ value: c.id, label: c.name, preserveLabel: true }))} /></Field>
-          <Field label={uiText(i === 0 ? '客户编码' : '')}><TextInput aria-label={uiText("客户编码")} disabled={submitBlocked} value={r.code} maxLength={80} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, code: e.target.value } : x))} /></Field>
-          <Button icon={Trash2} aria-label={uiText("删除客户编码")} disabled={submitBlocked} onClick={() => setRows(old => old.filter((_, j) => j !== i))} />
-        </div>)}
+        {rows.map((r, i) => {
+          const rowOutOfScope = !canManageCustomer(r.customerId);
+          const rowLocked = submitBlocked || rowOutOfScope;
+          const rowOptions = rowOutOfScope
+            ? [{ value: r.customerId, label: customers.find(c => c.id === r.customerId)?.name || r.customerId, preserveLabel: true as const }]
+            : activeCustomers(w.state, r.customerId)
+                .filter(c => canManageCustomer(c.id) && (c.id === r.customerId || !rows.some(x => x.customerId === c.id)))
+                .map(c => ({ value: c.id, label: c.name, preserveLabel: true as const }));
+          return <div key={r.customerId} className="mist-row mist-product-code-row">
+            <Field label={uiText(i === 0 ? '客户' : '')}><Select aria-label={uiText("客户")} disabled={rowLocked} value={r.customerId} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, customerId: e.target.value } : x))} options={rowOptions} /></Field>
+            <Field label={uiText(i === 0 ? '客户编码' : '')}><TextInput aria-label={uiText("客户编码")} disabled={rowLocked} value={r.code} maxLength={80} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, code: e.target.value } : x))} /></Field>
+            <Button icon={Trash2} aria-label={uiText("删除客户编码")} disabled={rowLocked} onClick={() => setRows(old => old.filter((_, j) => j !== i))} />
+          </div>;
+        })}
         {!rows.length && <EmptyState compact title={uiText("尚未登记")} />}
         <Button icon={Plus} disabled={submitBlocked || !free.length} title={uiText(free.length ? undefined : '所有客户均已登记')} onClick={() => setRows(old => [...old, { customerId: free[0].id, code: '' }])}>{uiText("添加客户编码")}</Button>
         {error && <Banner tone="bad" title={uiText("未保存")} preserveText>{uiText(error)}</Banner>}

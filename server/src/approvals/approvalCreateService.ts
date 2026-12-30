@@ -20,6 +20,7 @@ import type { PrismaClient } from '@prisma/client';
 import { logger } from '../lib/logger';
 import { NO_REVIEWER_RESOLVED, type ApprovalRoutingService } from './approvalRoutingService';
 import { canonicalClaimJson, CLAIM_APPROVAL_ACTION, CLAIM_APPROVAL_TARGET } from '../claims/claimApprovalFact';
+import { resolveAuditActorId } from '../audit/routeAudit';
 import { currentCompanyId, currentPlatformCompanyContext, runWithCompanyContext } from '../auth/requestCompanyContext';
 
 export const APPROVAL_CREATE_FAILED = 'APPROVAL_CREATE_FAILED';
@@ -120,6 +121,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
       companyId?: string | null;
     },
   ) {
+    const resolvedActor = await resolveAuditActorId(db, params.requesterId);
     const detail: Record<string, unknown> = {
       source: 'approvalCreateService',
       suppliedReviewerId: params.suppliedReviewerId,
@@ -127,11 +129,15 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
       route: params.route,
     };
     if (params.existingPendingHit) detail.existingPendingHit = true;
+    if (resolvedActor.unknownClaim) {
+      detail.rawActorId = resolvedActor.unknownClaim;
+      detail.unknownActorClaim = resolvedActor.unknownClaim;
+    }
 
     await db.auditLog.create({
       data: {
         id: `alog_${randomUUID()}`,
-        actorId: params.requesterId,
+        actorId: resolvedActor.actorId,
         action: 'APPROVAL_CLIENT_REVIEWERID_IGNORED_ATTEMPT',
         targetType: 'ApprovalRequest',
         targetId: params.approvalId,

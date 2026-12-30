@@ -12,11 +12,17 @@ import type { MistMemberOption } from '../runtime/members';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useMistWorkspace } from '../runtime/workspace';
 import { businessWhen } from './modules/pageKit';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FailureNotice } from '../runtime/FailureNotice';
 
 type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
 const validRevision = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+const isRevisionConflictError = (error: unknown): boolean =>
+  !!error && typeof error === 'object' && (
+    (error as { code?: unknown }).code === 'REVISION_CONFLICT'
+    || (error as { status?: unknown }).status === 409
+  );
 
 const when = (at: string) => businessWhen(at);
 export function MemberHandover({ state, directory, busy: outerBusy }: { state: MistState; directory: MistMemberOption[]; busy: boolean }) {
@@ -35,6 +41,10 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
   const busyRef = React.useRef(false);
   const [fromId, setFromId] = React.useState(''), [toId, setToId] = React.useState(''), [reason, setReason] = React.useState('');
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState(''), [done, setDone] = React.useState('');
+  const dirty = Boolean((fromId || toId || reason.trim()) && !workspace.pending && !workspace.pendingCreate);
+  const unsaved = useUnsavedGuard({ dirty });
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  unsavedReleaseRef.current = unsaved.release;
   React.useLayoutEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -51,6 +61,7 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
       draftRevisionRef.current = null;
       renderedRevisionRef.current = renderedRevision;
       busyRef.current = false;
+      unsavedReleaseRef.current();
       setFromId('');
       setToId('');
       setReason('');
@@ -68,7 +79,7 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
     }
   }, [scopeKey, renderedRevision]);
   const captureRevision = (): RevisionToken => {
-    const live = renderedRevisionRef.current;
+    const live = validRevision(workspace.getLiveRevision?.()) ?? renderedRevisionRef.current;
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;
@@ -146,19 +157,27 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
     const targetName = to?.name || toId;
     busyRef.current = true;
     setBusy(true); setError(''); setDone('');
+    const wasDirty = dirty;
+    if (wasDirty) unsaved.release();
     try {
       await runWithLock({ type: 'handover.account', payload: { fromUserId: fromId, toUserId: toId, reason: reason.trim() } }, token);
-      if (isTokenCurrent(token)) { draftRevisionRef.current = null; setDone(ui`已交给 ${targetName}，并生成接手待办`); setFromId(''); setReason(''); }
+      if (isTokenCurrent(token)) { draftRevisionRef.current = null; setDone(ui`已交给 ${targetName}，并生成接手待办`); setFromId(''); setToId(''); setReason(''); }
     }
-    catch (failure) { if (isTokenCurrent(token)) setError(failure instanceof Error ? failure.message : '交接未完成'); }
+    catch (failure) {
+      if (wasDirty) unsaved.restore();
+      if (isTokenCurrent(token)) {
+        if (isRevisionConflictError(failure)) draftRevisionRef.current = captureRevision();
+        setError(failure instanceof Error ? failure.message : '交接未完成');
+      }
+    }
     finally { if (isTokenCurrent(token)) { busyRef.current = false; setBusy(false); } }
   };
   const records = [...accountHandovers(state)].reverse().slice(0, 10);
   return <FormSection title={uiText("成员交接")} description={uiText("审批中的订单须审批后再交接。")}>
     {done && <Banner variant="status" tone="ok" title={uiText("交接完成")}>{done}</Banner>}
     <div className="mist-row" data-member-handover>
-      <Field label={uiText("原负责人")} hint={uiText("含已撤销授权的前成员")}><Select aria-label={uiText("交接原负责人")} value={fromId} disabled={controlsLocked} placeholder={uiText(fromOptions.length ? '选择账号' : '没有需要交接的账号')} options={fromOptions.map(o => ({ value: o.id, label: locale === 'en-US' ? `${o.name} (${o.count} items${member(o.id) ? '' : ', left company'})` : `${o.name}（${o.count} 项${member(o.id) ? '' : '，已不在本公司'}）`, preserveLabel: true }))} onChange={e => { const nextFrom = e.target.value; draftRevisionRef.current = nextFrom ? captureRevision() : null; setFromId(nextFrom); if (nextFrom && nextFrom === toId) setToId(''); setDone(''); }} /></Field>
-      <Field label={uiText("新负责人")} hint={uiText("须为在用成员")}><Select aria-label={uiText("交接新负责人")} value={toId} disabled={controlsLocked} placeholder={uiText("选择成员")} options={directory.filter(m => m.id !== fromId).map(m => ({ value: m.id, label: m.name, preserveLabel: true }))} onChange={e => { if (draftRevisionRef.current === null && e.target.value) draftRevisionRef.current = captureRevision(); setToId(e.target.value); }} /></Field>
+      <Field label={uiText("原负责人")} hint={uiText("含已撤销授权的前成员")}><Select aria-label={uiText("交接原负责人")} value={fromId} disabled={controlsLocked} placeholder={uiText(fromOptions.length ? '选择账号' : '没有需要交接的账号')} options={fromOptions.map(o => ({ value: o.id, label: locale === 'en-US' ? `${o.name} (${o.count} items${member(o.id) ? '' : ', left company'})` : `${o.name}（${o.count} 项${member(o.id) ? '' : '，已不在本公司'}）`, preserveLabel: true }))} onChange={e => { const nextFrom = e.target.value; const nextTo = nextFrom && nextFrom === toId ? '' : toId; draftRevisionRef.current = (nextFrom || nextTo || reason) ? captureRevision() : null; setFromId(nextFrom); if (nextFrom && nextFrom === toId) setToId(''); setDone(''); }} /></Field>
+      <Field label={uiText("新负责人")} hint={uiText("须为在用成员")}><Select aria-label={uiText("交接新负责人")} value={toId} disabled={controlsLocked} placeholder={uiText("选择成员")} options={directory.filter(m => m.id !== fromId).map(m => ({ value: m.id, label: m.name, preserveLabel: true }))} onChange={e => { const nextTo = e.target.value; if (!fromId && !nextTo && !reason) draftRevisionRef.current = null; else if (draftRevisionRef.current === null && nextTo) draftRevisionRef.current = captureRevision(); setToId(nextTo); }} /></Field>
     </div>
     {fromId && <div className="mist-col" data-handover-preview>
       <span className="mist-note">{uiText("将交接：")}{[...Object.entries(counts).map(([k, n]) => `${uiText(MIST_OWNED_KIND_LABEL[k as keyof typeof MIST_OWNED_KIND_LABEL])} ${n}`), ...(extraOwnedCount > 0 ? [ui`其他协作资产 ${extraOwnedCount}`] : [])].join(locale === 'en-US' ? ', ' : '、') || uiText('无负责对象')}{uiText("；未完成待办 ")}{tasks}{uiText(" 条")}{deliveries > 0 && ui`；待接收内部交付 ${deliveries} 笔`}</span>
@@ -166,9 +185,10 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
       {owned.length > 12 && <small>{locale === 'en-US' ? `…and ${owned.length - 12} more` : `…另有 ${owned.length - 12} 项`}</small>}
       {blockers.length > 0 && <Banner tone="warn" title={uiText("须先处理")}>{blockers.map(b => uiText(b)).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
     </div>}
-    <Field label={uiText("交接原因")} full><TextArea aria-label={uiText("成员交接原因")} value={reason} disabled={controlsLocked} onChange={e => { if (draftRevisionRef.current === null && e.target.value) draftRevisionRef.current = captureRevision(); setReason(e.target.value); }} /></Field>
+    <Field label={uiText("交接原因")} full><TextArea aria-label={uiText("成员交接原因")} value={reason} disabled={controlsLocked} onChange={e => { const nextReason = e.target.value; if (!fromId && !toId && !nextReason) draftRevisionRef.current = null; else if (draftRevisionRef.current === null && nextReason) draftRevisionRef.current = captureRevision(); setReason(nextReason); }} /></Field>
     {error && <FailureNotice title={"交接未完成"} detail={error} />}
     <div className="mist-row"><span className="mist-note" data-handover-reason>{uiText(blocked || '交接后新负责人收到“接手业务”待办')}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} data-ai-sensitive="true" onClick={() => void submit()}>{uiText("整体交接")}</Button></div>
     {records.length > 0 && <div className="mist-col"><b>{uiText("交接记录")}</b>{records.map(r => <small key={r.id}>{locale === 'en-US' ? `${when(r.at)} · ${r.actor}: ${r.from} → ${r.to}, ${r.objects.length} items, ${r.tasks} tasks · ${r.reason}` : `${when(r.at)} · ${r.actor}：${r.from} → ${r.to}，${r.objects.length} 项、待办 ${r.tasks} 条 · ${r.reason}`}</small>)}</div>}
+    {unsaved.dialog}
   </FormSection>;
 }

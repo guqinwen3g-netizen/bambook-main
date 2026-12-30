@@ -465,7 +465,12 @@ export function createCrmService(prisma: PrismaClient) {
   // 2. 信用额度（CreditLimit）
   // ══════════════════════════════════════════════════════════════
 
-  async function setCreditLimit(relationId: string, input: CreditLimitInput, actorId: string): Promise<CreditLimit> {
+  async function setCreditLimit(
+    relationId: string,
+    input: CreditLimitInput,
+    actorId: string,
+    txOptions?: { tx?: any; onAfterCommit?: (fn: () => Promise<void>) => void },
+  ): Promise<CreditLimit> {
     const ts = now();
     const clId = generateId('CL');
     if (!Number.isFinite(Number(input?.totalLimit)) || Number(input?.totalLimit) <= 0) {
@@ -475,7 +480,7 @@ export function createCrmService(prisma: PrismaClient) {
       throw new CrmValidationError('body.validFrom 必填（生效日期 YYYY-MM-DD）');
     }
 
-    const created = await prisma.$transaction(async (tx) => {
+    const runInTx = async (tx: any) => {
       // BP2-02：冻结（Frozen）或吊销（Revoked）的信用额度不得经 setCreditLimit 直接覆写新建 Active 绕过信用控制解冻流程
       if (typeof tx.creditLimit?.findFirst === 'function') {
         const blocked = await tx.creditLimit.findFirst({
@@ -564,23 +569,30 @@ export function createCrmService(prisma: PrismaClient) {
       });
 
       return cl;
-    });
+    };
+    const created = txOptions?.tx ? await runInTx(txOptions.tx) : await prisma.$transaction(runInTx);
 
-    // 事务提交后检查超额并发布事件
+    // 事务提交后检查超额并发布事件（外层事务调用时延后到外层 commit 之后发布，防回滚幻影事件）
     if (created.usedAmount > created.totalLimit) {
-      await publishBusinessEvent({
-        type: 'CreditLimitExceeded',
-        sourceEntityType: 'CreditLimit',
-        sourceEntityId: clId,
-        payload: {
-          relationId,
-          totalLimit: Number(created.totalLimit),
-          usedAmount: Number(created.usedAmount),
-          currency: created.currency,
-          exceedAmount: Number(created.usedAmount) - Number(created.totalLimit),
-        },
-        actorId: actorId || 'system',
-      }).catch((e) => logger.error('[CrmService] publish CreditLimitExceeded failed', { error: e?.message }));
+      const emitExceeded = () =>
+        publishBusinessEvent({
+          type: 'CreditLimitExceeded',
+          sourceEntityType: 'CreditLimit',
+          sourceEntityId: clId,
+          payload: {
+            relationId,
+            totalLimit: Number(created.totalLimit),
+            usedAmount: Number(created.usedAmount),
+            currency: created.currency,
+            exceedAmount: Number(created.usedAmount) - Number(created.totalLimit),
+          },
+          actorId: actorId || 'system',
+        }).catch((e) => logger.error('[CrmService] publish CreditLimitExceeded failed', { error: e?.message }));
+      if (txOptions?.onAfterCommit) {
+        txOptions.onAfterCommit(async () => { await emitExceeded(); });
+      } else {
+        await emitExceeded();
+      }
     }
 
     logger.info('[CrmService] credit limit set', { id: clId, relationId, totalLimit: input.totalLimit });

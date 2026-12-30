@@ -21,6 +21,7 @@ import type { TokenPayload } from '../auth/service';
 import { createPermissionService } from '../auth/permissionService';
 import { resolveWriteKind, systemRoleCode } from '../_shared/rolePermissionMatrix';
 import { currentCompanyId } from '../auth/requestCompanyContext';
+import { resolveAuditActorId } from '../audit/routeAudit';
 import { logger } from '../lib/logger';
 import { parseOptionalExpectedUpdatedAt } from '../shared/expectedUpdatedAt';
 
@@ -356,14 +357,18 @@ export function createTeamShareService(prisma: PrismaClient) {
 
   async function audit(action: string, detail: Record<string, unknown>, ip?: string | null): Promise<void> {
     try {
+      const resolvedActor = await resolveAuditActorId(prisma, detail.operatorId ? String(detail.operatorId) : null);
+      const nextDetail = resolvedActor.unknownClaim
+        ? { ...detail, rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim }
+        : detail;
       await prisma.auditLog.create({
         data: {
           id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          actorId: String(detail.operatorId || 'system'),
+          actorId: resolvedActor.actorId,
           action,
           targetType: String(detail.targetType || 'TeamDataGrant'),
           targetId: detail.targetId ? String(detail.targetId) : null,
-          detail: detail as any,
+          detail: nextDetail as any,
           ip: ip || null,
         },
       });
@@ -711,16 +716,24 @@ export function createTeamShareService(prisma: PrismaClient) {
           where: { teamId, revokedAt: null },
           data: { revokedAt: new Date(), revokedBy: actor.userId, revokeReason: 'team dissolved' },
         });
-        // 3. 同事务写入 fail-closed 审计（审计写入失败则整事务回滚，避免无留痕解散）
+        // 3. 同事务写入 fail-closed 审计（审计写入失败则整事务回滚，避免无留痕解散；已删/未知用户自动降级至 system 防 P2003 外键崩溃）
+        const resolvedActor = await resolveAuditActorId(tx, actor.userId);
         await tx.auditLog.create({
           data: {
             id: `alog_${randomUUID()}`,
-            actorId: actor.userId,
+            actorId: resolvedActor.actorId,
             action: 'team_dissolve',
             targetType: 'Team',
             targetId: teamId,
             companyId: auditCompanyId,
-            detail: { operatorId: actor.userId, teamId, revokedGrants: revoked.count } as any,
+            detail: {
+              operatorId: actor.userId,
+              ...(resolvedActor.unknownClaim
+                ? { rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim }
+                : {}),
+              teamId,
+              revokedGrants: revoked.count,
+            } as any,
             ip: ip || null,
           },
         });

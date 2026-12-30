@@ -475,7 +475,7 @@ export async function evaluateOrderConfirmGates(params: {
         logger.warn('[OrderLifecycle] 信用门禁阻断订单确认', { orderId, logScope, relationId: gateOrder.customerRelationId, blockCode: creditData.blockCode });
         // DE-5：DR-013 信用例外闭环 — 生效例外放行；仅在非事务上下文（allowAutoCreate=true）下自动发起 credit_exemption 申请，
         // 事务内只做只读校验，防止回滚后留下幽灵审批单或嵌套 $transaction。
-        const exceptionSvc = createCreditExceptionService(prisma as any);
+        const exceptionSvc = createCreditExceptionService(prisma as any, params.companyId);
         const scope: ExceptionScopeMatch = { targetType: 'Order', targetId: orderId, action: 'order:confirm' };
         if (allowAutoCreate) {
           const exemption = await resolveCreditException({
@@ -531,14 +531,29 @@ export async function evaluateOrderConfirmGates(params: {
       resolutionService: createMoqResolutionService({ prisma, configService: moqConfigSvc }),
       approvalCreateService: createApprovalCreateService({
         prisma,
-        routingService: createApprovalRoutingService({ prisma }),
+        routingService: createApprovalRoutingService({
+          prisma,
+          ...(params.companyId !== undefined ? { companyId: params.companyId } : {}),
+        }),
       }),
     });
     const actualLines = await buildActualMoqLines(prisma, await prisma.orderLine.findMany({ where: { orderId }, orderBy: { lineNumber: 'asc' } }), actualMoqFamily(gateOrder));
     if (typeof prisma.$transaction !== 'function') {
       await lockMoqBasisRows(prisma, actualLines, gateOrder.customerRelationId);
     }
-    const moqActor = await buildLoadedAuthTokenPayload(prisma, await loadUserWithRoles(prisma, actor), params.companyId);
+    const loadedMoqUser = await loadUserWithRoles(prisma, actor);
+    const moqActor = loadedMoqUser
+      ? await buildLoadedAuthTokenPayload(prisma, loadedMoqUser, params.companyId)
+      : ({
+          userId: String(actor || SYSTEM_AUDIT_ACTOR),
+          username: String(actor || SYSTEM_AUDIT_ACTOR),
+          displayName: String(actor || SYSTEM_AUDIT_ACTOR),
+          roles: [],
+          roleIds: [],
+          permissions: [],
+          departmentIds: [],
+          ...(params.companyId !== undefined ? { companyId: params.companyId ?? undefined } : {}),
+        } as any);
     const resolvedCompanyId = params.companyId !== undefined ? params.companyId : (moqActor.companyId ?? currentCompanyId() ?? null);
     const moqCheck = await moqValidationSvc.validateCreate({
       type: gateOrder.type,
@@ -555,10 +570,10 @@ export async function evaluateOrderConfirmGates(params: {
       companyId: resolvedCompanyId,
     });
     if (!moqCheck.ok) {
-      let approved = await findCurrentMoqApproval(prisma, 'Order', orderId, moqCheck);
+      let approved = await findCurrentMoqApproval(prisma, 'Order', orderId, moqCheck, { companyId: resolvedCompanyId });
       if (!approved && !moqCheck.lines.some(line => line.unresolvedReason)) {
         const quote = await prisma.quotation.findFirst({ where: { convertedOrderId: orderId, deletedAt: null }, select: { id: true } });
-        if (quote) approved = await findCurrentMoqApproval(prisma, 'Quotation', quote.id, moqCheck);
+        if (quote) approved = await findCurrentMoqApproval(prisma, 'Quotation', quote.id, moqCheck, { companyId: resolvedCompanyId });
       }
       if (!approved) {
         const worst = moqCheck.lines.find(line => !line.compliant);
@@ -883,7 +898,7 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
       if (creditExceptionPass) {
         await consumeCreditException({
           exceptionService: creditExceptionPass.service, exceptionId: creditExceptionPass.exception.id,
-          scope: creditExceptionPass.scope, actorId: actorId || operator || 'api', tx,
+          scope: creditExceptionPass.scope, actorId: actorId || operator || SYSTEM_AUDIT_ACTOR, tx,
           note: `订单 ${orderId} 确认（Confirmed）经信用例外 ${creditExceptionPass.exception.exceptionNumber} 放行`,
         });
       }

@@ -3535,6 +3535,362 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         });
       }
     }
+    // BQ2-01 & BQ2-02：无 suppliers:read 时脱敏索赔协同/返修寄厂（claims[].coordination、claimGoods[]）、出口退税行供应商（exportRebate.claims[].lines[].supplier）、供应商托管仓（fulfillment.warehouses[]）及库存/流水/关联事件/通知/待办。
+    const activeCustNameSet = new Set(
+      [
+        ...(state.customers || []).map(c => c?.name),
+        ...(state.market?.relations || [])
+          .filter(rel => Boolean(rel.customerId))
+          .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? rel.supplierRelationSource.customerAliases : (rel.aliases || []))]),
+      ]
+        .map(v => (typeof v === 'string' ? v.trim() : ''))
+        .filter(Boolean),
+    );
+    const allSupplierNames = [
+      ...new Set(
+        [
+          ...(state.market?.suppliers || []).map(s => s?.name),
+          ...(state.market?.relations || [])
+            .filter(rel => !rel.customerId && (rel.supplierId || rel.category === 'Supplier'))
+            .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
+          ...(state.market?.relations || [])
+            .filter(rel => Boolean(rel.customerId && rel.supplierRelationSource))
+            .flatMap(rel => [rel.supplierRelationSource!.supplierName, ...(rel.supplierRelationSource!.relation?.aliases || [])]),
+          ...(state.platform?.claims || []).flatMap(c => [
+            ...(c.coordination?.notices || []).map(n => n?.supplierName),
+            ...(c.coordination?.recoveries || []).map(r => r?.supplierName),
+          ]),
+          ...(state.platform?.claimGoods || []).flatMap(g => [
+            ...(g.repairDispatches || []).map(d => d?.supplierName),
+            ...(g.repairs || []).map(r => r?.supplierName),
+          ]),
+          ...(state.exportRebate?.claims || []).flatMap(c => (c.lines || []).map(l => l?.supplier)),
+          ...(state.fulfillment?.warehouses || [])
+            .filter(w => w.custodian === 'supplier' || Boolean(w.supplierId))
+            .map(w => w?.name),
+        ]
+          .map(v => (typeof v === 'string' ? v.trim() : ''))
+          .filter(v => Boolean(v) && !activeCustNameSet.has(v)),
+      ),
+    ].sort((a, b) => b.length - a.length);
+    const redactSupStr = (val: string | undefined) => (typeof val === 'string' && val ? replaceKnownSupplierNames(val, allSupplierNames) : val);
+    if (next.platform?.claims?.some(c => c.coordination && (c.coordination.notices?.length || c.coordination.verifications?.length || c.coordination.recoveries?.length))) {
+      next.platform = {
+        ...next.platform,
+        claims: next.platform.claims.map(c => {
+          if (!c.coordination) return c;
+          const coord = c.coordination;
+          return {
+            ...c,
+            coordination: {
+              ...coord,
+              notices: (coord.notices || []).map(n => ({
+                ...n,
+                supplierId: '',
+                supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+                ...(typeof n.note === 'string' ? { note: redactSupStr(n.note)! } : {}),
+                ...(typeof n.factoryNote === 'string' ? { factoryNote: redactSupStr(n.factoryNote) } : {}),
+                ...(typeof n.internalNote === 'string' ? { internalNote: redactSupStr(n.internalNote) } : {}),
+              })),
+              verifications: (coord.verifications || []).map(v => ({
+                ...v,
+                ...(typeof v.factoryResponse === 'string' ? { factoryResponse: redactSupStr(v.factoryResponse)! } : {}),
+                ...(typeof v.scope === 'string' ? { scope: redactSupStr(v.scope)! } : {}),
+                ...(typeof v.mitigation === 'string' ? { mitigation: redactSupStr(v.mitigation)! } : {}),
+              })),
+              recoveries: (coord.recoveries || []).map(r => ({
+                ...r,
+                supplierId: '',
+                supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+                ...(typeof r.basis === 'string' ? { basis: redactSupStr(r.basis)! } : {}),
+                ...(typeof r.agreedNote === 'string' ? { agreedNote: redactSupStr(r.agreedNote) } : {}),
+                ...(typeof r.waiveReason === 'string' ? { waiveReason: redactSupStr(r.waiveReason) } : {}),
+                ...(typeof r.settledRef === 'string' ? { settledRef: redactSupStr(r.settledRef) } : {}),
+                ...(Array.isArray(r.events)
+                  ? { events: r.events.map(ev => (typeof ev?.note === 'string' ? { ...ev, note: redactSupStr(ev.note)! } : ev)) }
+                  : {}),
+              })),
+            },
+          };
+        }),
+      };
+    }
+    if (next.platform?.claimGoods?.some(g => g.repairDispatches?.length || g.repairs?.length || g.events?.length)) {
+      next.platform = {
+        ...next.platform,
+        claimGoods: next.platform.claimGoods.map(g => {
+          if (!g.repairDispatches?.length && !g.repairs?.length && !g.events?.length) return g;
+          return {
+            ...g,
+            ...(Array.isArray(g.repairDispatches)
+              ? {
+                  repairDispatches: g.repairDispatches.map(d => ({
+                    ...d,
+                    supplierId: '',
+                    supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+                    ...(typeof d.warehouseName === 'string' ? { warehouseName: redactSupStr(d.warehouseName)! } : {}),
+                    ...(typeof d.address === 'string' ? { address: redactSupStr(d.address)! } : {}),
+                    ...(typeof d.recipient === 'string' ? { recipient: redactSupStr(d.recipient)! } : {}),
+                    ...(typeof d.basis === 'string' ? { basis: redactSupStr(d.basis)! } : {}),
+                    ...(d.returned
+                      ? {
+                          returned: {
+                            ...d.returned,
+                            ...(typeof d.returned.warehouseName === 'string' ? { warehouseName: redactSupStr(d.returned.warehouseName)! } : {}),
+                            ...(typeof d.returned.recipient === 'string' ? { recipient: redactSupStr(d.returned.recipient)! } : {}),
+                            ...(typeof d.returned.basis === 'string' ? { basis: redactSupStr(d.returned.basis)! } : {}),
+                          },
+                        }
+                      : {}),
+                  })),
+                }
+              : {}),
+            ...(Array.isArray(g.repairs)
+              ? {
+                  repairs: g.repairs.map(r => ({
+                    ...r,
+                    supplierId: '',
+                    supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+                    ...(typeof r.place === 'string' ? { place: redactSupStr(r.place)! } : {}),
+                    ...(typeof r.technician === 'string' ? { technician: redactSupStr(r.technician)! } : {}),
+                    ...(typeof r.basis === 'string' ? { basis: redactSupStr(r.basis)! } : {}),
+                    ...(r.qc && typeof r.qc.basis === 'string' ? { qc: { ...r.qc, basis: redactSupStr(r.qc.basis)! } } : {}),
+                  })),
+                }
+              : {}),
+            ...(Array.isArray(g.events)
+              ? {
+                  events: g.events.map(ev => (
+                    typeof ev?.basis === 'string' ? { ...ev, basis: redactSupStr(ev.basis)! } : ev
+                  )),
+                }
+              : {}),
+          };
+        }),
+      };
+    }
+    if (next.exportRebate?.claims?.some(c => c.lines?.length)) {
+      next.exportRebate = {
+        ...next.exportRebate,
+        claims: next.exportRebate.claims.map(c => (
+          c.lines?.length
+            ? { ...c, lines: c.lines.map(l => ({ ...l, supplier: PROCUREMENT_PRICE_MASKED_TEXT })) }
+            : c
+        )),
+      };
+    }
+    if (next.fulfillment?.warehouses?.some(w => w.custodian === 'supplier' || Boolean(w.supplierId))) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        warehouses: next.fulfillment.warehouses.map(w => (
+          w.custodian === 'supplier' || Boolean(w.supplierId)
+            ? {
+                ...w,
+                supplierId: '',
+                ...(typeof w.name === 'string' ? { name: redactSupStr(w.name)! } : {}),
+                ...(typeof w.address === 'string' ? { address: redactSupStr(w.address)! } : {}),
+              }
+            : w
+        )),
+      };
+    }
+    if (allSupplierNames.length > 0 && next.fulfillment) {
+      let nextFulfillment = next.fulfillment;
+      if (nextFulfillment.stock?.length) {
+        nextFulfillment = {
+          ...nextFulfillment,
+          stock: nextFulfillment.stock.map(st => ({
+            ...st,
+            ...(typeof st.location === 'string' ? { location: redactSupStr(st.location)! } : {}),
+            ...(Array.isArray(st.positions)
+              ? {
+                  positions: st.positions.map(pos => (
+                    typeof pos?.location === 'string' ? { ...pos, location: redactSupStr(pos.location)! } : pos
+                  )),
+                }
+              : {}),
+          })),
+        };
+      }
+      if (nextFulfillment.stockMovements?.length) {
+        nextFulfillment = {
+          ...nextFulfillment,
+          stockMovements: nextFulfillment.stockMovements.map(mv => ({
+            ...mv,
+            ...(typeof mv.location === 'string' ? { location: redactSupStr(mv.location)! } : {}),
+            ...(typeof (mv as { sourceLocation?: string }).sourceLocation === 'string'
+              ? { sourceLocation: redactSupStr((mv as { sourceLocation?: string }).sourceLocation)! }
+              : {}),
+            ...(typeof mv.person === 'string' ? { person: redactSupStr(mv.person)! } : {}),
+            ...(typeof mv.note === 'string' ? { note: redactSupStr(mv.note)! } : {}),
+          })),
+        };
+      }
+      if ((nextFulfillment as { stockTransfers?: Array<Record<string, any>> }).stockTransfers?.length) {
+        nextFulfillment = {
+          ...nextFulfillment,
+          stockTransfers: (nextFulfillment as { stockTransfers: Array<Record<string, any>> }).stockTransfers.map(tr => ({
+            ...tr,
+            ...(typeof tr.fromLocation === 'string' ? { fromLocation: redactSupStr(tr.fromLocation) } : {}),
+            ...(typeof tr.toLocation === 'string' ? { toLocation: redactSupStr(tr.toLocation) } : {}),
+            ...(typeof tr.note === 'string' ? { note: redactSupStr(tr.note) } : {}),
+          })),
+        } as typeof nextFulfillment;
+      }
+      if ((nextFulfillment as { stockCounts?: Array<Record<string, any>> }).stockCounts?.length) {
+        nextFulfillment = {
+          ...nextFulfillment,
+          stockCounts: (nextFulfillment as { stockCounts: Array<Record<string, any>> }).stockCounts.map(cnt => ({
+            ...cnt,
+            ...(typeof cnt.location === 'string' ? { location: redactSupStr(cnt.location) } : {}),
+            ...(typeof cnt.note === 'string' ? { note: redactSupStr(cnt.note) } : {}),
+            ...(Array.isArray(cnt.lines)
+              ? {
+                  lines: cnt.lines.map((ln: Record<string, any>) => (
+                    typeof ln?.location === 'string' ? { ...ln, location: redactSupStr(ln.location) } : ln
+                  )),
+                }
+              : {}),
+          })),
+        } as typeof nextFulfillment;
+      }
+      next.fulfillment = nextFulfillment;
+    }
+    if (allSupplierNames.length > 0) {
+      const claimRebateInvEntityTypes = new Set(['claim', 'claimGoods', 'inventory', 'stock', 'rebate']);
+      if (next.events?.some(e => claimRebateInvEntityTypes.has(e.entityType) && typeof e.text === 'string' && Boolean(e.text))) {
+        next.events = next.events.map(e => (
+          claimRebateInvEntityTypes.has(e.entityType) && typeof e.text === 'string' && e.text
+            ? { ...e, text: replaceKnownSupplierNames(e.text, allSupplierNames) }
+            : e
+        ));
+      }
+      const claimRebateInvViews = new Set(['claims', 'inventory', 'rebates']);
+      if (next.notifications?.some(n => claimRebateInvViews.has(String((n.target as { view?: string } | undefined)?.view || '')))) {
+        next.notifications = next.notifications.map(n => {
+          const view = String((n.target as { view?: string } | undefined)?.view || '');
+          if (!claimRebateInvViews.has(view)) return n;
+          return {
+            ...n,
+            title: replaceKnownSupplierNames(n.title, allSupplierNames),
+            ...(typeof n.detail === 'string' ? { detail: replaceKnownSupplierNames(n.detail, allSupplierNames) } : {}),
+          };
+        });
+      }
+      const claimInvTaskViews = new Set(['claims', 'inventory']);
+      if (next.tasks?.some(t => claimInvTaskViews.has(String((t.target as { view?: string } | undefined)?.view || '')))) {
+        next.tasks = next.tasks.map(t => (
+          claimInvTaskViews.has(String((t.target as { view?: string } | undefined)?.view || ''))
+            ? {
+                ...t,
+                title: replaceKnownSupplierNames(t.title, allSupplierNames),
+                ...(typeof t.note === 'string' ? { note: replaceKnownSupplierNames(t.note, allSupplierNames) } : {}),
+              }
+            : t
+        ));
+      }
+    }
+  }
+  // BQ2-02 / MB-01：敏感采购/询价/面料/扣款/应付原件 fileId/fileIds 剥离严格与 filePrivacy.ts 门禁对齐（不局限在 !suppliers:read 内，同步覆盖持 suppliers:read 的 QC 与受限 Agent）。
+  {
+    const noSupRead = !hasScope(actor, 'suppliers:read');
+    const isAgentOrig = (actor as { actorKind?: unknown }).actorKind === 'agent';
+    const canProcPrice = canReadProcurementPrice(actor);
+    const canBank = canReadSupplierBank(actor);
+    if (!canProcPrice) {
+      if (next.fulfillment?.purchases?.length) {
+        next.fulfillment = {
+          ...next.fulfillment,
+          purchases: next.fulfillment.purchases.map(p => ({
+            ...p,
+            fileIds: [],
+            ...(p.offlineSend ? { offlineSend: { ...p.offlineSend, fileIds: [] } } : {}),
+            ...(p.supplierConfirmation ? { supplierConfirmation: { ...p.supplierConfirmation, fileIds: [] } } : {}),
+            ...(p.revisionHistory?.length
+              ? { revisionHistory: p.revisionHistory.map(rev => ({ ...rev, snapshot: { ...rev.snapshot, fileIds: [] } })) }
+              : {}),
+            ...(p.amendments?.length
+              ? { amendments: p.amendments.map(a => ({ ...a, fileIds: [] })) }
+              : {}),
+            ...(p.documents?.length
+              ? {
+                  documents: p.documents.map(doc => ({
+                    ...doc,
+                    fileId: '',
+                    snapshot: doc.snapshot?.contract
+                      ? { ...doc.snapshot, contract: { ...doc.snapshot.contract, fileIds: [] } }
+                      : doc.snapshot,
+                  })),
+                }
+              : {}),
+          })),
+        };
+      }
+      if (next.rfqs?.some(r => r.quotes?.some(q => q.fileIds?.length))) {
+        next.rfqs = next.rfqs.map(r => (
+          r.quotes?.some(q => q.fileIds?.length)
+            ? { ...r, quotes: r.quotes.map(q => (q.fileIds?.length ? { ...q, fileIds: [] } : q)) }
+            : r
+        ));
+      }
+      if (next.fabrics?.some(f => f.fileIds?.length)) {
+        next.fabrics = next.fabrics.map(f => (f.fileIds?.length ? { ...f, fileIds: [] } : f));
+      }
+      if (next.fulfillment?.qcTasks?.some(t => t.dispositions?.some(d => d.kind === 'chargeback' && d.fileIds?.length))) {
+        next.fulfillment = {
+          ...next.fulfillment,
+          qcTasks: next.fulfillment.qcTasks.map(t => (
+            t.dispositions?.some(d => d.kind === 'chargeback' && d.fileIds?.length)
+              ? {
+                  ...t,
+                  dispositions: t.dispositions.map(d => (
+                    d.kind === 'chargeback' && d.fileIds?.length ? { ...d, fileIds: [] } : d
+                  )),
+                }
+              : t
+          )),
+        };
+      }
+    }
+    if (next.payables) {
+      const stripBills = isAgentOrig || (!canProcPrice && !canBank && !hasScope(actor, 'invoices:reconcile') && !hasScope(actor, 'sensitive:tax_base' as PermissionScope));
+      const stripSettlements = isAgentOrig || (!canProcPrice && !canBank && !hasScope(actor, 'invoices:reconcile'));
+      const stripRequests = isAgentOrig || !(canBank || hasScope(actor, 'finance:payment_request:create' as PermissionScope) || hasScope(actor, 'finance:payment_request:approve' as PermissionScope));
+      const stripPayments = isAgentOrig || !canBank;
+      if (stripBills || stripSettlements || stripRequests || stripPayments) {
+        next.payables = {
+          ...next.payables,
+          ...(stripBills && next.payables.bills?.length
+            ? {
+                bills: next.payables.bills.map(b => ({
+                  ...b,
+                  fileIds: [],
+                  ...(b.invoiceTypeHistory?.length
+                    ? { invoiceTypeHistory: b.invoiceTypeHistory.map(h => ({ ...h, fileIds: [] })) }
+                    : {}),
+                })),
+              }
+            : {}),
+          ...(stripSettlements && next.payables.settlements?.length
+            ? {
+                settlements: next.payables.settlements.map(s => ({
+                  ...s,
+                  fileIds: [],
+                  ...(s.confirmation?.deductionFileIds?.length
+                    ? { confirmation: { ...s.confirmation, deductionFileIds: [] } }
+                    : {}),
+                })),
+              }
+            : {}),
+          ...(stripRequests && next.payables.requests?.length
+            ? { requests: next.payables.requests.map(r => (r.fileIds?.length ? { ...r, fileIds: [] } : r)) }
+            : {}),
+          ...(stripPayments && next.payables.payments?.length
+            ? { payments: next.payables.payments.map(p => (p.fileIds?.length ? { ...p, fileIds: [] } : p)) }
+            : {}),
+        };
+      }
+    }
   }
   // 供应商与公司收款账户脱敏：无开票写或凭证读写权限、或 Agent 身份时仅保留账号末 4 位并移除 SWIFT（同步覆盖付款申请冻结账户、公司银行账户/抬头及审批/提议快照）。
   const isAgentPrincipal = (actor as { actorKind?: unknown }).actorKind === 'agent';

@@ -1,4 +1,5 @@
 import { LoadingRows } from '../../PageLoading';
+import { activeCustomers } from '../../runtime/activeCustomers';
 import { MailReviewPanel } from './MailReviewPanel';
 import { MailStateStatus } from './MailStateStatus';
 import {useMailReceiving,MailReceivingControl,MailReceivingNotice} from './MailReceiving';
@@ -80,8 +81,26 @@ const sizeText = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 10
 const problemText = (problem: unknown, fallback: string) => problem instanceof Error ? problem.message : typeof problem === 'string' && problem.trim() ? problem : problem && typeof problem === 'object' && typeof (problem as { message?: unknown }).message === 'string' ? (problem as { message: string }).message : fallback;
 const linkKey = (link: EmailLink) => `${link.kind}:${link.id}`;
 
+const EMAIL_LINK_SCOPE: Record<EmailLinkKind, string> = {
+  customer: 'relations:read',
+  development: 'products:read',
+  order: 'orders:read',
+  invoice: 'invoices:read',
+  supplier: 'suppliers:read',
+  purchase: 'procurement:read',
+  quotation: 'quotations:read',
+  rfq: 'procurement:read',
+};
+
 /** 发件人或已发送邮件收件人/抄送与已有联系人邮箱完全一致、且尚未关联该客户/供应商时，给出需人工确认的关联建议。 */
-export function contactSuggestion(state: MistState, m: EmailMessage) {
+export function contactSuggestion(
+  state: MistState,
+  m: EmailMessage,
+  scopeOpts?: { allowedCustomerIds?: ReadonlySet<string> | null; canReadCustomers?: boolean; canReadSuppliers?: boolean },
+) {
+  const canReadCustomers = scopeOpts?.canReadCustomers ?? true;
+  const canReadSuppliers = scopeOpts?.canReadSuppliers ?? true;
+  const allowedCustomerIds = scopeOpts?.allowedCustomerIds ?? null;
   const candidates: Array<{ address: string; role: '发件人' | '收件人' }> = m.folder === 'sent'
     ? [...m.to, ...m.cc].filter(r => r.address).map(r => ({ address: r.address.toLowerCase(), role: '收件人' as const }))
     : [
@@ -92,14 +111,18 @@ export function contactSuggestion(state: MistState, m: EmailMessage) {
   for (const candidate of candidates) {
     if (!candidate.address || seen.has(candidate.address)) continue;
     seen.add(candidate.address);
-    const contact = state.contacts.find(row => row.email && row.email.toLowerCase() === candidate.address);
-    const customer = contact && state.customers.find(row => row.id === contact.customerId);
-    if (contact && customer && !m.links.some(link => link.kind === 'customer' && link.id === customer.id)) {
-      return { contact, customer, kind: 'customer' as const, id: customer.id, name: customer.name, address: candidate.address, role: candidate.role };
+    if (canReadCustomers) {
+      const contact = state.contacts.find(row => row.email && row.email.toLowerCase() === candidate.address);
+      const customer = contact && state.customers.find(row => row.id === contact.customerId && (!allowedCustomerIds || allowedCustomerIds.has(row.id)));
+      if (contact && customer && !m.links.some(link => link.kind === 'customer' && link.id === customer.id)) {
+        return { contact, customer, kind: 'customer' as const, id: customer.id, name: customer.name, address: candidate.address, role: candidate.role };
+      }
     }
-    const supplier = state.market.suppliers.find(row => row.contacts.some(c => c.email && c.email.toLowerCase() === candidate.address));
-    if (supplier && !m.links.some(link => link.kind === 'supplier' && link.id === supplier.id)) {
-      return { contact: supplier.contacts.find(c => c.email.toLowerCase() === candidate.address)!, customer: undefined, kind: 'supplier' as const, id: supplier.id, name: supplier.name, address: candidate.address, role: candidate.role };
+    if (canReadSuppliers) {
+      const supplier = state.market.suppliers.find(row => row.contacts.some(c => c.email && c.email.toLowerCase() === candidate.address));
+      if (supplier && !m.links.some(link => link.kind === 'supplier' && link.id === supplier.id)) {
+        return { contact: supplier.contacts.find(c => c.email.toLowerCase() === candidate.address)!, customer: undefined, kind: 'supplier' as const, id: supplier.id, name: supplier.name, address: candidate.address, role: candidate.role };
+      }
     }
   }
   return null;
@@ -722,12 +745,22 @@ export function EmailsPage() {
     }
   };
   const canOpenView = (view: string) => !session.canAccessView || session.canAccessView(view.split('/')[0] as View);
+  const canReadLinkKind = React.useCallback((linkKind: EmailLinkKind) => session.hasPermission(EMAIL_LINK_SCOPE[linkKind]), [session]);
+  const manageableCustomerIds = workspace?.access?.manageableCustomerIds;
+  const allowedCustomerIds = React.useMemo(() => {
+    if (!Array.isArray(manageableCustomerIds)) return null;
+    const ids = new Set(manageableCustomerIds);
+    for (const o of state?.crm?.opportunities ?? []) if (o.customerId) ids.add(o.customerId);
+    for (const o of state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
+    for (const q of state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
+    return ids;
+  }, [manageableCustomerIds, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
   const detail = selected && state
     ? selected.kind === 'draft'
       ? <DraftDetail draft={selected.draft} state={state} can={can} locked={locked} onEdit={() => editDraft(selected.draft)} onDelete={() => void deleteDraft(selected.id)} onSend={() => sendDraft(selected.draft)} />
       : selected.kind === 'send'
         ? <SendDetail send={selected.send} state={state} can={can} me={me} locked={locked} onRetry={row => void retrySend(row)} onVerify={row => void verifySend(row)} onConfirmResend={setConfirmResend} />
-        : <MessageDetail message={selected.message} state={state} can={can} locked={locked} canOpenView={canOpenView} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={(view, id) => { if (canOpenView(view)) go(view, id); }} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFailure(''); setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
+        : <MessageDetail message={selected.message} state={state} can={can} locked={locked} canOpenView={canOpenView} canReadLinkKind={canReadLinkKind} allowedCustomerIds={allowedCustomerIds} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={(view, id) => { if (canOpenView(view)) go(view, id); }} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFailure(''); setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
     : <div className="mist-mail-read-empty"><EmptyState icon={MailOpen} title={uiText(rows.length ? '选择一封邮件阅读' : '没有可阅读的邮件')} description={loading ? uiText('正在读取邮箱') : undefined} compact /></div>;
   const resolveComposeRevision = (targetCompose?: Compose | null): number | undefined => {
     const baseRev = validRevision(targetCompose?.openedRevision ?? currentRevision);
@@ -781,7 +814,7 @@ export function EmailsPage() {
     {notice && <Banner tone={notice.tone} title={uiText(notice.title)} preserveTitle preserveText actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{uiText(notice.text)}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>
       {nav}
-      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} can={can} locked={locked} hasPending={hasPending} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} onFileUploaded={() => { composeUploadStepsRef.current += 1; }} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
+      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} can={can} locked={locked} hasPending={hasPending} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} canReadLinkKind={canReadLinkKind} allowedCustomerIds={allowedCustomerIds} onFileUploaded={() => { composeUploadStepsRef.current += 1; }} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
       <section className="mist-mail-listpane" aria-label={uiText("邮件列表")}>
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
@@ -824,18 +857,34 @@ export function EmailsPage() {
   </div></PageNavigationGuardContext.Provider>;
 }
 
-function MessageDetail({ message: m, state, can, locked, canOpenView, getLastExecFailure, exec, onOpen, onRespond, onFollowUp, onDownload }: {
-  message: EmailMessage; state: MistState; can: boolean; locked: boolean; canOpenView: (view: string) => boolean; getLastExecFailure?: () => { seq: number; message: string }; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
+function MessageDetail({ message: m, state, can, locked, canOpenView, canReadLinkKind, allowedCustomerIds, getLastExecFailure, exec, onOpen, onRespond, onFollowUp, onDownload }: {
+  message: EmailMessage; state: MistState; can: boolean; locked: boolean; canOpenView: (view: string) => boolean; canReadLinkKind?: (kind: EmailLinkKind) => boolean; allowedCustomerIds?: ReadonlySet<string> | null; getLastExecFailure?: () => { seq: number; message: string }; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
 }) {
   const locale = useInterfaceLanguage();
   const listSep = locale === 'en-US' ? ', ' : '、';
   const record = m.sendId ? (state.email.sends || []).find(row => row.id === m.sendId) : undefined;
-  const account = state.email.accounts.find(a => a.id === m.accountId), suggestion = contactSuggestion(state, m), docSuggestions = documentLinkSuggestions(state, m), source = SOURCE_LABEL[m.category.source];
+  const checkKind = canReadLinkKind || (() => true);
+  const account = state.email.accounts.find(a => a.id === m.accountId);
+  const suggestion = contactSuggestion(state, m, {
+    allowedCustomerIds,
+    canReadCustomers: checkKind('customer'),
+    canReadSuppliers: checkKind('supplier'),
+  });
+  const docSuggestions = documentLinkSuggestions(state, m).filter(s => checkKind(s.kind));
+  const source = SOURCE_LABEL[m.category.source];
   const noWrite = can ? false : '需要邮件编辑权限';
-  const [kind, setKind] = React.useState<EmailLinkKind>('order'), [target, setTarget] = React.useState('');
+  const permittedKinds = (Object.keys(EMAIL_LINK_LABEL) as EmailLinkKind[]).filter(checkKind);
+  const [kind, setKind] = React.useState<EmailLinkKind>(() => permittedKinds.includes('order') ? 'order' : (permittedKinds[0] ?? 'order')), [target, setTarget] = React.useState('');
+  const effectiveKind: EmailLinkKind = permittedKinds.includes(kind) ? kind : (permittedKinds[0] ?? kind);
   React.useEffect(() => { setTarget(''); }, [m.id]);
+  React.useEffect(() => {
+    if (permittedKinds.length > 0 && !permittedKinds.includes(kind)) {
+      setKind(permittedKinds[0]);
+      setTarget('');
+    }
+  }, [kind, permittedKinds.join('|')]);
   const options: Record<EmailLinkKind, Array<{ value: string; label: string; preserveLabel: true }>> = {
-    customer: state.customers.map(row => ({ value: row.id, label: row.name, preserveLabel: true })), development: state.devs.map(row => ({ value: row.id, label: `${row.code} · ${row.name}`, preserveLabel: true })),
+    customer: activeCustomers(state).filter(row => !allowedCustomerIds || allowedCustomerIds.has(row.id)).map(row => ({ value: row.id, label: row.name, preserveLabel: true })), development: state.devs.map(row => ({ value: row.id, label: `${row.code} · ${row.name}`, preserveLabel: true })),
     order: state.orders.map(row => ({ value: row.id, label: `${row.code} · ${row.customer}`, preserveLabel: true })), invoice: state.invoices.filter(row => !row.voidedAt).map(row => ({ value: row.id, label: `${row.code} · ${row.customer}`, preserveLabel: true })),
     supplier: state.market.suppliers.map(row => ({ value: row.id, label: row.name, preserveLabel: true })), purchase: state.fulfillment.purchases.map(row => ({ value: row.id, label: `${row.code} · ${row.supplier}`, preserveLabel: true })),
     quotation: state.market.quotations.map(row => ({ value: row.id, label: `${row.code} · ${state.customers.find(c => c.id === row.customerId)?.name || ''}`, preserveLabel: true })), rfq: ((state as MistState & { rfqs?: Array<{ id: string; code: string; description: string }> }).rfqs || []).map(row => ({ value: row.id, label: `${row.code} · ${row.description}`, preserveLabel: true })),
@@ -907,18 +956,19 @@ function MessageDetail({ message: m, state, can, locked, canOpenView, getLastExe
       ))}</div>}
       {m.links.length ? <div className="mist-col" style={{ gap: 6 }}>{m.links.map(row => {
         const t = emailLinkTarget(state, row), submitted = m.submissions.some(s => linkKey(s.link) === linkKey(row));
+        const canOpenLink = Boolean(t && (!canReadLinkKind || canReadLinkKind(row.kind)) && canOpenView(t.view));
         return <div key={linkKey(row)} className="mist-row mist-mail-link">
-          <Pill>{uiText(EMAIL_LINK_LABEL[row.kind])}</Pill>{t ? (canOpenView(t.view) ? <TextLink onClick={() => onOpen(t.view, t.id)}><span>{t.label}</span></TextLink> : <span>{t.label}</span>) : <span className="mist-muted">{uiText("对象已不可用")}</span>}<span className="mist-spacer" />
+          <Pill>{uiText(EMAIL_LINK_LABEL[row.kind])}</Pill>{t ? (canOpenLink ? <TextLink onClick={() => onOpen(t.view, t.id)}><span>{t.label}</span></TextLink> : <span>{t.label}</span>) : <span className="mist-muted">{uiText("对象已不可用")}</span>}<span className="mist-spacer" />
           {can && <Button size="sm" icon={Unlink} data-ai-sensitive="true" disabled={locked || submitted} title={uiText(submitted ? '已向该对象提交过资料，关联不能移除' : undefined)} onClick={() => void exec({ type: 'email.unlink', payload: { id: m.id, link: row } }, '已移除关联')}>{uiText("移除")}</Button>}
         </div>;
       })}</div> : <span className="mist-note">{uiText("尚未关联业务对象。")}</span>}
-      {can && <div className="mist-row mist-mail-picker">
-        <Select aria-label={uiText("关联类型")} value={kind} onChange={event => { setKind(event.target.value as EmailLinkKind); setTarget(''); }} options={(Object.keys(EMAIL_LINK_LABEL) as EmailLinkKind[]).map(value => ({ value, label: EMAIL_LINK_LABEL[value] }))} />
-        <Select aria-label={uiText("关联对象")} value={target} onChange={event => setTarget(event.target.value)} placeholder={options[kind].length ? ui`选择${uiText(EMAIL_LINK_LABEL[kind])}` : ui`没有可关联的${uiText(EMAIL_LINK_LABEL[kind])}`} options={options[kind].filter(option => !m.links.some(row => row.kind === kind && row.id === option.value))} />
-        <Button icon={Link2} data-ai-sensitive="true" disabled={locked || !target} onClick={() => void link({ kind, id: target }, '已关联')}>{uiText("关联")}</Button>
+      {can && permittedKinds.length > 0 && <div className="mist-row mist-mail-picker">
+        <Select aria-label={uiText("关联类型")} value={effectiveKind} onChange={event => { setKind(event.target.value as EmailLinkKind); setTarget(''); }} options={permittedKinds.map(value => ({ value, label: EMAIL_LINK_LABEL[value] }))} />
+        <Select aria-label={uiText("关联对象")} value={target} onChange={event => setTarget(event.target.value)} placeholder={options[effectiveKind].length ? ui`选择${uiText(EMAIL_LINK_LABEL[effectiveKind])}` : ui`没有可关联的${uiText(EMAIL_LINK_LABEL[effectiveKind])}`} options={options[effectiveKind].filter(option => !m.links.some(row => row.kind === effectiveKind && row.id === option.value))} />
+        <Button icon={Link2} data-ai-sensitive="true" disabled={locked || !target} onClick={() => void link({ kind: effectiveKind, id: target }, '已关联')}>{uiText("关联")}</Button>
       </div>}
     </DetailBlock>
-    <MailReviewPanel key={m.id} message={m} state={state} can={can} locked={locked} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={onOpen} />
+    <MailReviewPanel key={m.id} message={m} state={state} can={can} locked={locked} canOpenLinkTarget={(kind, view) => (!canReadLinkKind || canReadLinkKind(kind)) && canOpenView(view)} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={onOpen} />
     <DetailBlock title={uiText("跟进")} aside={can ? <Button size="sm" icon={CalendarPlus} disabled={locked || m.folder === 'trash'} title={uiText(m.folder === 'trash' ? '已删除的邮件不能生成跟进' : undefined)} onClick={onFollowUp}>{uiText("生成跟进")}</Button> : undefined}>
       {tasks.length ? tasks.map(task => <div key={task.id} className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={task.done ? 'ok' : 'accent'}>{uiText(task.done ? '已完成' : '待跟进')}</Pill><span>{task.title}</span><span className="mist-spacer" /><small className="mist-muted">{uiText("截止 ")}{task.due}</small></div>) : <span className="mist-note">{uiText("还没有跟进待办。")}</span>}
     </DetailBlock>
@@ -1017,7 +1067,7 @@ export function applyEmailTemplateBody(currentBody: string, templateBody: string
   return `${nextBody}${sigBlock}${quotePart}`;
 }
 
-function ComposePane({ state, initial, can = true, locked, hasPending = false, sendKeyEpoch = 0, guardRef, onFileUploaded, onClose, onSave, onSend }: { state: MistState; initial: Compose; can?: boolean; locked: boolean; hasPending?: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onFileUploaded?: () => void; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
+function ComposePane({ state, initial, can = true, locked, hasPending = false, sendKeyEpoch = 0, guardRef, canReadLinkKind, allowedCustomerIds, onFileUploaded, onClose, onSave, onSend }: { state: MistState; initial: Compose; can?: boolean; locked: boolean; hasPending?: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; canReadLinkKind?: (kind: EmailLinkKind) => boolean; allowedCustomerIds?: ReadonlySet<string> | null; onFileUploaded?: () => void; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
   const locale = useInterfaceLanguage();
   const [v, setV] = React.useState<EmailDraftInput>(initial.input), [showCc, setShowCc] = React.useState(!!(initial.input.cc || initial.input.bcc)), [picking, setPicking] = React.useState(false);
   /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递；人工核对关闭后自动轮换。 */
@@ -1074,7 +1124,25 @@ function ComposePane({ state, initial, can = true, locked, hasPending = false, s
   const set = <K extends keyof EmailDraftInput>(key: K, value: EmailDraftInput[K]) => setV(prev => ({ ...prev, [key]: value }));
   const account = state.email.accounts.find(a => a.id === v.accountId);
   const senders = state.email.accounts.filter(a => !a.removed).flatMap(a => [a.address, ...a.aliases].map(address => ({ value: `${a.id}\n${address}`, label: `${a.displayName} <${address}>`, preserveLabel: true as const })));
-  const contacts = [...state.contacts.filter(c => c.email).map(c => ({ email: c.email, label: `${c.name} · ${state.customers.find(row => row.id === c.customerId)?.name || ''}` })), ...state.market.suppliers.flatMap(sup => sup.contacts.filter(c => c.email).map(c => ({ email: c.email, label: `${c.name} · ${sup.name}` })))].filter((c, i, all) => all.findIndex(x => x.email.toLowerCase() === c.email.toLowerCase()) === i);
+  const activeComposeCustomers = React.useMemo(() => {
+    const map = new Map<string, string>();
+    for (const row of activeCustomers(state)) {
+      if (!allowedCustomerIds || allowedCustomerIds.has(row.id)) map.set(row.id, row.name);
+    }
+    return map;
+  }, [state, allowedCustomerIds]);
+  const canReadCustContacts = !canReadLinkKind || canReadLinkKind('customer');
+  const canReadSupContacts = !canReadLinkKind || canReadLinkKind('supplier');
+  const contacts = [
+    ...(canReadCustContacts
+      ? state.contacts
+          .filter(c => c.email && activeComposeCustomers.has(c.customerId))
+          .map(c => ({ email: c.email, label: `${c.name} · ${activeComposeCustomers.get(c.customerId) || ''}` }))
+      : []),
+    ...(canReadSupContacts
+      ? state.market.suppliers.flatMap(sup => sup.contacts.filter(c => c.email).map(c => ({ email: c.email, label: `${c.name} · ${sup.name}` })))
+      : []),
+  ].filter((c, i, all) => all.findIndex(x => x.email.toLowerCase() === c.email.toLowerCase()) === i);
   const templates = [...(state.email.templates || []).filter(t => !t.archived).map(t => ({ value: 'c:' + t.id, label: t.name, custom: true, subject: fillEmailTemplate(state, t.subject, v.links), body: fillEmailTemplate(state, t.body, v.links) })), ...EMAIL_TEMPLATES.map(t => ({ ...t, custom: false }))];
   const { uploadFile } = useMistWorkspace(), [uploading, setUploading] = React.useState(''), uploadingRef = React.useRef(false), uploadRef = React.useRef<HTMLInputElement>(null);
   const isUploading = uploading === '…';

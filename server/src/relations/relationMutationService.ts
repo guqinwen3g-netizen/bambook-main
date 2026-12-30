@@ -10,6 +10,8 @@ export type RelationMutationErrorCode =
   | 'INVALID_CATEGORY'
   | 'VALIDATION_FAILED'
   | 'NOT_FOUND'
+  | 'CONFLICT'
+  | 'CREDIT_FROZEN_OR_REVOKED'
   | 'CREATE_FAILED'
   | 'UPDATE_FAILED'
   | 'DELETE_FAILED';
@@ -33,6 +35,23 @@ export function validateRelationCategory(input: any): RelationMutationError | nu
   const rawCategory = String((input || {}).category || '').trim();
   if (rawCategory && !isValidRelationCategory(rawCategory)) {
     return { code: 'INVALID_CATEGORY', message: `category must be one of: ${[...VALID_RELATION_CATEGORIES].join(', ')}` };
+  }
+  return null;
+}
+
+function parseOptionalNonNegativeNumber(raw: unknown): { ok: true; value: number | null } | { ok: false } {
+  if (raw === undefined || raw === null || raw === '') return { ok: true, value: null };
+  if (typeof raw === 'boolean' || typeof raw === 'object') return { ok: false };
+  const n = typeof raw === 'string' ? Number(raw.trim()) : Number(raw);
+  if (!Number.isFinite(n) || n < 0) return { ok: false };
+  return { ok: true, value: n };
+}
+
+export function validateRelationCreditLimit(input: any): RelationMutationError | null {
+  if (!input || typeof input !== 'object' || !Object.prototype.hasOwnProperty.call(input, 'creditLimit')) return null;
+  const parsed = parseOptionalNonNegativeNumber(input.creditLimit);
+  if (!parsed.ok) {
+    return { code: 'VALIDATION_FAILED', message: 'creditLimit must be a non-negative finite number' };
   }
   return null;
 }
@@ -114,7 +133,7 @@ export function toRelationDbPayload(input: any): Record<string, unknown> {
     paymentPreference: input.paymentPreference || null,
     currency: input.currency || null,
     taxId: input.taxId || null,
-    creditLimit: input.creditLimit ? Number(input.creditLimit) : null,
+    creditLimit: (() => { const p = parseOptionalNonNegativeNumber(input.creditLimit); return p.ok ? p.value : null; })(),
     officialAddress: input.officialAddress || null,
     factoryAddresses: Array.isArray(input.factoryAddresses) ? input.factoryAddresses.map(String) : [],
     warehouseAddress: input.warehouseAddress || null,
@@ -182,7 +201,10 @@ export function toRelationUpdatePayload(input: any): Record<string, unknown> {
   if (hasOwn(input, 'paymentPreference')) out.paymentPreference = input.paymentPreference || null;
   if (hasOwn(input, 'currency')) out.currency = input.currency || null;
   if (hasOwn(input, 'taxId')) out.taxId = input.taxId || null;
-  if (hasOwn(input, 'creditLimit')) out.creditLimit = input.creditLimit ? Number(input.creditLimit) : null;
+  if (hasOwn(input, 'creditLimit')) {
+    const p = parseOptionalNonNegativeNumber(input.creditLimit);
+    out.creditLimit = p.ok ? p.value : null;
+  }
   if (hasOwn(input, 'officialAddress')) out.officialAddress = input.officialAddress || null;
   if (hasOwn(input, 'factoryAddresses')) out.factoryAddresses = Array.isArray(input.factoryAddresses) ? input.factoryAddresses.map(String) : [];
   if (hasOwn(input, 'warehouseAddress')) out.warehouseAddress = input.warehouseAddress || null;
@@ -223,10 +245,18 @@ export function serializeRelation(row: any) {
 }
 
 function toRelationError(e: any, fallback: RelationMutationErrorCode): RelationMutationError {
-  if (e?.code === 'INVALID_CATEGORY' || e?.code === 'VALIDATION_FAILED' || e?.code === 'NOT_FOUND') {
+  if (e?.code === 'INVALID_CATEGORY' || e?.code === 'VALIDATION_FAILED' || e?.code === 'NOT_FOUND' || e?.code === 'CONFLICT' || e?.code === 'CREDIT_FROZEN_OR_REVOKED') {
     return { code: e.code, message: String(e.message ?? e) };
   }
-  return { code: fallback, message: String(e?.message ?? e) };
+  if (e?.code === 'P2002') {
+    return { code: 'CONFLICT', message: 'relation already exists' };
+  }
+  const safeMessage = fallback === 'CREATE_FAILED'
+    ? 'failed to create relation'
+    : fallback === 'UPDATE_FAILED'
+      ? 'failed to update relation'
+      : 'failed to delete relation';
+  return { code: fallback, message: safeMessage };
 }
 
 function throwCoded(code: RelationMutationErrorCode, message: string): never {
@@ -242,14 +272,22 @@ export async function createRelation(params: {
   const { prisma, input, actorId, ip } = params;
   const categoryError = validateRelationCategory(input);
   if (categoryError) return { ok: false, error: categoryError };
+  const creditError = validateRelationCreditLimit(input);
+  if (creditError) return { ok: false, error: creditError };
   const payload = toRelationDbPayload(input || {});
   if (!payload.id || !payload.name) return { ok: false, error: { code: 'VALIDATION_FAILED', message: 'id and name are required' } };
   try {
     const result = await (prisma as any).$transaction(async (tx: any) => {
-      const rel = await tx.relation.upsert({ where: { id: payload.id }, update: payload, create: payload });
-      await syncRelationEntityReferences(prisma, rel as any, { source: 'relations.upsert' }, tx);
+      if (typeof tx.relation?.findUnique === 'function') {
+        const existing = await tx.relation.findUnique({ where: { id: payload.id }, select: { id: true } });
+        if (existing) throwCoded('CONFLICT', 'relation already exists');
+      }
+      const rel = typeof tx.relation?.create === 'function'
+        ? await tx.relation.create({ data: payload })
+        : await tx.relation.upsert({ where: { id: payload.id }, update: payload, create: payload });
+      await syncRelationEntityReferences(prisma, rel as any, { source: 'relations.create' }, tx);
       const auditId = await writeRouteAuditLog({
-        prisma: tx, actorId: actorId || 'api', source: 'route:relation:create',
+        prisma: tx, actorId: actorId || 'system', source: 'route:relation:create',
         operation: 'create_relation', targetType: 'Relation', targetId: rel.id,
         after: { id: rel.id, name: rel.name, category: rel.category, type: rel.type },
         ip: ip || null,
@@ -272,11 +310,28 @@ export async function updateRelation(params: {
   const { prisma, relationId, input, actorId, ip } = params;
   const categoryError = validateRelationCategory(input);
   if (categoryError) return { ok: false, error: categoryError };
+  const creditError = validateRelationCreditLimit(input);
+  if (creditError) return { ok: false, error: creditError };
   try {
     const result = await (prisma as any).$transaction(async (tx: any) => {
       const existing = await tx.relation.findUnique({ where: { id: relationId } });
       if (!existing || existing.deletedAt) throwCoded('NOT_FOUND', 'relation not found');
       const payload = toRelationUpdatePayload(input || {});
+      if (Object.prototype.hasOwnProperty.call(payload, 'creditLimit')) {
+        const oldLim = existing.creditLimit === null || existing.creditLimit === undefined ? null : Number(existing.creditLimit);
+        const newLim = payload.creditLimit === null || payload.creditLimit === undefined ? null : Number(payload.creditLimit);
+        if (oldLim !== newLim) {
+          let frozenOrRevoked = false;
+          if (typeof tx.creditLimit?.findFirst === 'function') {
+            const b = await tx.creditLimit.findFirst({ where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } }, select: { id: true, status: true } });
+            frozenOrRevoked = Boolean(b && (!b.status || b.status === 'Frozen' || b.status === 'Revoked'));
+          } else if (typeof tx.creditLimit?.findMany === 'function') {
+            const rows = await tx.creditLimit.findMany({ where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } } });
+            frozenOrRevoked = Array.isArray(rows) && rows.some((r: any) => !r?.status || r.status === 'Frozen' || r.status === 'Revoked');
+          }
+          if (frozenOrRevoked) throwCoded('CREDIT_FROZEN_OR_REVOKED', 'customer credit limit is frozen or revoked');
+        }
+      }
       const upd = await tx.relation.update({ where: { id: relationId }, data: payload });
       await syncRelationEntityReferences(prisma, upd as any, { source: 'relations.update' }, tx);
       const auditId = await writeRouteAuditLog({

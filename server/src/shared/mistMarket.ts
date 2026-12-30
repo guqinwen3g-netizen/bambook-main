@@ -537,7 +537,19 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
   }
   case 'market.import': {
    const {kind,rows}=command.payload;
-   return mistImportRun(kind,rows,ctx,m,next=>execute(root,next as MarketCommand,ctx) as {id?:string;customerId?:string},fail);
+   const snapCustomers=structuredClone(root.customers);
+   const snapContacts=structuredClone(root.contacts);
+   const snapMarket=structuredClone(m);
+   const prevEventsLen=root.events.length;
+   try {
+    return mistImportRun(kind,rows,ctx,m,next=>execute(root,next as MarketCommand,ctx) as {id?:string;customerId?:string},fail);
+   } catch (err) {
+    root.customers=snapCustomers;
+    root.contacts=snapContacts;
+    Object.assign(m,snapMarket);
+    if (root.events.length > prevEventsLen) root.events.splice(0, root.events.length - prevEventsLen);
+    throw err;
+   }
   }
   case 'market.customer.create': {
    const input=requireRecord(command.payload.input,'客户信息');

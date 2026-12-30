@@ -256,6 +256,11 @@ export function createSequenceService(prisma: PrismaClient) {
     }
     const cfg = getConfig(seqType);
     const id = `SEQREG_${seqType}_${periodKey}`;
+    const rawStart = opts?.overrideStartSeq;
+    if (rawStart !== undefined && (typeof rawStart !== 'number' || !Number.isFinite(rawStart))) {
+      throw new Error(`SEQUENCE_INVALID_START_SEQ: seqType=${seqType} overrideStartSeq=${String(rawStart)}`);
+    }
+    const startSeq = Math.max(1, Math.trunc(rawStart ?? 1));
     await db.sequenceRegister.upsert({
       where: { id },
       create: {
@@ -266,8 +271,8 @@ export function createSequenceService(prisma: PrismaClient) {
         prefix: cfg.prefix,
         formatTemplate: opts?.overrideFormatTemplate || cfg.defaultFormatTemplate,
         padding: opts?.overridePadding ?? cfg.defaultPadding,
-        startSeq: opts?.overrideStartSeq ?? 1,
-        currentSeq: 0,
+        startSeq,
+        currentSeq: Math.max(0, startSeq - 1),
         updatedAt: BigInt(Date.now()),
         description: cfg.description,
       },
@@ -297,15 +302,34 @@ export function createSequenceService(prisma: PrismaClient) {
     await upsertRowIfNeeded(db, seqType, periodKey, opts);
 
     for (let attempt = 1; attempt <= MAX_SEQUENCE_ALLOCATION_ATTEMPTS; attempt += 1) {
-      // 1b. 原子 increment currentSeq
+      // 1b. 原子 increment currentSeq；若 registerRule 预建行的 currentSeq 尚未达到 startSeq，则原子追平至 startSeq（与 peekNextNumber 一致）
       const updated = await db.sequenceRegister.update({
         where: { id },
         data: {
           currentSeq: { increment: 1 },
           updatedAt: BigInt(Date.now()),
         },
-        select: { currentSeq: true, formatTemplate: true, padding: true, prefix: true },
+        select: { currentSeq: true, startSeq: true, formatTemplate: true, padding: true, prefix: true },
       });
+      let seqValue = updated.currentSeq as number;
+      const rowStartSeq = typeof updated.startSeq === 'number' && Number.isFinite(updated.startSeq) ? updated.startSeq : 1;
+      if (seqValue < rowStartSeq) {
+        const regClient = db.sequenceRegister as typeof db.sequenceRegister & { updateMany?: (args: any) => Promise<any> };
+        if (typeof regClient.updateMany === 'function') {
+          const caughtUp = await regClient.updateMany({
+            where: { id, currentSeq: { lt: rowStartSeq } },
+            data: { currentSeq: rowStartSeq, updatedAt: BigInt(Date.now()) },
+          });
+          if (!caughtUp || caughtUp.count === 0) continue;
+          seqValue = rowStartSeq;
+        } else {
+          await db.sequenceRegister.update({
+            where: { id },
+            data: { currentSeq: rowStartSeq, updatedAt: BigInt(Date.now()) },
+          });
+          seqValue = rowStartSeq;
+        }
+      }
 
       const padding = opts?.overridePadding ?? updated.padding ?? cfg.defaultPadding;
       const template = opts?.overrideFormatTemplate || updated.formatTemplate || cfg.defaultFormatTemplate;
@@ -313,7 +337,7 @@ export function createSequenceService(prisma: PrismaClient) {
       // 1c. 生成最终编号
       const number = renderFormatTemplate(template, {
         prefix: (updated.prefix || cfg.prefix) as string,
-        seq: updated.currentSeq as number,
+        seq: seqValue,
         date,
         defaultPadding: padding,
       });
@@ -368,9 +392,9 @@ export function createSequenceService(prisma: PrismaClient) {
     }
     const row = await db.sequenceRegister.findUnique({
       where: { id: `SEQREG_${seqType}_${periodKey}` },
-      select: { currentSeq: true, formatTemplate: true, padding: true, prefix: true },
+      select: { currentSeq: true, startSeq: true, formatTemplate: true, padding: true, prefix: true },
     });
-    const nextSeq = (row?.currentSeq ?? 0) + 1;
+    const nextSeq = Math.max((row?.currentSeq ?? 0) + 1, row?.startSeq ?? 1);
     const padding = row?.padding ?? cfg.defaultPadding;
     const template = row?.formatTemplate || cfg.defaultFormatTemplate;
     return renderFormatTemplate(template, {
@@ -450,19 +474,20 @@ export function createSequenceService(prisma: PrismaClient) {
   // ================================================
   async function markVoided(db: DbLike, opts: MarkVoidedOptions): Promise<{ id: string; number: string; seqType: SequenceType }> {
     if (!isSequenceType(opts.seqType)) throw new Error(`未知 seqType: ${opts.seqType}`);
-    if (!opts.number?.trim()) throw new Error('作废编号不能为空');
-    const id = `VOID_${opts.seqType}_${opts.number}`;
-    const cfg = getConfig(opts.seqType);
+    const cleanNumber = typeof opts.number === 'string' ? opts.number.trim() : '';
+    if (!cleanNumber) throw new Error('作废编号不能为空');
+    const id = `VOID_${opts.seqType}_${cleanNumber}`;
+    getConfig(opts.seqType);
     if (!db.voidedNumber) {
       logger.warn('[Sequence] markVoided called without voidedNumber model; ignored', opts as any);
-      return { id, number: opts.number, seqType: opts.seqType };
+      return { id, number: cleanNumber, seqType: opts.seqType };
     }
     const row = await db.voidedNumber.upsert({
-      where: { id },
+      where: { seqType_number: { seqType: opts.seqType, number: cleanNumber } },
       create: {
         id,
         seqType: opts.seqType,
-        number: opts.number,
+        number: cleanNumber,
         periodKey: opts.periodKey ?? null,
         reason: opts.reason ?? null,
         voidedBy: opts.voidedBy ?? null,
@@ -478,14 +503,16 @@ export function createSequenceService(prisma: PrismaClient) {
         metadata: opts.metadata ?? undefined,
       },
     });
-    logger.info('[Sequence] markVoided', { seqType: opts.seqType, number: opts.number, by: opts.voidedBy ?? 'system' });
-    return { id: row.id as string, number: row.number as string, seqType: opts.seqType };
+    logger.info('[Sequence] markVoided', { seqType: opts.seqType, number: cleanNumber, by: opts.voidedBy ?? 'system' });
+    return { id: (row?.id ?? id) as string, number: (row?.number ?? cleanNumber) as string, seqType: opts.seqType };
   }
 
   async function isVoided(db: DbLike, seqType: SequenceType, number: string): Promise<boolean> {
     if (!db.voidedNumber) return false;
+    const cleanNumber = typeof number === 'string' ? number.trim() : '';
+    if (!cleanNumber) return false;
     const hit = await db.voidedNumber.findUnique({
-      where: { seqType_number: { seqType, number } },
+      where: { seqType_number: { seqType, number: cleanNumber } },
       select: { id: true },
     });
     return !!hit;
@@ -503,9 +530,20 @@ export function createSequenceService(prisma: PrismaClient) {
     if (filter.sourceDocId) where.sourceDocId = filter.sourceDocId;
     if (filter.voidedBy) where.voidedBy = filter.voidedBy;
     if (filter.fromDate || filter.toDate) {
+      const parseFilterBoundary = (raw: string, endOfDay: boolean): Date => {
+        const trimmed = raw.trim();
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+          throw new Error(`无效的日期格式: ${raw}（须为 YYYY-MM-DD）`);
+        }
+        const dt = new Date(`${trimmed}${endOfDay ? 'T23:59:59.999+08:00' : 'T00:00:00+08:00'}`);
+        if (Number.isNaN(dt.getTime()) || localDateKey(dt) !== trimmed) {
+          throw new Error(`无效的日历日期: ${raw}`);
+        }
+        return dt;
+      };
       where.voidedAt = {} as any;
-      if (filter.fromDate) where.voidedAt.gte = new Date(`${filter.fromDate}T00:00:00+08:00`);
-      if (filter.toDate) where.voidedAt.lte = new Date(`${filter.toDate}T23:59:59.999+08:00`);
+      if (filter.fromDate) where.voidedAt.gte = parseFilterBoundary(filter.fromDate, false);
+      if (filter.toDate) where.voidedAt.lte = parseFilterBoundary(filter.toDate, true);
     }
     const take = Math.min(Math.max(1, Math.trunc(typeof filter.limit === 'number' && Number.isFinite(filter.limit) ? filter.limit : 50)), 500);
     const skip = Math.max(0, Math.trunc(typeof filter.offset === 'number' && Number.isFinite(filter.offset) ? filter.offset : 0));

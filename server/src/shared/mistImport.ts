@@ -345,6 +345,10 @@ export function mistImportEach(kind: MistImportKind, rows: unknown, handle: (row
       handle(row);
       imported++;
     } catch (error) {
+      if (error instanceof MistCommandError && (error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED' || error.code === 'LIMIT_EXCEEDED')) {
+        const msg = error.message.startsWith(`第 ${line} 行`) ? error.message : `第 ${line} 行：${error.message}`;
+        throw new MistCommandError(error.code, msg, error.status);
+      }
       problems.push(`第 ${line} 行：${error instanceof Error ? error.message : String(error)}`);
     }
   });

@@ -341,7 +341,19 @@ export function MarketingPage() {
       },
     }, snap),
   }; };
-  const lookbookInput = (r?: MarketLookbook): ModuleEditorSpec => { const snap = revLock.capture(); const archivedIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId)); const activeCusts = (w.state?.customers || []).filter(c => c.id === r?.customerId || !archivedIds.has(c.id)); return {
+  const lookbookInput = (r?: MarketLookbook): ModuleEditorSpec => {
+    const snap = revLock.capture();
+    const archivedIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
+    const manageableIds = w.workspace?.access?.manageableCustomerIds;
+    const allowedCustomerIds = Array.isArray(manageableIds) ? (() => {
+      const ids = new Set(manageableIds);
+      for (const o of w.state?.crm?.opportunities || []) if (o.customerId) ids.add(o.customerId);
+      for (const o of w.state?.orders || []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
+      for (const q of w.state?.market?.quotations || []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
+      return ids;
+    })() : null;
+    const activeCusts = (w.state?.customers || []).filter(c => c.id === r?.customerId || (!archivedIds.has(c.id) && (!allowedCustomerIds || allowedCustomerIds.has(c.id))));
+    return {
     title: r ? '编辑画册' : '创建画册',
     initialValues: r ? { ...marketFormValues(r), productId: r.productIds[0] || '' } : { name: '', customerId: '', productId: '', note: '' },
     fields: [

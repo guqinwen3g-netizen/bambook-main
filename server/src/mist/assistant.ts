@@ -2304,28 +2304,32 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
   };
 
+  const canViewSuppliers = hasScope(actor, 'suppliers:read');
+
   const buildPurchaseFact = (p: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['purchases'][number]): Fact => {
     const oc = orderCodeOf(p.orderId);
     const priceMasked = Boolean((p as { priceMasked?: boolean }).priceMasked);
+    const safeSupplier = canViewSuppliers ? p.supplier : '已隐藏';
     return {
       source: { id: 'purchases:' + p.id, label: p.code, view: 'procurement', entityId: p.id },
       scope: 'procurement:read',
-      matchKeys: [p.code, oc, p.supplier].filter(Boolean) as string[],
+      matchKeys: [p.code, oc, ...(canViewSuppliers ? [p.supplier] : [])].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
-      data: { purchase: p.code, supplier: p.supplier, order: oc, description: p.description, quantity: p.quantity, unit: p.unit, ...(priceMasked ? { priceMasked: true } : { price: p.price }), currency: p.currency, due: p.due, received: p.received, state: p.state },
+      data: { purchase: p.code, supplier: safeSupplier, order: oc, description: p.description, quantity: p.quantity, unit: p.unit, ...(priceMasked ? { priceMasked: true } : { price: p.price }), currency: p.currency, due: p.due, received: p.received, state: p.state },
     };
   };
 
   const buildProductionFact = (p: MistWorkspaceEnvelope['state']['productions'][number]): Fact => {
     const oc = p.order || orderCodeOf(p.orderId);
     const hold = productionFactOf(p.id)?.hold;
+    const safeFactory = canViewSuppliers ? p.factory : '已隐藏';
     return {
       source: { id: 'productions:' + p.id, label: p.code, view: 'production-board', entityId: p.id },
       scope: 'production:read',
-      matchKeys: [p.code, p.name, oc, p.factory].filter(Boolean) as string[],
+      matchKeys: [p.code, p.name, oc, ...(canViewSuppliers ? [p.factory] : [])].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
       data: {
-        production: p.code, order: oc, name: p.name, factory: p.factory, qty: p.qty, due: p.due, pct: p.pct, stage: p.col,
+        production: p.code, order: oc, name: p.name, factory: safeFactory, qty: p.qty, due: p.due, pct: p.pct, stage: p.col,
         ...(p.risk ? { risk: p.risk } : {}),
         ...(hold ? { hold: { category: hold.category, reason: hold.reason, at: hold.at, actor: hold.actor } } : {}),
       },
@@ -2397,13 +2401,14 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     if (typeof b.amount === 'number' && Array.isArray(b.lines)) {
       try { open = billOpenMinor(state, b) / 100; } catch { open = undefined; }
     }
+    const safeSupplier = canViewSuppliers ? b.supplier : '已隐藏';
     return {
       source: { id: 'payableBills:' + b.id, label: b.code, view: 'payment-vouchers', entityId: b.id },
       scope: ['invoices:read', 'vouchers:read'],
-      matchKeys: [b.code, b.invoiceNo, b.supplier, ...ocs].filter(Boolean) as string[],
+      matchKeys: [b.code, b.invoiceNo, ...(canViewSuppliers ? [b.supplier] : []), ...ocs].filter(Boolean) as string[],
       orderCodes: ocs,
       data: {
-        payableBill: b.code, supplier: b.supplier, invoiceNo: b.invoiceNo, currency: b.currency,
+        payableBill: b.code, supplier: safeSupplier, invoiceNo: b.invoiceNo, currency: b.currency,
         amount: b.amount, ...(open !== undefined ? { open } : {}), due: b.due, state: b.state,
         ...(ocs.length ? { orders: ocs } : {}),
       },
@@ -2413,10 +2418,10 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const buildPaymentRequestFact = (r: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['payables']>['requests']>[number]): Fact => ({
     source: { id: 'paymentRequests:' + r.id, label: r.code, view: 'payment-vouchers', entityId: r.id },
     scope: ['invoices:read', 'vouchers:read'],
-    matchKeys: [r.code, r.supplier].filter(Boolean) as string[],
+    matchKeys: [r.code, ...(canViewSuppliers ? [r.supplier] : [])].filter(Boolean) as string[],
     orderCodes: [],
     data: {
-      paymentRequest: r.code, supplier: r.supplier, purpose: r.purpose, currency: r.currency,
+      paymentRequest: r.code, supplier: canViewSuppliers ? r.supplier : '已隐藏', purpose: r.purpose, currency: r.currency,
       amount: r.amount, state: r.state, submittedAt: r.submittedAt,
     },
   });
@@ -2478,7 +2483,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const buildProductFact = (p: NonNullable<MistWorkspaceEnvelope['state']['market']>['products'][number]): Fact => ({
     source: { id: 'products:' + p.id, label: `${p.sku} ${p.name}`.trim(), view: 'products', entityId: p.id },
     scope: 'products:read',
-    matchKeys: [p.sku, p.name, p.nameEn, p.supplierCode, p.composition].filter(Boolean) as string[],
+    matchKeys: [p.sku, p.name, p.nameEn, ...(canViewSuppliers ? [p.supplierCode] : []), p.composition].filter(Boolean) as string[],
     orderCodes: [],
     data: {
       sku: p.sku, name: p.name, category: p.category, status: p.status, season: p.season,
@@ -2505,13 +2510,14 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const buildQcTaskFact = (t: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['qcTasks'][number]): Fact => {
     const oc = t.source.kind === 'orderLine' ? orderCodeOf(t.source.orderId) : undefined;
     const latestReport = latestQcReportOf(t);
+    const safeFactory = canViewSuppliers ? t.factory : '已隐藏';
     return {
       source: { id: 'qcTasks:' + t.id, label: t.code, view: 'qc-workbench', entityId: t.id },
       scope: 'qc:read',
-      matchKeys: [t.code, t.factory, t.assignee, oc].filter(Boolean) as string[],
+      matchKeys: [t.code, ...(canViewSuppliers ? [t.factory] : []), t.assignee, oc].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
       data: {
-        qcTask: t.code, kind: t.kind, domain: t.domain, factory: t.factory, location: t.location,
+        qcTask: t.code, kind: t.kind, domain: t.domain, factory: safeFactory, location: t.location,
         due: t.due, assignee: t.assignee, state: t.state, reportCount: t.reportIds?.length ?? 0,
         ...(latestReport
           ? {
@@ -3033,10 +3039,10 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
             view: 'payment-vouchers',
             label: () => b.code,
             matchesKeyExact: target =>
-              exactKey(b.code, target) || exactKey(b.invoiceNo, target) || exactKey(b.supplier, target)
+              exactKey(b.code, target) || exactKey(b.invoiceNo, target) || (canViewSuppliers && exactKey(b.supplier, target))
               || exactAnyOrder(b.lines, l => purchaseOrderCodeOf(l.purchaseId), target),
             matchesMessage: () =>
-              hitKey(b.code) || hitKey(b.invoiceNo) || hitKey(b.supplier)
+              hitKey(b.code) || hitKey(b.invoiceNo) || (canViewSuppliers && hitKey(b.supplier))
               || hitAnyLineOrder(b.lines, l => purchaseOrderCodeOf(l.purchaseId)),
             matchesOrderCodes: codes => anyOrderCodeInSet(b.lines, l => purchaseOrderCodeOf(l.purchaseId), codes),
             build: () => buildPayableBillFact(b),
@@ -3048,8 +3054,8 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
             id: 'paymentRequests:' + r.id,
             view: 'payment-vouchers',
             label: () => r.code,
-            matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.supplier, target),
-            matchesMessage: () => hitKey(r.code) || hitKey(r.supplier),
+            matchesKeyExact: target => exactKey(r.code, target) || (canViewSuppliers && exactKey(r.supplier, target)),
+            matchesMessage: () => hitKey(r.code) || (canViewSuppliers && hitKey(r.supplier)),
             matchesOrderCodes: () => false,
             build: () => buildPaymentRequestFact(r),
           });
@@ -3150,8 +3156,8 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           id: 'purchases:' + p.id,
           view: 'procurement',
           label: () => p.code,
-          matchesKeyExact: target => exactKey(p.code, target) || exactKey(orderCodeOf(p.orderId), target) || exactKey(p.supplier, target),
-          matchesMessage: () => hitKey(p.code) || hitKey(orderCodeOf(p.orderId)) || hitKey(p.supplier),
+          matchesKeyExact: target => exactKey(p.code, target) || exactKey(orderCodeOf(p.orderId), target) || (canViewSuppliers && exactKey(p.supplier, target)),
+          matchesMessage: () => hitKey(p.code) || hitKey(orderCodeOf(p.orderId)) || (canViewSuppliers && hitKey(p.supplier)),
           matchesOrderCodes: codes => {
             const oc = orderCodeOf(p.orderId);
             return Boolean(oc && codes.has(oc));
@@ -3169,9 +3175,9 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           view: 'production-board',
           label: () => p.code,
           matchesKeyExact: target =>
-            exactKey(p.code, target) || exactKey(p.name, target) || exactKey(p.order || orderCodeOf(p.orderId), target) || exactKey(p.factory, target),
+            exactKey(p.code, target) || exactKey(p.name, target) || exactKey(p.order || orderCodeOf(p.orderId), target) || (canViewSuppliers && exactKey(p.factory, target)),
           matchesMessage: () =>
-            hitKey(p.code) || hitKey(p.name) || hitKey(p.order || orderCodeOf(p.orderId)) || hitKey(p.factory)
+            hitKey(p.code) || hitKey(p.name) || hitKey(p.order || orderCodeOf(p.orderId)) || (canViewSuppliers && hitKey(p.factory))
             || (asksHold && Boolean(productionFactOf(p.id)?.hold)),
           matchesOrderCodes: codes => {
             const oc = p.order || orderCodeOf(p.orderId);
@@ -3220,9 +3226,9 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
             label: () => `${p.sku} ${p.name}`.trim(),
             matchesKeyExact: target =>
               exactKey(p.sku, target) || exactKey(p.name, target) || exactKey(p.nameEn, target)
-              || exactKey(p.supplierCode, target) || exactKey(p.composition, target),
+              || (canViewSuppliers && exactKey(p.supplierCode, target)) || exactKey(p.composition, target),
             matchesMessage: () =>
-              hitKey(p.sku) || hitKey(p.name) || hitKey(p.nameEn) || hitKey(p.supplierCode) || hitKey(p.composition),
+              hitKey(p.sku) || hitKey(p.name) || hitKey(p.nameEn) || (canViewSuppliers && hitKey(p.supplierCode)) || hitKey(p.composition),
             matchesOrderCodes: () => false,
             build: () => buildProductFact(p),
           });
@@ -3300,8 +3306,8 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           id: 'qcTasks:' + t.id,
           view: 'qc-workbench',
           label: () => t.code,
-          matchesKeyExact: target => exactKey(t.code, target) || exactKey(t.factory, target) || exactKey(t.assignee, target) || exactKey(orderCodeOf(orderId), target),
-          matchesMessage: () => hitKey(t.code) || hitKey(t.factory) || hitKey(t.assignee) || hitKey(orderCodeOf(orderId)),
+          matchesKeyExact: target => exactKey(t.code, target) || (canViewSuppliers && exactKey(t.factory, target)) || exactKey(t.assignee, target) || exactKey(orderCodeOf(orderId), target),
+          matchesMessage: () => hitKey(t.code) || (canViewSuppliers && hitKey(t.factory)) || hitKey(t.assignee) || hitKey(orderCodeOf(orderId)),
           matchesOrderCodes: codes => {
             const oc = orderCodeOf(orderId);
             return Boolean(oc && codes.has(oc));

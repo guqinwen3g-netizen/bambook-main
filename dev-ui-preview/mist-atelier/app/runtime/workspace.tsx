@@ -31,6 +31,8 @@ export interface MistWorkspaceContext {
   agentTaskNotices?:AgentTaskNotices;
   dailyBrief?:DailyBriefController;
   state: MistState | null; workspace: MistWorkspaceEnvelope | null; workspaces: Array<{ id: string; name: string; shared?: boolean }>;
+  /** 同步读取当前已落定的最新公司版本号（供同微任务内 uploadFile 后紧接发命令时读取，避免被 React 异步批处理延迟）。 */
+  getLiveRevision?: () => number | undefined;
   loading: boolean; saving: boolean; error: string; pending: Pending | null;
   /** A live dialog has shown this exact confirmed failure; pending results keep their shell notice. */
   dismissError?: (message: string) => void;
@@ -1178,12 +1180,17 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     rejection.current = '';
     setError(previous => previous === message ? '' : previous);
   }, [authority.key, authority.userId, authority.status, boundEpoch]);
+  const getLiveRevision = React.useCallback(
+    () => (live.current.key === authority.key && scopeEpoch.current === boundEpoch ? snapshot.current?.revision : undefined),
+    [authority.key, boundEpoch],
+  );
   const contextValue = React.useMemo<MistWorkspaceContext>(() => ({
     dismissRejection,
     agentTaskNotices,
     dailyBrief,
     state: visible?.state ?? null,
     workspace: visible,
+    getLiveRevision,
     workspaces: scopeIsCurrent ? workspaces : [],
     archivedWorkspaces: scopeIsCurrent ? archivedWorkspaces : [],
     refreshArchived,
@@ -1215,7 +1222,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     switchWorkspace,
     createWorkspace,
   }), [
-    dismissRejection, agentTaskNotices, dailyBrief, visible, scopeIsCurrent, workspaces, archivedWorkspaces,
+    dismissRejection, agentTaskNotices, dailyBrief, visible, getLiveRevision, scopeIsCurrent, workspaces, archivedWorkspaces,
     refreshArchived, archiveWorkspace, restoreWorkspace, changeMember, mail, closeMailReview,
     discardPending, loading, session.status, session.user?.id, error, saving, pending,
     pendingCreate, commandRecovery, run, dismissError, uploadFile, downloadFile,

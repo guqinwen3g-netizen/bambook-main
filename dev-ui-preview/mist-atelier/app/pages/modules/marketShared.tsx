@@ -109,9 +109,10 @@ export function MarketAttachments(props: MarketAttachmentsProps) {
 }
 
 function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: MarketAttachmentsProps) {
+  const rawWs = useMistWorkspace();
   const w = useMarket(), op = useMarketOperation();
   const workspaceScopeKey = JSON.stringify([w.session?.sessionKey ?? '', w.session?.user?.id ?? '', w.workspace?.id ?? '']);
-  const workspaceRevision = validRevision(w.workspace?.revision);
+  const workspaceRevision = validRevision(rawWs.getLiveRevision?.() ?? rawWs.workspace?.revision ?? w.workspace?.revision);
   const rowFileSig = row.fileIds.join('\0');
   const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
   const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
@@ -119,6 +120,7 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const listRevisionRef = React.useRef<number | undefined>(workspaceRevision);
+  const selfUploadStepsRef = React.useRef(0);
   const prevRowFileSigRef = React.useRef(rowFileSig);
   const computeLiveRevision = () => {
     const fromWorkspace = workspaceRevisionRef.current;
@@ -148,6 +150,7 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
       scopeEpochRef.current += 1;
       lastReceiptRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
+      selfUploadStepsRef.current = 0;
     }
     if (workspaceRevision !== undefined && consumedRevisionRef.current !== undefined && workspaceRevision > consumedRevisionRef.current) {
       consumedRevisionRef.current = undefined;
@@ -155,26 +158,46 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
     if (scopeChanged || prevRowFileSigRef.current !== rowFileSig) {
       prevRowFileSigRef.current = rowFileSig;
       listRevisionRef.current = computeLiveRevision();
+      selfUploadStepsRef.current = 0;
     } else if (listRevisionRef.current === undefined) {
       listRevisionRef.current = computeLiveRevision();
+      selfUploadStepsRef.current = 0;
     }
   }, [workspaceScopeKey, workspaceRevision, rowFileSig]);
-  // Uploading advances the workspace, but a replacement list belongs to the render that supplied it.
+  // Uploading advances the workspace, so advance expectedRevision only when the delta equals our own uploads.
   const save = async (fileIds: string[]) => {
     const boundWsScope = activeWorkspaceScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
-    const expectedRevision = validRevision(listRevisionRef.current ?? computeLiveRevision());
-    const receipt = await w.command(
-      { type: 'market.attachment.set', payload: { kind, id: row.id, fileIds } },
-      expectedRevision === undefined ? undefined : { expectedRevision },
-    );
-    if (scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) {
-      noteReceiptRevision(receipt, expectedRevision);
-      listRevisionRef.current = computeLiveRevision();
+    const liveCurrent = () => validRevision(rawWs.getLiveRevision?.() ?? rawWs.workspace?.revision ?? w.workspace?.revision) ?? computeLiveRevision();
+    const baseRevision = validRevision(listRevisionRef.current ?? computeLiveRevision());
+    const liveNow = liveCurrent();
+    const steps = selfUploadStepsRef.current;
+    const expectedRevision = baseRevision !== undefined && steps > 0 && liveNow === baseRevision + steps ? liveNow : baseRevision;
+    try {
+      const receipt = await w.command(
+        { type: 'market.attachment.set', payload: { kind, id: row.id, fileIds } },
+        expectedRevision === undefined ? undefined : { expectedRevision },
+      );
+      if (scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) {
+        selfUploadStepsRef.current = 0;
+        noteReceiptRevision(receipt, expectedRevision);
+        listRevisionRef.current = liveCurrent();
+      }
+      return receipt;
+    } catch (err) {
+      const isConflict = Boolean(err && typeof err === 'object' && ((err as { code?: unknown }).code === 'REVISION_CONFLICT' || (err as { status?: unknown }).status === 409));
+      if (isConflict && scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) {
+        selfUploadStepsRef.current = 0;
+        listRevisionRef.current = liveCurrent();
+      }
+      throw err;
     }
-    return receipt;
   };
-  const upload = useRecordFileUpload(row.fileIds, locked ? undefined : added => save([...new Set([...row.fileIds, ...added])]));
+  const upload = useRecordFileUpload(
+    row.fileIds,
+    locked ? undefined : added => save([...new Set([...row.fileIds, ...added])]),
+    () => { selfUploadStepsRef.current += 1; },
+  );
   const staged = upload.staged.map(file => file.id), ids = [...new Set([...row.fileIds, ...staged])];
   const hasPending = Boolean(w.pending || w.pendingCreate);
   const busy = op.busy || upload.busy || w.saving, canChange = !locked && !busy && !hasPending;

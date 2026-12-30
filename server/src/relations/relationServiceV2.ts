@@ -117,6 +117,7 @@ export type RelationV2Error =
   | 'FORBIDDEN'
   | 'VALIDATION_FAILED'
   | 'NOT_FOUND'
+  | 'CREDIT_FROZEN_OR_REVOKED'
   | 'SEQUENCE_FAILED'
   | 'INTERNAL_ERROR';
 
@@ -171,29 +172,74 @@ export function createRelationServiceV2(prisma: PrismaClient) {
     return { provided: true, value: num };
   }
 
+  async function hasFrozenOrRevokedCreditLimit(db: any, relationId: string): Promise<boolean> {
+    if (typeof db?.creditLimit?.findFirst === 'function') {
+      const blocked = await db.creditLimit.findFirst({
+        where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } },
+        select: { id: true, status: true },
+      });
+      if (!blocked) return false;
+      return !blocked.status || blocked.status === 'Frozen' || blocked.status === 'Revoked';
+    }
+    if (typeof db?.creditLimit?.findMany === 'function') {
+      const rows = await db.creditLimit.findMany({
+        where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } },
+      });
+      return Array.isArray(rows) && rows.some((r: any) => !r?.status || r.status === 'Frozen' || r.status === 'Revoked');
+    }
+    return false;
+  }
+
+  function makeCreditFrozenError(): Error & { code: string; statusCode: number } {
+    const err = new Error('客户信用额度处于冻结或吊销状态，禁止通过客户档案直接改写额度') as Error & { code: string; statusCode: number };
+    err.code = 'CREDIT_FROZEN_OR_REVOKED';
+    err.statusCode = 409;
+    return err;
+  }
+
   async function syncCreditLimitEntity(
     relationId: string,
     newLimit: number,
-    opts: { currency?: string | null },
+    opts: { currency?: string | null; tx?: any; onAfterCommit?: (fn: () => Promise<void>) => void },
     actorId?: string,
   ): Promise<void> {
     if (typeof newLimit !== 'number' || !Number.isFinite(newLimit) || newLimit < 0) {
       logger.error('[RelationV2] credit limit sync rejected invalid limit', { relationId, newLimit });
       throw new Error('信用额度须为非负有限数字');
     }
+    const checkDb = opts.tx || (prisma as any);
+    if (await hasFrozenOrRevokedCreditLimit(checkDb, relationId)) {
+      throw makeCreditFrozenError();
+    }
     const actor = actorId || 'system';
     if (newLimit > 0) {
       const today = todayLocalKey();
-      await crmSvc.setCreditLimit(relationId, {
-        totalLimit: newLimit,
-        currency: opts.currency || 'CNY',
-        validFrom: today,
-        notes: 'synced_from_relation_profile',
-      }, actor);
+      const canUseSameTx = Boolean(opts.tx && typeof opts.tx?.creditLimit?.create === 'function');
+      const setRes = await crmSvc.setCreditLimit(
+        relationId,
+        {
+          totalLimit: newLimit,
+          currency: opts.currency || 'CNY',
+          validFrom: today,
+          notes: 'synced_from_relation_profile',
+        },
+        actor,
+        canUseSameTx ? { tx: opts.tx, onAfterCommit: opts.onAfterCommit } : undefined,
+      );
+      if (setRes && typeof setRes === 'object' && 'ok' in setRes && !(setRes as any).ok) {
+        const errCode = (setRes as any).error?.code;
+        if (errCode === 'CREDIT_FROZEN_OR_REVOKED' || errCode === 'CONFLICT') {
+          throw makeCreditFrozenError();
+        }
+        throw new Error('信用额度同步失败');
+      }
       return;
     }
     const ts = BigInt(Date.now());
-    await (prisma as any).$transaction(async (tx: any) => {
+    const runExpire = async (tx: any) => {
+      if (await hasFrozenOrRevokedCreditLimit(tx, relationId)) {
+        throw makeCreditFrozenError();
+      }
       const activeLimits: any[] = await tx.creditLimit.findMany({
         where: { relationId, status: 'Active', deletedAt: null },
       });
@@ -238,7 +284,14 @@ export function createRelationServiceV2(prisma: PrismaClient) {
           ip: null,
         });
       }
-    });
+    };
+    if (opts.tx) {
+      await runExpire(opts.tx);
+    } else if (typeof (prisma as any).$transaction === 'function') {
+      await (prisma as any).$transaction(runExpire);
+    } else {
+      await runExpire(prisma);
+    }
   }
 
   // ── 行级权限 where 构造（v2.2 DR-042 §5.1 三层视野）──
@@ -573,19 +626,32 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       payload.tier = input.tier || null;
       payload.salesRepIds = Array.isArray((input as any).salesRepIds) ? (input as any).salesRepIds : (ownerId ? [ownerId] : []);
 
-      const rel = await (prisma as any).relation.create({
-        data: payload,
-      });
-
-      // 主联系人独占（联系人统一）：新建/更新联系人为 primary 时清除同组织其他 primary
-      if (!rel.isOrganization && rel.isPrimary && rel.parentId) {
-        await enforcePrimaryExclusivity(prisma, rel.parentId, rel.id);
+      const createAfterCommit: Array<() => Promise<void>> = [];
+      let rel: any;
+      if (parsedCreateCreditLimit.provided && parsedCreateCreditLimit.value > 0 && typeof (prisma as any).$transaction === 'function') {
+        rel = await (prisma as any).$transaction(async (tx: any) => {
+          const createdRel = await tx.relation.create({ data: payload });
+          if (!createdRel.isOrganization && createdRel.isPrimary && createdRel.parentId) {
+            await enforcePrimaryExclusivity(tx, createdRel.parentId, createdRel.id);
+          }
+          await syncCreditLimitEntity(
+            createdRel.id,
+            parsedCreateCreditLimit.value,
+            { currency: (payload as any).currency, tx, onAfterCommit: fn => createAfterCommit.push(fn) },
+            actor.userId,
+          );
+          return createdRel;
+        });
+      } else {
+        rel = await (prisma as any).relation.create({ data: payload });
+        if (!rel.isOrganization && rel.isPrimary && rel.parentId) {
+          await enforcePrimaryExclusivity(prisma, rel.parentId, rel.id);
+        }
+        if (parsedCreateCreditLimit.provided && parsedCreateCreditLimit.value > 0) {
+          await syncCreditLimitEntity(rel.id, parsedCreateCreditLimit.value, { currency: (payload as any).currency }, actor.userId);
+        }
       }
-
-      // 信用额度单一真源联动：新建档案直接填了额度 → 同步建 CRM CreditLimit 实体
-      if (parsedCreateCreditLimit.provided && parsedCreateCreditLimit.value > 0) {
-        await syncCreditLimitEntity(rel.id, parsedCreateCreditLimit.value, { currency: (payload as any).currency }, actor.userId);
-      }
+      for (const fn of createAfterCommit) await fn();
 
       logger.info('[RelationV2] created', { id: rel.id, code, category, stage, ownerId });
       // 可审计性红线（2026-09-06 Kevin 验收发现）：v2 建档此前不写 AuditLog，
@@ -645,6 +711,22 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         return { ok: false, error: { code: 'VALIDATION_FAILED', message: parsedUpdateCreditLimit.error } };
       }
 
+      const hasCreditLimitChange = parsedUpdateCreditLimit.provided && (() => {
+        const rawOld = (existing as any).creditLimit;
+        const oldLimit = rawOld === null || rawOld === undefined ? 0 : Number(rawOld);
+        return !Number.isFinite(oldLimit) || parsedUpdateCreditLimit.value !== oldLimit;
+      })();
+
+      if (hasCreditLimitChange && await hasFrozenOrRevokedCreditLimit(prisma, id)) {
+        return {
+          ok: false,
+          error: {
+            code: 'CREDIT_FROZEN_OR_REVOKED',
+            message: '客户信用额度处于冻结或吊销状态，禁止通过客户档案直接改写额度',
+          },
+        };
+      }
+
       // 复用现有 toRelationUpdatePayload + 叠加新字段
       const payload = toRelationUpdatePayload(input);
       if (parsedUpdateCreditLimit.provided) {
@@ -674,22 +756,39 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         }
       }
 
-      const updated = await (prisma as any).relation.update({ where: { id }, data: payload });
-
-      // 主联系人独占（联系人统一）：更新联系人为 primary 时清除同组织其他 primary
-      if (!(updated as any).isOrganization && (updated as any).isPrimary && (updated as any).parentId) {
-        await enforcePrimaryExclusivity(prisma, (updated as any).parentId, id);
-      }
-
-      // 信用额度单一真源联动：档案 creditLimit 数值变化 → 同步 CRM CreditLimit 实体（严禁坏输入过期生效额度）
-      if (parsedUpdateCreditLimit.provided) {
+      const effectiveCurrency = (input as any).currency ?? (existing as any).currency ?? 'CNY';
+      const updateAfterCommit: Array<() => Promise<void>> = [];
+      let updated: any;
+      if (hasCreditLimitChange && parsedUpdateCreditLimit.provided && typeof (prisma as any).$transaction === 'function') {
         const newLimit = parsedUpdateCreditLimit.value;
-        const rawOld = (existing as any).creditLimit;
-        const oldLimit = rawOld === null || rawOld === undefined ? 0 : Number(rawOld);
-        if (!Number.isFinite(oldLimit) || newLimit !== oldLimit) {
-          await syncCreditLimitEntity(id, newLimit, { currency: (input as any).currency }, actor.userId);
+        updated = await (prisma as any).$transaction(async (tx: any) => {
+          if (await hasFrozenOrRevokedCreditLimit(tx, id)) {
+            throw makeCreditFrozenError();
+          }
+          const updRow = await tx.relation.update({ where: { id }, data: payload });
+          if (!(updRow as any).isOrganization && (updRow as any).isPrimary && (updRow as any).parentId) {
+            await enforcePrimaryExclusivity(tx, (updRow as any).parentId, id);
+          }
+          await syncCreditLimitEntity(
+            id,
+            newLimit,
+            { currency: effectiveCurrency, tx, onAfterCommit: fn => updateAfterCommit.push(fn) },
+            actor.userId,
+          );
+          return updRow;
+        });
+      } else {
+        updated = await (prisma as any).relation.update({ where: { id }, data: payload });
+        // 主联系人独占（联系人统一）：更新联系人为 primary 时清除同组织其他 primary
+        if (!(updated as any).isOrganization && (updated as any).isPrimary && (updated as any).parentId) {
+          await enforcePrimaryExclusivity(prisma, (updated as any).parentId, id);
+        }
+        // 信用额度单一真源联动：档案 creditLimit 数值变化 → 同步 CRM CreditLimit 实体（严禁坏输入过期生效额度）
+        if (hasCreditLimitChange && parsedUpdateCreditLimit.provided) {
+          await syncCreditLimitEntity(id, parsedUpdateCreditLimit.value, { currency: effectiveCurrency }, actor.userId);
         }
       }
+      for (const fn of updateAfterCommit) await fn();
 
       logger.info('[RelationV2] updated', { id, stage: input.stage, tier: input.tier });
       // 常规更新审计（对齐 v1 update_relation 范式；敏感度变更另有独立 relation_sensitivity_change 记录）
@@ -707,6 +806,9 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       }).catch(() => undefined);
       return { ok: true, data: serializeRelation(updated) };
     } catch (e: any) {
+      if (e?.code === 'CREDIT_FROZEN_OR_REVOKED') {
+        return { ok: false, error: { code: 'CREDIT_FROZEN_OR_REVOKED', message: '客户信用额度处于冻结或吊销状态，禁止通过客户档案直接改写额度' } };
+      }
       logger.error('[RelationV2] update failed', { id, error: e?.message });
       return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
     }

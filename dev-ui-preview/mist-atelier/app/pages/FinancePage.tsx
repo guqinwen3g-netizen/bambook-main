@@ -1,4 +1,5 @@
 import { View } from '../../../../types';
+import { activeCustomers } from '../runtime/activeCustomers';
 import { interfaceLocale, uiText, ui } from '../../../../services/interfaceLanguage';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { MistPresentedErrorContext, usePendingRecoveryClaim, usePageFailure } from '../runtime/errorPresentation';
@@ -671,12 +672,27 @@ export function FinancePage() {
       if(alive.current&&scopeEpochRef.current===boundEpoch&&activeScope.current===bound)setWorking(false);
     }
   };
+  const manageableCustomerIds = workspace.workspace?.access?.manageableCustomerIds;
+  const isRowScoped = Array.isArray(manageableCustomerIds);
+  const allowedCustomerIds = React.useMemo(() => {
+    if (!Array.isArray(manageableCustomerIds)) return null;
+    const ids = new Set(manageableCustomerIds);
+    for (const o of state?.crm?.opportunities ?? []) if (o.customerId) ids.add(o.customerId);
+    for (const o of state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
+    for (const q of state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
+    return ids;
+  }, [manageableCustomerIds, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
+  const hasSameCurrencyFundingOrder = (customerId: string, currency?: string) =>
+    Boolean(currency && (state?.orders ?? []).some(o => o.customerId === customerId && o.currency === currency));
   const openFunding=(source:MistReceipt,assignment?:OrderFundingAssignment,release=false)=>{
     captureDialogRevision('funding');
     const order=state?.orders.find(o=>o.id===(assignment?.orderId||sourceOrderId)&&o.currency===source.currency);
     const assigned=fundingRows.filter(row=>row.receiptId===source.id&&row.state==='active').reduce((sum,row)=>sum+(exactSignedMinor(row.amount)??0),0);
     const sourceMinor=exactSignedMinor(source.amount);
-    const nextFunding={customerId:assignment?.customerId||order?.customerId||state?.customers.find(c=>c.name.trim().toLocaleLowerCase()===source.payer.trim().toLocaleLowerCase())?.id||'',orderId:assignment?.orderId||order?.id||'',amount:String(assignment?.amount??(sourceMinor===null?0:Math.max(0,(sourceMinor-assigned)/100))),note:''};
+    const autoCustomers=activeCustomers(state,assignment?.customerId||order?.customerId).filter(c=>(!allowedCustomerIds||allowedCustomerIds.has(c.id))&&(!isRowScoped||hasSameCurrencyFundingOrder(c.id,source.currency)));
+    const initialCustomerId=assignment?.customerId||order?.customerId||autoCustomers.find(c=>c.name.trim().toLocaleLowerCase()===source.payer.trim().toLocaleLowerCase())?.id||'';
+    const initialOrderId=assignment?.orderId||order?.id||(isRowScoped&&initialCustomerId?(state?.orders??[]).find(o=>o.customerId===initialCustomerId&&o.currency===source.currency)?.id||'':'');
+    const nextFunding={customerId:initialCustomerId,orderId:initialOrderId,amount:String(assignment?.amount??(sourceMinor===null?0:Math.max(0,(sourceMinor-assigned)/100))),note:''};
     setFunding(nextFunding);
     setFundingInitialSnapshot(stableJson(nextFunding));
     fundingUnsaved.restore();
@@ -849,10 +865,11 @@ export function FinancePage() {
       if(fundingDialog.release){void execute({type:'funding.release',payload:{id:fundingDialog.id!,note:funding.note}},()=>{setFundingDialog(null);setFundingInitialSnapshot(null);toast('资金归属已释放，原到账和核销事实保留');},{ dirty: fundingDirty, release: fundingUnsaved.release, restore: fundingUnsaved.restore },'funding');return;}
       const fundingAmount = parsePositiveMoney(funding.amount);
       if(!funding.customerId||fundingAmount===null)return setFailure('请选择归属客户并填写大于零、最多两位小数的归属金额。');
+      if(isRowScoped&&!funding.orderId)return setFailure('请选择订单');
       void execute({type:'funding.assign',payload:{id:fundingDialog.id,receiptId:fundingDialog.receiptId,customerId:funding.customerId,orderId:funding.orderId||null,amount:fundingAmount,note:funding.note.trim()}},()=>{setFundingDialog(null);setFundingInitialSnapshot(null);toast('资金归属已保存，尚未核销发票');},{ dirty: fundingDirty, release: fundingUnsaved.release, restore: fundingUnsaved.restore },'funding');
     }}>{uiText(fundingDialog?.release ? "确认释放" : "保存资金归属")}</Button></>}>
       {fundingDialog&&<>{failure&&<Banner tone="bad" title={uiText("资金归属尚未保存")}>{renderFailure()}</Banner>}
-      <fieldset className="mist-form-lock" disabled={busy}><FormGrid>{!fundingDialog.release&&<><Field label={uiText("归属客户")} required><Select aria-label={uiText("归属客户")} disabled={busy} value={funding.customerId} options={[{value:'',label:'请选择客户'},...(state?.customers??[]).map(c=>({value:c.id,label:c.name,preserveLabel:true}))]} onChange={e=>setFunding({...funding,customerId:e.target.value,orderId:''})}/></Field><Field label={uiText("归属订单")}><Select aria-label={uiText("归属订单")} disabled={busy} value={funding.orderId} options={[{value:'',label:'暂不归属订单 · 客户余额'},...(state?.orders??[]).filter(o=>o.customerId===funding.customerId&&o.currency===fundingReceipt?.currency).map(o=>({value:o.id,label:o.code,preserveLabel:true}))]} onChange={e=>setFunding({...funding,orderId:e.target.value})}/></Field><Field label={uiText("归属金额")} required><TextInput aria-label={uiText("归属金额")} disabled={busy} type="number" min="0.01" step="0.01" value={funding.amount} onChange={e=>setFunding({...funding,amount:e.target.value})}/></Field></>}<Field label={uiText("资金归属依据")} required full><TextInput aria-label={uiText("资金归属依据")} disabled={busy} value={funding.note} onChange={e=>setFunding({...funding,note:e.target.value})}/></Field></FormGrid></fieldset></>}
+      <fieldset className="mist-form-lock" disabled={busy}><FormGrid>{!fundingDialog.release&&<><Field label={uiText("归属客户")} required><Select aria-label={uiText("归属客户")} disabled={busy} value={funding.customerId} options={[{value:'',label:'请选择客户'},...activeCustomers(state,funding.customerId).filter(c=>c.id===funding.customerId||((!allowedCustomerIds||allowedCustomerIds.has(c.id))&&(!isRowScoped||hasSameCurrencyFundingOrder(c.id,fundingReceipt?.currency)))).map(c=>({value:c.id,label:c.name,preserveLabel:true}))]} onChange={e=>{const nextCustomerId=e.target.value;const nextOrderId=isRowScoped&&nextCustomerId?(state?.orders??[]).find(o=>o.customerId===nextCustomerId&&o.currency===fundingReceipt?.currency)?.id||'':'';setFunding({...funding,customerId:nextCustomerId,orderId:nextOrderId});}}/></Field><Field label={uiText("归属订单")} required={isRowScoped}><Select aria-label={uiText("归属订单")} disabled={busy} value={funding.orderId} options={[{value:'',label:isRowScoped?'选择订单':'暂不归属订单 · 客户余额'},...(state?.orders??[]).filter(o=>o.customerId===funding.customerId&&o.currency===fundingReceipt?.currency).map(o=>({value:o.id,label:o.code,preserveLabel:true}))]} onChange={e=>setFunding({...funding,orderId:e.target.value})}/></Field><Field label={uiText("归属金额")} required><TextInput aria-label={uiText("归属金额")} disabled={busy} type="number" min="0.01" step="0.01" value={funding.amount} onChange={e=>setFunding({...funding,amount:e.target.value})}/></Field></>}<Field label={uiText("资金归属依据")} required full><TextInput aria-label={uiText("资金归属依据")} disabled={busy} value={funding.note} onChange={e=>setFunding({...funding,note:e.target.value})}/></Field></FormGrid></fieldset></>}
     </Dialog>
     {fxSettle && state && <FxDialog state={state} draft={fxSettle.draft} initialLinks={fxSettle.links} onClose={() => { setFailure(''); setFxSettle(null); }} />}
     {multiReceipt&&<FinanceMultiAllocate key={multiReceipt.id} receipt={multiReceipt} invoices={customerInvoices} state={state} busy={busy} inFlight={inFlight} canFund={canFund} failure={failure} onClearFailure={()=>setFailure('')} onClose={()=>{clearDialogRevision('multi');setMultiReceiptId(null);setFailure('');}} onSubmit={command=>execute(command,result=>{setMultiReceiptId(null);setFailure('');const applied=typeof result.applied==='number'&&Number.isFinite(result.applied)?result.applied:0;toast(ui`已核销 ${applied} 张发票`);},undefined,'multi')}/>}

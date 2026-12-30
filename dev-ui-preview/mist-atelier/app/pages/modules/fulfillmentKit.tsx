@@ -119,10 +119,32 @@ export function shipmentReturnTarget(state:MistState|null,shipment:FulfillmentSh
     const order=state?.orders.find(order=>orderIds.size===1&&orderIds.has(order.id)&&order.customerId===shipment.customerId);
     return order?{section:'order:'+order.id,customerId:order.customerId,detail:'full' as const}:{customerId:shipment.customerId,detail:'full' as const};
 }
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+const isRevisionConflict = (err: unknown): boolean =>
+  Boolean(err && typeof err === 'object' && ((err as { code?: unknown }).code === 'REVISION_CONFLICT' || (err as { status?: unknown }).status === 409));
+type RecordUploadStepState = { workspaceId: string; baseRevision: number | undefined; steps: number };
+let activeRecordUploadFrame: RecordUploadStepState | null = null;
+const recordUploadStepByWs = new Map<string, RecordUploadStepState>();
+function getTrackedRecordUpload(workspaceId: string): RecordUploadStepState | undefined {
+  if (activeRecordUploadFrame && activeRecordUploadFrame.workspaceId === workspaceId) {
+    return activeRecordUploadFrame;
+  }
+  return recordUploadStepByWs.get(workspaceId);
+}
+function setTrackedRecordUpload(workspaceId: string, state: { baseRevision: number | undefined; steps: number }): void {
+  recordUploadStepByWs.set(workspaceId, { workspaceId, ...state });
+}
+function clearTrackedRecordUpload(workspaceId: string): void {
+  if (activeRecordUploadFrame?.workspaceId === workspaceId) activeRecordUploadFrame = null;
+  recordUploadStepByWs.delete(workspaceId);
+}
+
 export type RecordAttachmentRun = (command:MistCommand,options?:{expectedRevision?:number})=>Promise<unknown>;
 /** Merge only this upload's IDs into the same committed source snapshot used for the write. */
 export function useRecordAttachment(execute?:RecordAttachmentRun){
   const workspace=useMistWorkspace(),scope=useRouteScope();
+  const workspaceId = workspace.workspace?.id ?? '';
   const source=React.useRef({state:workspace.state,revision:workspace.workspace?.revision});
   React.useLayoutEffect(()=>{source.current={state:workspace.state,revision:workspace.workspace?.revision};},[workspace.state,workspace.workspace?.revision]);
   return async function attach<T extends {fileIds?:string[]}>(resolve:(state:MistState)=>T|undefined,command:(record:T,fileIds:string[],state:MistState)=>MistCommand,addedIds:string[]){
@@ -135,15 +157,33 @@ export function useRecordAttachment(execute?:RecordAttachmentRun){
     const added=[...new Set(addedIds)].filter(id=>!record.fileIds?.includes(id));
     if(!added.length)return;
     const fileIds=[...new Set([...(record.fileIds||[]),...added])];
-    return (execute||workspace.run)(command(record,fileIds,checked.state),{expectedRevision:checked.revision});
+    const tracked = getTrackedRecordUpload(workspaceId);
+    const baseRev = validRevision(tracked?.baseRevision ?? checked.revision);
+    const liveRev = validRevision(workspace.getLiveRevision?.() ?? workspace.workspace?.revision);
+    const expectedRevision =
+      baseRev !== undefined && tracked && tracked.steps > 0 && liveRev === baseRev + tracked.steps
+        ? liveRev
+        : (baseRev ?? checked.revision);
+    try {
+      const res = await (execute||workspace.run)(command(record,fileIds,checked.state),{expectedRevision});
+      const postRev = validRevision((res as { revision?: unknown } | undefined)?.revision) ?? validRevision(workspace.getLiveRevision?.() ?? workspace.workspace?.revision);
+      if (postRev !== undefined) source.current = { state: source.current.state, revision: postRev };
+      return res;
+    } catch (err) {
+      if (isRevisionConflict(err)) {
+        const refreshed = validRevision(workspace.getLiveRevision?.() ?? workspace.workspace?.revision);
+        if (refreshed !== undefined) source.current = { state: workspace.state ?? source.current.state, revision: refreshed };
+      }
+      throw err;
+    }
   };
 }
 
 const UPLOADING_WAIT_MSG = '正在上传附件，请稍候再试';
 
 /** Recover only uploads initiated on the current record. A confirmed association clears its draft. */
-export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])=>Promise<unknown>) {
-  const { workspace, uploadFile, recover, pending, saving } = useMistWorkspace();
+export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])=>Promise<unknown>, onUploaded?: () => void) {
+  const { workspace, uploadFile, recover, pending, saving, getLiveRevision } = useMistWorkspace();
   const workspaceId = workspace?.id ?? '';
   const scope=useRouteScope();
   const [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false), [staged, setStaged] = useRouteDraft<MistFile[]>([]);
@@ -155,22 +195,29 @@ export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])
   const busyRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const opEpochRef = React.useRef(0);
+  const baseRevisionRef = React.useRef<number | undefined>(undefined);
+  const selfUploadStepsRef = React.useRef(0);
+  const readLiveRevision = () => validRevision(getLiveRevision?.() ?? workspace?.revision);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       opEpochRef.current += 1;
       busyRef.current = false;
+      clearTrackedRecordUpload(workspaceIdRef.current);
     };
   }, []);
   React.useEffect(() => {
     const prev = prevScopeRef.current;
     if (prev.workspaceId === workspaceId && prev.version === scope.version) return;
+    clearTrackedRecordUpload(prev.workspaceId);
     const isColdHydrate = prev.workspaceId === '' && workspaceId !== '' && prev.version === scope.version;
     prevScopeRef.current = { workspaceId, version: scope.version };
     if (isColdHydrate) return;
     opEpochRef.current += 1;
     busyRef.current = false;
+    baseRevisionRef.current = undefined;
+    selfUploadStepsRef.current = 0;
     setBusy(false);
     setStaged([]);
     setFailure('');
@@ -188,8 +235,31 @@ export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])
     if (!isOpCurrent(epoch, startWorkspaceId)) throw new Error('页面目标已变更，请重新打开后关联附件');
     setStaged(added);
     if (!onAttach) throw new Error('当前记录不能关联附件，请重新打开后核对');
-    await onAttach([...new Set(added.map(f => f.id))]);
-    if (isOpCurrent(epoch, startWorkspaceId)) setStaged([]);
+    const frame: RecordUploadStepState = { workspaceId: startWorkspaceId, baseRevision: baseRevisionRef.current, steps: selfUploadStepsRef.current };
+    setTrackedRecordUpload(startWorkspaceId, frame);
+    activeRecordUploadFrame = frame;
+    let attachPromise: Promise<unknown>;
+    try {
+      attachPromise = onAttach([...new Set(added.map(f => f.id))]);
+    } finally {
+      if (activeRecordUploadFrame === frame) activeRecordUploadFrame = null;
+    }
+    try {
+      await attachPromise;
+      if (isOpCurrent(epoch, startWorkspaceId)) {
+        selfUploadStepsRef.current = 0;
+        baseRevisionRef.current = readLiveRevision();
+        clearTrackedRecordUpload(startWorkspaceId);
+        setStaged([]);
+      }
+    } catch (err) {
+      if (isRevisionConflict(err) && isOpCurrent(epoch, startWorkspaceId)) {
+        selfUploadStepsRef.current = 0;
+        baseRevisionRef.current = readLiveRevision();
+        clearTrackedRecordUpload(startWorkspaceId);
+      }
+      throw err;
+    }
   };
   const add = async (files: File[]) => {
     if (busyRef.current) {
@@ -198,6 +268,9 @@ export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])
     }
     const epoch = opEpochRef.current;
     const startWorkspaceId = workspaceId;
+    if (selfUploadStepsRef.current === 0) {
+      baseRevisionRef.current = readLiveRevision();
+    }
     busyRef.current = true;
     setBusy(true); setFailure('');
     const added = [...staged];
@@ -205,6 +278,12 @@ export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])
       for (const file of files) {
         const uploaded = await uploadFile(file);
         if (!isOpCurrent(epoch, startWorkspaceId)) return;
+        selfUploadStepsRef.current += 1;
+        setTrackedRecordUpload(startWorkspaceId, {
+          baseRevision: baseRevisionRef.current,
+          steps: selfUploadStepsRef.current,
+        });
+        onUploaded?.();
         added.push(uploaded);
         setStaged([...added]);
       }
@@ -213,7 +292,8 @@ export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])
       if (isOpCurrent(epoch, startWorkspaceId)) setFailure(current => current === UPLOADING_WAIT_MSG ? '' : current);
     } catch (e) {
       if (isOpCurrent(epoch, startWorkspaceId)) {
-        setFailure(e instanceof Error ? e.message : '附件保存失败'); setLost(current => current || 'pending');
+        setFailure(e instanceof Error ? e.message : '附件保存失败');
+        if (!isRevisionConflict(e)) setLost(current => current || 'pending');
       }
     } finally {
       if (opEpochRef.current === epoch) {
@@ -231,6 +311,9 @@ export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])
     }
     const epoch = opEpochRef.current;
     const startWorkspaceId = workspaceId;
+    if (selfUploadStepsRef.current === 0) {
+      baseRevisionRef.current = readLiveRevision();
+    }
     busyRef.current = true;
     setBusy(true); setFailure('');
     try {
@@ -238,6 +321,12 @@ export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])
       if (!isOpCurrent(epoch, startWorkspaceId)) return;
       setLost('');
       if(typeof id!=='string'||!id)throw new Error('附件回执缺少文件，请核对原上传');
+      selfUploadStepsRef.current += 1;
+      setTrackedRecordUpload(startWorkspaceId, {
+        baseRevision: baseRevisionRef.current,
+        steps: selfUploadStepsRef.current,
+      });
+      onUploaded?.();
       await attach([...staged, { id } as MistFile], epoch, startWorkspaceId);
       if (isOpCurrent(epoch, startWorkspaceId)) setFailure(current => current === UPLOADING_WAIT_MSG ? '' : current);
     } catch (e) {
@@ -251,7 +340,7 @@ export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])
       }
     }
   };
-  const clearStaged=()=>{setStaged([]);setFailure('');};
+  const clearStaged=()=>{selfUploadStepsRef.current=0;baseRevisionRef.current=readLiveRevision();clearTrackedRecordUpload(workspaceId);setStaged([]);setFailure('');};
   return { failure, setFailure, busy, staged, owned, add, verify, clearStaged };
 }
 

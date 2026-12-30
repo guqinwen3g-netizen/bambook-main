@@ -18,11 +18,19 @@ import { RecordDisclosure } from './pageKit';
 import { useRouteDraft } from './useRouteDraft';
 import { downloadModuleCsv, ModuleEditorDialog, ModuleEditorPage, ModuleWorkbench, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { useMistWorkspace } from '../../runtime/workspace';
 import { platformField, platformLabel, platformMoney, platformNum, PlatformSourceFiles, PlatformSourceOrder, platformStatus, platformStr, platformToday, usePlatform } from './platformShared';
 
 function ClaimFactFiles({ claim }: { claim: PlatformClaim }) {
   const locale = useInterfaceLanguage();
+  const rawWs = useMistWorkspace();
   const w = usePlatform(), toast = useToast(), key = 'bambook.mist.claim-files:' + w.session.user?.id + ':' + w.workspace?.id + ':' + claim.id, pageScope = JSON.stringify(w.route);
+  const readLiveRevision = () => validRevision(rawWs.getLiveRevision?.() ?? rawWs.workspace?.revision ?? w.workspace?.revision);
+  const workspaceRevision = readLiveRevision();
+  const liveRevisionRef = React.useRef<number | undefined>(workspaceRevision);
+  liveRevisionRef.current = workspaceRevision;
+  const baseRevisionRef = React.useRef<number | undefined>(workspaceRevision);
+  const selfUploadStepsRef = React.useRef(0);
   const [staged, setStaged] = React.useState<string[]>([]), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false);
   const alive = React.useRef(true), lock = React.useRef(false), runId = React.useRef(0), stagedRef = React.useRef<string[]>([]), currentKey = React.useRef(key); currentKey.current = key;
   const tenantRef = React.useRef(`${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`);
@@ -37,8 +45,8 @@ function ClaimFactFiles({ claim }: { claim: PlatformClaim }) {
     if (!alive.current || currentKey.current !== key) return;
     persistToStorage(key, ids, true);
   };
-  React.useEffect(() => { runId.current += 1; setError(''); let ids: string[] = []; try { const raw = localStorage.getItem(key); if (raw) { const saved = JSON.parse(raw); if (!Array.isArray(saved) || saved.some(id => typeof id !== 'string' || !id)) throw new Error(); ids = [...new Set(saved)].filter(id => !claim.fileIds.includes(id)); } } catch { setError('附件关联恢复记录无法读取，请核对公司文件'); } stagedRef.current = ids; setStaged(ids); setBusy(false); lock.current = false; }, [key, pageScope]);
-  React.useEffect(() => { const remaining = stagedRef.current.filter(id => !claim.fileIds.includes(id)); if (remaining.length !== stagedRef.current.length) remember(remaining); }, [key, claim.fileIds.join('|')]);
+  React.useEffect(() => { runId.current += 1; setError(''); let ids: string[] = []; try { const raw = localStorage.getItem(key); if (raw) { const saved = JSON.parse(raw); if (!Array.isArray(saved) || saved.some(id => typeof id !== 'string' || !id)) throw new Error(); ids = [...new Set(saved)].filter(id => !claim.fileIds.includes(id)); } } catch { setError('附件关联恢复记录无法读取，请核对公司文件'); } stagedRef.current = ids; setStaged(ids); baseRevisionRef.current = liveRevisionRef.current; selfUploadStepsRef.current = 0; setBusy(false); lock.current = false; }, [key, pageScope]);
+  React.useEffect(() => { const remaining = stagedRef.current.filter(id => !claim.fileIds.includes(id)); if (remaining.length !== stagedRef.current.length) { remember(remaining); if (!remaining.length) { baseRevisionRef.current = liveRevisionRef.current; selfUploadStepsRef.current = 0; } } }, [key, claim.fileIds.join('|')]);
   const can = w.session.hasPermission('aftersales:write') && !['Closed', 'Cancelled'].includes(claim.state), disabled = busy || w.saving || !!w.pending || !!w.pendingCreate;
   const canRef = React.useRef(can);
   canRef.current = can;
@@ -47,13 +55,18 @@ function ClaimFactFiles({ claim }: { claim: PlatformClaim }) {
     const token = ++runId.current;
     const boundKey = key;
     const boundTenant = tenantRef.current;
-    const expectedRevision = validRevision(w.workspace?.revision);
+    if (selfUploadStepsRef.current === 0) {
+      baseRevisionRef.current = readLiveRevision() ?? liveRevisionRef.current;
+    }
     lock.current = true; setBusy(true); setError('');
     try {
       let ids = [...stagedRef.current];
       for (const file of selected) {
         if (!alive.current || currentKey.current !== boundKey || runId.current !== token || !w.isCurrent() || !canRef.current) return;
         const saved = await w.uploadFile(file, { claimId: claim.id });
+        if (currentKey.current === boundKey && tenantRef.current === boundTenant) {
+          selfUploadStepsRef.current += 1;
+        }
         ids = [...new Set([...ids, saved.id])];
         if (alive.current && currentKey.current === boundKey && runId.current === token && w.isCurrent()) {
           remember(ids);
@@ -68,12 +81,25 @@ function ClaimFactFiles({ claim }: { claim: PlatformClaim }) {
       }
       if (!alive.current || currentKey.current !== boundKey || runId.current !== token || !w.isCurrent() || !canRef.current) return;
       ids = ids.filter(id => !claim.fileIds.includes(id)); if (!ids.length) return;
+      const baseRev = baseRevisionRef.current;
+      const liveNow = readLiveRevision() ?? liveRevisionRef.current;
+      const steps = selfUploadStepsRef.current;
+      const expectedRevision = baseRev !== undefined && steps > 0 && liveNow === baseRev + steps ? liveNow : baseRev;
       await (expectedRevision !== undefined
         ? w.command({ type: 'platform.claim.attachFiles', payload: { id: claim.id, fileIds: ids } }, { expectedRevision })
         : w.command({ type: 'platform.claim.attachFiles', payload: { id: claim.id, fileIds: ids } }));
       if (!alive.current || currentKey.current !== boundKey || runId.current !== token) return;
+      selfUploadStepsRef.current = 0;
+      baseRevisionRef.current = readLiveRevision() ?? liveRevisionRef.current;
       remember([]); if (w.isCurrent()) toast('案件附件已保存');
-    } catch (failure) { if (alive.current && currentKey.current === boundKey && runId.current === token && w.isCurrent()) setError(failure instanceof Error ? failure.message : '事实附件未保存'); }
+    } catch (failure) {
+      const isConflict = Boolean(failure && typeof failure === 'object' && ((failure as { code?: unknown }).code === 'REVISION_CONFLICT' || (failure as { status?: unknown }).status === 409));
+      if (isConflict && currentKey.current === boundKey && tenantRef.current === boundTenant) {
+        selfUploadStepsRef.current = 0;
+        baseRevisionRef.current = readLiveRevision() ?? liveRevisionRef.current;
+      }
+      if (alive.current && currentKey.current === boundKey && runId.current === token && w.isCurrent()) setError(failure instanceof Error ? failure.message : '事实附件未保存');
+    }
     finally { if (runId.current === token) lock.current = false; if (alive.current && currentKey.current === boundKey && runId.current === token && w.isCurrent()) setBusy(false); }
   };
   return <div className="mist-section"><PlatformSourceFiles ids={claim.fileIds} />{error && <FailureNotice title={"事实附件关联尚未完成"} detail={error} />}{can && <UploadZone title={uiText("上传案件事实附件")} disabled={disabled} onFiles={files => void add(files)} />}{staged.length > 0 && <><p className="mist-note">{uiText("已上传待关联：")}{staged.map(id => w.state?.files.find(file => file.id === id)?.name || uiText('附件待核对')).join(locale === 'en-US' ? ', ' : '、')}</p>{can && <Button disabled={disabled} onClick={() => void add([])}>{uiText("重试关联已上传附件")}</Button>}</>}</div>;

@@ -746,8 +746,17 @@ export function AssistantPage() {
   };
   const canReadSource = w.session.hasPermission(SOURCE_SCOPE[kind] || 'risk:read')
     && (SOURCE_EXTRA_SCOPES[kind] ?? []).every(anyOf => anyOf.some(extraScope => w.session.hasPermission(extraScope)));
+  const manageableCustomerIds = w.workspace?.access?.manageableCustomerIds;
+  const allowedCustomerIds = React.useMemo(() => {
+    if (!Array.isArray(manageableCustomerIds)) return null;
+    const ids = new Set(manageableCustomerIds);
+    for (const o of w.state?.crm?.opportunities ?? []) if (o.customerId) ids.add(o.customerId);
+    for (const o of w.state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
+    for (const q of w.state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
+    return ids;
+  }, [manageableCustomerIds, w.state?.crm?.opportunities, w.state?.orders, w.state?.market?.quotations]);
   const data = (
-    kind === 'customers' ? (w.state?.customers ?? []).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), view: 'crm' }))
+    kind === 'customers' ? (w.state?.customers ?? []).filter(c => !allowedCustomerIds || allowedCustomerIds.has(c.id)).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), view: 'crm' }))
       : kind === 'suppliers' ? (w.state?.market.suppliers ?? []).map(s => ({ id: 'suppliers:' + s.id, entityId: s.id, label: s.name, detail: [s.code, uiText(s.type), s.country].filter(Boolean).join(' · '), view: 'suppliers' }))
       : kind === 'products' ? (w.state?.market.products ?? []).map(p => ({ id: 'products:' + p.id, entityId: p.id, label: `${p.sku} · ${p.name}`, detail: [p.composition, p.color].filter(Boolean).join(' · '), view: 'products' }))
       : kind === 'quotations' ? (w.state?.market.quotations ?? []).map(q => {

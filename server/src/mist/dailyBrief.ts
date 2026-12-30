@@ -184,8 +184,11 @@ export function computeDailyBriefScopeHash(
   locale: DailyBriefLocale,
   scope?: MistDataScope,
 ): string {
+  const rawActorKind = (actor as { actorKind?: unknown }).actorKind;
+  const actorKind = typeof rawActorKind === 'string' && rawActorKind ? rawActorKind : 'human';
   const payload = [
     actor.userId,
+    actorKind,
     actor.companyId ?? '',
     [...(actor.roleIds ?? [])].sort(),
     [...(actor.roles ?? [])].sort(),
@@ -399,6 +402,7 @@ export function buildDailyBriefFacts(
   })();
   const canApproveQuotes = hasScope(actor, 'quotations:approve');
   const canApprovePurchases = hasScope(actor, 'procurement:approve');
+  const canReadSuppliers = hasScope(actor, 'suppliers:read');
 
   // 汇总当前员工可见且待审批事项（订单主单/变更/取消/条目结案/超装审批、报价审批；付款申请单列 payments_pending，不再重复计入 approvals）
   const terminatedOrderStates = new Set(['已取消', '已作废', '已完成', '履约完成', '内部交付完成', '已交接']);
@@ -517,7 +521,7 @@ export function buildDailyBriefFacts(
       'purchase_approvals',
       hasActionablePurchaseApproval ? 'high' : 'normal',
       locale === 'en-US' ? `${pendingPurchases.length} purchase contract${pendingPurchases.length > 1 ? 's' : ''} pending approval` : `${pendingPurchases.length} 份采购合同待审批`,
-      `${cleanText(firstPurchase.code, 30)}${firstPurchase.supplier ? ` · ${cleanText(firstPurchase.supplier, 36)}` : ''}`,
+      `${cleanText(firstPurchase.code, 30)}${canReadSuppliers && firstPurchase.supplier ? ` · ${cleanText(firstPurchase.supplier, 36)}` : ''}`,
       { view: 'approvals' },
     );
   }
@@ -550,7 +554,7 @@ export function buildDailyBriefFacts(
       'production_overdue',
       'high',
       locale === 'en-US' ? `${overdueProductions.length} production item${overdueProductions.length > 1 ? 's' : ''} overdue` : `${overdueProductions.length} 项生产已过交期`,
-      `${cleanText(sample.code || sample.name, 40)} · ${cleanText(sample.factory || '', 30)} (${safeDay(sample.due)})`.replace(/\s+·\s+\(/, ' ('),
+      `${cleanText(sample.code || sample.name, 40)} · ${canReadSuppliers ? cleanText(sample.factory || '', 30) : ''} (${safeDay(sample.due)})`.replace(/\s+·\s+\(/, ' ('),
       { view: 'production-board', id: sample.id },
     );
   } else if (dueSoonProductions.length > 0) {
@@ -619,7 +623,7 @@ export function buildDailyBriefFacts(
       'normal',
       locale === 'en-US' ? `${qcPending} QC review${qcPending > 1 ? 's' : ''} pending` : `${qcPending} 项 QC 待检验/评审`,
       firstTask
-        ? `${cleanText(firstTask.code, 30)} · ${cleanText(firstTask.factory, 36)}`
+        ? `${cleanText(firstTask.code, 30)}${canReadSuppliers && firstTask.factory ? ` · ${cleanText(firstTask.factory, 36)}` : ''}`
         : cleanText(qcVersions[0]?.label || '', 40),
       firstTask
         ? { view: 'qc-workbench', id: firstTask.id }

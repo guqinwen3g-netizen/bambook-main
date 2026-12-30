@@ -197,13 +197,17 @@ export function applyGarmentTrimTask(state: MistState, command: GarmentTrimTaskC
   return result;
 }
 
-export function trimTaskReadKeys(state: MistState, command: { type: string; payload: unknown }): string[][] {
-  if (!command.type.startsWith('development.trimTask.')) return [];
-  const input = (command as GarmentTrimTaskCommand).payload;
-  const dev = state.devs.find(row => row.id === input.devId);
+export function trimTaskReadKeys(state: MistState, command: { type: string; payload: unknown } | undefined): string[][] {
+  if (!command || typeof command.type !== 'string' || !command.type.startsWith('development.trimTask.')) return [];
+  if (!command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) return [['k:devs']];
+  const input = command.payload as Record<string, unknown>;
+  const devId = typeof input.devId === 'string' && input.devId ? input.devId : '';
+  if (!devId) return [['k:devs']];
+  const dev = state.devs.find(row => row.id === devId);
   if (!dev) return [];
-  const task = dev.trimTasks?.find(row => row.id === input.taskId);
-  const supplierId = 'supplierId' in input ? input.supplierId : task?.supplierId;
+  const taskId = typeof input.taskId === 'string' && input.taskId ? input.taskId : undefined;
+  const task = taskId ? dev.trimTasks?.find(row => row.id === taskId) : undefined;
+  const supplierId = typeof input.supplierId === 'string' && input.supplierId ? input.supplierId : task?.supplierId;
   const relationKeys = supplierId
     ? (state.market.relations ?? []).filter(r => r.supplierId === supplierId).map(r => ['k:market', 'k:relations', 'i:' + r.id])
     : [];

@@ -136,10 +136,18 @@ export function createMoqResolutionService(opts: MoqResolutionServiceOptions) {
       if (isGarmentFamily(ctx.businessLine)) {
         let garment = null;
         if (ctx.productAssetId) {
-          garment = await db.garmentProfile.findUnique({
-            where: { productAssetId: ctx.productAssetId },
-            select: { moqValue: true, moqUnit: true },
-          });
+          if (typeof db.garmentProfile?.findFirst === 'function') {
+            garment = await db.garmentProfile.findFirst({
+              where: { productAssetId: ctx.productAssetId, deletedAt: null, productAsset: { deletedAt: null } },
+              select: { moqValue: true, moqUnit: true },
+            });
+          } else {
+            const raw = await db.garmentProfile.findUnique({
+              where: { productAssetId: ctx.productAssetId },
+              select: { moqValue: true, moqUnit: true, deletedAt: true },
+            });
+            garment = raw && raw.deletedAt == null ? raw : null;
+          }
         }
         if (!garment && ctx.styleNo) {
           garment = await db.garmentProfile.findFirst({
@@ -151,10 +159,19 @@ export function createMoqResolutionService(opts: MoqResolutionServiceOptions) {
         return { garment };
       }
       if (ctx.productAssetId) {
-        const fabric = await db.fabricProfile.findUnique({
-          where: { productAssetId: ctx.productAssetId },
-          select: { moqValue: true, factoryMoqValue: true },
-        });
+        let fabric = null;
+        if (typeof db.fabricProfile?.findFirst === 'function') {
+          fabric = await db.fabricProfile.findFirst({
+            where: { productAssetId: ctx.productAssetId, deletedAt: null, productAsset: { deletedAt: null } },
+            select: { moqValue: true, factoryMoqValue: true },
+          });
+        } else {
+          const raw = await db.fabricProfile.findUnique({
+            where: { productAssetId: ctx.productAssetId },
+            select: { moqValue: true, factoryMoqValue: true, deletedAt: true },
+          });
+          fabric = raw && raw.deletedAt == null ? raw : null;
+        }
         return { fabric };
       }
     } catch (e: any) {
@@ -168,10 +185,19 @@ export function createMoqResolutionService(opts: MoqResolutionServiceOptions) {
   async function loadAgreementMoq(ctx: MoqLineContext): Promise<{ value: number; detail: Record<string, unknown> } | null> {
     if (!ctx.customerRelationId) return null;
     try {
-      const relation = await db.relation.findUnique({
-        where: { id: ctx.customerRelationId },
-        select: { customerAgreementMoq: true },
-      });
+      let relation = null;
+      if (typeof db.relation?.findFirst === 'function') {
+        relation = await db.relation.findFirst({
+          where: { id: ctx.customerRelationId, deletedAt: null },
+          select: { customerAgreementMoq: true },
+        });
+      } else {
+        const raw = await db.relation.findUnique({
+          where: { id: ctx.customerRelationId },
+          select: { customerAgreementMoq: true, deletedAt: true },
+        });
+        relation = raw && raw.deletedAt == null ? raw : null;
+      }
       const agreement = relation?.customerAgreementMoq;
       if (!agreement || typeof agreement !== 'object') return null;
       const key = isGarmentFamily(ctx.businessLine) ? 'garmentDefaultMoq' : 'fabricDefaultMoq';

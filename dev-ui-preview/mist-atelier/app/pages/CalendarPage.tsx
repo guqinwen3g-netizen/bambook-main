@@ -1,4 +1,5 @@
 import { addCalendarMonths, calendarSourceId, calendarVisibleTo, calendarWithDerivedMeta, isDerivedCalendarEvent } from '../runtime/derivedCalendar';
+import { activeCustomers } from '../runtime/activeCustomers';
 import { workspaceMembers } from '../runtime/members';
 import { interfaceLocale, ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { businessDate, businessNow } from '../runtime/businessClock';
@@ -200,14 +201,39 @@ export function CalendarPage() {
       }
     }
   },[activeEditing]);
+  const TARGET_VIEW_SCOPE: Partial<Record<string, string>> = {
+    development: 'products:read',
+    orders: 'orders:read',
+    crm: 'relations:read',
+    suppliers: 'suppliers:read',
+    quotations: 'quotations:read',
+    shipments: 'shipments:read',
+  };
+  const canOpenTarget = (target?: MistTarget) => {
+    if (!target) return true;
+    const base = target.view.split('/')[0];
+    if (session.canAccessView && !session.canAccessView(base as View)) return false;
+    const requiredPerm = TARGET_VIEW_SCOPE[base];
+    if (requiredPerm && typeof session.hasPermission === 'function' && !session.hasPermission(requiredPerm)) return false;
+    return true;
+  };
+  const manageableCustomerIds = workspace?.access?.manageableCustomerIds;
+  const allowedCustomerIds = React.useMemo(() => {
+    if (!Array.isArray(manageableCustomerIds)) return null;
+    const ids = new Set(manageableCustomerIds);
+    for (const o of state?.crm?.opportunities ?? []) if (o.customerId) ids.add(o.customerId);
+    for (const o of state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
+    for (const q of state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
+    return ids;
+  }, [manageableCustomerIds, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
   const targets: Array<{value:string;label:string;target:MistTarget}>= [
     ...(state?.devs.map(dev=>({value:`development:${dev.id}`,label:`${dev.code} · ${dev.name}`,target:{view:'development/detail',id:dev.id,versionId:dev.currentVersionId||undefined}}))||[]),
     ...(state?.orders.map(order=>({value:`order:${order.id}`,label:`${order.code} · ${order.customer}`,target:{view:'orders/detail',id:order.id}}))||[]),
-    ...(state?.customers.map(c=>({value:`customer:${c.id}`,label:ui`客户 · ${c.name}`,target:{view:'crm',id:c.id,customerId:c.id} as MistTarget}))||[]),
+    ...(activeCustomers(state).filter(c=>!allowedCustomerIds||allowedCustomerIds.has(c.id)).map(c=>({value:`customer:${c.id}`,label:ui`客户 · ${c.name}`,target:{view:'crm',id:c.id,customerId:c.id} as MistTarget}))),
     ...(state?.market.suppliers.map(x=>({value:`supplier:${x.id}`,label:ui`供应商 · ${x.name}`,target:{view:'suppliers',id:x.id} as MistTarget}))||[]),
     ...(state?.market.quotations.map(q=>({value:`quotation:${q.id}`,label:ui`报价 · ${q.code}`,target:{view:'quotations',id:q.id,detail:'full'} as MistTarget}))||[]),
     ...(state?.fulfillment.shipments.filter(x=>x.state!=='cancelled').map(x=>({value:`shipment:${x.id}`,label:ui`出运 · ${x.code} · ${x.customer}`,target:{view:'shipments',id:x.id} as MistTarget}))||[]),
-  ];
+  ].filter(choice => canOpenTarget(choice.target));
   const open = (event?: MistCalendarEvent, trigger?: HTMLElement | null) => {
     if(locked.current||submitLock.current||activeEditing!==undefined||loading||saving||hasPending||!state)return;
     triggerRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
@@ -247,7 +273,6 @@ export function CalendarPage() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [activeEditing, deleteId]);
-  const canOpenTarget = (target?: MistTarget) => !target || !session.canAccessView || session.canAccessView(target.view.split('/')[0] as View);
   const link = (target:MistTarget) => {
     if (!canOpenTarget(target)) return;
     unsaved.guard(()=>{

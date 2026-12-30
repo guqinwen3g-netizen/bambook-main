@@ -19,7 +19,7 @@ type Exec = (command: MistCommand, done?: string, expectedRevision?: number) => 
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 const keyOf = (l: EmailLink) => l.kind + ':' + l.id;
 export type ExecFailureSnapshot = { seq: number; message: string };
-export function MailReviewPanel({ message: m, state, can, locked, getLastExecFailure, exec, onOpen }: { message: EmailMessage; state: MistState; can: boolean; locked: boolean; getLastExecFailure?: () => ExecFailureSnapshot; exec: Exec; onOpen: (view: string, id: string) => void }) {
+export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTarget, getLastExecFailure, exec, onOpen }: { message: EmailMessage; state: MistState; can: boolean; locked: boolean; canOpenLinkTarget?: (kind: EmailLink['kind'], view: string) => boolean; getLastExecFailure?: () => ExecFailureSnapshot; exec: Exec; onOpen: (view: string, id: string) => void }) {
   const { mail, workspace, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), toast = useToast(), { go } = useNav();
   const hasPending = Boolean(pending || pendingCreate);
   const aiStorageScope = stableAssistantStorageScope(session.user?.id != null ? String(session.user.id) : '', workspace?.id);
@@ -341,8 +341,8 @@ export function MailReviewPanel({ message: m, state, can, locked, getLastExecFai
       <Button disabled={disabled || !target} title={submitReason ? uiText(submitReason) : undefined} onClick={() => void submit()}>{uiText('提交到业务对象')}</Button>
     </div>}
     {showSubmitPicker && submitFailure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(submitFailure)}</Banner>}
-    {m.submissions.map(s => { const business = emailLinkTarget(state, s.link), task = state.tasks.find(t => t.id === s.taskId), mine = task?.assigneeIds.includes(String(session.user?.id)); return <div className="mist-col" key={s.taskId}>
-      <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={s.resolution ? 'ok' : 'warn'}>{uiText(s.resolution ? s.resolution.outcome === 'handled' ? '已处理' : '不适用' : '待处理')}</Pill>{business && <TextLink onClick={() => onOpen(business.view, business.id)}><span>{business.label}</span></TextLink>}</div>
+    {m.submissions.map(s => { const business = emailLinkTarget(state, s.link), canOpenBiz = business ? (!canOpenLinkTarget || canOpenLinkTarget(s.link.kind, business.view)) : false, task = state.tasks.find(t => t.id === s.taskId), mine = task?.assigneeIds.includes(String(session.user?.id)); return <div className="mist-col" key={s.taskId}>
+      <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={s.resolution ? 'ok' : 'warn'}>{uiText(s.resolution ? s.resolution.outcome === 'handled' ? '已处理' : '不适用' : '待处理')}</Pill>{business && (canOpenBiz ? <TextLink onClick={() => onOpen(business.view, business.id)}><span>{business.label}</span></TextLink> : <span>{business.label}</span>)}</div>
       <span className="mist-note">{s.actor} · {shortWhen(s.at)}</span>{s.review?.fields.map(f => <span key={f.id} className="mist-sub">{f.field} · {f.value}</span>)}{s.review?.note && <span className="mist-sub">{s.review.note}</span>}
       {s.resolution ? <span className="mist-sub">{s.resolution.note} · {s.resolution.actor}</span> : mine && can && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => { handlingRevisionRef.current = liveRevision(); setHandlingFailure(''); setHandling(s.taskId); setOutcome('handled'); setHandlingNote(''); }}>{uiText('记录处理结果')}</Button>}
     </div>; })}

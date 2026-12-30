@@ -139,16 +139,25 @@ export function projectGarmentMaterials(state:MistState,options?:{hideSupplierOf
 }
 
 /** Source records read while freezing a selection must still match the editor's workspace revision. */
-export function materialReadKeys(state:MistState,command:{type:string;payload:unknown}):string[][]{
-  if(!command.type.startsWith('development.material.'))return [];
-  const c=command as GarmentMaterialCommand,p=c.payload;
-  const keys=[['k:devs','i:'+p.devId,'k:closure'],['k:devs','i:'+p.devId,'k:billing'],['k:versions','i:'+p.versionId]];
+export function materialReadKeys(state:MistState,command:{type:string;payload:unknown}|undefined):string[][]{
+  if(!command||typeof command.type!=='string'||!command.type.startsWith('development.material.'))return [];
+  if(!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))return [['k:devs'],['k:versions']];
+  const c=command as GarmentMaterialCommand,p=c.payload as Record<string,unknown>;
+  const devId=typeof p.devId==='string'&&p.devId?p.devId:'';
+  const versionId=typeof p.versionId==='string'&&p.versionId?p.versionId:'';
+  const keys:string[][]=[
+    ...(devId?[['k:devs','i:'+devId,'k:closure'],['k:devs','i:'+devId,'k:billing']]:[['k:devs']]),
+    ...(versionId?[['k:versions','i:'+versionId]]:[['k:versions']]),
+  ];
   if(c.type==='development.material.add'){
-    keys.push(['k:market','k:products','i:'+c.payload.productId]);
-    if(c.payload.offerSupplierId)keys.push(['k:market','k:suppliers','i:'+c.payload.offerSupplierId],['k:market','k:relations']);
-    const product=state.market?.products?.find(row=>row.id===c.payload.productId);
+    const productId=typeof p.productId==='string'&&p.productId?p.productId:'';
+    const offerSupplierId=typeof p.offerSupplierId==='string'&&p.offerSupplierId?p.offerSupplierId:'';
+    if(productId)keys.push(['k:market','k:products','i:'+productId]);
+    else keys.push(['k:market','k:products']);
+    if(offerSupplierId)keys.push(['k:market','k:suppliers','i:'+offerSupplierId],['k:market','k:relations']);
+    const product=productId?state.market?.products?.find(row=>row.id===productId):undefined;
     if(product?.trimProfile?.manufacturerRelationId)keys.push(['k:market','k:relations','i:'+product.trimProfile.manufacturerRelationId]);
   }
-  if (c.type === 'development.material.addDeveloped') keys.push(['k:devs', 'i:' + p.devId, 'k:trimTasks']);
+  if (c.type === 'development.material.addDeveloped') keys.push(devId ? ['k:devs', 'i:' + devId, 'k:trimTasks'] : ['k:devs']);
   return keys;
 }

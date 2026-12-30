@@ -108,17 +108,20 @@ interface DbLike {
 function toEntries(raw: unknown): DictEntry[] {
   if (!Array.isArray(raw)) return [];
   return raw
-    .map((e) => ({
-      key: String(e?.key ?? ''),
-      label: String(e?.label ?? e?.key ?? ''),
-      value: e?.value ?? undefined,
-      order: Number(e?.order ?? 0),
-      color: typeof e?.color === 'string' ? e.color : undefined,
-      tags: Array.isArray(e?.tags) ? e.tags : undefined,
-      disabled: !!e?.disabled,
-      description: typeof e?.description === 'string' ? e.description : undefined,
-      ...(typeof e === 'object' && e ? (e as object) : {}),
-    }))
+    .map((e) => {
+      const rawOrder = Number(e?.order ?? 0);
+      return {
+        ...(typeof e === 'object' && e ? (e as object) : {}),
+        key: String(e?.key ?? ''),
+        label: String(e?.label ?? e?.key ?? ''),
+        value: e?.value ?? undefined,
+        order: Number.isFinite(rawOrder) ? rawOrder : 0,
+        color: typeof e?.color === 'string' ? e.color : undefined,
+        tags: Array.isArray(e?.tags) ? e.tags : undefined,
+        disabled: !!e?.disabled,
+        description: typeof e?.description === 'string' ? e.description : undefined,
+      };
+    })
     .sort((a, b) => a.order - b.order)
     .filter((e) => e.key && e.label);
 }
@@ -235,7 +238,11 @@ export function createDataDictionaryService(prisma: PrismaClient) {
     if (filter.scope) where.scope = filter.scope;
     if (filter.isSystem !== undefined) where.isSystem = filter.isSystem;
     const rows = await d.dataDictionary.findMany({ where, orderBy: [{ category: 'asc' }, { code: 'asc' }] }) || [];
-    return rows.map(snapshotFromRow);
+    const snaps: DictSnapshot[] = rows.map(snapshotFromRow);
+    if (filter.enabledOnly) {
+      return snaps.map((s) => ({ ...s, entries: s.entries.filter((e) => !e.disabled) }));
+    }
+    return snaps;
   }
 
   /**
@@ -251,11 +258,42 @@ export function createDataDictionaryService(prisma: PrismaClient) {
     const scope = input.scope || 'global';
     const id = `DICT_${scope}_${input.code}`;
     const entriesSorted = [...input.entries]
-      .map((e, i) => ({ ...e, order: e.order ?? i } as DictEntry & { order: number }))
+      .map((e, i) => {
+        if (!e || typeof e !== 'object' || Array.isArray(e)) {
+          const badErr = new Error(`DataDictionary.upsert: entries[${i}] 必须是有效对象`) as Error & { code?: string; statusCode?: number };
+          badErr.code = 'INVALID_INPUT';
+          badErr.statusCode = 400;
+          throw badErr;
+        }
+        const rawKey = typeof (e as any).key === 'string' ? (e as any).key.trim() : '';
+        if (!rawKey) {
+          const keyErr = new Error(`DataDictionary.upsert: entries[${i}].key 必填`) as Error & { code?: string; statusCode?: number };
+          keyErr.code = 'INVALID_INPUT';
+          keyErr.statusCode = 400;
+          throw keyErr;
+        }
+        const rawOrder = (e as any).order;
+        const safeOrder = typeof rawOrder === 'number' && Number.isFinite(rawOrder) ? rawOrder : i;
+        return {
+          ...e,
+          key: rawKey,
+          label: typeof (e as any).label === 'string' && (e as any).label ? (e as any).label : rawKey,
+          order: safeOrder,
+        } as DictEntry & { order: number };
+      })
       .sort((a, b) => a.order - b.order);
 
     const existing = await d.dataDictionary.findUnique?.({ where: { id } })
       || await d.dataDictionary.findFirst?.({ where: { code: input.code, scope } });
+    if (!existing) {
+      const crossScope = await d.dataDictionary.findFirst?.({ where: { code: input.code } });
+      if (crossScope && crossScope.scope && crossScope.scope !== scope) {
+        const conflictErr = new Error(`DataDictionary[${input.code}] 已存在于 scope=${crossScope.scope}，全局唯一编码不可跨 scope 重复创建`) as Error & { code?: string; statusCode?: number };
+        conflictErr.code = 'CONFLICT';
+        conflictErr.statusCode = 409;
+        throw conflictErr;
+      }
+    }
 
     // 保护：isSystem=true 时，删除/新增 key 必须显式声明 allowSystemKeyMutation=true（通过 input.extra 传入避免 TS 签名扩散）
     const existingEntries = existing ? toEntries(existing.entries) : [];
@@ -269,10 +307,11 @@ export function createDataDictionaryService(prisma: PrismaClient) {
     }
 
     const newVersion = (existing?.version ?? 0) + 1;
+    const targetId = existing?.id ?? id;
     const row = await d.dataDictionary.upsert({
-      where: { id },
+      where: { id: targetId },
       create: {
-        id,
+        id: targetId,
         code: input.code,
         name: input.name,
         category: input.category,
@@ -323,15 +362,29 @@ export function createDataDictionaryService(prisma: PrismaClient) {
     }
 
     const dict = snapshotFromRow(row);
-    // 刷掉所有相关缓存
-    for (const k of [`${input.code}::${scope}`, `${input.code}::global`]) cache.delete(k);
+    // 刷掉所有相关缓存（若更新的是 global 字典，租户级回退缓存 ${code}::* 一并清除）
+    if (scope === 'global') {
+      const prefix = `${input.code}::`;
+      for (const k of cache.keys()) {
+        if (k.startsWith(prefix)) cache.delete(k);
+      }
+    } else {
+      for (const k of [`${input.code}::${scope}`, `${input.code}::global`]) cache.delete(k);
+    }
     return { dict, versionChanged: !!existing, historyId };
   }
 
   /** 主动刷新缓存（管理后台编辑后调用）*/
   function invalidateCache(code?: string, scope?: string) {
     if (code) {
-      for (const s of [scope || 'global']) cache.delete(`${code}::${s}`);
+      if (!scope || scope === 'global') {
+        const prefix = `${code}::`;
+        for (const k of cache.keys()) {
+          if (k.startsWith(prefix)) cache.delete(k);
+        }
+      } else {
+        cache.delete(`${code}::${scope}`);
+      }
     } else {
       cache.clear();
     }

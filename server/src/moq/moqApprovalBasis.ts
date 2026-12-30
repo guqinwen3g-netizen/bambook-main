@@ -15,7 +15,18 @@ export async function buildActualMoqLines(db: any, lines: any[], family?: string
   try {
   return await Promise.all(lines.map(async (line: any) => {
     const code = line.materialCode ?? line.fabricCode ?? null;
-    let productAssetId: string | null = line.confirmedSourceType === 'Asset' ? line.confirmedSourceId ?? null : null;
+    let productAssetId: string | null = null;
+    if (line.confirmedSourceType === 'Asset' && line.confirmedSourceId) {
+      if (typeof db.productAsset?.findFirst === 'function') {
+        const verified = await db.productAsset.findFirst({
+          where: { id: line.confirmedSourceId, deletedAt: null },
+          select: { id: true },
+        });
+        productAssetId = verified ? verified.id : null;
+      } else {
+        productAssetId = line.confirmedSourceId;
+      }
+    }
     if (!productAssetId && code) {
       const assets = await db.productAsset.findMany({ where: { sku: code, deletedAt: null }, select: { id: true }, take: 2 });
       if (assets.length === 1) productAssetId = assets[0].id;

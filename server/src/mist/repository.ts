@@ -449,8 +449,68 @@ function payableLedgerReadKeys(state: MistState, refs: { billIds?: Set<string>; 
 }
 /** 高频财务、报关、出运计划、资金归属、信用证与询价定标写命令依赖读取的实体键，避免并发修改上游账户/单价/余额时静默合并。 */
 export function erpReadKeys(state: MistState, command: MistCommand | undefined): string[][] {
-  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object') return [];
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) return [];
   const p = command.payload as Record<string, any>;
+  if (command.type === 'fulfillment.claimInventory.warehouse.save') {
+    const keys: string[][] = [['k:fulfillment', 'k:warehouses'], ['k:market', 'k:relations']];
+    if (typeof p.id === 'string' && p.id) keys.push(['k:fulfillment', 'k:warehouses', 'i:' + p.id]);
+    if (typeof p.supplierId === 'string' && p.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + p.supplierId]);
+    return keys;
+  }
+  if (command.type === 'market.lookbook.document') {
+    return [
+      typeof p.id === 'string' && p.id ? ['k:market', 'k:lookbooks', 'i:' + p.id] : ['k:market', 'k:lookbooks'],
+      ['k:market', 'k:products'],
+      ['k:customers'],
+      ['k:market', 'k:relations'],
+      ['k:settings', 'k:companyProfile'],
+    ];
+  }
+  if (command.type === 'market.quotation.feedback.add') {
+    const qid = typeof p.quotationId === 'string' && p.quotationId ? p.quotationId : (typeof p.id === 'string' && p.id ? p.id : '');
+    return [
+      qid ? ['k:market', 'k:quotations', 'i:' + qid] : ['k:market', 'k:quotations'],
+      ['k:customers'],
+      ['k:market', 'k:relations'],
+    ];
+  }
+  if (command.type === 'market.season.void') {
+    return [
+      typeof p.id === 'string' && p.id ? ['k:market', 'k:seasons', 'i:' + p.id] : ['k:market', 'k:seasons'],
+      ['k:market', 'k:products'],
+      ['k:market', 'k:campaigns'],
+      ['k:market', 'k:shows'],
+      ['k:market', 'k:trends'],
+      ['k:market', 'k:quotations'],
+      ['k:devs'],
+    ];
+  }
+  if (command.type === 'order.files.add') {
+    const oid = typeof p.orderId === 'string' && p.orderId ? p.orderId : (typeof p.id === 'string' && p.id ? p.id : '');
+    const fids = Array.isArray(p.fileIds) ? p.fileIds.filter((fid: unknown): fid is string => typeof fid === 'string' && Boolean(fid)) : [];
+    return [
+      oid ? ['k:orders', 'i:' + oid] : ['k:orders'],
+      ...fids.map((fid: string) => ['k:files', 'i:' + fid]),
+    ];
+  }
+  if (command.type === 'platform.claim.attachFiles') {
+    const cid = typeof p.id === 'string' && p.id ? p.id : '';
+    const fids = Array.isArray(p.fileIds) ? p.fileIds.filter((fid: unknown): fid is string => typeof fid === 'string' && Boolean(fid)) : [];
+    return [
+      cid ? ['k:platform', 'k:claims', 'i:' + cid] : ['k:platform', 'k:claims'],
+      ...fids.map((fid: string) => ['k:files', 'i:' + fid]),
+    ];
+  }
+  if (command.type === 'market.supplier.certificate.save') {
+    const sid = typeof p.supplierId === 'string' && p.supplierId ? p.supplierId : '';
+    const rawFids = Array.isArray(p.input?.fileIds) ? p.input.fileIds : (Array.isArray(p.fileIds) ? p.fileIds : []);
+    const fids = rawFids.filter((fid: unknown): fid is string => typeof fid === 'string' && Boolean(fid));
+    return [
+      sid ? ['k:market', 'k:suppliers', 'i:' + sid] : ['k:market', 'k:suppliers'],
+      ['k:market', 'k:relations'],
+      ...fids.map((fid: string) => ['k:files', 'i:' + fid]),
+    ];
+  }
   if (
     command.type === 'fulfillment.claimInventory.receive'
     || command.type === 'fulfillment.claimInventory.scrap'
@@ -4183,18 +4243,24 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
 }
 /** Shipment forms inspect contract and physical sources as well as the row they write. */
 export function shipmentReadKeys(state:MistState,command:MistCommand|undefined):string[][]{
-  if(command?.type==='fulfillment.shipments.sourceTerms')return[['k:orders','i:'+command.payload.orderId],['k:fulfillment','k:shippingTerms','i:'+command.payload.orderId]];
-  if(command?.type==='fulfillment.procurement.sendWarehouse'){
-    const purchase=state.fulfillment.purchases.find(row=>row.id===command.payload.id);
+  if(!command||typeof command.type!=='string'||!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))return[];
+  if(command.type==='fulfillment.shipments.sourceTerms'){
+    const oid=typeof command.payload.orderId==='string'&&command.payload.orderId?command.payload.orderId:'';
+    return oid?[['k:orders','i:'+oid],['k:fulfillment','k:shippingTerms','i:'+oid]]:[['k:orders'],['k:fulfillment','k:shippingTerms']];
+  }
+  if(command.type==='fulfillment.procurement.sendWarehouse'){
+    const pid=typeof command.payload.id==='string'&&command.payload.id?command.payload.id:'';
+    if(!pid)return[['k:fulfillment','k:purchases'],['k:fulfillment','k:warehouses']];
+    const purchase=state.fulfillment.purchases.find(row=>row.id===pid);
     const lineId=purchase?.lineId;
-    const branchIds=new Set(state.productions.filter(job=>job.sourcePurchaseId===command.payload.id||(lineId&&job.lineId===lineId)).map(job=>job.id));
+    const branchIds=new Set(state.productions.filter(job=>job.sourcePurchaseId===pid||(lineId&&job.lineId===lineId)).map(job=>job.id));
     return[
-      ['k:fulfillment','k:purchases','i:'+command.payload.id],
+      ['k:fulfillment','k:purchases','i:'+pid],
       ['k:fulfillment','k:warehouses'],
       ...(purchase?.orderId?[['k:orders','i:'+purchase.orderId]]:[]),
       ...(lineId?[['k:orderLines','i:'+lineId]]:[]),
-      ...(state.fulfillment.receipts||[]).filter(r=>r.purchaseId===command.payload.id).map(r=>['k:fulfillment','k:receipts','i:'+r.id]),
-      ...(state.payables?.settlements||[]).filter(s=>s.purchaseId===command.payload.id).map(s=>['k:payables','k:settlements','i:'+s.id]),
+      ...(state.fulfillment.receipts||[]).filter(r=>r.purchaseId===pid).map(r=>['k:fulfillment','k:receipts','i:'+r.id]),
+      ...(state.payables?.settlements||[]).filter(s=>s.purchaseId===pid).map(s=>['k:payables','k:settlements','i:'+s.id]),
       ...[...branchIds].map(id=>['k:productions','i:'+id]),
       ...[...branchIds].map(id=>['k:fulfillment','k:productionFacts','i:'+id]),
       ...(lineId?state.fulfillment.shipments.filter(row=>row.lines.some(line=>line.lineId===lineId)).map(row=>['k:fulfillment','k:shipments','i:'+row.id]):[]),
@@ -4245,8 +4311,10 @@ export function shipmentReadKeys(state:MistState,command:MistCommand|undefined):
 }
 /** A report's write set cannot prove that its inspected physical source stayed unchanged. */
 export function qcReportReadKeys(state:MistState,command:MistCommand|undefined):string[][]{
-  if(command?.type!=='fulfillment.qc.report')return[];
-  const task=state.fulfillment.qcTasks.find(row=>row.id===command.payload.id);if(!task)return[];
+  if(command?.type!=='fulfillment.qc.report'||!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))return[];
+  const taskId=typeof command.payload.id==='string'&&command.payload.id?command.payload.id:'';
+  if(!taskId)return[];
+  const task=state.fulfillment.qcTasks.find(row=>row.id===taskId);if(!task)return[];
   const keys=[['k:fulfillment','k:qcTasks','i:'+task.id]];
   const sampleIds=new Set<string>();
   if(task.sampleId){keys.push(['k:fulfillment','k:samples','i:'+task.sampleId]);sampleIds.add(task.sampleId);}

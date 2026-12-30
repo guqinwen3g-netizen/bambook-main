@@ -838,10 +838,10 @@ describe('DR-042 buildScopeWhere 读/写 scope 分离', () => {
       teamMemberFindMany: vi.fn().mockResolvedValue([{ teamId: 'team_1' }]),
       teamGrantFindMany: vi.fn().mockImplementation(async ({ where }: any) => {
         if (where?.teamId && !where.entityId) return [{ entityId: 'REL__TEAM' }];
-        return []; // getMyTeamSharesForEntities（徽章）——详情 chips 走 getEntityTeamShares 的 findMany，此处兜底
+        if (where?.teamId && where.entityId === 'REL__TEAM') return [{ permission: 'read' }];
+        return []; // getEntityTeamShares（详情 chips）兜底
       }),
     });
-    // getEntityTeamShares（chips）与 resolveRelationAccess 的 grant 查询走 teamDataGrant.findFirst
     (prisma.teamDataGrant.findFirst as any) = vi.fn().mockResolvedValue({ permission: 'read' });
     const svc = createRelationServiceV2(prisma);
     const r = await svc.getRelation(ACTOR, 'REL__TEAM');

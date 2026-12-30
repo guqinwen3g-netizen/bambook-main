@@ -73,7 +73,7 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
       throw new MistCommandError('FORBIDDEN', '导入期初应收需要客户查看权限', 403);
     }
     const created: string[] = [];
-    const result = mistImportEach('openingReceivable', command.payload?.rows, (row: MistImportRow) => {
+    const importReceivableRow = (row: MistImportRow) => {
       const key = text(row, 'customer'), lower = key.toLowerCase();
       const byCode = state.customers.find(c => c.code.toLowerCase() === lower), byName = state.customers.filter(c => c.name === key);
       const customer = byCode || (byName.length === 1 ? byName[0] : undefined);
@@ -103,8 +103,17 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
       state.invoices.push(invoice);
       created.push(id);
       state.events.unshift({ id: context.id(), entityType: 'invoice', entityId: id, actor: context.actorName, at: context.now, text: `登记期初应收 ${reference} · ${customer.name} · 未收 ${amount} ${currency}`, fileIds: [] });
-    }, message => fail(message));
-    return { ...result, ids: created };
+    };
+    const prevInvoicesLen = state.invoices.length;
+    const prevEventsLen = state.events.length;
+    try {
+      const result = mistImportEach('openingReceivable', command.payload?.rows, importReceivableRow, message => fail(message));
+      return { ...result, ids: created };
+    } catch (err) {
+      state.invoices.length = prevInvoicesLen;
+      if (state.events.length > prevEventsLen) state.events.splice(0, state.events.length - prevEventsLen);
+      throw err;
+    }
   }
   if (command.type === 'opening.receivable.void') {
     const invoice = state.invoices.find(i => i.id === command.payload?.invoiceId) as (MistInvoice & { opening?: MistOpeningInfo }) | undefined;
@@ -131,7 +140,7 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
     const root = state as MistState & { payables?: ReturnType<typeof createPayablesState>; market?: { suppliers: Array<{ id: string; code: string; name: string }> } };
     root.payables = root.payables || createPayablesState();
     const bills = root.payables.bills, suppliers = root.market?.suppliers || [], created: string[] = [];
-    const result = mistImportEach('openingPayable', command.payload?.rows, (row: MistImportRow) => {
+    const importPayableRow = (row: MistImportRow) => {
       const key = text(row, 'supplier'), lower = key.toLowerCase();
       const byName = suppliers.filter(s => s.name === key), supplier = suppliers.find(s => s.code.toLowerCase() === lower) || (byName.length === 1 ? byName[0] : undefined);
       if (!supplier) throw new Error(byName.length > 1 ? `供应商“${key}”有重名，请改填供应商编码` : `供应商“${key}”未建档，请先导入供应商`);
@@ -158,8 +167,17 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
       if (bills.length >= 20000) fail('应付票据台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       bills.push(bill); created.push(id);
       state.events.unshift({ id: context.id(), entityType: 'payable', entityId: id, actor: context.actorName, at: context.now, text: `登记期初应付 ${invoiceNo}（${supplier.name}）· 未付 ${amount} ${currency}`, fileIds: [] });
-    }, message => fail(message));
-    return { ...result, ids: created };
+    };
+    const prevBillsLen = bills.length;
+    const prevEventsLen = state.events.length;
+    try {
+      const result = mistImportEach('openingPayable', command.payload?.rows, importPayableRow, message => fail(message));
+      return { ...result, ids: created };
+    } catch (err) {
+      bills.length = prevBillsLen;
+      if (state.events.length > prevEventsLen) state.events.splice(0, state.events.length - prevEventsLen);
+      throw err;
+    }
   }
   return fail('未知期初操作');
 }
