@@ -17,6 +17,7 @@ import type { ModuleEditorSpec, ModuleField, ModuleValues } from './ModuleWorkbe
 import { CONTACT_CHANNELS, CURRENCIES, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
+import { isRevisionConflictError } from './useRevisionLock';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -79,10 +80,11 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     };
   }, []);
   const liveRevision = () => {
+    const liveWs = validRevision(workspaceCtx?.getLiveRevision?.()) ?? workspaceRevision;
     const fromReceipt = lastReceiptRevisionRef.current;
-    const candidate = workspaceRevision !== undefined && fromReceipt !== undefined
-      ? Math.max(workspaceRevision, fromReceipt)
-      : (fromReceipt ?? workspaceRevision);
+    const candidate = liveWs !== undefined && fromReceipt !== undefined
+      ? Math.max(liveWs, fromReceipt)
+      : (fromReceipt ?? liveWs);
     const consumed = consumedRevisionRef.current;
     if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
     return candidate;
@@ -103,17 +105,27 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     }
   };
   const openLockedEditor = (perm: ClaimCoordinationPerm, build: (submit: (cmd: PlatformCommand) => Promise<unknown>) => ModuleEditorSpec) => {
-    const openedRevision = liveRevision();
+    let openedRevision = liveRevision();
     const epoch = scopeEpochRef.current;
     const scope = activeScopeRef.current;
     const submit = (cmd: PlatformCommand) => {
       const pending = openedRevision !== undefined ? command(cmd, { expectedRevision: openedRevision }) : command(cmd);
-      return Promise.resolve(pending).then(result => {
-        if (liveRef.current && scopeEpochRef.current === epoch && activeScopeRef.current === scope) {
-          noteReceiptRevision(result, openedRevision);
-        }
-        return result;
-      });
+      return Promise.resolve(pending).then(
+        result => {
+          if (liveRef.current && scopeEpochRef.current === epoch && activeScopeRef.current === scope) {
+            noteReceiptRevision(result, openedRevision);
+          }
+          return result;
+        },
+        err => {
+          if (liveRef.current && scopeEpochRef.current === epoch && activeScopeRef.current === scope && isRevisionConflictError(err)) {
+            consumedRevisionRef.current = undefined;
+            const refreshed = validRevision(workspaceCtx?.getLiveRevision?.()) ?? liveRevision();
+            if (refreshed !== undefined) openedRevision = refreshed;
+          }
+          throw err;
+        },
+      );
     };
     openEditor(build(submit), perm);
   };

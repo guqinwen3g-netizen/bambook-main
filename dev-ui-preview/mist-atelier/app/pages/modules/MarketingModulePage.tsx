@@ -2,6 +2,7 @@ import React from 'react';
 import { Download, FileText, Plus, Send } from 'lucide-react';
 import { View } from '../../../../../types';
 import { LeadPool } from './LeadPool';
+import { activeCustomers } from '../../runtime/activeCustomers';
 import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessNow } from '../../runtime/businessClock';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
@@ -80,7 +81,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
   const liveW = React.useRef(w);
   React.useLayoutEffect(() => { liveW.current = w; }, [w]);
   const scopeKey = `${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
-  const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), () => { setEditor(null); setDialog(null); });
+  const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), () => { setEditor(null); setDialog(null); }, w.getLiveRevision);
   const leadWritePerm = source === 'show' ? 'seasons:write' : 'marketing:write';
   const runCommand = async (c: Parameters<typeof w.command>[0], snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
@@ -89,11 +90,16 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
     } else if (!liveW.current.session.hasPermission(leadWritePerm)) {
       throw new Error('当前账号没有线索写权限');
     }
-    const receipt = snap.expectedRevision !== undefined
-      ? await liveW.current.command(c, { expectedRevision: snap.expectedRevision })
-      : await liveW.current.command(c);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    try {
+      const receipt = snap.expectedRevision !== undefined
+        ? await liveW.current.command(c, { expectedRevision: snap.expectedRevision })
+        : await liveW.current.command(c);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   const can = w.session.hasPermission(leadWritePerm), canCrm = w.session.hasPermission('relations:write'), canMarketing = w.session.hasPermission('marketing:write');
   const canOpenView = (view: View) => !w.session.canAccessView || w.session.canAccessView(view);
@@ -224,7 +230,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
           <ActionBar busy={w.saving || !!w.pending || !!w.pendingCreate} actions={[
             { label: '记录进展', onClick: () => setDialog({ kind: 'progress', spec: progress(r) }), reason: !can ? '没有线索写权限' : r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : leadWriteOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : false },
             { label: '转入 CRM', onClick: () => setDialog({ kind: 'convert', spec: convert(r) }), reason: !canCrm ? '需要客户关系写权限' : !canMarketing ? '需要营销写权限' : r.status === 'Converted' ? '已转 CRM，无需重复转入' : r.status === 'Lost' ? '请先恢复联系，再转入 CRM' : leadCustomerOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : false },
-            ...(r.customerId ? [...(canOpenView(View.CRM) ? [{ label: '客户业务 · 商机', onClick: () => w.go('crm', r.customerId, { customerId: r.customerId, section: 'opportunities' }) }] : []), { label: '从客户发起开发', onClick: () => w.go('development/new', undefined, { customerId: r.customerId }), reason: !w.session.hasPermission('products:write') || !canOpenView(View.Development) ? '需要开发写权限' : false as const }] : [{ label: '从客户发起开发', onClick: () => {}, reason: '请先转入 CRM，确定客户后再发起开发' }]),
+            ...(r.customerId ? [...(canOpenView(View.CRM) ? [{ label: '客户业务 · 商机', onClick: () => w.go('crm', r.customerId, { customerId: r.customerId, section: 'opportunities' }) }] : []), { label: '从客户发起开发', onClick: () => w.go('development/new', undefined, { customerId: r.customerId }), reason: !w.session.hasPermission('products:write') || !canOpenView(View.Development) ? '需要开发写权限' : leadCustomerOutOfScope(r) ? '所选客户不在当前可维护范围内' : !activeCustomers(w.state).some(c => c.id === r.customerId) ? '客户已停用，请先在关系档案恢复后再新建开发案' : (false as const) }] : [{ label: '从客户发起开发', onClick: () => {}, reason: '请先转入 CRM，确定客户后再发起开发' }]),
           ]} />
         </MarketDetailCard>
         <MarketAttachments kind={source === 'show' ? 'showLead' : 'lead'} row={r} locked={!can || r.status === 'Converted' || leadWriteOutOfScope(r)} />
@@ -241,7 +247,7 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
   const actionLockRef = React.useRef(false);
   const [localBusy, setLocalBusy] = React.useState(false);
   const scopeKey = `${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
-  const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), () => { actionLockRef.current = false; setLocalBusy(false); });
+  const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), () => { actionLockRef.current = false; setLocalBusy(false); }, w.getLiveRevision);
   const current = row.status !== 'Draft' ? docs.find(doc => doc.id === row.currentDocumentId) : undefined;
   const currentFile = current && w.state?.files.find(f => f.id === current.fileId), file = currentFile || (latest && w.state?.files.find(f => f.id === latest.fileId));
   const customer = w.state?.customers.find(c => c.id === row.customerId), contact = w.state?.contacts.find(c => c.customerId === row.customerId && c.email);
@@ -257,12 +263,17 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
           await op.execute(async () => {
             if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
             if (!liveW.current.session.hasPermission('marketing:write')) throw new Error('当前账号没有营销写权限');
-            const r = snap.expectedRevision !== undefined
-              ? await liveW.current.run({ type: 'market.lookbook.document', payload: { id: row.id } }, { expectedRevision: snap.expectedRevision })
-              : await liveW.current.run({ type: 'market.lookbook.document', payload: { id: row.id } });
-            revLock.recordReceipt(snap.expectedRevision, r, snap.scope, snap.epoch);
-            if (!scope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch)) return;
-            if (typeof r.result.fileId === 'string') await liveW.current.downloadFile({ id: r.result.fileId, name: `${row.name}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' });
+            try {
+              const r = snap.expectedRevision !== undefined
+                ? await liveW.current.run({ type: 'market.lookbook.document', payload: { id: row.id } }, { expectedRevision: snap.expectedRevision })
+                : await liveW.current.run({ type: 'market.lookbook.document', payload: { id: row.id } });
+              revLock.recordReceipt(snap.expectedRevision, r, snap.scope, snap.epoch);
+              if (!scope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch)) return;
+              if (typeof r.result.fileId === 'string') await liveW.current.downloadFile({ id: r.result.fileId, name: `${row.name}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' });
+            } catch (err) {
+              revLock.refreshOnConflict(snap, err);
+              throw err;
+            }
           });
         } finally {
           if (revLock.isCurrent(snap.scope, snap.epoch)) { actionLockRef.current = false; setLocalBusy(false); }
@@ -282,15 +293,20 @@ export function MarketingPage() {
   const [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [archiveDialog, setArchiveDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const scopeKey = `${w.session.sessionKey ?? w.session.user?.id ?? ''}\0${w.workspace?.id ?? ''}`;
-  const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), () => { setEditor(null); setArchiveDialog(null); });
+  const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), () => { setEditor(null); setArchiveDialog(null); }, w.getLiveRevision);
   const runCommand = async (c: Parameters<typeof w.command>[0], snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
     if (!liveW.current.session.hasPermission('marketing:write')) throw new Error('当前账号没有营销写权限');
-    const receipt = snap.expectedRevision !== undefined
-      ? await liveW.current.command(c, { expectedRevision: snap.expectedRevision })
-      : await liveW.current.command(c);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    try {
+      const receipt = snap.expectedRevision !== undefined
+        ? await liveW.current.command(c, { expectedRevision: snap.expectedRevision })
+        : await liveW.current.command(c);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   const can = w.session.hasPermission('marketing:write');
   const canOpenSeasons = !w.session.canAccessView || w.session.canAccessView(View.Seasons);

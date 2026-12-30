@@ -104,22 +104,32 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     setDialog(null);
     setStatusFilter('all'); setTypeFilter('all'); setGradeFilter('all'); setCountryFilter('all'); setFlagFilter('all'); setQuery('');
     setPicked(route.id || null); setDrawer(!!route.id);
-  });
+  }, work.getLiveRevision);
   const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开供应商');
-    const receipt = snap.expectedRevision !== undefined
-      ? await live.current.work.run(command, { expectedRevision: snap.expectedRevision })
-      : await live.current.work.run(command);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    try {
+      const receipt = snap.expectedRevision !== undefined
+        ? await live.current.work.run(command, { expectedRevision: snap.expectedRevision })
+        : await live.current.work.run(command);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   const runCheckedWithRevision = async (checked: typeof work, command: Parameters<typeof work.run>[0], liveRevision: number, snap: LockSnapshot) => {
-    const expectedRevision = revLock.resolveRevision(liveRevision);
-    const receipt = expectedRevision !== undefined
-      ? await checked.run(command, { expectedRevision })
-      : await checked.run(command);
-    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    const expectedRevision = revLock.resolveRevision(validRevision(checked.getLiveRevision?.()) ?? liveRevision);
+    try {
+      const receipt = expectedRevision !== undefined
+        ? await checked.run(command, { expectedRevision })
+        : await checked.run(command);
+      revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   const members = workspaceMembers(workspace, state, session.user);
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all'), [typeFilter, setTypeFilter] = React.useState('all'), [gradeFilter, setGradeFilter] = React.useState('all'), [countryFilter, setCountryFilter] = React.useState('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
@@ -193,7 +203,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     ],
     submit: async v => {
       if (!live.current.session.hasPermission('suppliers:write')) throw new Error('当前账号没有供应商写权限');
-      const checked=live.current.work,current=s?checked.state?.market.suppliers.find(row=>row.id===s.id):undefined,revision=validRevision(checked.workspace?.revision);
+      const checked=live.current.work,current=s?checked.state?.market.suppliers.find(row=>row.id===s.id):undefined,revision=validRevision(checked.getLiveRevision?.())??validRevision(checked.workspace?.revision);
       if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开供应商');
       if(!checked.state||checked.loading||revision===undefined)throw new Error('供应商资料不可用，请重新读取后核对');
       if(s&&(!current||supplierProfileSource(current)!==source))throw new Error('供应商档案已更新，请重新打开后核对');
@@ -211,7 +221,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       fields:remove?[]:[{key:'name',label:'认证名称',type:'choice',options:CERTIFICATES,required:true},{key:'number',label:'证书编号'},{key:'issuer',label:'发证机构'},{key:'validUntil',label:'有效期至',type:'date',required:true},{key:'files',label:'证书扫描件',type:'files'}],
       submit:async v=>{
         if (!live.current.session.hasPermission('suppliers:write')) throw new Error('当前账号没有供应商写权限');
-        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),cert=c?current?.certificates?.find(row=>row.id===c.id):undefined,revision=validRevision(checked.workspace?.revision);
+        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),cert=c?current?.certificates?.find(row=>row.id===c.id):undefined,revision=validRevision(checked.getLiveRevision?.())??validRevision(checked.workspace?.revision);
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开认证');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('认证资料不可用，请重新读取后核对');
         if(!current||supplierIdentitySource(current)!==identity||c&&(!cert||supplierCertificateSource(cert)!==source))throw new Error('认证资料已更新，请重新打开后核对');
@@ -230,7 +240,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
         { key: 'accountNo', label: '账号', required: true, sensitive: true }, { key: 'swift', label: 'SWIFT（境外）', sensitive: true }, { key: 'verification', label: '核实记录', type: 'textarea', required: true, hint: '向谁、通过合同或既有记录中的电话核实，或盖章变更函' }],
       submit: async v => {
         if (!live.current.session.hasPermission('invoices:write')) throw new Error('当前账号没有收款账户登记权限');
-        const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),selectedCurrency=String(v.currency??'CNY').trim().toUpperCase(),active=source?.bankAccounts?.find(a=>a.state==='active'&&a.currency===selectedCurrency),revision=validRevision(checked.workspace?.revision);
+        const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),selectedCurrency=String(v.currency??'CNY').trim().toUpperCase(),active=source?.bankAccounts?.find(a=>a.state==='active'&&a.currency===selectedCurrency),revision=validRevision(checked.getLiveRevision?.())??validRevision(checked.workspace?.revision);
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('收款资料不可用，请重新读取后核对');
         if(!source||supplierIdentitySource(source)!==identity||supplierBankSource(active)!==(sources.get(selectedCurrency)||''))throw new Error('收款账户已更新，请重新打开后核对');
@@ -246,7 +256,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     fields: [{ key: 'reason', label: '停用原因', type: 'textarea', required: true }],
     submit: async v => {
       if (!live.current.session.hasPermission('invoices:write')) throw new Error('当前账号没有停用收款账户权限');
-      const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),current=source?.bankAccounts?.find(row=>row.id===a.id),revision=validRevision(checked.workspace?.revision);
+      const checked=live.current.work,source=checked.state?.market.suppliers.find(row=>row.id===s.id),current=source?.bankAccounts?.find(row=>row.id===a.id),revision=validRevision(checked.getLiveRevision?.())??validRevision(checked.workspace?.revision);
       if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
       if(!checked.state||checked.loading||revision===undefined)throw new Error('收款资料不可用，请重新读取后核对');
       if(!source||supplierIdentitySource(source)!==identity||!current||current.state!=='active'||supplierBankSource(current)!==original)throw new Error('收款账户已更新，请重新打开后核对');
@@ -284,7 +294,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       fields:remove?[]:[{key:'name',label:'联系人姓名',required:true},{key:'role',label:'岗位'},{key:'email',label:'邮箱'},{key:'phone',label:'电话'},{key:'primary',label:'主联系人',type:'checkbox'}],
       submit:async v=>{
         if (!live.current.session.hasPermission('suppliers:write')) throw new Error('当前账号没有供应商写权限');
-        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),contact=c?current?.contacts.find(row=>row.id===c.id):undefined,revision=validRevision(checked.workspace?.revision);
+        const checked=live.current.work,current=checked.state?.market.suppliers.find(row=>row.id===s.id),contact=c?current?.contacts.find(row=>row.id===c.id):undefined,revision=validRevision(checked.getLiveRevision?.())??validRevision(checked.workspace?.revision);
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开联系人');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('联系人资料不可用，请重新读取后核对');
         if(!current||supplierIdentitySource(current)!==identity||c&&(!contact||supplierContactSource(contact)!==source))throw new Error('联系人资料已更新，请重新打开后核对');

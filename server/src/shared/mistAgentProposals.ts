@@ -118,6 +118,7 @@ export const agentProposalCommandPermission = (type?: string): string|null => ty
 const plainOwner = (name: string) => name.replace(/（经 Agent）$/, '');
 
 export function applyAgentProposalCommand(state: MistState, command: AgentProposalCommand, context: MistContext): { id: string } {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效');
   const list = (state.agentProposals ??= []);
   if (command.type === 'agent.proposal.create') {
     if (!context.viaAgent || !context.actorId) fail('只有 Agent 可以提交提议', 'FORBIDDEN');

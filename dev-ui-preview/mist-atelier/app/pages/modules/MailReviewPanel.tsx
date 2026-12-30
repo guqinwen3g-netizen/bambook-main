@@ -14,13 +14,14 @@ import { DetailBlock, shortWhen } from './pageKit';
 import { XiaozhuLink } from './XiaozhuLink';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { isRevisionConflictError } from './useRevisionLock';
 
 type Exec = (command: MistCommand, done?: string, expectedRevision?: number) => Promise<unknown>;
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 const keyOf = (l: EmailLink) => l.kind + ':' + l.id;
-export type ExecFailureSnapshot = { seq: number; message: string };
+export type ExecFailureSnapshot = { seq: number; message: string; conflict?: boolean; refreshedRevision?: number };
 export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTarget, getLastExecFailure, exec, onOpen }: { message: EmailMessage; state: MistState; can: boolean; locked: boolean; canOpenLinkTarget?: (kind: EmailLink['kind'], view: string) => boolean; getLastExecFailure?: () => ExecFailureSnapshot; exec: Exec; onOpen: (view: string, id: string) => void }) {
-  const { mail, workspace, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), toast = useToast(), { go } = useNav();
+  const { mail, workspace, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), session = useMistSession(), toast = useToast(), { go } = useNav();
   const hasPending = Boolean(pending || pendingCreate);
   const aiStorageScope = stableAssistantStorageScope(session.user?.id != null ? String(session.user.id) : '', workspace?.id);
   const conversation = useAssistantConversation(session.sessionKey + ':' + (workspace?.id ?? ''), aiStorageScope);
@@ -47,7 +48,7 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const liveRevision = () => {
-    const fromWorkspace = validRevision(workspace?.revision);
+    const fromWorkspace = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
       ? Math.max(fromWorkspace, fromReceipt)
@@ -55,6 +56,13 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
     const consumed = consumedRevisionRef.current;
     if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
     return candidate;
+  };
+  const didExecConflict = (beforeSeq: number | undefined): number | undefined | null => {
+    const latest = getLastExecFailure?.();
+    if (beforeSeq !== undefined && latest && latest.seq > beforeSeq && latest.conflict) {
+      return validRevision(latest.refreshedRevision) ?? validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+    }
+    return null;
   };
   const noteReceiptRevision = (result: unknown, usedRevision?: number) => {
     const rev = validRevision((result as { revision?: unknown } | null)?.revision);
@@ -251,9 +259,22 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       const result = await runExec({ type: 'email.extraction.review', payload: { id: m.id, analysisId: editingAnalysis.id, category, fields: picked.map(id => ({ id, value: values[id] })), note } }, '已保存复核结果', usedRevision);
       if (epoch !== generation.current) return;
       if (result) { noteReceiptRevision(result, usedRevision); initialReviewRef.current = null; reviewRevisionRef.current = undefined; submitRevisionRef.current = undefined; setReviewFailure(''); setSubmitFailure(''); setTarget(''); setEditing(false); }
-      else { unsaved.restore(); setReviewFailure(captureExecFailure(failureSeqBefore, '复核结果未保存')); }
+      else {
+        const refreshed = didExecConflict(failureSeqBefore);
+        if (refreshed !== null) {
+          consumedRevisionRef.current = undefined;
+          if (refreshed !== undefined) reviewRevisionRef.current = refreshed;
+        }
+        unsaved.restore();
+        setReviewFailure(captureExecFailure(failureSeqBefore, '复核结果未保存'));
+      }
     } catch (problem) {
       if (epoch === generation.current) {
+        if (isRevisionConflictError(problem)) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = validRevision(getLiveRevision?.()) ?? liveRevision();
+          if (refreshed !== undefined) reviewRevisionRef.current = refreshed;
+        }
         const message = problem instanceof Error ? problem.message : '复核结果未保存';
         unsaved.restore();
         setReviewFailure(message);
@@ -277,9 +298,21 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       const result = await runExec({ type: 'email.submitExtraction', payload: { id: m.id, link } }, '已交业务负责人处理', usedRevision);
       if (epoch !== generation.current) return;
       if (result) { noteReceiptRevision(result, usedRevision); submitRevisionRef.current = undefined; setSubmitFailure(''); setTarget(''); }
-      else setSubmitFailure(captureExecFailure(failureSeqBefore, '提交未完成，请重试'));
+      else {
+        const refreshed = didExecConflict(failureSeqBefore);
+        if (refreshed !== null) {
+          consumedRevisionRef.current = undefined;
+          if (refreshed !== undefined) submitRevisionRef.current = refreshed;
+        }
+        setSubmitFailure(captureExecFailure(failureSeqBefore, '提交未完成，请重试'));
+      }
     } catch (problem) {
       if (epoch === generation.current) {
+        if (isRevisionConflictError(problem)) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = validRevision(getLiveRevision?.()) ?? liveRevision();
+          if (refreshed !== undefined) submitRevisionRef.current = refreshed;
+        }
         const message = problem instanceof Error ? problem.message : '提交未完成，请重试';
         setSubmitFailure(message);
         toast(message, 'bad');
@@ -301,9 +334,22 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       const result = await runExec({ type: 'email.extraction.resolve', payload: { id: m.id, taskId: handling, outcome, note: handlingNote } }, '已记录处理结果', usedRevision);
       if (epoch !== generation.current) return;
       if (result) { noteReceiptRevision(result, usedRevision); handlingRevisionRef.current = undefined; setHandlingFailure(''); if (target) submitRevisionRef.current = liveRevision(); setHandling(null); }
-      else { handlingUnsaved.restore(); setHandlingFailure(captureExecFailure(failureSeqBefore, '处理结果未保存')); }
+      else {
+        const refreshed = didExecConflict(failureSeqBefore);
+        if (refreshed !== null) {
+          consumedRevisionRef.current = undefined;
+          if (refreshed !== undefined) handlingRevisionRef.current = refreshed;
+        }
+        handlingUnsaved.restore();
+        setHandlingFailure(captureExecFailure(failureSeqBefore, '处理结果未保存'));
+      }
     } catch (problem) {
       if (epoch === generation.current) {
+        if (isRevisionConflictError(problem)) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = validRevision(getLiveRevision?.()) ?? liveRevision();
+          if (refreshed !== undefined) handlingRevisionRef.current = refreshed;
+        }
         const message = problem instanceof Error ? problem.message : '处理结果未保存';
         handlingUnsaved.restore();
         setHandlingFailure(message);

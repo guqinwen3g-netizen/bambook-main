@@ -183,15 +183,15 @@ const unitSuffix = (unit?: string | null) => {
 export function InventoryPage() {
   useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
-  const { state, workspace, run, error, refresh, loading, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), editor = useEditor(), nav = useNav(), { route, go } = nav;
+  const { state, workspace, run, error, refresh, loading, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), session = useMistSession(), editor = useEditor(), nav = useNav(), { route, go } = nav;
   const curWorkspaceId = workspace?.id ?? '';
   const curAuthKey = `${session.sessionKey || ''}\0${session.user?.id || ''}`;
   const scopeKey = `${curWorkspaceId}\0${curAuthKey}`;
-  const liveSource = React.useRef({ state, revision: workspace?.revision });
+  const liveSource = React.useRef({ state, revision: validRevision(getLiveRevision?.()) ?? workspace?.revision, getLiveRevision });
   const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, authKey: curAuthKey });
   React.useLayoutEffect(() => {
-    liveSource.current = { state, revision: workspace?.revision };
-  }, [state, workspace?.revision]);
+    liveSource.current = { state, revision: validRevision(getLiveRevision?.()) ?? workspace?.revision, getLiveRevision };
+  }, [state, workspace?.revision, getLiveRevision]);
   const stripExpectedRevision = (options?: Parameters<typeof run>[1]) => {
     if (!options || !('expectedRevision' in options)) return options;
     const { expectedRevision: _drop, ...rest } = options;
@@ -420,7 +420,7 @@ export function InventoryPage() {
     setSelectedGoods('');
     setPicked(incomingStock?.id || null);
     setDrawer(!!incomingStock);
-  });
+  }, getLiveRevision);
   const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const reqPerm = activeSurfacePermRef.current;
@@ -434,6 +434,9 @@ export function InventoryPage() {
       const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
       revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
       return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
     } finally {
       ownSubmitRef.current = false;
     }
@@ -444,7 +447,7 @@ export function InventoryPage() {
     if (reqPerm && !permAllowedRef.current(reqPerm)) throw new Error('当前账号没有该库存操作权限');
     ownSubmitRef.current = true;
     try {
-      const expectedRevision = revLock.resolveRevision(validRevision(checkedRevision));
+      const expectedRevision = revLock.resolveRevision(validRevision(getLiveRevision?.()) ?? validRevision(checkedRevision));
       const baseOptions = stripExpectedRevision(options);
       const sendOptions = expectedRevision !== undefined
         ? { ...baseOptions, expectedRevision }
@@ -452,6 +455,9 @@ export function InventoryPage() {
       const receipt = sendOptions ? await run(command, sendOptions) : await run(command);
       revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
       return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
     } finally {
       ownSubmitRef.current = false;
     }

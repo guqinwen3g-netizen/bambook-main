@@ -129,6 +129,9 @@ function saveRequest(state: MistState, input: Extract<GarmentTrimTaskCommand, { 
 }
 
 export function applyGarmentTrimTask(state: MistState, command: GarmentTrimTaskCommand, ctx: MistContext) {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) {
+    throw new MistCommandError('VALIDATION', '请求参数格式无效');
+  }
   const input = command.payload, { dev, task } = taskTarget(state, input.devId, input.taskId);
   let result: { id: string; devId: string; fileId?: string; productId?: string };
   let action: string;

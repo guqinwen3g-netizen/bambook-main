@@ -145,7 +145,7 @@ export function RisksPage() {
     liveWorkRef.current = work;
     liveNavRef.current = { go };
   }, [work, go]);
-  const lock = useRevisionLock(scopeKey, validRevision(work.workspace?.revision), () => { setDialog(null); });
+  const lock = useRevisionLock(scopeKey, validRevision(work.workspace?.revision), () => { setDialog(null); }, work.getLiveRevision);
   const guardCheckRef = React.useRef<(g: RiskDialogGuard) => boolean>(() => false);
   const dialogSubmittingRef = React.useRef(false);
   const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot, guard?: RiskDialogGuard) => {
@@ -160,6 +160,9 @@ export function RisksPage() {
       if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
       lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
       return receipt;
+    } catch (err) {
+      lock.refreshOnConflict(snap, err);
+      throw err;
     } finally {
       dialogSubmittingRef.current = false;
     }

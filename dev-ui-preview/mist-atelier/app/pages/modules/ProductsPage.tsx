@@ -27,6 +27,7 @@ import {
   preferredMarketCurrency,
   useMarket,
 } from './marketShared';
+import { isRevisionConflictError } from './useRevisionLock';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -124,7 +125,7 @@ export function ProductPage() {
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const computeLiveRevision = () => {
-    const fromWorkspace = workspaceRevisionRef.current;
+    const fromWorkspace = validRevision(w.getLiveRevision?.()) ?? workspaceRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
@@ -144,15 +145,24 @@ export function ProductPage() {
     }
   };
   const captureCommand = () => {
-    const capturedRevision = computeLiveRevision();
+    let capturedRevision = computeLiveRevision();
     const capturedEpoch = scopeEpochRef.current;
     const capturedScope = activeScopeRef.current;
     const isCurrent = () => mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
     const exec = async (cmd: MarketCommand) => {
       if (!isCurrent()) throw new Error('页面上下文已变更，请重新打开操作');
-      const res = await (capturedRevision !== undefined ? w.command(cmd, { expectedRevision: capturedRevision }) : w.command(cmd));
-      if (isCurrent()) noteReceiptRevision(res, capturedRevision);
-      return res;
+      try {
+        const res = await (capturedRevision !== undefined ? w.command(cmd, { expectedRevision: capturedRevision }) : w.command(cmd));
+        if (isCurrent()) noteReceiptRevision(res, capturedRevision);
+        return res;
+      } catch (err) {
+        if (isCurrent() && isRevisionConflictError(err)) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = validRevision(w.getLiveRevision?.()) ?? computeLiveRevision();
+          if (refreshed !== undefined) capturedRevision = refreshed;
+        }
+        throw err;
+      }
     };
     return Object.assign(exec, { isCurrent });
   };

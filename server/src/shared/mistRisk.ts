@@ -598,6 +598,7 @@ export function getRiskReviews(root: MistState): MistReviewTask[] {
 }
 
 export function applyRiskCommand(root: MistState, risks: RiskRecord[], command: RiskCommand, c: MistContext): { id: string } {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效');
   const v: any = command.payload;
   switch (command.type) {
     case 'platform.risk.save': {

@@ -68,6 +68,7 @@ function freezeOffer(state:MistState,p:MarketProduct,sourceId:string,ctx:MistCon
   return {supplierId:supplier.id,supplierName:supplier.name,supplierCode:offer.supplierCode,price:offer.price,currency:offer.currency,moq:offer.moq,leadDays:offer.leadDays,terms:structuredClone(offer.quoteTerms)};
 }
 export function applyGarmentMaterial(state:MistState,command:GarmentMaterialCommand,ctx:MistContext){
+  if(!command||typeof command.type!=='string'||!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))return fail('请求参数格式无效');
   const p=command.payload,dev=state.devs.find(d=>d.id===p.devId),version=state.versions.find(v=>v.id===p.versionId);
   if(!dev||!version||version.devId!==dev.id||!dev.versionIds.includes(version.id))return fail('所选工厂版本不属于本开发案','NOT_FOUND');
   const stop=materialChangeBlocker(state,dev,version);if(stop)return fail(stop,'PRECONDITION');

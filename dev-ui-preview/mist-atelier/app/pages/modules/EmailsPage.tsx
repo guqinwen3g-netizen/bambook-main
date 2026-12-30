@@ -21,6 +21,7 @@ import { FileName } from '../../runtime/files';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { isRevisionConflictError } from './useRevisionLock';
 import { View } from '../../../../../types';
 
 export type MailFolder = 'inbox' | 'drafts' | 'outbox' | 'sent' | 'archive' | 'trash';
@@ -169,7 +170,7 @@ const MAIL_COMPACT_QUERY = '(max-width: 900px)';
 export function EmailsPage() {
   const locale = useInterfaceLanguage();
   const listSep = locale === 'en-US' ? ', ' : '、';
-  const { state, workspace, run, error, refresh, recover, loading, saving, pending, pendingCreate, mail: mailAction, closeMailReview, downloadFile } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const { state, workspace, run, error, refresh, recover, loading, saving, pending, pendingCreate, mail: mailAction, closeMailReview, downloadFile, getLiveRevision } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const hasPending = Boolean(pending || pendingCreate);
   const can = session.hasPermission('emails:write'), canAdmin = session.hasPermission('emails:admin'), locked = saving || hasPending;
   const me = session.user?.id != null ? String(session.user.id) : '';
@@ -189,10 +190,11 @@ export function EmailsPage() {
   const purgeRevisionRef = React.useRef<number | undefined>(undefined);
   const draftDeleteRevisionRef = React.useRef<number | undefined>(undefined);
   const followUpRevisionRef = React.useRef<number | undefined>(undefined);
-  const lastExecFailureRef = React.useRef<{ seq: number; message: string }>({ seq: 0, message: '' });
+  const lastExecFailureRef = React.useRef<{ seq: number; message: string; conflict?: boolean; refreshedRevision?: number }>({ seq: 0, message: '' });
   const getLastExecFailure = React.useCallback(() => lastExecFailureRef.current, []);
   const scopeSwitchedRef = React.useRef(false);
-  const currentRevision = validRevision(workspace?.revision);
+  const readLiveRevision = () => validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+  const currentRevision = readLiveRevision();
   const email = state?.email || { accounts: [], messages: [], drafts: [], sends: [] };
   const mail: Mail = mailAction || (async () => { throw new Error('邮件收发服务不可用'); });
   const [accountId, setAccountId] = React.useState<string>('all'), [scope, setScope] = React.useState<MailScope>({ kind: 'folder', value: 'inbox' });
@@ -220,7 +222,7 @@ export function EmailsPage() {
       composeGenRef.current += 1;
       composeUploadStepsRef.current = 0;
       setComposeKey(k => k + 1);
-      setCompose({ ...next, openedRevision: validRevision(next.openedRevision ?? workspace?.revision) });
+      setCompose({ ...next, openedRevision: validRevision(next.openedRevision ?? readLiveRevision()) });
     };
     if (compose) runOpen();
     else guardChildLeave(runOpen);
@@ -316,7 +318,9 @@ export function EmailsPage() {
     } catch (problem) {
       if (epoch === scopeEpochRef.current) {
         const message = problemText(problem, '操作未保存，请重试');
-        lastExecFailureRef.current = { seq: lastExecFailureRef.current.seq + 1, message };
+        const conflict = isRevisionConflictError(problem);
+        const refreshedRevision = conflict ? readLiveRevision() : undefined;
+        lastExecFailureRef.current = { seq: lastExecFailureRef.current.seq + 1, message, conflict, refreshedRevision };
         setFailure(message);
       }
       return null;
@@ -712,13 +716,19 @@ export function EmailsPage() {
     const epoch = scopeEpochRef.current;
     const ids = [...activeChosen];
     const rev = validRevision(purgeRevisionRef.current ?? currentRevision);
+    const seqBefore = lastExecFailureRef.current.seq;
     purgeLockRef.current = token;
     try {
       const ok = await exec({ type: 'email.purge', payload: { ids } }, '已彻底删除', rev);
-      if (epoch === scopeEpochRef.current && ok) {
-        purgeRevisionRef.current = undefined;
-        setPurging(false);
-        setChosen([]);
+      if (epoch === scopeEpochRef.current) {
+        if (ok) {
+          purgeRevisionRef.current = undefined;
+          setPurging(false);
+          setChosen([]);
+        } else if (lastExecFailureRef.current.seq > seqBefore && lastExecFailureRef.current.conflict) {
+          const refreshed = lastExecFailureRef.current.refreshedRevision ?? readLiveRevision();
+          if (refreshed !== undefined) purgeRevisionRef.current = refreshed;
+        }
       }
     } finally {
       if (purgeLockRef.current === token) purgeLockRef.current = null;
@@ -731,14 +741,20 @@ export function EmailsPage() {
     const token = Symbol('confirmDeleteDraft');
     const epoch = scopeEpochRef.current;
     const rev = validRevision(draftDeleteRevisionRef.current ?? currentRevision);
+    const seqBefore = lastExecFailureRef.current.seq;
     deleteDraftLockRef.current = token;
     try {
       const ok = await exec({ type: 'email.draft.delete', payload: { id } }, '草稿已删除', rev);
-      if (epoch === scopeEpochRef.current && ok) {
-        draftDeleteRevisionRef.current = undefined;
-        setDraftDeleting(null);
-        setPicked(null);
-        setDrawer(false);
+      if (epoch === scopeEpochRef.current) {
+        if (ok) {
+          draftDeleteRevisionRef.current = undefined;
+          setDraftDeleting(null);
+          setPicked(null);
+          setDrawer(false);
+        } else if (lastExecFailureRef.current.seq > seqBefore && lastExecFailureRef.current.conflict) {
+          const refreshed = lastExecFailureRef.current.refreshedRevision ?? readLiveRevision();
+          if (refreshed !== undefined) draftDeleteRevisionRef.current = refreshed;
+        }
       }
     } finally {
       if (deleteDraftLockRef.current === token) deleteDraftLockRef.current = null;
@@ -763,9 +779,10 @@ export function EmailsPage() {
         : <MessageDetail message={selected.message} state={state} can={can} locked={locked} canOpenView={canOpenView} canReadLinkKind={canReadLinkKind} allowedCustomerIds={allowedCustomerIds} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={(view, id) => { if (canOpenView(view)) go(view, id); }} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFailure(''); setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
     : <div className="mist-mail-read-empty"><EmptyState icon={MailOpen} title={uiText(rows.length ? '选择一封邮件阅读' : '没有可阅读的邮件')} description={loading ? uiText('正在读取邮箱') : undefined} compact /></div>;
   const resolveComposeRevision = (targetCompose?: Compose | null): number | undefined => {
-    const baseRev = validRevision(targetCompose?.openedRevision ?? currentRevision);
+    const liveRev = readLiveRevision();
+    const baseRev = validRevision(targetCompose?.openedRevision ?? liveRev);
     const steps = targetCompose && targetCompose === compose ? composeUploadStepsRef.current : 0;
-    return baseRev !== undefined && steps > 0 && currentRevision === baseRev + steps ? currentRevision : baseRev;
+    return baseRev !== undefined && steps > 0 && liveRev === baseRev + steps ? liveRev : baseRev;
   };
   const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose', openedRevision: resolveComposeRevision(compose) }); };
   const saveDraft = async (input: EmailDraftInput, id?: string, expectedCompose?: Compose) => {
@@ -773,6 +790,7 @@ export function EmailsPage() {
     const expectedGen = composeGenRef.current;
     const expectedId = id ?? expectedCompose?.id;
     const rev = resolveComposeRevision(expectedCompose ?? compose);
+    const seqBefore = lastExecFailureRef.current.seq;
     const receipt = await exec({ type: 'email.draft.save', payload: { ...(id ? { id } : {}), input } }, '草稿已保存', rev);
     if (epoch !== scopeEpochRef.current) return false;
     if (receipt) {
@@ -783,6 +801,13 @@ export function EmailsPage() {
       }
       return true;
     }
+    if (composeGenRef.current === expectedGen && lastExecFailureRef.current.seq > seqBefore && lastExecFailureRef.current.conflict) {
+      composeUploadStepsRef.current = 0;
+      const refreshed = lastExecFailureRef.current.refreshedRevision ?? readLiveRevision();
+      if (refreshed !== undefined) {
+        setCompose(current => (current && (!expectedCompose || current === expectedCompose) && current.id === expectedId ? { ...current, openedRevision: refreshed } : current));
+      }
+    }
     return false;
   };
   const createFollowUp = async (ownerId: string, due: string, note: string): Promise<boolean> => {
@@ -791,10 +816,17 @@ export function EmailsPage() {
     const epoch = scopeEpochRef.current;
     const messageId = followUp.id;
     const rev = validRevision(followUpRevisionRef.current ?? currentRevision);
+    const seqBefore = lastExecFailureRef.current.seq;
     followUpLockRef.current = token;
     try {
       const ok = await exec({ type: 'email.followUp', payload: { id: messageId, ownerId, due, note } }, '已生成跟进待办，并写入日历', rev);
-      if (epoch === scopeEpochRef.current && ok) { followUpRevisionRef.current = undefined; setFollowUp(null); return true; }
+      if (epoch === scopeEpochRef.current) {
+        if (ok) { followUpRevisionRef.current = undefined; setFollowUp(null); return true; }
+        if (lastExecFailureRef.current.seq > seqBefore && lastExecFailureRef.current.conflict) {
+          const refreshed = lastExecFailureRef.current.refreshedRevision ?? readLiveRevision();
+          if (refreshed !== undefined) followUpRevisionRef.current = refreshed;
+        }
+      }
       return false;
     } finally {
       if (followUpLockRef.current === token) followUpLockRef.current = null;
@@ -845,7 +877,7 @@ export function EmailsPage() {
       {compact && <Drawer open={drawer && !!selected} onClose={() => guardChildLeave(() => setDrawer(false))} title={selectedTitle} preserveTitle sub={selected?.kind === 'message' ? selectedSub : uiText(selectedSub)} preserveSub={selected?.kind === 'message'} size="lg"><DetailSurface.Provider value="drawer">{detail}</DetailSurface.Provider></Drawer>}
       </>}
     </div>
-    {accountsOpen && state && <AccountsDrawer key={`${me}:${wsId}`} state={state} me={me} wsId={wsId} revision={currentRevision} can={can} canAdmin={canAdmin} inFlight={saving} locked={locked} hasPending={hasPending} run={run} mail={mail} onClose={() => setAccountsOpen(false)} />}
+    {accountsOpen && state && <AccountsDrawer key={`${me}:${wsId}`} state={state} me={me} wsId={wsId} revision={currentRevision} getLiveRevision={getLiveRevision} can={can} canAdmin={canAdmin} inFlight={saving} locked={locked} hasPending={hasPending} run={run} mail={mail} onClose={() => setAccountsOpen(false)} />}
     {confirmResend && <Dialog open onClose={() => { if (!retryLockRef.current) setConfirmResend(null); }} title={uiText("确认未送达后重发")} icon={AlertTriangle} tone="warn" description={ui`「${confirmResend.subject}」上次发送结果不确定。`} preserveDescription
       footer={<><Button disabled={!!retryLockRef.current} onClick={() => { if (!retryLockRef.current) setConfirmResend(null); }}>{uiText("取消")}</Button><Button variant="primary" disabled={locked} onClick={() => void retrySend(confirmResend, true)}>{uiText("确认未送达，重新发送")}</Button></>}>
       <p className="mist-sub">{uiText("请先点“核对”在本邮箱的已发送中查找，或向收件人确认未收到。只会发给尚未被服务器接受的收件人（")}{emailSendRetryTargets(confirmResend).map(item => item.address).join(listSep)}{uiText("）；若对方其实已收到，会收到两封相同邮件。")}</p>
@@ -858,7 +890,7 @@ export function EmailsPage() {
 }
 
 function MessageDetail({ message: m, state, can, locked, canOpenView, canReadLinkKind, allowedCustomerIds, getLastExecFailure, exec, onOpen, onRespond, onFollowUp, onDownload }: {
-  message: EmailMessage; state: MistState; can: boolean; locked: boolean; canOpenView: (view: string) => boolean; canReadLinkKind?: (kind: EmailLinkKind) => boolean; allowedCustomerIds?: ReadonlySet<string> | null; getLastExecFailure?: () => { seq: number; message: string }; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
+  message: EmailMessage; state: MistState; can: boolean; locked: boolean; canOpenView: (view: string) => boolean; canReadLinkKind?: (kind: EmailLinkKind) => boolean; allowedCustomerIds?: ReadonlySet<string> | null; getLastExecFailure?: () => { seq: number; message: string; conflict?: boolean; refreshedRevision?: number }; exec: Exec; onOpen: (view: string, id: string) => void; onRespond: (mode: 'reply' | 'all' | 'forward') => void; onFollowUp: () => void; onDownload: (fileId: string) => void;
 }) {
   const locale = useInterfaceLanguage();
   const listSep = locale === 'en-US' ? ', ' : '、';
@@ -1278,7 +1310,7 @@ const accountForm = (a: EmailAccount): AccountForm => {
 };
 
 /** 邮箱账号：本人接入个人邮箱、有权限者接入共享邮箱并选择成员；密码只提交给服务端校验并加密保存，不回显、不进入公司数据。 */
-function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, locked, hasPending = false, run, mail, onClose }: { state: MistState; me: string; wsId: string; revision?: number; can: boolean; canAdmin: boolean; inFlight: boolean; locked: boolean; hasPending?: boolean; run: WorkspaceRun; mail: Mail; onClose: () => void }) {
+function AccountsDrawer({ state, me, wsId, revision, getLiveRevision, can, canAdmin, inFlight, locked, hasPending = false, run, mail, onClose }: { state: MistState; me: string; wsId: string; revision?: number; getLiveRevision?: () => number | undefined; can: boolean; canAdmin: boolean; inFlight: boolean; locked: boolean; hasPending?: boolean; run: WorkspaceRun; mail: Mail; onClose: () => void }) {
   const locale = useInterfaceLanguage();
   const toast = useToast(), [editing, setEditing] = React.useState<{ id?: string; form: AccountForm; openedRevision?: number | null } | null>(null), [problem, setProblem] = React.useState(''), [binding, setBinding] = React.useState<{ id: string; password: string } | null>(null);
   const [provider, setProvider] = React.useState<MailProviderId>('custom'), [showAdvanced, setShowAdvanced] = React.useState(false), [nameTouched, setNameTouched] = React.useState(false);
@@ -1337,12 +1369,14 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
   const allMembers = ((state as MistState & { members?: Array<{ userId: string; name: string }> }).members || []);
   const activeOwnerId = editing?.form.ownerId || me;
   const members = allMembers.filter(row => row.userId !== activeOwnerId);
+  const attemptConflictRef = React.useRef(false);
   const attempt = async (work: (isAlive: () => boolean) => Promise<unknown>, done: string) => {
     if (busyRef.current) return false;
     const token = Symbol('attempt');
     const epoch = epochRef.current;
     const isAlive = () => mountedRef.current && epochRef.current === epoch;
     busyRef.current = token;
+    attemptConflictRef.current = false;
     setBusy(true);
     setProblem('');
     try {
@@ -1351,7 +1385,10 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
       toast(done);
       return true;
     } catch (failure) {
-      if (isAlive()) setProblem(problemText(failure, '操作未完成，请重试'));
+      if (isAlive()) {
+        attemptConflictRef.current = isRevisionConflictError(failure);
+        setProblem(problemText(failure, '操作未完成，请重试'));
+      }
       return false;
     } finally {
       if (busyRef.current === token) {
@@ -1421,6 +1458,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
       },
     } : prev);
   };
+  const readLiveRev = () => validRevision(getLiveRevision?.()) ?? validRevision(revision);
   const openNew = () => {
     guardAll(() => {
       setProblem('');
@@ -1435,7 +1473,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
         transport: { ...aliyun.transport, username: '' },
       };
       initialFormRef.current = stableJson(form);
-      setEditing({ form, openedRevision: validRevision(revision) });
+      setEditing({ form, openedRevision: readLiveRev() });
     });
   };
   const openEdit = (a: EmailAccount) => {
@@ -1447,7 +1485,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
       setNameTouched(true);
       const form = accountForm(a);
       initialFormRef.current = stableJson(form);
-      setEditing({ id: a.id, form, openedRevision: validRevision(revision) });
+      setEditing({ id: a.id, form, openedRevision: readLiveRev() });
     });
   };
   React.useEffect(() => {
@@ -1503,7 +1541,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
     );
     const nextSourceGeneration = existing ? (existing.sourceGeneration || 1) + (imapChanged ? 1 : 0) : 1;
     const epoch = epochRef.current;
-    const rev = editing.openedRevision === null ? undefined : validRevision(editing.openedRevision ?? revision);
+    const rev = editing.openedRevision === null ? undefined : validRevision(editing.openedRevision ?? readLiveRev());
     let saveCommitted = false;
     let ackRev: number | undefined;
     unsaved.release();
@@ -1529,8 +1567,11 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
       unsaved.restore();
       if (saveCommitted) {
         setEditing(prev => prev ? { ...prev, ...(id ? { id } : {}), openedRevision: ackRev !== undefined ? ackRev : null } : prev);
-      } else if (id && !editing.id) {
-        setEditing(prev => prev ? { ...prev, id } : prev);
+      } else {
+        const refreshed = attemptConflictRef.current ? (validRevision(getLiveRevision?.()) ?? validRevision(revision)) : undefined;
+        if (refreshed !== undefined || (id && !editing.id)) {
+          setEditing(prev => prev ? { ...prev, ...(id && !editing.id ? { id } : {}), ...(refreshed !== undefined ? { openedRevision: refreshed } : {}) } : prev);
+        }
       }
     }
   };
@@ -1594,14 +1635,14 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
           : <div className="mist-row" style={{ flexWrap: 'wrap' }}>
             <Button size="sm" icon={Settings2} disabled={savingNow||a.kind==='shared'&&!canAdmin} title={uiText(a.kind==='shared'&&!canAdmin?'需要邮件账户管理权限':undefined)} onClick={() => openEdit(a)}>{uiText("修改设置")}</Button>
             <Button size="sm" icon={KeyRound} disabled={savingNow || !a.transport} onClick={() => setBinding({ id: a.id, password: '' })}>{uiText(a.credentialSet ? '重新绑定凭据' : '绑定凭据')}</Button>
-            {a.credentialSet && <Button size="sm" icon={Unlink} disabled={savingNow} onClick={() => { setProblem(''); setRemoveReason(''); setConfirming({ kind: 'disconnect', id: a.id, name: a.address, openedRevision: validRevision(revision) }); }}>{uiText("断开")}</Button>}
-            {!a.credentialSet && !a.example && <Button size="sm" variant="quiet" disabled={savingNow} onClick={() => { setProblem(''); setRemoveReason(''); setConfirming({ kind: 'remove', id: a.id, name: a.address, openedRevision: validRevision(revision) }); }}>{uiText("移除邮箱")}</Button>}
+            {a.credentialSet && <Button size="sm" icon={Unlink} disabled={savingNow} onClick={() => { setProblem(''); setRemoveReason(''); setConfirming({ kind: 'disconnect', id: a.id, name: a.address, openedRevision: readLiveRev() }); }}>{uiText("断开")}</Button>}
+            {!a.credentialSet && !a.example && <Button size="sm" variant="quiet" disabled={savingNow} onClick={() => { setProblem(''); setRemoveReason(''); setConfirming({ kind: 'remove', id: a.id, name: a.address, openedRevision: readLiveRev() }); }}>{uiText("移除邮箱")}</Button>}
           </div>)}
         {!canManage && !a.example && !a.removed && <span className="mist-note">{uiText("由 ")}{a.ownerName}{uiText(" 接入；只有接入人可以修改设置或凭据。")}</span>}
       </Card>; })}</div>
     : <EmptyState icon={Mail} title={uiText("还没有邮箱")} description={can ? undefined : uiText('你的账号没有邮件编辑权限，不能接入邮箱。')} compact />}
-    {(canAdmin || templateSaving) && !editing && <TemplateManager state={state} revision={revision} canAdmin={canAdmin} locked={savingNow} hasPending={hasPending} run={run} guardRef={templateGuardRef} savingRef={templateSavingRef} onSavingChange={setTemplateSaving} />}
-    <Dialog open={!!confirming} title={uiText(confirming?.kind === 'remove' ? '移除邮箱' : '断开邮箱')} onClose={closeConfirm} footer={<><Button disabled={inFlightNow} onClick={closeConfirm}>{uiText(locked && !inFlightNow ? '关闭' : '取消')}</Button><Button variant="danger" disabled={savingNow || confirming?.kind === 'remove' && !removeReason.trim()} onClick={() => { const c = confirming; if (!c || busyRef.current || locked) return; const epoch = epochRef.current; const reason = removeReason.trim(); const rev = validRevision(c.openedRevision ?? revision); const work = () => c.kind === 'disconnect' ? mail({ kind: 'disconnect', accountId: c.id }) : (() => { const cmd: MistCommand = { type: 'email.account.remove', payload: { id: c.id, reason } }; return rev !== undefined ? run(cmd, { expectedRevision: rev }) : run(cmd); })(); void attempt(work, c.kind === 'disconnect' ? '已断开，凭据已删除' : '邮箱已移除').then(ok => { if (ok && mountedRef.current && epochRef.current === epoch) { setConfirming(null); setRemoveReason(''); } }); }}>{uiText(confirming?.kind === 'remove' ? '移除' : '断开')}</Button></>}>
+    {(canAdmin || templateSaving) && !editing && <TemplateManager state={state} revision={revision} getLiveRevision={getLiveRevision} canAdmin={canAdmin} locked={savingNow} hasPending={hasPending} run={run} guardRef={templateGuardRef} savingRef={templateSavingRef} onSavingChange={setTemplateSaving} />}
+    <Dialog open={!!confirming} title={uiText(confirming?.kind === 'remove' ? '移除邮箱' : '断开邮箱')} onClose={closeConfirm} footer={<><Button disabled={inFlightNow} onClick={closeConfirm}>{uiText(locked && !inFlightNow ? '关闭' : '取消')}</Button><Button variant="danger" disabled={savingNow || confirming?.kind === 'remove' && !removeReason.trim()} onClick={() => { const c = confirming; if (!c || busyRef.current || locked) return; const epoch = epochRef.current; const reason = removeReason.trim(); const rev = validRevision(c.openedRevision ?? readLiveRev()); const work = () => c.kind === 'disconnect' ? mail({ kind: 'disconnect', accountId: c.id }) : (() => { const cmd: MistCommand = { type: 'email.account.remove', payload: { id: c.id, reason } }; return rev !== undefined ? run(cmd, { expectedRevision: rev }) : run(cmd); })(); void attempt(work, c.kind === 'disconnect' ? '已断开，凭据已删除' : '邮箱已移除').then(ok => { if (!mountedRef.current || epochRef.current !== epoch) return; if (ok) { setConfirming(null); setRemoveReason(''); } else if (c.kind === 'remove' && attemptConflictRef.current) { const refreshed = readLiveRev(); if (refreshed !== undefined) setConfirming(prev => (prev && prev.id === c.id ? { ...prev, openedRevision: refreshed } : prev)); } }); }}>{uiText(confirming?.kind === 'remove' ? '移除' : '断开')}</Button></>}>
       {problem && <Banner tone="bad" title={uiText("未完成")} preserveText>{uiText(problem)}</Banner>}
       {confirming?.kind === 'remove' ? <><p className="mist-sub">{ui`${confirming.name} 移除后不再收发，已有邮件保留。`}</p><Field label={uiText('移除原因')} required><TextInput aria-label={uiText('移除原因')} disabled={savingNow} value={removeReason} onChange={e => setRemoveReason(e.target.value)} /></Field></> : <p className="mist-sub">{ui`${confirming?.name || ''} 断开后立即停止同步与发信，需重新绑定凭据。`}</p>}
     </Dialog>
@@ -1610,7 +1651,7 @@ function AccountsDrawer({ state, me, wsId, revision, can, canAdmin, inFlight, lo
 }
 
 /** Company mail templates (emails:admin). Placeholders: {客户} {订单号} {款号} {交期} {报价号} {出运号}. */
-function TemplateManager({ state, revision, canAdmin = true, locked, hasPending = false, run, guardRef, savingRef, onSavingChange }: { state: MistState; revision?: number; canAdmin?: boolean; locked: boolean; hasPending?: boolean; run: WorkspaceRun; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; savingRef?: React.MutableRefObject<boolean>; onSavingChange?: (saving: boolean) => void }) {
+function TemplateManager({ state, revision, getLiveRevision, canAdmin = true, locked, hasPending = false, run, guardRef, savingRef, onSavingChange }: { state: MistState; revision?: number; getLiveRevision?: () => number | undefined; canAdmin?: boolean; locked: boolean; hasPending?: boolean; run: WorkspaceRun; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; savingRef?: React.MutableRefObject<boolean>; onSavingChange?: (saving: boolean) => void }) {
   const toast = useToast(), [edit, setEdit] = React.useState<{ id?: string; name: string; subject: string; body: string; openedRevision?: number } | null>(null), [problem, setProblem] = React.useState('');
   const [submitting, setSubmitting] = React.useState(false);
   const saveLockRef = React.useRef<symbol | null>(null);
@@ -1641,24 +1682,25 @@ function TemplateManager({ state, revision, canAdmin = true, locked, hasPending 
     };
   }, [savingRef, onSavingChange]);
   const list = (state.email.templates || []).filter(t => !t.archived);
+  const readLiveTemplateRev = () => validRevision(getLiveRevision?.()) ?? validRevision(revision);
   const openCreate = () => {
     const init = { name: '', subject: '', body: '' };
     initialEditRef.current = stableJson(init);
     setProblem('');
-    setEdit({ ...init, openedRevision: validRevision(revision) });
+    setEdit({ ...init, openedRevision: readLiveTemplateRev() });
   };
   const openEdit = (t: NonNullable<MistState['email']['templates']>[number]) => {
     const init = { name: t.name, subject: t.subject, body: t.body };
     initialEditRef.current = stableJson(init);
     setProblem('');
-    setEdit({ id: t.id, ...init, openedRevision: validRevision(revision) });
+    setEdit({ id: t.id, ...init, openedRevision: readLiveTemplateRev() });
   };
   const cancelEdit = () => { if (saveLockRef.current || submitting) return; unsaved.guard(() => { initialEditRef.current = null; setProblem(''); setEdit(null); }); };
   const save = async (archived = false) => {
     if (!edit || saveLockRef.current || locked || submitting) return;
     if (!canAdmin) { setProblem('当前账号无邮件模板管理权限'); return; }
     const token = Symbol('templateSave');
-    const rev = validRevision(edit.openedRevision ?? revision);
+    const rev = validRevision(edit.openedRevision ?? readLiveTemplateRev());
     const cmd: MistCommand = { type: 'email.template.save', payload: { ...(edit.id ? { id: edit.id } : {}), name: edit.name, subject: edit.subject, body: edit.body, ...(archived ? { archived: true } : {}) } };
     saveLockRef.current = token;
     if (savingRef) savingRef.current = true;
@@ -1674,6 +1716,10 @@ function TemplateManager({ state, revision, canAdmin = true, locked, hasPending 
       setEdit(null);
     } catch (e) {
       if (aliveRef.current) {
+        if (isRevisionConflictError(e)) {
+          const refreshed = readLiveTemplateRev();
+          if (refreshed !== undefined) setEdit(prev => (prev ? { ...prev, openedRevision: refreshed } : prev));
+        }
         unsaved.restore();
         setProblem(problemText(e, '模板未保存'));
       }

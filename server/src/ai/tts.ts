@@ -4,7 +4,10 @@ import { logger } from '../lib/logger';
 
 const DEFAULT_VOICE = 'zh-CN-XiaoxiaoNeural';
 const DEFAULT_TTS_PROVIDER = 'melo';
-const MAX_TTS_CHARS = Number(process.env.BAMBOOK_TTS_MAX_CHARS || 2000);
+function getMaxTtsChars(): number {
+  const n = Number(process.env.BAMBOOK_TTS_MAX_CHARS);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 2000;
+}
 
 // Melo defaults — runtime-overridable via env so we don't need a redeploy to tune
 function getDefaultMeloLanguage() {
@@ -113,11 +116,12 @@ type MeloSpeechRequest = TtsSpeechRequest & {
 };
 
 export function normalizeTtsRequest(body: any): TtsSpeechRequest {
+  const maxChars = getMaxTtsChars();
   const input = String(body?.input || body?.text || '').trim();
   const voice = String(body?.voice || DEFAULT_VOICE).trim();
   const rate = normalizeRate(body?.rate);
   return {
-    input: input.length > MAX_TTS_CHARS ? input.slice(0, MAX_TTS_CHARS) : input,
+    input: input.length > maxChars ? input.slice(0, maxChars) : input,
     voice: voice === 'default' ? DEFAULT_VOICE : voice,
     rate,
   };
@@ -263,6 +267,7 @@ async function readResponseBytesBounded(response: globalThis.Response, maxBytes:
     return fallback;
   }
   const reader = response.body.getReader();
+  reader.closed?.catch(() => undefined);
   const chunks: Buffer[] = [];
   let total = 0;
   try {
@@ -278,7 +283,11 @@ async function readResponseBytesBounded(response: globalThis.Response, maxBytes:
       chunks.push(Buffer.from(value));
     }
   } finally {
-    reader.releaseLock();
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore stream lock release on aborted reader */
+    }
   }
   return Buffer.concat(chunks, total);
 }
@@ -298,6 +307,7 @@ async function readErrorPreview(response: globalThis.Response): Promise<string> 
     }
   }
   const reader = response.body.getReader();
+  reader.closed?.catch(() => undefined);
   const chunks: Buffer[] = [];
   let total = 0;
   let truncated = false;
@@ -326,7 +336,11 @@ async function readErrorPreview(response: globalThis.Response): Promise<string> 
     const reason = err instanceof Error ? err.message : String(err);
     return partial ? `${partial}[stream error: ${reason}]` : `[failed to read error body: ${reason}]`;
   } finally {
-    reader.releaseLock();
+    try {
+      reader.releaseLock();
+    } catch {
+      /* ignore stream lock release on aborted reader */
+    }
   }
   const text = Buffer.concat(chunks, total).toString('utf8');
   return truncated ? `${text}...[truncated to ${MAX_MELO_ERROR_BYTES} bytes]` : text;

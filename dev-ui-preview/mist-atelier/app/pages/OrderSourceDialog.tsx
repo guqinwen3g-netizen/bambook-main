@@ -5,16 +5,18 @@ import { ArrowLeft } from 'lucide-react';
 import { Banner, Button, Checkbox, Dialog, EmptyState, Field, FormGrid, Mono, SearchField, Select, TextInput, useToast } from '../../../../components/mist';
 import type { MistOrder, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { quotationConversionBlockerText, quotationConversionBlockers, type MarketProduct, type MarketQuotation, type MarketState } from '../../../../server/src/shared/mistMarket';
-import { developmentDomain } from '../../../../server/src/shared/mistDevelopmentDomain';
+import { developmentDomain, developmentInitiator } from '../../../../server/src/shared/mistDevelopmentDomain';
 import { orderLineSourceProblem } from '../../../../server/src/shared/mistOrderSource';
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import { quotationPendingLines } from '../../../../server/src/shared/mistQuotationLineConversion';
+import { activeCustomers } from '../runtime/activeCustomers';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runtime/members';
 import { useNav } from '../nav';
 import { formatMoneyCodeAfter } from '../../../../lib/moneyFormat';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { isRevisionConflictError } from './modules/useRevisionLock';
 
 const ROW: React.CSSProperties = { flexDirection: 'row', alignItems: 'center', gap: 12, width: '100%' };
 type Kind = 'manual' | 'quotation' | 'version' | 'product';
@@ -79,8 +81,10 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const ackRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const openedRevisionRef = React.useRef<number | undefined>(undefined);
+  const readLiveRevision = (): number | undefined =>
+    validRevision(w.getLiveRevision?.()) ?? renderedRevisionRef.current;
   const captureRevision = (): number | undefined => {
-    const live = renderedRevisionRef.current;
+    const live = readLiveRevision();
     const consumed = consumedRevisionRef.current;
     const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
     const ack = ackRevisionRef.current;
@@ -123,7 +127,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
       lock.current = null;
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
-      openedRevisionRef.current = open ? validRevision(renderedRevision) : undefined;
+      openedRevisionRef.current = open ? readLiveRevision() : undefined;
       setKind(null);
       setQ('');
       setPicked('');
@@ -172,12 +176,19 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
     }
   }, [open, canWrite, kind, canConvertQuotation, busy, wsLocked, onClose]);
   const domainLabel = type === 'fabric' ? '面料' : '成衣';
-  const quotes = convertibleQuotations(state, type).filter(quote => !customerId || quote.customerId === customerId);
-  const versions = (state?.versions || []).filter(version => !version.archivedAt && version.confirmations.at(-1)?.result === 'approved').map(version => ({ version, dev: state!.devs.find(dev => dev.id === version.devId) })).filter(row => row.dev && (developmentDomain(row.dev.values) === 'fabric' ? 'fabric' : 'garment') === type && (!customerId || row.dev.customerId === customerId));
+  const manageableIds = w.workspace?.access?.manageableCustomerIds;
+  const manageableSet = React.useMemo(() => (Array.isArray(manageableIds) ? new Set(manageableIds) : null), [manageableIds]);
+  const activeCustomerSet = React.useMemo(() => new Set(activeCustomers(state as MistState | null).map(c => c.id)), [state]);
+  const canManageCustomer = React.useCallback((cid?: string) => !cid || !manageableSet || manageableSet.has(cid), [manageableSet]);
+  const quotes = convertibleQuotations(state, type).filter(quote => (!customerId || quote.customerId === customerId) && canManageCustomer(quote.customerId));
+  const versions = (state?.versions || []).filter(version => !version.archivedAt && version.confirmations.at(-1)?.result === 'approved').map(version => ({ version, dev: state!.devs.find(dev => dev.id === version.devId) })).filter(row => row.dev && (developmentDomain(row.dev.values) === 'fabric' ? 'fabric' : 'garment') === type && (!customerId || row.dev.customerId === customerId) && (!row.dev.customerId || (activeCustomerSet.has(row.dev.customerId) && canManageCustomer(row.dev.customerId))));
   const products = (state?.market?.products || []).filter((product: MarketProduct) => {
     if (product.status !== 'active' || product.category !== type) return false;
     if (!state) return true;
     const sourceDev = product.sourceDevId ? (state.devs || []).find(dev => dev.id === product.sourceDevId) : undefined;
+    if (sourceDev && developmentInitiator(sourceDev.values) === 'customer' && sourceDev.customerId) {
+      if (!activeCustomerSet.has(sourceDev.customerId) || !canManageCustomer(sourceDev.customerId)) return false;
+    }
     const scopeCustomerId = customerId || sourceDev?.customerId || '';
     return !orderLineSourceProblem(
       { ...(state as MistState), devs: state.devs || [], versions: state.versions || [] },
@@ -224,7 +235,16 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
       openedRevisionRef.current = undefined;
       unsavedReleaseRef.current();
       toast('已从报价生成订单草稿，待补合同依据后提交主单审批'); onClose(); go('orders/detail', orderId, { customerId, section: type });
-    } catch (problem) { if (alive.current && activeScopeRef.current === boundScope && epochRef.current === boundEpoch) setFailure(problem instanceof Error ? problem.message : '报价未能转单，请重试'); }
+    } catch (problem) {
+      if (alive.current && activeScopeRef.current === boundScope && epochRef.current === boundEpoch) {
+        if (isRevisionConflictError(problem)) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = readLiveRevision();
+          if (refreshed !== undefined) openedRevisionRef.current = refreshed;
+        }
+        setFailure(problem instanceof Error ? problem.message : '报价未能转单，请重试');
+      }
+    }
     finally { if (lock.current === token) lock.current = null; if (alive.current && activeScopeRef.current === boundScope && epochRef.current === boundEpoch) setBusy(false); }
   };
   const continueDraft = () => {

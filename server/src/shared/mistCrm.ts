@@ -126,6 +126,7 @@ export function scheduleCrmFollowUp(
 }
 
 export function applyCrmCommand(root: MistState, command: CrmCommand, context: MistContext): { id: string } {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效');
   switch (command.type) {
     case 'crm.followUp.save': {
       if (root.crm.followUps.length >= MAX_CRM_FOLLOWUPS) fail(`跟进记录已达上限（${MAX_CRM_FOLLOWUPS} 条），请联系管理员归档后再建`, 'LIMIT_EXCEEDED');

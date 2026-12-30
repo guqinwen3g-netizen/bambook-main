@@ -23,7 +23,7 @@ import { customerHandoverScope, customerHandovers } from '../../../../../server/
 import { relationBusiness } from '../../../../../server/src/shared/mistRelationBusiness';
 import { CAPACITY_UNITS, COUNTRIES, CURRENCIES, CUSTOMER_GRADES, CUSTOMER_PAYMENT_TERMS, INDUSTRIES, PRODUCT_CATEGORIES, withCurrent } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
-import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
+import { isRevisionConflictError, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 
 type Identity = 'all' | 'customer' | 'supplier' | 'agent' | 'partner' | 'other';
 type FlagFilter = 'all' | 'hold' | 'dual' | 'noContact';
@@ -72,22 +72,32 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     setDialog(null);
     setIdentity('all'); setFlagFilter('all'); setStatusFilter('active'); setQuery('');
     setPicked(route.id || null); setDrawer(!!route.id);
-  });
+  }, work.getLiveRevision);
   const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开档案');
-    const receipt = snap.expectedRevision !== undefined
-      ? await live.current.work.run(command, { expectedRevision: snap.expectedRevision })
-      : await live.current.work.run(command);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    try {
+      const receipt = snap.expectedRevision !== undefined
+        ? await live.current.work.run(command, { expectedRevision: snap.expectedRevision })
+        : await live.current.work.run(command);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   const runCheckedWithRevision = async (checked: typeof work, command: Parameters<typeof work.run>[0], liveRevision: number, snap: LockSnapshot) => {
-    const expectedRevision = revLock.resolveRevision(liveRevision);
-    const receipt = expectedRevision !== undefined
-      ? await checked.run(command, { expectedRevision })
-      : await checked.run(command);
-    revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    const expectedRevision = revLock.resolveRevision(validRevision(checked.getLiveRevision?.()) ?? liveRevision);
+    try {
+      const receipt = expectedRevision !== undefined
+        ? await checked.run(command, { expectedRevision })
+        : await checked.run(command);
+      revLock.recordReceipt(expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   const members = workspaceMembers(workspace, state, session.user);
   const [identity, setIdentity] = React.useState<Identity>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [statusFilter, setStatusFilter] = React.useState<StatusFilter>('active'), [query, setQuery] = React.useState('');
@@ -173,7 +183,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
         ],
         submit: async v => {
           ensureLiveDialogPerm(perm, requireUnmaskedCustomerId);
-          const checked = live.current.work, current = checked.state?.market.relations.find(row => row.id === r.id), revision = validRevision(checked.workspace?.revision);
+          const checked = live.current.work, current = checked.state?.market.relations.find(row => row.id === r.id), revision = validRevision(checked.getLiveRevision?.()) ?? validRevision(checked.workspace?.revision);
           if (!routeScope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch) || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开档案');
           if (!checked.state || checked.loading) throw new Error('关系档案不可用，请重新读取后核对');
           if (!current || profileSource(current) !== source) throw new Error('关系档案已更新，请重新打开后核对');
@@ -237,7 +247,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
         { key: 'note', label: '偏好与备注', type: 'textarea', when: { key: 'category', values: otherCategories } },
       ],
       submit: async v => {
-        const checked = live.current.work, revision = validRevision(checked.workspace?.revision);
+        const checked = live.current.work, revision = validRevision(checked.getLiveRevision?.()) ?? validRevision(checked.workspace?.revision);
         if (!routeScope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch) || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开档案');
         if (!checked.state || checked.loading) throw new Error('关系档案不可用，请重新读取后核对');
         if (revision === undefined) throw new Error('关系档案不可用，请重新读取后核对');
@@ -341,7 +351,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     fields: [{ key: 'name', label: '联系人姓名', required: true }, { key: 'role', label: '岗位' }, { key: 'email', label: '邮箱' }, { key: 'phone', label: '电话' }, { key: 'primary', label: '主联系人', type: 'checkbox' }, ...(c ? [{ key: 'remove', label: '删除该联系人', type: 'checkbox' as const }] : [])],
     submit: async v => {
       ensureLiveDialogPerm(perm, requireUnmaskedCustomerId);
-      const checked = live.current.work, context = contactContext(checked.state, kind, parentId), current = c ? context?.contacts.find(row => row.id === c.id) : undefined, revision = validRevision(checked.workspace?.revision);
+      const checked = live.current.work, context = contactContext(checked.state, kind, parentId), current = c ? context?.contacts.find(row => row.id === c.id) : undefined, revision = validRevision(checked.getLiveRevision?.()) ?? validRevision(checked.workspace?.revision);
       if (!routeScope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch) || checked.workspace?.id !== workspaceId || live.current.session.user?.id !== actorId) throw new Error('当前账号或公司已变化，请重新打开联系人');
       if (!context || !original || context.identity !== original.identity || c && (!current || contactSource(current) !== source)) throw new Error('联系人资料已更新，请重新打开后核对');
       if (v.remove !== true && v.primary && primarySource(context.contacts) !== originalPrimary) throw new Error('主联系人已更新，请重新打开后核对');
@@ -382,7 +392,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   const detail = selected && state
     ? <RelationDetail r={selected} state={state} can={can} canSupplier={canSupplier} canAdmin={canAdmin} showDetailReadOnly={canCreateAny} customerMasked={isCustomerMasked(selected)} onHandover={() => { const spec = handoverSpec(selected); if (spec) setDialog(spec); }} locked={locked} business={business.get(selected.id)!} identityPills={identityPills(selected)} linkableCount={linkable.length}
         onEdit={() => setDialog(profileSpec(selected))} onHold={f => setDialog(holdSpec(selected, f))} onLink={() => setDialog(linkSpec(selected))} onLinkCustomer={() => setDialog(linkCustomerSpec(selected))} onUnlink={() => setDialog(unlinkSpec(selected))} linkableCustomerCount={linkableCustomers.length}
-        onContact={(kind, parentId, owner, c) => setDialog(contactSpec(kind, parentId, owner, c))} onScreen={() => { const snap = revLock.capture(), requireUnmaskedCustomerId = selected.customerId || undefined, perm: RelationDialogPerm = isSupplierRelation(selected) ? 'relations+suppliers' : 'relations'; let selfUploaded = 0; setDialog({ requiredPerm: perm, requireUnmaskedCustomerId, title: `登记合规筛查 · ${selected.name}`, submitLabel: '登记', onFilesUploaded: count => { if (count > 0) selfUploaded += count; }, fields: [{ key: 'kind', label: '筛查类型', type: 'select', required: true, options: [{ value: 'sanctions', label: '制裁名单' }, { value: 'export_control', label: '出口管制' }, { value: 'annual', label: '年度合规检查' }, { value: 'other', label: '其他' }] }, { key: 'result', label: '结论', type: 'select', required: true, options: [{ value: 'clear', label: '未命中' }, { value: 'review', label: '待人工复核' }, { value: 'hit', label: '命中' }] }, { key: 'screenedOn', label: '筛查日期', type: 'date', required: true }, { key: 'nextReview', label: '下次复查日', type: 'date', required: true }, { key: 'basis', label: '依据（名单来源与查询结果）', type: 'textarea', required: true }, { key: 'files', label: '查询截图 / 报告', type: 'files' }], initialValues: { kind: 'sanctions', result: 'clear', screenedOn: '', nextReview: '', basis: '', files: '' }, submit: async v => { ensureLiveDialogPerm(perm, requireUnmaskedCustomerId); const liveRev = validRevision(live.current.work.workspace?.revision); const effectiveSnap = snap.expectedRevision !== undefined && selfUploaded > 0 && liveRev === snap.expectedRevision + selfUploaded ? { ...snap, expectedRevision: liveRev } : snap; return runWithLock({ type: 'market.relation.screening', payload: { id: selected.id, kind: String(v.kind) as 'sanctions', result: String(v.result) as 'clear', screenedOn: String(v.screenedOn || ''), nextReview: String(v.nextReview || ''), basis: String(v.basis || ''), fileIds: moduleFileIds(v.files) } }, effectiveSnap); } }); }} onArchive={() => { const snap = revLock.capture(), requireUnmaskedCustomerId = selected.customerId || undefined, perm: RelationDialogPerm = isSupplierRelation(selected) ? 'relations+suppliers' : 'relations'; setDialog({ requiredPerm: perm, requireUnmaskedCustomerId, title: `${selected.status === 'active' ? '归档' : '恢复'} ${selected.name}`, submitLabel: selected.status === 'active' ? '归档' : '恢复', submitVariant: selected.status === 'active' ? 'danger' : 'primary', fields: [], initialValues: {}, submit: async () => { ensureLiveDialogPerm(perm, requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.status', payload: { id: selected.id, status: selected.status === 'active' ? 'archived' : 'active' } }, snap); } }); }}
+        onContact={(kind, parentId, owner, c) => setDialog(contactSpec(kind, parentId, owner, c))} onScreen={() => { const snap = revLock.capture(), requireUnmaskedCustomerId = selected.customerId || undefined, perm: RelationDialogPerm = isSupplierRelation(selected) ? 'relations+suppliers' : 'relations'; let selfUploaded = 0; setDialog({ requiredPerm: perm, requireUnmaskedCustomerId, title: `登记合规筛查 · ${selected.name}`, submitLabel: '登记', onFilesUploaded: count => { if (count > 0) selfUploaded += count; }, fields: [{ key: 'kind', label: '筛查类型', type: 'select', required: true, options: [{ value: 'sanctions', label: '制裁名单' }, { value: 'export_control', label: '出口管制' }, { value: 'annual', label: '年度合规检查' }, { value: 'other', label: '其他' }] }, { key: 'result', label: '结论', type: 'select', required: true, options: [{ value: 'clear', label: '未命中' }, { value: 'review', label: '待人工复核' }, { value: 'hit', label: '命中' }] }, { key: 'screenedOn', label: '筛查日期', type: 'date', required: true }, { key: 'nextReview', label: '下次复查日', type: 'date', required: true }, { key: 'basis', label: '依据（名单来源与查询结果）', type: 'textarea', required: true }, { key: 'files', label: '查询截图 / 报告', type: 'files' }], initialValues: { kind: 'sanctions', result: 'clear', screenedOn: '', nextReview: '', basis: '', files: '' }, submit: async v => { ensureLiveDialogPerm(perm, requireUnmaskedCustomerId); const liveRev = validRevision(live.current.work.getLiveRevision?.()) ?? validRevision(live.current.work.workspace?.revision); if (snap.expectedRevision !== undefined && selfUploaded > 0 && liveRev === snap.expectedRevision + selfUploaded) { snap.expectedRevision = liveRev; selfUploaded = 0; } try { return await runWithLock({ type: 'market.relation.screening', payload: { id: selected.id, kind: String(v.kind) as 'sanctions', result: String(v.result) as 'clear', screenedOn: String(v.screenedOn || ''), nextReview: String(v.nextReview || ''), basis: String(v.basis || ''), fileIds: moduleFileIds(v.files) } }, snap); } catch (err) { if (isRevisionConflictError(err)) selfUploaded = 0; throw err; } } }); }} onArchive={() => { const snap = revLock.capture(), requireUnmaskedCustomerId = selected.customerId || undefined, perm: RelationDialogPerm = isSupplierRelation(selected) ? 'relations+suppliers' : 'relations'; setDialog({ requiredPerm: perm, requireUnmaskedCustomerId, title: `${selected.status === 'active' ? '归档' : '恢复'} ${selected.name}`, submitLabel: selected.status === 'active' ? '归档' : '恢复', submitVariant: selected.status === 'active' ? 'danger' : 'primary', fields: [], initialValues: {}, submit: async () => { ensureLiveDialogPerm(perm, requireUnmaskedCustomerId); return runWithLock({ type: 'market.relation.status', payload: { id: selected.id, status: selected.status === 'active' ? 'archived' : 'active' } }, snap); } }); }}
         onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments(selected, !selectedCanEdit || selected.status === 'archived')} history={history(selected.id)} />
     : <EmptyState icon={Building2} title={uiText("组织档案")} compact />;
   const summary = selected ? (() => {

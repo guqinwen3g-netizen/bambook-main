@@ -515,12 +515,15 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
  switch(command.type){
   case 'market.customer.update': {
    const {id,patch}=command.payload;requireRecord(patch,'客户更新内容');const customer=find(root.customers,id,'客户'),next={...customer};
+   if(m.relations.some(r=>r.customerId===id&&r.status==='archived'))fail('客户已停用，请先恢复关系档案后再编辑','PRECONDITION');
    if((patch as Record<string,unknown>).owner!==undefined)fail('负责人须按账号选择');
    for(const key of ['name','country','city','industry','grade','terms','incoterm','categories'] as const)if(patch[key]!==undefined)next[key]=str(patch[key],key,key==='name');
    let ownerText='';if(patch.ownerId!==undefined&&patch.ownerId!==customer.ownerId){const owner=resolveMember(ctx,patch.ownerId,'客户负责人');ownerText=' · '+ownerChangeText('负责人',customer.owner,owner.name);next.owner=owner.name;next.ownerId=owner.id;}
    if(patch.currency!==undefined)next.currency=currency(patch.currency);
    if(patch.since!==undefined)next.since=day(patch.since,'合作起始日',true);
    if(patch.creditLimit!==undefined){if(typeof patch.creditLimit!=='number'||!Number.isFinite(patch.creditLimit))fail('信用额度格式无效');mistMoneyMinor(patch.creditLimit);next.creditLimit=patch.creditLimit;}
+   const changesCredit=customer.creditLimit!==next.creditLimit||(customer.currency!==next.currency&&(customer.creditLimit>0||next.creditLimit>0));
+   if(changesCredit){const held=relationHoldReason(root,{customerId:id});if(held)fail('客户已冻结，请先解冻后再调整信用额度','PRECONDITION');}
    assertCustomerFieldAuthority(ctx,customer,next);
    Object.assign(customer,next);customerRelation(root,m,id,ctx).updatedAt=ctx.now;
    root.devs.filter(d=>d.customerId===id).forEach(d=>{d.customer=next.name;d.values.customer=next.name;});root.orders.filter(o=>o.customerId===id).forEach(o=>o.customer=next.name);

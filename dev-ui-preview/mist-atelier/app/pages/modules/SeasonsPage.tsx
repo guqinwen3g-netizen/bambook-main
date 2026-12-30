@@ -94,14 +94,19 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   const [picked, setPicked] = React.useState<string | null>(legacyShow || route.id || null), [drawer, setDrawer] = React.useState(!!(legacyShow || route.id));
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
-  const revLock = useRevisionLock(scopeKey, validRevision(workspace?.revision), () => setDialog(null));
+  const revLock = useRevisionLock(scopeKey, validRevision(workspace?.revision), () => setDialog(null), work.getLiveRevision);
   const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
-    const receipt = snap.expectedRevision !== undefined
-      ? await liveWorkRef.current.run(command, { expectedRevision: snap.expectedRevision })
-      : await liveWorkRef.current.run(command);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    try {
+      const receipt = snap.expectedRevision !== undefined
+        ? await liveWorkRef.current.run(command, { expectedRevision: snap.expectedRevision })
+        : await liveWorkRef.current.run(command);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   const full = useListDetailRoute();
   React.useEffect(() => {

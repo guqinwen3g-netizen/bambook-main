@@ -522,7 +522,8 @@ describe('changeStage 单个阶段变更', () => {
     const svc = createRelationServiceV2(prisma);
     const r = await svc.changeStage(ACTOR, 'REL__1', 'Key');
     expect(r.ok).toBe(true);
-    const updateCall = prisma.relation.update.mock.calls[0][0];
+    const updateCall = prisma.relation.updateMany.mock.calls[0]?.[0] ?? prisma.relation.update.mock.calls[0]?.[0];
+    expect(updateCall).toBeDefined();
     expect(updateCall.data.stage).toBe('Key');
     expect(updateCall.data.lastInteraction).toBeDefined();
   });
@@ -975,13 +976,16 @@ describe('Wave 61-Fix-A: relationServiceV2 信用额度严格校验与 360 聚�
     );
   });
 
-  it('P1-9 回归：syncCreditLimitEntity 失败不再静默吞错（updateRelation 返回 ok=false）', async () => {
+  it('P1-9 回归：syncCreditLimitEntity 失败不再静默吞错（updateRelation 返回 ok=false 且脱敏内部异常）', async () => {
     const prisma = makeWave61Prisma();
     prisma.creditLimit.findMany = vi.fn().mockRejectedValue(new Error('CREDIT_SYNC_BOOM'));
     const svc = createRelationServiceV2(prisma);
     const res = await svc.updateRelation(ownerActor, 'rel-w61', { creditLimit: 0 } as any);
     expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.error?.message).toContain('CREDIT_SYNC_BOOM');
+    if (!res.ok) {
+      expect(res.error?.code).toBe('INTERNAL_ERROR');
+      expect(res.error?.message).not.toContain('CREDIT_SYNC_BOOM');
+    }
   });
 
   it('get360View 优先使用 Prisma aggregate 避免 take:50 截断，损坏金额显式标不可用', async () => {

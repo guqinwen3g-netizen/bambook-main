@@ -178,6 +178,7 @@ export function withdrawClaimRecoveries(root: MistState, claim: ClaimLike, reaso
 }
 
 export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike[], command: ClaimCoordinationCommand, c: MistContext): Record<string, unknown> {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效');
   switch (command.type) {
     case 'platform.claim.notify': {
       const v = command.payload, claim = claimOf(claims, v.id); active(claim); const byId = actor(c), s = supplier(root, text(v.supplierId, '相关工厂'));

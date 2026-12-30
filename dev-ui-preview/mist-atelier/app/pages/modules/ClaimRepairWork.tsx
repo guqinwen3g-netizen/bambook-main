@@ -11,6 +11,7 @@ import {RecordDisclosure} from './pageKit';
 import type {ModuleEditorSpec,ModuleValues} from './ModuleWorkbench';
 import {useOptionalMistWorkspace} from '../../runtime/workspace';
 import {useOptionalMistSession} from '../../runtime/auth';
+import {isRevisionConflictError} from './useRevisionLock';
 
 type Command=(command:ClaimInventoryCommand,options?:{expectedRevision?:number})=>Promise<unknown>;
 const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
@@ -62,8 +63,9 @@ export function ClaimRepairWork({goods,state,receivedEventId,busy,canInspect,ope
  },[workspaceScope,scopeKey]);
  React.useEffect(()=>{liveRef.current=true;return()=>{liveRef.current=false;};},[]);
  const liveRevision=()=>{
+  const liveWs=validRevision(workspaceCtx?.getLiveRevision?.())??workspaceRevision;
   const fromReceipt=lastReceiptRevisionRef.current;
-  const candidate=workspaceRevision!==undefined&&fromReceipt!==undefined?Math.max(workspaceRevision,fromReceipt):(fromReceipt??workspaceRevision);
+  const candidate=liveWs!==undefined&&fromReceipt!==undefined?Math.max(liveWs,fromReceipt):(fromReceipt??liveWs);
   const consumed=consumedRevisionRef.current;
   if(candidate!==undefined&&consumed!==undefined&&candidate<=consumed)return undefined;
   return candidate;
@@ -78,10 +80,10 @@ export function ClaimRepairWork({goods,state,receivedEventId,busy,canInspect,ope
  if(!jobs.length&&!trips.length)return null;
  const inspect=(job:ClaimRepairJob)=>{
   if(!openEditor||!command)return;
-  const openedRevision=liveRevision();
+  let openedRevision=liveRevision();
   const epoch=scopeEpochRef.current;
   const scope=activeScopeRef.current;
-  openEditor({title:'返修复检',description:job.batchNumber+' · '+job.quantity+' '+job.unit,fields:[{...field('batch','受检批次','text',false),readonly:true},field('result','复检结果','select',true,[{value:'',label:'请选择'},{value:'pass',label:'合格'},{value:'fail',label:'不合格'}]),field('checkedAt','复检日期','date'),field('basis','复检记录','textarea'),evidence(state,goods)],initialValues:{batch:job.batchNumber+' · '+job.quantity+' '+job.unit,result:'',checkedAt:today(),basis:'',fileId:''},submit:v=>Promise.resolve(runWithRevision(command,{type:'fulfillment.claimInventory.repair.qc',payload:{goodsId:goods.id,repairId:job.id,result:text(v,'result') as 'pass'|'fail',checkedAt:text(v,'checkedAt'),basis:text(v,'basis'),fileIds:ids(v)}},openedRevision)).then(result=>{if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope)noteReceiptRevision(result,openedRevision);return result;})});
+  openEditor({title:'返修复检',description:job.batchNumber+' · '+job.quantity+' '+job.unit,fields:[{...field('batch','受检批次','text',false),readonly:true},field('result','复检结果','select',true,[{value:'',label:'请选择'},{value:'pass',label:'合格'},{value:'fail',label:'不合格'}]),field('checkedAt','复检日期','date'),field('basis','复检记录','textarea'),evidence(state,goods)],initialValues:{batch:job.batchNumber+' · '+job.quantity+' '+job.unit,result:'',checkedAt:today(),basis:'',fileId:''},submit:v=>Promise.resolve(runWithRevision(command,{type:'fulfillment.claimInventory.repair.qc',payload:{goodsId:goods.id,repairId:job.id,result:text(v,'result') as 'pass'|'fail',checkedAt:text(v,'checkedAt'),basis:text(v,'basis'),fileIds:ids(v)}},openedRevision)).then(result=>{if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope)noteReceiptRevision(result,openedRevision);return result;},err=>{if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope&&isRevisionConflictError(err)){consumedRevisionRef.current=undefined;const refreshed=validRevision(workspaceCtx?.getLiveRevision?.())??liveRevision();if(refreshed!==undefined)openedRevision=refreshed;}throw err;})});
  };
  return <div className="mist-col">{trips.map(trip=>{return <div className="mist-col" key={trip.id}>
   <div className="mist-row"><strong>{ui`送修 ${roundOf(goods.repairDispatches??[],trip)}`}</strong><Mono>{trip.batchNumber}</Mono><span>{trip.quantity} {uiUnit(trip.unit)}</span><Pill tone={trip.returned?'ok':'warn'}>{uiText(trip.returned?'已返库':'外修中')}</Pill></div>

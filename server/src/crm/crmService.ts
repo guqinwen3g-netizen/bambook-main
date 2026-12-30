@@ -25,6 +25,7 @@ import { syncOrganizationPrimaryContact } from '../relations/contactSync';
 import { computeNetOpenReceivables, appendCreditLimitHistory } from '../credit/creditService';
 import { writeFieldAuditDiff, writeRouteAuditLog, resolveAuditActorId } from '../audit/routeAudit';
 import { todayLocalKey, localDateKey } from '../shared/localDate';
+import { isCalendarDay } from '../shared/mistBusinessClock';
 
 
 // ────────────────────────────────────────────────────────────────
@@ -1347,8 +1348,35 @@ export function createCrmService(prisma: PrismaClient) {
     if (typeof input.level !== 'string' || !input.level.trim()) {
       throw new CrmValidationError('body.level 必填（分层等级）');
     }
+    const level = input.level.trim();
     if (typeof input.evaluatedAt !== 'string' || !input.evaluatedAt.trim()) {
       throw new CrmValidationError('body.evaluatedAt 必填（评定日期 YYYY-MM-DD）');
+    }
+    const evaluatedAt = input.evaluatedAt.trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(evaluatedAt) || !isCalendarDay(evaluatedAt)) {
+      throw new CrmValidationError('body.evaluatedAt 须为有效的 YYYY-MM-DD 日期');
+    }
+    let validUntil: string | null = null;
+    if (input.validUntil !== undefined && input.validUntil !== null && input.validUntil !== '') {
+      if (typeof input.validUntil !== 'string') {
+        throw new CrmValidationError('body.validUntil 须为有效的 YYYY-MM-DD 日期');
+      }
+      const trimmedValidUntil = input.validUntil.trim();
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedValidUntil) || !isCalendarDay(trimmedValidUntil)) {
+        throw new CrmValidationError('body.validUntil 须为有效的 YYYY-MM-DD 日期');
+      }
+      if (trimmedValidUntil < evaluatedAt) {
+        throw new CrmValidationError('body.validUntil 不能早于 body.evaluatedAt');
+      }
+      validUntil = trimmedValidUntil;
+    }
+    const rawMoqOverrideRatio = (input as { moqOverrideRatio?: unknown }).moqOverrideRatio;
+    if (
+      rawMoqOverrideRatio !== undefined
+      && rawMoqOverrideRatio !== null
+      && (typeof rawMoqOverrideRatio !== 'number' || !Number.isFinite(rawMoqOverrideRatio) || rawMoqOverrideRatio <= 0 || rawMoqOverrideRatio > 1)
+    ) {
+      throw new CrmValidationError('body.moqOverrideRatio 须为 (0, 1] 区间内的数字');
     }
     if (
       input.discountRate !== undefined
@@ -1369,29 +1397,29 @@ export function createCrmService(prisma: PrismaClient) {
       // 将同 relation 下已有 active tier 标记为过期
       await tx.customerTier.updateMany({
         where: { relationId, deletedAt: null, validUntil: null },
-        data: { validUntil: input.evaluatedAt, updatedAt: ts },
+        data: { validUntil: evaluatedAt, updatedAt: ts },
       });
       // 同时把 validUntil 不为 null 但未过期的也标记过期
       await tx.customerTier.updateMany({
         where: {
           relationId,
           deletedAt: null,
-          validUntil: { not: null, gte: input.evaluatedAt },
+          validUntil: { not: null, gte: evaluatedAt },
         },
-        data: { validUntil: input.evaluatedAt, updatedAt: ts },
+        data: { validUntil: evaluatedAt, updatedAt: ts },
       });
 
       const tier = await tx.customerTier.create({
         data: {
           id: tierId,
           relationId,
-          level: input.level,
+          level,
           criteria: input.criteria ?? null,
           discountRate: input.discountRate ?? null,
           paymentTermsDays: input.paymentTermsDays ?? null,
           creditPriority: input.creditPriority ?? 'Normal',
-          evaluatedAt: input.evaluatedAt,
-          validUntil: input.validUntil ?? null,
+          evaluatedAt,
+          validUntil,
           evaluatedBy: input.evaluatedBy ?? null,
           notes: input.notes ?? null,
           createdAt: ts,
@@ -1411,7 +1439,7 @@ export function createCrmService(prisma: PrismaClient) {
           targetId: tierId,
           detail: {
             source: 'api:crm',
-            after: { relationId, level: input.level },
+            after: { relationId, level },
             ...(auditNote ? { note: auditNote } : {}),
           } as any,
           ip: null,
@@ -1433,14 +1461,14 @@ export function createCrmService(prisma: PrismaClient) {
       sourceEntityId: tierId,
       payload: {
         relationId,
-        level: input.level,
+        level,
         discountRate: input.discountRate,
         creditPriority: input.creditPriority ?? 'Normal',
       },
       actorId: actorId || 'system',
     }).catch((e) => logger.error('[CrmService] publish CustomerTierAssigned failed', { error: e?.message }));
 
-    logger.info('[CrmService] customer tier assigned', { id: tierId, relationId, level: input.level });
+    logger.info('[CrmService] customer tier assigned', { id: tierId, relationId, level });
     return created;
   }
 
@@ -1455,14 +1483,14 @@ export function createCrmService(prisma: PrismaClient) {
           { validUntil: { gte: today } },
         ],
       },
-      orderBy: { evaluatedAt: 'desc' },
+      orderBy: [{ evaluatedAt: 'desc' }, { createdAt: 'desc' }],
     });
   }
 
   async function listCustomerTierHistory(relationId: string): Promise<CustomerTier[]> {
     return prisma.customerTier.findMany({
       where: { relationId, deletedAt: null },
-      orderBy: { evaluatedAt: 'desc' },
+      orderBy: [{ evaluatedAt: 'desc' }, { createdAt: 'desc' }],
     });
   }
 

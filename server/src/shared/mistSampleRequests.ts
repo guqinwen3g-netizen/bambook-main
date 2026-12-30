@@ -58,6 +58,7 @@ export const sampleRequestSent = (r: Pick<MistSampleRequest, 'shipments'>) =>
   r.shipments.reduce((n, s) => n + qtyScaled(s.quantity), 0) / QTY_SCALE;
 
 export function applySampleRequestCommand(root: Root, command: SampleRequestCommand, c: MistContext): { id: string; invoiceId?: string } {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效');
   const list = root.sampleRequests ||= [], p = command.payload as Record<string, unknown>;
   const find = (id: unknown) => list.find(r => r.id === id) || fail('索样申请不存在', 'NOT_FOUND');
   switch (command.type) {

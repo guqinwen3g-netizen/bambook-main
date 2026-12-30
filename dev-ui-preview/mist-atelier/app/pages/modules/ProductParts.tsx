@@ -11,6 +11,8 @@ import { usePrivateImageResource } from '../../runtime/usePrivateImage';
 import { useNav } from '../../nav';
 import { businessNow, safeBusinessDate } from '../../runtime/businessClock';
 import { PRODUCT_SPEC_FIELDS, type MarketProduct, type MarketQuotation, type MarketState } from '../../../../../server/src/shared/mistMarket';
+import { developmentInitiator } from '../../../../../server/src/shared/mistDevelopmentDomain';
+import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import type { MistCommand } from '../../../../../server/src/shared/mistWorkspace';
 import { productionSupplierUnavailableReason, supplierBusinessDay, supplierStatusOn } from '../../../../../server/src/shared/mistSupplierStatus';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
@@ -19,7 +21,7 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 
 import {TrimCatalogDetails} from './TrimCatalogDetails';
 import {FileName} from '../../runtime/files';
-import { useRevisionLock, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
+import { isRevisionConflictError, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 
 
 export const PRODUCT_CATEGORY_LABEL: Record<MarketProduct['category'], string> = { fabric: '面料', garment: '成衣', trimming: '辅料' };
@@ -98,7 +100,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   const revLock = useRevisionLock(scopeKey, w.workspace?.revision, () => {
     setEditing(false);
     setEditingSnap(null);
-  });
+  }, w.getLiveRevision);
   React.useLayoutEffect(() => {
     setEditing(false);
     setEditingSnap(null);
@@ -151,17 +153,30 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
         <Button icon={ShoppingCart} disabled={archived || !canProcure} title={uiText(!canProcure ? '需要采购编辑权限' : archived ? '归档产品须先恢复' : undefined)} data-ai-sensitive="false" onClick={() => go('procurement', undefined, { section: 'trim:' + product.id })}>{uiText('采购下单')}</Button>
         <Button icon={FlaskConical} disabled={archived || !canProcure || !product.supplierId} title={uiText(!canProcure ? '需要采购编辑权限' : !product.supplierId ? '请先指定供应商' : archived ? '归档产品须先恢复' : undefined)} data-ai-sensitive="false" onClick={() => go('procurement', undefined, { section: 'rfq:' + product.supplierId })}>{uiText('询价打样')}</Button>
       </>}
-      {product.category !== 'trimming' && (() => {
+      {(() => {
         const activeCustomerSet = new Set(activeCustomers(w.state).map(c => c.id));
         const rawManageable = w.workspace?.access?.manageableCustomerIds;
         const manageableSet = Array.isArray(rawManageable) ? new Set(rawManageable) : null;
-        const eligibleCodes = (product.customerCodes ?? []).filter(item => activeCustomerSet.has(item.customerId) && (!manageableSet || manageableSet.has(item.customerId)));
+        const canManageCust = (cid?: string) => !cid || !manageableSet || manageableSet.has(cid);
+        const boundCustomerId = dev && developmentInitiator(dev.values) === 'customer' ? (dev.customerId || '') : '';
+        const boundBlockedReason = boundCustomerId
+          ? (!activeCustomerSet.has(boundCustomerId)
+              ? '关联客户已停用，请先在关系档案恢复后再发起交易'
+              : (!canManageCust(boundCustomerId)
+                  ? '关联客户不在当前账号可维护范围内'
+                  : (w.state ? relationHoldReason(w.state, { customerId: boundCustomerId }) : '')))
+          : '';
+        const eligibleCodes = (product.customerCodes ?? []).filter(item => activeCustomerSet.has(item.customerId) && canManageCust(item.customerId));
+        const tradeEligibleCodes = eligibleCodes.filter(item => !(w.state && relationHoldReason(w.state, { customerId: item.customerId })));
+        const autoOrderCustomerId = boundCustomerId || (tradeEligibleCodes.length === 1 ? tradeEligibleCodes[0].customerId : undefined);
         return <>
-          <Button icon={FlaskConical} disabled={archived || !canDevelop} title={uiText(!canDevelop ? '需要开发编辑权限' : archived ? '归档产品须先恢复' : undefined)} onClick={() => go('development/new', 'product:'+product.id, { section: product.category === 'fabric' ? 'fabric' : 'garment', ...(eligibleCodes.length === 1 ? { customerId: eligibleCodes[0].customerId } : {}) })}>{uiText("再次开发")}</Button>
-          <Button icon={ShoppingCart} disabled={archived || !canOrder} title={uiText(!canOrder ? '需要订单编辑权限' : archived ? '归档产品须先恢复' : '以本档案为来源创建订单')} onClick={() => go('orders/new', 'product:' + product.id, { section: product.category, ...(eligibleCodes[0] ? { customerId: eligibleCodes[0].customerId } : {}) })}>{uiText("复购下单")}</Button>
+          {product.category !== 'trimming' && <>
+            <Button icon={FlaskConical} disabled={archived || !canDevelop} title={uiText(!canDevelop ? '需要开发编辑权限' : archived ? '归档产品须先恢复' : undefined)} onClick={() => go('development/new', 'product:'+product.id, { section: product.category === 'fabric' ? 'fabric' : 'garment', ...(eligibleCodes.length === 1 ? { customerId: eligibleCodes[0].customerId } : {}) })}>{uiText("再次开发")}</Button>
+            <Button icon={ShoppingCart} disabled={archived || !canOrder || Boolean(boundBlockedReason)} title={uiText(!canOrder ? '需要订单编辑权限' : archived ? '归档产品须先恢复' : boundBlockedReason || '以本档案为来源创建订单')} onClick={() => go('orders/new', 'product:' + product.id, { section: product.category, ...(autoOrderCustomerId ? { customerId: autoOrderCustomerId } : {}) })}>{uiText("复购下单")}</Button>
+          </>}
+          <Button icon={FileText} disabled={archived || !canQuote || Boolean(boundBlockedReason)} title={uiText(!canQuote ? '需要报价编辑权限' : archived ? '归档产品须先恢复' : boundBlockedReason || '新建报价并带入本档案')} onClick={() => go('quotations', undefined, { section: 'product:' + product.id })}>{uiText("加入报价")}</Button>
         </>;
       })()}
-      <Button icon={FileText} disabled={archived || !canQuote} title={uiText(!canQuote ? '需要报价编辑权限' : archived ? '归档产品须先恢复' : '新建报价并带入本档案')} onClick={() => go('quotations', undefined, { section: 'product:' + product.id })}>{uiText("加入报价")}</Button>
     </div>
     {editing && <CustomerCodeDialog key={`codes:${product.id}`} product={product} snap={editingSnap} revLock={revLock} onClose={() => { setEditing(false); setEditingSnap(null); }} />}
   </div>;
@@ -234,6 +249,7 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
       revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
       if (liveRef.current && revLock.isCurrent(snap.scope, snap.epoch)) onClose();
     } catch (e) {
+      revLock.refreshOnConflict(snap, e);
       if (wasDirty) unsaved.restore();
       if (liveRef.current && revLock.isCurrent(snap.scope, snap.epoch)) setError(e instanceof Error ? e.message : '保存未完成');
     } finally {
@@ -285,21 +301,19 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     setViewingTerms(null);
   }, [product.id, scopeKey]);
   const liveRevisionRef = React.useRef(w.workspace?.revision);
-  liveRevisionRef.current = w.workspace?.revision;
-  const advanceUploadLock = (baseSnap: LockSnapshot, selfUploaded: number): LockSnapshot => {
-    if (baseSnap.expectedRevision === undefined || selfUploaded <= 0) return baseSnap;
-    const liveRev = revLock.resolveRevision(liveRevisionRef.current);
-    return liveRev === baseSnap.expectedRevision + selfUploaded
-      ? { ...baseSnap, expectedRevision: liveRev }
-      : baseSnap;
-  };
+  liveRevisionRef.current = validRevision(w.getLiveRevision?.()) ?? w.workspace?.revision;
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
-    const receipt = snap.expectedRevision !== undefined
-      ? await w.run(command, { expectedRevision: snap.expectedRevision })
-      : await w.run(command);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    try {
+      const receipt = snap.expectedRevision !== undefined
+        ? await w.run(command, { expectedRevision: snap.expectedRevision })
+        : await w.run(command);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   const canSeeSourcePrice = canReadSuppliers && (session.hasPermission('procurement:write') || session.hasPermission('reports:admin') || session.hasPermission('pricing:read') || session.hasPermission('sensitive:cost'));
   const canQuote = canWrite && canSeeSourcePrice;
@@ -323,9 +337,19 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
           {key:'moqUnit',label:'起订量单位',requiredIf:(v:Record<string,unknown>)=>!!String(v.moq||'')},
           {key:'conditions',label:'适用条件',type:'textarea' as const},{key:'quoteFiles',label:'报价依据附件',type:'files' as const}
         ]:[]),{ key: 'note', label: '说明', type: 'textarea' }],
-      submit: v => {
+      submit: async v => {
         if (!canQuoteRef.current) throw new Error('没有维护供应来源报价的权限');
-        return runWithLock({ type: 'market.product.source.save', payload: { ...(isTrim?{quoteTerms:{date:String(v.quoteDate||''),unit:String(v.priceUnit||''),moqUnit:String(v.moqUnit||''),conditions:String(v.conditions||''),fileIds:moduleFileIds(v.quoteFiles)}}:{}), productId: product.id, supplierId: String(v.supplierId ?? ''), supplierCode: String(v.supplierCode ?? ''), price: String(v.price ?? ''), currency: String(v.currency ?? ''), moq: String(v.moq ?? ''), leadDays: Number(v.leadDays) || 0, note: String(v.note ?? '') } }, advanceUploadLock(snap, selfUploaded));
+        const liveRev = revLock.resolveRevision(validRevision(w.getLiveRevision?.()) ?? liveRevisionRef.current);
+        if (snap.expectedRevision !== undefined && selfUploaded > 0 && liveRev === snap.expectedRevision + selfUploaded) {
+          snap.expectedRevision = liveRev;
+          selfUploaded = 0;
+        }
+        try {
+          return await runWithLock({ type: 'market.product.source.save', payload: { ...(isTrim?{quoteTerms:{date:String(v.quoteDate||''),unit:String(v.priceUnit||''),moqUnit:String(v.moqUnit||''),conditions:String(v.conditions||''),fileIds:moduleFileIds(v.quoteFiles)}}:{}), productId: product.id, supplierId: String(v.supplierId ?? ''), supplierCode: String(v.supplierCode ?? ''), price: String(v.price ?? ''), currency: String(v.currency ?? ''), moq: String(v.moq ?? ''), leadDays: Number(v.leadDays) || 0, note: String(v.note ?? '') } }, snap);
+        } catch (err) {
+          if (isRevisionConflictError(err)) selfUploaded = 0;
+          throw err;
+        }
       } };
   };
   const removeSpec = (src: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => {

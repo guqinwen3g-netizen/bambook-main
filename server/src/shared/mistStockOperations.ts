@@ -108,6 +108,7 @@ const countReviewers = (root: MistState, ctx: Pick<MistContext, 'authority' | 'a
 };
 
 export function applyStockOperation(root: MistState, command: StockOperationCommand, ctx: MistContext): MistCommandResult {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效');
   const actorId = ctx.actorId?.trim() || '';
   if (!actorId) fail('需要真实账号', 'FORBIDDEN');
   const f = root.fulfillment, p = command.payload as any;

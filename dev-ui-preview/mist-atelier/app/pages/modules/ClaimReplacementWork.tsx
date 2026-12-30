@@ -7,6 +7,7 @@ import {choiceField,field,text,today} from './fulfillmentKit';
 import {moduleFileIds,type ModuleEditorSpec} from './ModuleWorkbench';
 import { INCOTERMS } from '../../runtime/tradeOptions';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
+import { isRevisionConflictError } from './useRevisionLock';
 
 const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
 
@@ -31,7 +32,7 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
  },[workspaceId,scopeKey]);
  React.useEffect(()=>{liveRef.current=true;return()=>{liveRef.current=false;};},[]);
  const liveRevision=()=>{
-  const liveWsRev=workspaceRevisionRef.current;
+  const liveWsRev=validRevision(workspaceCtx?.getLiveRevision?.())??workspaceRevisionRef.current;
   const fromReceipt=lastReceiptRevisionRef.current;
   const candidate=liveWsRev!==undefined&&fromReceipt!==undefined?Math.max(liveWsRev,fromReceipt):(fromReceipt??liveWsRev);
   const consumed=consumedRevisionRef.current;
@@ -45,7 +46,7 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
   if(usedRevision!==undefined)consumedRevisionRef.current=consumedRevisionRef.current===undefined?usedRevision:Math.max(consumedRevisionRef.current,usedRevision);
  };
  const openLocked=(build:(submit:(cmd:MistCommand)=>Promise<unknown>,noteSelfUpload:(addedCount:number)=>void)=>ModuleEditorSpec)=>{
-  const openedRevision=liveRevision();
+  let openedRevision=liveRevision();
   let selfUploadedSteps=0;
   const epoch=scopeEpochRef.current;
   const scope=activeScopeRef.current;
@@ -69,6 +70,14 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
    return Promise.resolve(pending).then(result=>{
     if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope)noteReceiptRevision(result,effectiveRevision);
     return result;
+   },err=>{
+    if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope&&isRevisionConflictError(err)){
+     consumedRevisionRef.current=undefined;
+     selfUploadedSteps=0;
+     const refreshed=validRevision(workspaceCtx?.getLiveRevision?.())??liveRevision();
+     if(refreshed!==undefined)openedRevision=refreshed;
+    }
+    throw err;
    });
   };
   open(build(submit,noteSelfUpload));

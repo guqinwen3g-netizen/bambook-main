@@ -57,6 +57,7 @@ import { readShippingPlans } from '../../../../server/src/shared/mistShippingPla
 import type { ClosableLine } from '../../../../server/src/shared/mistOrderClosure';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { isRevisionConflictError } from './modules/useRevisionLock';
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 
 const LazyFabricCostSnapshotDetailCard = React.lazy(() =>
@@ -335,6 +336,7 @@ export function OrderDetailPage() {
   const density = useDevice('density');
   const { go, route } = useNav(), toast = useToast();
   const workspace=useMistWorkspace(),{ state, loading, error, run, refresh, saving, pending, pendingCreate, recover } = workspace;
+  const readLiveRevision = () => validRevision(workspace.getLiveRevision?.()) ?? validRevision(workspace.workspace?.revision);
   usePendingRecoveryClaim(!!pending);
   const session = useOptionalMistSession(),members=workspaceMembers(workspace.workspace,state,session?.user);
   const canWriteOrders=!!session?.hasPermission('orders:write');
@@ -509,9 +511,9 @@ export function OrderDetailPage() {
   const readyToShip=approved&&!governance?.changeDraft&&!locked&&!allDeparted&&fulfillmentReady;
   const remaining = amounts.cents === null || received.cents === null ? null : Math.max(0, amounts.cents - received.cents) / 100;
   const quantities = [...new Set(lines.map(line => line.unit))].map(unit => ({ unit, quantity: lines.filter(line => line.unit === unit).reduce((sum, line) => sum + line.qty, 0) }));
-  const act = async (command: Parameters<typeof run>[0], onSuccess?: (receipt: Awaited<ReturnType<typeof run>>) => void, options?:Parameters<typeof run>[1], onError?: () => void) => {
+  const act = async (command: Parameters<typeof run>[0], onSuccess?: (receipt: Awaited<ReturnType<typeof run>>) => void, options?:Parameters<typeof run>[1], onError?: (problem: unknown) => void) => {
     if (busy||operation.current) return; const bound=scope;operation.current=true;setWorking(true);setFailure('');
-    try { const receipt = options ? await run(command, options) : await run(command); if(alive.current&&activeScope.current===bound)onSuccess?.(receipt); } catch (problem) { if(alive.current&&activeScope.current===bound){const message=problem instanceof Error ? problem.message : '保存失败，请重试';setFailure(message);if(editOpen||discardOpen||documentOpen||sealPick)workspace.dismissError?.(message);onError?.();} } finally { if(alive.current&&activeScope.current===bound){operation.current=false;setWorking(false);} }
+    try { const receipt = options ? await run(command, options) : await run(command); if(alive.current&&activeScope.current===bound)onSuccess?.(receipt); } catch (problem) { if(alive.current&&activeScope.current===bound){const message=problem instanceof Error ? problem.message : '保存失败，请重试';setFailure(message);if(editOpen||discardOpen||documentOpen||sealPick)workspace.dismissError?.(message);onError?.(problem);} } finally { if(alive.current&&activeScope.current===bound){operation.current=false;setWorking(false);} }
   };  const generateDocument = (kind: 'PI' | 'SC', seal?: { sealId: string; sealReason: string }, explicitRevision?: number, onDone?: () => void) => {
     const expectedRevision = explicitRevision !== undefined ? validRevision(explicitRevision) : documentRevisionRef.current;
     return act(
@@ -523,13 +525,22 @@ export function OrderDetailPage() {
         onDone?.();
       },
       revisionOptions(expectedRevision),
+      problem => {
+        if (isRevisionConflictError(problem)) {
+          const refreshed = readLiveRevision();
+          if (refreshed !== undefined) {
+            if (documentRevisionRef.current !== undefined) documentRevisionRef.current = refreshed;
+            setSealPick(prev => (prev ? { ...prev, revision: refreshed } : prev));
+          }
+        }
+      },
     );
   };
 
   const saveHeader=()=>{
     if(!order||busy||operation.current||approvalPending)return;
     if(editSource.current!==orderContractSource(order,lines)){setFailure('订单资料已更新，请重新打开后核对');return;}
-    const revision=workspace.workspace?.revision;
+    const revision=readLiveRevision();
     if(typeof revision!=='number'||!Number.isSafeInteger(revision)){setFailure('订单资料不可用，请重新打开后核对');return;}
     const nextOwnerId=canChangeOwner?edit.ownerId:order.ownerId;
     const baseSeason=governance?.changeDraft?.orderPatch?.season??order.season;
@@ -635,7 +646,7 @@ export function OrderDetailPage() {
   const lineCountLabel = lines.length === 1 ? uiText('1 个条目') : ui`${lines.length} 个条目`;
   const customerName = (order.customer || '').trim();
   const ownerName = (order.owner || '').trim();
-  const renderRevision = validRevision(workspace.workspace?.revision);
+  const renderRevision = readLiveRevision();
   const initialSubmitCustomerBlocked = !approved && !governance?.changeDraft && !internal && order.customerId
     ? ((state.market?.relations || []).some(r => r.customerId === order.customerId && r.status === 'archived')
       ? '客户已停用，请先恢复关系档案后再提交主单审批'
@@ -920,7 +931,7 @@ export function OrderDetailPage() {
     </Drawer>
     {/* ord35：放弃变更草稿前确认，列出将丢弃的变更。 */}
     <Dialog open={(canWriteOrders || inFlight) && discardOpen && !!governance?.changeDraft} onClose={() => { if (!inFlight) { discardRevisionRef.current = undefined; setDiscardOpen(false); setFailure(''); } }} title={uiText('放弃变更草稿')} width={560}
-      footer={<><Button disabled={inFlight} onClick={() => { discardRevisionRef.current = undefined; setDiscardOpen(false); setFailure(''); }}>{uiText('取消')}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => { const expectedRevision = discardRevisionRef.current; void act({ type: 'order.governance.discardChange', payload: { orderId: order.id } }, () => { discardRevisionRef.current = undefined; setDiscardOpen(false); }, revisionOptions(expectedRevision)); }}>{uiText('放弃')}</Button></>}>
+      footer={<><Button disabled={inFlight} onClick={() => { discardRevisionRef.current = undefined; setDiscardOpen(false); setFailure(''); }}>{uiText('取消')}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => { const expectedRevision = discardRevisionRef.current; void act({ type: 'order.governance.discardChange', payload: { orderId: order.id } }, () => { discardRevisionRef.current = undefined; setDiscardOpen(false); }, revisionOptions(expectedRevision), problem => { if (isRevisionConflictError(problem)) { const refreshed = readLiveRevision(); if (refreshed !== undefined) discardRevisionRef.current = refreshed; } }); }}>{uiText('放弃')}</Button></>}>
       {failure && discardOpen && <Banner tone="bad" title={uiText('未能放弃变更草稿')} preserveText>{uiText(failure)}</Banner>}
       <div className="mist-col"><span>{governance?.changeDraft?.reason}</span>{changeRows.slice(0, 8).map(row => <span key={row.id} className="mist-note">{row.label}：{row.before} → {row.after}</span>)}</div>
     </Dialog>
@@ -948,7 +959,7 @@ export function OrderDetailPage() {
     {editUnsaved.dialog}
     <Dialog open={!!selectedRound} onClose={()=>setReviewRoundId(null)} title={uiText("主单审批提交快照")}>{selectedRound&&<><KeyValue items={[{label:'合同',value:selectedRound.snapshot.contract.poNumber||selectedRound.snapshot.contract.internalPurpose},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'接收团队 / 负责人',value:selectedRound.snapshot.contract.receiver}]:[]),...(selectedRound.snapshot.orderDate?[{label:'下单日期',value:selectedRound.snapshot.orderDate}]:[]),{label:'交期',value:orderDueSummary(selectedRound.snapshot,selectedRound.snapshot.lines)},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'交接约定',value:selectedRound.snapshot.contract.paymentNote}]:replacement?[{label:'客户收款',value:uiText('无需收款')}]:[{label:'付款条件',value:(selectedRound.snapshot.contract.paymentMethod==='OTHER'?uiText('其他'):selectedRound.snapshot.contract.paymentMethod)+' · '+selectedRound.snapshot.contract.paymentNote},...(selectedRound.snapshot.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:selectedRound.snapshot.contract.preShipmentPercent==null?uiText('待核对'):selectedRound.snapshot.contract.preShipmentPercent+'%'}]:[])]),{label:'实际审批人',value:selectedRound.decidedName||selectedRound.decidedBy||uiText('待决定')},...selectedRound.snapshot.lines.map(line=>{const unitLabel=uiUnit(line.unit);return {label:line.style+' · '+line.name,preserveLabel:true,value:`${line.qty}${unitLabel?` ${unitLabel}`:''} × ${line.price} ${selectedRound.snapshot.currency}${line.due?` · ${uiText('交期')} ${line.due}`:''}${line.note?` · ${line.note}`:''}${order.type==='garment'?` · ${garmentFulfillmentLabel(line)} · ${uiText('CMT 包含')}${isEn?': ':'：'}${cmtIncludedLabel(line)}`:''}`};})]}/>{selectedRound.snapshot.contract.confirmationFileIds.map(id=>{const file=state?.files.find(f=>f.id===id);return file?<div className="mist-file-row" key={id}><FileName file={file} files={selectedRound.snapshot.contract.confirmationFileIds.map(x=>state?.files.find(f=>f.id===x))}/><Button variant="quiet" onClick={()=>void workspace.downloadFile(file).catch(error=>setFailure(error.message))}>{uiText("下载")}</Button></div>:null;})}{!!selectedRound.snapshot.contract.confirmationEmailIds?.length&&<div className="mist-section"><span className="mist-field-label">{uiText("已关联确认邮件")}</span><ConfirmationEmailList state={state} ids={selectedRound.snapshot.contract.confirmationEmailIds} onOpenEmail={canReadEmails?id=>{setReviewRoundId(null);go('emails',id);}:undefined}/></div>}</>}</Dialog>
     <OrderContractDialog key={`contract:${scope}`} order={order} open={contractOpen} submit={contractSubmit} onBusyChange={setContractBusy} onClose={()=>{setContractOpen(false);setContractSubmit(false);}}/>
-    {isDomesticOrder(order)&&<DomesticInvoiceDialog open={domesticInvoiceOpen&&(canIssueDomesticInvoice||inFlight)} busy={busy} inFlight={inFlight} onClose={()=>{domesticInvoiceRevisionRef.current=undefined;setDomesticInvoiceOpen(false);}} state={state} initialOrderId={order.id} onSubmit={async command=>{const bound=scope,options=revisionOptions(domesticInvoiceRevisionRef.current);if(options)await run(command,options);else await run(command);if(alive.current&&activeScope.current===bound){toast('国内含税发票已开具，待财务确认应收');domesticInvoiceRevisionRef.current=undefined;setDomesticInvoiceOpen(false);}}}/>}
+    {isDomesticOrder(order)&&<DomesticInvoiceDialog open={domesticInvoiceOpen&&(canIssueDomesticInvoice||inFlight)} busy={busy} inFlight={inFlight} onClose={()=>{domesticInvoiceRevisionRef.current=undefined;setDomesticInvoiceOpen(false);}} state={state} initialOrderId={order.id} onSubmit={async command=>{const bound=scope,options=revisionOptions(domesticInvoiceRevisionRef.current);try{if(options)await run(command,options);else await run(command);}catch(problem){if(alive.current&&activeScope.current===bound&&isRevisionConflictError(problem)){const refreshed=readLiveRevision();if(refreshed!==undefined)domesticInvoiceRevisionRef.current=refreshed;}throw problem;}if(alive.current&&activeScope.current===bound){toast('国内含税发票已开具，待财务确认应收');domesticInvoiceRevisionRef.current=undefined;setDomesticInvoiceOpen(false);}}}/>}
     <OrderLineDialog key={`line:${scope}`} order={order} line={lines.find(line=>line.id===lineEditorId)||null} lines={lines} onClose={()=>setLineEditorId(null)}/>
   </div></MistPage></PageNavigationGuardContext.Provider>;
 }

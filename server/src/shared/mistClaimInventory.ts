@@ -259,6 +259,7 @@ function applyRepairCommand(root:MistState,command:RepairCommand,context:MistCon
 }
 
 export function applyClaimInventoryCommand(root:MistState,command:ClaimInventoryCommand,context:MistContext):MistCommandResult{
+ if(!command||typeof command.type!=='string'||!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))fail('请求参数格式无效');
  const f=data(root),who=actor(context);
  if(command.type==='fulfillment.claimInventory.repair.dispatch'||command.type==='fulfillment.claimInventory.repair.return')return applyRepairCustodyCommand(root,command,context);
  if(command.type==='fulfillment.claimInventory.repair.record'||command.type==='fulfillment.claimInventory.repair.qc'||command.type==='fulfillment.claimInventory.repair.handback')return applyRepairCommand(root,command,context);

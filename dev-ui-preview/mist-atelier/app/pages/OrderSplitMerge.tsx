@@ -10,6 +10,7 @@ import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkb
 import { uiText } from '../../../../services/interfaceLanguage';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useOptionalMistWorkspace } from '../runtime/workspace';
+import { isRevisionConflictError } from './modules/useRevisionLock';
 
 type Governed = MistOrder & { governance?: OrderGovernanceFields };
 type SplitMergeRun = (command: MistCommand, options?: { expectedRevision?: number }) => Promise<{ result: { id?: unknown }; revision?: number }>;
@@ -75,8 +76,10 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
       ackRevisionRef.current = undefined;
     }
   }, [workspaceScopeKey, order.id, renderedRevision]);
+  const readLiveRevision = (): number | undefined =>
+    validRevision(optionalWorkspace?.getLiveRevision?.()) ?? renderedRevisionRef.current;
   const captureRevision = (): number | undefined => {
-    const live = renderedRevisionRef.current;
+    const live = readLiveRevision();
     const consumed = consumedRevisionRef.current;
     const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
     const ack = ackRevisionRef.current;
@@ -153,6 +156,19 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
         openedRevisionRef.current = undefined;
         const id = String(r.result.id || '');
         if (id) go('orders/detail', id);
+      } catch (err) {
+        if (
+          aliveRef.current &&
+          activeWsScopeRef.current === boundWsScope &&
+          activeOrderIdRef.current === boundOrderId &&
+          epochRef.current === boundEpoch &&
+          isRevisionConflictError(err)
+        ) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = readLiveRevision();
+          if (refreshed !== undefined) openedRevisionRef.current = refreshed;
+        }
+        throw err;
       } finally {
         if (submitLockRef.current === token) submitLockRef.current = null;
       }
@@ -175,6 +191,19 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
         if (!aliveRef.current || activeWsScopeRef.current !== boundWsScope || activeOrderIdRef.current !== boundOrderId || epochRef.current !== boundEpoch) return;
         recordCommitted(usedRevision, r);
         openedRevisionRef.current = undefined;
+      } catch (err) {
+        if (
+          aliveRef.current &&
+          activeWsScopeRef.current === boundWsScope &&
+          activeOrderIdRef.current === boundOrderId &&
+          epochRef.current === boundEpoch &&
+          isRevisionConflictError(err)
+        ) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = readLiveRevision();
+          if (refreshed !== undefined) openedRevisionRef.current = refreshed;
+        }
+        throw err;
       } finally {
         if (submitLockRef.current === token) submitLockRef.current = null;
       }

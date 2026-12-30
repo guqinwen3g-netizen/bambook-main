@@ -32,7 +32,7 @@ import { MODE_LABEL, packingMatched } from './ShipmentsPage';
 import { DOCUMENT_ISSUERS } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
-import { useRevisionLock, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
+import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 
 type Tab = 'documents' | 'letterhead';
 type Domain = FulfillmentShipment['domain'];
@@ -82,7 +82,7 @@ export function DocumentCenterPage() {
   const englishReady = isEnglishCatalogueLoaded();
   const attachExecRef = React.useRef<RecordAttachmentRun | null>(null);
   const presentedError = React.useContext(MistPresentedErrorContext);
-  const { state, run, error, refresh, loading, saving, pending, pendingCreate, downloadFile, readFile, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const { state, run, error, refresh, loading, saving, pending, pendingCreate, downloadFile, readFile, workspace, getLiveRevision } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const attachFiles = useRecordAttachment((command, options) =>
     attachExecRef.current ? attachExecRef.current(command, options) : run(command, options),
   );
@@ -143,12 +143,12 @@ export function DocumentCenterPage() {
   const [page, setPage] = React.useState(1);
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const scopeKey = `${workspace?.id ?? ''}\0${session.sessionKey || ''}\0${session.user?.id || ''}`;
-  const liveCdIssue = React.useRef({ state, workspaceId: workspace?.id, revision: workspace?.revision, loading, error });
+  const liveCdIssue = React.useRef({ state, workspaceId: workspace?.id, revision: validRevision(getLiveRevision?.()) ?? workspace?.revision, loading, error, getLiveRevision });
   const routeIdRef = React.useRef(route.id);
   React.useLayoutEffect(() => {
-    liveCdIssue.current = { state, workspaceId: workspace?.id, revision: workspace?.revision, loading, error };
+    liveCdIssue.current = { state, workspaceId: workspace?.id, revision: validRevision(getLiveRevision?.()) ?? workspace?.revision, loading, error, getLiveRevision };
     routeIdRef.current = route.id;
-  }, [state, workspace?.id, workspace?.revision, loading, error, route.id]);
+  }, [state, workspace?.id, workspace?.revision, loading, error, route.id, getLiveRevision]);
   const revLock = useRevisionLock(scopeKey, workspace?.revision, () => {
     bundleRunIdRef.current += 1;
     bundleBusyRef.current = false;
@@ -169,7 +169,7 @@ export function DocumentCenterPage() {
     setQuery('');
     setPicked(routeIdRef.current || null);
     setDrawer(!!routeIdRef.current);
-  });
+  }, getLiveRevision);
   const canRef = React.useRef(can);
   canRef.current = can;
   const dialogSubmittingRef = React.useRef(false);
@@ -183,6 +183,9 @@ export function DocumentCenterPage() {
         : await run(command);
       revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
       return receipt;
+    } catch (err) {
+      revLock.refreshOnConflict(snap, err);
+      throw err;
     } finally {
       dialogSubmittingRef.current = false;
     }
@@ -194,9 +197,14 @@ export function DocumentCenterPage() {
       if (!canRef.current) throw new Error('当前账号没有单据维护权限');
       const checkedRev = revLock.resolveRevision(options?.expectedRevision);
       if (checkedRev === undefined) throw new Error('单据资料未读取，请重新打开后核对');
-      const receipt = await run(command, { expectedRevision: checkedRev });
-      revLock.recordReceipt(checkedRev, receipt, snap.scope, snap.epoch);
-      return receipt;
+      try {
+        const receipt = await run(command, { expectedRevision: checkedRev });
+        revLock.recordReceipt(checkedRev, receipt, snap.scope, snap.epoch);
+        return receipt;
+      } catch (err) {
+        revLock.refreshOnConflict(snap, err);
+        throw err;
+      }
     };
   });
   React.useEffect(() => {
@@ -588,7 +596,7 @@ export function DocumentCenterPage() {
         if (!canRef.current) throw new Error('当前账号没有单据维护权限');
         const command={type:'fulfillment.documents.issue' as const,payload:{id:d.id,...(text(v,'sealId')?{sealId:text(v,'sealId'),sealReason:text(v,'sealReason').trim()}:{})}};
         const checked=liveCdIssue.current;
-        const checkedRev=revLock.resolveRevision(checked.revision);
+        const checkedRev=revLock.resolveRevision(validRevision(checked.getLiveRevision?.())??checked.revision);
         if(!revLock.isCurrent(snap.scope,snap.epoch)||!checked.state||!checked.workspaceId||checked.loading||checked.error||checkedRev===undefined)throw new Error('单据资料未读取，请重新打开后核对');
         const current=checked.state.fulfillment.documents.find(row=>row.id===d.id);
         if(checked.workspaceId!==sourceWorkspaceId||!current||current.status!=='draft')throw new Error('单据已更新，请重新打开后核对');
@@ -599,6 +607,9 @@ export function DocumentCenterPage() {
           const receipt=await run(command,{expectedRevision:checkedRev});
           revLock.recordReceipt(checkedRev,receipt,snap.scope,snap.epoch);
           return receipt;
+        } catch (err) {
+          revLock.refreshOnConflict(snap, err);
+          throw err;
         } finally {
           dialogSubmittingRef.current = false;
         }

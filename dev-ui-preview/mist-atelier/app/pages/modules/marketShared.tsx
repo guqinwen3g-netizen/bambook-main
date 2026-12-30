@@ -15,6 +15,7 @@ import { downloadModuleCsv, ModuleEditorDialog, ModuleEditorPage, type ModuleEdi
 import { FileName } from '../../runtime/files';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { isRevisionConflictError } from './useRevisionLock';
 import { View } from '../../../../../types';
 
 export const marketLabels: Record<string, string> = {
@@ -39,7 +40,7 @@ export const marketOpts = (values: string[]) => values.map(value => ({ value, la
 export const marketField = (key: string, label: string, extra: Partial<ModuleField> = {}): ModuleField => ({ key, label, ...extra });
 export const marketText = (v: ModuleValues, k: string) => String(v[k] ?? '');
 export const isMarketRevisionConflict = (error: unknown): boolean =>
-  !!error && typeof error === 'object' && (error as { code?: unknown }).code === 'REVISION_CONFLICT';
+  isRevisionConflictError(error);
 export const marketFormValues = (r: object): ModuleValues => Object.fromEntries(Object.entries(r).filter(([, v]) => ['string', 'number', 'boolean'].includes(typeof v))) as ModuleValues;
 export const marketCsv = (name: string, headers: string[], rows: unknown[][]) => downloadModuleCsv(name + '.csv', headers, rows);
 export const marketStatus = (value: string) => (
@@ -185,8 +186,8 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
       }
       return receipt;
     } catch (err) {
-      const isConflict = Boolean(err && typeof err === 'object' && ((err as { code?: unknown }).code === 'REVISION_CONFLICT' || (err as { status?: unknown }).status === 409));
-      if (isConflict && scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) {
+      if (isRevisionConflictError(err) && scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) {
+        consumedRevisionRef.current = undefined;
         selfUploadStepsRef.current = 0;
         listRevisionRef.current = liveCurrent();
       }
@@ -216,7 +217,7 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
   const w = useMarket(), op = useMarketOperation(), [open, setOpen] = useRouteDraft(false), [selected, setSelected] = useRouteDraft<string[]>(() => [...row.productIds]);
   const workspaceScopeKey = JSON.stringify([w.session?.sessionKey ?? '', w.session?.user?.id ?? '', w.workspace?.id ?? '']);
   const scopeKey = JSON.stringify([workspaceScopeKey, kind, row.id]);
-  const workspaceRevision = validRevision(w.workspace?.revision);
+  const workspaceRevision = validRevision(w.getLiveRevision?.() ?? w.workspace?.revision);
   const workspaceRevisionRef = React.useRef<number | undefined>(workspaceRevision);
   const activeWorkspaceScopeRef = React.useRef(workspaceScopeKey);
   const activeScopeRef = React.useRef(scopeKey);
@@ -226,7 +227,7 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
   const dialogRevisionRef = React.useRef<number | undefined>(undefined);
   const dialogCapturedRef = React.useRef(false);
   const computeLiveRevision = () => {
-    const fromWorkspace = workspaceRevisionRef.current;
+    const fromWorkspace = validRevision(w.getLiveRevision?.()) ?? workspaceRevisionRef.current;
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
@@ -323,7 +324,14 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
       if (scopeEpochRef.current === boundEpoch && activeWorkspaceScopeRef.current === boundWsScope) noteReceiptRevision(receipt, expectedRevision);
       if (scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope) closeDialogNow();
     } catch (error) {
-      if (scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope) unsaved.restore();
+      if (scopeEpochRef.current === boundEpoch && activeScopeRef.current === boundScope) {
+        if (isRevisionConflictError(error) && activeWorkspaceScopeRef.current === boundWsScope) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = computeLiveRevision();
+          if (refreshed !== undefined) dialogRevisionRef.current = refreshed;
+        }
+        unsaved.restore();
+      }
       throw error;
     }
   };

@@ -11,6 +11,7 @@ import { businessWhen } from './modules/pageKit';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { isRevisionConflictError } from './modules/useRevisionLock';
 
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
 type Governed = MistOrder & { governance?: OrderGovernanceFields };
@@ -50,7 +51,7 @@ function openLines(state: MistState, order: Pick<MistOrder, 'id'>) {
 }
 
 export function OrderTerminationButton({ state, order, busy, run, go }: { state: MistState; order: Governed; busy: boolean; run: (command: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>; go: Go }) {
-  const { workspace, pending, pendingCreate } = useMistWorkspace();
+  const { workspace, pending, pendingCreate, getLiveRevision } = useMistWorkspace();
   const session = useOptionalMistSession();
   const workspaceId = workspace?.id ?? '';
   const sessionScope = `${session?.sessionKey ?? ''}:${session?.user?.id ?? ''}`;
@@ -142,6 +143,12 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
     }
     catch (problem) {
       if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      if (isRevisionConflictError(problem)) {
+        const liveNow = getLiveRevision?.() ?? workspace?.revision;
+        if (typeof liveNow === 'number' && Number.isSafeInteger(liveNow) && liveNow >= 0) {
+          expectedRevisionRef.current = liveNow;
+        }
+      }
       setFailedAfterSubmit(true);
       setFailure(problem instanceof Error ? problem.message : '提交失败，请重试');
     }
@@ -165,7 +172,7 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
             ? '请先处理变更审批，再申请取消。'
             : undefined;
   return <>
-    {canTerminate && mode && g && <Button icon={mode === 'void' ? Ban : XCircle} variant="danger" disabled={busy} title={busy ? uiText('正在保存，请稍候') : undefined} onClick={() => { const rev = workspace?.revision; expectedRevisionRef.current = typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 0 ? rev : undefined; unsaved.restore(); setFailedAfterSubmit(false); setOpen(true); setFailure(''); }}>{uiText(title)}</Button>}
+    {canTerminate && mode && g && <Button icon={mode === 'void' ? Ban : XCircle} variant="danger" disabled={busy} title={busy ? uiText('正在保存，请稍候') : undefined} onClick={() => { const rev = getLiveRevision?.() ?? workspace?.revision; expectedRevisionRef.current = typeof rev === 'number' && Number.isSafeInteger(rev) && rev >= 0 ? rev : undefined; unsaved.restore(); setFailedAfterSubmit(false); setOpen(true); setFailure(''); }}>{uiText(title)}</Button>}
     <Dialog open={open} onClose={requestClose} title={`${uiText(title)} · ${order.code}`} preserveTitle width={720}
       footer={<><Button disabled={working} title={working ? uiText('正在提交，请稍候') : undefined} onClick={requestClose}>{uiText("返回")}</Button><Button variant="danger" loading={working} disabled={busy || working || !canTerminate || blockers.length > 0 || changePending} title={submitDisabledReason ? uiText(submitDisabledReason) : undefined} onClick={() => void submit()}>{uiText(activeMode === 'void' ? '确认作废' : '提交取消审批')}</Button></>}>
       {failure && <Banner tone="bad" title={uiText("未能提交")} preserveText>{uiText(failure)}</Banner>}

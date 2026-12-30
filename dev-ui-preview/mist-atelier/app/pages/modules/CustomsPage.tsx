@@ -34,6 +34,7 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
 import { safeBusinessDate } from '../../runtime/businessClock';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
+import { isRevisionConflictError } from './useRevisionLock';
 
 const PAGE_SIZE = 20;
 const validRevision = (revision: unknown): number | undefined =>
@@ -132,7 +133,7 @@ export function CustomsPage() {
   useInterfaceLanguage();
   const presentedError = React.useContext(MistPresentedErrorContext);
   const attachFiles=useRecordAttachment();
-  const { state, run, error, refresh, loading, saving, pending, pendingCreate, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
+  const { state, run, error, refresh, loading, saving, pending, pendingCreate, workspace, getLiveRevision } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
   const canOpenView = (view: View) => (session.canAccessView ? session.canAccessView(view) : true);
   const can = session.hasPermission('customs:write'), canClear = session.hasPermission('customs:clear'), canInvoices = session.hasPermission('invoices:read'), canShipments = session.hasPermission('shipments:read') && canOpenView(View.Shipments);
   const canVouchers = canOpenView(View.PaymentVouchers), canInvoicesView = canInvoices && canOpenView(View.Invoices), canOrdersView = canOpenView(View.Orders);
@@ -201,19 +202,31 @@ export function CustomsPage() {
     setLcLinkDialog(null);
   }, [curWorkspaceId, curUserId, curSessionKey]);
   const f = state?.fulfillment, day = today(), locked = saving || !!pending || !!pendingCreate;
-  const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,scopeKey});liveCustoms.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,scopeKey};
+  const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:validRevision(getLiveRevision?.())??workspace?.revision,loading,scopeKey,getLiveRevision});liveCustoms.current={state,workspaceId:workspace?.id,revision:validRevision(getLiveRevision?.())??workspace?.revision,loading,scopeKey,getLiveRevision};
   const wrapDialogSpec = <T extends ModuleEditorSpec>(spec: T, openedRevision: number | undefined): T => {
     const boundScopeKey = scopeKey;
     const boundEpoch = scopeEpochRef.current;
+    let currentRevision = openedRevision;
     return {
       ...spec,
       submit: async values => {
         if (!mountedRef.current || liveCustoms.current.scopeKey !== boundScopeKey || scopeEpochRef.current !== boundEpoch) {
           throw new Error('报关资料或来源已更新，请重新打开后核对');
         }
-        const token = dialogRevisionStack.push(openedRevision);
+        const token = dialogRevisionStack.push(currentRevision);
         try {
           return await spec.submit(values);
+        } catch (err) {
+          if (
+            mountedRef.current &&
+            liveCustoms.current.scopeKey === boundScopeKey &&
+            scopeEpochRef.current === boundEpoch &&
+            isRevisionConflictError(err)
+          ) {
+            const refreshed = validRevision(liveCustoms.current.getLiveRevision?.()) ?? validRevision(liveCustoms.current.revision);
+            if (refreshed !== undefined) currentRevision = refreshed;
+          }
+          throw err;
         } finally {
           if (scopeEpochRef.current === boundEpoch) {
             dialogRevisionStack.remove(token);
@@ -223,7 +236,7 @@ export function CustomsPage() {
     };
   };
   const openDialog = (spec: CustomsEditorSpec, defaultPerm?: CustomsDialogPerm) => {
-    const openedRevision = validRevision(liveCustoms.current.revision);
+    const openedRevision = validRevision(liveCustoms.current.getLiveRevision?.()) ?? validRevision(liveCustoms.current.revision);
     const tagged: CustomsEditorSpec = defaultPerm && !spec.requiredPerm ? { ...spec, requiredPerm: defaultPerm } : spec;
     setDialog(wrapDialogSpec(tagged, openedRevision));
   };
@@ -231,7 +244,7 @@ export function CustomsPage() {
     setDialog(null);
   };
   const openLcLinkDialog = (spec: ModuleEditorSpec) => {
-    const openedRevision = validRevision(liveCustoms.current.revision);
+    const openedRevision = validRevision(liveCustoms.current.getLiveRevision?.()) ?? validRevision(liveCustoms.current.revision);
     setLcLinkDialog(wrapDialogSpec(spec, openedRevision));
   };
   const closeLcLinkDialog = () => {

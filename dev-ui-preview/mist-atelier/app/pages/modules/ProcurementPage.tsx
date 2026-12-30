@@ -901,6 +901,11 @@ export function ProcurementPage() {
     submit: values => {
       const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);
       if(!current||stableJson(current)!==baseline)throw new Error('采购合同已更新，请重新打开后核对');
+      const checkedRev = validRevision(checked.revision);
+      const baseRev = checkedRev !== undefined && snap.expectedRevision !== undefined
+        ? Math.max(checkedRev, snap.expectedRevision)
+        : (checkedRev ?? snap.expectedRevision);
+      if (baseRev !== undefined) snap.expectedRevision = baseRev;
       advanceUploadLock(snap, selfUploaded);
       const command:MistCommand={ type: 'fulfillment.procurement.amend', payload: { id: p.id, quantity: number(values, 'quantity'), price: number(values, 'price'), due: text(values, 'due'), reason: text(values, 'reason'), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } };
       return runWithChecked(command,snap.expectedRevision ?? checked.revision,snap,undefined,()=>{ selfUploaded = 0; });

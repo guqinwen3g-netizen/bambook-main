@@ -18,6 +18,7 @@ import { OrderClosureHistory } from './OrderClosureHistory';
 import { shipmentStage, shipmentStageLabel } from './modules/ShipmentsPage';
 import { useOptionalMistSession } from '../runtime/auth';
 import * as mistWorkspace from '../runtime/workspace';
+import { isRevisionConflictError, validRevision } from './modules/useRevisionLock';
 import type { View } from '../../../../types';
 
 function useSafeOptionalMistWorkspace() {
@@ -143,7 +144,7 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
                 : activePlans.length > 0
                   ? ui`还有活跃出运计划：${activePlans.map(p => p.code).join(listSep)}`
                   : '';
-        return <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={!!closeBlocker || wsLocked} title={closeBlocker || (wsLocked ? uiText('正在保存，请稍候') : undefined)} onClick={() => { closeRevisionRef.current = workspaceRevision; setCloseFailed(false); setClosing(true); }}>{uiText("按实际完工结案")}</Button>{closeBlocker ? <span className="mist-note">{closeBlocker}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>;
+        return <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={!!closeBlocker || wsLocked} title={closeBlocker || (wsLocked ? uiText('正在保存，请稍候') : undefined)} onClick={() => { closeRevisionRef.current = validRevision(ws?.getLiveRevision?.()) ?? validRevision(workspaceRevision) ?? validRevision(ws?.workspace?.revision); setCloseFailed(false); setClosing(true); }}>{uiText("按实际完工结案")}</Button>{closeBlocker ? <span className="mist-note">{closeBlocker}</span> : tolerance.departed > 0 ? <span className="mist-note">{ui`以已离港 ${q(tolerance.departed)} ${displayUnit} 结案`.replace(/\s{2,}/g, ' ').trim()}</span> : null}</div>;
       })()}
       {(onCloseLine || (closing && (closeBusy || closeFailed))) && <LineCloseDialog open={closing} line={line} status={tolerance} canSubmit={Boolean(onCloseLine)} onClose={() => { if (closeBusyRef.current) return; closeRevisionRef.current = undefined; setCloseFailed(false); setClosing(false); }} onSubmit={async reason => {
         if (!onCloseLine) throw new Error('当前账号无条目结案权限');
@@ -153,7 +154,13 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
         try {
           return await onCloseLine(reason, closeRevisionRef.current);
         } catch (error) {
-          if (mountedRef.current) setCloseFailed(true);
+          if (mountedRef.current) {
+            if (isRevisionConflictError(error)) {
+              const refreshed = validRevision(ws?.getLiveRevision?.()) ?? validRevision(ws?.workspace?.revision) ?? validRevision(workspaceRevision);
+              if (refreshed !== undefined) closeRevisionRef.current = refreshed;
+            }
+            setCloseFailed(true);
+          }
           throw error;
         } finally {
           closeBusyRef.current = false;

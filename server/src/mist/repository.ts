@@ -556,7 +556,7 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     return keys;
   }
   if (command.type === 'cost.expense.register') {
-    const keys: string[][] = [['k:periodCloses']];
+    const keys: string[][] = [['k:periodCloses'], ['k:orderCosts', 'k:expenses']];
     if (p.scope === 'shipment') {
       keys.push(['k:fulfillment', 'k:packing']);
       const sid = typeof p.shipmentId === 'string' ? p.shipmentId : '';
@@ -1134,7 +1134,7 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     return payableLedgerReadKeys(state, { purchaseIds });
   }
   if (command.type === 'cost.expense.payable') {
-    const keys: string[][] = [['k:market', 'k:relations'], ['k:periodCloses']];
+    const keys: string[][] = [['k:market', 'k:relations'], ['k:periodCloses'], ['k:fxRevaluations'], ['k:payables', 'k:bills']];
     const eid = typeof p.id === 'string' ? p.id : '';
     const supplierId = typeof p.supplierId === 'string' && p.supplierId ? p.supplierId : '';
     if (eid) {
@@ -2824,7 +2824,7 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   if (command.type === 'funding.release') {
     const aid = typeof p.id === 'string' ? p.id : '';
     const assignment = (state.orderFunding?.assignments || []).find(a => a.id === aid);
-    const keys: string[][] = aid ? [['k:orderFunding', 'k:assignments', 'i:' + aid]] : [];
+    const keys: string[][] = [['k:periodCloses'], ...(aid ? [['k:orderFunding', 'k:assignments', 'i:' + aid]] : [])];
     if (assignment?.receiptId) keys.push(...receiptUsageReadKeys(state, assignment.receiptId));
     if (assignment?.orderId) {
       keys.push(['k:orders', 'i:' + assignment.orderId]);
@@ -4032,14 +4032,14 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     return keys;
   }
   if (command.type === 'finance.importReceipts') {
-    return [['k:receipts'], ['k:bankAccounts'], ['k:periodCloses']];
+    return [['k:receipts'], ['k:bankAccounts'], ['k:periodCloses'], ['k:fxRevaluations']];
   }
   if (command.type === 'platform.invoice.issue') {
     const draftId = typeof p.id === 'string' ? p.id : '';
     const draft = draftId ? (state.platform?.invoiceDrafts || []).find(d => d.id === draftId) : undefined;
     const oid = draft?.orderId || '';
     const keys: string[][] = [
-      ['k:platform', 'k:invoiceDrafts'], ['k:invoices'], ['k:periodCloses'], ['k:customers'],
+      ['k:platform', 'k:invoiceDrafts'], ['k:invoices'], ['k:periodCloses'], ['k:fxRevaluations'], ['k:customers'],
       ['k:fulfillment', 'k:shipments'],
     ];
     if (draftId) keys.push(['k:platform', 'k:invoiceDrafts', 'i:' + draftId]);
@@ -4051,7 +4051,7 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   }
   if (command.type === 'development.billing.issue') {
     const devId = typeof p.devId === 'string' ? p.devId : '';
-    const keys: string[][] = [['k:invoices'], ['k:periodCloses'], ['k:customers'], ['k:files']];
+    const keys: string[][] = [['k:invoices'], ['k:periodCloses'], ['k:fxRevaluations'], ['k:customers'], ['k:files']];
     if (devId) {
       keys.push(['k:devs', 'i:' + devId]);
       for (const v of state.versions || []) if (v.devId === devId) keys.push(['k:versions', 'i:' + v.id]);
@@ -4059,10 +4059,10 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     return keys;
   }
   if (command.type === 'opening.receivable.import') {
-    return [['k:invoices'], ['k:customers'], ['k:market', 'k:relations'], ['k:periodCloses']];
+    return [['k:invoices'], ['k:customers'], ['k:market', 'k:relations'], ['k:periodCloses'], ['k:fxRevaluations']];
   }
   if (command.type === 'opening.payable.import') {
-    return [['k:payables', 'k:bills'], ['k:market', 'k:suppliers'], ['k:market', 'k:relations'], ['k:periodCloses']];
+    return [['k:payables', 'k:bills'], ['k:market', 'k:suppliers'], ['k:market', 'k:relations'], ['k:periodCloses'], ['k:fxRevaluations']];
   }
   if (command.type === 'handover.account' || command.type === 'handover.customer') {
     return [
@@ -4321,16 +4321,174 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     }
     return keys;
   }
-  if (command.type === 'market.lead.save') {
+  if (command.type === 'market.lead.save' || command.type === 'market.showLead.save') {
     const inp = (p.input && typeof p.input === 'object') ? p.input : {};
     const keys: string[][] = [];
-    if (typeof p.id === 'string' && p.id) keys.push(['k:market', 'k:leads', 'i:' + p.id]);
-    if (inp.source === 'campaign' && typeof inp.parentId === 'string' && inp.parentId) keys.push(['k:market', 'k:campaigns', 'i:' + inp.parentId]);
-    if (inp.source === 'show' && typeof inp.parentId === 'string' && inp.parentId) keys.push(['k:market', 'k:shows', 'i:' + inp.parentId]);
-    if (typeof inp.customerId === 'string' && inp.customerId) {
-      keys.push(['k:customers', 'i:' + inp.customerId]);
-      for (const r of state.market?.relations || []) if (r.customerId === inp.customerId) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+    const leadId = typeof p.id === 'string' && p.id ? p.id : '';
+    const old = leadId ? (state.market?.leads || []).find(l => l.id === leadId) : undefined;
+    if (leadId) keys.push(['k:market', 'k:leads', 'i:' + leadId]);
+    const effSource = command.type === 'market.showLead.save' ? 'show' : inp.source;
+    if (effSource === 'campaign' && typeof inp.parentId === 'string' && inp.parentId) keys.push(['k:market', 'k:campaigns', 'i:' + inp.parentId]);
+    if (effSource === 'show' && typeof inp.parentId === 'string' && inp.parentId) keys.push(['k:market', 'k:shows', 'i:' + inp.parentId]);
+    if (old?.source === 'campaign' && old.parentId) keys.push(['k:market', 'k:campaigns', 'i:' + old.parentId]);
+    if (old?.source === 'show' && old.parentId) keys.push(['k:market', 'k:shows', 'i:' + old.parentId]);
+    for (const cid of new Set([inp.customerId, old?.customerId].filter((x): x is string => typeof x === 'string' && x.length > 0))) {
+      keys.push(['k:customers', 'i:' + cid]);
+      for (const r of state.market?.relations || []) if (r.customerId === cid) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
     }
+    for (const fid of new Set([...(Array.isArray(inp.fileIds) ? inp.fileIds : []), ...(Array.isArray(old?.fileIds) ? old!.fileIds : [])])) {
+      if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    }
+    return keys;
+  }
+  if (command.type === 'market.lead.transition' || command.type === 'market.showLead.transition') {
+    const keys: string[][] = [];
+    const leadId = typeof p.id === 'string' && p.id ? p.id : '';
+    const old = leadId ? (state.market?.leads || []).find(l => l.id === leadId) : undefined;
+    if (leadId) keys.push(['k:market', 'k:leads', 'i:' + leadId]);
+    if (old?.source === 'show' && old.parentId) keys.push(['k:market', 'k:shows', 'i:' + old.parentId]);
+    if (old?.source === 'campaign' && old.parentId) keys.push(['k:market', 'k:campaigns', 'i:' + old.parentId]);
+    for (const cid of new Set([p.customerId, old?.customerId].filter((x): x is string => typeof x === 'string' && x.length > 0))) {
+      keys.push(['k:customers', 'i:' + cid]);
+      for (const r of state.market?.relations || []) if (r.customerId === cid) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+    }
+    for (const fid of old?.fileIds || []) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    return keys;
+  }
+  if (command.type === 'market.show.save') {
+    const inp = (p.input && typeof p.input === 'object') ? p.input : {};
+    const keys: string[][] = [];
+    const showId = typeof p.id === 'string' && p.id ? p.id : '';
+    const old = showId ? (state.market?.shows || []).find(s => s.id === showId) : undefined;
+    if (showId) keys.push(['k:market', 'k:shows', 'i:' + showId]);
+    for (const seasonId of new Set([inp.seasonId, old?.seasonId].filter((x): x is string => typeof x === 'string' && x.length > 0))) {
+      keys.push(['k:market', 'k:seasons', 'i:' + seasonId]);
+    }
+    for (const fid of new Set([...(Array.isArray(inp.fileIds) ? inp.fileIds : []), ...(Array.isArray(old?.fileIds) ? old!.fileIds : [])])) {
+      if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    }
+    return keys;
+  }
+  if (command.type === 'market.lookbook.status') {
+    const keys: string[][] = [];
+    const lbId = typeof p.id === 'string' && p.id ? p.id : '';
+    const lb = lbId ? (state.market?.lookbooks || []).find(l => l.id === lbId) : undefined;
+    if (lbId) keys.push(['k:market', 'k:lookbooks', 'i:' + lbId]);
+    if (lb?.customerId) {
+      keys.push(['k:customers', 'i:' + lb.customerId]);
+      for (const r of state.market?.relations || []) if (r.customerId === lb.customerId) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+    }
+    const fids = new Set<string>(Array.isArray(lb?.fileIds) ? lb!.fileIds.filter((f): f is string => typeof f === 'string' && f.length > 0) : []);
+    for (const pid of lb?.productIds || []) {
+      if (typeof pid !== 'string' || !pid) continue;
+      keys.push(['k:market', 'k:products', 'i:' + pid]);
+      const prod = (state.market?.products || []).find(x => x.id === pid);
+      for (const fid of prod?.fileIds || []) if (typeof fid === 'string' && fid) fids.add(fid);
+      const imgId = (prod as { imageFileId?: unknown } | undefined)?.imageFileId;
+      if (typeof imgId === 'string' && imgId) fids.add(imgId);
+    }
+    for (const fid of fids) keys.push(['k:files', 'i:' + fid]);
+    return keys;
+  }
+  if (command.type === 'market.product.trimProfile.save' || command.type === 'market.product.source.remove') {
+    const keys: string[][] = [];
+    const prodId = typeof p.productId === 'string' && p.productId ? p.productId : '';
+    const prod = prodId ? (state.market?.products || []).find(x => x.id === prodId) : undefined;
+    if (prodId) keys.push(['k:market', 'k:products', 'i:' + prodId]);
+    const relIds = new Set<string>();
+    if (typeof p.manufacturerRelationId === 'string' && p.manufacturerRelationId) relIds.add(p.manufacturerRelationId);
+    if (prod?.trimProfile?.manufacturerRelationId) relIds.add(prod.trimProfile.manufacturerRelationId);
+    const supIds = new Set<string>();
+    if (typeof p.supplierId === 'string' && p.supplierId) supIds.add(p.supplierId);
+    if (prod?.supplierId) supIds.add(prod.supplierId);
+    for (const src of prod?.sources || []) if (src?.supplierId) supIds.add(src.supplierId);
+    for (const sid of supIds) {
+      keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
+      for (const r of state.market?.relations || []) if (r.supplierId === sid) relIds.add(r.id);
+    }
+    for (const rid of relIds) {
+      keys.push(['k:market', 'k:relations', 'i:' + rid]);
+      const rel = (state.market?.relations || []).find(r => r.id === rid);
+      if (rel?.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + rel.supplierId]);
+    }
+    const fids = new Set<string>();
+    for (const fid of prod?.fileIds || []) if (typeof fid === 'string' && fid) fids.add(fid);
+    for (const src of prod?.sources || []) {
+      for (const fid of src?.quoteTerms?.fileIds || []) if (typeof fid === 'string' && fid) fids.add(fid);
+    }
+    for (const fid of fids) keys.push(['k:files', 'i:' + fid]);
+    return keys;
+  }
+  if (command.type === 'market.attachment.set') {
+    const keys: string[][] = [];
+    const kind = typeof p.kind === 'string' ? p.kind : '';
+    const targetId = typeof p.id === 'string' && p.id ? p.id : '';
+    const marketSectionByKind: Record<string, { section: string; rows: Array<{ id: string; fileIds?: string[] }> | undefined }> = {
+      product: { section: 'k:products', rows: state.market?.products },
+      supplier: { section: 'k:suppliers', rows: state.market?.suppliers },
+      relation: { section: 'k:relations', rows: state.market?.relations },
+      season: { section: 'k:seasons', rows: state.market?.seasons },
+      trend: { section: 'k:trends', rows: state.market?.trends },
+      show: { section: 'k:shows', rows: state.market?.shows },
+      campaign: { section: 'k:campaigns', rows: state.market?.campaigns },
+      lead: { section: 'k:leads', rows: state.market?.leads },
+      showLead: { section: 'k:leads', rows: state.market?.leads },
+      quotation: { section: 'k:quotations', rows: state.market?.quotations },
+      lookbook: { section: 'k:lookbooks', rows: state.market?.lookbooks },
+    };
+    const mapped = Object.prototype.hasOwnProperty.call(marketSectionByKind, kind) ? marketSectionByKind[kind] : undefined;
+    const oldRow = mapped && targetId ? (mapped.rows || []).find(r => r.id === targetId) : undefined;
+    if (mapped && targetId) keys.push(['k:market', mapped.section, 'i:' + targetId]);
+    if (kind === 'relation' && targetId) {
+      const rel = (state.market?.relations || []).find(r => r.id === targetId);
+      if (rel?.customerId) keys.push(['k:customers', 'i:' + rel.customerId]);
+      if (rel?.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + rel.supplierId]);
+    }
+    const fids = new Set<string>([
+      ...(Array.isArray(p.fileIds) ? p.fileIds : []),
+      ...(Array.isArray(oldRow?.fileIds) ? oldRow!.fileIds! : []),
+    ].filter((x): x is string => typeof x === 'string' && x.length > 0));
+    for (const fid of fids) keys.push(['k:files', 'i:' + fid]);
+    return keys;
+  }
+  if (command.type === 'market.contact.save' || command.type === 'market.contact.delete' || command.type === 'contact.save' || command.type === 'contact.delete') {
+    const keys: string[][] = [];
+    const contactId = typeof p.id === 'string' && p.id ? p.id : '';
+    if (contactId) keys.push(['k:contacts', 'i:' + contactId]);
+    const custIds = new Set<string>();
+    const supIds = new Set<string>();
+    const relIds = new Set<string>();
+    if (command.type === 'contact.save') {
+      if (typeof p.customerId === 'string' && p.customerId) custIds.add(p.customerId);
+      if (contactId) {
+        const old = (state.contacts || []).find(c => c.id === contactId);
+        if (old?.customerId) custIds.add(old.customerId);
+      }
+    } else if (command.type === 'contact.delete') {
+      if (contactId) {
+        const old = (state.contacts || []).find(c => c.id === contactId);
+        if (old?.customerId) custIds.add(old.customerId);
+      }
+    } else {
+      const parentId = typeof p.parentId === 'string' && p.parentId ? p.parentId : '';
+      if (p.kind === 'customer' && parentId) custIds.add(parentId);
+      else if (p.kind === 'supplier' && parentId) supIds.add(parentId);
+      else if (p.kind === 'relation' && parentId) {
+        relIds.add(parentId);
+        const rel = (state.market?.relations || []).find(r => r.id === parentId);
+        if (rel?.customerId) custIds.add(rel.customerId);
+        if (rel?.supplierId) supIds.add(rel.supplierId);
+      }
+    }
+    for (const cid of custIds) {
+      keys.push(['k:customers', 'i:' + cid]);
+      for (const r of state.market?.relations || []) if (r.customerId === cid) relIds.add(r.id);
+    }
+    for (const sid of supIds) {
+      keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
+      for (const r of state.market?.relations || []) if (r.supplierId === sid) relIds.add(r.id);
+    }
+    for (const rid of relIds) keys.push(['k:market', 'k:relations', 'i:' + rid]);
     return keys;
   }
   return [];

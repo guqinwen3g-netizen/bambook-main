@@ -86,7 +86,7 @@ export function CustomerPage() {
   useInterfaceLanguage();
   const density = useDevice('density');
   const { go, route, openAI } = useNav(), toast = useToast(), session = useMistSession();
-  const { state, loading, saving, error, run, refresh, downloadFile, workspace, pending, pendingCreate, dismissError } = useMistWorkspace();
+  const { state, loading, saving, error, run, refresh, downloadFile, workspace, pending, pendingCreate, dismissError, getLiveRevision } = useMistWorkspace();
   const hasPending = Boolean(pending || pendingCreate);
   const unavailable = loading || !state;
   const filePreview = useFilePreview();
@@ -188,25 +188,30 @@ export function CustomerPage() {
   const routeScope = useRouteScope();
   const actionScope = JSON.stringify([session.sessionKey, session.user?.id, workspace?.id, customer?.id]);
   const activeScope = React.useRef(actionScope);
-  const live = React.useRef({ state, workspace, pending, run, dismissError, go });
+  const live = React.useRef({ state, workspace, pending, run, dismissError, go, getLiveRevision });
   React.useLayoutEffect(() => {
     activeScope.current = actionScope;
-    live.current = { state, workspace, pending, run, dismissError, go };
-  }, [actionScope, state, workspace, pending, run, dismissError, go]);
+    live.current = { state, workspace, pending, run, dismissError, go, getLiveRevision };
+  }, [actionScope, state, workspace, pending, run, dismissError, go, getLiveRevision]);
   const lock = useRevisionLock(actionScope, validRevision(workspace?.revision), () => {
     setCreateSpec(null);
     busyRef.current = null;
     setBusy(false);
-  });
+  }, getLiveRevision);
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
     if (!lock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前上下文已切换，请重新操作');
     const runFn = live.current.run;
-    const receipt = snap.expectedRevision !== undefined
-      ? await runFn(command, { expectedRevision: snap.expectedRevision })
-      : await runFn(command);
-    if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
-    lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    try {
+      const receipt = snap.expectedRevision !== undefined
+        ? await runFn(command, { expectedRevision: snap.expectedRevision })
+        : await runFn(command);
+      if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
+      lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      lock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   React.useEffect(() => { busyRef.current = null; setBusy(false); }, [routeScope.version]);
   React.useEffect(() => { const position=route.sourcePosition;const saved=position?.view==='crm'&&position.scope===actionScope&&position.customerId===customer?.id&&CUSTOMER_TABS.includes(position.tab)?position.tab:undefined;setTab(saved||(route.section&&CUSTOMER_TABS.includes(route.section)?route.section:'overview')); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); setDeleteContact(false); busyRef.current = null; setBusy(false); setFailure(''); }, [customer?.id, route.section, route.sourcePosition, actionScope]);
@@ -254,17 +259,21 @@ export function CustomerPage() {
       }
       if (available()) done();
     }
-    catch (problem) { if (available()) {
-      onError?.();
-      const message = problem instanceof Error ? problem.message : '操作失败，请重试'; showFailure(message);
-      // Only the live modal owns this confirmed failure. Unknown results keep their original recovery notice.
-      if (!(problem as { mistPendingCommand?: unknown })?.mistPendingCommand) live.current.dismissError?.(message); // The provider checks its synchronous durable intent; rendered pending can lag a rejection.
-    } } finally { if (available() && busyRef.current === token) { busyRef.current = null; setBusy(false); } }
+    catch (problem) {
+      lock.refreshOnConflict(snap, problem);
+      if (available()) {
+        onError?.();
+        const message = problem instanceof Error ? problem.message : '操作失败，请重试'; showFailure(message);
+        // Only the live modal owns this confirmed failure. Unknown results keep their original recovery notice.
+        if (!(problem as { mistPendingCommand?: unknown })?.mistPendingCommand) live.current.dismissError?.(message); // The provider checks its synchronous durable intent; rendered pending can lag a rejection.
+      }
+    } finally { if (available() && busyRef.current === token) { busyRef.current = null; setBusy(false); } }
   };
   const checkedWorkspace = () => {
     const current = live.current.workspace;
-    if (!current || validRevision(current.revision) === undefined) { showFailure('公司资料尚未读取，请重试。'); return null; }
-    return current;
+    const liveRev = validRevision(live.current.getLiveRevision?.()) ?? validRevision(current?.revision);
+    if (!current || liveRev === undefined) { showFailure('公司资料尚未读取，请重试。'); return null; }
+    return { ...current, revision: liveRev };
   };
   const checkedContact = () => {
     const current = checkedWorkspace(); if (!current || !customer || !contact) return null;

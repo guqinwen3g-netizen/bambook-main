@@ -40,6 +40,7 @@ export function developmentIncomingDispatches(state:MistState,devId:string){
  const groups=new Map<string,typeof state.fulfillment.sampleMovements>();for(const move of state.fulfillment.sampleMovements){if(move.incomingTransfer?.devId!==devId||move.incomingTransfer.direction!=='out')continue;const id=move.incomingTransfer.dispatchId;groups.set(id,[...(groups.get(id)||[]),move]);}return[...groups.entries()].map(([id,movements])=>({id,movements,transfer:movements[0].incomingTransfer!}));
 }
 export function applyDevelopmentIncomingCommand(state:MistState,command:DevelopmentIncomingCommand,ctx:MistContext):MistCommandResult{
+ if(!command||typeof command.type!=='string'||!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))return fail('请求参数格式无效');
  const p=command.payload,dev=state.devs.find(dev=>dev.id===p.devId);if(!dev)return fail('开发案不存在');if(!ctx.actorId)return fail('缺少真实登记账号');
  if(command.type!=='development.incoming.return'&&dev.closure)throw new MistCommandError('PRECONDITION','开发案已结束，请先恢复后办理新来样或寄厂');
  if(command.type==='development.incoming.receive'){

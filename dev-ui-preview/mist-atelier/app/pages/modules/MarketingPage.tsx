@@ -68,16 +68,21 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
   const renderedRevision = validRevision(w.workspace?.revision);
   const liveWorkRef = React.useRef(w);
   React.useLayoutEffect(() => { liveWorkRef.current = w; }, [w]);
-  const lock = useRevisionLock(scopeKey, renderedRevision, () => { setDialog(null); });
+  const lock = useRevisionLock(scopeKey, renderedRevision, () => { setDialog(null); }, w.getLiveRevision);
   const runWithLock = async (command: Parameters<typeof w.run>[0], snap: LockSnapshot) => {
     if (!lock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前上下文已切换，请重新操作');
     const runFn = liveWorkRef.current.run;
-    const receipt = snap.expectedRevision !== undefined
-      ? await runFn(command, { expectedRevision: snap.expectedRevision })
-      : await runFn(command);
-    if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
-    lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    try {
+      const receipt = snap.expectedRevision !== undefined
+        ? await runFn(command, { expectedRevision: snap.expectedRevision })
+        : await runFn(command);
+      if (!lock.isCurrent(snap.scope, snap.epoch)) return undefined;
+      lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      lock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scopeKey, query, stage, reminder]);

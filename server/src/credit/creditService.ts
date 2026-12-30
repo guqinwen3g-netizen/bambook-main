@@ -795,13 +795,16 @@ export function createCreditService(opts: CreditServiceOptions) {
   async function getCreditHistory(params: { relationId: string; limit?: number; offset?: number }): Promise<CreditResult<{ items: unknown[]; total: number }>> {
     const relationId = (params.relationId ?? '').trim();
     if (!relationId) return fail(CREDIT_ERRORS.RELATION_REQUIRED, 'relationId 必填', 400);
-    const take = Math.min(Math.max(params.limit ?? 100, 1), 500);
+    const rawLimit = typeof params.limit === 'number' && Number.isFinite(params.limit) ? Math.trunc(params.limit) : 100;
+    const rawOffset = typeof params.offset === 'number' && Number.isFinite(params.offset) ? Math.trunc(params.offset) : 0;
+    const take = Math.min(Math.max(rawLimit, 1), 500);
+    const skip = Math.max(rawOffset, 0);
     const [items, total] = await Promise.all([
       prisma.creditLimitHistory.findMany({
         where: { relationId },
         orderBy: { createdAt: 'desc' },
         take,
-        skip: Math.max(params.offset ?? 0, 0),
+        skip,
       }),
       prisma.creditLimitHistory.count({ where: { relationId } }),
     ]);

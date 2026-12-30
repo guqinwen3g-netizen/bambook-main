@@ -220,6 +220,7 @@ export function internalFabricCommandPermission(command: InternalFabricCommand) 
   return 'orders:write';
 }
 export function applyInternalFabricCommand(root: MistState, command: InternalFabricCommand, context: MistContext): MistCommandResult {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效', 'VALIDATION');
   internalFabricCommandPermission(command); actorGroup(context, 'garment');
   const rows = root.internalFabricAllocations || (root.internalFabricAllocations = []);
   if (command.type === 'order.fabric.shortClose') {

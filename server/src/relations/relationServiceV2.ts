@@ -45,11 +45,12 @@ import {
   VALID_RELATION_CATEGORIES,
 } from '../relations/relationMutationService';
 import { createTeamShareService } from '../teams/teamShareService';
-import { resolveAuditActorId, writeRouteAuditLog } from '../audit/routeAudit';
+import { SYSTEM_AUDIT_ACTOR, resolveAuditActorId, writeRouteAuditLog } from '../audit/routeAudit';
 import { createCrmService } from '../crm/crmService';
 import { resolveWriteKind } from '../_shared/rolePermissionMatrix';
 import { logger } from '../lib/logger';
 import { todayLocalKey } from '../shared/localDate';
+import { isBusinessError } from '../shared/errorCodes';
 import { appendCreditLimitHistory } from '../credit/creditService';
 
 
@@ -403,6 +404,19 @@ export function createRelationServiceV2(prisma: PrismaClient) {
   }
 
   // ── 系统配置默认值 ──
+  function safeRelationV2Error(
+    e: any,
+    op: string,
+    meta?: Record<string, unknown>,
+  ): RelationV2Result<never> {
+    if (isBusinessError(e) && e.statusCode >= 400 && e.statusCode < 500) {
+      const msg = typeof e.message === 'string' && e.message.trim() ? e.message : '请求参数无效或状态冲突';
+      return { ok: false, error: { code: e.code as RelationV2Error, message: msg } };
+    }
+    logger.error(`[RelationV2] ${op} failed`, { ...meta, error: e?.message ?? String(e) });
+    return { ok: false, error: { code: 'INTERNAL_ERROR', message: '往来档案服务暂时不可用，请稍后重试' } };
+  }
+
   async function applyConfigDefaults(input: CreateRelationInput): Promise<CreateRelationInput> {
     const merged = { ...input };
     if (!merged.currency) {
@@ -437,8 +451,10 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       if (filter.ownerId) where.ownerId = filter.ownerId;
       if (filter.departmentId) where.departmentId = filter.departmentId;
       const idFilters: Array<{ id: { in: string[] } }> = [];
-      const limit = Math.min(Math.max(filter.limit ?? 50, 1), 500);
-      const offset = Math.max(filter.offset ?? 0, 0);
+      const rawLimit = typeof filter.limit === 'number' && Number.isFinite(filter.limit) ? Math.trunc(filter.limit) : 50;
+      const rawOffset = typeof filter.offset === 'number' && Number.isFinite(filter.offset) ? Math.trunc(filter.offset) : 0;
+      const limit = Math.min(Math.max(rawLimit, 1), 500);
+      const offset = Math.max(rawOffset, 0);
       if (filter.teamId) {
         // DR-042 §8.2 组筛选器：只看某个组的共享数据（与 scope / bizScope 求交）
         const companyId = currentCompanyId();
@@ -540,8 +556,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         },
       };
     } catch (e: any) {
-      logger.error('[RelationV2] list failed', { error: e?.message });
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'list');
     }
   }
 
@@ -568,7 +583,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       const masker = await buildSensitiveMasker(actor);
       return { ok: true, data: { ...masker(serializeRelation(row)), accessMode, teamShares } };
     } catch (e: any) {
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'get', { id });
     }
   }
 
@@ -581,6 +596,9 @@ export function createRelationServiceV2(prisma: PrismaClient) {
   ): Promise<RelationV2Result<any>> {
     try {
       if (!actor) return { ok: false, error: { code: 'UNAUTHORIZED', message: '创建客户需登录' } };
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return { ok: false, error: { code: 'VALIDATION_FAILED', message: '请求参数格式无效' } };
+      }
       if (!input.name?.trim()) return { ok: false, error: { code: 'VALIDATION_FAILED', message: 'name 必填' } };
       const category = input.category?.trim() || 'Customer';
       if (!VALID_RELATION_CATEGORIES.has(category)) {
@@ -670,8 +688,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       }).catch(() => undefined);
       return { ok: true, data: serializeRelation(rel) };
     } catch (e: any) {
-      logger.error('[RelationV2] create failed', { error: e?.message });
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'create');
     }
   }
 
@@ -685,6 +702,9 @@ export function createRelationServiceV2(prisma: PrismaClient) {
   ): Promise<RelationV2Result<any>> {
     try {
       if (!actor) return { ok: false, error: { code: 'UNAUTHORIZED', message: '更新客户需登录' } };
+      if (!input || typeof input !== 'object' || Array.isArray(input)) {
+        return { ok: false, error: { code: 'VALIDATION_FAILED', message: '请求参数格式无效' } };
+      }
 
       // 权限校验：写 scope（DR-042 §6.2 仅部门维——组共享不开放本体写，T-19）
       const scopeWhere = await buildWriteScopeWhere(actor);
@@ -814,8 +834,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       if (e?.code === 'CREDIT_FROZEN_OR_REVOKED') {
         return { ok: false, error: { code: 'CREDIT_FROZEN_OR_REVOKED', message: '客户信用额度处于冻结或吊销状态，禁止通过客户档案直接改写额度' } };
       }
-      logger.error('[RelationV2] update failed', { id, error: e?.message });
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'update', { id });
     }
   }
 
@@ -885,7 +904,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       // cascadedContactIds：供前端同步移除内存数组中被级联的联系人（非持久化字段）
       return { ok: true, data: { ...serializeRelation(del), cascadedContactIds: cascadedIds } };
     } catch (e: any) {
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'delete', { id });
     }
   }
 
@@ -946,8 +965,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         data: { stages, total, filter: { category: filter.category, tier: filter.tier } },
       };
     } catch (e: any) {
-      logger.error('[RelationV2] salesFunnel failed', { error: e?.message });
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'salesFunnel');
     }
   }
 
@@ -973,14 +991,44 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       });
       if (!existing) return { ok: false, error: { code: 'NOT_FOUND', message: '客户不存在或无权限操作' } };
 
-      const updated = await (prisma as any).relation.update({
-        where: { id },
-        data: { stage: newStage, lastInteraction: BigInt(Date.now()) },
-      });
+      const nowTs = BigInt(Date.now());
+      let updated: any;
+      if (typeof (prisma as any).relation?.updateMany === 'function') {
+        const cas = await (prisma as any).relation.updateMany({
+          where: { id, deletedAt: null, ...scopeWhere },
+          data: { stage: newStage, lastInteraction: nowTs },
+        });
+        if (!cas || cas.count === 0) {
+          return { ok: false, error: { code: 'NOT_FOUND', message: '客户不存在或无权限操作' } };
+        }
+        updated = (await (prisma as any).relation.findFirst({
+          where: { id, deletedAt: null, ...scopeWhere },
+        })) ?? { ...existing, stage: newStage, lastInteraction: nowTs };
+      } else {
+        updated = await (prisma as any).relation.update({
+          where: { id },
+          data: { stage: newStage, lastInteraction: nowTs },
+        });
+      }
+      await writeRouteAuditLog({
+        prisma: prisma as any,
+        actorId: actor.userId || SYSTEM_AUDIT_ACTOR,
+        source: 'route:relation_v2:change_stage',
+        operation: 'change_relation_stage',
+        operationType: 'update',
+        targetType: 'Relation',
+        targetId: id,
+        fieldPath: 'stage',
+        beforeValue: existing.stage ?? null,
+        afterValue: newStage,
+        before: { stage: existing.stage ?? null },
+        after: { stage: newStage },
+        ip: null,
+      }).catch(() => undefined);
       logger.info('[RelationV2] stage changed', { id, from: existing.stage, to: newStage });
       return { ok: true, data: serializeRelation(updated) };
     } catch (e: any) {
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'changeStage', { id });
     }
   }
 
@@ -1111,7 +1159,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
 
       // 跟进统计
       const pendingFollowUps = rel.followUpRecords?.filter((f: any) => f.nextFollowUpAt && new Date(f.nextFollowUpAt) < businessNowDate()) || [];
-      const activeOpportunities = rel.opportunities?.filter((o: any) => !['Won', 'Lost'].includes(o.stage)) || [];
+      const activeOpportunities = rel.opportunities?.filter((o: any) => !['ClosedWon', 'ClosedLost', 'Won', 'Lost'].includes(o.stage)) || [];
 
       // DR-042 §6.2/§8.3：访问档位 + 共享 chips（跟进输入框按 accessMode 渲染；
       // 档位解析失败按最严格档——写门禁 fail-closed；chips 失败降级为空——fail-soft）
@@ -1182,8 +1230,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         },
       };
     } catch (e: any) {
-      logger.error('[RelationV2] 360view failed', { id, error: e?.message });
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, '360view', { id });
     }
   }
 
@@ -1197,6 +1244,9 @@ export function createRelationServiceV2(prisma: PrismaClient) {
   ): Promise<RelationV2Result<{ updated: number; failed: number }>> {
     try {
       if (!actor) return { ok: false, error: { code: 'UNAUTHORIZED', message: '批量变更需登录' } };
+      if (!Array.isArray(ids) || ids.length > 200 || ids.some(item => typeof item !== 'string' || !item.trim())) {
+        return { ok: false, error: { code: 'VALIDATION_FAILED', message: '批量变更客户列表无效或超过单次上限（200 条）' } };
+      }
       const err = await validateDictField('relation_stage', newStage);
       if (err) return { ok: false, error: { code: 'VALIDATION_FAILED', message: `stage ${err}` } };
 
@@ -1208,20 +1258,44 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         try {
           const existing = await (prisma as any).relation.findFirst({
             where: { id, deletedAt: null, ...scopeWhere },
-            select: { id: true },
+            select: { id: true, stage: true },
           });
           if (!existing) { failed++; continue; }
-          await (prisma as any).relation.update({
-            where: { id },
-            data: { stage: newStage, lastInteraction: BigInt(Date.now()) },
-          });
+          const nowTs = BigInt(Date.now());
+          if (typeof (prisma as any).relation?.updateMany === 'function') {
+            const cas = await (prisma as any).relation.updateMany({
+              where: { id, deletedAt: null, ...scopeWhere },
+              data: { stage: newStage, lastInteraction: nowTs },
+            });
+            if (!cas || cas.count === 0) { failed++; continue; }
+          } else {
+            await (prisma as any).relation.update({
+              where: { id },
+              data: { stage: newStage, lastInteraction: nowTs },
+            });
+          }
+          await writeRouteAuditLog({
+            prisma: prisma as any,
+            actorId: actor.userId || SYSTEM_AUDIT_ACTOR,
+            source: 'route:relation_v2:batch_change_stage',
+            operation: 'change_relation_stage',
+            operationType: 'update',
+            targetType: 'Relation',
+            targetId: id,
+            fieldPath: 'stage',
+            beforeValue: existing.stage ?? null,
+            afterValue: newStage,
+            before: { stage: existing.stage ?? null },
+            after: { stage: newStage },
+            ip: null,
+          }).catch(() => undefined);
           updated++;
         } catch { failed++; }
       }
       logger.info('[RelationV2] batch stage change', { ids: ids.length, newStage, updated, failed });
       return { ok: true, data: { updated, failed } };
     } catch (e: any) {
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'batchChangeStage');
     }
   }
 
@@ -1244,7 +1318,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       const shares = await teamShareSvc.getEntityTeamShares('relation', id);
       return { ok: true, data: shares };
     } catch (e: any) {
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'getTeamShares', { id });
     }
   }
 
@@ -1283,7 +1357,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       }
       return { ok: true, data: { granted } };
     } catch (e: any) {
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'shareToTeams', { id });
     }
   }
 
@@ -1304,7 +1378,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       }
       return { ok: true, data: result.data };
     } catch (e: any) {
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return safeRelationV2Error(e, 'unshareFromTeam', { id, teamId });
     }
   }
 
