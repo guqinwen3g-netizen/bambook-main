@@ -902,10 +902,11 @@ describe('★ 委托的安全前提：调用点的 fallbackCode 不得是表里�
     // No fallback policy or original registered-4xx rejection is changed.
     // Exact da9448 source replay retains all 405 original7832 semantic tuples:
     // seven documented consumers added, no retirement; safe391/all412.
-    // 2026-12-19（W74-Fix-C）：同步 9b6288cd 在 hr/route.ts 删除的 11 条被遮蔽旧路由（projects/assignments）：
-    // safeRouteError 调用点 admin 2 + devPanel 4 + hr 26 = 32 处 / 29 码，三支合计 33 处 / 29 码。
+    // 2026-12-19（W74-Fix-C）：同步 9b6288cd 在 hr/route.ts 删除的 11 条被遮蔽旧路由（projects/assignments）；
+    // 2026-12-30（Wave BP 校准）：同步 f4c1f2c9a 在 admin/route.ts 新增的 2 处 INTERNAL_ERROR 500 兜底（1059, 1790）：
+    // safeRouteError 调用点 admin 4 + devPanel 4 + hr 26 = 34 处 / 29 码，三支合计 35 处 / 29 码。
     // 未放宽任何兜底规则，下方表内 4xx 拒绝仍逐站生效。
-    expect(viaSafe.length, 'safeRouteError 调用点处数与基线不符（新增未登记 / 扫描正则失效）').toBe(32);
+    expect(viaSafe.length, 'safeRouteError 调用点处数与基线不符（新增未登记 / 扫描正则失效）').toBe(34);
     // 299 → 306：v3.03 B42·A1 净收七站（customsRouteV2 5 + quotationRoute 2；两审批站刻意不收，见 quotationCopyB42 文件头）
     // 288 → 299：S0-A2 第 10 批复核补的 11 处（首版按形状只数了 14 处，见 docs/S0-A2第10批…§五）
     expect(new Set(viaSafe.map((h) => h.code)).size, '不同兜底码的个数与基线不符').toBe(29);
@@ -918,7 +919,7 @@ describe('★ 委托的安全前提：调用点的 fallbackCode 不得是表里�
     expect(viaDirect.length, 'resolveError 直调兜底码处数与基线不符（扫描正则失效 / 新增未登记）').toBe(1);
     // 2026-11-06：risk/riskRoute.ts 已删除，中继支归零。
     expect(viaRelay.length, '中继（handleError → resolveError）处数与基线不符').toBe(0);
-    expect(hits.length, '全仓兜底码调用点总数（三支合计）').toBe(33);
+    expect(hits.length, '全仓兜底码调用点总数（三支合计）').toBe(35);
     /**
      * ★ 复核 B-1（也是我自己的现量）：这里原先钉 **196**，旁边写着"实测，非推算"，而尺自报 **195**
      *   （隔离单跑**确定性**复现同一红 ⇒ 不是偶发）。196 是按注释里那句"八站"推出来的，**那一版这条用例没跑过**。

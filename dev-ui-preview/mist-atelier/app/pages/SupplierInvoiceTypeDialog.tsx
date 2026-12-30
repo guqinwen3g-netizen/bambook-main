@@ -23,10 +23,11 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
  const [initialSnapshot,setInitialSnapshot]=React.useState(()=>invoiceTypeSnapshot(initialType,'',initialFiles));
  const [working,setWorking]=React.useState(false),[uploading,setUploading]=React.useState(false),[failure,setFailure]=React.useState('');
  const live=React.useRef(true),lock=React.useRef(false);React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
- const openKey=`${sessionScope}:${workspace.workspace?.id??''}:${bill.id}`,openKeyRef=React.useRef(openKey),openRevisionRef=React.useRef<number|undefined>(validRevision(workspace.workspace?.revision));
+ const openKey=`${sessionScope}:${workspace.workspace?.id??''}:${bill.id}`,openKeyRef=React.useRef(openKey),openRevisionRef=React.useRef<number|undefined>(validRevision(workspace.workspace?.revision)),selfUploadStepsRef=React.useRef(0);
  if(openKeyRef.current!==openKey){
   openKeyRef.current=openKey;
   openRevisionRef.current=validRevision(workspace.workspace?.revision);
+  selfUploadStepsRef.current=0;
   lock.current=false;
  }
  React.useEffect(()=>{
@@ -55,7 +56,11 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
   lock.current=true;setWorking(true);setFailure('');
   unsaved.release();
   const command={type:'payable.bill.classify' as const,payload:{id:bill.id,invoiceType,reason:reason.trim(),fileIds}};
-  const expectedRevision=openRevisionRef.current;
+  const baseRevision=openRevisionRef.current;
+  const liveRevision=validRevision(workspace.workspace?.revision);
+  const expectedRevision=baseRevision!==undefined&&selfUploadStepsRef.current>0&&liveRevision===baseRevision+selfUploadStepsRef.current
+   ?liveRevision
+   :baseRevision;
   try{
    await (expectedRevision!==undefined?workspace.run(command,{expectedRevision}):workspace.run(command));
    if(stillCurrent()){onClose();}
@@ -71,7 +76,7 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
   <FormGrid>
    <Field label={uiText('发票类型')} required><Select aria-label={uiText('发票类型')} value={invoiceType} disabled={busy||!canBill} onChange={event=>setInvoiceType(event.target.value as SupplierInvoiceType)} options={[{value:'',label:'请选择发票类型'},...Object.entries(SUPPLIER_INVOICE_TYPES).map(([value,label])=>({value,label}))]}/></Field>
    <Field label={uiText('核对依据')} required full><TextArea aria-label={uiText('核对依据')} value={reason} disabled={busy||!canBill} onChange={event=>setReason(event.target.value)}/></Field>
-   <Field label={uiText('发票原件')} required={invoiceType==='vat-special'} full><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={busy||!canBill} hint="上传发票原件"/></Field>
+   <Field label={uiText('发票原件')} required={invoiceType==='vat-special'} full><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} onFilesUploaded={count=>{if(live.current&&openKeyRef.current===openKey&&count>0)selfUploadStepsRef.current+=count;}} disabled={busy||!canBill} hint="上传发票原件"/></Field>
   </FormGrid>
  </Dialog>{unsaved.dialog}</>;
 }

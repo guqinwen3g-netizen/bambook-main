@@ -55,6 +55,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const openedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const selfUploadStepsRef = React.useRef(0);
   const prevLayoutScopeRef = React.useRef(scope);
   const computeLiveRevision = () => {
     const fromWorkspace = renderedRevisionRef.current;
@@ -86,6 +87,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
       scopeEpochRef.current += 1;
       lock.current = false;
       openedRevisionRef.current = computeLiveRevision();
+      selfUploadStepsRef.current = 0;
     }
     if (openedRevisionRef.current === undefined) {
       const nextLive = computeLiveRevision();
@@ -114,6 +116,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     if (prevLayoutScopeRef.current === scope) return;
     prevLayoutScopeRef.current = scope;
     lock.current = false;
+    selfUploadStepsRef.current = 0;
     setBusy(false);
     setUploading(false);
     setFailure('');
@@ -151,12 +154,16 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     const error = validateProgress() || (!values.sourceName.trim() ? '请填写资料来源' : !values.evidence.trim() ? '请填写事实依据' : '');
     if (error) { setFailure(error); return; }
     lock.current = true; setBusy(true); setFailure('');
-    const expectedRevision = validRevision(openedRevisionRef.current) ?? computeLiveRevision();
+    const baseRevision = validRevision(openedRevisionRef.current);
+    const liveRevision = computeLiveRevision();
+    const expectedRevision = baseRevision !== undefined
+      ? (selfUploadStepsRef.current > 0 && liveRevision === baseRevision + selfUploadStepsRef.current ? liveRevision : baseRevision)
+      : liveRevision;
     const payload: ProductionObservationInput = { productionId, asOf: values.asOf, ...(values.startedOn ? { startedOn: values.startedOn } : {}), stage: values.stage ? values.stage as ProductionObservationInput['stage'] : null, percent: values.percent === '' ? null : Number(values.percent), quantity: values.quantity === '' ? null : Number(values.quantity), sourceName: values.sourceName, evidence: values.evidence, fileIds };
     const command = { type: initial ? 'fulfillment.production.intake' as const : 'fulfillment.production.observe' as const, payload };
     try {
       const receipt = await (expectedRevision !== undefined ? workspace.run(command, { expectedRevision }) : workspace.run(command));
-      if (isCurrent()) { noteReceiptRevision(receipt, expectedRevision); openedRevisionRef.current = computeLiveRevision(); if (dirtyRef.current) unsavedReleaseRef.current(); toast(initial ? '承接已提交' : '实际进度已登记'); onClose(); }
+      if (isCurrent()) { noteReceiptRevision(receipt, expectedRevision); openedRevisionRef.current = computeLiveRevision(); selfUploadStepsRef.current = 0; if (dirtyRef.current) unsavedReleaseRef.current(); toast(initial ? '承接已提交' : '实际进度已登记'); onClose(); }
     }
     catch (problem) { if (isCurrent()) setFailure(problem instanceof Error ? problem.message : '未能保存'); }
     finally {
@@ -181,10 +188,31 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
       }
       return;
     }
+    const wasUpload=workspace.pending?.kind==='upload';
+    const pendingExpectedRevision=validRevision(workspace.pending?.expectedRevision);
     const command=workspace.pending?.command;
     const mine=(command?.type==='fulfillment.production.intake'||command?.type==='fulfillment.production.observe')&&command.payload.productionId===productionId;
     lock.current=true;setBusy(true);
-    try{const saved=await workspace.recover();if(saved&&mine&&isCurrent()){if(dirtyRef.current)unsavedReleaseRef.current();onClose();}}
+    try{
+      const saved=await workspace.recover();
+      if(saved&&isCurrent()){
+        noteReceiptRevision(saved,pendingExpectedRevision);
+        if(wasUpload){
+          if(openedRevisionRef.current===undefined&&pendingExpectedRevision!==undefined)openedRevisionRef.current=pendingExpectedRevision;
+          selfUploadStepsRef.current+=1;
+          const recoveredFileId=typeof(saved.result as {fileId?:unknown;id?:unknown}|undefined)?.fileId==='string'
+            ?(saved.result as {fileId:string}).fileId
+            :typeof(saved.result as {id?:unknown}|undefined)?.id==='string'
+              ?(saved.result as {id:string}).id
+              :'';
+          if(recoveredFileId)setFileIds(prev=>[...new Set([...prev,recoveredFileId])]);
+          setFailure('');
+        }else if(mine){
+          if(dirtyRef.current)unsavedReleaseRef.current();
+          onClose();
+        }
+      }
+    }
     catch(e){if(isCurrent())setFailure(e instanceof Error?e.message:'核对失败');}
     finally{
       if(scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope)lock.current=false;
@@ -213,7 +241,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
         <Field label={uiText('资料来源')} required full><TextInput aria-label={uiText('资料来源')} value={values.sourceName} disabled={blocked} onChange={e => change('sourceName', e.target.value)} /></Field>
         <Field label={uiText('事实依据')} required full><TextArea aria-label={uiText('事实依据')} value={values.evidence} disabled={blocked} onChange={e => change('evidence', e.target.value)} /></Field>
         {!!existingFiles.length&&<div className="mist-field" data-full role="group" aria-label={uiText('订单已有资料')}><span className="mist-field-label">{uiText('订单已有资料')}</span><div className="mist-col">{existingFiles.map(file=><Checkbox key={file.id} label={file.name} preserveLabel checked={fileIds.includes(file.id)} disabled={blocked} onChange={checked=>setFileIds(ids=>checked?[...new Set([...ids,file.id])]:ids.filter(id=>id!==file.id))}/>)}</div></div>}
-        <div className="mist-field" data-full role="group" aria-label={uiText('原始凭据')}><span className="mist-field-label">{uiText('原始凭据')}</span><DraftFiles ids={fileIds} onChange={ids => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setFileIds(ids); }} disabled={blocked} onBusyChange={next => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setUploading(next); }} hint={uiText("上传原始凭据")} /></div>
+        <div className="mist-field" data-full role="group" aria-label={uiText('原始凭据')}><span className="mist-field-label">{uiText('原始凭据')}</span><DraftFiles ids={fileIds} onChange={ids => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setFileIds(ids); }} disabled={blocked} onBusyChange={next => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setUploading(next); }} onFilesUploaded={count => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch && count > 0) selfUploadStepsRef.current += count; }} hint={uiText("上传原始凭据")} /></div>
       </FormGrid>}</FormSection>
       <FormFooter><Button disabled={busy || uploading} onClick={requestClose}>{uiText(workspace.pending || workspace.pendingCreate ? '关闭' : '取消')}</Button><span className="mist-spacer" />{step > 0 && <Button disabled={blocked} onClick={() => setStep(step-1)}>{uiText('上一步')}</Button>}{step < 2 ? <Button variant="primary" disabled={blocked} onClick={() => { const error = validateProgress()||(step===1&&(!values.sourceName.trim()||!values.evidence.trim())?'请填写资料来源和事实依据':''); if (error) setFailure(error); else setStep(step+1); }}>{uiText('下一步')}</Button> : <Button variant="primary" disabled={blocked} loading={busy} onClick={() => void save()}>{uiText(initial ? '提交承接' : '保存实际进度')}</Button>}</FormFooter>
     </Card></div>

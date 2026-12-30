@@ -284,9 +284,17 @@ export async function resolveAuditActorId(
 ): Promise<{ actorId: string; unknownClaim: string | null }> {
   const claimed = String(claimedId || '').trim();
   if (!claimed) return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: null };
-  const hit = await prismaOrTx.userAccount.count({ where: { id: claimed } });
-  if (hit > 0) return { actorId: claimed, unknownClaim: null };
-  return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: claimed };
+  if (typeof prismaOrTx?.userAccount?.count === 'function') {
+    const hit = await prismaOrTx.userAccount.count({ where: { id: claimed } });
+    if (hit > 0) return { actorId: claimed, unknownClaim: null };
+    return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: claimed };
+  }
+  if (typeof prismaOrTx?.userAccount?.findUnique === 'function') {
+    const row = await prismaOrTx.userAccount.findUnique({ where: { id: claimed }, select: { id: true } });
+    if (row) return { actorId: claimed, unknownClaim: null };
+    return { actorId: SYSTEM_AUDIT_ACTOR, unknownClaim: claimed };
+  }
+  return { actorId: claimed, unknownClaim: null };
 }
 
 export function actorIdFromRequest(req: any): string {

@@ -47,6 +47,7 @@ import { isLeaderPrincipal } from '../_shared/rolePermissionMatrix';
 import { statusFromError } from '../shared/bizStatus';
 import { createSequenceService } from '../sequence/sequenceService';
 import { businessNowDate, businessNowMs } from '../shared/businessClock';
+import { resolveAuditActorId } from '../audit/routeAudit';
 
 // ───────────────────────────────────────────────────────────────────
 // 错误码（全部 fail-closed）
@@ -237,14 +238,19 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       transactionId?: string | null;
     },
   ) {
+    const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, input.actorId);
     await tx.auditLog.create({
       data: {
         id: auditId(),
-        actorId: input.actorId || 'system',
+        actorId: auditActorId,
         action: input.action,
         targetType: 'Dr013ExceptionRequest',
         targetId: input.exceptionId,
-        detail: { source: 'service:exceptions', ...input.detail } as any,
+        detail: {
+          source: 'service:exceptions',
+          ...input.detail,
+          ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
+        } as any,
         ip: null,
         operationType: input.beforeStatus ? 'transition' : 'create',
         fieldPath: input.beforeStatus ? 'status' : null,
@@ -733,10 +739,28 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     }
     // 候选取全量未删记录（含 Consumed/Expired/Rejected，用于返回精确失效原因；
     // 例外单为低频数据，内存过滤量级可控）；精确匹配在内存完成（scope 为 JSON 扩展字段）
-    const candidates = await prisma.dr013ExceptionRequest.findMany({
-      where: { deletedAt: null },
-      orderBy: { createdAt: 'asc' },
-    });
+    let candidates: any[];
+    try {
+      candidates = await prisma.dr013ExceptionRequest.findMany({
+        where: {
+          deletedAt: null,
+          AND: [
+            { attachments: { path: ['scope', 'targetId'], equals: match.targetId } },
+            { attachments: { path: ['scope', 'targetType'], equals: match.targetType } },
+          ],
+        } as any,
+        orderBy: { createdAt: 'asc' },
+      });
+    } catch (err: any) {
+      const isJsonFilterUnsupported =
+        err?.name === 'PrismaClientValidationError'
+        || /Unknown argument `path`|Invalid `.*findMany\(\)` invocation/i.test(String(err?.message || ''));
+      if (!isJsonFilterUnsupported) throw err;
+      candidates = await prisma.dr013ExceptionRequest.findMany({
+        where: { deletedAt: null },
+        orderBy: { createdAt: 'asc' },
+      });
+    }
 
     let sawUnapproved = false;
     let sawExpired = false;
@@ -1126,15 +1150,22 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
           throw new ExceptionAbortError(fail('EXCEPTION_BYPASS_CONFLICT', '例外申请状态已变化，本次未执行 BOSS 兜底特批', 409));
         }
         // 3. 双审计：审批单侧（kernel 同构）+ EXC 侧（DR013-C4 链路完整性）
+        const { actorId: auditBossId, unknownClaim: unknownBossClaim } = await resolveAuditActorId(tx, bossId);
         if (current.approvalRequestId) {
           await tx.auditLog.create({
             data: {
               id: auditId(),
-              actorId: bossId,
+              actorId: auditBossId,
               action: 'boss_final_bypass',
               targetType: 'ApprovalRequest',
               targetId: current.approvalRequestId,
-              detail: { source: 'service:exceptions', actionType: DR013_ACTION_TYPE, exceptionId: current.id, bossFinalBypassReason: reason } as any,
+              detail: {
+                source: 'service:exceptions',
+                actionType: DR013_ACTION_TYPE,
+                exceptionId: current.id,
+                bossFinalBypassReason: reason,
+                ...(unknownBossClaim ? { unknownActorClaim: unknownBossClaim } : {}),
+              } as any,
               ip: null,
               operationType: 'transition',
               fieldPath: 'status',

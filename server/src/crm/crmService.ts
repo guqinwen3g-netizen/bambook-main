@@ -476,6 +476,24 @@ export function createCrmService(prisma: PrismaClient) {
     }
 
     const created = await prisma.$transaction(async (tx) => {
+      // BP2-02：冻结（Frozen）或吊销（Revoked）的信用额度不得经 setCreditLimit 直接覆写新建 Active 绕过信用控制解冻流程
+      if (typeof tx.creditLimit?.findFirst === 'function') {
+        const blocked = await tx.creditLimit.findFirst({
+          where: { relationId, status: { in: ['Frozen', 'Revoked'] }, deletedAt: null },
+          select: { id: true, status: true },
+        });
+        if (blocked) {
+          throw new CrmValidationError(
+            `该客户信用额度处于${blocked.status === 'Revoked' ? '吊销' : '冻结'}状态，请先经信用控制解冻后再调整额度`,
+            'CREDIT_FROZEN_OR_REVOKED',
+            409,
+          );
+        }
+      }
+
+      const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+      const auditNote = actorDowngradeNote(unknownClaim);
+
       // 将同 relation 下已有的 Active 信用额度标记为 Expired
       await tx.creditLimit.updateMany({
         where: { relationId, status: 'Active', deletedAt: null },
@@ -512,7 +530,7 @@ export function createCrmService(prisma: PrismaClient) {
         beforeUsedAmount: 0,
         afterUsedAmount: usedAmount,
         triggerType: 'credit_limit_set',
-        triggerBy: actorId || 'system',
+        triggerBy: auditActorId,
         remark: `新额度行初始已用额度快照（净额口径）：${usedAmount}`,
       });
 
@@ -527,11 +545,15 @@ export function createCrmService(prisma: PrismaClient) {
       await tx.auditLog.create({
         data: {
           id: generateId('alog'),
-          actorId: actorId || 'system',
+          actorId: auditActorId,
           action: 'set_credit_limit',
           targetType: 'CreditLimit',
           targetId: clId,
-          detail: { source: 'api:crm', after: { relationId, totalLimit: input.totalLimit, usedAmount } } as any,
+          detail: {
+            source: 'api:crm',
+            after: { relationId, totalLimit: input.totalLimit, usedAmount },
+            ...(auditNote ? { note: auditNote } : {}),
+          } as any,
           ip: null,
           operationType: 'create',
           fieldPath: null,
@@ -580,11 +602,78 @@ export function createCrmService(prisma: PrismaClient) {
   }
 
   async function updateCreditLimitStatus(id: string, status: string, actorId: string): Promise<CreditLimit> {
+    const validStatuses = ['Active', 'Frozen', 'Revoked', 'Expired'];
+    if (!validStatuses.includes(status)) {
+      throw new CrmValidationError(`body.status "${status}" 非法，合法值：${validStatuses.join(', ')}`);
+    }
     const ts = now();
-    const updated = await prisma.creditLimit.update({
-      where: { id },
-      data: { status, updatedAt: ts },
-    });
+    const runStatusUpdate = async (tx: any) => {
+      const hasLookup = typeof tx.creditLimit?.findUnique === 'function' || typeof tx.creditLimit?.findFirst === 'function';
+      const existing = typeof tx.creditLimit?.findUnique === 'function'
+        ? await tx.creditLimit.findUnique({ where: { id } })
+        : typeof tx.creditLimit?.findFirst === 'function'
+          ? await tx.creditLimit.findFirst({ where: { id, deletedAt: null } })
+          : null;
+      if (hasLookup && (!existing || existing.deletedAt != null)) {
+        throw new CrmValidationError('信用额度记录不存在', 'NOT_FOUND', 404);
+      }
+      if (existing) {
+        if (existing.status === 'Revoked' && status !== 'Revoked') {
+          throw new CrmValidationError(
+            '已吊销的信用额度不可直接恢复或改态',
+            'CREDIT_FROZEN_OR_REVOKED',
+            409,
+          );
+        }
+        if (existing.status === 'Frozen' && status !== 'Frozen' && status !== 'Revoked') {
+          throw new CrmValidationError(
+            '冻结的信用额度须经信用控制解冻流程恢复',
+            'CREDIT_FROZEN_OR_REVOKED',
+            409,
+          );
+        }
+        if (existing.status === 'Expired' && status === 'Active') {
+          throw new CrmValidationError(
+            '已过期的信用额度须重新设定新额度，不能直接改为生效',
+            'CREDIT_EXPIRED_CANNOT_REACTIVATE',
+            409,
+          );
+        }
+      }
+      const updatedRow = await tx.creditLimit.update({
+        where: { id },
+        data: { status, updatedAt: ts },
+      });
+      if (typeof tx.auditLog?.create === 'function') {
+        const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+        const auditNote = actorDowngradeNote(unknownClaim);
+        await tx.auditLog.create({
+          data: {
+            id: generateId('alog'),
+            actorId: auditActorId,
+            action: 'update_credit_limit_status',
+            targetType: 'CreditLimit',
+            targetId: id,
+            detail: {
+              source: 'api:crm',
+              before: existing ? { status: existing.status } : null,
+              after: { status },
+              ...(auditNote ? { note: auditNote } : {}),
+            } as any,
+            ip: null,
+            operationType: 'update',
+            fieldPath: 'status',
+            beforeValue: (existing?.status ?? null) as any,
+            afterValue: status as any,
+            transactionId: null,
+          },
+        });
+      }
+      return updatedRow;
+    };
+    const updated = typeof prisma.$transaction === 'function'
+      ? await prisma.$transaction(runStatusUpdate)
+      : await runStatusUpdate(prisma);
     logger.info('[CrmService] credit limit status updated', { id, status, actorId });
     return updated;
   }
@@ -619,14 +708,21 @@ export function createCrmService(prisma: PrismaClient) {
         },
       });
 
+      const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+      const auditNote = actorDowngradeNote(unknownClaim);
+
       await tx.auditLog.create({
         data: {
           id: generateId('alog'),
-          actorId: actorId || 'system',
+          actorId: auditActorId,
           action: 'create_follow_up',
           targetType: 'FollowUpRecord',
           targetId: fuId,
-          detail: { source: 'api:crm', after: { relationId, type: input.type, followUpAt: input.followUpAt } } as any,
+          detail: {
+            source: 'api:crm',
+            after: { relationId, type: input.type, followUpAt: input.followUpAt },
+            ...(auditNote ? { note: auditNote } : {}),
+          } as any,
           ip: null,
           operationType: 'create',
           fieldPath: null,
@@ -792,14 +888,21 @@ export function createCrmService(prisma: PrismaClient) {
         },
       });
 
+      const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+      const auditNote = actorDowngradeNote(unknownClaim);
+
       await tx.auditLog.create({
         data: {
           id: generateId('alog'),
-          actorId: actorId || 'system',
+          actorId: auditActorId,
           action: 'create_opportunity',
           targetType: 'Opportunity',
           targetId: oppId,
-          detail: { source: 'api:crm', after: { relationId, title: input.title, amount: input.amount, stage } } as any,
+          detail: {
+            source: 'api:crm',
+            after: { relationId, title: input.title, amount: input.amount, stage },
+            ...(auditNote ? { note: auditNote } : {}),
+          } as any,
           ip: null,
           operationType: 'create',
           fieldPath: null,
@@ -899,14 +1002,22 @@ export function createCrmService(prisma: PrismaClient) {
         },
       });
 
+      const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+      const auditNote = actorDowngradeNote(unknownClaim);
+
       await tx.auditLog.create({
         data: {
           id: generateId('alog'),
-          actorId: actorId || 'system',
+          actorId: auditActorId,
           action: 'transition_opportunity_stage',
           targetType: 'Opportunity',
           targetId: id,
-          detail: { source: 'api:crm', before: { stage: fromStage }, after: { stage: toStage } } as any,
+          detail: {
+            source: 'api:crm',
+            before: { stage: fromStage },
+            after: { stage: toStage },
+            ...(auditNote ? { note: auditNote } : {}),
+          } as any,
           ip: null,
           operationType: 'update',
           fieldPath: 'stage',
@@ -1022,14 +1133,21 @@ export function createCrmService(prisma: PrismaClient) {
         },
       });
 
+      const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actorId);
+      const auditNote = actorDowngradeNote(unknownClaim);
+
       await tx.auditLog.create({
         data: {
           id: generateId('alog'),
-          actorId: actorId || 'system',
+          actorId: auditActorId,
           action: 'assign_customer_tier',
           targetType: 'CustomerTier',
           targetId: tierId,
-          detail: { source: 'api:crm', after: { relationId, level: input.level } } as any,
+          detail: {
+            source: 'api:crm',
+            after: { relationId, level: input.level },
+            ...(auditNote ? { note: auditNote } : {}),
+          } as any,
           ip: null,
           operationType: 'create',
           fieldPath: null,

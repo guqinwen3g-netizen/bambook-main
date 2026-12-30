@@ -314,7 +314,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
         if (date > lc.expiryDate) fail('信用证已过有效期，不能重新交单');
         if (row.deadline && date > row.deadline) fail(`已过交单期截止 ${row.deadline}，不能更正重交`);
       }
-      if (row.history.length >= 200) fail('该交单审单历史已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
+      if (kind !== 'collection' && row.history.length >= 200) fail('该交单审单历史已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
       row.discrepancyAction = { kind, date, at: c.now, actor: c.actorName, note: text(p.note, '处理说明', true, 2000) };
       row.history.push({ at: c.now, actor: c.actorName, result: row.result, date, note: `${{ waiverRequested: '请申请人接受不符点', corrected: '更正单据重新交单', collection: '改为托收' }[kind]}：${row.discrepancyAction.note}` });
       event(root, c, lc, `信用证 ${lc.lcNo} 第 ${row.no} 次交单不符点：${{ waiverRequested: '已请申请人接受', corrected: '已更正单据重新交单', collection: '改为托收' }[kind]}`);

@@ -229,7 +229,7 @@ function applyRepairCommand(root:MistState,command:RepairCommand,context:MistCon
   const earliest=[record!.receivedAt,latest?.qc?.checkedAt||'',returned?.date||latestRepairDispatch(goods,record!.id)?.returned?.date||''].sort().at(-1)!;
   const completedAt=repairDate(v.completedAt,'维修日期',earliest,context),basis=text(v.basis,'维修记录'),fileIds=repairEvidence(root,v.fileIds,[...claim.fileIds,...disposition.fileIds]);
   if(returned&&completedAt>returned.returned!.date)fail('外修完成日不能晚于返库日');
-  if((goods.repairs?.length||0)>=200)fail('该退货返修记录已达上限（最多 200 条），请联系管理员处理','LIMIT_EXCEEDED');
+  if(!returned&&(goods.repairs?.length||0)>=200)fail('该退货返修记录已达上限（最多 200 条），请联系管理员处理','LIMIT_EXCEEDED');
   const next:ClaimRepairJob={id:context.id(),receivedEventId:record!.id,stockId:record!.stockId,batchNumber:record!.batchNumber,quantity:record!.quantity,unit:record!.unit,domain:domain!,warehouseId:record!.warehouseId,place:returned?returned.warehouseName+' · '+returned.location:warehouse(root,record!.warehouseId).name+' · '+record!.location,supplierId:supplier!.id,supplierName:supplier!.name,...(returned?{externalDispatchId:returned.id}:{}),technician:text(v.technician,'维修人员',200),completedAt,basis,fileIds,at:context.now,...who};
   (goods.repairs??=[]).push(next);refreshRepairProgress(root,goods);
   root.tasks.unshift({id:context.id(),kind:'claim-repair-qc:'+next.id,title:'返修复检 · '+claim.code,due:'',done:false,assigneeIds:[],permission:claimQcPermission(root,claim)??'qc:inspect',target:{view:'claims',id:claim.id}});
@@ -474,9 +474,12 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
  if(command.type==='fulfillment.claimInventory.receive'){
   const p=command.payload,{goods,source,claim,disposition}=active(root,p.goodsId),current=ledger(root,p.goodsId),place=warehouse(root,p.warehouseId);if(p.warehouseId!==current.receipt.warehouseId)fail('实际收货仓库必须与正式退货单一致');const quantity=amount(p.quantity);if(p.unit!==source.unit)fail('实收单位必须保持批准来源单位，本次不自动换算');if(units(current.received)+units(quantity)>units(source.quantity))fail('累计实收超过批准退回数量');if(!['Owned','Transferred'].includes(p.ownership))fail('请明确选择我方或客户货权');const location=text(p.location,'实际仓内位置',500),batchNumber=text(p.batchNumber,'真实退回批号',200),basis=text(p.basis,'实际点数与交接依据'),ownershipDate=day(p.ownershipDate,'货权确认日期'),ownershipEvidence=text(p.ownershipEvidence,'货权确认依据'),receivedAt=day(p.receivedAt,'实际收货日期'),fileIds=files(root,p.fileIds);if(p.ownership==='Transferred'&&!root.customers.some(row=>row.id===source.customerId))fail('客户货权缺少实际来源客户','INVALID_STATE');
   if(receivedAt>platformBusinessDate(context.now))fail('收货日期不能在未来');if(ownershipDate>platformBusinessDate(context.now))fail('货权确认日期不能在未来');if(disposition.kind==='Repair'&&p.ownership!=='Transferred')fail('返修交还须保留来源客户货权');
-  if(f.stock.length>=20000)fail('库存台账已达上限（最多 20000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');
-  if(f.receivedRecords.length>=30000)fail('退货实收记录已达上限（最多 30000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');
-  assertStockMovementCapacity(root,2);
+  const isFinalFullReceive=units(quantity)>BigInt(0)&&units(current.received)+units(quantity)>=units(source.quantity);
+  if(!isFinalFullReceive){
+   if(f.stock.length>=20000)fail('库存台账已达上限（最多 20000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');
+   if(f.receivedRecords.length>=30000)fail('退货实收记录已达上限（最多 30000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');
+   assertStockMovementCapacity(root,2);
+  }
   const id=context.id(),stockId=context.id(),inboundMovementId=context.id(),holdMovementId=context.id(),ownerCustomerId=p.ownership==='Transferred'?source.customerId:undefined;
   const stock:FulfillmentStock={id:stockId,sourceKind:'claimReturn',claimId:source.claimId,dispositionId:source.dispositionId,goodsId:goods.id,invoiceId:source.invoiceId,returnReceiptId:current.receipt.id,receivedEventId:id,orderId:source.orderId,lineId:source.lineId,name:source.name,unit:source.unit,quantity,onHand:quantity,locked:quantity,available:0,warehouseId:place.id,batchNumber,location,ownership:p.ownership,...(ownerCustomerId?{ownerCustomerId}:{}),ownershipDate,ownershipEvidence,owner:p.ownership==='Owned'?'我方货权':root.customers.find(row=>row.id===source.customerId)!.name+' · 客户货权',createdAt:context.now};
   const record:ClaimReceivedRecord={id,returnReceiptId:current.receipt.id,goodsId:goods.id,stockId,source:structuredClone(source),quantity,unit:source.unit,warehouseId:place.id,batchNumber,location,ownership:p.ownership,...(ownerCustomerId?{ownerCustomerId}:{}),ownershipDate,ownershipEvidence,receivedAt,basis,fileIds,at:context.now,...who,inboundMovementId,holdMovementId};

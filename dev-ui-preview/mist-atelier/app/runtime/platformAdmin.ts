@@ -35,7 +35,7 @@ async function call<T>(path:string, method='GET', body?:unknown, signal?:AbortSi
   if(!response.ok)throw Object.assign(new Error('操作未完成，请重试。'),{status:response.status});
   throw Object.assign(new Error(`平台服务返回异常（HTTP ${response.status}），请重新读取或稍后重试。`),{status:response.status,code:'INVALID_RESPONSE'});
  }
- if(!response.ok||data.ok===false)throw Object.assign(new Error(data.message||'操作未完成，请重试。'),{status:response.status,code:data.error});return data as T;
+ if(!response.ok||data.ok===false){const msg=typeof data.message==='string'&&data.message.trim()?data.message:'操作未完成，请重试。';throw Object.assign(new Error(msg),{status:response.status,code:data.error});}return data as T;
 }
 export type PlatformDefaults = { plan:string; seatLimit:number|null; version:number };
 export type PlatformStaff = { id:string; displayName:string; email:string|null; status:string; lastLoginAt:string|null; invitation?:Invitation|null };

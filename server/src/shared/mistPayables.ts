@@ -1289,8 +1289,14 @@ function planAllocations(root: Root, supplierId: string, currency: string, avail
 }
 function allocate(root: Root, c: MistContext, payment: SupplierPayment, input: unknown, exceptRequestId = '') {
   const s = ledger(root);
-  const planned = planAllocations(root, payment.supplierId, payment.currency, supplierPaymentUnallocatedMinor(root, payment), input, exceptRequestId);
-  if (s.allocations.length + planned.length > 50000) fail('应付付款分配台账已达上限（最多 50000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+  const unallocatedMinor = supplierPaymentUnallocatedMinor(root, payment);
+  const planned = planAllocations(root, payment.supplierId, payment.currency, unallocatedMinor, input, exceptRequestId);
+  const plannedSum = planned.reduce((sum, row) => sum + row.amount, 0);
+  const isFinalClearing = planned.length > 0 && (
+    (unallocatedMinor > 0 && plannedSum === unallocatedMinor)
+    || planned.every(row => row.amount > 0 && row.amount === billOpenMinor(root, row.bill))
+  );
+  if (!isFinalClearing && s.allocations.length + planned.length > 50000) fail('应付付款分配台账已达上限（最多 50000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
   for (const row of planned) {
     s.allocations.push({ id: c.id(), supplierPaymentId: payment.id, billId: row.bill.id, amount: major(row.amount), currency: payment.currency, at: c.now, actor: c.actorName });
   }
@@ -1497,7 +1503,22 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const closedSnapshots = affectedSettlementIds.size > 0
         ? snapshotClosedSiblings(root, '', affectedSettlementIds)
         : [];
-      if (s.payments.length >= 20000) fail('供应商付款记录已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+      const isFinalBillClearing = request.purpose === 'bill'
+        && plannedAllocations.length > 0
+        && plannedAllocations.every(row => row.amount > 0 && row.amount === billOpenMinor(root, row.bill));
+      const isFinalSettlementClearing = request.purpose === 'settlement'
+        && Boolean(request.settlementId)
+        && amount > 0
+        && amount === settlementAdvanceRoomMinor(root, request.settlementId!, request.id);
+      const isFinalPrepaymentClearing = request.purpose === 'prepayment'
+        && Boolean(request.planId)
+        && amount > 0
+        && (() => {
+          const plan = s.plans.find(x => x.id === request.planId);
+          return Boolean(plan && BigInt(planPaidMinor(root, plan.id)) + BigInt(amount) >= BigInt(mistMoneyMinor(plan.amount)));
+        })();
+      const isFinalRequestSettlement = isFinalBillClearing || isFinalSettlementClearing || isFinalPrepaymentClearing;
+      if (!isFinalRequestSettlement && s.payments.length >= 20000) fail('供应商付款记录已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       root.payments.push({ id: paymentId, code, date, payee: request.supplier, amount: major(amount), currency: request.currency, ref: reference, ...account } as MistPayment);
       const payment: SupplierPayment = { id, paymentId, code, supplierId: request.supplierId, supplier: request.supplier, date, amount: major(amount), currency: request.currency, reference, fileIds, note, createdAt: c.now, actor: c.actorName, requestId: request.id, purpose: request.purpose, ...(request.purpose === 'prepayment' ? { purchaseId: request.purchaseId, planId: request.planId } : request.purpose === 'settlement' ? { purchaseId: request.purchaseId, settlementId: request.settlementId } : request.planId ? { planId: request.planId } : {}) };
       s.payments.push(payment);
@@ -1522,7 +1543,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
           throw err;
         }
       }
-      if (s.allocations.length + plannedAllocations.length > 50000) {
+      if (!isFinalBillClearing && s.allocations.length + plannedAllocations.length > 50000) {
         s.payments.pop();
         root.payments.pop();
         fail('应付付款分配台账已达上限（最多 50000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
@@ -2173,7 +2194,8 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         if (minDate && date < minDate) fail(`到账日期不能早于预付或合同批准日期（${minDate}）`);
         const reference = text(p.reference, '银行流水号 / 参考号', true, 120);
         if (s.prepaymentMoves.some(m => m.kind === 'refund' && !m.reversed && m.supplierId === po.supplierId && key(m.reference) === key(reference))) fail(`流水号 ${reference} 已登记过这家供应商的退款`, 'CONFLICT');
-        if (s.prepaymentMoves.length >= 10000) fail('预付退款/转抵记录已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+        const isFullPrepaymentClear = amount > 0 && amount === available;
+        if (!isFullPrepaymentClear && s.prepaymentMoves.length >= 10000) fail('预付退款/转抵记录已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
         const paymentId = c.id();
         root.payments.push({ id: paymentId, code: nextCode('PAY', root.payments, c.now), date, payee: po.supplier, amount: -major(amount), currency: po.currency, ref: `供应商退回预付 ${po.code} · ${reference}`, ...payingAccount(root, p.accountId, po.currency, date) } as MistPayment);
         s.prepaymentMoves.push({ ...base, kind: 'refund', date, reference, paymentId });
@@ -2185,7 +2207,8 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
           const roomDisplay = targetRoomBig > BigInt(0) ? fx(major(toSafeMinor(targetRoomBig, '转入合同可承接预付空间'))) : '0.00';
           fail(`${target.code} 剩余可承接预付空间为 ${roomDisplay} ${target.currency}，本次转抵 ${fx(major(amount))} ${po.currency} 超出目标合同净额上限`, 'PRECONDITION');
         }
-        if (s.prepaymentMoves.length >= 10000) fail('预付退款/转抵记录已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+        const isFullPrepaymentClear = amount > 0 && amount === available;
+        if (!isFullPrepaymentClear && s.prepaymentMoves.length >= 10000) fail('预付退款/转抵记录已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
         s.prepaymentMoves.push({ ...base, kind: 'transfer', targetPurchaseId: target.id, targetPurchaseCode: target.code, date: today, reference: '' });
         event(root, c, id, `${po.code} 剩余预付 ${fx(major(amount))} ${po.currency} 转抵到 ${target.code}（${code}）`);
       }
@@ -2232,7 +2255,11 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id);
         if (amount > room) fail(`${bill.code} 可补登 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付扣除待付申请），本次超出`);
       }
-      if (s.payments.length >= 20000) fail('供应商付款记录已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+      const isFinalBackfillClearing = amount > 0 && (
+        Boolean(bill && amount === billOpenMinor(root, bill))
+        || BigInt(planPaidMinor(root, plan.id)) + BigInt(amount) >= BigInt(mistMoneyMinor(plan.amount))
+      );
+      if (!isFinalBackfillClearing && s.payments.length >= 20000) fail('供应商付款记录已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       const account = payingAccount(root, p.accountId, plan.currency, date, amount);
       const fileIds = files(root, p.fileIds);
       const note = text(p.note, '补登说明', false, 1000);

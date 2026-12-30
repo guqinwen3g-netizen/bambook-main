@@ -22,6 +22,10 @@ export async function syncOrderEntityReferences(
   if (!order?.id) return;
   const now = options.now?.() ?? Date.now();
   const ops: any[] = [];
+  const tracker = createEdgeTracker(
+    ORDER_RELATION_FIELDS.map(s => s.fieldKey),
+    ORDER_RELATION_FIELDS.map(s => s.linkKind),
+  );
 
   for (const spec of ORDER_RELATION_FIELDS) {
     const relationId = stringOrNull(order[spec.relationIdKey]);
@@ -33,6 +37,7 @@ export async function syncOrderEntityReferences(
     });
     const referenceId = referenceIdFor('order', order.id, spec.fieldKey, spec.targetType, relationId);
     const linkId = linkIdFor('order', order.id, spec.targetType, relationId, spec.linkKind);
+    tracker.mark(spec.fieldKey, referenceId, spec.linkKind, linkId);
 
     ops.push((ctx as any).entityReference.upsert({
       where: { id: referenceId },
@@ -85,6 +90,8 @@ export async function syncOrderEntityReferences(
     }));
   }
 
+  appendStaleEdgeDeactivationOps(ctx, ops, 'order', order.id, tracker, now);
+
   if (ops.length > 0) {
     if (tx) {
       for (const op of ops) await op;
@@ -118,6 +125,10 @@ export async function syncDevelopmentCaseReferences(
   if (!devCase?.id) return;
   const now = options.now?.() ?? Date.now();
   const ops: any[] = [];
+  const tracker = createEdgeTracker(
+    [...DEV_CASE_RELATION_FIELDS.map(s => s.fieldKey), 'productAssetId'],
+    [...DEV_CASE_RELATION_FIELDS.map(s => s.linkKind), 'aboutProduct'],
+  );
 
   for (const spec of DEV_CASE_RELATION_FIELDS) {
     const relationId = stringOrNull(devCase[spec.relationIdKey]);
@@ -129,6 +140,7 @@ export async function syncDevelopmentCaseReferences(
     });
     const referenceId = referenceIdFor('development-case', devCase.id, spec.fieldKey, spec.targetType, relationId);
     const linkId = linkIdFor('development-case', devCase.id, spec.targetType, relationId, spec.linkKind);
+    tracker.mark(spec.fieldKey, referenceId, spec.linkKind, linkId);
 
     ops.push((ctx as any).entityReference.upsert({
       where: { id: referenceId },
@@ -175,6 +187,7 @@ export async function syncDevelopmentCaseReferences(
     });
     const referenceId = referenceIdFor('development-case', devCase.id, 'productAssetId', 'product', productAssetId);
     const linkId = linkIdFor('development-case', devCase.id, 'product', productAssetId, 'aboutProduct');
+    tracker.mark('productAssetId', referenceId, 'aboutProduct', linkId);
 
     ops.push((ctx as any).entityReference.upsert({
       where: { id: referenceId },
@@ -211,6 +224,8 @@ export async function syncDevelopmentCaseReferences(
     }));
   }
 
+  appendStaleEdgeDeactivationOps(ctx, ops, 'development-case', devCase.id, tracker, now);
+
   if (ops.length > 0) {
     if (tx) {
       for (const op of ops) await op;
@@ -236,9 +251,22 @@ export async function syncOrderLineEntityReferences(
   tx?: any,
 ): Promise<void> {
   if (!line?.id) return;
-  const productAssetId = stringOrNull(line.materialCode);
-  if (!productAssetId) return;
+  const ctx = tx || prisma;
   const now = options.now?.() ?? Date.now();
+  const productAssetId = stringOrNull(line.materialCode);
+  const tracker = createEdgeTracker(['materialCode'], ['aboutGarment', 'aboutMaterial']);
+  if (!productAssetId) {
+    const clearOps: any[] = [];
+    appendStaleEdgeDeactivationOps(ctx, clearOps, 'orderLine', line.id, tracker, now);
+    if (clearOps.length > 0) {
+      if (tx) {
+        for (const op of clearOps) await op;
+      } else {
+        await (prisma as any).$transaction(clearOps);
+      }
+    }
+    return;
+  }
   const linkKind = line.type === 'garment' ? 'aboutGarment' : 'aboutMaterial';
   const snapshot = compact({
     label: line.description,
@@ -249,6 +277,7 @@ export async function syncOrderLineEntityReferences(
   });
   const referenceId = referenceIdFor('orderLine', line.id, 'materialCode', 'product', productAssetId);
   const linkId = linkIdFor('orderLine', line.id, 'product', productAssetId, linkKind);
+  tracker.mark('materialCode', referenceId, linkKind, linkId);
 
   if (tx) {
     // tx 模式：逐个 await（Prisma 禁止嵌套 $transaction）
@@ -276,9 +305,12 @@ export async function syncOrderLineEntityReferences(
         createdAt: BigInt(now), updatedAt: BigInt(now),
       },
     });
+    const staleOps: any[] = [];
+    appendStaleEdgeDeactivationOps(tx, staleOps, 'orderLine', line.id, tracker, now);
+    for (const op of staleOps) await op;
   } else {
-    // 非 tx 模式：$transaction([promise, promise]) 批量
-    await (prisma as any).$transaction([
+    // 非 tx 模式：$transaction([promise, promise, ...]) 批量
+    const batchOps: any[] = [
       (prisma as any).entityReference.upsert({
         where: { id: referenceId },
         update: { snapshot, confidence: 1, source: options.source, status: 'active', updatedAt: BigInt(now), deletedAt: null },
@@ -303,7 +335,9 @@ export async function syncOrderLineEntityReferences(
           createdAt: BigInt(now), updatedAt: BigInt(now),
         },
       }),
-    ]);
+    ];
+    appendStaleEdgeDeactivationOps(prisma, batchOps, 'orderLine', line.id, tracker, now);
+    await (prisma as any).$transaction(batchOps);
   }
 }
 
@@ -325,12 +359,24 @@ export async function syncRelationEntityReferences(
   if (!relation?.id) return;
   // Treat as contact if it has a parent organization. Don't rely on the
   // `type` field casing (DB has 'Contact', UI sometimes uses 'contact').
-  if (relation.isOrganization === true) return;
-  const parentId = stringOrNull(relation.parentId);
-  if (!parentId) return;
+  // If converted to an organization, deactivate any stale `relation.contact` outgoing links.
   const now = options.now?.() ?? Date.now();
   // task: relations-audit-entitylink-contract: 有 tx 用 tx 构建 ops（事务内执行）
   const ctx = tx || prisma;
+  const tracker = createEdgeTracker(['parentId'], ['belongsTo']);
+  const parentId = relation.isOrganization === true ? null : stringOrNull(relation.parentId);
+  if (!parentId) {
+    const clearOps: any[] = [];
+    appendStaleEdgeDeactivationOps(ctx, clearOps, 'relation.contact', relation.id, tracker, now);
+    if (clearOps.length > 0) {
+      if (tx) {
+        for (const op of clearOps) await op;
+      } else {
+        await (prisma as any).$transaction(clearOps);
+      }
+    }
+    return;
+  }
   const snapshot = compact({
     label: relation.name,
     parentId,
@@ -339,8 +385,9 @@ export async function syncRelationEntityReferences(
   });
   const referenceId = referenceIdFor('relation.contact', relation.id, 'parentId', 'relation.organization', parentId);
   const linkId = linkIdFor('relation.contact', relation.id, 'relation.organization', parentId, 'belongsTo');
+  tracker.mark('parentId', referenceId, 'belongsTo', linkId);
 
-  const ops = [
+  const ops: any[] = [
     ctx.entityReference.upsert({
       where: { id: referenceId },
       update: { snapshot, confidence: 1, source: options.source, status: 'active', updatedAt: BigInt(now), deletedAt: null },
@@ -366,6 +413,7 @@ export async function syncRelationEntityReferences(
       },
     }),
   ];
+  appendStaleEdgeDeactivationOps(ctx, ops, 'relation.contact', relation.id, tracker, now);
 
   if (tx) {
     // task: 事务内逐个 await（tx 无 $transaction，禁止嵌套）
@@ -401,6 +449,10 @@ export function buildInvoiceReferenceOps(
   if (!invoice?.id) return [];
   const now = options.now?.() ?? Date.now();
   const ops: any[] = [];
+  const tracker = createEdgeTracker(
+    ['orderId', ...INVOICE_RELATION_FIELDS.map(s => s.fieldKey)],
+    ['aboutOrder', ...INVOICE_RELATION_FIELDS.map(s => s.linkKind)],
+  );
 
   // 1) aboutOrder link — orderId → order
   const orderId = stringOrNull(invoice.orderId);
@@ -412,6 +464,7 @@ export function buildInvoiceReferenceOps(
     });
     const referenceId = referenceIdFor('invoice', invoice.id, 'orderId', 'order', orderId);
     const linkId = linkIdFor('invoice', invoice.id, 'order', orderId, 'aboutOrder');
+    tracker.mark('orderId', referenceId, 'aboutOrder', linkId);
 
     ops.push((prisma as any).entityReference.upsert({
       where: { id: referenceId },
@@ -445,6 +498,7 @@ export function buildInvoiceReferenceOps(
     });
     const referenceId = referenceIdFor('invoice', invoice.id, spec.fieldKey, spec.targetType, relationId);
     const linkId = linkIdFor('invoice', invoice.id, spec.targetType, relationId, spec.linkKind);
+    tracker.mark(spec.fieldKey, referenceId, spec.linkKind, linkId);
 
     ops.push((prisma as any).entityReference.upsert({
       where: { id: referenceId },
@@ -467,6 +521,7 @@ export function buildInvoiceReferenceOps(
     }));
   }
 
+  appendStaleEdgeDeactivationOps(prisma, ops, 'invoice', invoice.id, tracker, now);
   return ops;
 }
 
@@ -512,6 +567,10 @@ export async function syncPaymentVoucherReferences(
   const now = options.now?.() ?? Date.now();
   const ctx = tx || prisma;  // task_mqxxxu1g: 有 tx 用 tx 构建 ops
   const ops: any[] = [];
+  const tracker = createEdgeTracker(
+    ['orderId', 'invoiceId', ...PAYMENT_VOUCHER_RELATION_FIELDS.map(s => s.fieldKey)],
+    ['aboutOrder', 'settlesInvoice', ...PAYMENT_VOUCHER_RELATION_FIELDS.map(s => s.linkKind)],
+  );
 
   // 1) aboutOrder link — orderId → order
   const orderId = stringOrNull(voucher.orderId);
@@ -523,6 +582,7 @@ export async function syncPaymentVoucherReferences(
     });
     const referenceId = referenceIdFor('paymentVoucher', voucher.id, 'orderId', 'order', orderId);
     const linkId = linkIdFor('paymentVoucher', voucher.id, 'order', orderId, 'aboutOrder');
+    tracker.mark('orderId', referenceId, 'aboutOrder', linkId);
 
     ops.push(ctx.entityReference.upsert({
       where: { id: referenceId },
@@ -568,6 +628,7 @@ export async function syncPaymentVoucherReferences(
     });
     const referenceId = referenceIdFor('paymentVoucher', voucher.id, 'invoiceId', 'invoice', invoiceId);
     const linkId = linkIdFor('paymentVoucher', voucher.id, 'invoice', invoiceId, 'settlesInvoice');
+    tracker.mark('invoiceId', referenceId, 'settlesInvoice', linkId);
 
     ops.push(ctx.entityReference.upsert({
       where: { id: referenceId },
@@ -613,6 +674,7 @@ export async function syncPaymentVoucherReferences(
     });
     const referenceId = referenceIdFor('paymentVoucher', voucher.id, spec.fieldKey, spec.targetType, relationId);
     const linkId = linkIdFor('paymentVoucher', voucher.id, spec.targetType, relationId, spec.linkKind);
+    tracker.mark(spec.fieldKey, referenceId, spec.linkKind, linkId);
 
     ops.push(ctx.entityReference.upsert({
       where: { id: referenceId },
@@ -647,6 +709,8 @@ export async function syncPaymentVoucherReferences(
     }));
   }
 
+  appendStaleEdgeDeactivationOps(ctx, ops, 'paymentVoucher', voucher.id, tracker, now);
+
   if (ops.length === 0) return;
   if (tx) {
     // task_mqxxxu1g: 事务内逐个 await（tx 无 $transaction，禁止嵌套）
@@ -675,11 +739,16 @@ export async function syncFxSettlementReferences(
   const now = options.now?.() ?? Date.now();
   const ctx = tx || prisma;
   const ops: any[] = [];
+  const tracker = createEdgeTracker(
+    ['voucherId', 'orderId', 'customerRelationId'],
+    ['settlesVoucher', 'aboutOrder', 'billTo'],
+  );
 
   const push = (fieldKey: string, targetType: string, targetId: string, linkKind: string, extraSnapshot: Record<string, any> = {}) => {
     const snapshot = compact({ targetId, fieldKey, settlementNumber: settlement.settlementNumber, ...extraSnapshot });
     const referenceId = referenceIdFor('fxSettlement', settlement.id, fieldKey, targetType, targetId);
     const linkId = linkIdFor('fxSettlement', settlement.id, targetType, targetId, linkKind);
+    tracker.mark(fieldKey, referenceId, linkKind, linkId);
     ops.push(ctx.entityReference.upsert({
       where: { id: referenceId },
       update: { snapshot, confidence: 1, source: options.source, status: 'active', updatedAt: BigInt(now), deletedAt: null },
@@ -711,6 +780,8 @@ export async function syncFxSettlementReferences(
   const relationId = stringOrNull(settlement.customerRelationId);
   if (relationId) push('customerRelationId', 'relation.organization', relationId, 'billTo');
 
+  appendStaleEdgeDeactivationOps(ctx, ops, 'fxSettlement', settlement.id, tracker, now);
+
   if (ops.length === 0) return;
   if (tx) {
     for (const op of ops) await op;
@@ -736,11 +807,16 @@ export async function syncOutwardRemittanceReferences(
   const now = options.now?.() ?? Date.now();
   const ctx = tx || prisma;
   const ops: any[] = [];
+  const tracker = createEdgeTracker(
+    ['voucherId', 'orderId', 'customerRelationId'],
+    ['paysVoucher', 'aboutOrder', 'billTo'],
+  );
 
   const push = (fieldKey: string, targetType: string, targetId: string, linkKind: string, extraSnapshot: Record<string, any> = {}) => {
     const snapshot = compact({ targetId, fieldKey, remittanceNumber: remittance.remittanceNumber, ...extraSnapshot });
     const referenceId = referenceIdFor('outwardRemittance', remittance.id, fieldKey, targetType, targetId);
     const linkId = linkIdFor('outwardRemittance', remittance.id, targetType, targetId, linkKind);
+    tracker.mark(fieldKey, referenceId, linkKind, linkId);
     ops.push(ctx.entityReference.upsert({
       where: { id: referenceId },
       update: { snapshot, confidence: 1, source: options.source, status: 'active', updatedAt: BigInt(now), deletedAt: null },
@@ -772,6 +848,8 @@ export async function syncOutwardRemittanceReferences(
   const relationId = stringOrNull(remittance.customerRelationId);
   if (relationId) push('customerRelationId', 'relation.organization', relationId, 'billTo');
 
+  appendStaleEdgeDeactivationOps(ctx, ops, 'outwardRemittance', remittance.id, tracker, now);
+
   if (ops.length === 0) return;
   if (tx) {
     for (const op of ops) await op;
@@ -797,11 +875,16 @@ export async function syncVatInvoiceReferences(
   const now = options.now?.() ?? Date.now();
   const ctx = tx || prisma;
   const ops: any[] = [];
+  const tracker = createEdgeTracker(
+    ['invoiceId', 'orderId', 'relationId', 'taxRefundId'],
+    ['settlesInvoice', 'aboutOrder', 'billTo', 'declaredInRefund'],
+  );
 
   const push = (fieldKey: string, targetType: string, targetId: string, linkKind: string, extraSnapshot: Record<string, any> = {}) => {
     const snapshot = compact({ targetId, fieldKey, vatNumber: vatInvoice.vatNumber, ...extraSnapshot });
     const referenceId = referenceIdFor('vatInvoice', vatInvoice.id, fieldKey, targetType, targetId);
     const linkId = linkIdFor('vatInvoice', vatInvoice.id, targetType, targetId, linkKind);
+    tracker.mark(fieldKey, referenceId, linkKind, linkId);
     ops.push(ctx.entityReference.upsert({
       where: { id: referenceId },
       update: { snapshot, confidence: 1, source: options.source, status: 'active', updatedAt: BigInt(now), deletedAt: null },
@@ -834,6 +917,8 @@ export async function syncVatInvoiceReferences(
   if (relationId) push('relationId', 'relation.organization', relationId, 'billTo');
   const taxRefundId = stringOrNull(vatInvoice.taxRefundId);
   if (taxRefundId) push('taxRefundId', 'taxRefund', taxRefundId, 'declaredInRefund');
+
+  appendStaleEdgeDeactivationOps(ctx, ops, 'vatInvoice', vatInvoice.id, tracker, now);
 
   if (ops.length === 0) return;
   if (tx) {
@@ -890,6 +975,10 @@ export async function syncShipmentReferences(
   const now = options.now?.() ?? Date.now();
   const ctx = tx || prisma;  // task_mqxxxu3k: 有 tx 用 tx 构建 ops
   const ops: any[] = [];
+  const tracker = createEdgeTracker(
+    ['orderId', ...SHIPMENT_RELATION_FIELDS.map(s => s.fieldKey)],
+    ['aboutOrder', ...SHIPMENT_RELATION_FIELDS.map(s => s.linkKind)],
+  );
 
   // 1) aboutOrder link — orderId → order
   const orderId = stringOrNull(shipment.orderId);
@@ -901,6 +990,7 @@ export async function syncShipmentReferences(
     });
     const referenceId = referenceIdFor('shipment', shipment.id, 'orderId', 'order', orderId);
     const linkId = linkIdFor('shipment', shipment.id, 'order', orderId, 'aboutOrder');
+    tracker.mark('orderId', referenceId, 'aboutOrder', linkId);
 
     ops.push(ctx.entityReference.upsert({
       where: { id: referenceId },
@@ -946,6 +1036,7 @@ export async function syncShipmentReferences(
     });
     const referenceId = referenceIdFor('shipment', shipment.id, spec.fieldKey, spec.targetType, relationId);
     const linkId = linkIdFor('shipment', shipment.id, spec.targetType, relationId, spec.linkKind);
+    tracker.mark(spec.fieldKey, referenceId, spec.linkKind, linkId);
 
     ops.push(ctx.entityReference.upsert({
       where: { id: referenceId },
@@ -979,6 +1070,8 @@ export async function syncShipmentReferences(
       },
     }));
   }
+
+  appendStaleEdgeDeactivationOps(ctx, ops, 'shipment', shipment.id, tracker, now);
 
   if (ops.length === 0) return;
   if (tx) {
@@ -1046,6 +1139,78 @@ type EntityLinkSpec = {
 
 type SyncOptions = { source: string; now?: () => number };
 
+type EdgeTracker = {
+  fieldToRefIds: Map<string, string[]>;
+  kindToLinkIds: Map<string, string[]>;
+  mark: (fieldKey: string, refId: string, linkKind: string, linkId: string) => void;
+};
+
+function createEdgeTracker(fieldKeys: readonly string[], linkKinds: readonly string[]): EdgeTracker {
+  const fieldToRefIds = new Map<string, string[]>();
+  const kindToLinkIds = new Map<string, string[]>();
+  for (const fk of fieldKeys) if (!fieldToRefIds.has(fk)) fieldToRefIds.set(fk, []);
+  for (const lk of linkKinds) if (!kindToLinkIds.has(lk)) kindToLinkIds.set(lk, []);
+  return {
+    fieldToRefIds,
+    kindToLinkIds,
+    mark(fieldKey, refId, linkKind, linkId) {
+      let refs = fieldToRefIds.get(fieldKey);
+      if (!refs) { refs = []; fieldToRefIds.set(fieldKey, refs); }
+      if (!refs.includes(refId)) refs.push(refId);
+      let links = kindToLinkIds.get(linkKind);
+      if (!links) { links = []; kindToLinkIds.set(linkKind, links); }
+      if (!links.includes(linkId)) links.push(linkId);
+    },
+  };
+}
+
+function appendStaleEdgeDeactivationOps(
+  ctx: any,
+  ops: any[],
+  ownerType: string,
+  ownerId: string,
+  tracker: EdgeTracker,
+  now: number,
+): void {
+  const ts = BigInt(now);
+  if (typeof ctx?.entityReference?.updateMany === 'function') {
+    for (const [fieldKey, activeIds] of tracker.fieldToRefIds.entries()) {
+      ops.push(ctx.entityReference.updateMany({
+        where: {
+          ownerType,
+          ownerId,
+          fieldKey,
+          status: 'active',
+          ...(activeIds.length === 1
+            ? { id: { not: activeIds[0] } }
+            : activeIds.length > 1
+              ? { id: { notIn: [...activeIds] } }
+              : {}),
+        },
+        data: { status: 'inactive', updatedAt: ts, deletedAt: ts },
+      }));
+    }
+  }
+  if (typeof ctx?.entityLink?.updateMany === 'function') {
+    for (const [linkKind, activeIds] of tracker.kindToLinkIds.entries()) {
+      ops.push(ctx.entityLink.updateMany({
+        where: {
+          fromType: ownerType,
+          fromId: ownerId,
+          linkKind,
+          status: 'active',
+          ...(activeIds.length === 1
+            ? { id: { not: activeIds[0] } }
+            : activeIds.length > 1
+              ? { id: { notIn: [...activeIds] } }
+              : {}),
+        },
+        data: { status: 'inactive', updatedAt: ts, deletedAt: ts },
+      }));
+    }
+  }
+}
+
 function buildEntitySyncOps(
   ctx: any,
   ownerType: string,
@@ -1055,6 +1220,10 @@ function buildEntitySyncOps(
 ): any[] {
   const now = options.now?.() ?? Date.now();
   const ops: any[] = [];
+  const tracker = createEdgeTracker(
+    specs.map(s => s.fieldKey),
+    specs.map(s => s.linkKind),
+  );
   for (const spec of specs) {
     const targetId = stringOrNull(spec.targetId);
     if (!targetId) continue;
@@ -1066,6 +1235,7 @@ function buildEntitySyncOps(
     });
     const referenceId = referenceIdFor(ownerType, ownerId, spec.fieldKey, spec.targetType, targetId);
     const linkId = linkIdFor(ownerType, ownerId, spec.targetType, targetId, spec.linkKind);
+    tracker.mark(spec.fieldKey, referenceId, spec.linkKind, linkId);
 
     ops.push(ctx.entityReference.upsert({
       where: { id: referenceId },
@@ -1092,6 +1262,7 @@ function buildEntitySyncOps(
       },
     }));
   }
+  appendStaleEdgeDeactivationOps(ctx, ops, ownerType, ownerId, tracker, now);
   return ops;
 }
 

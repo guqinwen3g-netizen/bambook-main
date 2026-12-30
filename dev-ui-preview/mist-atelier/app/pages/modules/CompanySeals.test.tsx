@@ -330,7 +330,8 @@ it('W148: locks expectedRevision on open for seal.save and seal.disable across b
     await click(getByRole(dialog, 'button', { name: '保存' }));
     expect(store.run.mock.calls.at(-1)).toHaveLength(1);
 
-    // NIT-2: uploadFile inside open register dialog keeps open-time expectedRevision for seal.save
+    // NIT-2 / BP1-01: uploadFile inside open register dialog advances expectedRevision by exact self-upload step (4 -> 5),
+    // while still keeping open-time expectedRevision when a concurrent external write also bumped revision (4 -> 6).
     store.workspaceId = 'ws-upload';
     store.revision = 4;
     await render(true);
@@ -349,7 +350,28 @@ it('W148: locks expectedRevision on open for seal.save and seal.disable across b
     await click(getByRole(dialog, 'button', { name: '保存' }));
     expect(store.run).toHaveBeenLastCalledWith(
       expect.objectContaining({ type: 'seal.save', payload: expect.objectContaining({ name: '合同章', fileId: 'png-up-1' }) }),
-      { expectedRevision: 4 },
+      { expectedRevision: 5 },
+    );
+
+    // Concurrent external bump alongside self-upload (base 6 + 1 upload != live 8) keeps base expectedRevision: 6
+    store.revision = 6;
+    await render(true);
+    await click(getByRole(host, 'button', { name: '登记印章' }));
+    dialog = getByRole(document.body, 'dialog', { name: '登记印章' });
+    const nameInput2 = getByRole(dialog, 'textbox', { name: '印章名称' }) as HTMLInputElement;
+    act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput2, '财务章'); nameInput2.dispatchEvent(new Event('input', { bubbles: true })); });
+    store.uploadFile.mockResolvedValueOnce({ id: 'png-up-2', name: 'seal2.png', mimeType: 'image/png', size: 10, storageKey: 'k2', createdAt: '' });
+    const fileInput2 = dialog.querySelector('input[type=file]') as HTMLInputElement;
+    Object.defineProperty(fileInput2, 'files', { configurable: true, value: [new File(['png'], 'seal2.png', { type: 'image/png' })] });
+    await act(async () => { fileInput2.dispatchEvent(new Event('change', { bubbles: true })); });
+    await click(getByRole(dialog, 'checkbox', { name: '陈晓' }));
+    store.revision = 8;
+    await render(true);
+    store.run.mockResolvedValueOnce({ result: {} });
+    await click(getByRole(dialog, 'button', { name: '保存' }));
+    expect(store.run).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'seal.save', payload: expect.objectContaining({ name: '财务章', fileId: 'png-up-2' }) }),
+      { expectedRevision: 6 },
     );
   } finally {
     store.revision = undefined;

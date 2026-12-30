@@ -36,6 +36,9 @@ import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { safeBusinessDate } from '../../runtime/businessClock';
 
+const validRevision = (revision: unknown): number | undefined =>
+  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+
 type Shelf = 'fabric' | 'garment' | 'other';
 type SampleTab = Shelf | 'requests';
 type StatusFilter = 'all' | 'available' | 'lent' | 'overdue' | 'empty';
@@ -324,6 +327,8 @@ export function SamplesPage() {
   const scopeEpochRef = React.useRef(0);
   const prevScopeRef = React.useRef({ sessionKey: curSessionKey, userId: curUserId, workspaceId: workspace?.id });
   const currentWorkspaceRef = React.useRef(workspace?.id);
+  const liveRevisionRef = React.useRef<number | undefined>(validRevision(workspace?.revision));
+  liveRevisionRef.current = validRevision(workspace?.revision);
   React.useEffect(() => {
     liveRef.current = true;
     return () => {
@@ -585,7 +590,17 @@ export function SamplesPage() {
   const defaultCategory = contextShelf ? (contextShelf === 'fabric' ? '面料' : '成衣') : shelf === 'garment' ? '成衣' : shelf === 'other' ? '其他' : '面料';
   const shippingGarment=hasShipmentContext&&sourceShipment?.domain==='garment';
   const canLinkCustomers=session.hasPermission('relations:read'),canLinkSuppliers=session.hasPermission('suppliers:read');
-  const manualFields=manualLinkFields(state,canLinkCustomers,canLinkSuppliers);
+  const manageableCustomerIds=workspace?.access?.manageableCustomerIds;
+  const allowedCustomerIds=React.useMemo(()=>{
+    if(!manageableCustomerIds)return undefined;
+    const ids=new Set<string>(manageableCustomerIds);
+    for(const o of state?.orders||[])if((!o.governance||o.governance.status==='approved')&&o.customerId)ids.add(o.customerId);
+    for(const q of state?.market?.quotations||[])if(q.approval?.status==='approved'&&q.customerId)ids.add(q.customerId);
+    for(const op of state?.crm?.opportunities||[])if(op.customerId)ids.add(op.customerId);
+    return [...ids];
+  },[manageableCustomerIds,state?.orders,state?.market?.quotations,state?.crm?.opportunities]);
+  const scopedRouteCustomerId=route.customerId&&(!allowedCustomerIds||allowedCustomerIds.includes(route.customerId))?route.customerId:undefined;
+  const manualFields=manualLinkFields(state,canLinkCustomers,canLinkSuppliers,undefined,undefined,allowedCustomerIds);
   const formOptionsForShelf = defaultCategory === '面料' ? FABRIC_SAMPLE_FORMS : defaultCategory === '成衣' ? GARMENT_SAMPLE_FORMS : SAMPLE_FORMS;
   const unitOptionsForShelf = contextShelf === 'fabric' ? ['米', '码', '公斤', '张', '卡', '色位', '份'] : contextShelf === 'garment' ? ['件', '套', '个', '份'] : ['米', '码', '公斤', '份', '张', '个', '色位', '卡', '件', '套'];
   const sampleLocationPresets = [...new Set([...(state?.fulfillment.samples || []).map(s => s.location.trim()).filter(l => l && l !== '多个位置'), '样品间 A架', '样品间 B架', '面料样布架', '展示厅'])].slice(0, 8).map(v => ({ value: v, label: v }));
@@ -726,7 +741,7 @@ export function SamplesPage() {
       return {};
     },
     review:manualSampleReview,
-    openRecoveredRecord:id=>go('samples',id,{section:route.section,productionId:route.productionId,customerId:route.customerId,detail:'full'}),
+    openRecoveredRecord:id=>go('samples',id,{section:route.section,productionId:route.productionId,customerId:scopedRouteCustomerId,detail:'full'}),
     submitLabel: '登记样品',
     submit: async values => {
       if (!state) return; if (!sessionRef.current.hasPermission('products:write')) throw new Error('没有维护样品的权限'); if (invalidShipment || invalidProduction || hasProductionContext && contextProduction?.closed) throw new Error('生产来源已不可用');
@@ -755,18 +770,24 @@ export function SamplesPage() {
   };
   const editSpec = (sample: FulfillmentSample): ModuleEditorSpec => {
     const hideSize = sample.category === '面料' && !sample.size;
-    const expectedRevision = workspace?.revision;
+    const baseRevision = validRevision(workspace?.revision);
     const boundScope = scopeKey;
     const boundEpoch = scopeEpochRef.current;
+    let selfUploaded = 0;
     return {
       title: '编辑样品资料',
-      fields: [field('name', '样品名称'), choiceField('form', '样品形态', SAMPLE_FORMS), ...(hideSize ? [] : [field('size', '尺码', 'preset', false, GARMENT_SINGLE_SIZES)]), field('color', '颜色', 'preset', false, COMMON_COLORS), field('note', '备注', 'textarea', false),field('files','附件','files',false),...(sample.source.kind==='manual'?manualLinkFields(state,canLinkCustomers,canLinkSuppliers,sample):[])],
+      onFilesUploaded: count => { if (isScopeCurrent(boundScope, boundEpoch) && count > 0) selfUploaded += count; },
+      fields: [field('name', '样品名称'), choiceField('form', '样品形态', SAMPLE_FORMS), ...(hideSize ? [] : [field('size', '尺码', 'preset', false, GARMENT_SINGLE_SIZES)]), field('color', '颜色', 'preset', false, COMMON_COLORS), field('note', '备注', 'textarea', false),field('files','附件','files',false),...(sample.source.kind==='manual'?manualLinkFields(state,canLinkCustomers,canLinkSuppliers,sample,undefined,allowedCustomerIds):[])],
       initialValues: { ...manualLinkInitial(sample),name: sample.name, form: sample.form, size: sample.size, color: sample.color, note: sample.note, files:sample.fileIds.join(',') },
       submit: values => {
         if (!sessionRef.current.hasPermission('products:write')) throw new Error('没有维护样品的权限');
         if (!isScopeCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前上下文已切换，请重新操作'));
         const manualLinks=changedManualLinks(sample,values);
         const command={type:'fulfillment.samples.edit' as const,payload:{id:sample.id,location:sample.location,name:text(values,'name'),form:text(values,'form'),size:hideSize ? '' : text(values,'size'),color:text(values,'color'),note:text(values,'note'),fileIds:moduleFileIds(values.files),...(manualLinks?{manualLinks}:{})}};
+        const liveRevision=liveRevisionRef.current;
+        const expectedRevision=baseRevision!==undefined&&selfUploaded>0&&liveRevision===baseRevision+selfUploaded
+          ?liveRevision
+          :baseRevision;
         return expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
       },
     };

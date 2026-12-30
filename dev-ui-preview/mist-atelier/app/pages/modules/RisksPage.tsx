@@ -56,8 +56,68 @@ export function RisksPage() {
   const englishReady = isEnglishCatalogueLoaded();
   const work = useMistWorkspace(), { state, error, refresh, loading, saving, pending, pendingCreate } = work, session = useMistSession(), { go, route } = useNav();
   const day = platformBusinessDate(businessNow());
-  const risks = state?.platform?.risks ?? EMPTY_RISKS;
-  const signals = React.useMemo(() => riskSignals(state, day), [state, day, locale, englishReady]);
+  const manageableCustomerIds = work.workspace?.access?.manageableCustomerIds;
+  const allowedCustomerIds = React.useMemo(() => {
+    if (!manageableCustomerIds) return null;
+    const ids = new Set(manageableCustomerIds);
+    for (const o of state?.crm?.opportunities ?? []) if (o.customerId) ids.add(o.customerId);
+    for (const o of state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
+    for (const q of state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
+    return ids;
+  }, [manageableCustomerIds, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
+  const readAllowedCustomerIds = React.useMemo(() => {
+    if (!allowedCustomerIds) return null;
+    const ids = new Set(allowedCustomerIds);
+    const approvedOrderIds = new Set(
+      (state?.orders ?? [])
+        .filter(o => !o.governance || o.governance.status === 'approved')
+        .map(o => o.id),
+    );
+    if (approvedOrderIds.size > 0) {
+      const referencedDevIds = new Set<string>();
+      for (const o of state?.orders ?? []) {
+        const orderDevId = (o as { sourceDevId?: unknown }).sourceDevId;
+        if (approvedOrderIds.has(o.id) && typeof orderDevId === 'string' && orderDevId) referencedDevIds.add(orderDevId);
+      }
+      for (const line of state?.orderLines ?? []) {
+        const lineDevId = (line as { sourceDevId?: unknown }).sourceDevId;
+        if (approvedOrderIds.has(line.orderId) && typeof lineDevId === 'string' && lineDevId) referencedDevIds.add(lineDevId);
+      }
+      for (const dev of state?.devs ?? []) {
+        if (referencedDevIds.has(dev.id) && dev.customerId) ids.add(dev.customerId);
+      }
+    }
+    return ids;
+  }, [allowedCustomerIds, state?.orders, state?.orderLines, state?.devs]);
+  const isRowScoped = allowedCustomerIds !== null;
+  const inScopedRiskSource = React.useCallback((kind: RiskSourceKind, id: string, orderId?: string): boolean => {
+    if (!readAllowedCustomerIds) return true;
+    const visibleOrders = state?.orders ?? [];
+    if (orderId && visibleOrders.some(o => o.id === orderId)) return true;
+    if (kind === 'supplier') return false;
+    if (kind === 'customer') return readAllowedCustomerIds.has(id);
+    if (kind === 'relation') {
+      const cid = state?.market?.relations?.find(rel => rel.id === id)?.customerId;
+      return Boolean(cid && readAllowedCustomerIds.has(cid));
+    }
+    if (kind === 'order') return visibleOrders.some(o => o.id === id);
+    if (kind === 'invoice') return (state?.invoices ?? []).some(inv => inv.id === id);
+    if (kind === 'production') return (state?.productions ?? []).some(prod => prod.id === id);
+    return false;
+  }, [readAllowedCustomerIds, state?.orders, state?.market?.relations, state?.invoices, state?.productions]);
+  const risks = React.useMemo(() => {
+    const raw = state?.platform?.risks ?? EMPTY_RISKS;
+    if (!readAllowedCustomerIds) return raw;
+    return raw.filter(r => {
+      if (r.orderId && (state?.orders ?? []).some(o => o.id === r.orderId)) return true;
+      const src = riskSource(state, r);
+      return src ? inScopedRiskSource(src.kind, src.id, r.orderId) : false;
+    });
+  }, [state, readAllowedCustomerIds, inScopedRiskSource]);
+  const signals = React.useMemo(
+    () => riskSignals(state, day).filter(s => inScopedRiskSource(s.source.kind, s.source.id, s.orderId)),
+    [state, day, locale, englishReady, inScopedRiskSource],
+  );
   const openByKey = new Map(risks.filter(r => r.signalKey && r.state !== 'Resolved').map(r => [r.signalKey!, r]));
   const routeTab = (): Tab => route.section === 'ledger' || (route.section !== 'signals' && !!route.id && risks.some(r => r.id === route.id)) ? 'ledger' : 'signals';
   const [tab, setTab] = React.useState<Tab>(routeTab);
@@ -110,23 +170,42 @@ export function RisksPage() {
   const me = session.user?.displayName || '', meId = session.user?.id || '';
   const can = canAll || canOrders || canCustomers;
   const locked = saving || !!pending || !!pendingCreate;
-  /** 处理权（与服务端同口径的前端提示；以服务端核验为准）：风险写权限不限来源，否则须是来源负责人且持对应岗位写权限。 */
+  /** 处理权（与服务端同口径的前端提示；以服务端核验为准）：风险写权限不限来源，否则须是来源负责人且持对应岗位写权限；受限行级范围账号不得跨越可管理客户边界或登记供应商风险。 */
   const handleReason = (kind: RiskSourceKind, id: string): string | false => {
+    if (isRowScoped) {
+      if (kind === 'supplier') return '受限数据范围账号不能登记供应商风险';
+      if (kind === 'customer' && !allowedCustomerIds.has(id)) return '超出当前账号可管理的客户范围';
+      if (kind === 'relation') {
+        const cid = state?.market?.relations?.find(r => r.id === id)?.customerId;
+        if (!cid || !allowedCustomerIds.has(cid)) return '超出当前账号可管理的客户范围';
+      }
+    }
     if (canAll) return false;
     const b = riskBusinessOwner(state, kind, id);
     if (!b.domain) return '供应商来源的风险需要风险处理权限';
     // 只认来源负责人的绑定账号，不按显示姓名判断本人（重名、改名都不能获得处理权）。
     return riskOwnRefusal(b, meId, { orders: canOrders, customers: canCustomers });
   };
-  const riskReason = (r: RiskRecord) => riskHandleBlocker(state, r, meId, { all: canAll, orders: canOrders, customers: canCustomers });
+  const riskReason = (r: RiskRecord) => {
+    const src = riskSource(state, r);
+    if (src && isRowScoped) {
+      if (src.kind === 'supplier') return '受限数据范围账号不能处理供应商风险';
+      if (src.kind === 'customer' && !allowedCustomerIds.has(src.id)) return '超出当前账号可管理的客户范围';
+      if (src.kind === 'relation') {
+        const cid = state?.market?.relations?.find(rel => rel.id === src.id)?.customerId;
+        if (!cid || !allowedCustomerIds.has(cid)) return '超出当前账号可管理的客户范围';
+      }
+    }
+    return riskHandleBlocker(state, r, meId, { all: canAll, orders: canOrders, customers: canCustomers });
+  };
   const ownOrders = (state?.orders || []).filter(o => canAll || (canOrders && !!meId && o.ownerId === meId));
-  const ownCustomers = (state?.customers || []).filter(c => canAll || (canCustomers && !!meId && c.ownerId === meId));
-  const ownSuppliers = canAll ? (state?.market?.suppliers || []) : [];
+  const ownCustomers = (state?.customers || []).filter(c => (!allowedCustomerIds || allowedCustomerIds.has(c.id)) && (canAll || (canCustomers && !!meId && c.ownerId === meId)));
+  const ownSuppliers = canAll && !isRowScoped ? (state?.market?.suppliers || []) : [];
   const hasManualSource = ownOrders.length > 0 || ownCustomers.length > 0 || ownSuppliers.length > 0;
   const manualKindOptions = [
     ...(canAll || canOrders ? [{ value: 'order', label: '订单' }] : []),
     ...(canAll || canCustomers ? [{ value: 'customer', label: '客户' }] : []),
-    ...(canAll ? [{ value: 'supplier', label: '供应商' }] : []),
+    ...(canAll && !isRowScoped ? [{ value: 'supplier', label: '供应商' }] : []),
   ];
   const isGuardAllowed = (g: RiskDialogGuard): boolean => {
     if (g.kind === 'manual') return can && (!state || hasManualSource);
@@ -145,7 +224,7 @@ export function RisksPage() {
   React.useEffect(() => {
     if (!dialog?.guard || dialogSubmittingRef.current) return;
     if (!isGuardAllowed(dialog.guard)) setDialog(null);
-  }, [dialog, saving, can, hasManualSource, canAll, canOrders, canCustomers, meId, me, risks, state, setDialog]);
+  }, [dialog, saving, can, hasManualSource, canAll, canOrders, canCustomers, meId, me, risks, state, allowedCustomerIds, setDialog]);
   const defaultManualKind = ownOrders.length ? 'order' : ownCustomers.length ? 'customer' : ownSuppliers.length ? 'supplier' : (manualKindOptions[0]?.value || 'order');
   const switchTab = (t: Tab) => { setTab(t); setPicked(null); setDrawer(false); go('risks', undefined, { section: t }); };
   const openRisk = (id: string) => { setTab('ledger'); if (risks.find(r => r.id === id)?.state === 'Resolved') setLedgerFilter('all'); setPicked(id); setDrawer(true); go('risks', id, { section: 'ledger' }); };

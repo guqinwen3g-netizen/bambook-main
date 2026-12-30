@@ -41,6 +41,15 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     setFailure('');
   };
   const revLock = useRevisionLock(scopeKey, w.workspace?.revision, resetTransient);
+  const liveRevisionRef = React.useRef(w.workspace?.revision);
+  liveRevisionRef.current = w.workspace?.revision;
+  const advanceUploadLock = (baseSnap: LockSnapshot, selfUploaded: number): LockSnapshot => {
+    if (baseSnap.expectedRevision === undefined || selfUploaded <= 0) return baseSnap;
+    const liveRev = revLock.resolveRevision(liveRevisionRef.current);
+    return liveRev === baseSnap.expectedRevision + selfUploaded
+      ? { ...baseSnap, expectedRevision: liveRev }
+      : baseSnap;
+  };
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const receipt = snap.expectedRevision !== undefined
@@ -78,12 +87,14 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const request = (task?: GarmentTrimTask) => {
     if (actionLocked) return;
     const snap = revLock.capture();
+    let selfUploaded = 0;
     const requestSuppliers = allSuppliers.filter(row =>
       !supplierBlockReason(row) || (!!task?.supplierId && row.id === task.supplierId && !isServiceSupplier(row)),
     );
     editorPermRef.current = 'editRequest';
     setEditor({
       title: task ? '修改辅料任务' : '安排辅料任务', submitLabel: '保存任务',
+      onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; },
       fields: [
         { key: 'requirements', label: '开发要求', type: 'textarea', required: true },
         {
@@ -115,15 +126,17 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
           supplierId: String(values.supplierId ?? ''), contact: String(values.contact ?? ''), quantity: String(values.quantity ?? ''),
           unit: String(values.unit ?? ''), dueDate: String(values.dueDate ?? ''), fileIds: moduleFileIds(values.fileIds),
         },
-      }, snap),
+      }, advanceUploadLock(snap, selfUploaded)),
     });
   };
   const openConfirmation = (task: GarmentTrimTask) => {
     if (actionLocked) return;
     const snap = revLock.capture();
+    let selfUploaded = 0;
     editorPermRef.current = 'write';
     setEditor({
       title: '确认辅料', submitLabel: '确认', description: task.code + ' · ' + task.supplierName,
+      onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; },
       fields: [
         { key: 'name', label: '辅料名称', required: true }, { key: 'specification', label: '最终规格', type: 'textarea', required: true },
         { key: 'color', label: '颜色' }, { key: 'fileIds', label: '最终原件', type: 'files' },
@@ -134,7 +147,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
           devId: dev.id, taskId: task.id, name: String(values.name ?? ''), specification: String(values.specification ?? ''),
           color: String(values.color ?? ''), fileIds: moduleFileIds(values.fileIds),
         },
-      }, snap),
+      }, advanceUploadLock(snap, selfUploaded)),
     });
   };
   const catalog = (task: GarmentTrimTask) => {

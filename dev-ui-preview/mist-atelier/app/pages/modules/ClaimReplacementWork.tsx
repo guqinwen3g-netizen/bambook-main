@@ -14,6 +14,8 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
  const workspaceCtx=useOptionalMistWorkspace();
  const workspaceId=workspaceCtx?.workspace?.id??'';
  const workspaceRevision=validRevision(workspaceCtx?.workspace?.revision);
+ const workspaceRevisionRef=React.useRef<number|undefined>(workspaceRevision);
+ workspaceRevisionRef.current=workspaceRevision;
  const scopeKey=JSON.stringify([workspaceId,claim.id]);
  const liveRef=React.useRef(true);
  const canCreateRef=React.useRef(canCreate);
@@ -29,22 +31,29 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
  },[workspaceId,scopeKey]);
  React.useEffect(()=>{liveRef.current=true;return()=>{liveRef.current=false;};},[]);
  const liveRevision=()=>{
+  const liveWsRev=workspaceRevisionRef.current;
   const fromReceipt=lastReceiptRevisionRef.current;
-  const candidate=workspaceRevision!==undefined&&fromReceipt!==undefined?Math.max(workspaceRevision,fromReceipt):(fromReceipt??workspaceRevision);
+  const candidate=liveWsRev!==undefined&&fromReceipt!==undefined?Math.max(liveWsRev,fromReceipt):(fromReceipt??liveWsRev);
   const consumed=consumedRevisionRef.current;
   if(candidate!==undefined&&consumed!==undefined&&candidate<=consumed)return undefined;
   return candidate;
  };
  const noteReceiptRevision=(result:unknown,usedRevision:number|undefined)=>{
-  if(usedRevision===undefined&&workspaceRevision===undefined)return;
+  if(usedRevision===undefined&&workspaceRevisionRef.current===undefined)return;
   const rev=validRevision((result as {revision?:unknown}|null)?.revision);
   if(rev!==undefined){lastReceiptRevisionRef.current=lastReceiptRevisionRef.current===undefined?rev:Math.max(lastReceiptRevisionRef.current,rev);return;}
   if(usedRevision!==undefined)consumedRevisionRef.current=consumedRevisionRef.current===undefined?usedRevision:Math.max(consumedRevisionRef.current,usedRevision);
  };
- const openLocked=(build:(submit:(cmd:MistCommand)=>Promise<unknown>)=>ModuleEditorSpec)=>{
+ const openLocked=(build:(submit:(cmd:MistCommand)=>Promise<unknown>,noteSelfUpload:(addedCount:number)=>void)=>ModuleEditorSpec)=>{
   const openedRevision=liveRevision();
+  let selfUploadedSteps=0;
   const epoch=scopeEpochRef.current;
   const scope=activeScopeRef.current;
+  const noteSelfUpload=(addedCount:number)=>{
+   if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope&&addedCount>0){
+    selfUploadedSteps+=addedCount;
+   }
+  };
   const submit=(cmd:MistCommand)=>{
    if(!liveRef.current||scopeEpochRef.current!==epoch||activeScopeRef.current!==scope){
     return Promise.reject(new Error('页面状态已切换，请重新打开后操作'));
@@ -52,13 +61,17 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
    if(!canCreateRef.current){
     return Promise.reject(new Error('没有办理补发操作的权限'));
    }
-   const pending=openedRevision!==undefined?command(cmd,{expectedRevision:openedRevision}):command(cmd);
+   const currentLive=liveRevision();
+   const effectiveRevision=openedRevision!==undefined&&selfUploadedSteps>0&&currentLive===openedRevision+selfUploadedSteps
+    ?currentLive
+    :openedRevision;
+   const pending=effectiveRevision!==undefined?command(cmd,{expectedRevision:effectiveRevision}):command(cmd);
    return Promise.resolve(pending).then(result=>{
-    if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope)noteReceiptRevision(result,openedRevision);
+    if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope)noteReceiptRevision(result,effectiveRevision);
     return result;
    });
   };
-  open(build(submit));
+  open(build(submit,noteSelfUpload));
  };
  const rows=claim.dispositions.filter(row=>row.kind==='Replace'&&row.state==='Executed');
  if(!rows.length)return null;
@@ -68,8 +81,9 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
   const files=[...new Set([...claim.fileIds,...row.fileIds])].flatMap(id=>{const file=state.files.find(file=>file.id===id);return file?[{value:id,label:file.name,preserveLabel:true}]:[];});
   const canAct=!row.replacementOrderId&&!order&&canCreate&&claim.state!=='Closed'&&claim.state!=='Cancelled';
   const missingFiles=files.length===0;
-  const attach=()=>openLocked(submit=>({
+  const attach=()=>openLocked((submit,noteSelfUpload)=>({
    title:'上传案件事实附件',
+   onFilesUploaded:noteSelfUpload,
    fields:[{key:'fileIds',label:'补发确认',type:'files',required:true}],
    initialValues:{fileIds:''},
    submit:v=>{const fileIds=moduleFileIds(v.fileIds);if(!fileIds.length)throw new Error('请选择案件中的补发确认附件');return submit({type:'platform.claim.attachFiles',payload:{id:claim.id,fileIds}});}

@@ -49,7 +49,7 @@ function formFromProduct(product:MistState['market']['products'][number], custom
   }
   return result;
 }
-const fromValues = (values:DevelopmentValues):DevelopmentFormValues => ({...values,factories:[...values.factories],collaborators:values.collaborators.join('、'),sampleQuantity:String(values.sampleQuantity)});
+const fromValues = (values:DevelopmentValues):DevelopmentFormValues => ({...values,factories:[...(values.factories||[])],collaborators:(values.collaborators||[]).join('、'),sampleQuantity:String(values.sampleQuantity??'')});
 const toValues = (values:DevelopmentFormValues):DevelopmentValues => ({...values,collaborators:values.collaborators.split(/[、,，\n]/).map(value=>value.trim()).filter(Boolean),sampleQuantity:Number(values.sampleQuantity)});
 
 export function developmentFormErrors(values: DevelopmentFormValues, step: string) {
@@ -295,17 +295,23 @@ export function DevCreatePage(){
   const sourceId=routeProductId||f.sourceProductId;
   const sourceProduct=sourceId?state?.market?.products?.find(p=>p.id===sourceId):undefined;
   const sourceBlocked=!!(productRoute||sourceId)&&(!sourceProduct||sourceProduct.status!=='active'||sourceProduct.category==='trimming');
+  const manageableCustomers=workspace?.access?.manageableCustomerIds;
+  const inManageableScope=React.useCallback((id:string)=>!manageableCustomers||manageableCustomers.includes(id),[manageableCustomers]);
+  const scopedRouteCustomerId=route.customerId&&inManageableScope(route.customerId)?route.customerId:undefined;
   React.useEffect(()=>{
     if(!state)return;
-    const key=(route.id||'new')+':'+(route.customerId||'')+':'+(route.section||'');
+    const scopeTag=manageableCustomers?manageableCustomers.join(','):'*';
+    const key=(route.id||'new')+':'+(route.customerId||'')+':'+(route.section||'')+':'+scopeTag;
     if(loaded.current===key)return;
     const draft=productRoute?undefined:state.drafts.find(item=>item.id===route.id);
     if(route.id&&!productRoute&&!draft){setMessage('这份草稿已不存在，请从开发列表重新选择。');return;}
     const product=productRoute?state.market?.products?.find(p=>p.id===routeProductId):undefined;
     if(productRoute&&(!product||product.status!=='active'||product.category==='trimming')){setMessage('来源产品档案不可用');return;}
     loaded.current=key;
-    const draftCustomer=draft?(state.customers.find(c=>c.id===draft.values.customer)||state.customers.filter(c=>c.name===draft.values.customer).length===1&&state.customers.find(c=>c.name===draft.values.customer)):undefined;
-    const sourceCustomer=route.customerId?state.customers.find(c=>c.id===route.customerId):product?undefined:state.customers[0];
+    const rawDraftCustomer=draft?(state.customers.find(c=>c.id===draft.values.customer)||state.customers.filter(c=>c.name===draft.values.customer).length===1&&state.customers.find(c=>c.name===draft.values.customer)):undefined;
+    const draftCustomer=rawDraftCustomer&&inManageableScope(rawDraftCustomer.id)?rawDraftCustomer:undefined;
+    const defaultScopedCustomer=manageableCustomers?activeCustomers(state).find(c=>inManageableScope(c.id)):state.customers[0];
+    const sourceCustomer=route.customerId?state.customers.find(c=>c.id===route.customerId&&inManageableScope(c.id)):product?undefined:defaultScopedCustomer;
     const customerId=sourceCustomer?.id||'';
     const nextForm=draft?{...fromValues(draft.values),customer:draftCustomer?draftCustomer.id:''}:product?formFromProduct(product,customerId):emptyForm(customerId,route.section==='fabric'?'fabric':'garment');
     const nextFiles=draft?.fileIds||[];
@@ -313,9 +319,9 @@ export function DevCreatePage(){
     formRevisionRef.current=computeLiveRevision();
     selfMutationStepsRef.current=0;
     setF(nextForm);
-    setMessage(route.customerId&&!sourceCustomer?'指定客户不存在，请在本公司重新选择客户。':draft&&!draftCustomer&&developmentInitiator(draft.values)==='customer'?'草稿客户无法唯一匹配，请重新选择准确客户。':'');
+    setMessage(route.customerId&&!sourceCustomer?(manageableCustomers&&state.customers.some(c=>c.id===route.customerId)?'指定客户不在当前账号可管理范围内，请重新选择客户。':'指定客户不存在，请在本公司重新选择客户。'):draft&&!draftCustomer&&developmentInitiator(draft.values)==='customer'?(rawDraftCustomer?'草稿原客户不在当前账号可管理范围内，请重新选择客户。':'草稿客户无法唯一匹配，请重新选择准确客户。'):'');
     setFileIds(nextFiles);setDraftId(draft?.id);setStep('basic');setDone({});setDirty(false);
-  },[state,route.id,route.customerId,route.section,productRoute,routeProductId,workspaceScopeKey]);
+  },[state,route.id,route.customerId,route.section,productRoute,routeProductId,workspaceScopeKey,manageableCustomers,inManageableScope]);
   const set=<K extends keyof DevelopmentFormValues>(key:K,value:DevelopmentFormValues[K])=>{setF(previous=>({...previous,[key]:value}));setDirty(true);setMessage('');};
   const fabricDomain=developmentDomain(f)==='fabric',domain=developmentDomain(f);
   const requirements={...emptyFabricRequirements(),...f.fabricRequirements};
@@ -328,7 +334,7 @@ export function DevCreatePage(){
   const factories=developmentFactoryOptions(state,selectedFactoryIds,domain);
   const garmentFabricPresets=[...((state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='fabric').slice(0,6).map(p=>({value:p.name,label:p.name}))),{value:'待寻样',label:'待寻样'}];
   const yarnPresets=[{value:'待工厂分析',label:'待工厂分析'},...YARN_COUNTS];
-  const selectableCustomers=activeCustomers(state,f.customer);
+  const selectableCustomers=activeCustomers(state,f.customer&&inManageableScope(f.customer)?f.customer:undefined).filter(c=>inManageableScope(c.id));
   const canOpenView=(view:View)=>!session?.canAccessView||session.canAccessView(view);
   const canOpenProducts=canOpenView(View.Products);
   const canOpenCrm=canOpenView(View.CRM);
@@ -337,15 +343,16 @@ export function DevCreatePage(){
   const writeLocked=!canWrite||busy||saving||hasPending;
   const customerName=state?.customers.find(c=>c.id===f.customer)?.name||f.customer;
   const customerArchived=developmentInitiator(f)==='customer'&&Boolean(state&&f.customer&&(state.market?.relations||[]).some(r=>r.customerId===f.customer&&r.status==='archived'));
-  const canReturnToCustomer=Boolean(!sourceProduct&&!productRoute&&route.customerId&&canOpenCrm);
-  const backToSource=()=>sourceProduct&&canOpenProducts?go('products',sourceProduct.id,{detail:'full'}):productRoute&&canOpenProducts?go('products'):route.customerId&&canOpenCrm?go('crm',route.customerId,{customerId:route.customerId}):go('development',undefined,{section:domain});
+  const canReturnToCustomer=Boolean(!sourceProduct&&!productRoute&&scopedRouteCustomerId&&canOpenCrm);
+  const backToSource=()=>sourceProduct&&canOpenProducts?go('products',sourceProduct.id,{detail:'full'}):productRoute&&canOpenProducts?go('products'):scopedRouteCustomerId&&canOpenCrm?go('crm',scopedRouteCustomerId,{customerId:scopedRouteCustomerId}):go('development',undefined,{section:domain});
   const continueEditing=()=>{cancelPendingNavigation();setLeave(false);};
   const leaveRequested=()=>{const proceed=pendingNavigation.current;pendingNavigation.current=undefined;pendingCancel.current=undefined;setDirty(false);setLeave(false);if(proceed)proceed();else backToSource();};
+  const navCustomerExtra=()=>scopedRouteCustomerId&&developmentInitiator(f)==='customer'&&f.customer&&inManageableScope(f.customer)?{customerId:f.customer}:{};
   const save=async(submit:boolean,options?:{closeLeaveOnInvalid?:boolean}):Promise<boolean>=>{
     const dismissLeave=()=>{if(options?.closeLeaveOnInvalid){cancelPendingNavigation();setLeave(false);}};
     if(!canWriteRef.current||!state||busyRef.current||saving||hasPending){if(!state||!canWriteRef.current)dismissLeave();return false;}
     if(sourceBlocked){setMessage('来源产品档案不可用');dismissLeave();return false;}
-    if(developmentInitiator(f)==='customer'&&!state.customers.some(c=>c.id===f.customer)){setStep('basic');setTouched(true);setMessage('请重新选择准确客户');dismissLeave();return false;}
+    if(developmentInitiator(f)==='customer'&&(!state.customers.some(c=>c.id===f.customer)||!inManageableScope(f.customer))){setStep('basic');setTouched(true);setMessage(!inManageableScope(f.customer)&&state.customers.some(c=>c.id===f.customer)?'指定客户不在当前账号可管理范围内，请重新选择客户。':'请重新选择准确客户');dismissLeave();return false;}
     if(submit&&customerArchived){setStep('basic');setTouched(true);setMessage('客户已停用，不能创建开发案');dismissLeave();return false;}
     if(submit&&factories.some(factory=>factory.unavailable&&selectedFactoryIds.includes(factory.id))){setStep('plan');setMessage('已停用工厂不能用于本次开发，请选择其他工厂');dismissLeave();return false;}
     if(!submit&&Object.keys(developmentFormErrors(f,'basic')).length){setStep('basic');setTouched(true);dismissLeave();return false;}
@@ -356,13 +363,13 @@ export function DevCreatePage(){
       ?(baseLocked!==undefined&&selfMutationStepsRef.current>0&&liveRev===baseLocked+selfMutationStepsRef.current?liveRev:baseLocked)
       :liveRev;
     const capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;
-    busyRef.current=true;setBusy(true);setMessage('');try{const receipt=await runWithRevision({type:submit?'development.submit':'development.saveDraft',payload:{draftId,values:toValues(f),fileIds}},capturedRevision);if(!isSameScope())return true;noteReceiptRevision(receipt,capturedRevision);initialSnapshotRef.current=createFormSnapshot(f,fileIds);formRevisionRef.current=computeLiveRevision();selfMutationStepsRef.current=0;setDirty(false);toast(submit?(fabricDomain?'面料开发案与工厂计划版本已创建':'开发案已创建，工厂任务已保存'):'草稿已保存');if(submit&&receipt.result.devId)go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...(route.customerId?{customerId:f.customer}:{})});else if(pendingNavigation.current){const proceed=pendingNavigation.current;pendingNavigation.current=undefined;pendingCancel.current=undefined;setLeave(false);proceed();}else go('development',undefined,{section:domain,...(route.customerId?{customerId:f.customer}:{})});return true;}
+    busyRef.current=true;setBusy(true);setMessage('');try{const receipt=await runWithRevision({type:submit?'development.submit':'development.saveDraft',payload:{draftId,values:toValues(f),fileIds}},capturedRevision);if(!isSameScope())return true;noteReceiptRevision(receipt,capturedRevision);initialSnapshotRef.current=createFormSnapshot(f,fileIds);formRevisionRef.current=computeLiveRevision();selfMutationStepsRef.current=0;setDirty(false);toast(submit?(fabricDomain?'面料开发案与工厂计划版本已创建':'开发案已创建，工厂任务已保存'):'草稿已保存');if(submit&&receipt.result.devId)go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...navCustomerExtra()});else if(pendingNavigation.current){const proceed=pendingNavigation.current;pendingNavigation.current=undefined;pendingCancel.current=undefined;setLeave(false);proceed();}else go('development',undefined,{section:domain,...navCustomerExtra()});return true;}
     catch(cause){if(isSameScope())setMessage(cause instanceof Error?cause.message:'保存失败，请重试');return false;}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(active.current)setBusy(false);}}
   };
   const upload=async(files:File[])=>{if(!canWriteRef.current||busyRef.current||saving||hasPending)return;if(formRevisionRef.current===undefined)formRevisionRef.current=computeLiveRevision();const capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;busyRef.current=true;setBusy(true);setMessage('');try{for(const file of files){if(file.size>50*1024*1024)throw Error(`${file.name} 超过 50MB`);const stored=await uploadFile(file);if(!isSameScope())return;selfMutationStepsRef.current+=1;setFileIds(previous=>[...new Set([...previous,stored.id])]);setDirty(true);}}catch(cause){if(isSameScope())setMessage(cause instanceof Error?cause.message:'附件上传失败');}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(active.current)setBusy(false);}}};
   const removeFile=async(id:string)=>{if(!canWriteRef.current||busyRef.current||saving||hasPending)return;const next=fileIds.filter(value=>value!==id);if(!draftId){setFileIds(next);setDirty(true);return;}const liveRev=computeLiveRevision(),baseLocked=formRevisionRef.current,capturedRevision=revisionDirty?(baseLocked!==undefined&&selfMutationStepsRef.current>0&&liveRev===baseLocked+selfMutationStepsRef.current?liveRev:baseLocked):liveRev,capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;busyRef.current=true;setBusy(true);setMessage('');try{const receipt=await runWithRevision({type:'development.saveDraft',payload:{draftId,values:toValues(f),fileIds:next}},capturedRevision);if(isSameScope()){noteReceiptRevision(receipt,capturedRevision);initialSnapshotRef.current=createFormSnapshot(f,next);formRevisionRef.current=computeLiveRevision();selfMutationStepsRef.current=0;setFileIds(next);setDirty(false);toast('已从草稿移除附件');}}catch(cause){if(isSameScope())setMessage(cause instanceof Error?cause.message:'附件未能移除');}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(active.current)setBusy(false);}}};
   const autofill=()=>{const source=state?.devs.find(dev=>dev.id===f.sourceDevId);if(!source)return;setF(previous=>({...previous,style:source.style,category:source.values.category,fabric:source.fabric,color:source.values.color,target:source.values.target,sizeBase:source.values.sizeBase,...(fabricDomain?{fabricRequirements:source.values.fabricRequirements,targetCurrency:source.values.targetCurrency,targetUnit:source.values.targetUnit}:{}),goal:source.goal,sourceVersionId:source.currentVersionId||undefined}));setDirty(true);toast('已从所选开发案带入本次要求');};
-  const recoverWrite=async()=>{const original=pending;if(!original||busyRef.current)return;const capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;busyRef.current=true;setBusy(true);try{const receipt=await recover();if(!receipt||!isSameScope())return;if(original.kind==='upload'){noteReceiptRevision(receipt,validRevision(original.expectedRevision));selfMutationStepsRef.current+=1;const id=receipt.result.fileId||receipt.result.id;if(id)setFileIds(previous=>[...new Set([...previous,id])]);setDirty(true);setMessage('');}else if(original.command?.type==='development.submit'&&receipt.result.devId){noteReceiptRevision(receipt,validRevision(original.expectedRevision));selfMutationStepsRef.current=0;setDirty(false);go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...(route.customerId?{customerId:f.customer}:{})});}else if(original.command?.type==='development.saveDraft'){noteReceiptRevision(receipt,validRevision(original.expectedRevision));selfMutationStepsRef.current=0;setDirty(false);if(pendingNavigation.current){const proceed=pendingNavigation.current;pendingNavigation.current=undefined;pendingCancel.current=undefined;setLeave(false);proceed();}else if(route.customerId)go('development',undefined,{section:domain,customerId:f.customer});else go('development',undefined,{section:domain});}}catch(cause){if(isSameScope())setMessage(String(cause));}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(active.current)setBusy(false);}}};
+  const recoverWrite=async()=>{const original=pending;if(!original||busyRef.current)return;const capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>active.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;busyRef.current=true;setBusy(true);try{const receipt=await recover();if(!receipt||!isSameScope())return;if(original.kind==='upload'){noteReceiptRevision(receipt,validRevision(original.expectedRevision));selfMutationStepsRef.current+=1;const id=receipt.result.fileId||receipt.result.id;if(id)setFileIds(previous=>[...new Set([...previous,id])]);setDirty(true);setMessage('');}else if(original.command?.type==='development.submit'&&receipt.result.devId){noteReceiptRevision(receipt,validRevision(original.expectedRevision));selfMutationStepsRef.current=0;setDirty(false);go('development/detail',receipt.result.devId,{versionId:receipt.result.versionId,...navCustomerExtra()});}else if(original.command?.type==='development.saveDraft'){noteReceiptRevision(receipt,validRevision(original.expectedRevision));selfMutationStepsRef.current=0;setDirty(false);if(pendingNavigation.current){const proceed=pendingNavigation.current;pendingNavigation.current=undefined;pendingCancel.current=undefined;setLeave(false);proceed();}else go('development',undefined,{section:domain,...navCustomerExtra()});}}catch(cause){if(isSameScope())setMessage(String(cause));}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(active.current)setBusy(false);}}};
   const recovery=pending?<Button loading={busy||saving} onClick={()=>void recoverWrite()}>{uiText("核对原操作结果")}</Button>:null;
   const back=()=>requestLeave(backToSource);
   return <MistPage>

@@ -24,9 +24,11 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   liveWorkspaceIdRef.current = workspace.workspace?.id;
   const sourceShipmentIdRef = React.useRef(shipment.id);
   const openedRevisionRef = React.useRef<number | undefined>(validRevision(workspace.workspace?.revision));
+  const selfUploadStepsRef = React.useRef(0);
   if (sourceShipmentIdRef.current !== shipment.id) {
     sourceShipmentIdRef.current = shipment.id;
     openedRevisionRef.current = validRevision(workspace.workspace?.revision);
+    selfUploadStepsRef.current = 0;
   }
   const current = workspace.state?.fulfillment.shipments.find(row => row.id === shipment.id);
   const invalidSource = sourceWorkspace.current !== workspace.workspace?.id || (!!workspace.state && !current) || !!current?.hiddenCount || current?.state === 'departed' || current?.state === 'cancelled';
@@ -71,7 +73,11 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
       return;
     }
     const boundWorkspaceId = sourceWorkspace.current;
-    const expectedRevision = validRevision(openedRevisionRef.current);
+    const baseRevision = validRevision(openedRevisionRef.current);
+    const liveRevision = validRevision(workspace.workspace?.revision);
+    const expectedRevision = baseRevision !== undefined && selfUploadStepsRef.current > 0 && liveRevision === baseRevision + selfUploadStepsRef.current
+      ? liveRevision
+      : baseRevision;
     const command = { type: 'fulfillment.shipments.depart' as const, payload: { id: shipment.id, at: departureInstant, evidence: evidence.trim(), fileIds } };
     lock.current = true; setBusy(true); setFailure('');
     try {
@@ -98,7 +104,7 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
     <FormGrid>
       <Field label={uiText(timeLabel)} required><TextInput aria-label={uiText(timeLabel)} type="datetime-local" value={at} disabled={blocked} data-ai-guide="shipment-departure.time" data-ai-guide-label={uiText(timeLabel)} onChange={event => setAt(event.target.value)} /></Field>
       <Field label={uiText(evidenceLabel)} required full><TextArea aria-label={uiText(evidenceLabel)} value={evidence} disabled={blocked} data-ai-guide="shipment-departure.basis" data-ai-guide-label={uiText(evidenceLabel)} onChange={event => setEvidence(event.target.value)} /></Field>
-      <Field label={uiText(fileLabel)} full><div data-ai-guide="shipment-departure.evidence" data-ai-guide-label={uiText(fileLabel)}><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={invalidSource || !canDepart || busy || workspace.saving || hasPending} hint={fileHint} /></div></Field>
+      <Field label={uiText(fileLabel)} full><div data-ai-guide="shipment-departure.evidence" data-ai-guide-label={uiText(fileLabel)}><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} onFilesUploaded={count => { if (live.current && liveWorkspaceIdRef.current === sourceWorkspace.current && sourceShipmentIdRef.current === shipment.id && count > 0) selfUploadStepsRef.current += count; }} disabled={invalidSource || !canDepart || busy || workspace.saving || hasPending} hint={fileHint} /></div></Field>
     </FormGrid>
   </Dialog>{unsaved.dialog}</>;
 }

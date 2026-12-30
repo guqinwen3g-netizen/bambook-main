@@ -45,6 +45,8 @@ export interface SystemConfigRow {
 }
 
 export interface SetOptions {
+  /** 作用域，缺省 'global'（与 get/batchGet/listByGroup/invalidate 保持一致） */
+  scope?: string;
   /** 分组，仅当 create 时生效（已存在的保留原 group） */
   group?: ConfigGroup | (string & {});
   /** 展示标签，仅当 create 生效（已存在的保留原 label）*/
@@ -148,40 +150,51 @@ export function createSystemConfigService(prisma: PrismaClient) {
     }
   }
 
-  function rowToSystemConfigRow(r: any, decryptIfNeeded: boolean): SystemConfigRow {
+  function decodeSystemConfigRow(r: any, decryptIfNeeded: boolean): { row: SystemConfigRow; decryptFailed: boolean } {
     let value: unknown = r.value ?? null;
+    let decryptFailed = false;
     if (decryptIfNeeded && r.encrypted && value != null) {
       try {
         const decryptedStr = decryptValue(value);
         value = parseValueType(decryptedStr, r.valueType as ValueType);
       } catch (e: any) {
-        // 解密失败（可能换 key）：返回 undefined 并在服务 log 提示
+        // 解密失败（可能换 key）：不写入缓存，防止瞬态密钥错误在 TTL 内毒化后续读取
         value = null;
+        decryptFailed = true;
         console.error(`[SystemConfig] 解密失败 key=${r.key}: ${e?.message}`);
       }
     }
     if (!r.encrypted) value = parseValueType(value, r.valueType as ValueType);
     return {
-      id: r.id,
-      scope: r.scope,
-      key: r.key,
-      group: r.group,
-      label: r.label,
-      valueType: r.valueType as ValueType,
-      value,
-      encrypted: !!r.encrypted,
-      version: Number(r.version || 1),
-      description: r.description ?? null,
-      meta: r.meta ?? null,
-      updatedBy: r.updatedBy ?? null,
-      auditReason: r.auditReason ?? null,
-      createdAt: r.createdAt,
-      updatedAt: r.updatedAt ?? BigInt(0),
+      row: {
+        id: r.id,
+        scope: r.scope,
+        key: r.key,
+        group: r.group,
+        label: r.label,
+        valueType: r.valueType as ValueType,
+        value,
+        encrypted: !!r.encrypted,
+        version: Number(r.version || 1),
+        description: r.description ?? null,
+        meta: r.meta ?? null,
+        updatedBy: r.updatedBy ?? null,
+        auditReason: r.auditReason ?? null,
+        createdAt: r.createdAt,
+        updatedAt: r.updatedAt ?? BigInt(0),
+      },
+      decryptFailed,
     };
   }
 
+  function rowToSystemConfigRow(r: any, decryptIfNeeded: boolean): SystemConfigRow {
+    return decodeSystemConfigRow(r, decryptIfNeeded).row;
+  }
+
+  const normalizeScope = (raw?: string): string => raw?.trim() || 'global';
+
   async function get(key: string, opts?: { scope?: string; skipCache?: boolean }): Promise<{ value: unknown; row: SystemConfigRow } | null> {
-    const scope = opts?.scope || 'global';
+    const scope = normalizeScope(opts?.scope);
     const cacheKey = idOf(scope, key);
     if (!opts?.skipCache) {
       const hit = cache.get(cacheKey);
@@ -189,8 +202,10 @@ export function createSystemConfigService(prisma: PrismaClient) {
     }
     const r = await (prisma as any).systemConfig.findUnique({ where: { id: cacheKey } });
     if (!r) return null;
-    const row = rowToSystemConfigRow(r, true);
-    cache.set(cacheKey, { value: row.value, row, expiresAt: Date.now() + CACHE_TTL_MS });
+    const { row, decryptFailed } = decodeSystemConfigRow(r, true);
+    if (!decryptFailed) {
+      cache.set(cacheKey, { value: row.value, row, expiresAt: Date.now() + CACHE_TTL_MS });
+    }
     return { value: row.value, row };
   }
 
@@ -218,7 +233,7 @@ export function createSystemConfigService(prisma: PrismaClient) {
   }
 
   async function batchGet(keys: string[], opts?: { scope?: string }): Promise<Map<string, { value: unknown; row: SystemConfigRow }>> {
-    const scope = opts?.scope || 'global';
+    const scope = normalizeScope(opts?.scope);
     const results = new Map<string, { value: unknown; row: SystemConfigRow }>();
     const toFetch: string[] = [];
     for (const k of keys) {
@@ -232,9 +247,11 @@ export function createSystemConfigService(prisma: PrismaClient) {
         where: { scope, key: { in: toFetch } },
       }) || [];
       for (const r of rows) {
-        const row = rowToSystemConfigRow(r, true);
+        const { row, decryptFailed } = decodeSystemConfigRow(r, true);
         results.set(r.key, { value: row.value, row });
-        cache.set(idOf(scope, r.key), { value: row.value, row, expiresAt: Date.now() + CACHE_TTL_MS });
+        if (!decryptFailed) {
+          cache.set(idOf(scope, r.key), { value: row.value, row, expiresAt: Date.now() + CACHE_TTL_MS });
+        }
       }
     }
     return results;
@@ -245,7 +262,7 @@ export function createSystemConfigService(prisma: PrismaClient) {
     value: unknown,
     opts: SetOptions = {},
   ): Promise<{ row: SystemConfigRow; previousValue: unknown; versionChanged: boolean }> {
-    const scope = 'global';
+    const scope = normalizeScope(opts.scope);
     const id = idOf(scope, key);
     const existing = await (prisma as any).systemConfig.findUnique({ where: { id } });
 
@@ -265,8 +282,8 @@ export function createSystemConfigService(prisma: PrismaClient) {
     }
 
     const previousValue: unknown = existing ? (
-      existing.encrypted
-        ? '***MASKED***'       // 加密的 previous 不再在 History 里明文保留（用 masked，避免 key 泄露）
+      shouldEncrypt
+        ? '***MASKED***'       // 只要结果或原值加密，previousValue 一律脱敏，防止首次升级为加密配置时把原明文写入 History
         : parseValueType(existing.value, existing.valueType as ValueType)
     ) : null;
 
@@ -349,7 +366,7 @@ export function createSystemConfigService(prisma: PrismaClient) {
   }
 
   async function listByGroup(group?: string, opts?: { scope?: string; includeSensitiveMasked?: boolean }): Promise<SystemConfigRow[]> {
-    const scope = opts?.scope || 'global';
+    const scope = normalizeScope(opts?.scope);
     const where: any = { scope };
     if (group) where.group = group;
     const rows = await (prisma as any).systemConfig.findMany({ where, orderBy: [{ group: 'asc' }, { key: 'asc' }] }) || [];
@@ -366,7 +383,7 @@ export function createSystemConfigService(prisma: PrismaClient) {
 
   /** 主动失效（OPS Panel 编辑后已在 set 中处理；此方法给外部用）*/
   function invalidate(key?: string, scope: string = 'global') {
-    if (key) cache.delete(idOf(scope, key)); else cache.clear();
+    if (key) cache.delete(idOf(normalizeScope(scope), key)); else cache.clear();
   }
 
   /** 工具：当前是否具备加密密钥（生产启动自检可用）*/

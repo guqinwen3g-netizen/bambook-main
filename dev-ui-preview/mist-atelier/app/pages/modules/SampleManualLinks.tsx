@@ -17,7 +17,7 @@ const productKey=(category:string)=>(categories.find(([label])=>label===category
 const blank={value:'',label:'未关联'};
 const normalized=(name:string)=>name.trim().normalize('NFKC').replace(/\s+/g,' ').toLocaleLowerCase();
 
-export function manualLinkFields(state:MistState|null,canCustomer:boolean,canSupplier:boolean,sample?:FulfillmentSample,day:string=supplierBusinessDay(businessNow())):ModuleField[]{
+export function manualLinkFields(state:MistState|null,canCustomer:boolean,canSupplier:boolean,sample?:FulfillmentSample,day:string=supplierBusinessDay(businessNow()),manageableCustomerIds?:readonly string[]):ModuleField[]{
   const links=sample?.manualLinks,when=sample?[]:[{key:'source',values:['manual']}],fields:ModuleField[]=[];
   if(!sample){
     const archives=state?.fulfillment.samples.filter(s=>s.category==='面料'&&s.source.kind==='manual'&&!s.manualLinks?.archiveId)??[];
@@ -31,7 +31,7 @@ export function manualLinkFields(state:MistState|null,canCustomer:boolean,canSup
       when:sample?undefined:[...when,{key:'category',values:[label]},...(category==='fabric'?[{key:'archiveId',values:['']}]:[])],
       options:[blank,...products.map(p=>({value:p.id,label:p.sku+' · '+p.name,preserveLabel:true}))]});
   }
-  if(canCustomer)fields.push({key:'customerId',label:'关联客户',type:'select',when,options:[blank,...activeCustomers(state,links?.customerId).map(c=>({value:c.id,label:c.name,preserveLabel:true}))]});
+  if(canCustomer)fields.push({key:'customerId',label:'关联客户',type:'select',when,options:[blank,...activeCustomers(state,links?.customerId).filter(c=>!manageableCustomerIds||manageableCustomerIds.includes(c.id)||c.id===links?.customerId).map(c=>({value:c.id,label:c.name,preserveLabel:true}))]});
   if(canSupplier)fields.push({key:'supplierId',label:'关联供应商',type:'select',when,options:[blank,...(state?.market?.suppliers??[]).filter(s=>supplierStatusOn(s,day)==='active'||s.id===links?.supplierId).map(s=>({value:s.id,label:s.name,preserveLabel:true}))]});
   return fields;
 }

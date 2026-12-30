@@ -105,8 +105,35 @@ export function applyDevelopmentIncomingCommand(state:MistState,command:Developm
 
 /** Intent read set for optimistic merge; unrelated cases/factories remain independent. */
 export function developmentIncomingReadKeys(state:MistState,command:DevelopmentIncomingCommand):string[][]{
- const p=command.payload,base=[['k:devs','i:'+p.devId,'k:closure'],['k:devs','i:'+p.devId,'k:customerId'],['k:devs','i:'+p.devId,'k:values']];
- if(command.type==='development.incoming.dispatch'){const version=state.versions.find(v=>v.id===command.payload.taskVersionId);const sampleIds=new Set(command.payload.items.map(item=>item.sampleId));const moveKeys=(state.fulfillment?.sampleMovements||[]).filter(mv=>sampleIds.has(mv.sampleId)).map(mv=>['k:fulfillment','k:sampleMovements','i:'+mv.id]);return[...base,['k:devs','i:'+p.devId,'k:versionIds'],['k:versions','i:'+command.payload.taskVersionId],['k:market','k:relations'],...(version?[['k:market','k:suppliers','i:'+version.factoryId]]:[]),...command.payload.items.map(item=>['k:fulfillment','k:samples','i:'+item.sampleId]),...moveKeys];}
- if(command.type==='development.incoming.return')return[...base,...command.payload.items.flatMap(item=>{const loan=state.fulfillment.sampleMovements.find(move=>move.id===item.loanId);return[['k:fulfillment','k:sampleMovements','i:'+item.loanId],...(loan?[['k:fulfillment','k:samples','i:'+loan.sampleId]]:[])];})];
- return[...base,...command.payload.fileIds.map(id=>['k:files','i:'+id])];
+ const rawPayload=(command as {payload?:unknown})?.payload;
+ if(!rawPayload||typeof rawPayload!=='object'||Array.isArray(rawPayload))return[['k:devs']];
+ const p=rawPayload as Record<string,unknown>;
+ const devId=typeof p.devId==='string'&&p.devId?p.devId:'';
+ if(!devId)return[['k:devs']];
+ const base=[['k:devs','i:'+devId,'k:closure'],['k:devs','i:'+devId,'k:customerId'],['k:devs','i:'+devId,'k:values']];
+ if(command.type==='development.incoming.dispatch'){
+  const taskVersionId=typeof p.taskVersionId==='string'&&p.taskVersionId?p.taskVersionId:'';
+  const version=taskVersionId?state.versions.find(v=>v.id===taskVersionId):undefined;
+  const items=Array.isArray(p.items)?p.items.filter((x):x is {sampleId:string}=>Boolean(x&&typeof x==='object'&&typeof (x as {sampleId?:unknown}).sampleId==='string'&&Boolean((x as {sampleId:string}).sampleId))):[];
+  const sampleIds=new Set(items.map(item=>item.sampleId));
+  const moveKeys=(state.fulfillment?.sampleMovements||[]).filter(mv=>sampleIds.has(mv.sampleId)).map(mv=>['k:fulfillment','k:sampleMovements','i:'+mv.id]);
+  return[
+   ...base,
+   ['k:devs','i:'+devId,'k:versionIds'],
+   ['k:devs','i:'+devId,'k:billing'],
+   ...(taskVersionId?[['k:versions','i:'+taskVersionId]]:[['k:versions']]),
+   ...(version?.roundId?[['k:rounds','i:'+version.roundId]]:[['k:rounds']]),
+   ['k:market','k:relations'],
+   ...(version?.factoryId?[['k:market','k:suppliers','i:'+version.factoryId]]:[]),
+   ...(moveKeys.length?moveKeys:[['k:fulfillment','k:sampleMovements']]),
+   ...items.map(item=>['k:fulfillment','k:samples','i:'+item.sampleId]),
+  ];
+ }
+ if(command.type==='development.incoming.return'){
+  const items=Array.isArray(p.items)?p.items.filter((x):x is {loanId:string}=>Boolean(x&&typeof x==='object'&&typeof (x as {loanId?:unknown}).loanId==='string'&&Boolean((x as {loanId:string}).loanId))):[];
+  if(!items.length)return[...base,['k:fulfillment','k:sampleMovements'],['k:fulfillment','k:samples']];
+  return[...base,...items.flatMap(item=>{const loan=state.fulfillment?.sampleMovements?.find(move=>move.id===item.loanId);return[['k:fulfillment','k:sampleMovements','i:'+item.loanId],...(loan?[['k:fulfillment','k:samples','i:'+loan.sampleId]]:[['k:fulfillment','k:samples']])];})];
+ }
+ const fids=Array.isArray(p.fileIds)?p.fileIds.filter((id):id is string=>typeof id==='string'&&Boolean(id)):[];
+ return[...base,['k:fulfillment','k:samples'],['k:fulfillment','k:sampleMovements'],...fids.map(id=>['k:files','i:'+id])];
 }

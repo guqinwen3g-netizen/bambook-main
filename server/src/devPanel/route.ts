@@ -45,9 +45,9 @@ export function createDevPanelRouter(options: { prisma: PrismaClient }) {
   const { prisma } = options;
   const auth = createAuthService();
 
-  // 护栏：非开发面板启用态一律 404
-  router.use((_req: Request, res: Response, next: () => void) => {
-    if (!isDevPanelEnabled()) {
+  // 护栏：非开发面板启用态或非本机回环调用一律 404
+  router.use((req: Request, res: Response, next: () => void) => {
+    if (!isDevPanelEnabled() || !isScenarioLoopbackCaller(req.socket?.remoteAddress)) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND' });
     }
     next();
@@ -170,7 +170,7 @@ export function createDevPanelRouter(options: { prisma: PrismaClient }) {
       const userId = String(req.params.id || '');
       if (!userId) return res.status(400).json({ ok: false, error: 'MISSING_ID' });
       const user = await loadUserWithRoles(prisma, userId);
-      if (!user) return res.status(404).json({ ok: false, error: 'USER_NOT_FOUND' });
+      if (!user || (user as any).deletedAt != null) return res.status(404).json({ ok: false, error: 'USER_NOT_FOUND' });
       if (user.status !== 'active') {
         return res.status(403).json({ ok: false, error: 'USER_INACTIVE', message: `账号状态为 ${user.status}，无法登录` });
       }

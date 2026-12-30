@@ -492,15 +492,18 @@ export function QuotationCostingPage() {
       setInitialSnapshot(costingSnapshot(nextDraft, historyReference, applyPrice));
     }
   }, [supplierHidden, input, initialSnapshot, currentSnapshot, historyReference, applyPrice, setInput, setInitialSnapshot]);
-  const dirty = isEditing && !w.pending && !w.pendingCreate && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
-  const dirtyRef = React.useRef(dirty);
+  const draftDirty = isEditing && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
+  const dirty = !w.pending && !w.pendingCreate && draftDirty;
+  const dirtyRef = React.useRef(draftDirty);
+  const selfUploadStepsRef = React.useRef(0);
+  const preUploadRevisionRef = React.useRef<number | undefined>(undefined);
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
   React.useLayoutEffect(() => {
-    dirtyRef.current = dirty;
+    dirtyRef.current = draftDirty;
     if (prevKeyRef.current !== key) {
       prevKeyRef.current = key;
       activeKey.current = key;
@@ -509,8 +512,10 @@ export function QuotationCostingPage() {
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
       renderedRevisionRef.current = renderedRevision;
-      lockedRevisionRef.current = dirty ? renderedRevision : undefined;
-      wasDirtyRef.current = dirty;
+      lockedRevisionRef.current = draftDirty ? renderedRevision : undefined;
+      selfUploadStepsRef.current = 0;
+      preUploadRevisionRef.current = undefined;
+      wasDirtyRef.current = draftDirty;
       lock.current = false;
       lockOwner.current = null;
       setBusy(false);
@@ -524,8 +529,10 @@ export function QuotationCostingPage() {
       if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
         consumedRevisionRef.current = undefined;
       }
-      lockedRevisionRef.current = dirty ? resolveRevision(renderedRevision) : undefined;
-      wasDirtyRef.current = dirty;
+      lockedRevisionRef.current = draftDirty ? resolveRevision(renderedRevision) : undefined;
+      selfUploadStepsRef.current = 0;
+      preUploadRevisionRef.current = undefined;
+      wasDirtyRef.current = draftDirty;
       lock.current = false;
       lockOwner.current = null;
       setBusy(false);
@@ -536,13 +543,16 @@ export function QuotationCostingPage() {
     if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
       consumedRevisionRef.current = undefined;
     }
-    if (dirty && !wasDirtyRef.current) {
+    if (draftDirty && !wasDirtyRef.current) {
       lockedRevisionRef.current = resolveRevision(renderedRevision);
-    } else if (!dirty && wasDirtyRef.current) {
+      selfUploadStepsRef.current = 0;
+    } else if (!draftDirty && wasDirtyRef.current) {
       lockedRevisionRef.current = undefined;
+      selfUploadStepsRef.current = 0;
+      preUploadRevisionRef.current = undefined;
     }
-    wasDirtyRef.current = dirty;
-  }, [key, renderedRevision, dirty, scope.version, unsaved.restore]);
+    wasDirtyRef.current = draftDirty;
+  }, [key, renderedRevision, draftDirty, scope.version, unsaved.restore]);
   let calculation: ReturnType<typeof calculateQuoteCosting> | null = null,
     problem = "";
   try {
@@ -604,7 +614,11 @@ export function QuotationCostingPage() {
     const boundScopeEpoch = scopeEpochRef.current;
     const token = Symbol();
     const released = dirtyRef.current;
-    const expectedRevision = released ? lockedRevisionRef.current : resolveRevision(renderedRevisionRef.current);
+    const liveRev = resolveRevision(renderedRevisionRef.current);
+    const baseLocked = lockedRevisionRef.current;
+    const expectedRevision = released
+      ? (baseLocked !== undefined && selfUploadStepsRef.current > 0 && liveRev === baseLocked + selfUploadStepsRef.current ? liveRev : baseLocked)
+      : liveRev;
     const isActive = () =>
       lockOwner.current === token &&
       scope.isCurrent() &&
@@ -639,6 +653,8 @@ export function QuotationCostingPage() {
         throw Error("回执缺少准确核算快照，请核对原请求");
       if (isActive()) {
         lockedRevisionRef.current = undefined;
+        selfUploadStepsRef.current = 0;
+        preUploadRevisionRef.current = undefined;
         wasDirtyRef.current = false;
         setEditing(false);
         setInitialSnapshot(null);
@@ -663,7 +679,8 @@ export function QuotationCostingPage() {
     const startedKey = key;
     const boundScopeEpoch = scopeEpochRef.current;
     const token = Symbol();
-    const released = dirtyRef.current;
+    const wasUpload = w.pending?.kind === "upload";
+    const released = !wasUpload && dirtyRef.current;
     const isActive = () =>
       lockOwner.current === token &&
       scope.isCurrent() &&
@@ -674,11 +691,37 @@ export function QuotationCostingPage() {
     setBusy(true);
     setFailure("");
     if (released) unsaved.release();
-    const pendingExpectedRevision = validRevision(w.pending?.expectedRevision) ?? (released ? lockedRevisionRef.current : undefined);
+    const pendingExpectedRevision =
+      validRevision(w.pending?.expectedRevision) ??
+      (wasUpload ? preUploadRevisionRef.current : undefined) ??
+      (dirtyRef.current ? lockedRevisionRef.current : undefined);
     try {
       const r = await w.recover();
       if (r) recordReceipt(pendingExpectedRevision, r, startedKey, boundScopeEpoch);
       if (!r) throw Error("原请求仍待核对，请稍后重试");
+      if (wasUpload) {
+        if (isActive()) {
+          if (!wasDirtyRef.current && lockedRevisionRef.current === undefined) {
+            wasDirtyRef.current = true;
+            lockedRevisionRef.current = preUploadRevisionRef.current ?? pendingExpectedRevision;
+          }
+          preUploadRevisionRef.current = undefined;
+          selfUploadStepsRef.current += 1;
+          const recoveredFileId =
+            typeof (r.result as { fileId?: unknown; id?: unknown } | undefined)?.fileId === "string"
+              ? (r.result as { fileId: string }).fileId
+              : typeof (r.result as { id?: unknown } | undefined)?.id === "string"
+                ? (r.result as { id: string }).id
+                : "";
+          if (recoveredFileId) {
+            setInput((prev) => ({
+              ...prev,
+              fileIds: [...new Set([...prev.fileIds, recoveredFileId])],
+            }));
+          }
+        }
+        return;
+      }
       if (
         !r.result.snapshotId ||
         r.result.id !== q?.id ||
@@ -687,6 +730,8 @@ export function QuotationCostingPage() {
         throw Error("原请求回执不属于当前报价条目，请返回原业务核对");
       if (isActive()) {
         lockedRevisionRef.current = undefined;
+        selfUploadStepsRef.current = 0;
+        preUploadRevisionRef.current = undefined;
         wasDirtyRef.current = false;
         setEditing(false);
         setInitialSnapshot(null);
@@ -922,7 +967,24 @@ export function QuotationCostingPage() {
                       <DraftFiles
                         ids={input.fileIds}
                         disabled={busy || w.saving || w.loading || !!w.pending || !!w.pendingCreate || !can || frozen || !!w.error}
-                        onBusyChange={setUploading}
+                        onFilesUploaded={count => {
+                          if (mountedRef.current && activeKey.current === key && count > 0) {
+                            if (!wasDirtyRef.current) {
+                              wasDirtyRef.current = true;
+                              const liveAfter = resolveRevision(renderedRevisionRef.current);
+                              lockedRevisionRef.current = preUploadRevisionRef.current
+                                ?? (liveAfter !== undefined && liveAfter >= count ? liveAfter - count : liveAfter);
+                            }
+                            preUploadRevisionRef.current = undefined;
+                            selfUploadStepsRef.current += count;
+                          }
+                        }}
+                        onBusyChange={nextBusy => {
+                          if (nextBusy && !wasDirtyRef.current && lockedRevisionRef.current === undefined) {
+                            preUploadRevisionRef.current = resolveRevision(renderedRevisionRef.current);
+                          }
+                          setUploading(nextBusy);
+                        }}
                         onChange={(ids) => patch("fileIds", ids)}
                       />
                     </div>

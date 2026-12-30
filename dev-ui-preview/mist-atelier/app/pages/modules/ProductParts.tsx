@@ -254,6 +254,15 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     setEditing(null);
     setViewingTerms(null);
   }, [product.id, scopeKey]);
+  const liveRevisionRef = React.useRef(w.workspace?.revision);
+  liveRevisionRef.current = w.workspace?.revision;
+  const advanceUploadLock = (baseSnap: LockSnapshot, selfUploaded: number): LockSnapshot => {
+    if (baseSnap.expectedRevision === undefined || selfUploaded <= 0) return baseSnap;
+    const liveRev = revLock.resolveRevision(liveRevisionRef.current);
+    return liveRev === baseSnap.expectedRevision + selfUploaded
+      ? { ...baseSnap, expectedRevision: liveRev }
+      : baseSnap;
+  };
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const receipt = snap.expectedRevision !== undefined
@@ -273,7 +282,9 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
   const purchases = (w.state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && Boolean(p.supplierId) && (sources.some(s => !s.supplierMasked && Boolean(s.supplierId) && s.supplierId === p.supplierId) || (!product.supplierMasked && Boolean(product.supplierId) && p.supplierId === product.supplierId)) && product.sku && (p.description || '').toLowerCase().includes(product.sku.toLowerCase()));
   const spec = (src?: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => {
     const snap = revLock.capture();
+    let selfUploaded = 0;
     return { title: src ? `更新 ${name(src.supplierId)} 报价` : '添加供应来源', submitLabel: '保存',
+      onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; },
       initialValues: { supplierId: src?.supplierId || '', supplierCode: src?.supplierCode || '', price: src?.price || '', currency: src?.currency || product.currency, moq: src?.moq || '', leadDays: src?.leadDays || '', note: '',quoteDate:src?.quoteTerms?.date||'',priceUnit:src?.quoteTerms?.unit||product.unit,moqUnit:src?.quoteTerms?.moqUnit||product.unit,conditions:src?.quoteTerms?.conditions||'',quoteFiles:(src?.quoteTerms?.fileIds||[]).join(',') },
       fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => !productionSupplierUnavailableReason(s, today) || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))] },
         { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':ui`报价（每${uiUnit(product.unit)}）`, type: 'number', required: true, min: 0.01, step: '0.01' }, { key: 'currency', label: '币种', required: true },
@@ -284,7 +295,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
         ]:[]),{ key: 'note', label: '说明', type: 'textarea' }],
       submit: v => {
         if (!canQuoteRef.current) throw new Error('没有维护供应来源报价的权限');
-        return runWithLock({ type: 'market.product.source.save', payload: { ...(isTrim?{quoteTerms:{date:String(v.quoteDate||''),unit:String(v.priceUnit||''),moqUnit:String(v.moqUnit||''),conditions:String(v.conditions||''),fileIds:moduleFileIds(v.quoteFiles)}}:{}), productId: product.id, supplierId: String(v.supplierId ?? ''), supplierCode: String(v.supplierCode ?? ''), price: String(v.price ?? ''), currency: String(v.currency ?? ''), moq: String(v.moq ?? ''), leadDays: Number(v.leadDays) || 0, note: String(v.note ?? '') } }, snap);
+        return runWithLock({ type: 'market.product.source.save', payload: { ...(isTrim?{quoteTerms:{date:String(v.quoteDate||''),unit:String(v.priceUnit||''),moqUnit:String(v.moqUnit||''),conditions:String(v.conditions||''),fileIds:moduleFileIds(v.quoteFiles)}}:{}), productId: product.id, supplierId: String(v.supplierId ?? ''), supplierCode: String(v.supplierCode ?? ''), price: String(v.price ?? ''), currency: String(v.currency ?? ''), moq: String(v.moq ?? ''), leadDays: Number(v.leadDays) || 0, note: String(v.note ?? '') } }, advanceUploadLock(snap, selfUploaded));
       } };
   };
   const removeSpec = (src: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => {

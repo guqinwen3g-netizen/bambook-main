@@ -119,16 +119,24 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   };
   const captureRun = () => {
     const capturedRevision = computeLiveRevision();
+    let selfUploadedSteps = 0;
     const capturedEpoch = scopeEpochRef.current;
     const capturedScope = activeScopeRef.current;
     const isCurrent = () => mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
+    const noteSelfUpload = (addedCount: number) => {
+      if (isCurrent() && addedCount > 0) selfUploadedSteps += addedCount;
+    };
     const exec = async (command: MistCommand) => {
       if (!isCurrent()) throw new Error('页面上下文已变更，请重新打开操作');
-      const result = await (capturedRevision !== undefined ? run(command, { expectedRevision: capturedRevision }) : run(command));
-      if (isCurrent()) noteReceiptRevision(result, capturedRevision);
+      const currentLive = computeLiveRevision();
+      const usedRevision = capturedRevision !== undefined && selfUploadedSteps > 0 && currentLive === capturedRevision + selfUploadedSteps
+        ? currentLive
+        : capturedRevision;
+      const result = await (usedRevision !== undefined ? run(command, { expectedRevision: usedRevision }) : run(command));
+      if (isCurrent()) noteReceiptRevision(result, usedRevision);
       return result;
     };
-    return Object.assign(exec, { isCurrent });
+    return Object.assign(exec, { isCurrent, noteSelfUpload });
   };
   const [picked, setPicked] = React.useState<string | null>(selectedId||null), [drawer, setDrawer] = React.useState(!!selectedId);
   React.useLayoutEffect(() => {
@@ -272,7 +280,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const quoteSpec = (r: MistRfq): ModuleEditorSpec => {
     const runLocked = captureRun();
     return {
-    title: '登记报价', submitLabel: '登记报价', description: ui`${r.code} · ${r.description} ${r.quantity} ${uiUnit(r.unit)}，需求交期 ${r.due}`, preserveDescription: true,
+    title: '登记报价', submitLabel: '登记报价', onFilesUploaded: runLocked.noteSelfUpload, description: ui`${r.code} · ${r.description} ${r.quantity} ${uiUnit(r.unit)}，需求交期 ${r.due}`, preserveDescription: true,
     sections: [{id:'quote',label:'报价',fields:['supplierId','price','currency','moq']},{id:'delivery',label:'交付约定',fields:['promisedDue','terms','validUntil','note','files']}],
     fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('price', uiUnit(r.unit) ? `单价（每${uiUnit(r.unit)}）` : '单价', 'number'), choiceField('currency', '报价币种', CURRENCIES, true, true), field('moq', uiUnit(r.unit) ? ui`MOQ（${uiUnit(r.unit)}）` : 'MOQ', 'number', false), field('promisedDue', '承诺交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('validUntil', '报价有效期', 'date'), field('note', '备注', 'textarea', false),field('files','报价原件','files',false)],
     initialValues: { supplierId: '', price: '', currency: r.currency, moq: '', promisedDue: r.due, terms: '', validUntil: '', note: '', files: '' },
@@ -280,7 +288,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   };
   const declineSpec = (r: MistRfq): ModuleEditorSpec => {
     const runLocked = captureRun();
-    return { title: '登记谢绝报价', submitLabel: '登记谢绝', fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('declineReason', '谢绝原因', 'textarea'),field('files','谢绝依据原件','files',false)], initialValues: { supplierId: '', declineReason: '', files:'' },
+    return { title: '登记谢绝报价', submitLabel: '登记谢绝', onFilesUploaded: runLocked.noteSelfUpload, fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('declineReason', '谢绝原因', 'textarea'),field('files','谢绝依据原件','files',false)], initialValues: { supplierId: '', declineReason: '', files:'' },
     submit: v => runLocked({ type: 'rfq.quote', payload: { id: r.id, supplierId: text(v, 'supplierId'), declined: true, declineReason: text(v, 'declineReason'), ...(moduleFileIds(v.files).length?{fileIds:moduleFileIds(v.files)}:{}) } }) };
   };
   const inviteSpec = (r: MistRfq): ModuleEditorSpec => {

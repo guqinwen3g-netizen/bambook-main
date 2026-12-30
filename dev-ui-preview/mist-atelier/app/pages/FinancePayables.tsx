@@ -188,6 +188,7 @@ export function FinancePayables() {
   const busy = inFlight || loading || hasPending;
   const actionKey=`${session.sessionKey??session.user?.id??''}:${workspace?.id??''}:${route.id??''}`,actionScope=React.useRef(actionKey),scopeEpochRef=React.useRef(0),execLockRef=React.useRef(false),mounted=React.useRef(true);
   const dialogRevisions = React.useRef<Record<string, number | undefined>>({});
+  const dialogUploadSteps = React.useRef<Record<string, number>>({});
   const propRevision = validRevision(workspace?.revision);
   const lastPropRevisionRef = React.useRef<{ scope: string; rev: number | undefined }>({ scope: actionKey, rev: propRevision });
   const liveRevisionRef = React.useRef<number | undefined>(propRevision);
@@ -196,6 +197,7 @@ export function FinancePayables() {
     scopeEpochRef.current += 1;
     execLockRef.current = false;
     dialogRevisions.current = {};
+    dialogUploadSteps.current = {};
   }
   if (lastPropRevisionRef.current.scope !== actionKey) {
     lastPropRevisionRef.current = { scope: actionKey, rev: propRevision };
@@ -208,8 +210,13 @@ export function FinancePayables() {
       liveRevisionRef.current = propRevision;
     }
   }
-  const captureRevision = (key: string) => { dialogRevisions.current[key] = liveRevisionRef.current; };
-  const clearRevision = (key: string) => { delete dialogRevisions.current[key]; };
+  const captureRevision = (key: string) => { dialogRevisions.current[key] = liveRevisionRef.current; delete dialogUploadSteps.current[key]; };
+  const clearRevision = (key: string) => { delete dialogRevisions.current[key]; delete dialogUploadSteps.current[key]; };
+  const noteDialogUpload = (key: string, addedCount: number) => {
+    if (addedCount > 0 && Object.prototype.hasOwnProperty.call(dialogRevisions.current, key)) {
+      dialogUploadSteps.current[key] = (dialogUploadSteps.current[key] || 0) + addedCount;
+    }
+  };
   const advanceRevision = (receiptRev: number | undefined, revisionKey?: string) => {
     if (receiptRev === undefined) return;
     if (liveRevisionRef.current === undefined || receiptRev > liveRevisionRef.current) {
@@ -219,13 +226,14 @@ export function FinancePayables() {
       const currentDialogRev = dialogRevisions.current[revisionKey];
       if (currentDialogRev === undefined || receiptRev > currentDialogRev) {
         dialogRevisions.current[revisionKey] = receiptRev;
+        delete dialogUploadSteps.current[revisionKey];
       }
     }
   };
   const unresolved=React.useRef<{epoch:number;scope:string;requestId:string;workspaceId:string;actorId:string;revisionKey?:string;expectedRevision?:number;done:(result:Record<string,unknown>)=>void}|null>(null);
   const billFailureRef=React.useRef<HTMLDivElement>(null);
   React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
-  React.useEffect(()=>{dialogRevisions.current={};execLockRef.current=false;setWorking(false);setBillUploading(false);setPayUploading(false);setPreUploading(false);setRecovering(false);setFailure('');setQuery('');setBillDraft(null);setBillInitialSnapshot(null);setPayDraft(null);setPayInitialSnapshot(null);setReasonDraft(null);setPlanDraft(null);setPreDraft(null);setPreInitialSnapshot(null);setSettleOpen(false);setResubmitSettlement(null);setConfirmId('');setUnlinkPlanId('');setLinkId('');setDeductId('');setMoveDraft(null);setAdvanceId('');setBackfillId('');setPlanLinkId('');setInvoiceTypeId('');setDisposalDraft(null);},[actionKey]);
+  React.useEffect(()=>{dialogRevisions.current={};dialogUploadSteps.current={};execLockRef.current=false;setWorking(false);setBillUploading(false);setPayUploading(false);setPreUploading(false);setRecovering(false);setFailure('');setQuery('');setBillDraft(null);setBillInitialSnapshot(null);setPayDraft(null);setPayInitialSnapshot(null);setReasonDraft(null);setPlanDraft(null);setPreDraft(null);setPreInitialSnapshot(null);setSettleOpen(false);setResubmitSettlement(null);setConfirmId('');setUnlinkPlanId('');setLinkId('');setDeductId('');setMoveDraft(null);setAdvanceId('');setBackfillId('');setPlanLinkId('');setInvoiceTypeId('');setDisposalDraft(null);},[actionKey]);
   const settlementPurchaseId = state?.fulfillment?.purchases?.find(purchase => purchase.id === route.id)?.id;
   React.useEffect(() => {
     if (!settlementPurchaseId) return;
@@ -406,9 +414,13 @@ export function FinancePayables() {
     if (busy) { onError?.(); return; }
     execLockRef.current = true; setWorking(true); setFailure('');
     const scope=actionScope.current,capturedEpoch=scopeEpochRef.current,available=()=>mounted.current&&scopeEpochRef.current===capturedEpoch;
-    const expectedRevision = revisionKey && Object.prototype.hasOwnProperty.call(dialogRevisions.current, revisionKey)
+    const baseDialogRevision = revisionKey && Object.prototype.hasOwnProperty.call(dialogRevisions.current, revisionKey)
       ? dialogRevisions.current[revisionKey]
       : liveRevisionRef.current;
+    const uploadedSteps = revisionKey ? (dialogUploadSteps.current[revisionKey] || 0) : 0;
+    const expectedRevision = baseDialogRevision !== undefined && uploadedSteps > 0 && liveRevisionRef.current === baseDialogRevision + uploadedSteps
+      ? liveRevisionRef.current
+      : baseDialogRevision;
     const runOpts: { signature?: { svg: string }; expectedRevision?: number } = {};
     if (signature) runOpts.signature = signature;
     if (expectedRevision !== undefined) runOpts.expectedRevision = expectedRevision;
@@ -954,7 +966,7 @@ export function FinancePayables() {
         </FormGrid>
         <Field label={uiText("到期日依据")} required><TextInput aria-label={uiText("到期日依据")} disabled={busy} value={billDraft.dueBasis} onChange={e => setBillDraft({ ...billDraft, dueBasis: e.target.value })} /></Field>
         <Field label={uiText("备注")}><TextArea aria-label={uiText("备注")} disabled={busy} rows={2} value={billDraft.note} onChange={e => setBillDraft({ ...billDraft, note: e.target.value })} /></Field>
-        <Field label={uiText("发票附件")}><DraftFiles ids={billDraft.fileIds || []} onChange={fileIds => setBillDraft({ ...billDraft, fileIds })} onBusyChange={setBillUploading} disabled={busy} hint={uiText("上传供应商发票扫描件或电子发票")} /></Field>
+        <Field label={uiText("发票附件")}><DraftFiles ids={billDraft.fileIds || []} onChange={fileIds => setBillDraft({ ...billDraft, fileIds })} onBusyChange={setBillUploading} onFilesUploaded={count => noteDialogUpload('bill', count)} disabled={busy} hint={uiText("上传供应商发票扫描件或电子发票")} /></Field>
         </fieldset>
       </div>}
     </Dialog>
@@ -1000,7 +1012,7 @@ export function FinancePayables() {
         {payRequest?.purpose === 'settlement' && <Banner title={uiText("按结算先付（发票未到）")}>{payRequest.settlementCode} · {payRequest.purchaseCode}{uiText(" · 登记后记为已付未收票，不分配到票据；票到后按结算登记，自动抵到票据。")}</Banner>}
         {payRequest?.purpose === 'prepayment' && <Banner title={uiText("合同预付款")}>{payRequest.purchaseCode}{uiText(" · 登记后挂在合同上，等结算确认后抵扣，不分配到票据。")}</Banner>}
         <Field label={uiText(payDraft.mode === 'request' ? '付款依据' : '备注')} required={payDraft.mode === 'request'}><TextArea aria-label={uiText(payDraft.mode === 'request' ? '付款依据' : '付款备注')} disabled={busy} rows={2} value={payDraft.note} onChange={e => setPayDraft({ ...payDraft, note: e.target.value })} /></Field>
-        {payDraft.mode !== 'allocate' && <Field label={uiText(payDraft.mode === 'request' ? '申请附件' : '付款凭证')}><DraftFiles ids={payDraft.fileIds || []} onChange={fileIds => setPayDraft({ ...payDraft, fileIds })} onBusyChange={setPayUploading} disabled={busy} hint={uiText(payDraft.mode === 'request' ? '上传对账单、催款函等付款依据' : '上传银行回单')} /></Field>}
+        {payDraft.mode !== 'allocate' && <Field label={uiText(payDraft.mode === 'request' ? '申请附件' : '付款凭证')}><DraftFiles ids={payDraft.fileIds || []} onChange={fileIds => setPayDraft({ ...payDraft, fileIds })} onBusyChange={setPayUploading} onFilesUploaded={count => noteDialogUpload('pay', count)} disabled={busy} hint={uiText(payDraft.mode === 'request' ? '上传对账单、催款函等付款依据' : '上传银行回单')} /></Field>}
         </fieldset>
       </div>}
     </Dialog>
@@ -1032,13 +1044,13 @@ export function FinancePayables() {
         <fieldset className="mist-form-lock mist-col" disabled={busy}>
         <Field label={uiText("申请金额")} required><TextInput aria-label={uiText("申请金额")} disabled={busy} type="number" min="0.01" step="0.01" value={preDraft.amount} onChange={e => setPreDraft({ ...preDraft, amount: e.target.value })} /></Field>
         <Field label={uiText("付款依据")} required><TextArea aria-label={uiText("付款依据")} disabled={busy} rows={3} value={preDraft.reason} onChange={e => setPreDraft({ ...preDraft, reason: e.target.value })} /></Field>
-        <Field label={uiText("申请附件")}><DraftFiles ids={preDraft.fileIds || []} onChange={fileIds => setPreDraft({ ...preDraft, fileIds })} onBusyChange={setPreUploading} disabled={busy} hint={uiText("上传回签合同等付款依据")} /></Field>
+        <Field label={uiText("申请附件")}><DraftFiles ids={preDraft.fileIds || []} onChange={fileIds => setPreDraft({ ...preDraft, fileIds })} onBusyChange={setPreUploading} onFilesUploaded={count => noteDialogUpload('pre', count)} disabled={busy} hint={uiText("上传回签合同等付款依据")} /></Field>
         </fieldset>
       </div>}
     </Dialog>
 
     <SettlementSubmitDialog open={settleOpen} state={state} initialPurchaseId={settlementPurchaseId} initialSettlement={resubmitSettlement} busy={busy} inFlight={inFlight} canSettle={canSettle} failure={settleOpen ? failure : ''} failureIsServer={failureIsServer} onClose={() => { clearRevision('settle'); setSettleOpen(false); setResubmitSettlement(null); setFailure(''); if (settlementPurchaseId) go('payment-vouchers', undefined, { section: 'payables' }); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'settle')} onDone={id => { clearRevision('settle'); setSettleOpen(false); setResubmitSettlement(null); setView('settlements'); open(id); toast('结算已提交，等待财务复核'); }} />
-    <SettlementConfirmDialog settlement={confirmId ? settlementById.get(confirmId) : undefined} busy={busy} inFlight={inFlight} canConfirm={canConfirm} failure={confirmId ? failure : ''} failureIsServer={failureIsServer} onClose={() => { clearRevision('confirm'); setConfirmId(''); setFailure(''); }} execute={(command, done, signature) => void execute(command, done, signature, undefined, 'confirm')} onDone={() => { clearRevision('confirm'); setConfirmId(''); toast('结算已确认'); }} />
+    <SettlementConfirmDialog settlement={confirmId ? settlementById.get(confirmId) : undefined} busy={busy} inFlight={inFlight} canConfirm={canConfirm} failure={confirmId ? failure : ''} failureIsServer={failureIsServer} onClose={() => { clearRevision('confirm'); setConfirmId(''); setFailure(''); }} execute={(command, done, signature) => void execute(command, done, signature, undefined, 'confirm')} onDone={() => { clearRevision('confirm'); setConfirmId(''); toast('结算已确认'); }} onFilesUploaded={count => noteDialogUpload('confirm', count)} />
     {linkId && state && billById.get(linkId) && <BillLinkDialog bill={billById.get(linkId)!} state={state} busy={busy} inFlight={inFlight} allowed={canBill} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('link'); setLinkId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'link')} onDone={() => { clearRevision('link'); setLinkId(''); toast('已关联结算'); }} />}
     {deductId && state && billById.get(deductId) && <DeductionDialog bill={billById.get(deductId)!} state={state} busy={busy} inFlight={inFlight} allowed={canAllocate} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('deduct'); setDeductId(''); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'deduct')} onDone={() => { clearRevision('deduct'); setDeductId(''); toast('索赔扣款已登记'); }} />}
     {moveDraft && state && <PrepaymentMoveDialog kind={moveDraft.kind} purchaseId={moveDraft.purchaseId} state={state} busy={busy} inFlight={inFlight} allowed={moveDraft.kind === 'refund' ? canPay && canConfirm : canConfirm} failure={failure} failureIsServer={failureIsServer} onClose={() => { clearRevision('move'); setMoveDraft(null); setFailure(''); }} execute={(command, done) => void execute(command, done, undefined, undefined, 'move')} onDone={() => { clearRevision('move'); const k = moveDraft.kind; setMoveDraft(null); toast(k === 'refund' ? '剩余预付退款已登记' : '剩余预付已转抵'); }} />}

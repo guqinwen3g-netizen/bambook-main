@@ -408,7 +408,7 @@ export function ProcurementPage() {
   const canProduction = canOpenView(AppView.ProductionBoard), canQc = canOpenView(AppView.QcWorkbench), canShipments = canOpenView(AppView.Shipments), canSuppliers = canOpenView(AppView.Suppliers), canInventory = canOpenView(AppView.Inventory), canOrders = canOpenView(AppView.Orders);
   const locked = !state || saving || !!pending || !!pendingCreate;
   const dialogApproval = dialog?.approvalFor ? all.find(p=>p.id===dialog.approvalFor) : undefined;
-  const canDialog = dialog?.approvalFor ? canApprove && !!dialogApproval && dialogApproval.state==='pending' && dialogApproval.reviewerIds.includes(me) : can;
+  const canDialog = dialog?.approvalFor ? canApprove && !!dialogApproval && dialogApproval.state==='pending' && (dialogApproval.reviewerIds || []).includes(me) : can;
   React.useEffect(()=>{if(saving||settleWorking||busyRef.current)return;if(!can){editor.open(null);setBatchOpen(false);}if(!canSettle){settleLockRef.current=null;setSettlePurchaseId(null);setSettleFailure('');}if(dialog&&!canDialog)setDialog(null);},[saving,settleWorking,can,canSettle,canDialog,dialog]);
   // ord12：从辅料档案「采购下单」进入时，按档案预填辅料采购（来源订单条目由采购选择）。
   const trimId = route.section?.startsWith('trim:') ? route.section.slice(5) : '', trimOpened = React.useRef('');
@@ -436,6 +436,13 @@ export function ProcurementPage() {
     setFailure('');
     editor.open(null);
   });
+  const advanceUploadLock = (baseSnap: LockSnapshot, selfUploaded: number): LockSnapshot => {
+    if (baseSnap.expectedRevision === undefined || selfUploaded <= 0) return baseSnap;
+    const liveRev = revLock.resolveRevision(validRevision(liveSource.current.revision));
+    return liveRev === baseSnap.expectedRevision + selfUploaded
+      ? { ...baseSnap, expectedRevision: liveRev }
+      : baseSnap;
+  };
   const runWithLock = async (command: MistCommand, snap: LockSnapshot, options?: Parameters<typeof run>[1]) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     const baseOptions = stripExpectedRevision(options);
@@ -661,11 +668,13 @@ export function ProcurementPage() {
   };
   const sendSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
-    return { title: '登记批准合同线下发出', submitLabel: '登记发出', fields: [field('at', '实际发出时间', 'datetime-local'), field('evidence', '发出方式与依据', 'textarea'), field('files', '发出的合同 / 回签件', 'files', false)], initialValues: { at: localNow(), evidence: '', files: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.send', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } }, snap) };
+    let selfUploaded = 0;
+    return { title: '登记批准合同线下发出', submitLabel: '登记发出', onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; }, fields: [field('at', '实际发出时间', 'datetime-local'), field('evidence', '发出方式与依据', 'textarea'), field('files', '发出的合同 / 回签件', 'files', false)], initialValues: { at: localNow(), evidence: '', files: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.send', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } }, advanceUploadLock(snap, selfUploaded)) };
   };
   const confirmSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
-    return { title: '登记供应商线下确认', submitLabel: '登记确认', fields: [field('at', '实际确认时间', 'datetime-local'), field('confirmedDue', '确认交期', 'date'), field('evidence', '供应商确认依据', 'textarea'), { ...field('dueChangeReason', '交期变更原因', 'textarea', false), hint: '确认交期与合同不同时填写' }, field('files', '供应商回签 / 确认件', 'files', false)], initialValues: { at: localNow(), confirmedDue: p.due, evidence: '', dueChangeReason: '', files: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.confirm', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), confirmedDue: text(values, 'confirmedDue'), evidence: text(values, 'evidence'), ...(text(values, 'confirmedDue') !== p.due ? { dueChangeReason: text(values, 'dueChangeReason') } : {}), fileIds: moduleFileIds(values.files) } }, snap) };
+    let selfUploaded = 0;
+    return { title: '登记供应商线下确认', submitLabel: '登记确认', onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; }, fields: [field('at', '实际确认时间', 'datetime-local'), field('confirmedDue', '确认交期', 'date'), field('evidence', '供应商确认依据', 'textarea'), { ...field('dueChangeReason', '交期变更原因', 'textarea', false), hint: '确认交期与合同不同时填写' }, field('files', '供应商回签 / 确认件', 'files', false)], initialValues: { at: localNow(), confirmedDue: p.due, evidence: '', dueChangeReason: '', files: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.confirm', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), confirmedDue: text(values, 'confirmedDue'), evidence: text(values, 'evidence'), ...(text(values, 'confirmedDue') !== p.due ? { dueChangeReason: text(values, 'dueChangeReason') } : {}), fileIds: moduleFileIds(values.files) } }, advanceUploadLock(snap, selfUploaded)) };
   };
   const sendWarehouseSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
@@ -683,6 +692,7 @@ export function ProcurementPage() {
   };
   const receiveSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
+    let selfUploaded = 0;
     const scopedTargets=workspace?.materialDeliveryTargets?.[p.id];
     const linked = scopedTargets!==undefined || !!state && materialDeliveryRequired(state, p.id), targets = (scopedTargets??(linked?materialDeliveryTargets(state!,p.id):[])).map(target=>target.blocker?{...target,label:`${target.label} · ${target.blocker}`} : target);
     // Dyed/finished fabric is physical goods: it can enter our warehouse or go straight on; garment processing stays a service handover.
@@ -697,6 +707,7 @@ export function ProcurementPage() {
     });
     const destinations = p.kind === 'processing' && !fabricProcessing ? [{ value: 'supplier', label: '加工服务交付' }, { value: 'warehouse', label: '成品入我方仓库' }] : [{ value: 'warehouse', label: '入我方仓库' }, { value: 'supplier', label: fabricProcessing && !linked ? '加工厂直送客户或指定地点' : p.kind === 'finished' && !linked ? '工厂或指定地点交接' : fabricProcessing ? '直送下一道加工厂' : '供应商直送加工方' }];
     return { title: p.kind === 'processing' ? '登记加工回交' : p.kind === 'finished' && !linked ? '登记成品交接' : '登记收料', submitLabel: '登记本次交付',
+      onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; },
       issue:values=>text(values,'destination')==='supplier'?targets.find(target=>target.value===text(values,'targetProductionId'))?.blocker||'':'',
       fields: [field('quantity', uiUnit(p.unit) ? `接收数量（${uiUnit(p.unit)}）` : '接收数量', 'number'), field('rejected', uiUnit(p.unit) ? `拒收数量（${uiUnit(p.unit)}）` : '拒收数量', 'number'), field('destination', '交付路径', 'select', true, destinations), ...(linked ? [field('targetProductionId', '直送加工单', 'select', false, [emptyOption, ...targets])] : []),
         ...(pendingTransfers.length ? [{ ...field('factoryTransferId', '对应工厂发仓在途', 'select', false, [emptyOption, ...pendingTransfers.map(t => ({ value: t.value, label: t.label, preserveLabel: true }))]), when: inWarehouse }] : []),
@@ -746,7 +757,8 @@ export function ProcurementPage() {
         const rolls = destination === 'warehouse' ? parseRolls(text(values, 'rolls')) : undefined;
         const transferId = destination === 'warehouse' ? text(values, 'factoryTransferId') : '';
         const lot = destination !== 'warehouse' ? {} : { ...(transferId ? { factoryTransferId: transferId } : {}), ...(text(values, 'warehouseId') ? { warehouseId: text(values, 'warehouseId') } : {}), ...(text(values, 'dyeLot').trim() ? { dyeLot: text(values, 'dyeLot').trim() } : {}), ...(text(values, 'shade').trim() ? { shade: text(values, 'shade').trim() } : {}), ...(rolls ? { rolls } : {}) };
-        return linked && destination === 'supplier' && quantity > 0 ? runWithLock({ type: 'fulfillment.materials.deliver', payload: { ...payload, ...deliveryTargetPayload(text(values, 'targetProductionId')) } }, snap) : runWithLock({ type: 'fulfillment.procurement.receive', payload: { ...payload, destination, ...lot, ...(destination === 'warehouse' && text(values, 'contact').trim() ? { contact: text(values, 'contact').trim() } : {}) } }, snap);
+        const effectiveSnap = advanceUploadLock(snap, selfUploaded);
+        return linked && destination === 'supplier' && quantity > 0 ? runWithLock({ type: 'fulfillment.materials.deliver', payload: { ...payload, ...deliveryTargetPayload(text(values, 'targetProductionId')) } }, effectiveSnap) : runWithLock({ type: 'fulfillment.procurement.receive', payload: { ...payload, destination, ...lot, ...(destination === 'warehouse' && text(values, 'contact').trim() ? { contact: text(values, 'contact').trim() } : {}) } }, effectiveSnap);
       },
     };
   };
@@ -1125,7 +1137,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const replaceQty = round(activeReceipts.reduce((n, r) => n + receiptReturnedQuantity(r, 'replace'), 0)), noReplaceQty = round(activeReceipts.reduce((n, r) => n + receiptReturnedQuantity(r, 'noReplace'), 0)), openRejected = round(rejectedQty - replaceQty - noReplaceQty);
   const amt = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const writeReason = can ? false : '需要采购写权限';
-  const canReview = canApprove && p.reviewerIds.includes(me);
+  const canReview = canApprove && (p.reviewerIds || []).includes(me);
   const pendingAmendment = p.amendments?.find(a => a.state === 'pending');
   const cancelReason = writeReason || (financeDataError ? '数据待核对，暂不能取消合同' : false) || (hasMaterialAtFactory(state, p.id) ? '已有物料交给该分支，须先退回' : false) || (activeReceipts.length ? '已有收货记录，请先冲回误登记收货，或走结算 / 拒收退换' : hasFinalCompletion ? '已有最终完工记录，请先在生产进度撤回完工' : settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能取消' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);
   const transferReason = writeReason || (financeDataError ? '数据待核对，暂不能转移合同' : false) || purchaseTransferBlocker(state, p) || (settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能转移' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);

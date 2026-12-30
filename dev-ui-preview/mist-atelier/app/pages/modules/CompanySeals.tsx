@@ -72,6 +72,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   const ackRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const draftRevisionRef = React.useRef<RevisionToken | null>(null);
+  const selfUploadStepsRef = React.useRef(0);
   const disableRevisionRef = React.useRef<RevisionToken | null>(null);
   const busyRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
@@ -95,6 +96,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
       draftRevisionRef.current = null;
+      selfUploadStepsRef.current = 0;
       disableRevisionRef.current = null;
       renderedRevisionRef.current = renderedRevision;
       busyRef.current = false;
@@ -166,6 +168,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     if ((!canManage || !state) && !busyRef.current && !saving && !uploading) {
       if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
       draftRevisionRef.current = null;
+      selfUploadStepsRef.current = 0;
       disableRevisionRef.current = null;
       setInitialDraftSnapshot(null);
       setInitialDisableSnapshot(null);
@@ -190,6 +193,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     const next: Draft = { name: '', kind: 'company', fileId: '', userIds: [] };
     unsavedRestoreRef.current();
     draftRevisionRef.current = captureRevision();
+    selfUploadStepsRef.current = 0;
     setInitialDraftSnapshot(sealDraftSnapshot(next));
     setFailure('');
     setDraft(next);
@@ -198,6 +202,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     const next: Draft = { id: s.id, name: s.name, kind: s.kind, fileId: s.fileId ?? '', userIds: [...s.userIds] };
     unsavedRestoreRef.current();
     draftRevisionRef.current = captureRevision();
+    selfUploadStepsRef.current = 0;
     setInitialDraftSnapshot(sealDraftSnapshot(next));
     setFailure('');
     setDraft(next);
@@ -206,6 +211,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     if (inFlight || busyRef.current) { unsavedRestoreRef.current(); return; }
     if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; }
     draftRevisionRef.current = null;
+    selfUploadStepsRef.current = 0;
     setInitialDraftSnapshot(null);
     setDraft(null);
     setFailure('');
@@ -244,7 +250,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     const token = ++opEpochRef.current;
     busyRef.current = true;
     setUploading(true); setFailure('');
-    try { const stored = await uploadFile(file); if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && opEpochRef.current === token) setDraft(d => d && { ...d, fileId: stored.id }); }
+    try { const stored = await uploadFile(file); if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && opEpochRef.current === token) { selfUploadStepsRef.current += 1; setDraft(d => d && { ...d, fileId: stored.id }); } }
     catch (e) { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章图片上传失败'); }
     finally { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && opEpochRef.current === token) { busyRef.current = false; setUploading(false); } }
   };
@@ -253,13 +259,19 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     if (!draft.name.trim()) return setFailure('请填写印章名称');
     if (!draft.fileId) return setFailure('请上传印章图片');
     if (!draft.userIds.length) return setFailure('请至少指定一名用印人');
-    const lockToken = draftRevisionRef.current ?? captureRevision();
+    const baseToken = draftRevisionRef.current ?? captureRevision();
+    const liveNow = captureRevision().expectedRevision;
+    const lockToken: RevisionToken = baseToken.expectedRevision !== undefined
+      && selfUploadStepsRef.current > 0
+      && liveNow === baseToken.expectedRevision + selfUploadStepsRef.current
+      ? { ...baseToken, expectedRevision: liveNow }
+      : baseToken;
     const token = ++opEpochRef.current;
     busyRef.current = true;
     setFailure('');
     try {
       await runWithLock({ type: 'seal.save', payload: { ...(draft.id ? { id: draft.id } : {}), name: draft.name.trim(), kind: draft.kind, fileId: draft.fileId, userIds: draft.userIds } } as never, lockToken);
-      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; } draftRevisionRef.current = null; setInitialDraftSnapshot(null); setDraft(null); toast('印章已保存'); }
+      if (isTokenCurrent(lockToken) && opEpochRef.current === token) { if (dirtyRef.current) { unsavedReleaseRef.current(); dirtyRef.current = false; } draftRevisionRef.current = null; selfUploadStepsRef.current = 0; setInitialDraftSnapshot(null); setDraft(null); toast('印章已保存'); }
     }
     catch (e) { if (isTokenCurrent(lockToken) && opEpochRef.current === token) { unsavedRestoreRef.current(); setFailure(e instanceof Error ? e.message : '印章保存失败'); } }
     finally { if (isTokenCurrent(lockToken) && opEpochRef.current === token) busyRef.current = false; }

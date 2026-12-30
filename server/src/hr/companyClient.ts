@@ -69,22 +69,60 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
         }
         const op = String(operation);
         const next = { ...args };
+        const PLURAL_REL_FIELDS = new Set([
+          'children', 'roles', 'userRoles', 'teams', 'members', 'teamMembers',
+          'positions', 'jobPositions', 'grants', 'teamDataGrants',
+          'employeeProfiles', 'companyMembers', 'departments', 'users',
+        ]);
         const validateWriteRow = async (row: any, isCreate: boolean) => {
           if (!row || typeof row !== 'object') return row;
-          if (key === 'employeeProfile' && row.userId && !row.positionId && await db.companyMember.count({ where: { userId: row.userId, companyId: { not: companyId }, status: 'active' } })) {
+          for (const prop of Object.keys(row)) {
+            if (PLURAL_REL_FIELDS.has(prop) && row[prop] && typeof row[prop] === 'object') {
+              throw new CompanyAccessError('COMPANY_DATA_SCOPE_VIOLATION', '不支持嵌套集合关系写入。', 403);
+            }
+          }
+          const resolvedUserId = row.userId ?? (row.user && typeof row.user === 'object' ? row.user.connect?.id : undefined);
+          const resolvedPositionId = row.positionId ?? (row.position && typeof row.position === 'object' ? row.position.connect?.id : undefined);
+          if (key === 'employeeProfile' && resolvedUserId && !resolvedPositionId && await db.companyMember.count({ where: { userId: resolvedUserId, companyId: { not: companyId }, status: 'active' } })) {
             throw new CompanyAccessError('COMPANY_POSITION_REQUIRED', '跨公司账号的员工档案必须指定本公司岗位。');
           }
           if (Object.prototype.hasOwnProperty.call(row, 'companyId') && row.companyId !== companyId) {
             throw new CompanyAccessError('NOT_FOUND', '记录不存在。', 404);
           }
-          const patched = (key === 'department' || key === 'employeeProfile') && isCreate
+          const patched = (key === 'department' || key === 'employeeProfile' || key === 'role') && isCreate
             ? { ...row, companyId }
             : row;
-          for (const [field, modelName, where] of [
-            ['departmentId', 'department', { companyId }], ['parentId', 'department', { companyId }],
-            ['teamId', 'team', { department: { companyId } }], ['userId', 'userAccount', member],
-            ['leaderId', 'userAccount', member], ['headId', 'userAccount', member], ['positionId', 'jobPosition', { department: { companyId } }],
-          ] as const) if (patched[field] && !await db[modelName].findFirst({ where: { id: patched[field], ...where } })) throw new CompanyAccessError('NOT_FOUND', '关联记录不属于当前公司。', 404);
+          for (const [field, relField, modelName, where] of [
+            ['departmentId', 'department', 'department', { companyId }],
+            ['parentId', 'parent', 'department', { companyId }],
+            ['roleId', 'role', 'role', { companyId }],
+            ['teamId', 'team', 'team', { department: { companyId } }],
+            ['userId', 'user', 'userAccount', member],
+            ['leaderId', 'leader', 'userAccount', member],
+            ['headId', 'head', 'userAccount', member],
+            ['positionId', 'position', 'jobPosition', { department: { companyId } }],
+          ] as const) {
+            const directId = patched[field];
+            if (directId && !await db[modelName].findFirst({ where: { id: directId, ...where } })) {
+              throw new CompanyAccessError('NOT_FOUND', '关联记录不属于当前公司。', 404);
+            }
+            const relObj = patched[relField];
+            if (relObj && typeof relObj === 'object') {
+              const relKeys = Object.keys(relObj);
+              if (relKeys.some(k => k !== 'connect' && k !== 'disconnect')) {
+                throw new CompanyAccessError('COMPANY_DATA_SCOPE_VIOLATION', '不支持嵌套创建或修改关联记录。', 403);
+              }
+              if (relObj.connect !== undefined) {
+                const conn = relObj.connect;
+                if (!conn || typeof conn !== 'object' || typeof conn.id !== 'string' || !conn.id.trim() || Object.keys(conn).some(k => k !== 'id')) {
+                  throw new CompanyAccessError('COMPANY_DATA_SCOPE_VIOLATION', '关联连接必须仅使用有效主键 id。', 403);
+                }
+                if (!await db[modelName].findFirst({ where: { id: conn.id, ...where } })) {
+                  throw new CompanyAccessError('NOT_FOUND', '关联记录不属于当前公司。', 404);
+                }
+              }
+            }
+          }
           return patched;
         };
         if (op === 'upsert') {

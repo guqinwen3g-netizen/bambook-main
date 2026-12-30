@@ -62,6 +62,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     };
   }, []);
   const openRevisionRef = React.useRef<number | undefined>(undefined);
+  const selfUploadStepsRef = React.useRef(0);
   const workspaceRevision = validRevision(workspace?.revision);
   const liveRevisionRef = React.useRef<number | undefined>(workspaceRevision);
   React.useLayoutEffect(() => {
@@ -76,6 +77,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     scopeEpochRef.current += 1;
     busyRef.current = null;
     openRevisionRef.current = undefined;
+    selfUploadStepsRef.current = 0;
     setForm(null);
     setInitialForm('');
     setError('');
@@ -86,6 +88,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     if ((!canDispose || !open) && form && !busy && !busyRef.current) {
       unsaved.release();
       openRevisionRef.current = undefined;
+      selfUploadStepsRef.current = 0;
       setForm(null);
       setInitialForm('');
       setError('');
@@ -99,6 +102,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     if (busy || busyRef.current) return;
     unsaved.guard(() => {
       openRevisionRef.current = undefined;
+      selfUploadStepsRef.current = 0;
       setForm(null);
       setInitialForm('');
       setError('');
@@ -108,6 +112,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     if (locked || busy || busyRef.current || !kinds.length) return;
     const next: DispositionForm = { kind: kinds[0], note: '', factory: task.factory, due: today(), scope: '', customerEvidence: '', amount: '', fileIds: [] };
     openRevisionRef.current = validRevision(liveRevisionRef.current);
+    selfUploadStepsRef.current = 0;
     unsaved.restore();
     setError('');
     setInitialForm(stableJson(next));
@@ -122,7 +127,11 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     const capturedScope = actionScope;
     const capturedEpoch = scopeEpochRef.current;
     const boundTaskId = task.id;
-    const expectedRevision = validRevision(openRevisionRef.current);
+    const baseRevision = validRevision(openRevisionRef.current);
+    const currentLive = validRevision(liveRevisionRef.current);
+    const expectedRevision = baseRevision !== undefined && selfUploadStepsRef.current > 0 && currentLive === baseRevision + selfUploadStepsRef.current
+      ? currentLive
+      : baseRevision;
     const isCurrent = () => mountedRef.current && activeScopeRef.current === capturedScope && scopeEpochRef.current === capturedEpoch;
     busyRef.current = token;
     setBusy(true); setError('');
@@ -134,6 +143,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
       if (isCurrent()) {
         toast(form.kind === 'concession' ? uiText('让步接收已提交审批') : ui`已登记${uiText(QC_DISPOSITION_LABEL[form.kind])}`);
         openRevisionRef.current = undefined;
+        selfUploadStepsRef.current = 0;
         setForm(null);
         setInitialForm('');
       }
@@ -159,6 +169,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
       for (const file of files) {
         const added = await uploadFile(file);
         if (!isCurrent()) return;
+        selfUploadStepsRef.current += 1;
         setForm(previous => previous && { ...previous, fileIds: [...previous.fileIds, added.id] });
       }
     } catch (cause) {

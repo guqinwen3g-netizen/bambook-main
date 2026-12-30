@@ -291,9 +291,10 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
   </Dialog>{unsaved.dialog}</>;
 }
 
-export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canConfirm, failure, failureIsServer, onClose, execute, onDone }: {
+export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canConfirm, failure, failureIsServer, onClose, execute, onDone, onFilesUploaded }: {
   settlement: SettlementView | undefined; busy: boolean; inFlight?: boolean; canConfirm: boolean; failure: string; failureIsServer?: boolean; onClose: () => void;
   execute: (command: PayablesCommand, done: (result: Record<string, unknown>) => void, signature?: { svg: string }) => void; onDone: () => void;
+  onFilesUploaded?: (addedCount: number) => void;
 }) {
   const { state, workspace } = useMistWorkspace();
   const session = useOptionalMistSession();
@@ -385,7 +386,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
           </div>)}</div>
         </FieldGroup>}
         {!!st.disputes.length && <Field label={uiText('价款折让金额')} required error={!allowanceSupported ? uiText('请更新服务后再确认价款折让') : undefined}><TextInput aria-label={uiText('价款折让金额')} type="number" min="0" max={Math.min(disputed, gross) / 100} step="0.01" value={deduction} disabled={locked || !canConfirm || !allowanceSupported} onChange={e => changeDeduction(e.target.value)}/></Field>}
-        {deducted > 0 && <Field label={uiText('折让文件')} required><DraftFiles ids={deductionFiles} onChange={setDeductionFiles} onBusyChange={setUploading} disabled={busy || !canConfirm} hint=""/></Field>}
+        {deducted > 0 && <Field label={uiText('折让文件')} required><DraftFiles ids={deductionFiles} onChange={setDeductionFiles} onBusyChange={setUploading} onFilesUploaded={onFilesUploaded} disabled={busy || !canConfirm} hint=""/></Field>}
         <Field label={uiText("本次预付抵扣")} required><TextInput aria-label={uiText("本次预付抵扣")} type="number" min="0" max={Math.max(0, Math.min(availableMinor, net)) / 100} step="0.01" value={applied} disabled={locked} onChange={e => setApplied(e.target.value)} /></Field>
         {changed && <Field label={uiText("调整原因")} required><TextInput aria-label={uiText("调整原因")} value={adjust} disabled={locked} onChange={e => setAdjust(e.target.value)} /></Field>}
         <Field label={uiText("复核意见")} required={deducted > 0}><TextArea aria-label={uiText("复核意见")} rows={2} value={note} disabled={locked} onChange={e => setNote(e.target.value)} /></Field>
