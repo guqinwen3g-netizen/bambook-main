@@ -790,7 +790,16 @@ export function createRelationServiceV2(prisma: PrismaClient) {
           if (await hasFrozenOrRevokedCreditLimit(tx, id)) {
             throw makeCreditFrozenError();
           }
-          const updRow = await tx.relation.update({ where: { id }, data: payload });
+          let updRow: any;
+          if (typeof tx.relation?.updateMany === 'function') {
+            const cas = await tx.relation.updateMany({ where: { id, deletedAt: null }, data: payload });
+            if (cas.count !== 1) {
+              throw Object.assign(new Error(`关系实体 ${id} 不存在或已删除`), { code: 'NOT_FOUND', statusCode: 404 });
+            }
+            updRow = { ...existing, ...payload };
+          } else {
+            updRow = await tx.relation.update({ where: { id }, data: payload });
+          }
           if (!(updRow as any).isOrganization && (updRow as any).isPrimary && (updRow as any).parentId) {
             await enforcePrimaryExclusivity(tx, (updRow as any).parentId, id);
           }
@@ -803,7 +812,15 @@ export function createRelationServiceV2(prisma: PrismaClient) {
           return updRow;
         });
       } else {
-        updated = await (prisma as any).relation.update({ where: { id }, data: payload });
+        if (typeof (prisma as any).relation?.updateMany === 'function') {
+          const cas = await (prisma as any).relation.updateMany({ where: { id, deletedAt: null }, data: payload });
+          if (cas.count !== 1) {
+            throw Object.assign(new Error(`关系实体 ${id} 不存在或已删除`), { code: 'NOT_FOUND', statusCode: 404 });
+          }
+          updated = { ...existing, ...payload };
+        } else {
+          updated = await (prisma as any).relation.update({ where: { id }, data: payload });
+        }
         // 主联系人独占（联系人统一）：更新联系人为 primary 时清除同组织其他 primary
         if (!(updated as any).isOrganization && (updated as any).isPrimary && (updated as any).parentId) {
           await enforcePrimaryExclusivity(prisma, (updated as any).parentId, id);

@@ -43,13 +43,16 @@ function parseTimestampMs(raw: unknown): Date | null {
 }
 
 export function buildAuditLogQuery(q: AuditLogQueryParams): AuditLogQueryBuild {
+  if (!q || typeof q !== 'object' || Array.isArray(q)) {
+    return { ok: false, status: 400, error: 'INVALID_PAGINATION', message: 'query must be a plain object' };
+  }
   const { action, actorId, targetType, targetId, createdFrom, createdTo, limit = '100', offset = '0' } = q;
 
-  // pagination（严格整数字符串校验，不宽松吞掉 10abc/1.5，并限制 offset 上界防深翻页扫描）
+  // pagination（严格正整数字符串校验，不宽松吞掉 0/10abc/1.5，并限制 offset 上界防深翻页扫描）
   const safeLimit = strictNonNegInt(limit) ? Math.min(parseInt(limit, 10), 500) : (limit === undefined ? 100 : NaN);
   const safeOffset = strictNonNegInt(offset) ? parseInt(offset, 10) : (offset === undefined ? 0 : NaN);
-  if (isNaN(safeLimit) || isNaN(safeOffset) || !Number.isSafeInteger(safeOffset) || safeOffset > MAX_AUDIT_OFFSET) {
-    return { ok: false, status: 400, error: 'INVALID_PAGINATION', message: `limit must be a non-negative integer string and offset must be between 0 and ${MAX_AUDIT_OFFSET}` };
+  if (isNaN(safeLimit) || safeLimit < 1 || isNaN(safeOffset) || !Number.isSafeInteger(safeOffset) || safeOffset > MAX_AUDIT_OFFSET) {
+    return { ok: false, status: 400, error: 'INVALID_PAGINATION', message: `limit must be a positive integer string and offset must be between 0 and ${MAX_AUDIT_OFFSET}` };
   }
 
   // date range（AuditLog.createdAt 是 DateTime，仅接受纯数字毫秒时间戳并拒绝 Invalid Date）

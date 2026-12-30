@@ -369,7 +369,8 @@ describe('updateRelation 更新客户', () => {
     const svc = createRelationServiceV2(prisma);
     const r = await svc.updateRelation(ACTOR, 'REL__1', { stage: 'Key', tier: 'S' });
     expect(r.ok).toBe(true);
-    const updateCall = prisma.relation.update.mock.calls[0][0];
+    const updateCall = prisma.relation.updateMany.mock.calls[0][0];
+    expect(updateCall.where).toMatchObject({ id: 'REL__1', deletedAt: null });
     expect(updateCall.data.stage).toBe('Key');
     expect(updateCall.data.tier).toBe('S');
   });
@@ -379,7 +380,8 @@ describe('updateRelation 更新客户', () => {
     const svc = createRelationServiceV2(prisma);
     const r = await svc.updateRelation(ACTOR, 'REL__1', { reportsToId: 'REL__BOSS' });
     expect(r.ok).toBe(true);
-    const updateCall = prisma.relation.update.mock.calls[0][0];
+    const updateCall = prisma.relation.updateMany.mock.calls[0][0];
+    expect(updateCall.where).toMatchObject({ id: 'REL__1', deletedAt: null });
     expect(updateCall.data.reportsToId).toBe('REL__BOSS');
   });
 
@@ -388,7 +390,8 @@ describe('updateRelation 更新客户', () => {
     const svc = createRelationServiceV2(prisma);
     const r = await svc.updateRelation(ACTOR, 'REL__1', { reportsToId: null });
     expect(r.ok).toBe(true);
-    const updateCall = prisma.relation.update.mock.calls[0][0];
+    const updateCall = prisma.relation.updateMany.mock.calls[0][0];
+    expect(updateCall.where).toMatchObject({ id: 'REL__1', deletedAt: null });
     expect(updateCall.data.reportsToId).toBeNull();
   });
 });

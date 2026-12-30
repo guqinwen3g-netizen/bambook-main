@@ -13,7 +13,7 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
   const workspace=useMistWorkspace(),session=useMistSession(),profile=product.trimProfile;
   const [editor,setEditor]=React.useState<ModuleEditorSpec|null>(null);
   const scopeKey=`${session.sessionKey ?? ''}\0${session.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}\0${product.id}`;
-  const lock=useRevisionLock(scopeKey,validRevision(workspace.workspace?.revision),()=>{setEditor(null);});
+  const lock=useRevisionLock(scopeKey,validRevision(workspace.workspace?.revision),()=>{setEditor(null);},workspace.getLiveRevision);
   const runRef=React.useRef(workspace.run);
   React.useLayoutEffect(()=>{runRef.current=workspace.run;},[workspace.run]);
   const relations=workspace.state?.market?.relations||[],canSeeMaker=session.hasPermission('relations:read');
@@ -43,10 +43,15 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
         const category=values.category as TrimmingCategory,parameters:Record<string,string>={};
         for(const f of trimmingParameterFields(category)){const v=String(values[category+'_'+f.key]||'').trim();if(v)parameters[f.key]=v;}
         const manufacturer=String(values.manufacturer||'');
-        const receipt=await runRef.current({type:'market.product.trimProfile.save',payload:{productId:product.id,category,parameters,
-          ...(canSeeMaker&&manufacturer!==(maker?.id||'')?{manufacturerRelationId:manufacturer||null}:{})}},snap.expectedRevision===undefined?undefined:{expectedRevision:snap.expectedRevision});
-        lock.recordReceipt(snap.expectedRevision,receipt,snap.scope,snap.epoch);
-        return receipt;
+        try{
+          const receipt=await runRef.current({type:'market.product.trimProfile.save',payload:{productId:product.id,category,parameters,
+            ...(canSeeMaker&&manufacturer!==(maker?.id||'')?{manufacturerRelationId:manufacturer||null}:{})}},snap.expectedRevision===undefined?undefined:{expectedRevision:snap.expectedRevision});
+          lock.recordReceipt(snap.expectedRevision,receipt,snap.scope,snap.epoch);
+          return receipt;
+        }catch(err){
+          lock.refreshOnConflict(snap,err);
+          throw err;
+        }
       },
     });
   };

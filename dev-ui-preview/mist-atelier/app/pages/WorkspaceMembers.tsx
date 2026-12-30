@@ -9,6 +9,7 @@ import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace } from '../runtime/workspace';
 import { MemberHandover } from './MemberHandover';
 import { businessWhen } from './modules/pageKit';
+import { isRevisionConflictError } from './modules/useRevisionLock';
 import { FailureNotice } from '../runtime/FailureNotice';
 
 type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
@@ -18,6 +19,8 @@ const validRevision = (value: unknown): number | undefined =>
 const when = (at: string) => businessWhen(at);
 export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   const workspace = useMistWorkspace(), session = useMistSession();
+  const workspaceRef = React.useRef(workspace);
+  workspaceRef.current = workspace;
   const envelope = workspace.workspace, state = workspace.state, owner = envelope?.access?.canManageMembers === true, company = envelope?.access?.companyLibrary === true, manager = envelope?.access?.canManageCompany ?? owner;
   const [account, setAccount] = React.useState(''), [busy, setBusy] = React.useState(false), [error, setError] = React.useState(''), [groupError, setGroupError] = React.useState('');
   const scope = `${session.sessionKey || session.user?.id || ''}\0${envelope?.id ?? ''}`;
@@ -53,7 +56,9 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
     }
   }, [scope, renderedRevision]);
   const captureRevision = (): RevisionToken => {
-    const live = renderedRevisionRef.current;
+    const fromGetter = validRevision(workspaceRef.current.getLiveRevision?.());
+    const fromProp = renderedRevisionRef.current;
+    const live = fromGetter !== undefined && fromProp !== undefined ? Math.max(fromGetter, fromProp) : (fromGetter ?? fromProp);
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;
@@ -74,9 +79,19 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
       token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
         ? token.expectedRevision
         : undefined;
-    const receipt = effectiveRevision !== undefined
-      ? await workspace.run(command, { expectedRevision: effectiveRevision })
-      : await workspace.run(command);
+    let receipt: Awaited<ReturnType<typeof workspace.run>>;
+    try {
+      receipt = effectiveRevision !== undefined
+        ? await workspaceRef.current.run(command, { expectedRevision: effectiveRevision })
+        : await workspaceRef.current.run(command);
+    } catch (err) {
+      if (isTokenCurrent(token) && isRevisionConflictError(err)) {
+        consumedRevisionRef.current = undefined;
+        const refreshed = captureRevision().expectedRevision;
+        if (refreshed !== undefined) token.expectedRevision = refreshed;
+      }
+      throw err;
+    }
     if (isTokenCurrent(token)) {
       const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
       const currentConsumed = consumedRevisionRef.current;

@@ -1,6 +1,7 @@
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { lcReceiptLinkedTo, type MistLcPresentation, type MistLetterOfCredit } from './mistLetterOfCredit';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
+import { relationHoldReason } from './mistRelationHold';
 import {
   MistCommandError,
   isCreditApplicationActive,
@@ -757,6 +758,11 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
   }
   targetOrder=order||null;
   const old=p.id?assignments.find(r=>r.id===p.id):undefined;if(p.id&&!old)fail('资金归属记录不存在','NOT_FOUND');if(old?.state==='released')fail('已释放的归属不能覆盖，请另建记录');if(old&&old.receiptId!==p.receiptId)fail('不能更换原到账来源');if(old&&old.customerId!==p.customerId)fail('不能直接更换原归属客户，请先释放原归属再重新登记','PRECONDITION');
+  const nextMinor=cents(p.amount),oldMinor=old?mistMoneyMinor(old.amount):0;
+  if(!old||nextMinor>oldMinor){
+   if((root.market?.relations||[]).some(r=>r.customerId===p.customerId&&r.status==='archived'))fail('归属客户已停用，不能新增或调增资金归属','PRECONDITION');
+   const held=relationHoldReason(root,{customerId:p.customerId});if(held)fail(held,'PRECONDITION');
+  }
   previousAssignment=old;
   if(assignments.some(row=>row.state==='active'&&row.id!==old?.id&&row.receiptId===p.receiptId&&row.customerId===p.customerId&&row.orderId===orderId))fail('此到账已存在相同归属，请调整原记录，不能重复登记');
   if(!old&&assignments.length>=50000)fail('资金归属台账已达上限（最多 50000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');

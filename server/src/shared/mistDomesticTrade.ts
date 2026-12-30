@@ -13,6 +13,7 @@ import { orderInvoiceCapProblem } from './mistOrderClosure';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { MistCommandError, isRecord, mistMoneyMinor } from './mistWorkspacePure';
 import { assertMistOrderApproved } from './mistOrderGovernance';
+import { relationHoldReason } from './mistRelationHold';
 import type { MistContext, MistInvoice, MistOrder, MistState } from './mistWorkspace';
 
 export type TradeScope = 'export' | 'domestic';
@@ -312,6 +313,11 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
   if (order.governance?.contract.kind === 'internal') fail('内部订单不生成销售发票', 'PRECONDITION');
   assertMistOrderApproved(root, order.id);
   if (order.currency !== 'CNY') fail('国内含税发票仅支持人民币（CNY）内销订单', 'PRECONDITION');
+  if ((root.market?.relations || []).some(r => r.customerId === order.customerId && r.status === 'archived')) {
+    fail('客户已停用，不能开具国内含税发票', 'PRECONDITION');
+  }
+  const heldReason = relationHoldReason(root, { customerId: order.customerId });
+  if (heldReason) fail(heldReason, 'PRECONDITION');
 
   let shipmentId = '';
   let linkedShipment: (NonNullable<MistState['fulfillment']>['shipments'])[number] | undefined;

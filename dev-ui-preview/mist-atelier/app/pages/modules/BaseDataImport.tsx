@@ -351,9 +351,9 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const scopeKey = `${session?.sessionKey ?? ''}:${session?.user?.id ?? ''}:${workspaceId ?? ''}`;
   const scopeKeyRef = React.useRef(scopeKey);
   const aiScope = `${session?.sessionKey ?? ''}:${workspaceId ?? ''}`;
-  const revLock = useRevisionLock(aiScope, validRevision(workspace.workspace?.revision), () => {
+  const revLock = useRevisionLock(scopeKey, validRevision(workspace.workspace?.revision), () => {
     importLockRef.current = null;
-  });
+  }, workspace.getLiveRevision);
   const [parsing, setParsing] = React.useState(false);
   const canImport = !session || session.hasPermission(mistImportPermission(kind));
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
@@ -573,6 +573,9 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
       setDoneCount(count); setParsed(null);
     } catch (problem) {
       if (mountedRef.current && opEpochRef.current === token) {
+        if (importLockRef.current) {
+          revLock.refreshOnConflict(importLockRef.current, problem);
+        }
         const message = problem instanceof Error ? problem.message : '导入未完成';
         setError(message);
         const isPending = Boolean((problem as { mistPendingCommand?: unknown })?.mistPendingCommand);

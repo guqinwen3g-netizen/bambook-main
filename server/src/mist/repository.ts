@@ -786,7 +786,17 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   }
   if (command.type === 'funding.assign') {
     const keys: string[][] = [...receiptUsageReadKeys(state, p.receiptId)];
-    if (typeof p.customerId === 'string' && p.customerId) keys.push(['k:customers', 'i:' + p.customerId]);
+    if (typeof p.customerId === 'string' && p.customerId) {
+      keys.push(['k:customers', 'i:' + p.customerId]);
+      let foundRel = false;
+      for (const r of state.market?.relations || []) {
+        if (r.customerId === p.customerId) {
+          keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+          foundRel = true;
+        }
+      }
+      if (!foundRel) keys.push(['k:market', 'k:relations']);
+    }
     if (typeof p.orderId === 'string' && p.orderId) {
       keys.push(['k:orders', 'i:' + p.orderId]);
       for (const row of state.orderFunding?.assignments || []) if (row.orderId === p.orderId) keys.push(['k:orderFunding', 'k:assignments', 'i:' + row.id]);
@@ -811,6 +821,16 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     if (lcId) keys.push(['k:letterOfCredits', 'i:' + lcId]);
     if (command.type === 'lc.save') {
       keys.push(['k:market', 'k:relations'], ['k:letterOfCredits']);
+    }
+    if ((command.type === 'lc.amend' || command.type === 'lc.present') && currentLc?.customerId) {
+      let foundRel = false;
+      for (const r of state.market?.relations || []) {
+        if (r.customerId === currentLc.customerId) {
+          keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+          foundRel = true;
+        }
+      }
+      if (!foundRel) keys.push(['k:market', 'k:relations']);
     }
     if (command.type === 'lc.files' && Array.isArray(p.fileIds)) {
       for (const fid of p.fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
@@ -4138,6 +4158,18 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     }
     for (const oid of seenOrders) {
       keys.push(['k:orders', 'i:' + oid]);
+      const ord = (state.orders || []).find(o => o.id === oid);
+      if (ord?.customerId) {
+        keys.push(['k:customers', 'i:' + ord.customerId]);
+        let foundRel = false;
+        for (const r of state.market?.relations || []) {
+          if (r.customerId === ord.customerId) {
+            keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+            foundRel = true;
+          }
+        }
+        if (!foundRel) keys.push(['k:market', 'k:relations']);
+      }
       for (const line of state.orderLines || []) {
         if (line.orderId === oid) keys.push(['k:orderLines', 'i:' + line.id]);
       }
@@ -4549,6 +4581,61 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   if (command.type === 'fabric.update' || command.type === 'fabric.cancel') {
     const fid = typeof p.fabricId === 'string' && p.fabricId ? p.fabricId : typeof p.id === 'string' && p.id ? p.id : '';
     return fid ? [['k:fabrics', 'i:' + fid]] : [['k:fabrics']];
+  }
+  if (command.type === 'market.product.status') {
+    const pid = typeof p.id === 'string' && p.id ? p.id : '';
+    return pid ? [['k:market', 'k:products', 'i:' + pid]] : [['k:market', 'k:products']];
+  }
+  if (command.type === 'market.supplier.certificate.delete' || command.type === 'market.supplier.rate') {
+    const sid = typeof p.supplierId === 'string' && p.supplierId ? p.supplierId : '';
+    if (!sid) return [['k:market', 'k:suppliers'], ['k:market', 'k:relations']];
+    const keys: string[][] = [['k:market', 'k:suppliers', 'i:' + sid]];
+    let foundRel = false;
+    for (const r of state.market?.relations || []) {
+      if (r.supplierId === sid) {
+        keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+        foundRel = true;
+      }
+    }
+    if (!foundRel) keys.push(['k:market', 'k:relations']);
+    return keys;
+  }
+  if (command.type === 'development.saveDraft') {
+    const did = typeof p.draftId === 'string' && p.draftId ? p.draftId : '';
+    const keys: string[][] = did ? [['k:drafts', 'i:' + did]] : [];
+    const vals = p.values && typeof p.values === 'object' && !Array.isArray(p.values) ? (p.values as Record<string, unknown>) : null;
+    if (vals) {
+      if (typeof vals.customerId === 'string' && vals.customerId) keys.push(['k:customers', 'i:' + vals.customerId]);
+      if (typeof vals.productId === 'string' && vals.productId) keys.push(['k:market', 'k:products', 'i:' + vals.productId]);
+      if (typeof vals.sourceDevId === 'string' && vals.sourceDevId) keys.push(['k:devs', 'i:' + vals.sourceDevId]);
+      if (typeof vals.sourceVersionId === 'string' && vals.sourceVersionId) keys.push(['k:versions', 'i:' + vals.sourceVersionId]);
+    }
+    if (Array.isArray(p.fileIds)) {
+      for (const fid of p.fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    }
+    return keys;
+  }
+  if (command.type === 'development.saveConfirmationDraft') {
+    const devId = typeof p.devId === 'string' && p.devId ? p.devId : '';
+    const versionId = typeof p.versionId === 'string' && p.versionId ? p.versionId : '';
+    const keys: string[][] = [];
+    keys.push(devId ? ['k:devs', 'i:' + devId] : ['k:devs']);
+    keys.push(versionId ? ['k:versions', 'i:' + versionId] : ['k:versions']);
+    return keys;
+  }
+  if (command.type === 'order.checklist' || command.type === 'order.governance.discardChange') {
+    const oid = typeof p.orderId === 'string' && p.orderId ? p.orderId : '';
+    return oid ? [['k:orders', 'i:' + oid]] : [['k:orders']];
+  }
+  if (command.type === 'review.escalate') {
+    return [
+      ['k:reviewEscalations'],
+      ['k:market', 'k:quotations'],
+      ['k:orders'],
+      ['k:fulfillment', 'k:purchases'],
+      ['k:payables', 'k:payments'],
+      ['k:invoices'],
+    ];
   }
   return [];
 }

@@ -478,13 +478,22 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       if (!Array.isArray(ids) || !ids.length || ids.length > 200) fail('请选择 1–200 封邮件');
       if (!['read', 'unread', 'archive', 'trash', 'restore', 'link'].includes(action)) fail('批量操作无效');
       const value = action === 'link' ? link(root, command.payload.link as EmailLink) : undefined;
+      const uniqueIds = [...new Set(ids.map(String))];
+      const rows = uniqueIds.map(id => message(root, id, context));
+      if (action === 'link') {
+        for (const row of rows) {
+          if (row.folder !== 'trash' && !row.links.some(item => sameLink(item, value!))) {
+            if (row.links.length >= MAX_EMAIL_LINKS_PER_MESSAGE) {
+              fail(`单封邮件关联对象已达上限（最多 ${MAX_EMAIL_LINKS_PER_MESSAGE} 个）`, 'LIMIT_EXCEEDED');
+            }
+          }
+        }
+      }
       let applied = 0;
-      for (const id of [...new Set(ids.map(String))]) {
-        const row = message(root, id, context);
+      for (const row of rows) {
         if (action === 'read' || action === 'unread') { if (row.read !== (action === 'read')) { row.read = action === 'read'; applied++; } }
         else if (action === 'link') {
           if (row.folder !== 'trash' && !row.links.some(item => sameLink(item, value!))) {
-            if (row.links.length >= MAX_EMAIL_LINKS_PER_MESSAGE) fail(`单封邮件关联对象已达上限（最多 ${MAX_EMAIL_LINKS_PER_MESSAGE} 个）`, 'LIMIT_EXCEEDED');
             row.links.push(value!);
             applied++;
           }

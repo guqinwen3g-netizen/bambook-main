@@ -7,6 +7,7 @@ import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
 import { companyAdministratorIds } from '../auth/companyAdministration';
+import { resolveAuditActorId } from '../audit/routeAudit';
 
 /** 允许归属公司顶层（toDeptId 为 null）的系统岗位：公司级与跨部门共享职能岗位（与 companyAccountAssignment.ts 同口径）。 */
 const TOP_LEVEL_ROLE_CODES = new Set<string>([
@@ -122,7 +123,24 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
     return { target, actorIsOwner, administrators, targetIsOwner: isOwnerRoles(target.user.roles), targetIsAdmin };
   }
   async function audit(tx: Tx, action: string, userId: string, detail: Record<string, unknown>) {
-    await tx.auditLog.create({ data: { id: randomUUID(), actorId, action, targetType: 'EmployeeProfile', targetId: userId, companyId, detail: { ...detail, companyId } as Prisma.InputJsonValue } });
+    const resolvedActor = await resolveAuditActorId(tx, actorId);
+    await tx.auditLog.create({
+      data: {
+        id: randomUUID(),
+        actorId: resolvedActor.actorId,
+        action,
+        targetType: 'EmployeeProfile',
+        targetId: userId,
+        companyId,
+        detail: {
+          ...detail,
+          companyId,
+          ...(resolvedActor.unknownClaim
+            ? { rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim }
+            : {}),
+        } as Prisma.InputJsonValue,
+      },
+    });
   }
   async function event(tx: Tx, input: EventSnapshot) {
     return tx.employmentEvent.create({ data: { id: randomUUID(), companyId, userId: input.userId,

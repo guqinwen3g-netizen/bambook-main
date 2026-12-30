@@ -19,6 +19,7 @@ import { REBATE_ACCESS_TEXT, rebateAccess } from './RebatePanel';
 import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useTablePagination } from './pageKit';
+import { isRevisionConflictError } from './useRevisionLock';
 
 const PAGE_SIZE = 20;
 const WEEKDAY = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -47,7 +48,9 @@ export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: st
 
 export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; canAdmin: boolean; asOf: string }) {
   useInterfaceLanguage();
-  const { workspace, run, uploadFile, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
+  const { workspace, run, uploadFile, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
+  const getLiveRevisionRef = React.useRef(getLiveRevision);
+  getLiveRevisionRef.current = getLiveRevision;
   const [dialog, setDialog] = React.useState<ScheduleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
   const canSeeMargin = canAdmin && session.hasPermission('sensitive:profit');
   const canKind = React.useCallback((k: ReportScheduleKind) => {
@@ -106,7 +109,9 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     }
   }, [scopeKey, renderedRevision]);
   const captureRevision = (): RevisionToken => {
-    const live = renderedRevisionRef.current;
+    const fromGetter = validRevision(getLiveRevisionRef.current?.());
+    const fromProp = renderedRevisionRef.current;
+    const live = fromGetter !== undefined && fromProp !== undefined ? Math.max(fromGetter, fromProp) : (fromGetter ?? fromProp);
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;
@@ -127,9 +132,19 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
         ? token.expectedRevision
         : undefined;
-    const receipt = effectiveRevision !== undefined
-      ? await run(command, { expectedRevision: effectiveRevision })
-      : await run(command);
+    let receipt: Awaited<ReturnType<typeof run>>;
+    try {
+      receipt = effectiveRevision !== undefined
+        ? await run(command, { expectedRevision: effectiveRevision })
+        : await run(command);
+    } catch (err) {
+      if (isTokenCurrent(token) && isRevisionConflictError(err)) {
+        consumedRevisionRef.current = undefined;
+        const refreshed = captureRevision().expectedRevision;
+        if (refreshed !== undefined) token.expectedRevision = refreshed;
+      }
+      throw err;
+    }
     if (isTokenCurrent(token)) {
       const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
       const currentConsumed = consumedRevisionRef.current;

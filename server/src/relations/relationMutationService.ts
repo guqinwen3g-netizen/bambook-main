@@ -270,6 +270,9 @@ export async function createRelation(params: {
   ip?: string | null;
 }): Promise<RelationMutationResult> {
   const { prisma, input, actorId, ip } = params;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, error: { code: 'VALIDATION_FAILED', message: 'input must be a plain object' } };
+  }
   const categoryError = validateRelationCategory(input);
   if (categoryError) return { ok: false, error: categoryError };
   const creditError = validateRelationCreditLimit(input);
@@ -308,6 +311,9 @@ export async function updateRelation(params: {
   ip?: string | null;
 }): Promise<RelationMutationResult> {
   const { prisma, relationId, input, actorId, ip } = params;
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return { ok: false, error: { code: 'VALIDATION_FAILED', message: 'input must be a plain object' } };
+  }
   const categoryError = validateRelationCategory(input);
   if (categoryError) return { ok: false, error: categoryError };
   const creditError = validateRelationCreditLimit(input);
@@ -332,7 +338,14 @@ export async function updateRelation(params: {
           if (frozenOrRevoked) throwCoded('CREDIT_FROZEN_OR_REVOKED', 'customer credit limit is frozen or revoked', 409);
         }
       }
-      const upd = await tx.relation.update({ where: { id: relationId }, data: payload });
+      let upd: any;
+      if (typeof tx.relation?.updateMany === 'function') {
+        const cas = await tx.relation.updateMany({ where: { id: relationId, deletedAt: null }, data: payload });
+        if (cas.count !== 1) throwCoded('NOT_FOUND', 'relation not found', 404);
+        upd = (await tx.relation.findUnique({ where: { id: relationId } })) ?? { ...existing, ...payload };
+      } else {
+        upd = await tx.relation.update({ where: { id: relationId }, data: payload });
+      }
       await syncRelationEntityReferences(prisma, upd as any, { source: 'relations.update' }, tx);
       const auditId = await writeRouteAuditLog({
         prisma: tx, actorId: actorId || SYSTEM_AUDIT_ACTOR, source: 'route:relation:update',
@@ -361,7 +374,14 @@ export async function deleteRelation(params: {
       const existing = await tx.relation.findUnique({ where: { id: relationId }, select: { id: true, name: true, category: true, type: true, isOrganization: true, deletedAt: true } });
       if (!existing || existing.deletedAt) throwCoded('NOT_FOUND', 'relation not found', 404);
       const now = BigInt(Date.now());
-      const del = await tx.relation.update({ where: { id: relationId }, data: { deletedAt: now } });
+      let del: any;
+      if (typeof tx.relation?.updateMany === 'function') {
+        const cas = await tx.relation.updateMany({ where: { id: relationId, deletedAt: null }, data: { deletedAt: now } });
+        if (cas.count !== 1) throwCoded('NOT_FOUND', 'relation not found', 404);
+        del = { ...existing, deletedAt: now };
+      } else {
+        del = await tx.relation.update({ where: { id: relationId }, data: { deletedAt: now } });
+      }
       await deactivateEntityLinks(tx, 'relation', relationId, now);
       await deactivateEntityLinks(tx, existing.isOrganization ? 'relation.organization' : 'relation.contact', relationId, now);
       const auditId = await writeRouteAuditLog({

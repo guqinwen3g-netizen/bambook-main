@@ -390,6 +390,7 @@ export function createHrService(prisma: PrismaClient) {
     workLocation?: string | null;
     notes?: string | null;
   }, client: any = db) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HrError('VALIDATION_FAILED', '请求参数格式无效');
     if (!input.userId) throw new HrError('VALIDATION_FAILED', 'userId 必填');
     const user = await client.userAccount.findUnique({ where: { id: input.userId } });
     if (!user) throw new HrError('USER_NOT_FOUND', `用户 ${input.userId} 不存在`);
@@ -1010,6 +1011,7 @@ export function createHrService(prisma: PrismaClient) {
     effectiveFrom: string;
     note?: string | null;
   }) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HrError('VALIDATION_FAILED', '请求参数格式无效');
     if (!input.userId) throw new HrError('VALIDATION_FAILED', 'userId 必填');
     if (typeof input.baseSalary !== 'number' || !Number.isFinite(input.baseSalary) || input.baseSalary < 0) throw new HrError('VALIDATION_FAILED', 'baseSalary 非法');
     if (input.positionAllowance !== undefined && (typeof input.positionAllowance !== 'number' || !Number.isFinite(input.positionAllowance) || input.positionAllowance < 0)) {
@@ -1372,6 +1374,7 @@ export function createHrService(prisma: PrismaClient) {
   async function confirmPerformanceReview(reviewId: string, input: {
     managerScore: number; finalScore: number; grade: string; comment?: string | null; reviewerId?: string | null;
   }) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) throw new HrError('VALIDATION_FAILED', '请求参数格式无效');
     for (const [k, v] of [['managerScore', input.managerScore], ['finalScore', input.finalScore]] as const) {
       if (!Number.isFinite(v) || v < 0 || v > 100) throw new HrError('VALIDATION_FAILED', `${k} 须在 0-100`);
     }
@@ -1463,6 +1466,7 @@ export function createHrService(prisma: PrismaClient) {
     title?: string; type?: string; instructor?: string | null; startDate?: string | null;
     endDate?: string | null; capacity?: number | null; status?: string; description?: string | null;
   }) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new HrError('VALIDATION_FAILED', '请求参数格式无效');
     const course = await db.trainingCourse.findUnique({ where: { id } });
     if (!course || course.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${id} 不存在`);
     if (patch.title !== undefined && !String(patch.title).trim()) {
@@ -1501,19 +1505,24 @@ export function createHrService(prisma: PrismaClient) {
           throw new HrError('VALIDATION_FAILED', `课程容量（${patch.capacity}）不能小于当前已报名人数（${activeCount}）`);
         }
       }
-      const updated = await tx.trainingCourse.update({
-        where: { id },
-        data: {
-          ...(patch.title !== undefined && { title: patch.title.trim() }),
-          ...(patch.type !== undefined && { type: patch.type }),
-          ...(patch.instructor !== undefined && { instructor: patch.instructor }),
-          ...(patch.startDate !== undefined && { startDate: patch.startDate }),
-          ...(patch.endDate !== undefined && { endDate: patch.endDate }),
-          ...(patch.capacity !== undefined && { capacity: patch.capacity }),
-          ...(patch.status !== undefined && { status: patch.status }),
-          ...(patch.description !== undefined && { description: patch.description }),
-        },
-      });
+      const updateData = {
+        ...(patch.title !== undefined && { title: patch.title.trim() }),
+        ...(patch.type !== undefined && { type: patch.type }),
+        ...(patch.instructor !== undefined && { instructor: patch.instructor }),
+        ...(patch.startDate !== undefined && { startDate: patch.startDate }),
+        ...(patch.endDate !== undefined && { endDate: patch.endDate }),
+        ...(patch.capacity !== undefined && { capacity: patch.capacity }),
+        ...(patch.status !== undefined && { status: patch.status }),
+        ...(patch.description !== undefined && { description: patch.description }),
+      };
+      let updated: any;
+      if (typeof tx.trainingCourse?.updateMany === 'function') {
+        const cas = await tx.trainingCourse.updateMany({ where: { id, deletedAt: null }, data: updateData });
+        if (cas.count !== 1) throw new HrError('COURSE_NOT_FOUND', `课程 ${id} 不存在`);
+        updated = (await tx.trainingCourse.findUnique({ where: { id } })) ?? { ...locked, ...updateData };
+      } else {
+        updated = await tx.trainingCourse.update({ where: { id }, data: updateData });
+      }
       return { course: updated };
     }, { isolationLevel: 'Serializable' });
   }
@@ -1577,6 +1586,7 @@ export function createHrService(prisma: PrismaClient) {
   }
 
   async function updateEnrollment(enrollmentId: string, patch: { status?: string; score?: number | null; certificate?: string | null }) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new HrError('VALIDATION_FAILED', '请求参数格式无效');
     if (patch.status && !['Enrolled', 'Completed', 'Absent', 'Cancelled'].includes(patch.status)) {
       throw new HrError('VALIDATION_FAILED', `非法报名状态：${patch.status}`);
     }
@@ -1608,14 +1618,22 @@ export function createHrService(prisma: PrismaClient) {
           throw new HrError('CAPACITY_FULL', `课程名额已满（${course.capacity}）`);
         }
       }
-      const updated = await tx.trainingEnrollment.update({
-        where: { id: enrollmentId },
-        data: {
-          ...(patch.status !== undefined && { status: patch.status }),
-          ...(patch.score !== undefined && { score: patch.score }),
-          ...(patch.certificate !== undefined && { certificate: patch.certificate }),
-        },
-      });
+      const updateData = {
+        ...(patch.status !== undefined && { status: patch.status }),
+        ...(patch.score !== undefined && { score: patch.score }),
+        ...(patch.certificate !== undefined && { certificate: patch.certificate }),
+      };
+      let updated: any;
+      if (typeof tx.trainingEnrollment?.updateMany === 'function') {
+        const cas = await tx.trainingEnrollment.updateMany({
+          where: { id: enrollmentId, status: latestEnrollment.status },
+          data: updateData,
+        });
+        if (cas.count !== 1) throw new HrError('INVALID_TRANSITION', '报名状态已并发变更，请刷新后重试');
+        updated = (await tx.trainingEnrollment.findUnique({ where: { id: enrollmentId } })) ?? { ...latestEnrollment, ...updateData };
+      } else {
+        updated = await tx.trainingEnrollment.update({ where: { id: enrollmentId }, data: updateData });
+      }
       return { enrollment: updated };
     }, { isolationLevel: 'Serializable' });
   }

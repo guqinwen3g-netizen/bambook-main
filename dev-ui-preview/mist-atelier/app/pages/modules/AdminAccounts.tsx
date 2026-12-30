@@ -18,6 +18,7 @@ import { JOB_TEMPLATES } from '../../runtime/jobPermissions';
 import { JobPermissionEditor, jobSummary } from './JobPermissionEditor';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { isRevisionConflictError } from './useRevisionLock';
 import { useTablePagination } from './pageKit';
 
 const SUPER_ADMIN = new Set(['role-super-admin', '老板', '超级管理员', 'SuperAdmin', 'super-admin']);
@@ -162,6 +163,8 @@ export function AdminAccounts() {
   const semiSep = locale === 'en-US' ? '; ' : '；';
   const listSep = locale === 'en-US' ? ', ' : '、';
   const session = useMistSession(), workspace = useMistWorkspace(), toast = useToast(), { route, go } = useNav();
+  const workspaceRef = React.useRef(workspace);
+  workspaceRef.current = workspace;
   const { data, loading, error, teamsError, load } = useDirectory();
   const owner = session.hasRole('owner'), canAdminAccounts = session.hasPermission('users:admin'), canOpenHr = !session.canAccessView || session.canAccessView(View.HR), hrRead = session.hasPermission('hr:read') || session.hasPermission('hr:write'), hrWrite = session.hasPermission('hr:write');
   const [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('');
@@ -180,7 +183,9 @@ export function AdminAccounts() {
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const formRevisionRef = React.useRef<RevisionToken | null>(null);
   const captureRevision = React.useCallback((): RevisionToken => {
-    const live = renderedRevisionRef.current;
+    const fromGetter = validRevision(workspaceRef.current.getLiveRevision?.());
+    const fromProp = renderedRevisionRef.current;
+    const live = fromGetter !== undefined && fromProp !== undefined ? Math.max(fromGetter, fromProp) : (fromGetter ?? fromProp);
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;
@@ -205,9 +210,24 @@ export function AdminAccounts() {
       token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
         ? token.expectedRevision
         : undefined;
-    const receipt = effectiveRevision !== undefined
-      ? await executor(command, { expectedRevision: effectiveRevision })
-      : await executor(command);
+    let receipt: Awaited<ReturnType<NonNullable<typeof workspace.run>>>;
+    try {
+      receipt = effectiveRevision !== undefined
+        ? await executor(command, { expectedRevision: effectiveRevision })
+        : await executor(command);
+    } catch (err) {
+      if (isTokenCurrent(token) && isRevisionConflictError(err)) {
+        consumedRevisionRef.current = undefined;
+        const refreshed = captureRevision().expectedRevision;
+        if (refreshed !== undefined) {
+          token.expectedRevision = refreshed;
+          if (formRevisionRef.current && formRevisionRef.current.scope === token.scope && formRevisionRef.current.epoch === token.epoch) {
+            formRevisionRef.current.expectedRevision = refreshed;
+          }
+        }
+      }
+      throw err;
+    }
     if (isTokenCurrent(token)) {
       const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
       const currentConsumed = consumedRevisionRef.current;

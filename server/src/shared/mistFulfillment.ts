@@ -2139,11 +2139,14 @@ export function applyFulfillmentSampleMove(
     ctx: MistContext,
     options?: { externalBorrower?: boolean; loanStartedOn?: string; developmentIncomingCustody?: boolean },
 ): MistCommandResult {
-    const f = root.fulfillment || (root.fulfillment = createFulfillmentState(ctx, root));
+    if (!p || typeof p !== 'object' || Array.isArray(p)) fail('请求参数格式无效');
+    if (p.fee !== undefined && p.fee !== null && (typeof p.fee !== 'object' || Array.isArray(p.fee))) fail('寄样费格式无效');
+    if (!root.fulfillment) fail('样品不存在', 'NOT_FOUND');
+    const f = root.fulfillment;
+    const s = get(f.samples, p.id, '样品');
     f.shippingTerms ||= [];
     f.shippingPlans ||= [];
     f.productionFacts ||= [];
-    const s = get(f.samples, p.id, '样品');
     if (['sampleLoan', 'commercialLoan', 'commercialReturn', 'commercialHolds', 'reservationIds'].some(key => Object.prototype.hasOwnProperty.call(p, key))) fail('商业借样占用由系统按原实物建立');
     if (p.kind !== 'lend' && (p as any).commercialSources !== undefined) fail('归还或移位不得改选原商业借出来源');
     const custodyBlocker = shippingSampleMovementBlocker(root as MistState, s, p.kind); if (custodyBlocker) fail(custodyBlocker, 'PRECONDITION');

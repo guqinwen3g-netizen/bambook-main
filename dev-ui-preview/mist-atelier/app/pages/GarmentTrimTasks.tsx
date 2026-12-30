@@ -18,7 +18,7 @@ import { downloadGeneratedBlob } from '../runtime/exportRequests';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { useRouteScope } from './modules/useRouteDraft';
 import type { MistCommand } from '../../../../server/src/shared/mistWorkspace';
-import { useRevisionLock, type RevisionLockSnapshot as LockSnapshot } from './modules/useRevisionLock';
+import { isRevisionConflictError, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './modules/useRevisionLock';
 
 
 export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
@@ -40,23 +40,37 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     setPackaging('');
     setFailure('');
   };
-  const revLock = useRevisionLock(scopeKey, w.workspace?.revision, resetTransient);
+  const wRef = React.useRef(w);
+  wRef.current = w;
+  const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), resetTransient, w.getLiveRevision);
   const liveRevisionRef = React.useRef(w.workspace?.revision);
   liveRevisionRef.current = w.workspace?.revision;
-  const advanceUploadLock = (baseSnap: LockSnapshot, selfUploaded: number): LockSnapshot => {
-    if (baseSnap.expectedRevision === undefined || selfUploaded <= 0) return baseSnap;
-    const liveRev = revLock.resolveRevision(liveRevisionRef.current);
-    return liveRev === baseSnap.expectedRevision + selfUploaded
-      ? { ...baseSnap, expectedRevision: liveRev }
-      : baseSnap;
+  type UploadBox = { count: number };
+  const foldUploadLock = (baseSnap: LockSnapshot, uploadBox?: UploadBox): LockSnapshot => {
+    if (!uploadBox || baseSnap.expectedRevision === undefined || uploadBox.count <= 0) return baseSnap;
+    const fromGetter = validRevision(wRef.current.getLiveRevision?.());
+    const fromProp = revLock.resolveRevision(liveRevisionRef.current);
+    const liveRev = fromGetter !== undefined && fromProp !== undefined ? Math.max(fromGetter, fromProp) : (fromGetter ?? fromProp);
+    if (liveRev === baseSnap.expectedRevision + uploadBox.count) {
+      baseSnap.expectedRevision = liveRev;
+      uploadBox.count = 0;
+    }
+    return baseSnap;
   };
-  const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
+  const runWithLock = async (command: MistCommand, snap: LockSnapshot, uploadBox?: UploadBox) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
-    const receipt = snap.expectedRevision !== undefined
-      ? await w.run(command, { expectedRevision: snap.expectedRevision })
-      : await w.run(command);
-    revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-    return receipt;
+    foldUploadLock(snap, uploadBox);
+    try {
+      const receipt = snap.expectedRevision !== undefined
+        ? await wRef.current.run(command, { expectedRevision: snap.expectedRevision })
+        : await wRef.current.run(command);
+      revLock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
+      return receipt;
+    } catch (err) {
+      if (isRevisionConflictError(err) && uploadBox) uploadBox.count = 0;
+      revLock.refreshOnConflict(snap, err);
+      throw err;
+    }
   };
   React.useEffect(() => {
     resetTransient();
@@ -87,14 +101,14 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const request = (task?: GarmentTrimTask) => {
     if (actionLocked) return;
     const snap = revLock.capture();
-    let selfUploaded = 0;
+    const uploadBox: UploadBox = { count: 0 };
     const requestSuppliers = allSuppliers.filter(row =>
       !supplierBlockReason(row) || (!!task?.supplierId && row.id === task.supplierId && !isServiceSupplier(row)),
     );
     editorPermRef.current = 'editRequest';
     setEditor({
       title: task ? '修改辅料任务' : '安排辅料任务', submitLabel: '保存任务',
-      onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; },
+      onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) uploadBox.count += count; },
       fields: [
         { key: 'requirements', label: '开发要求', type: 'textarea', required: true },
         {
@@ -126,17 +140,17 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
           supplierId: String(values.supplierId ?? ''), contact: String(values.contact ?? ''), quantity: String(values.quantity ?? ''),
           unit: String(values.unit ?? ''), dueDate: String(values.dueDate ?? ''), fileIds: moduleFileIds(values.fileIds),
         },
-      }, advanceUploadLock(snap, selfUploaded)),
+      }, snap, uploadBox),
     });
   };
   const openConfirmation = (task: GarmentTrimTask) => {
     if (actionLocked) return;
     const snap = revLock.capture();
-    let selfUploaded = 0;
+    const uploadBox: UploadBox = { count: 0 };
     editorPermRef.current = 'write';
     setEditor({
       title: '确认辅料', submitLabel: '确认', description: task.code + ' · ' + task.supplierName,
-      onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; },
+      onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) uploadBox.count += count; },
       fields: [
         { key: 'name', label: '辅料名称', required: true }, { key: 'specification', label: '最终规格', type: 'textarea', required: true },
         { key: 'color', label: '颜色' }, { key: 'fileIds', label: '最终原件', type: 'files' },
@@ -147,7 +161,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
           devId: dev.id, taskId: task.id, name: String(values.name ?? ''), specification: String(values.specification ?? ''),
           color: String(values.color ?? ''), fileIds: moduleFileIds(values.fileIds),
         },
-      }, advanceUploadLock(snap, selfUploaded)),
+      }, snap, uploadBox),
     });
   };
   const catalog = (task: GarmentTrimTask) => {

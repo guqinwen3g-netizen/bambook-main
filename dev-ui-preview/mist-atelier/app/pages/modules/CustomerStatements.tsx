@@ -16,9 +16,11 @@ import { PreviewButton } from '../../runtime/files';
 import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
 import { useRevisionLock, validRevision } from './useRevisionLock';
 
-/** 截至今天可出对账单的客户（有未结应收或同名待核销到账）。 */
-export function statementCustomers(state: MistState | null, today: string) {
+/** 截至今天可出对账单的客户（有未结应收或同名待核销到账；受限范围账号仅列出可完整维护客户）。 */
+export function statementCustomers(state: MistState | null, today: string, manageableCustomerIds?: string[]) {
+  const scopeSet = Array.isArray(manageableCustomerIds) ? new Set(manageableCustomerIds) : null;
   return state ? state.customers.filter(c => {
+    if (scopeSet && !scopeSet.has(c.id)) return false;
     try {
       return customerHasStatementItems(state, c.id, today);
     } catch {
@@ -50,7 +52,8 @@ function formatStatementAmount(value: string | number): string {
 export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   useInterfaceLanguage();
   const w = useMistWorkspace(), session = useMistSession(), toast = useToast(), state = w.state;
-  const today = platformBusinessDate(businessNow()), customers = statementCustomers(state, today);
+  const manageableCustomerIds = w.workspace?.access?.manageableCustomerIds;
+  const today = platformBusinessDate(businessNow()), customers = statementCustomers(state, today, manageableCustomerIds);
   const [picked, setPicked] = React.useState(customerId || ''), [busy, setBusy] = React.useState(false);
   const [visibleCount, setVisibleCount] = React.useState(8);
   const statementScopeKey = `${session.sessionKey}:${w.workspace?.id || ''}`;
@@ -77,14 +80,15 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
     generatingRef.current = false;
     abortPendingOpens();
     setBusy(false);
-  });
+  }, w.getLiveRevision);
   const pdfPreview = usePdfPreviewPrint(statementScopeKey);
   React.useEffect(() => { if (customerId) setPicked(customerId); }, [customerId]);
   React.useEffect(() => { setVisibleCount(8); }, [customerId, w.workspace?.id, session.user?.id]);
   const target = customerId || (picked && customers.some(c => c.id === picked) ? picked : customers[0]?.id || '');
   const canWrite = session.hasPermission('invoices:write' as never);
   const isBusy = busy || w.saving || !!w.pending || !!w.pendingCreate;
-  const blocker = !state ? '公司未加载' : !canWrite ? '生成对账单需要应收写权限（财务）' : !target ? '没有未结应收或待核销到账的客户' : safeStatementBlocker(state, target, today);
+  const targetOutOfScope = Boolean(target && Array.isArray(manageableCustomerIds) && !manageableCustomerIds.includes(target));
+  const blocker = !state ? '公司未加载' : !canWrite ? '生成对账单需要应收写权限（财务）' : !target ? '没有未结应收或待核销到账的客户' : targetOutOfScope ? '对账单包含当前范围外的业务，请由财务生成' : safeStatementBlocker(state, target, today);
   const history = readCustomerStatements(state || {}).filter(r => !customerId || r.customerId === customerId).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt) || b.seq - a.seq);
   const partialHistory = (state?.partialStatements ?? []).filter(r => !customerId || r.customerId === customerId).sort((a, b) => b.asOf.localeCompare(a.asOf) || b.statementNo.localeCompare(a.statementNo, undefined, { numeric: true }));
   const records = history.slice(0, visibleCount), partials = partialHistory.slice(0, visibleCount);
@@ -111,6 +115,7 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
       }
     } catch (cause) {
       if (lock.isCurrent(snap.scope, snap.epoch) && opEpochRef.current === token) {
+        lock.refreshOnConflict(snap, cause);
         toast(uiText(cause instanceof Error ? cause.message : '对账单尚未生成'));
       }
     } finally {

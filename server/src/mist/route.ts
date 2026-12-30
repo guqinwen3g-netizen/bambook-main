@@ -33,6 +33,7 @@ import { platformProviders, PlatformProviderError, type PlatformProviderStore } 
 import type { MarketStore } from '../ai/marketQuotes';
 import { resolveEnvProviderChain, testLlmProvider } from '../ai/llmProviders';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
+import { resolveAuditActorId } from '../audit/routeAudit';
 import { handleMcpMessage, isFileTextValidationError, taskMcpTools, MCP_BATCH_MAX, MCP_PROTOCOL_VERSIONS, MCP_SOURCE_RULES, type McpRepository } from './agentMcp';
 import { AGENT_DELEGATION_HEADER, agentRouteAllowed, createAgentDelegation, isAgentActor, type AgentActor, type AgentDelegation } from './agentDelegation';
 import { agentCatalog, agentGet, agentQuery, agentRelated } from './agentRead';
@@ -1647,7 +1648,20 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   const platformView = () => ({ chatgpt: subscriptions().status(PLATFORM_SUBJECT), profiles: platformProfileList(), api: providerStore().list(), env: envView() });
   const providerAudit = async (req: Request, action: string, targetId: string, detail: Record<string, unknown>) => {
     if (!options.prisma) return;
-    await options.prisma.auditLog.create({ data: { id: randomUUID(), actorId: actor(req).userId, action, targetType: 'PlatformAiProvider', targetId, detail } });
+    const rawActorId = actor(req).userId;
+    const resolvedActor = await resolveAuditActorId(options.prisma, rawActorId);
+    await options.prisma.auditLog.create({
+      data: {
+        id: randomUUID(),
+        actorId: resolvedActor.actorId,
+        action,
+        targetType: 'PlatformAiProvider',
+        targetId,
+        detail: resolvedActor.unknownClaim
+          ? { ...detail, rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim }
+          : detail,
+      },
+    });
   };
   const brief = (p: { name: string; baseUrl: string; model: string; enabled: boolean }) => ({ name: p.name, host: hostOf(p.baseUrl), model: p.model, enabled: p.enabled });
   router.get('/ai/platform-model/voice', subscriptionCall(async (req, res) => {

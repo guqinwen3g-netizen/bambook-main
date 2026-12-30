@@ -56,15 +56,20 @@ export function GarmentMaterialRows({rows,edit,remove}:{rows:GarmentMaterialUse[
 export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}){
   const w=useMistWorkspace(),session=useMistSession(),[editor,setEditor]=React.useState<ModuleEditorSpec|null>(null);
   const scopeKey=`${session.sessionKey ?? ''}\0${session.user?.id ?? ''}\0${w.workspace?.id ?? ''}\0${dev.id}\0${version.id}`;
-  const lock=useRevisionLock(scopeKey,validRevision(w.workspace?.revision),()=>{setEditor(null);});
+  const lock=useRevisionLock(scopeKey,validRevision(w.workspace?.revision),()=>{setEditor(null);},w.getLiveRevision);
   const runRef=React.useRef(w.run);
   React.useLayoutEffect(()=>{runRef.current=w.run;},[w.run]);
   const runLocked=async(command:MistCommand,snap:RevisionLockSnapshot)=>{
     if(!lock.isCurrent(snap.scope,snap.epoch))throw new Error(uiText('当前上下文已切换，请重新操作'));
     const options=snap.expectedRevision===undefined?undefined:{expectedRevision:snap.expectedRevision};
-    const receipt=await runRef.current(command,options);
-    lock.recordReceipt(snap.expectedRevision,receipt,snap.scope,snap.epoch);
-    return receipt;
+    try{
+      const receipt=await runRef.current(command,options);
+      lock.recordReceipt(snap.expectedRevision,receipt,snap.scope,snap.epoch);
+      return receipt;
+    }catch(err){
+      lock.refreshOnConflict(snap,err);
+      throw err;
+    }
   };
   const products=(w.state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='trimming');
   const confirmedTasks=(dev.trimTasks ?? []).filter(task=>task.confirmed);

@@ -1678,7 +1678,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'order.create': {result=createMistOrderRecords(state,p,context);break;}
     case 'order.files.add': {
-      const order=find(state.orders,p.orderId,'订单'),ids=files(state,p.fileIds),added=ids.filter(id=>!order.fileIds?.includes(id));
+      const order=find(state.orders,p.orderId,'订单');assertOrderWritable(order);const ids=files(state,p.fileIds),added=ids.filter(id=>!order.fileIds?.includes(id));
       if(added.length){order.fileIds=[...new Set([...(order.fileIds||[]),...added])];order.updatedAt=context.now;event(state,context,'order',order.id,'补充订单资料',{view:'orders/detail',id:order.id},'general',notificationOwners(state,'order',order.id));state.events[0].fileIds=added;}
       result={orderId:order.id,applied:added.length};break;
     }

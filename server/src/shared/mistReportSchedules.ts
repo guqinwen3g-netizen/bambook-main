@@ -69,9 +69,10 @@ export const MAX_REPORT_SCHEDULES_GLOBAL = 2000;
 
 export function applyReportScheduleCommand(root: Root, command: ReportScheduleCommand, c: MistContext): { id: string } {
   if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效');
+  if (!c.actorId) fail('无法确认当前账号', 'PRECONDITION');
+  if (!['report.schedule.save', 'report.schedule.stop', 'report.schedule.sent'].includes(command.type)) return fail('未知报表订阅操作');
   const list = root.reportSchedules ||= [], p = command.payload as Record<string, unknown>;
   const own = (id: unknown) => { const s = list.find(x => x.id === id) || fail('报表订阅不存在', 'NOT_FOUND'); if (s.ownerId !== c.actorId) fail('只能管理本人的报表订阅', 'FORBIDDEN'); return s; };
-  if (!c.actorId) fail('无法确认当前账号', 'PRECONDITION');
   switch (command.type) {
     case 'report.schedule.save': {
       const kind = p.kind as ReportScheduleKind;

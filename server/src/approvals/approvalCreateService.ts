@@ -169,6 +169,22 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
   }
 
   async function createBusinessApproval(input: CreateBusinessApprovalInput) {
+    if (
+      !input ||
+      typeof input !== 'object' ||
+      Array.isArray(input) ||
+      typeof input.requesterId !== 'string' ||
+      !input.requesterId.trim() ||
+      typeof input.actionType !== 'string' ||
+      !input.actionType.trim() ||
+      typeof input.targetType !== 'string' ||
+      !input.targetType.trim()
+    ) {
+      throw Object.assign(new Error('审批创建参数格式无效'), {
+        code: 'APPROVAL_CREATE_FAILED',
+        statusCode: 400,
+      });
+    }
     const {
       requesterId,
       actionType,

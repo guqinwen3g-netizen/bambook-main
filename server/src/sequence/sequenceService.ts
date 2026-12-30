@@ -357,7 +357,8 @@ export function createSequenceService(prisma: PrismaClient) {
         try {
           isOccupied = await opts.occupied(number);
         } catch (e: any) {
-          throw new Error(`SEQUENCE_OCCUPIED_CHECK_FAILED: seqType=${seqType} number=${number} error=${e?.message ?? e}`);
+          logger.error('[Sequence] occupied check failed', { seqType, number, error: e?.message ?? String(e) });
+          throw new Error(`SEQUENCE_OCCUPIED_CHECK_FAILED: seqType=${seqType} number=${number}`);
         }
         if (isOccupied) {
           logger.warn('[Sequence] nextNumber collided with business table, retrying', { seqType, number, periodKey, attempt });
@@ -473,6 +474,7 @@ export function createSequenceService(prisma: PrismaClient) {
   // 4. 作废追踪：markVoided / isVoided / listVoided
   // ================================================
   async function markVoided(db: DbLike, opts: MarkVoidedOptions): Promise<{ id: string; number: string; seqType: SequenceType }> {
+    if (!opts || typeof opts !== 'object' || Array.isArray(opts)) throw new Error('作废参数格式无效');
     if (!isSequenceType(opts.seqType)) throw new Error(`未知 seqType: ${opts.seqType}`);
     const cleanNumber = typeof opts.number === 'string' ? opts.number.trim() : '';
     if (!cleanNumber) throw new Error('作废编号不能为空');
@@ -523,14 +525,18 @@ export function createSequenceService(prisma: PrismaClient) {
     items: Array<{ id: string; seqType: string; number: string; periodKey: string | null; reason: string | null; voidedAt: Date; voidedBy: string | null; sourceDocType: string | null; sourceDocId: string | null }>;
   }> {
     if (!db.voidedNumber) return { total: 0, items: [] };
+    const safeFilter = filter && typeof filter === 'object' && !Array.isArray(filter) ? filter : {};
     const where: any = {};
-    if (filter.seqType) where.seqType = filter.seqType;
-    if (filter.periodKey) where.periodKey = filter.periodKey;
-    if (filter.sourceDocType) where.sourceDocType = filter.sourceDocType;
-    if (filter.sourceDocId) where.sourceDocId = filter.sourceDocId;
-    if (filter.voidedBy) where.voidedBy = filter.voidedBy;
-    if (filter.fromDate || filter.toDate) {
-      const parseFilterBoundary = (raw: string, endOfDay: boolean): Date => {
+    if (safeFilter.seqType) where.seqType = safeFilter.seqType;
+    if (safeFilter.periodKey) where.periodKey = safeFilter.periodKey;
+    if (safeFilter.sourceDocType) where.sourceDocType = safeFilter.sourceDocType;
+    if (safeFilter.sourceDocId) where.sourceDocId = safeFilter.sourceDocId;
+    if (safeFilter.voidedBy) where.voidedBy = safeFilter.voidedBy;
+    if (safeFilter.fromDate !== undefined || safeFilter.toDate !== undefined) {
+      const parseFilterBoundary = (raw: unknown, endOfDay: boolean): Date => {
+        if (typeof raw !== 'string') {
+          throw new Error(`无效的日期格式: ${String(raw)}（须为 YYYY-MM-DD）`);
+        }
         const trimmed = raw.trim();
         if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
           throw new Error(`无效的日期格式: ${raw}（须为 YYYY-MM-DD）`);
@@ -541,12 +547,14 @@ export function createSequenceService(prisma: PrismaClient) {
         }
         return dt;
       };
-      where.voidedAt = {} as any;
-      if (filter.fromDate) where.voidedAt.gte = parseFilterBoundary(filter.fromDate, false);
-      if (filter.toDate) where.voidedAt.lte = parseFilterBoundary(filter.toDate, true);
+      if (safeFilter.fromDate || safeFilter.toDate || (safeFilter.fromDate !== undefined && typeof safeFilter.fromDate !== 'string') || (safeFilter.toDate !== undefined && typeof safeFilter.toDate !== 'string')) {
+        where.voidedAt = {} as any;
+        if (safeFilter.fromDate !== undefined && safeFilter.fromDate !== '') where.voidedAt.gte = parseFilterBoundary(safeFilter.fromDate, false);
+        if (safeFilter.toDate !== undefined && safeFilter.toDate !== '') where.voidedAt.lte = parseFilterBoundary(safeFilter.toDate, true);
+      }
     }
-    const take = Math.min(Math.max(1, Math.trunc(typeof filter.limit === 'number' && Number.isFinite(filter.limit) ? filter.limit : 50)), 500);
-    const skip = Math.max(0, Math.trunc(typeof filter.offset === 'number' && Number.isFinite(filter.offset) ? filter.offset : 0));
+    const take = Math.min(Math.max(1, Math.trunc(typeof safeFilter.limit === 'number' && Number.isFinite(safeFilter.limit) ? safeFilter.limit : 50)), 500);
+    const skip = Math.min(100_000, Math.max(0, Math.trunc(typeof safeFilter.offset === 'number' && Number.isFinite(safeFilter.offset) ? safeFilter.offset : 0)));
     const countFn = (db.voidedNumber as any).count;
     const [total, items] = await Promise.all([
       typeof countFn === 'function'

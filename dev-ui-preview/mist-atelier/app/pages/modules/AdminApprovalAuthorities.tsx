@@ -154,6 +154,15 @@ export function AdminApprovalAuthorities() {
       setEditing(null); setInitialSnapshot(null); await load();
     } catch (e) {
       if (!isCurrent()) return;
+      if (Number((e as { status?: unknown })?.status ?? 0) === 409 && submittedEditing.area === 'supplier' && submittedEditing.kind) {
+        requestKeyRef.current = null;
+        requestSnapshotRef.current = null;
+        void organizationApi.supplierApprovalAuthority(submittedEditing.kind, submittedEditing.line).then(({ item }) => {
+          if (!isCurrent()) return;
+          setEditing(cur => (cur && cur.id === submittedEditing.id ? { ...cur, version: item.version } : cur));
+          setData(prev => prev ? { ...prev, rows: prev.rows.map(r => (r.id === submittedEditing.id ? { ...r, userIds: item.userIds, version: item.version } : r)) } : prev);
+        }).catch(() => undefined);
+      }
       unsaved.restore();
       setFormError(errorNotice(e, '审批资格保存失败'));
     } finally {

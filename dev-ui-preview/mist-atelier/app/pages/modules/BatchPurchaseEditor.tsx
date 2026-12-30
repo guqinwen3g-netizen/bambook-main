@@ -33,6 +33,7 @@ import { assertGarmentProcurement, garmentFinishedPurchaseProblem } from '../../
 import { fabricStageWeighed, type FabricStageTerms } from '../../../../../server/src/shared/mistFabricStage';
 import { isDomesticSupplier, procurementCurrencyProblem } from '../../../../../server/src/shared/mistProcurementCurrency';
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
+import { isRevisionConflictError } from './useRevisionLock';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
@@ -135,6 +136,8 @@ export function BatchPurchaseEditor({
   const ime = useImeEnterGuard();
   const toast = useToast();
   const mistWorkspace = useOptionalMistWorkspace();
+  const mistWorkspaceRef = React.useRef(mistWorkspace);
+  mistWorkspaceRef.current = mistWorkspace;
   const mistSession = useOptionalMistSession();
   const workspaceScopeKey = `${mistSession?.sessionKey ?? mistSession?.user?.id ?? ''}\0${mistWorkspace?.workspace?.id ?? ''}`;
   const scopeKey = `${workspaceScopeKey}\0${domain}\0${entry}\0${initialOrderId ?? ''}\0${initialLineId ?? ''}`;
@@ -147,11 +150,20 @@ export function BatchPurchaseEditor({
   const scopeEpochRef = React.useRef(0);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
-  const openedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const initialLiveRev = validRevision(mistWorkspace?.getLiveRevision?.());
+  const openedRevisionRef = React.useRef<number | undefined>(
+    initialLiveRev !== undefined && renderedRevision !== undefined
+      ? Math.max(initialLiveRev, renderedRevision)
+      : (initialLiveRev ?? renderedRevision),
+  );
   const prevLayoutScopeRef = React.useRef(scopeKey);
 
   const computeLiveRevision = () => {
-    const fromWorkspace = renderedRevisionRef.current;
+    const fromGetter = validRevision(mistWorkspaceRef.current?.getLiveRevision?.());
+    const fromProp = renderedRevisionRef.current;
+    const fromWorkspace = fromGetter !== undefined && fromProp !== undefined
+      ? Math.max(fromGetter, fromProp)
+      : (fromGetter ?? fromProp);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
       ? Math.max(fromWorkspace, fromReceipt)
@@ -505,6 +517,11 @@ export function BatchPurchaseEditor({
       else onCancel();
     } catch (e) {
       if (isCurrent()) {
+        if (isRevisionConflictError(e)) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = computeLiveRevision();
+          if (refreshed !== undefined) openedRevisionRef.current = refreshed;
+        }
         if (released) unsaved.restore();
         setError(e instanceof Error ? e.message : String(e));
       }

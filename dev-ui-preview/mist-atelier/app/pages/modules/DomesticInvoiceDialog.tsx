@@ -5,6 +5,7 @@ import type { MistCommand, MistOrder, MistState } from '../../../../../server/sr
 import { isActiveMistInvoice, lineAmountMinor, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { lineShipLimit, lineShipmentFacts } from '../../../../../server/src/shared/mistOrderClosure';
 import { DOMESTIC_VAT_RATES, domesticInvoiceEligibleOrders, domesticInvoiceTaxSplit, isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
+import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { businessDate, businessToday } from '../../runtime/businessClock';
 import { fmt } from '../../data';
 import { useUnsavedGuard } from './useUnsavedGuard';
@@ -159,7 +160,19 @@ export function DomesticInvoiceDialog({
     setSubmitting(false);
     const picked = orders.find(o => o.id === initialOrderId) || orders[0];
     const nextOrderId = picked?.id || '';
-    const nextShipmentId = initialShipmentId || '';
+    const nextShipmentId =
+      initialShipmentId &&
+      nextOrderId &&
+      (state.fulfillment?.shipments || []).some(
+        s =>
+          s.id === initialShipmentId &&
+          !s.hiddenCount &&
+          s.state !== 'cancelled' &&
+          isDomesticShipment(state, s) &&
+          s.lines.some(l => l.orderId === nextOrderId),
+      )
+        ? initialShipmentId
+        : '';
     const remMinor = picked ? orderRemainingMinor(state, picked) : 0;
     const nextAmountText = remMinor !== null && remMinor > 0 ? (remMinor / 100).toFixed(2) : '';
     const nextVatRate = 13;
@@ -199,10 +212,17 @@ export function DomesticInvoiceDialog({
   }, [open, busy, unsaved.restore]);
 
   const selectedOrder = orders.find(o => o.id === orderId);
+  const customerBlockedReason = React.useMemo(() => {
+    if (!selectedOrder?.customerId) return '';
+    if ((state.market?.relations || []).some(r => r.customerId === selectedOrder.customerId && r.status === 'archived')) {
+      return '客户已停用，请先恢复客户档案';
+    }
+    return relationHoldReason(state, { customerId: selectedOrder.customerId }) || '';
+  }, [state, selectedOrder?.customerId]);
   const remainingMinor = selectedOrder ? orderRemainingMinor(state, selectedOrder) : 0;
   const orderShipments = React.useMemo(
     () => (state.fulfillment?.shipments || []).filter(
-      s => s.state !== 'cancelled' && isDomesticShipment(state, s) && s.lines.some(l => l.orderId === orderId),
+      s => !s.hiddenCount && s.state !== 'cancelled' && isDomesticShipment(state, s) && s.lines.some(l => l.orderId === orderId),
     ),
     [state, orderId],
   );
@@ -241,6 +261,10 @@ export function DomesticInvoiceDialog({
     if (busy || busyRef.current) return;
     if (!selectedOrder) {
       setLocalError('请选择纯内销人民币订单。');
+      return;
+    }
+    if (customerBlockedReason) {
+      setLocalError(customerBlockedReason);
       return;
     }
     if (remainingMinor === null) {
@@ -301,11 +325,13 @@ export function DomesticInvoiceDialog({
     ? '正在提交，请稍候'
     : !selectedOrder
       ? '请选择纯内销人民币订单。'
-      : remainingMinor === null
-        ? '订单金额或数量数据异常，暂无法开票'
-        : parsedMinor === null
-          ? '请填写大于零、最多两位小数的含税总额。'
-          : undefined;
+      : customerBlockedReason
+        ? customerBlockedReason
+        : remainingMinor === null
+          ? '订单金额或数量数据异常，暂无法开票'
+          : parsedMinor === null
+            ? '请填写大于零、最多两位小数的含税总额。'
+            : undefined;
 
   const errorMessage = localError || failure;
 
@@ -322,7 +348,7 @@ export function DomesticInvoiceDialog({
             <Button
               variant="primary"
               loading={submitting || (inFlight ?? busy)}
-              disabled={submitBusy || !selectedOrder || remainingMinor === null || parsedMinor === null}
+              disabled={submitBusy || !selectedOrder || !!customerBlockedReason || remainingMinor === null || parsedMinor === null}
               title={submitDisabledReason ? uiText(submitDisabledReason) : undefined}
               data-ai-guide="finance.domestic-invoice.submit"
               data-ai-guide-label={uiText('开具国内发票')}
@@ -368,7 +394,7 @@ export function DomesticInvoiceDialog({
                   { value: '', label: '不指定发运 · 按订单直接开票' },
                   ...orderShipments.map(s => ({
                     value: s.id,
-                    label: `${s.code} · ${s.plannedDate || (Number.isFinite(Date.parse(s.createdAt)) ? businessDate(s.createdAt) : s.createdAt.slice(0, 10))}`,
+                    label: `${s.code} · ${s.plannedDate || (s.createdAt && Number.isFinite(Date.parse(s.createdAt)) ? businessDate(s.createdAt) : (s.createdAt || '').slice(0, 10))}`,
                     preserveLabel: true,
                   })),
                 ]}

@@ -1,6 +1,7 @@
 import { businessInputInstant } from '../../runtime/businessClock';
 import {countPackingPackages,packingSpecification,packingFabricSpecification,packingBreakdownBlocker,canSupplementPacking,type PackingSku} from '../../../../../server/src/shared/mistPackingBreakdown';
-import {PackingAssortmentDialog} from './PackingAssortmentDialog';
+import { PackingAssortmentDialog } from './PackingAssortmentDialog';
+import { isRevisionConflictError } from './useRevisionLock';
 import {PackingRangeDialog} from './PackingRangeDialog';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {orderShipmentPaymentBlocker} from '../../../../../server/src/shared/mistOrderFunding';
@@ -1026,7 +1027,12 @@ export function ShipmentsPage() {
   const mountedRef = React.useRef(true);
   const actionLock = React.useRef<symbol | null>(null);
   const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
-  const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error,scopeKey});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error,scopeKey};
+  const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,getLiveRevision,loading,error,scopeKey});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,getLiveRevision,loading,error,scopeKey};
+  const readLiveShipmentRevision = () => {
+    const fromGetter = validRevision(liveSource.current.getLiveRevision?.());
+    const fromProp = validRevision(liveSource.current.revision);
+    return fromGetter !== undefined && fromProp !== undefined ? Math.max(fromGetter, fromProp) : (fromGetter ?? fromProp);
+  };
   const [resumeDraft,setResumeDraft]=useRouteDraft<ShipmentEditorDraft|null>(null), [editing, setEditing] = useRouteDraft<FulfillmentShipment | 'new' | null>(null), [packing, setPacking] = useRouteDraft<FulfillmentShipment | null>(null);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [failure, setFailure] = useRouteDraft('');
   const [departure, setDeparture] = useRouteDraft<FulfillmentShipment | null>(null);
@@ -1543,7 +1549,26 @@ export function ShipmentsPage() {
   const submitDomesticInvoice = async (command: Parameters<typeof run>[0]) => {
     if (!domesticInvoice) return;
     const { openedRevision, sourceScopeKey, sourceEpoch } = domesticInvoice;
-    await runLockedAt(command, openedRevision, sourceScopeKey, sourceEpoch);
+    try {
+      await runLockedAt(command, openedRevision, sourceScopeKey, sourceEpoch);
+    } catch (err) {
+      if (
+        mountedRef.current &&
+        liveSource.current.scopeKey === sourceScopeKey &&
+        scopeEpochRef.current === sourceEpoch &&
+        isRevisionConflictError(err)
+      ) {
+        const refreshed = readLiveShipmentRevision();
+        if (refreshed !== undefined) {
+          setDomesticInvoice(cur =>
+            cur && cur.sourceScopeKey === sourceScopeKey && cur.sourceEpoch === sourceEpoch
+              ? { ...cur, openedRevision: refreshed }
+              : cur,
+          );
+        }
+      }
+      throw err;
+    }
     if (mountedRef.current && liveSource.current.scopeKey === sourceScopeKey && scopeEpochRef.current === sourceEpoch) {
       toast('国内含税发票已开具，待财务确认应收');
       setDomesticInvoice(null);
@@ -1985,7 +2010,7 @@ export function ShipmentsPage() {
           const boundEpoch = scopeEpochRef.current;
           void act(() => runLockedAt({ type: 'fulfillment.shipments.ready', payload: { id: selected.id } }, openedRevision, boundScopeKey, boundEpoch), isDomesticShipment(state, selected) ? '内销发货准备已完成' : '单证准备已完成，已交回业务发送');
         }}
-        onDomesticInvoice={orderId => setDomesticInvoice({ orderId, shipmentId: selected.id, openedRevision: validRevision(liveSource.current.revision), sourceScopeKey: liveSource.current.scopeKey, sourceEpoch: scopeEpochRef.current })}
+        onDomesticInvoice={orderId => setDomesticInvoice({ orderId, shipmentId: selected.id, openedRevision: readLiveShipmentRevision(), sourceScopeKey: liveSource.current.scopeKey, sourceEpoch: scopeEpochRef.current })}
         onArrive={() => openDialog('logistics', arriveSpec(selected))} onReverseArrive={() => openDialog('logistics', reverseArriveSpec(selected))} onDeliver={() => openDialog('logistics', deliverSpec(selected))} onReverseDeliver={() => openDialog('logistics', reverseDeliverSpec(selected))}
         onSent={() => openDialog('business', sentSpec(selected))} onDepart={() => setDeparture(selected)} onCancel={() => openDialog('business', cancelSpec(selected))}
         onGenerateDoc={(type, orderId) => openGenerateDocument(selected, type, orderId)}

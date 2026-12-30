@@ -90,8 +90,25 @@ class LocalSttService {
       await window.bambookLocalSTT?.stop(staleStoppingId).catch(() => undefined);
       if (epoch !== this.epoch) return;
     }
-    if (this.active) await this.stopActive(this.active.callbacks);
-    if (epoch !== this.epoch) return;
+    if (this.active) {
+      const old = this.active;
+      this.active = null;
+      old.stopped = true;
+      old.cancelled = true;
+      old.processor.onaudioprocess = null;
+      old.pendingSamples = [];
+      old.pendingLength = 0;
+      try {
+        old.processor.disconnect();
+        old.source.disconnect();
+      } catch {
+        // Audio nodes may already be disconnected.
+      }
+      old.stream.getTracks().forEach(track => track.stop());
+      await old.audioContext.close().catch(() => undefined);
+      await window.bambookLocalSTT?.stop(old.sessionId).catch(() => undefined);
+      if (epoch !== this.epoch) return;
+    }
     if (!window.bambookLocalSTT) {
       callbacks.onStatus?.('error', '当前环境不支持本地语音识别');
       throw new Error('Local STT bridge is not available');
@@ -242,6 +259,7 @@ class LocalSttService {
     session.stopped = true;
     if (!session.hadError) callbacks?.onStatus?.('stopping', '正在收尾');
 
+    session.processor.onaudioprocess = null;
     try {
       session.processor.disconnect();
       session.source.disconnect();
@@ -254,6 +272,8 @@ class LocalSttService {
     try {
       try {
         const rest = concatFloat32(session.pendingSamples, session.pendingLength);
+        session.pendingSamples = [];
+        session.pendingLength = 0;
         if (rest.length && window.bambookLocalSTT) {
           session.pushQueue = session.pushQueue
             .then(async () => {
@@ -313,6 +333,9 @@ class LocalSttService {
     this.active = null;
     session.stopped = true;
     session.cancelled = true;
+    session.processor.onaudioprocess = null;
+    session.pendingSamples = [];
+    session.pendingLength = 0;
     try {
       session.processor.disconnect();
       session.source.disconnect();

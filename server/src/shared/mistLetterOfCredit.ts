@@ -215,6 +215,9 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       if (!/^[A-Z]{3}$/.test(currency)) fail('币种无效');
       if (list.some(l => l.lcNo === lcNo && l.issuingBank.toLowerCase() === issuingBank.toLowerCase())) fail(`信用证 ${lcNo} 已登记`, 'CONFLICT');
       const orders = orderSet(root, i.orderIds, currency);
+      if ((root.market?.relations || []).some(r => r.customerId === orders[0].customerId && r.status === 'archived')) {
+        fail('客户已停用，不能登记信用证', 'PRECONDITION');
+      }
       const held = relationHoldReason(root, { customerId: orders[0].customerId });
       if (held) fail(held, 'PRECONDITION');
       if (i.availableBy !== 'sight' && i.availableBy !== 'usance') fail('请选择即期或远期');
@@ -235,6 +238,11 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
     }
     case 'lc.amend': {
       const lc = find(root, p.id); if (lc.cancelled) fail('已注销的信用证不能修改', 'PRECONDITION');
+      if ((root.market?.relations || []).some(r => r.customerId === lc.customerId && r.status === 'archived')) {
+        fail('客户已停用，不能修改信用证', 'PRECONDITION');
+      }
+      const amendHeld = relationHoldReason(root, { customerId: lc.customerId });
+      if (amendHeld) fail(amendHeld, 'PRECONDITION');
       const date = day(p.date, '修改书日期'); if (date > today || date < lc.issueDate) fail('修改书日期须在开证日与今天之间');
       const prevAmendDate = lc.amendments.reduce((latest, a) => (a.date > latest ? a.date : latest), '');
       if (prevAmendDate && date < prevAmendDate) fail(`修改书日期不能早于前次修改书日期 ${prevAmendDate}`);
@@ -262,6 +270,11 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
     }
     case 'lc.present': {
       const lc = find(root, p.id); if (lc.cancelled) fail('已注销的信用证不能交单', 'PRECONDITION');
+      if ((root.market?.relations || []).some(r => r.customerId === lc.customerId && r.status === 'archived')) {
+        fail('客户已停用，不能办理信用证交单', 'PRECONDITION');
+      }
+      const presentHeld = relationHoldReason(root, { customerId: lc.customerId });
+      if (presentHeld) fail(presentHeld, 'PRECONDITION');
       const s = (root.fulfillment?.shipments || []).find(x => x.id === p.shipmentId) || fail('出运不存在', 'NOT_FOUND');
       const sourceProblem = lcPresentationSourceProblem(lc, s, list);
       if (sourceProblem) fail(sourceProblem.message, sourceProblem.code);

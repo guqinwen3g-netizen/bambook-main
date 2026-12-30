@@ -6,6 +6,7 @@ import {uiText} from '../../../../services/interfaceLanguage';
 import {useMistWorkspace} from '../runtime/workspace';
 import {useOptionalMistSession} from '../runtime/auth';
 import {DraftFiles} from './modules/fulfillmentKit';
+import {isRevisionConflictError} from './modules/useRevisionLock';
 import {useUnsavedGuard} from './modules/useUnsavedGuard';
 
 const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
@@ -23,10 +24,17 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
  const [initialSnapshot,setInitialSnapshot]=React.useState(()=>invoiceTypeSnapshot(initialType,'',initialFiles));
  const [working,setWorking]=React.useState(false),[uploading,setUploading]=React.useState(false),[failure,setFailure]=React.useState('');
  const live=React.useRef(true),lock=React.useRef(false);React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
- const openKey=`${sessionScope}:${workspace.workspace?.id??''}:${bill.id}`,openKeyRef=React.useRef(openKey),openRevisionRef=React.useRef<number|undefined>(validRevision(workspace.workspace?.revision)),selfUploadStepsRef=React.useRef(0);
+ const workspaceRef=React.useRef(workspace);workspaceRef.current=workspace;
+ const readLiveRevision=()=>{
+  const ws=workspaceRef.current;
+  const fromGetter=validRevision(ws.getLiveRevision?.());
+  const fromProp=validRevision(ws.workspace?.revision);
+  return fromGetter!==undefined&&fromProp!==undefined?Math.max(fromGetter,fromProp):(fromGetter??fromProp);
+ };
+ const openKey=`${sessionScope}:${workspace.workspace?.id??''}:${bill.id}`,openKeyRef=React.useRef(openKey),openRevisionRef=React.useRef<number|undefined>(readLiveRevision()),selfUploadStepsRef=React.useRef(0);
  if(openKeyRef.current!==openKey){
   openKeyRef.current=openKey;
-  openRevisionRef.current=validRevision(workspace.workspace?.revision);
+  openRevisionRef.current=readLiveRevision();
   selfUploadStepsRef.current=0;
   lock.current=false;
  }
@@ -57,15 +65,25 @@ export function SupplierInvoiceTypeDialog({bill,onClose}:{bill:SupplierBill;onCl
   unsaved.release();
   const command={type:'payable.bill.classify' as const,payload:{id:bill.id,invoiceType,reason:reason.trim(),fileIds}};
   const baseRevision=openRevisionRef.current;
-  const liveRevision=validRevision(workspace.workspace?.revision);
-  const expectedRevision=baseRevision!==undefined&&selfUploadStepsRef.current>0&&liveRevision===baseRevision+selfUploadStepsRef.current
-   ?liveRevision
-   :baseRevision;
+  const liveRevision=readLiveRevision();
+  let expectedRevision=baseRevision;
+  if(baseRevision!==undefined&&selfUploadStepsRef.current>0&&liveRevision===baseRevision+selfUploadStepsRef.current){
+   openRevisionRef.current=liveRevision;
+   selfUploadStepsRef.current=0;
+   expectedRevision=liveRevision;
+  }
   try{
-   await (expectedRevision!==undefined?workspace.run(command,{expectedRevision}):workspace.run(command));
+   await (expectedRevision!==undefined?workspaceRef.current.run(command,{expectedRevision}):workspaceRef.current.run(command));
    if(stillCurrent()){onClose();}
   }catch(error){
-   if(stillCurrent()){unsaved.restore();setFailure(error instanceof Error?error.message:'票种未保存');}
+   if(stillCurrent()){
+    if(isRevisionConflictError(error)){
+     selfUploadStepsRef.current=0;
+     const refreshed=readLiveRevision();
+     if(refreshed!==undefined)openRevisionRef.current=refreshed;
+    }
+    unsaved.restore();setFailure(error instanceof Error?error.message:'票种未保存');
+   }
   }finally{
    if(openKeyRef.current===capturedOpenKey)lock.current=false;
    if(stillCurrent())setWorking(false);
