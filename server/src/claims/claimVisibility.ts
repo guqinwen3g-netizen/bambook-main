@@ -1,5 +1,7 @@
 import { httpStatusOfCode } from '../shared/errorCodes';
 import type { TokenPayload } from '../auth/service';
+import { CompanyAccessError } from '../auth/companyAccess';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
 import { createPermissionService, hasScope } from '../auth/permissionService';
 import { buildScopeWhereFromResolver } from '../auth/dataScopeWhere';
@@ -56,6 +58,7 @@ export function claimPage(input: { offset?: unknown; limit?: unknown } = {}) {
 async function checked<T>(fn: () => Promise<T>): Promise<T> {
   try { return await fn(); } catch (error) {
     if (error instanceof ClaimVisibilityError) throw error;
+    if (error instanceof CompanyAccessError) throw new ClaimVisibilityError('FORBIDDEN', error.message || '当前账号无权访问该公司售后案件');
     throw unavailable();
   }
 }
@@ -101,13 +104,25 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
   async function context() {
     if (!contextPromise) contextPromise = checked(async () => {
       // Re-read identity, role tree and personal grants. Keep credential ceilings.
-      const user = await loadUserWithRoles(prisma, inputActor.userId);
-      if (!user || user.status !== 'active' || user.deletedAt != null) throw new ClaimVisibilityError('ACCOUNT_DISABLED', '当前账号不可用');
-      const normCompanyId = inputActor.companyId === undefined
+      if (typeof inputActor.companyId === 'string' && !inputActor.companyId.trim()) {
+        throw new ClaimVisibilityError('FORBIDDEN', '公司上下文无效，拒绝访问售后案件');
+      }
+      const rawCtxCompanyId = currentCompanyId();
+      if (typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim()) {
+        throw new ClaimVisibilityError('FORBIDDEN', '请求公司上下文无效，拒绝访问售后案件');
+      }
+      const ctxCompanyId = rawCtxCompanyId === undefined ? undefined : (typeof rawCtxCompanyId === 'string' ? rawCtxCompanyId.trim() : rawCtxCompanyId);
+      const inputCompanyId = inputActor.companyId === undefined
         ? undefined
         : typeof inputActor.companyId === 'string'
-          ? (inputActor.companyId.trim() || null)
+          ? inputActor.companyId.trim()
           : inputActor.companyId;
+      if (ctxCompanyId !== undefined && inputCompanyId !== undefined && ctxCompanyId !== inputCompanyId) {
+        throw new ClaimVisibilityError('FORBIDDEN', '跨公司上下文禁止访问售后案件');
+      }
+      const normCompanyId = inputCompanyId !== undefined ? inputCompanyId : ctxCompanyId;
+      const user = await loadUserWithRoles(prisma, inputActor.userId);
+      if (!user || user.status !== 'active' || user.deletedAt != null) throw new ClaimVisibilityError('ACCOUNT_DISABLED', '当前账号不可用');
       const matchingPlatformCompany = normCompanyId && inputActor.platformCompany?.companyId === normCompanyId
         ? inputActor.platformCompany
         : undefined;

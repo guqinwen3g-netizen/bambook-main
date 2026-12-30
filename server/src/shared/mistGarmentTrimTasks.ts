@@ -211,9 +211,15 @@ export function trimTaskReadKeys(state: MistState, command: { type: string; payl
   if (!dev) return [];
   const taskId = typeof input.taskId === 'string' && input.taskId ? input.taskId : undefined;
   const task = taskId ? dev.trimTasks?.find(row => row.id === taskId) : undefined;
-  const supplierId = typeof input.supplierId === 'string' && input.supplierId ? input.supplierId : task?.supplierId;
+  const rawSupId = typeof input.supplierId === 'string' ? input.supplierId.trim() : '';
+  const supplierId = rawSupId || task?.supplierId;
+  const matchedRelations = supplierId
+    ? (state.market.relations ?? []).filter(r => r.supplierId === supplierId)
+    : [];
   const relationKeys = supplierId
-    ? (state.market.relations ?? []).filter(r => r.supplierId === supplierId).map(r => ['k:market', 'k:relations', 'i:' + r.id])
+    ? (matchedRelations.length > 0
+        ? matchedRelations.map(r => ['k:market', 'k:relations', 'i:' + r.id])
+        : [['k:market', 'k:relations']])
     : [];
   const fileIds = 'fileIds' in input && Array.isArray(input.fileIds)
     ? input.fileIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))

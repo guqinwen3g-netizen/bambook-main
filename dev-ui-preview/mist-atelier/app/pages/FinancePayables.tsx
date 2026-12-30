@@ -28,6 +28,7 @@ import { downloadMistCsv } from './OrderListPage';
 import { SettlementConfirmDialog, SettlementDetail, SettlementSubmitDialog, settlementColumns } from './FinanceSettlements';
 import { BillLinkDialog, DeductionDialog, DeductionList, PrepaymentMoveDialog, PrepaymentResidual } from './FinanceCloseout';
 import { AdvanceRequestDialog, BackfillDialog, PlanLinkDialog, SettlementAdvance, advancePill, PayingAccountField, defaultPayingAccount, payingAccounts } from './FinancePayments';
+import { maxValidRevision } from './modules/useRevisionLock';
 import { InlineReviewBar } from './InlineReviewBar';
 import { OptionInput } from './OptionInput';
 import { SUPPLIER_PAYMENT_TRIGGERS, VAT_RATES } from '../runtime/tradeOptions';
@@ -480,7 +481,7 @@ export function FinancePayables() {
     if (busy) { onError?.(); return; }
     execLockRef.current = true; setWorking(true); setFailure('');
     const scope=actionScope.current,capturedEpoch=scopeEpochRef.current,available=()=>mounted.current&&scopeEpochRef.current===capturedEpoch;
-    const latestLive = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+    const latestLive = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
     if (latestLive !== undefined && (liveRevisionRef.current === undefined || latestLive > liveRevisionRef.current)) {
       liveRevisionRef.current = latestLive;
     }
@@ -511,7 +512,7 @@ export function FinancePayables() {
       if (!intent) {
         const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
         if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
-          const refreshed = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+          const refreshed = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
           if (refreshed !== undefined) liveRevisionRef.current = refreshed;
           if (revisionKey) {
             delete dialogUploadSteps.current[revisionKey];

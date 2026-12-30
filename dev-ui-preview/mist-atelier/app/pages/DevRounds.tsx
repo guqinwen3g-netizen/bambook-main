@@ -18,6 +18,7 @@ import { stableJson } from '../../../../server/src/shared/stableJson';
 import { isServiceSupplier, productionSupplierUnavailableReason, supplierBusinessDay } from '../../../../server/src/shared/mistSupplierStatus';
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import { businessNow } from '../runtime/businessClock';
+import { useOptionalMistSession } from '../runtime/auth';
 import { FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, SAMPLE_UNITS, sampleFormUnit, sampleUnitAllowsDecimal, sampleUnitsFor } from '../runtime/tradeOptions';
 
 export type NewRoundInput = { factories: string[]; requirements: string; fileIds: string[]; referenceVersionIds: string[]; targetDate: string; resampleFromVersionId?: string; factoryTasks?: FactoryTaskInput[]; stages?: DevStagePlan[] };
@@ -130,10 +131,12 @@ export function DevRoundsCard({ state, dev, versionId, busy, writeLocked, canRea
   </Card>;
 }
 
-export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFactory = true, failure, factoryOptions, initial, addedFactory, onClose, onAddFactory, onSubmit, onUpload }: {
-  open: boolean; initial?: Partial<NewRoundInput>; addedFactory?: { id: string; seq: number } | null; state: MistState; dev: MistDev; busy: boolean; writeLocked?: boolean; canAddFactory?: boolean; failure: string; factoryOptions: FactoryOption[];
+export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFactory = true, canReadSuppliers: canReadSuppliersProp, failure, factoryOptions, initial, addedFactory, onClose, onAddFactory, onSubmit, onUpload }: {
+  open: boolean; initial?: Partial<NewRoundInput>; addedFactory?: { id: string; seq: number } | null; state: MistState; dev: MistDev; busy: boolean; writeLocked?: boolean; canAddFactory?: boolean; canReadSuppliers?: boolean; failure: string; factoryOptions: FactoryOption[];
   onClose: () => void; onAddFactory: () => void; onSubmit: (input: NewRoundInput, releaseGuard?: () => void) => void; onUpload: (files: File[]) => Promise<string[]>;
 }) {
+  const session = useOptionalMistSession();
+  const canReadSuppliers = canReadSuppliersProp ?? (!session || session.hasPermission('suppliers:read'));
   const submitLocked = busy || Boolean(writeLocked);
   const versions = dev.versionIds.map(id => state.versions.find(version => version.id === id)).filter(version => !!version);
   const fabric = developmentDomain(dev.values) === 'fabric';
@@ -184,6 +187,8 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
   const toggle = (key: 'factories' | 'referenceVersionIds', value: string, checked: boolean) => setForm(previous => ({ ...previous, [key]: checked ? [...previous[key], value] : previous[key].filter(item => item !== value) }));
   const setTask = (task: FactoryTaskInput, patch: Partial<FactoryTaskInput>) => setEdited(previous => ({ ...previous, [task.factory]: { ...task, ...patch } }));
   const blocker = developmentRoundBlocker(state, dev), preview = previewRoundLabels(state, dev, form.stages?.length ? [form.stages[form.stages.length - 1].factoryId].filter(Boolean) : form.factories);
+  const displayFactoryName = (name: string) => (canReadSuppliers ? name : uiText('已隐藏'));
+  const displayFactoryId = (id: string) => (canReadSuppliers ? factoryLabel(state, id) : uiText('已隐藏'));
   const unavailableSelected = (index: number) => {
     if (index < 1) return null;
     const selectedIds = [...new Set((form.stages ? form.stages.map(row => row.factoryId) : form.factories).filter(Boolean))];
@@ -199,15 +204,17 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
           || Boolean(sup.status ? productionSupplierUnavailableReason(sup, day) : (isServiceSupplier(sup) ? '服务商不能作为生产供应商' : ''))
           || Boolean(relationHoldReason(state, { supplierId: sup.id }));
         if (supBlocked || opt?.unavailable) {
-          unavailableNames.push(sup?.name || opt?.name || id);
+          unavailableNames.push(displayFactoryName(sup?.name || opt?.name || id));
         }
       } else if (opt?.unavailable && opt.name !== '供应商档案已不存在') {
-        unavailableNames.push(opt.name);
+        unavailableNames.push(displayFactoryName(opt.name));
       }
     }
-    return unavailableNames.length ? `所选工厂已暂停、停用或冻结（${unavailableNames.join('、')}），请返回「参与工厂」更换` : null;
+    return unavailableNames.length
+      ? (canReadSuppliers ? `所选工厂已暂停、停用或冻结（${unavailableNames.join('、')}），请返回「参与工厂」更换` : '所选工厂已暂停、停用或冻结，请返回「参与工厂」更换')
+      : null;
   };
-  const stepError = (index: number) => blocker || unavailableSelected(index) || newRoundError(input, dev, index, id => factoryLabel(state, id)), error = stepError(step), last = step === NEW_ROUND_STEPS.length - 1;
+  const stepError = (index: number) => blocker || unavailableSelected(index) || newRoundError(input, dev, index, id => displayFactoryId(id)), error = stepError(step), last = step === NEW_ROUND_STEPS.length - 1;
   const reachable = (index: number) => index <= step || NEW_ROUND_STEPS.slice(0, index).every((_, previous) => !stepError(previous));
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const submit = () => {
@@ -227,17 +234,17 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
     <fieldset className="mist-form-lock" disabled={submitLocked}>
     {step === 0 && <FormGrid>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("参考版本")}><span className="mist-field-label">{uiText("参考版本（可多选）")}</span>
-        {versions.map(version => <Checkbox key={version!.id} disabled={submitLocked} checked={form.referenceVersionIds.includes(version!.id)} label={`${version!.label} · ${version!.factory}`} preserveLabel onChange={checked => toggle('referenceVersionIds', version!.id, checked)} />)}
+        {versions.map(version => <Checkbox key={version!.id} disabled={submitLocked} checked={form.referenceVersionIds.includes(version!.id)} label={`${version!.label} · ${canReadSuppliers ? version!.factory : uiText('已隐藏')}`} preserveLabel onChange={checked => toggle('referenceVersionIds', version!.id, checked)} />)}
         {!versions.length && <p className="mist-note">{uiText("本案尚无可参考版本。")}</p>}</div>
     </FormGrid>}
     {step === 1 && fabric && <Field label={uiText('打样方式')} full><DevSampleModeChoice value={form.stages ? 'staged' : 'parallel'} disabled={submitLocked || !!form.resampleFromVersionId} onChange={mode => setForm(previous => { const next = { ...previous, factories: [] as string[] }; if (mode === 'staged') next.stages = previous.stages || emptyStagePlan(); else delete next.stages; return next; })} /></Field>}
     {step === 1 && form.stages && <FormGrid>
-      <Field label={uiText('工序链')} full><DevStageChainEditor state={state} value={form.stages} options={factoryOptions} onChange={stages => setForm(previous => ({ ...previous, stages, factories: stages.map(row => row.factoryId).filter(Boolean) }))} /></Field>
+      <Field label={uiText('工序链')} full><DevStageChainEditor state={state} value={form.stages} options={canReadSuppliers ? factoryOptions : factoryOptions.map(f => ({ ...f, name: uiText('已隐藏') }))} onChange={stages => setForm(previous => ({ ...previous, stages, factories: stages.map(row => row.factoryId).filter(Boolean) }))} /></Field>
       <Field label={uiText("将建立的版本")}><p className="mist-note">{uiText(preview.length ? preview.join('、') : '选择工厂后显示')}</p></Field>
     </FormGrid>}
     {step === 1 && !form.stages && <FormGrid>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("参与工厂")}><span className="mist-field-label">{uiText("参与工厂（可留用、可新增）")}</span>
-        {factoryOptions.map(factory => { const letter = caseFactoryLetters(state, dev)[factory.id]; return <Checkbox key={factory.id} checked={form.factories.includes(factory.id)} disabled={submitLocked || (factory.unavailable && !form.factories.includes(factory.id))} label={`${factory.name}${letter ? ` · ${ui`字母 ${letter}`}` : ` · ${uiText('首次参与')}`}${factory.unavailable ? ` · ${uiText('当前不可用')}` : ''}`} preserveLabel onChange={checked => toggle('factories', factory.id, checked)} />; })}
+        {factoryOptions.map(factory => { const letter = caseFactoryLetters(state, dev)[factory.id]; return <Checkbox key={factory.id} checked={form.factories.includes(factory.id)} disabled={submitLocked || (factory.unavailable && !form.factories.includes(factory.id))} label={`${displayFactoryName(factory.name)}${letter ? ` · ${ui`字母 ${letter}`}` : ` · ${uiText('首次参与')}`}${factory.unavailable ? ` · ${uiText('当前不可用')}` : ''}`} preserveLabel onChange={checked => toggle('factories', factory.id, checked)} />; })}
         {!factoryOptions.length && <p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}{canAddFactory && <Button disabled={submitLocked} style={{ alignSelf: 'flex-start' }} onClick={onAddFactory}>{uiText("新增工厂")}</Button>}</div>
       <Field label={uiText("将建立的版本")}><p className="mist-note">{uiText(preview.length ? preview.join('、') : '选择工厂后显示')}</p></Field>
     </FormGrid>}
@@ -259,8 +266,8 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
     </FormGrid>}
     {step === 3 && <>
       <p className="mist-note" style={{ whiteSpace: 'pre-wrap' }}>{uiText("共同要求：")}{form.requirements}</p>
-      {tasks.map((task, index) => <section key={task.factory} role="group" aria-label={ui`${factoryLabel(state, task.factory)} 逐厂要求`} className="mist-section" style={{ padding: '10px 0' }}>
-        <div className="mist-row"><Mono preserve>{preview[index]}</Mono><b>{factoryLabel(state, task.factory)}</b></div>
+      {tasks.map((task, index) => <section key={task.factory} role="group" aria-label={ui`${displayFactoryId(task.factory)} 逐厂要求`} className="mist-section" style={{ padding: '10px 0' }}>
+        <div className="mist-row"><Mono preserve>{preview[index]}</Mono><b>{displayFactoryId(task.factory)}</b></div>
         <FormGrid>
           <Field label={uiText("差异要求")} full hint={uiText("只写本厂与共同要求不同的部分，可留空")}><TextArea disabled={submitLocked} value={task.extraRequirements} onChange={event => setTask(task, { extraRequirements: event.target.value })} /></Field>
           <Field label={uiText("样品形态")} required hint={uiText(fabric ? '米样按米或码；件数类单位为整数' : undefined)}><OptionInput ariaLabel="样品形态" disabled={submitLocked} options={fabric ? FABRIC_SAMPLE_FORMS : GARMENT_SAMPLE_FORMS} value={task.sampleForm} onChange={sampleForm => setTask(task, fabric ? { sampleForm, sampleUnit: sampleFormUnit(sampleForm) } : { sampleForm })} /></Field>

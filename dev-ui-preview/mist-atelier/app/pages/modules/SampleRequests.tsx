@@ -17,15 +17,12 @@ const SAMPLE_UNIT_VALUES = [...new Set([...SAMPLE_MEASURED_UNITS, ...SAMPLE_COUN
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { emptyOption, field, number, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
-import { isRevisionConflictError } from './useRevisionLock';
+import { isRevisionConflictError, maxValidRevision, validRevision } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
 import { isQuotationWriteOutOfScope } from './QuotationsPage';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen } from './pageKit';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import type { MistCommand } from '../../../../../server/src/shared/mistWorkspace';
-
-const validRevision = (revision: unknown): number | undefined =>
-  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
 type Filter = 'all' | MistSampleRequest['state'];
 const TONE = { open: 'warn', sent: 'ok', cancelled: 'neutral' } as const;
@@ -74,10 +71,10 @@ export function SampleRequests() {
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const computeLiveRevision = () => {
-    const liveGetter = validRevision(getLiveRevision?.());
-    const fromWorkspace = workspaceRevisionRef.current !== undefined && liveGetter !== undefined
-      ? Math.max(workspaceRevisionRef.current, liveGetter)
-      : (liveGetter ?? workspaceRevisionRef.current);
+    if (activeScopeRef.current !== lockScopeKey) {
+      return validRevision(getLiveRevision?.()) ?? workspaceRevision;
+    }
+    const fromWorkspace = maxValidRevision(getLiveRevision?.(), workspaceRevisionRef.current, workspaceRevision);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
@@ -108,7 +105,7 @@ export function SampleRequests() {
     };
     const exec = async (command: MistCommand) => {
       if (!isCurrent()) throw new Error('页面上下文已变更，请重新打开操作');
-      const live = computeLiveRevision() ?? validRevision(getLiveRevision?.()) ?? workspaceRevisionRef.current;
+      const live = maxValidRevision(computeLiveRevision(), getLiveRevision?.(), workspaceRevisionRef.current);
       if (baseRevision !== undefined && selfUploadedCount > 0 && live === baseRevision + selfUploadedCount) {
         baseRevision = live;
         selfUploadedCount = 0;
@@ -122,7 +119,7 @@ export function SampleRequests() {
         if (isCurrent() && isRevisionConflictError(err)) {
           consumedRevisionRef.current = undefined;
           selfUploadedCount = 0;
-          const refreshed = computeLiveRevision();
+          const refreshed = maxValidRevision(computeLiveRevision(), getLiveRevision?.(), workspaceRevisionRef.current);
           if (refreshed !== undefined) baseRevision = refreshed;
         }
         throw err;
@@ -205,21 +202,20 @@ export function SampleRequests() {
     if (!Array.isArray(manageable)) return null;
     const ids = new Set<string>(manageable);
     if (!state) return ids;
-    const hasTeamViewsMeta = access?.teamViews !== undefined;
     const inTeamViews = (kind: string, id?: string) =>
       Boolean(id && Object.values(access?.teamViews ?? {}).some(refs => refs?.some(ref => ref.kind === kind && ref.id === id)));
     for (const op of state.crm?.opportunities || []) {
-      if (op.customerId && (!hasTeamViewsMeta || (Boolean(meId) && op.ownerId === meId) || inTeamViews('opportunity', op.id))) {
+      if (op.customerId && ((Boolean(meId) && op.ownerId === meId) || inTeamViews('opportunity', op.id))) {
         ids.add(op.customerId);
       }
     }
     for (const o of state.orders || []) {
-      if ((!o.governance || o.governance.status === 'approved') && o.customerId && (!hasTeamViewsMeta || isOrderWritableInScope(o, state, access, meId))) {
+      if ((!o.governance || o.governance.status === 'approved') && o.customerId && isOrderWritableInScope(o, state, access, meId)) {
         ids.add(o.customerId);
       }
     }
     for (const q of state.market?.quotations || []) {
-      if (q.approval?.status === 'approved' && q.customerId && (!hasTeamViewsMeta || !isQuotationWriteOutOfScope(q, state, access, meId))) {
+      if (q.approval?.status === 'approved' && q.customerId && !isQuotationWriteOutOfScope(q, state, access, meId)) {
         ids.add(q.customerId);
       }
     }
@@ -231,7 +227,7 @@ export function SampleRequests() {
     if (!req) return false;
     if (req.customerId && manageable.includes(req.customerId)) return true;
     if (meId && req.requesterId === meId) return true;
-    if (req.orderId && (access?.teamViews === undefined || isOrderWritableInScope(state.orders.find(o => o.id === req.orderId), state, access, meId))) return true;
+    if (req.orderId && isOrderWritableInScope(state.orders.find(o => o.id === req.orderId), state, access, meId)) return true;
     return false;
   };
   const fulfillBlockerFor = (r: MistSampleRequest, s: MistState): string => {

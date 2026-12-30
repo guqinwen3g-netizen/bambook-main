@@ -3,6 +3,15 @@ import React from 'react';
 export const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
+export const maxValidRevision = (...revisions: unknown[]): number | undefined => {
+  let best: number | undefined;
+  for (const rev of revisions) {
+    const v = validRevision(rev);
+    if (v !== undefined && (best === undefined || v > best)) best = v;
+  }
+  return best;
+};
+
 export const isRevisionConflictError = (err: unknown): boolean => {
   const o = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
   if (!o || typeof o !== 'object') return false;
@@ -33,6 +42,10 @@ export function useRevisionLock(
   const mountedRef = React.useRef(true);
   const activeScopeRef = React.useRef(scopeKey);
   const prevScopeRef = React.useRef(scopeKey);
+  const latestScopeRef = React.useRef(scopeKey);
+  const latestRenderedRef = React.useRef<number | undefined>(validRevision(renderedRevision));
+  latestScopeRef.current = scopeKey;
+  latestRenderedRef.current = validRevision(renderedRevision);
   const scopeEpochRef = React.useRef(0);
   const renderedRevisionRef = React.useRef<number | undefined>(validRevision(renderedRevision));
   const ackRevisionRef = React.useRef<number | undefined>(undefined);
@@ -98,7 +111,15 @@ export function useRevisionLock(
 
   const capture = React.useCallback(
     (): RevisionLockSnapshot => {
-      const liveNow = validRevision(getLiveRevisionRef.current?.()) ?? renderedRevisionRef.current;
+      const sameScope = activeScopeRef.current === latestScopeRef.current;
+      if (!sameScope) {
+        return {
+          scope: latestScopeRef.current,
+          epoch: scopeEpochRef.current + 1,
+          expectedRevision: validRevision(getLiveRevisionRef.current?.()) ?? latestRenderedRef.current,
+        };
+      }
+      const liveNow = maxValidRevision(getLiveRevisionRef.current?.(), renderedRevisionRef.current, latestRenderedRef.current);
       return {
         scope: activeScopeRef.current,
         epoch: scopeEpochRef.current,
@@ -110,9 +131,9 @@ export function useRevisionLock(
 
   const refreshOnConflict = React.useCallback(
     (snap: RevisionLockSnapshot, err: unknown, liveOverride?: number | undefined): boolean => {
-      if (!isRevisionConflictError(err) || !isCurrent(snap.scope, snap.epoch)) return false;
+      if (!isRevisionConflictError(err) || !isCurrent(snap.scope, snap.epoch) || activeScopeRef.current !== latestScopeRef.current) return false;
       consumedRevisionRef.current = undefined;
-      const liveNow = validRevision(liveOverride) ?? validRevision(getLiveRevisionRef.current?.()) ?? renderedRevisionRef.current;
+      const liveNow = maxValidRevision(liveOverride, getLiveRevisionRef.current?.(), renderedRevisionRef.current, latestRenderedRef.current);
       if (liveNow !== undefined) renderedRevisionRef.current = liveNow;
       snap.expectedRevision = resolveRevision(liveNow);
       return true;

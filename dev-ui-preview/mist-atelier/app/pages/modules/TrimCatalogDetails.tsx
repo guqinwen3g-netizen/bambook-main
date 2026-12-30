@@ -26,6 +26,7 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
   React.useLayoutEffect(()=>{canEditRef.current=canEdit;lockedRef.current=locked;},[canEdit,locked]);
   React.useEffect(()=>{if(!canEdit&&!workspace.saving)setEditor(null);},[canEdit,workspace.saving]);
   const maker=profile?.manufacturerRelationId?relations.find(r=>r.id===profile.manufacturerRelationId):undefined;
+  const makerHiddenBySupplier=Boolean(maker&&!canSeeSuppliers&&(maker.supplierId||maker.category==='Supplier'));
   const edit=()=>{
     if(!canEditRef.current||lockedRef.current)return;
     const snap=lock.capture();
@@ -34,7 +35,7 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
         ...Object.fromEntries(Object.entries(profile?.parameters||{}).map(([k,v])=>[profile!.category+'_'+k,v]))},
       fields:[
         {key:'category',label:'辅料分类',type:'select',required:true,options:[...TRIMMING_CATEGORIES]},
-        ...(canSeeMaker?[{key:'manufacturer',label:'生产厂家',type:'select' as const,options:[{value:'',label:'未关联'},...relations.filter(r=>r.id===maker?.id||(r.status==='active'&&(!r.customerId||!manageableCustomers||manageableCustomers.includes(r.customerId))&&(canSeeSuppliers||(!r.supplierId&&r.category!=='Supplier')))).map(r=>({value:r.id,label:r.name,preserveLabel:true}))]}]:[]),
+        ...(canSeeMaker?[{key:'manufacturer',label:'生产厂家',type:'select' as const,options:[{value:'',label:'未关联'},...relations.filter(r=>r.id===maker?.id||(r.status==='active'&&(!r.customerId||!manageableCustomers||manageableCustomers.includes(r.customerId))&&(canSeeSuppliers||(!r.supplierId&&r.category!=='Supplier')))).map(r=>({value:r.id,label:r.id===maker?.id&&makerHiddenBySupplier?uiText('已隐藏'):r.name,preserveLabel:true}))]}]:[]),
         ...TRIMMING_CATEGORIES.flatMap(c=>trimmingParameterFields(c.value).filter(f=>canSeeSuppliers||f.key!=='supplierInformation').map(f=>({key:c.value+'_'+f.key,label:f.label,when:{key:'category',values:[c.value]}}))),
       ],
       submit:async values=>{
@@ -56,8 +57,8 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
     });
   };
   const items=profile?[{label:'辅料分类',value:uiText(TRIMMING_CATEGORIES.find(c=>c.value===profile.category)?.label||profile.category)},
-    ...(maker?[{label:'生产厂家',value:maker.name}]:[]),
-    ...trimmingParameterFields(profile.category).filter(f=>profile.parameters[f.key]).map(f=>({label:f.label,value:profile.parameters[f.key]}))]:[];
+    ...(maker?[{label:'生产厂家',value:(!canSeeMaker||makerHiddenBySupplier)?uiText('已隐藏'):maker.name}]:[]),
+    ...trimmingParameterFields(profile.category).filter(f=>profile.parameters[f.key]).map(f=>({label:f.label,value:f.key==='supplierInformation'&&!canSeeSuppliers?uiText('已隐藏'):profile.parameters[f.key]}))]:[];
   return <section className="mist-product-section" aria-label={uiText('辅料资料')}><CardHeader title={uiText('辅料资料')} tools={canEdit?<Button size="sm" disabled={locked} onClick={edit}>{uiText('编辑辅料资料')}</Button>:undefined}/>
     {items.length>0&&<KeyValue items={items}/>}<ModuleEditorDialog spec={canEdit||workspace.saving?editor:null} onClose={()=>setEditor(null)}/>
   </section>;

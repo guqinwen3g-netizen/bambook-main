@@ -301,13 +301,13 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   const isDevWritable=React.useCallback(
     (dev:MistDev)=>{
       const manageable=devAccess?.manageableCustomerIds;
-      if(!state||!Array.isArray(manageable)||devAccess?.teamViews===undefined)return true;
+      if(!state||!Array.isArray(manageable))return true;
       if(dev.customerId&&manageable.includes(dev.customerId))return true;
       if(meId&&dev.ownerId===meId)return true;
       if(inDevTeamViews('development',dev.id))return true;
       return (state.crm?.opportunities??[]).some(o=>((Boolean(meId)&&o.ownerId===meId)||inDevTeamViews('opportunity',o.id))&&(o.devIds??[]).includes(dev.id));
     },
-    [state,devAccess?.manageableCustomerIds,devAccess?.teamViews,meId,inDevTeamViews],
+    [state,devAccess?.manageableCustomerIds,meId,inDevTeamViews],
   );
   const move=async(id:string,column:string)=>{if(!canWrite||busyRef.current||saving||hasPending)return;const targetDev=devs.find(d=>d.id===id);if(!targetDev||!isDevWritable(targetDev))return;const capturedRevision=computeLiveRevision(),capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>live.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;busyRef.current=true;setBusy(true);setFailure('');try{const receipt=await runWithRevision({type:'development.move',payload:{devId:id,stage:Number(column)}},capturedRevision);if(isSameScope()){noteReceiptRevision(receipt,capturedRevision);toast(`已更新开发阶段：${STAGES[Number(column)]}`);}}catch(cause){if(isSameScope())setFailure(cause instanceof Error?cause.message:'阶段未变更');}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(live.current)setBusy(false);}}};
   const showFabric=(fabric?:MistFabric)=>{if(!fabric&&!canWrite)return;const nextCandidates=(fabric?.candidates||[]).map(({id:_id,supplier:_s,...c})=>c);const nextForm:FabricFormState={name:fabric?.name||'',request:fabric?.request||'',ownerId:fabric?.ownerId||defaultMemberId(members,session?.user?.id),ownerName:fabric?.owner||'',due:fabric?.due||'',answer:fabric?.answer||'',note:'',fileIds:fabric?.fileIds||[],candidates:nextCandidates,chosen:fabric?.chosenCandidateId||fabric?.candidates?.[0]?.id||'',cancelReason:''};fabricDialogRevisionRef.current=computeLiveRevision();fabricSelfUploadStepsRef.current=0;initialCandidatesRef.current=candidatesSnapshot(nextCandidates);setFabricId(fabric?.id||null);setFabricForm(nextForm);setFabricInitialSnapshot(fabricFormSnapshot(nextForm));fabricUnsaved.restore();setFailure('');setFabricOpen(true);};

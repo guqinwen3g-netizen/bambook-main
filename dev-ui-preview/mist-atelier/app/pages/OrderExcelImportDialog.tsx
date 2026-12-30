@@ -27,6 +27,7 @@ import { defaultMemberId, workspaceMembers } from '../runtime/members';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { isOrderWritableInScope } from './modules/PricingPage';
+import { maxValidRevision } from './modules/useRevisionLock';
 import {
   downloadOrderImportTemplate,
   parseOrderImportRows,
@@ -521,7 +522,7 @@ export function OrderExcelImportDialog({
           const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
           if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
             consumedRevisionRef.current = undefined;
-            const liveNow = validRevision(workspace.getLiveRevision?.()) ?? captureRevision();
+            const liveNow = maxValidRevision(workspace.getLiveRevision?.(), captureRevision());
             if (liveNow !== undefined) {
               renderedRevisionRef.current = liveNow;
               batchRevision = liveNow;

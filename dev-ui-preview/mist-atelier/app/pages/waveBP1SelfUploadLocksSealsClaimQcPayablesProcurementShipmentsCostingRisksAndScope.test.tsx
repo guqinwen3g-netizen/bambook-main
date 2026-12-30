@@ -211,6 +211,7 @@ describe('Wave BP1: self-upload revision locks across seals, claim replacement, 
         companyLibrary: true,
         hidden: [],
         manageableCustomerIds: undefined,
+        teamViews: undefined,
       },
     };
     mocks.route = { view: 'development', section: undefined, id: undefined, customerId: undefined, versionId: undefined, detail: undefined, productionId: undefined };
@@ -997,6 +998,7 @@ describe('Wave BP1: self-upload revision locks across seals, claim replacement, 
     mocks.state!.crm.opportunities = [];
     mocks.state!.market.quotations = [];
     mocks.workspace.access.manageableCustomerIds = [];
+    mocks.workspace.access.teamViews = { 'team-collab': [{ kind: 'order', id: 'ord-collab' }] };
     mocks.route = { view: 'samples' };
 
     await renderUi(() => <SamplesPage />);

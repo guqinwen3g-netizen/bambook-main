@@ -7,9 +7,24 @@ import { compareCodePoint, supplierFail, supplierJson, supplierObject, supplierT
 import { currentCompanyId } from '../auth/requestCompanyContext';
 
 export const supplierAuthorityKey = (kind: SupplierContractKind, family: 'fabric' | 'garment') => `supplierCommitment.approvers.${kind}.${family}`;
-/** 名单所属：公司会话存于 scope `company:<id>`；无公司会话沿用 `global`。显式传入优先，其次请求公司上下文。 */
+const normalizeOptCompany = (value: unknown): string | null | undefined =>
+  value === undefined ? undefined : (typeof value === 'string' && value.trim() ? value.trim() : null);
+
+/** 名单所属：公司会话存于 scope `company:<id>`；无公司会话沿用 `global`。显式传入优先，其次请求公司上下文；空白或跨司失配一律拒绝。 */
 export function supplierAuthorityScope(companyId?: string | null): { companyId: string | null; scope: string } {
-  const resolved = companyId !== undefined ? companyId : currentCompanyId() ?? null;
+  if (typeof companyId === 'string' && !companyId.trim()) {
+    return supplierFail('FORBIDDEN', '公司上下文无效，拒绝读取或修改审批名单。', 403);
+  }
+  const rawCtx = currentCompanyId();
+  if (typeof rawCtx === 'string' && !rawCtx.trim()) {
+    return supplierFail('FORBIDDEN', '请求公司上下文无效，拒绝读取或修改审批名单。', 403);
+  }
+  const ctxCompany = normalizeOptCompany(rawCtx);
+  const inputCompany = normalizeOptCompany(companyId);
+  if (ctxCompany !== undefined && inputCompany !== undefined && ctxCompany !== inputCompany) {
+    return supplierFail('FORBIDDEN', '跨公司会话不能读取或修改供应商审批名单。', 403);
+  }
+  const resolved = inputCompany !== undefined ? inputCompany : (ctxCompany ?? null);
   return { companyId: resolved, scope: resolved ? `company:${resolved}` : 'global' };
 }
 export const supplierAuthorityConfigId = (key: string, companyId?: string | null) => `${supplierAuthorityScope(companyId).scope}::${key}`;
@@ -46,7 +61,7 @@ export async function resolveSupplierApprovers(tx: SupplierContractTx, kind: Sup
       );
       active.push(id);
     } catch (error) {
-      if (!(error instanceof SupplierContractError) || !['FORBIDDEN', 'ACCOUNT_DISABLED', 'NOT_FOUND', 'PLATFORM_IDENTITY_ONLY', 'COMPANY_ACCESS_DENIED'].includes(error.code)) throw error;
+      if (!(error instanceof SupplierContractError) || !['FORBIDDEN', 'ACCOUNT_DISABLED', 'NOT_FOUND', 'PLATFORM_IDENTITY_ONLY', 'COMPANY_ACCESS_DENIED', 'COMPANY_SELECTION_REQUIRED'].includes(error.code)) throw error;
     }
   }
   candidates = active;
@@ -69,11 +84,11 @@ export async function setSupplierApprovalAuthority(params: { prisma: PrismaClien
   const userIds = normalizeSupplierApproverIds(params.userIds);
   if (!Number.isSafeInteger(params.expectedConfigVersion) || params.expectedConfigVersion < 0) return supplierFail('REVISION_REQUIRED', '请先读取当前审批配置版本。');
   const reason = supplierText(params.reason, '配置理由', 2000), key = supplierAuthorityKey(params.kind, params.family);
-  const { companyId, scope } = supplierAuthorityScope(params.actor.companyId ?? null), configId = `${scope}::${key}`;
   const command = { actor: params.actor, requestKey: params.requestKey, operation: 'configure_approval_authority', kind: params.kind, targetId: `authority:${params.family}`,
     input: { userIds, reason, expectedConfigVersion: params.expectedConfigVersion, family: params.family }, mode: 'config' as const };
   return params.prisma.$transaction(async tx => {
     const started = await beginSupplierCommand(tx, command);
+    const { companyId, scope } = supplierAuthorityScope(started.actor.companyId), configId = `${scope}::${key}`;
     await tx.$queryRaw(Prisma.sql`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`supplier-authority:${configId}`}, 0))) AS supplier_authority_lock`);
     const replay = await replaySupplierCommand(tx, command, started.fingerprint); if (replay) return replay;
     const previous = await tx.systemConfig.findUnique({ where: { id: configId } });

@@ -32,7 +32,7 @@ import { MODE_LABEL, packingMatched } from './ShipmentsPage';
 import { DOCUMENT_ISSUERS } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
-import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
+import { maxValidRevision, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
 
 type Tab = 'documents' | 'letterhead';
@@ -621,7 +621,7 @@ export function DocumentCenterPage() {
         if (!canRef.current) throw new Error('当前账号没有单据维护权限');
         const command={type:'fulfillment.documents.issue' as const,payload:{id:d.id,...(text(v,'sealId')?{sealId:text(v,'sealId'),sealReason:text(v,'sealReason').trim()}:{})}};
         const checked=liveCdIssue.current;
-        const checkedRev=revLock.resolveRevision(validRevision(checked.getLiveRevision?.())??checked.revision);
+        const checkedRev=revLock.resolveRevision(maxValidRevision(checked.getLiveRevision?.(),checked.revision));
         if(!revLock.isCurrent(snap.scope,snap.epoch)||!checked.state||!checked.workspaceId||checked.loading||checked.error||checkedRev===undefined)throw new Error('单据资料未读取，请重新打开后核对');
         const current=checked.state.fulfillment.documents.find(row=>row.id===d.id);
         if(checked.workspaceId!==sourceWorkspaceId||!current||current.status!=='draft')throw new Error('单据已更新，请重新打开后核对');

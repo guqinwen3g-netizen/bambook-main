@@ -377,7 +377,7 @@ function claimDraftValues(root:Root,v:PlatformClaimDispositionInput):PlatformCla
 }
 export function getPlatformReviews(root:Root):MistReviewTask[]{return[...getClaimReviews(root),...getRiskReviews(root as MistState)];}
 function getClaimReviews(root:Root):MistReviewTask[]{return(root.platform?.claims??[]).flatMap(claim=>claim.dispositions.filter(d=>d.submittedAt&&d.reviewerId&&d.requesterId&&d.snapshot&&!(d.state==='Cancelled'&&!d.reviewDecision)&&!(d.state==='pending'&&['Cancelled','Closed'].includes(claim.state))).map(d=>{const display=claimReviewDisplay(d.snapshot!);return {id:'claim:'+d.id,kind:'claim' as const,entityId:d.id,title:display.title,requesterId:d.requesterId!,reviewerIds:[d.reviewerId!],status:d.state==='pending'?'pending' as const:d.reviewDecision??(d.state==='rejected'||d.state==='Cancelled'?'rejected' as const:'approved' as const),submittedAt:d.submittedAt!,decision:d.state==='pending'?undefined:reviewDecision(d.decidedBy,d.decidedAt,d.decisionNote),requiredPermission:'aftersales:approve',fileIds:[...(d.reviewFileIds??d.fileIds)],target:{view:'claims',id:claim.id},details:[...(d.cancelReason?[{label:'\u64a4\u9500\u8bf4\u660e',value:d.cancelReason}]:[]),...display.details]};}));}
-export function applyPlatformCommand(root:Root,command:PlatformCommand,c:MistContext):MistCommandResult{if(!command||typeof command.type!=='string')fail('未知平台操作');platformCommandPermission(command);if(!isRecord(command.payload))fail('操作格式无效');const actorId=typeof c.actorId==='string'?c.actorId.trim():'';if(!actorId)fail('无法确认当前账号','PRECONDITION');const trimmedCtx:MistContext={...c,actorId};const p=root.platform??(root.platform=createPlatformState(trimmedCtx,root));const v=command.payload;switch(command.type){
+export function applyPlatformCommand(root:Root,command:PlatformCommand,c:MistContext):MistCommandResult{if(!command||typeof command.type!=='string')fail('未知平台操作');platformCommandPermission(command);if(!isRecord(command.payload))fail('操作格式无效');const actorId=typeof c.actorId==='string'?c.actorId.trim():'';if(!actorId)fail('无法确认当前账号','PRECONDITION');const trimmedCtx:MistContext={...c,actorId};const hadOwnPlatform=Object.prototype.hasOwnProperty.call(root,'platform');const prevPlatform=root.platform;const p=root.platform??(root.platform=createPlatformState(trimmedCtx,root));const v=command.payload;try{switch(command.type){
 // 旧独立 CI 草稿 / 签发：页面已停用、不向 Agent 登记（scripts/gen-mist-command-catalog.mjs#AGENT_EXCLUDED_COMMANDS），保留以兼容历史草稿与既有开票校验。
 case'platform.invoice.save':{const v=command.payload;const owner=source(root,v.orderId);assertMistOrderOpen(root as MistState,owner.id);if(owner.replacementSource)fail('补发订单不生成客户应收');if(owner.governance?.contract.kind==='internal')fail('内部订单不生成销售发票');if(isDomesticOrder(owner))fail('纯内销订单请通过国内发票流程开票');const row=v.id?item(p.invoiceDrafts,v.id,'发票草稿'):undefined;if(row?.state==='Issued')fail('已签发发票不可修改');if(!row&&p.invoiceDrafts.length>=2000)fail('发票草稿已达上限（最多 2000 条），请清理后再试','LIMIT_EXCEEDED');const value={id:row?.id??c.id(),orderId:v.orderId,due:day(v.due,'到期日'),amount:money(v.amount,true),note:text(v.note,'说明',false),state:'Draft' as const,createdAt:row?.createdAt??c.now};if(row)Object.assign(row,value);else p.invoiceDrafts.unshift(value);return{id:value.id};}
 case'platform.invoice.issue':{const draft=item(p.invoiceDrafts,command.payload.id,'发票草稿');if(draft.state!=='Draft')fail('草稿已签发，请勿重复开票','CONFLICT');const draftOrder=source(root,draft.orderId);if(draftOrder.replacementSource)fail('补发订单不生成客户应收');if(draftOrder.governance?.contract.kind==='internal')fail('内部订单不生成销售发票');if(isDomesticOrder(draftOrder))fail('纯内销订单请通过国内发票流程开票');const order=assertMistOrderApproved(root,draft.orderId);const condition=shipmentReceivableDueCondition(order.governance?.contract);if(condition)fail(condition.kind==='letterOfCredit'?'信用证订单请从出运单据中心签发CI':'验收账期订单请从出运单据中心签发CI');const due=day(draft.due,'到期日'),issuedAt=platformBusinessDate(c.now);if(due<issuedAt)fail('到期日不能早于开票日期');if(root.invoices.some(i=>i.orderId===order.id&&!i.voidedAt&&i.financeStatus!=='rejected'&&i.currency!==order.currency))fail('该订单已存在其他币种的有效发票，不能混币种开票','CONFLICT');const capProblem=orderInvoiceCapProblem(root as MistState,order,{amount:draft.amount});if(capProblem)fail(capProblem==='total'?'开票金额超过订单尚未开票金额':capProblem);if(root.invoices.length>=20000)fail('应收发票台账已达上限（最多 20000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');const id=c.id(),code='CI-'+issuedAt.slice(0,4)+'-'+id;root.invoices.push({id,code,orderId:order.id,order:order.code,customerId:order.customerId,customer:order.customer,due,amount:draft.amount,open:draft.amount,currency:order.currency,issuedById:actorId,issuedAt});draft.state='Issued';draft.invoiceId=id;emit(root,trimmedCtx,'invoice',id,'签发商业发票 '+code);return{id,invoiceId:id};}
@@ -709,22 +709,18 @@ case'platform.assistant.saveDraft':{
  if(v.orderId)source(root,v.orderId);
  const title=text(v.title,'草稿标题'),content=text(v.content,'可审阅草稿',true,20000);
  const canSafelyEvict=(d:PlatformState['assistantDrafts'][number])=>(!d.orderId&&d.ownerId===actorId)||(Boolean(d.orderId)&&Boolean(v.orderId)&&d.orderId===v.orderId&&(d.createdById===actorId||d.ownerId===actorId));
- const evictOldestOwn=()=>{
-  for(let i=p.assistantDrafts.length-1;i>=0;i--){
-   if(canSafelyEvict(p.assistantDrafts[i])){p.assistantDrafts.splice(i,1);return true;}
-  }
-  return false;
- };
- let ownCount=p.assistantDrafts.filter(canSafelyEvict).length;
- while(ownCount>=MAX_ASSISTANT_DRAFTS_PER_USER){
-  if(!evictOldestOwn())break;
-  ownCount--;
+ const ownIndices:number[]=[];
+ for(let i=p.assistantDrafts.length-1;i>=0;i--){
+  if(canSafelyEvict(p.assistantDrafts[i]))ownIndices.push(i);
  }
- while(p.assistantDrafts.length>=MAX_ASSISTANT_DRAFTS){
-  if(!evictOldestOwn())fail(`草稿数量已达上限（最多 ${MAX_ASSISTANT_DRAFTS} 条），请联系管理员清理后再试`,'LIMIT_EXCEEDED');
- }
+ const needPerUser=Math.max(0,ownIndices.length-(MAX_ASSISTANT_DRAFTS_PER_USER-1));
+ const needGlobal=Math.max(0,p.assistantDrafts.length-(MAX_ASSISTANT_DRAFTS-1));
+ const evictCount=Math.max(needPerUser,needGlobal);
+ if(evictCount>ownIndices.length)fail(`草稿数量已达上限（最多 ${MAX_ASSISTANT_DRAFTS} 条），请联系管理员清理后再试`,'LIMIT_EXCEEDED');
+ const toDrop=new Set(ownIndices.slice(0,evictCount));
+ if(toDrop.size>0)p.assistantDrafts=p.assistantDrafts.filter((_,idx)=>!toDrop.has(idx));
  const id=c.id();
  p.assistantDrafts.unshift({id,title,content,orderId:v.orderId,createdAt:c.now,createdById:actorId,...(!v.orderId?{ownerId:actorId}:{})});
  return{id};
 }
-default:return fail('未知平台操作');}}
+default:return fail('未知平台操作');}}catch(err){if(prevPlatform==null){if(hadOwnPlatform)(root as any).platform=prevPlatform;else delete (root as Partial<Root>).platform;}throw err;}}

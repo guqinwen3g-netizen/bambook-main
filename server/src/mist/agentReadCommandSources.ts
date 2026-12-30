@@ -23,12 +23,15 @@ function currentPlan(state:MistState,actor:TokenPayload,dev:any,context:AgentGet
  if(!hasScope(actor,'products:read')||!hasScope(actor,'products:write')||!dev||dev.closure||!exact(dev.id))return null;
  const plans=context.developmentTaskClosePlans;if(!plans||!Object.prototype.hasOwnProperty.call(plans,dev.id))return null;
  const plan=plans[dev.id];if(!plan||plan.unavailable||!Array.isArray(plan.tasks)||plan.tasks.length>10_000||!plan.followups||!count(plan.followups.qcCount)||!count(plan.followups.originalLoanCount)||typeof plan.followups.financialPending!=='boolean')return null;
+ const canReadSuppliers=hasScope(actor,'suppliers:read');
  const seen=new Set<string>(),tasks:DevelopmentTaskClosePlan['tasks']=[];
  for(const task of plan.tasks){
   if(!task||!exact(task.versionId)||seen.has(task.versionId)||!text(task.label)||!text(task.factory)||typeof task.canComplete!=='boolean'||!count(task.qcCount)||!count(task.originalLoanCount))return null;
   const versions=state.versions.filter(v=>v.id===task.versionId&&v.devId===dev.id);
   if(versions.length!==1||!dev.versionIds?.includes(task.versionId)||versions[0].minor||versions[0].taskEnd||versions[0].archivedAt||['abandon','resample'].includes(versions[0].qcDecision?.kind||''))return null;
-  seen.add(task.versionId);tasks.push({versionId:task.versionId,label:task.label,factory:task.factory,canComplete:task.canComplete,qcCount:task.qcCount,originalLoanCount:task.originalLoanCount});
+  const taskFactoryId=(task as {factoryId?:unknown}).factoryId;
+  const maskFactory=!canReadSuppliers&&(versions[0].factory==='已隐藏'||!versions[0].factory||typeof taskFactoryId==='string');
+  seen.add(task.versionId);tasks.push({versionId:task.versionId,label:task.label,factory:maskFactory?(task.factory?'已隐藏':''):task.factory,...(typeof taskFactoryId==='string'?{factoryId:canReadSuppliers?taskFactoryId:''}:{}),canComplete:task.canComplete,qcCount:task.qcCount,originalLoanCount:task.originalLoanCount});
  }
  return{tasks,followups:{qcCount:plan.followups.qcCount,originalLoanCount:plan.followups.originalLoanCount,financialPending:plan.followups.financialPending},...(plan.unavailable===false?{unavailable:false}:{})};
 }

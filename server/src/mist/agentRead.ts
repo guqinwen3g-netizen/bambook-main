@@ -387,10 +387,22 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
     ? rebateReceiptIds(state)
     : null;
   const hidePureSupplierRelations = type.type === 'relation' && actor && !hasScope(actor, 'suppliers:read');
+  const pureSupplierRiskRelationIds = type.type === 'risk' && actor && !hasScope(actor, 'suppliers:read')
+    ? new Set(
+        (state.market?.relations ?? [])
+          .filter(rel => !rel.customerId && (Boolean(rel.supplierId) || rel.category === 'Supplier'))
+          .map(rel => rel.id),
+      )
+    : null;
+  const isPureSupplierRisk = (r: any) =>
+    r.source?.kind === 'supplier'
+    || (r.source?.kind === 'relation' && (!r.source.id ? r.source.label === '已隐藏' : pureSupplierRiskRelationIds!.has(r.source.id)))
+    || (typeof r.signalKey === 'string' && /^(?:cert-expired:|supplier-paused:|supplier-blocked:|supplier-)/.test(r.signalKey));
   return value
     .filter(r => r && typeof r === 'object' && typeof r.id === 'string'
       && (!hiddenRebateReceipts || !hiddenRebateReceipts.has(r.id))
-      && (!hidePureSupplierRelations || !(r.category === 'Supplier' || (Boolean(r.supplierId) && !r.customerId))))
+      && (!hidePureSupplierRelations || !(r.category === 'Supplier' || (Boolean(r.supplierId) && !r.customerId)))
+      && (!pureSupplierRiskRelationIds || !isPureSupplierRisk(r)))
     .map(row => mailReadRecord(type.type, row, actor));
 }
 /** Only public mail facts are model-visible; request keys and the record-level transport response stay internal. */
@@ -1136,6 +1148,72 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
   if(type==='relation'&&actor&&!hasScope(actor,'suppliers:read')){
     const {supplierRelationSource:_srs,...rest}=row;
     return{...rest,supplierId:'',...(row.supplierId?{supplierMasked:true}:{})};
+  }
+  if(type==='development_draft'&&actor&&!hasScope(actor,'suppliers:read')){
+    const vals=row.values&&typeof row.values==='object'?row.values:null;
+    if(vals){
+      return{
+        ...row,
+        values:{
+          ...vals,
+          ...(Array.isArray(vals.factories)?{factories:[]}:{}),
+          ...(typeof vals.factory==='string'&&vals.factory?{factory:'已隐藏'}:{}),
+          ...(Array.isArray(vals.stages)
+            ? {stages:vals.stages.map((st:any)=>!st||typeof st!=='object'?st:{...st,factoryId:'',...(typeof st.factory==='string'&&st.factory?{factory:'已隐藏'}:{})})}
+            : {}),
+        },
+      };
+    }
+  }
+  if(type==='sample'&&actor){
+    const canSup=hasScope(actor,'suppliers:read');
+    const canCust=hasScope(actor,'relations:read');
+    if(!canSup||!canCust){
+      const next={...row};
+      if(row.manualLinks&&typeof row.manualLinks==='object'){
+        next.manualLinks={
+          ...row.manualLinks,
+          ...(!canSup&&'supplierId' in row.manualLinks?{supplierId:''}:{}),
+          ...(!canCust&&'customerId' in row.manualLinks?{customerId:''}:{}),
+        };
+      }
+      if(row.incoming&&typeof row.incoming==='object'){
+        const isSupplierIncoming=row.incoming.providerKind==='supplier';
+        const canReadDevCustomer=canCust||hasScope(actor,'products:read');
+        const maskIncoming=(!canReadDevCustomer&&!isSupplierIncoming)||(!canSup&&isSupplierIncoming);
+        if(maskIncoming){
+          next.incoming={
+            ...row.incoming,
+            providerName:row.incoming.providerName?'已隐藏':'',
+            contact:'',
+          };
+        }
+      }
+      if(!canSup&&row.materialPlan){
+        const cleanPlanNode=(node:any):any=>{
+          if(Array.isArray(node))return node.map(cleanPlanNode);
+          if(!node||typeof node!=='object')return node;
+          const copy:Record<string,any>={};
+          for(const [k,v] of Object.entries(node)){
+            if(k==='supplierId'||k==='factoryId')copy[k]='';
+            else if((k==='supplier'||k==='factory')&&typeof v==='string'&&v)copy[k]='已隐藏';
+            else copy[k]=cleanPlanNode(v);
+          }
+          return copy;
+        };
+        if(Array.isArray(row.materialPlan)){
+          next.materialPlan=cleanPlanNode(row.materialPlan);
+        }else if(typeof row.materialPlan==='string'){
+          try{
+            const parsed=JSON.parse(row.materialPlan);
+            next.materialPlan=parsed&&typeof parsed==='object'?JSON.stringify(cleanPlanNode(parsed)):'已隐藏';
+          }catch{
+            next.materialPlan='已隐藏';
+          }
+        }
+      }
+      return next;
+    }
   }
   if(type==='development'){
     const base=developmentReferenceCaseReadRecord(row);

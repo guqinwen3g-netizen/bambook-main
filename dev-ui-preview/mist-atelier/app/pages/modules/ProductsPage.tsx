@@ -27,7 +27,7 @@ import {
   preferredMarketCurrency,
   useMarket,
 } from './marketShared';
-import { isRevisionConflictError } from './useRevisionLock';
+import { isRevisionConflictError, maxValidRevision } from './useRevisionLock';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -142,7 +142,10 @@ export function ProductPage() {
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const computeLiveRevision = () => {
-    const fromWorkspace = validRevision(w.getLiveRevision?.()) ?? workspaceRevisionRef.current;
+    if (activeScopeRef.current !== workspaceScopeKey) {
+      return validRevision(w.getLiveRevision?.()) ?? workspaceRevision;
+    }
+    const fromWorkspace = maxValidRevision(w.getLiveRevision?.(), workspaceRevisionRef.current, workspaceRevision);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
@@ -175,7 +178,7 @@ export function ProductPage() {
       } catch (err) {
         if (isCurrent() && isRevisionConflictError(err)) {
           consumedRevisionRef.current = undefined;
-          const refreshed = validRevision(w.getLiveRevision?.()) ?? computeLiveRevision();
+          const refreshed = maxValidRevision(w.getLiveRevision?.(), computeLiveRevision());
           if (refreshed !== undefined) capturedRevision = refreshed;
         }
         throw err;

@@ -28,7 +28,7 @@ import { downloadModuleXlsx, moduleFileIds, type ModuleEditorSpec } from './Modu
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { useMistSession, useOptionalMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
-import { isRevisionConflictError } from './useRevisionLock';
+import { isRevisionConflictError, maxValidRevision } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
 import { useNav } from '../../nav';
 import { choiceField, emptyOption, Events, field, parseSource, sourceOptions, text, today, RecordFiles } from './fulfillmentKit';
@@ -102,10 +102,10 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const computeLiveRevision = () => {
-    const liveGetter = validRevision(ws?.getLiveRevision?.());
-    const fromWorkspace = workspaceRevisionRef.current !== undefined && liveGetter !== undefined
-      ? Math.max(workspaceRevisionRef.current, liveGetter)
-      : (liveGetter ?? workspaceRevisionRef.current);
+    if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
+      return validRevision(ws?.getLiveRevision?.()) ?? workspaceRevision;
+    }
+    const fromWorkspace = maxValidRevision(ws?.getLiveRevision?.(), workspaceRevisionRef.current, workspaceRevision);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
@@ -135,7 +135,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
     };
     const exec = async (command: MistCommand) => {
       if (!isCurrent()) throw new Error('页面上下文已变更，请重新打开操作');
-      const currentLive = computeLiveRevision() ?? validRevision(ws?.getLiveRevision?.()) ?? workspaceRevisionRef.current;
+      const currentLive = maxValidRevision(computeLiveRevision(), ws?.getLiveRevision?.(), workspaceRevisionRef.current);
       if (baseRevision !== undefined && selfUploadedSteps > 0 && currentLive === baseRevision + selfUploadedSteps) {
         baseRevision = currentLive;
         selfUploadedSteps = 0;
@@ -149,7 +149,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
         if (isCurrent() && isRevisionConflictError(err)) {
           consumedRevisionRef.current = undefined;
           selfUploadedSteps = 0;
-          const refreshed = computeLiveRevision();
+          const refreshed = maxValidRevision(computeLiveRevision(), ws?.getLiveRevision?.(), workspaceRevisionRef.current);
           if (refreshed !== undefined) baseRevision = refreshed;
         }
         throw err;

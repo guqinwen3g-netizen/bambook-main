@@ -671,7 +671,24 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const highRisks = canReadRisk ? (state.platform?.risks ?? []).filter(r => r.state !== 'Resolved' && (r.level === 'warning' || r.level === 'critical')) : [];
+  const pureSupplierRelationIds = canReadSuppliers
+    ? null
+    : new Set(
+        (state.market?.relations ?? [])
+          .filter(rel => !rel.customerId && (Boolean(rel.supplierId) || rel.category === 'Supplier'))
+          .map(rel => rel.id),
+      );
+  const isPureSupplierRisk = (r: { source?: { kind?: string; id?: string; label?: string }; signalKey?: string }) =>
+    r.source?.kind === 'supplier'
+    || (r.source?.kind === 'relation' && (!r.source.id ? r.source.label === '已隐藏' : Boolean(pureSupplierRelationIds?.has(r.source.id))))
+    || (typeof r.signalKey === 'string' && /^(?:cert-expired:|supplier-paused:|supplier-blocked:|supplier-)/.test(r.signalKey));
+  const highRisks = canReadRisk
+    ? (state.platform?.risks ?? []).filter(r =>
+        r.state !== 'Resolved'
+        && (r.level === 'warning' || r.level === 'critical')
+        && (canReadSuppliers || !isPureSupplierRisk(r)),
+      )
+    : [];
   if (highRisks.length > 0) {
     const first = highRisks[0];
     addFact(

@@ -193,9 +193,9 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const currentTransfers = readStockTransfers(root);
       if (currentTransfers.length >= MAX_STOCK_TRANSFERS) fail(`调拨单数量已达上限（${MAX_STOCK_TRANSFERS} 条），请联系管理员归档后再建`, 'PRECONDITION');
       if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
-      const ops = stockOps(root);
       const from = removeAtPosition(stock, quantity, p.sourceLocation);
-      const fromWarehouseId = positionWarehouseId(root, stock, from);
+      const fromWarehouseId = inferredFromWarehouseId;
+      const ops = stockOps(root);
       // In transit the goods leave the lot's positions; the open transfer carries them until received (see stockInTransit).
       const id = ctx.id();
       ops.stockTransfers.push({ id, code: code('TRF', ops.stockTransfers, ctx), stockId: stock.id, ...(fromWarehouseId ? { fromWarehouseId } : {}), fromLocation: from, toWarehouseId: to.id, toLocation, quantity, carrier, note, state: 'inTransit', sentAt: ctx.now, sentBy: ctx.actorName });

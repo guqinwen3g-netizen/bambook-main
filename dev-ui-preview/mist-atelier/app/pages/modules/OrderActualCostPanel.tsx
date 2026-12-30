@@ -216,6 +216,25 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     }
     syncRevision(renderedRevision);
   }, [scopeKey, renderedRevision]);
+  const canReadSuppliers = !optionalSession || optionalSession.hasPermission('suppliers:read');
+  const canReadCustomers = !optionalSession || optionalSession.hasPermission('relations:read');
+  const costAccess = optionalWorkspace?.workspace?.access;
+  const isRowScoped = Array.isArray(costAccess?.manageableCustomerIds);
+  const isExpenseOrderWritable = (oid?: string) => !isRowScoped || Boolean(oid && isOrderWritableInScope(state.orders.find(o => o.id === oid), state, costAccess, userId));
+  const isExpenseShipmentWritable = (sh?: MistState['fulfillment']['shipments'][number]) =>
+    Boolean(sh && !sh.hiddenCount && (!isRowScoped || ((sh.lines?.length ?? 0) > 0 && sh.lines.every(l => isExpenseOrderWritable(l.orderId)))));
+  const isExpenseWritable = (e: OrderExpense) => {
+    if ((e as OrderExpense & { hiddenCount?: number }).hiddenCount) return false;
+    if (e.scope === 'shipment') {
+      if (isRowScoped && !e.shipmentId) return false;
+      if (e.shipmentId && !isExpenseShipmentWritable((state.fulfillment?.shipments || []).find(s => s.id === e.shipmentId))) return false;
+    }
+    if (!isRowScoped) return true;
+    const shares = e.shares || [];
+    return shares.length > 0 && shares.every(sh => Boolean(sh.orderId) && isExpenseOrderWritable(sh.orderId));
+  };
+  const payingWritable = !paying || isExpenseWritable(paying);
+  const voidingWritable = !voiding || isExpenseWritable(voiding);
   const closeBlocked = inFlight ?? busy;
   React.useEffect(() => {
     if ((!canWrite || !basisReady) && !closeBlocked && !voidBusy && !payableBusy && !voidLockRef.current && !payableLockRef.current) {
@@ -233,17 +252,26 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
       setPayError('');
     }
   }, [canWrite, basisReady, closeBlocked, voidBusy, payableBusy, voidUnsaved.release, payUnsaved.release]);
+  React.useEffect(() => {
+    if (!payingWritable && paying && !closeBlocked && !payableBusy && !payableLockRef.current) {
+      payUnsaved.release();
+      payingRevisionRef.current = undefined;
+      setPaying(null);
+      setPayInitialSnapshot(null);
+      setPayError('');
+    }
+  }, [payingWritable, paying, closeBlocked, payableBusy, payUnsaved.release]);
+  React.useEffect(() => {
+    if (!voidingWritable && voiding && !closeBlocked && !voidBusy && !voidLockRef.current) {
+      voidUnsaved.release();
+      voidingRevisionRef.current = undefined;
+      setVoiding(null);
+      setReason('');
+      setVoidError('');
+    }
+  }, [voidingWritable, voiding, closeBlocked, voidBusy, voidUnsaved.release]);
   if(materialCostBasis===null)return <div className="mist-col"><Banner tone="warn" title={uiText(state.partialExpenses !== undefined ? '当前范围无法核对完整成本' : '内部供料成本依据未读取')}/>{(state.partialExpenses?.length ?? 0)>0 && <Card><CardHeader title={uiText('部分可见费用')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见费用')}>{state.partialExpenses!.map(expense=><div className="mist-col" role="listitem" key={expense.id}><div className="mist-row"><span>{expense.code} · {uiText(EXPENSE_CATEGORIES[expense.category])}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>{expense.shares.map(share=><div className="mist-row" key={share.orderId}><span>{share.orderCode}</span><span className="mist-spacer"/><span>{money(share.amount)} {expense.currency}</span></div>)}</div>)}</div></Card>}</div>;
   if(claimCostBasis===null)return <Banner tone="warn" title={uiText('售后核算依据未读取')}/>;
-  const canReadSuppliers = !optionalSession || optionalSession.hasPermission('suppliers:read');
-  const costAccess = optionalWorkspace?.workspace?.access;
-  const isRowScoped = Array.isArray(costAccess?.manageableCustomerIds);
-  const isExpenseOrderWritable = (oid?: string) => !isRowScoped || Boolean(oid && isOrderWritableInScope(state.orders.find(o => o.id === oid), state, costAccess, userId));
-  const isExpenseShipmentWritable = (sh?: MistState['fulfillment']['shipments'][number]) =>
-    Boolean(sh && !sh.hiddenCount && (!isRowScoped || ((sh.lines?.length ?? 0) > 0 && sh.lines.every(l => isExpenseOrderWritable(l.orderId)))));
-  const isExpenseWritable = (e: OrderExpense) =>
-    (e.scope !== 'shipment' || !e.shipmentId || isExpenseShipmentWritable((state.fulfillment?.shipments || []).find(s => s.id === e.shipmentId)))
-    && (e.shares || []).every(sh => isExpenseOrderWritable(sh.orderId));
   const eligibleSuppliers = (state.market?.suppliers || []).filter(x => !supplierUnavailableReason(x, asOf) && !relationHoldReason(state, { supplierId: x.id }));
   const purchaseSupplierById = new Map((state.fulfillment?.purchases || []).map(p => [p.id, p.supplier]));
   const sanitizePurchaseCostLine = (line: OrderCostLine): OrderCostLine => {
@@ -301,7 +329,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const expenses = showVoided ? orderExpenses(state) : activeExpenses(state);
   const detail = rows.find(r => r.orderId === open);
   const columns: Column<OrderActualCost>[] = [
-    { key: 'code', header: '订单', width: 'minmax(120px, 1.25fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><b>{r.code}</b><small className="mist-muted">{r.customer}</small></div> },
+    { key: 'code', header: '订单', width: 'minmax(120px, 1.25fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><b>{r.code}</b><small className="mist-muted">{canReadCustomers ? r.customer : uiText('已隐藏')}</small></div> },
     { key: 'rev', header: '收入 CNY', width: 'minmax(90px, 0.95fr)', align: 'right', render: r => r.internal ? <Pill tone="neutral">{uiText("内部订单")}</Pill> : cnyCell(r.revenueCny) },
     { key: 'pur', header: '采购 CNY', width: 'minmax(90px, 0.95fr)', align: 'right', render: r => costHiddenForRow(r) ? <span className="mist-note">{uiText('已隐藏')}</span> : cnyCell(r.purchaseCny) },
     { key: 'exp', header: '费用 CNY', width: 'minmax(88px, 0.9fr)', align: 'right', render: r => r.expenses.length ? cnyCell(r.expenseCny) : <span className="mist-note">{uiText("未登记")}</span> },
@@ -328,7 +356,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const expenseColumns: Column<OrderExpense>[] = [
     { key: 'code', header: '编号', width: 'minmax(112px, 1.05fr)', render: e => <div className="mist-col" style={{ gap: 2 }}><b>{e.code}</b><small className="mist-muted">{e.date}</small></div> },
     { key: 'cat', header: '类别', width: 'minmax(100px, 0.95fr)', render: e => uiText(EXPENSE_CATEGORIES[e.category]) },
-    { key: 'vendor', header: '收款方 / 单据', width: 'minmax(110px, 1.1fr)', preserveCell: true, render: e => [e.vendor, e.ref].filter(Boolean).join(' · ') || '—' },
+    { key: 'vendor', header: '收款方 / 单据', width: 'minmax(110px, 1.1fr)', preserveCell: true, render: e => [canReadSuppliers ? e.vendor : (e.vendor ? uiText('已隐藏') : ''), e.ref].filter(Boolean).join(' · ') || '—' },
     { key: 'amount', header: '金额', width: 'minmax(102px, 0.95fr)', align: 'right', render: e => `${e.currency} ${money(e.amount)}` },
     { key: 'scope', header: '分摊', width: 'minmax(140px, 1.4fr)', render: e => <div className="mist-col" style={{ gap: 2 }}><span>{e.scope === 'shipment' ? ui`出运 ${e.shipmentCode}` : uiText('指定订单')} · {uiText(ALLOCATION_BASES[e.basis])}</span><small className="mist-muted">{e.shares.map(s => `${s.orderCode} ${money(s.amount)}`).join(semiSep)}</small></div> },
     { key: 'payable', header: '应付', width: 'minmax(118px, 1.15fr)', render: e => { const bill = expensePayableBill(state, e); const writable = isExpenseWritable(e); const pBlocker = bill || e.voided ? '' : payableBlockerFor(e); return bill ? <Pill tone="ok">{bill.code}</Pill> : e.voided ? null : canWrite && writable ? <Button size="sm" variant="quiet" disabled={effectiveBusy || payableBusy || !!pBlocker} title={pBlocker ? uiText(pBlocker) : undefined} aria-label={ui`转应付 ${e.code}`} data-ai-sensitive="false" onClick={() => { const nextPayForm = { supplierId: canReadSuppliers ? (eligibleSuppliers.find(x => x.name === e.vendor)?.id || '') : '', invoiceNo: e.ref, due: '', taxAmount: '' }; payingRevisionRef.current = captureRevision(); payUnsaved.restore(); setPayError(''); setPayInitialSnapshot(JSON.stringify(nextPayForm)); setPayForm(nextPayForm); setPaying(e); }}>{uiText("转应付")}</Button> : <span className="mist-note">{uiText("未转")}</span>; } },
@@ -336,14 +364,14 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   ];
   const sortedRows = sortTableRows(rows, columns, costSort);
   const exportCsv = (format: 'csv' | 'xlsx' = 'csv') => (format === 'xlsx' ? (name: string, headers: string[], rows: unknown[][]) => downloadModuleXlsx(name.replace(/\.csv$/, '.xlsx'), [{ name: '订单核算', headers, rows }]) : downloadModuleCsv)(`订单核算-${FX_BASIS_LABEL[basis]}-${asOf}.csv`, ['订单', '客户', '类型', '收入CNY', '采购CNY', '费用CNY', '退税CNY', '毛利不含退税', '毛利含退税', '毛利率%', '状态'],
-    sortedRows.map(r => { const cHidden = costHiddenForRow(r); const pHidden = profitHiddenForRow(r); const rate = rateOf(r); return [r.code, r.customer, r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', cHidden ? '已隐藏' : r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, pHidden ? '已隐藏' : r.marginEx ?? '', pHidden ? '已隐藏' : shown ? r.marginIn ?? '' : hiddenText, pHidden ? '已隐藏' : rate !== null && Number.isFinite(rate) ? (rate * 100).toFixed(1) : '', r.status === 'norate' ? '缺汇率' : r.costMasked ? '采购价已隐藏' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
+    sortedRows.map(r => { const cHidden = costHiddenForRow(r); const pHidden = profitHiddenForRow(r); const rate = rateOf(r); return [r.code, canReadCustomers ? r.customer : '已隐藏', r.internal ? '内部订单' : '对外订单', r.internal ? '' : r.revenueCny ?? '', cHidden ? '已隐藏' : r.purchaseCny ?? '', r.expenseCny ?? '', r.internal ? '' : r.domestic ? '内销不适用' : shown ? r.rebate.used : hiddenText, pHidden ? '已隐藏' : r.marginEx ?? '', pHidden ? '已隐藏' : shown ? r.marginIn ?? '' : hiddenText, pHidden ? '已隐藏' : rate !== null && Number.isFinite(rate) ? (rate * 100).toFixed(1) : '', r.status === 'norate' ? '缺汇率' : r.costMasked ? '采购价已隐藏' : r.status === 'nocost' ? '无已批准采购' : r.estimated ? '含暂估' : '无暂估']; }));
   const closeVoid = () => { voidUnsaved.release(); voidingRevisionRef.current = undefined; setVoiding(null); setReason(''); setVoidError(''); };
   const closePaying = () => { payUnsaved.release(); payingRevisionRef.current = undefined; setPaying(null); setPayInitialSnapshot(null); setPayError(''); };
   const requestCloseVoid = () => { if (closeBlocked || voidBusy || voidLockRef.current) return; voidUnsaved.guard(closeVoid); };
   const requestClosePaying = () => { if (closeBlocked || payableBusy || payableLockRef.current) return; payUnsaved.guard(closePaying); };
   const closeRegister = () => { registerRevisionRef.current = undefined; setRegister(false); };
   const doPayable = async () => {
-    if (!canWrite || !paying || effectiveBusy || payableBusy || payableLockRef.current) return;
+    if (!canWrite || !paying || !isExpenseWritable(paying) || effectiveBusy || payableBusy || payableLockRef.current) return;
     if (payDueError) { setPayError(payDueError); return; }
     const token = Symbol('doPayable');
     const boundScope = activeScopeRef.current;
@@ -382,7 +410,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     }
   };
   const doVoid = async () => {
-    if (!canWrite || !voiding || effectiveBusy || voidBusy || voidLockRef.current) return;
+    if (!canWrite || !voiding || !isExpenseWritable(voiding) || effectiveBusy || voidBusy || voidLockRef.current) return;
     const token = Symbol('doVoid');
     const boundScope = activeScopeRef.current;
     const epoch = epochRef.current;
@@ -440,7 +468,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     <section className="mist-section"><Card><CardHeader title={uiText("费用台账")} tools={<Checkbox checked={showVoided} onChange={setShowVoided} label={uiText("显示已作废")} />} />
       <DataTable ariaLabel={uiText("费用台账")} rows={expenses} rowKey={e => e.id} columns={expenseColumns} minWidth={900} empty={<EmptyState title={uiText("还没有登记费用")} compact />} />
     </Card></section>
-    <Drawer open={!!detail} onClose={() => setOpen(null)} size="lg" title={detail ? `${detail.code} ${uiText('实际核算')}` : uiText('实际核算')} preserveTitle sub={detail?[detail.customer,uiText(FX_BASIS_LABEL[basis]),...(detail.estimated?[uiText('含暂估')]:[])].join(' · '):undefined} preserveSub>
+    <Drawer open={!!detail} onClose={() => setOpen(null)} size="lg" title={detail ? `${detail.code} ${uiText('实际核算')}` : uiText('实际核算')} preserveTitle sub={detail?[canReadCustomers ? detail.customer : uiText('已隐藏'),uiText(FX_BASIS_LABEL[basis]),...(detail.estimated?[uiText('含暂估')]:[])].join(' · '):undefined} preserveSub>
       {detail && <div className="mist-content-flow" data-order-cost-detail={detail.orderId}>
         {(detail.internal ? (['purchases', 'expenses'] as const) : (['revenue', 'purchases', 'expenses'] as const)).map(k => (
           k === 'purchases' && costHiddenForRow(detail)
@@ -459,7 +487,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
         ]}/></CardBody></Card></>}
       </div>}
     </Drawer>
-    {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} canWrite={canWrite} isOrderWritable={isExpenseOrderWritable} isShipmentWritable={isExpenseShipmentWritable} busy={effectiveBusy} inFlight={closeBlocked} openedRevision={registerRevisionRef.current} revisionBox={registerRevisionRef} onConflictRefresh={() => { consumedRevisionRef.current = undefined; const refreshed = captureRevision(); if (refreshed !== undefined) registerRevisionRef.current = refreshed; return refreshed; }} resolveSubmitRevision={resolveSubmitRevision} run={run} onCommitted={(usedRevision, receipt) => { recordCommitted(usedRevision, receipt); }} onErrorPresented={onErrorPresented} onClose={closeRegister} onDone={() => { registerRevisionRef.current = undefined; setRegister(false); toast('费用已登记并分摊'); }} />}
+    {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} canWrite={canWrite} canReadCustomers={canReadCustomers} isOrderWritable={isExpenseOrderWritable} isShipmentWritable={isExpenseShipmentWritable} busy={effectiveBusy} inFlight={closeBlocked} openedRevision={registerRevisionRef.current} revisionBox={registerRevisionRef} onConflictRefresh={() => { consumedRevisionRef.current = undefined; const refreshed = captureRevision(); if (refreshed !== undefined) registerRevisionRef.current = refreshed; return refreshed; }} resolveSubmitRevision={resolveSubmitRevision} run={run} onCommitted={(usedRevision, receipt) => { recordCommitted(usedRevision, receipt); }} onErrorPresented={onErrorPresented} onClose={closeRegister} onDone={() => { registerRevisionRef.current = undefined; setRegister(false); toast('费用已登记并分摊'); }} />}
     <Dialog open={!!voiding} onClose={requestCloseVoid} tone="bad" title={ui`作废 ${voiding?.code ?? ''}`} preserveTitle description={uiText("作废后不再计入订单成本，原记录保留。")} footer={<><Button disabled={closeBlocked || voidBusy} onClick={requestCloseVoid}>{uiText("取消")}</Button><Button variant="danger" loading={voidBusy} disabled={effectiveBusy || voidBusy || !reason.trim()} onClick={() => void doVoid()}>{uiText("作废此条")}</Button></>}>
       {voidError && <Banner tone="bad" title={uiText(voidError)} preserveTitle />}
       <fieldset className="mist-form-lock" disabled={effectiveBusy || voidBusy}><Field label={uiText("作废原因")}><TextInput aria-label={uiText("作废原因")} disabled={effectiveBusy || voidBusy} value={reason} onChange={e => setReason(e.target.value)} /></Field></fieldset>
@@ -488,7 +516,7 @@ function CostBlock({ title, rows }: { title: string; rows: OrderCostLine[] }) {
   return <section className="mist-section"><Card><CardHeader title={uiText(title)} />{sources.length>0&&<CardBody><Facts items={sources.map(r=>({label:uiText("汇率依据"),value:r.currency+" · "+uiText(r.fx!.label.replace(/（暂估）$/,''))}))}/></CardBody>}<DataTable ariaLabel={uiText(title)} rows={rows} rowKey={r => r.key} columns={cols} empty={<EmptyState title={uiText("无")} compact />} /></Card></section>;
 }
 
-function RegisterExpense({ state, asOf, canWrite = true, isOrderWritable, isShipmentWritable, busy, inFlight, openedRevision, revisionBox, onConflictRefresh, resolveSubmitRevision, run, onCommitted, onErrorPresented, onClose, onDone }: { state: MistState; asOf: string; canWrite?: boolean; isOrderWritable?: (oid?: string) => boolean; isShipmentWritable?: (sh?: MistState['fulfillment']['shipments'][number]) => boolean; busy: boolean; inFlight?: boolean; openedRevision?: number; revisionBox?: React.MutableRefObject<number | undefined>; onConflictRefresh?: () => number | undefined; resolveSubmitRevision: (rev: number | undefined) => number | undefined; run: CostRun; onCommitted: (usedRevision: number | undefined, receipt: unknown) => void; onErrorPresented?:(message:string)=>void; onClose: () => void; onDone: () => void }) {
+function RegisterExpense({ state, asOf, canWrite = true, canReadCustomers = true, isOrderWritable, isShipmentWritable, busy, inFlight, openedRevision, revisionBox, onConflictRefresh, resolveSubmitRevision, run, onCommitted, onErrorPresented, onClose, onDone }: { state: MistState; asOf: string; canWrite?: boolean; canReadCustomers?: boolean; isOrderWritable?: (oid?: string) => boolean; isShipmentWritable?: (sh?: MistState['fulfillment']['shipments'][number]) => boolean; busy: boolean; inFlight?: boolean; openedRevision?: number; revisionBox?: React.MutableRefObject<number | undefined>; onConflictRefresh?: () => number | undefined; resolveSubmitRevision: (rev: number | undefined) => number | undefined; run: CostRun; onCommitted: (usedRevision: number | undefined, receipt: unknown) => void; onErrorPresented?:(message:string)=>void; onClose: () => void; onDone: () => void }) {
   const live = React.useRef(true);
   const submitLockRef = React.useRef<symbol | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
@@ -501,8 +529,25 @@ function RegisterExpense({ state, asOf, canWrite = true, isOrderWritable, isShip
   }, []);
   const shipments = state.fulfillment.shipments.filter(s => s.state !== 'cancelled' && (!isShipmentWritable || isShipmentWritable(s)));
   const orders = state.orders.filter(o => (!o.governance || o.governance.status === 'approved') && (!isOrderWritable || isOrderWritable(o.id)));
+  const validShipmentIds = new Set(shipments.map(s => s.id));
+  const validOrderIds = new Set(orders.map(o => o.id));
+  const validShipmentKey = shipments.map(s => s.id).join('\0');
+  const validOrderKey = orders.map(o => o.id).join('\0');
   const [v, setV] = React.useState({ category: 'freight' as ExpenseCategory, vendor: '', ref: '', date: asOf, currency: 'USD', amount: '', note: '', scope: (shipments.length ? 'shipment' : 'orders') as 'shipment' | 'orders', shipmentId: '', basis: (shipments.length ? 'volume' : 'value') as AllocationBasis });
   const [picked, setPicked] = React.useState<string[]>([]), [manual, setManual] = React.useState<Record<string, string>>({}), [error, setError] = React.useState('');
+  React.useEffect(() => {
+    setV(cur => (cur.shipmentId && !validShipmentIds.has(cur.shipmentId) ? { ...cur, shipmentId: '' } : cur));
+  }, [validShipmentKey]);
+  React.useEffect(() => {
+    setPicked(cur => (cur.some(id => !validOrderIds.has(id)) ? cur.filter(id => validOrderIds.has(id)) : cur));
+    setManual(cur => {
+      const keys = Object.keys(cur);
+      if (!keys.some(id => !validOrderIds.has(id))) return cur;
+      const next: Record<string, string> = {};
+      for (const k of keys) if (validOrderIds.has(k)) next[k] = cur[k];
+      return next;
+    });
+  }, [validOrderKey]);
   const [initialSnapshot] = React.useState(() => expenseDraftSnapshot(v, picked, manual));
   const optionalWs = useOptionalMistWorkspace();
   const wsPending = Boolean(optionalWs?.pending || optionalWs?.pendingCreate);
@@ -511,7 +556,8 @@ function RegisterExpense({ state, asOf, canWrite = true, isOrderWritable, isShip
   const regUnsaved = useUnsavedGuard({ dirty: dirty && canWrite && !wsPending });
   const set = (patch: Partial<typeof v>) => setV(x => ({ ...x, ...patch }));
   const bases = v.scope === 'shipment' ? SHIPMENT_BASES : ORDER_BASES;
-  const scopeOrders = v.scope === 'shipment' ? [...new Set(shipments.find(s => s.id === v.shipmentId)?.lines.map(l => l.orderId) ?? [])] : picked;
+  const validPicked = picked.filter(id => validOrderIds.has(id));
+  const scopeOrders = v.scope === 'shipment' ? [...new Set((validShipmentIds.has(v.shipmentId) ? shipments.find(s => s.id === v.shipmentId)?.lines.map(l => l.orderId) : []) ?? [])] : validPicked;
   const code = (id: string) => state.orders.find(o => o.id === id)?.code ?? id;
   const closeBlocked = inFlight ?? busy;
   const requestClose = () => {
@@ -520,6 +566,15 @@ function RegisterExpense({ state, asOf, canWrite = true, isOrderWritable, isShip
   };
   const submit = async () => {
     if (!canWrite || busy || wsPending || submitting || submitLockRef.current) return;
+    if (v.scope === 'shipment') {
+      if (!v.shipmentId || !validShipmentIds.has(v.shipmentId)) {
+        setError('请选择当前可维护范围内的出运');
+        return;
+      }
+    } else if (!validPicked.length || validPicked.length !== picked.length) {
+      setError('请选择当前可维护范围内的订单');
+      return;
+    }
     const trimmedAmount = v.amount.trim();
     if (!/^\d{1,12}(\.\d{1,2})?$/.test(trimmedAmount)) {
       setError('金额须为最多两位小数的非负数');
@@ -538,7 +593,7 @@ function RegisterExpense({ state, asOf, canWrite = true, isOrderWritable, isShip
     setSubmitting(true);
     setError('');
     try {
-      const cmd = { type: 'cost.expense.register', payload: { ...v, amount: trimmedAmount, ...(v.scope === 'shipment' ? { shipmentId: v.shipmentId } : { orderIds: picked }), ...(v.basis === 'manual' ? { manual: scopeOrders.map(orderId => ({ orderId, amount: manual[orderId] ?? '' })) } : {}) } } as MistCommand;
+      const cmd = { type: 'cost.expense.register', payload: { ...v, amount: trimmedAmount, ...(v.scope === 'shipment' ? { shipmentId: v.shipmentId } : { orderIds: validPicked }), ...(v.basis === 'manual' ? { manual: scopeOrders.map(orderId => ({ orderId, amount: manual[orderId] ?? '' })) } : {}) } } as MistCommand;
       const receipt = usedRevision === undefined ? await run(cmd) : await run(cmd, { expectedRevision: usedRevision });
       if (live.current) {
         regUnsaved.release();
@@ -562,8 +617,8 @@ function RegisterExpense({ state, asOf, canWrite = true, isOrderWritable, isShip
       <Field label={uiText("分摊范围")}><Select aria-label={uiText("分摊范围")} disabled={regLocked} value={v.scope} onChange={e => { const scope = e.target.value as 'shipment' | 'orders'; set({ scope, basis: scope === 'shipment' ? 'volume' : 'value' }); }} options={[{ value: 'shipment', label: '按出运' }, { value: 'orders', label: '按订单' }]} /></Field>
       <Field label={uiText("分摊口径")}><Select aria-label={uiText("分摊口径")} disabled={regLocked} value={v.basis} onChange={e => set({ basis: e.target.value as AllocationBasis })} options={bases.map(b => ({ value: b, label: ALLOCATION_BASES[b] }))} /></Field>
     </FormGrid>
-    {v.scope === 'shipment' ? <Field label={uiText("出运")} required><Select aria-label={uiText("出运")} disabled={regLocked} value={v.shipmentId} onChange={e => set({ shipmentId: e.target.value })} options={[{value:'',label:'请选择出运'},...shipments.map(s => ({ value: s.id, label: `${s.code} · ${s.customer}`, preserveLabel: true }))]} /></Field>
-      : <div className="mist-col" role="group" aria-label={uiText("选择订单")} style={{ gap: 4, maxHeight: 200, overflow: 'auto' }}>{orders.map(o => <Checkbox key={o.id} disabled={regLocked} checked={picked.includes(o.id)} onChange={c => setPicked(p => c ? [...p, o.id] : p.filter(x => x !== o.id))} label={`${o.code} · ${o.customer} · ${o.currency}`} preserveLabel />)}</div>}
+    {v.scope === 'shipment' ? <Field label={uiText("出运")} required><Select aria-label={uiText("出运")} disabled={regLocked} value={v.shipmentId} onChange={e => set({ shipmentId: e.target.value })} options={[{value:'',label:'请选择出运'},...shipments.map(s => ({ value: s.id, label: s.customer ? `${s.code} · ${canReadCustomers ? s.customer : uiText('已隐藏')}` : s.code, preserveLabel: true }))]} /></Field>
+      : <div className="mist-col" role="group" aria-label={uiText("选择订单")} style={{ gap: 4, maxHeight: 200, overflow: 'auto' }}>{orders.map(o => <Checkbox key={o.id} disabled={regLocked} checked={validPicked.includes(o.id)} onChange={c => setPicked(p => c ? [...p, o.id] : p.filter(x => x !== o.id))} label={`${o.code} · ${o.customer ? (canReadCustomers ? o.customer : uiText('已隐藏')) : ''}${o.customer ? ' · ' : ''}${o.currency}`} preserveLabel />)}</div>}
     {v.basis === 'manual' && <div className="mist-col" style={{ gap: 4 }}>{scopeOrders.map(id => <Field key={id} label={ui`${code(id)} 分摊金额`}><TextInput aria-label={ui`${code(id)} 分摊金额`} disabled={regLocked} inputMode="decimal" value={manual[id] ?? ''} onChange={e => setManual(m => ({ ...m, [id]: e.target.value }))} /></Field>)}</div>}
     <Field label={uiText("备注")}><TextInput aria-label={uiText("费用备注")} disabled={regLocked} value={v.note} onChange={e => set({ note: e.target.value })} /></Field>
     </fieldset>

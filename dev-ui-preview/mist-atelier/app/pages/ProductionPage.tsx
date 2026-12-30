@@ -23,7 +23,7 @@ import { useMistSession } from '../runtime/auth';
 import { canOpenMistView } from '../routeAccess';
 import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { ModuleEditorPage, ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
-import { useRevisionLock } from './modules/useRevisionLock';
+import { maxValidRevision, useRevisionLock } from './modules/useRevisionLock';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { PRODUCTION_HOLD_CATEGORIES, fulfillmentProductionColumn, fulfillmentProductionQcPassed, productionCompletionReversalBlocker, type FulfillmentQcTask, type FulfillmentSampleRole, type FulfillmentSizeQuantity } from '../../../../server/src/shared/mistFulfillment';
 import { isDomesticOrder } from '../../../../server/src/shared/mistDomesticTrade';
@@ -896,7 +896,7 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
     setError('');
     try {
       const payload = fileIds.length ? { productionId, note: trimmed, fileIds } : { productionId, note: trimmed };
-      const liveRev = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+      const liveRev = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
       const baseRev = baseRevisionRef.current;
       const effectiveRevision = baseRev !== undefined && selfUploadedStepsRef.current > 0 && liveRev === baseRev + selfUploadedStepsRef.current
         ? liveRev
@@ -914,7 +914,7 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
       const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
       if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
         selfUploadedStepsRef.current = 0;
-        const refreshed = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+        const refreshed = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
         if (refreshed !== undefined) baseRevisionRef.current = refreshed;
       }
       unsavedRestoreRef.current();

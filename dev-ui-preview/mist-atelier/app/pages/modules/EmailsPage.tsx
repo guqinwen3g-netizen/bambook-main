@@ -132,7 +132,13 @@ export function contactSuggestion(
 export type DocumentLinkSuggestion = { kind: 'order' | 'quotation' | 'development' | 'purchase' | 'invoice'; id: string; code: string; label: string };
 const DOC_CODE_RE = /\b(?:SO|QT|DV|DEV|CG|PO|INV|DVI)-[A-Za-z0-9-]+\b/gi;
 // 从主题与正文中识别本公司单号（SO-*、QT-*、DV-*/DEV-*、CG-*/PO-*、INV-*/DVI-*），返回尚未关联的建议单据。
-export function documentLinkSuggestions(state: MistState, m: EmailMessage): DocumentLinkSuggestion[] {
+export function documentLinkSuggestions(
+  state: MistState,
+  m: EmailMessage,
+  options?: { canReadSuppliers?: boolean; canReadCustomers?: boolean },
+): DocumentLinkSuggestion[] {
+  const canReadSuppliers = options?.canReadSuppliers ?? true;
+  const canReadCustomers = options?.canReadCustomers ?? true;
   const haystack = `${m.subject || ''}\n${m.body || ''}`;
   const tokens = new Set((haystack.match(DOC_CODE_RE) || []).map(token => token.toUpperCase()));
   if (!tokens.size) return [];
@@ -144,14 +150,14 @@ export function documentLinkSuggestions(state: MistState, m: EmailMessage): Docu
     added.add(key);
     out.push({ kind, id, code, label });
   };
-  for (const row of state.orders || []) if (tokens.has(row.code.toUpperCase())) push('order', row.id, row.code, `${row.code} · ${row.customer}`);
+  for (const row of state.orders || []) if (tokens.has(row.code.toUpperCase())) push('order', row.id, row.code, row.customer ? `${row.code} · ${canReadCustomers ? row.customer : uiText('已隐藏')}` : row.code);
   for (const row of state.market?.quotations || []) if (tokens.has(row.code.toUpperCase())) {
     const cust = state.customers.find(c => c.id === row.customerId)?.name || '';
-    push('quotation', row.id, row.code, cust ? `${row.code} · ${cust}` : row.code);
+    push('quotation', row.id, row.code, cust ? `${row.code} · ${canReadCustomers ? cust : uiText('已隐藏')}` : row.code);
   }
   for (const row of state.devs || []) if (tokens.has(row.code.toUpperCase())) push('development', row.id, row.code, `${row.code} · ${row.name}`);
-  for (const row of state.fulfillment?.purchases || []) if (tokens.has(row.code.toUpperCase())) push('purchase', row.id, row.code, `${row.code} · ${row.supplier}`);
-  for (const row of state.invoices || []) if (!row.voidedAt && tokens.has(row.code.toUpperCase())) push('invoice', row.id, row.code, `${row.code} · ${row.customer}`);
+  for (const row of state.fulfillment?.purchases || []) if (tokens.has(row.code.toUpperCase())) push('purchase', row.id, row.code, row.supplier ? `${row.code} · ${canReadSuppliers ? row.supplier : uiText('已隐藏')}` : row.code);
+  for (const row of state.invoices || []) if (!row.voidedAt && tokens.has(row.code.toUpperCase())) push('invoice', row.id, row.code, row.customer ? `${row.code} · ${canReadCustomers ? row.customer : uiText('已隐藏')}` : row.code);
   return out.slice(0, 5);
 }
 export function mailMatches(state: MistState, m: EmailMessage, scope: MailScope) {
@@ -901,12 +907,14 @@ function MessageDetail({ message: m, state, can, locked, canOpenView, canReadLin
   const record = m.sendId ? (state.email.sends || []).find(row => row.id === m.sendId) : undefined;
   const checkKind = canReadLinkKind || (() => true);
   const account = state.email.accounts.find(a => a.id === m.accountId);
+  const canReadCustomers = checkKind('customer');
+  const canReadSuppliers = checkKind('supplier');
   const suggestion = contactSuggestion(state, m, {
     allowedCustomerIds,
-    canReadCustomers: checkKind('customer'),
-    canReadSuppliers: checkKind('supplier'),
+    canReadCustomers,
+    canReadSuppliers,
   });
-  const docSuggestions = documentLinkSuggestions(state, m).filter(s => checkKind(s.kind));
+  const docSuggestions = documentLinkSuggestions(state, m, { canReadSuppliers, canReadCustomers }).filter(s => checkKind(s.kind));
   const source = SOURCE_LABEL[m.category.source];
   const noWrite = can ? false : '需要邮件编辑权限';
   const permittedKinds = (Object.keys(EMAIL_LINK_LABEL) as EmailLinkKind[]).filter(checkKind);
@@ -921,9 +929,9 @@ function MessageDetail({ message: m, state, can, locked, canOpenView, canReadLin
   }, [kind, permittedKinds.join('|')]);
   const options: Record<EmailLinkKind, Array<{ value: string; label: string; preserveLabel: true }>> = {
     customer: activeCustomers(state).filter(row => !allowedCustomerIds || allowedCustomerIds.has(row.id)).map(row => ({ value: row.id, label: row.name, preserveLabel: true })), development: state.devs.map(row => ({ value: row.id, label: `${row.code} · ${row.name}`, preserveLabel: true })),
-    order: state.orders.map(row => ({ value: row.id, label: `${row.code} · ${row.customer}`, preserveLabel: true })), invoice: state.invoices.filter(row => !row.voidedAt).map(row => ({ value: row.id, label: `${row.code} · ${row.customer}`, preserveLabel: true })),
-    supplier: state.market.suppliers.map(row => ({ value: row.id, label: row.name, preserveLabel: true })), purchase: state.fulfillment.purchases.map(row => ({ value: row.id, label: `${row.code} · ${row.supplier}`, preserveLabel: true })),
-    quotation: state.market.quotations.map(row => ({ value: row.id, label: `${row.code} · ${state.customers.find(c => c.id === row.customerId)?.name || ''}`, preserveLabel: true })), rfq: ((state as MistState & { rfqs?: Array<{ id: string; code: string; description: string }> }).rfqs || []).map(row => ({ value: row.id, label: `${row.code} · ${row.description}`, preserveLabel: true })),
+    order: state.orders.map(row => ({ value: row.id, label: row.customer ? `${row.code} · ${canReadCustomers ? row.customer : uiText('已隐藏')}` : row.code, preserveLabel: true })), invoice: state.invoices.filter(row => !row.voidedAt).map(row => ({ value: row.id, label: row.customer ? `${row.code} · ${canReadCustomers ? row.customer : uiText('已隐藏')}` : row.code, preserveLabel: true })),
+    supplier: state.market.suppliers.map(row => ({ value: row.id, label: row.name, preserveLabel: true })), purchase: state.fulfillment.purchases.map(row => ({ value: row.id, label: row.supplier ? `${row.code} · ${canReadSuppliers ? row.supplier : uiText('已隐藏')}` : row.code, preserveLabel: true })),
+    quotation: state.market.quotations.map(row => { const cust = state.customers.find(c => c.id === row.customerId)?.name || ''; return { value: row.id, label: cust ? `${row.code} · ${canReadCustomers ? cust : uiText('已隐藏')}` : row.code, preserveLabel: true }; }), rfq: ((state as MistState & { rfqs?: Array<{ id: string; code: string; description: string }> }).rfqs || []).map(row => ({ value: row.id, label: `${row.code} · ${row.description}`, preserveLabel: true })),
   };
 
   const contentMasked = Boolean((m as EmailMessage & { contentMasked?: boolean }).contentMasked);

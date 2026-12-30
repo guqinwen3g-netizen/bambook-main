@@ -74,15 +74,16 @@ export async function assertFabricBatchEvidence(db: any, batch: any, requireAsse
   const approval = [...events].reverse().find(event => event.kind === 'approve');
   const conversion = requireAsset ? [...events].reverse().find(event => event.kind === 'convert') : undefined;
   for (const event of [approval, conversion].filter(Boolean) as FabricHistoryEvent[]) {
+    const expectedActor = typeof event.actorId === 'string' && event.actorId.trim() ? event.actorId.trim() : '';
     const baseWhere = {
       id: event.auditId,
       targetType: event.kind === 'convert' ? 'ProductAsset' : 'SampleBatch',
       targetId: event.kind === 'convert' ? event.after.convertedProductAssetId : batch.id,
     };
-    let audit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: event.actorId } });
-    if (!audit) {
+    let audit = expectedActor ? await db.auditLog.findFirst({ where: { ...baseWhere, actorId: expectedActor } }) : null;
+    if (!audit && expectedActor) {
       const sysAudit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR } });
-      if (sysAudit?.detail?.unknownActorClaim === event.actorId) audit = sysAudit;
+      if (sysAudit?.detail?.unknownActorClaim === expectedActor) audit = sysAudit;
     }
     const fact = audit?.detail?.after?.roundFact;
     if (fact?.kind !== event.kind || !sameFact(fact.before, event.before) || !sameFact(fact.after, event.after)) {
@@ -199,11 +200,12 @@ export async function assertFabricSealEligible(db: any, seal: any) {
     if (batch.sampleVersionId && sealIndex < 0) rejected('DEVELOPMENT_SOURCE_CHANGED', '历史封样未冻结准确版本的原生封样依据');
     if (sealIndex >= 0) {
       const event = events[sealIndex];
+      const expectedActor = typeof event.actorId === 'string' && event.actorId.trim() ? event.actorId.trim() : '';
       const baseWhere = { id: event.auditId, action: 'seal_sample_confirm', targetType: 'SealSample', targetId: seal.id };
-      let audit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: event.actorId } });
-      if (!audit) {
+      let audit = expectedActor ? await db.auditLog.findFirst({ where: { ...baseWhere, actorId: expectedActor } }) : null;
+      if (!audit && expectedActor) {
         const sysAudit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR } });
-        if (sysAudit?.detail?.unknownActorClaim === event.actorId) audit = sysAudit;
+        if (sysAudit?.detail?.unknownActorClaim === expectedActor) audit = sysAudit;
       }
       const fact = audit?.detail?.after?.batchFacts?.find((row: any) => row.batchId === batch.id);
       if (!fact || !sameFact(fact.snapshot, event.before)) rejected('DEVELOPMENT_SOURCE_CHANGED', '封样的轮次审计依据缺失，请核对原封样记录');

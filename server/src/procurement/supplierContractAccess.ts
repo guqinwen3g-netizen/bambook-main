@@ -21,7 +21,14 @@ const normalizeOptCompanyId = (value: unknown): string | null | undefined =>
 export async function freshSupplierActor(tx: SupplierContractTx, prior: TokenPayload | null | undefined, mode: SupplierAccessMode): Promise<TokenPayload> {
   if (!prior?.userId) return supplierFail('UNAUTHORIZED', '供应商业务操作需要真实登录账号。', 401);
   try {
-    const contextCompanyId = normalizeOptCompanyId(currentCompanyId());
+    if (typeof prior.companyId === 'string' && !prior.companyId.trim()) {
+      return supplierFail('FORBIDDEN', '公司上下文无效，拒绝执行供应商操作。', 403);
+    }
+    const rawCtxCompanyId = currentCompanyId();
+    if (typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim()) {
+      return supplierFail('FORBIDDEN', '请求公司上下文无效，拒绝执行供应商操作。', 403);
+    }
+    const contextCompanyId = normalizeOptCompanyId(rawCtxCompanyId);
     const priorCompanyId = normalizeOptCompanyId(prior.companyId);
     if (contextCompanyId !== undefined && priorCompanyId !== undefined && contextCompanyId !== priorCompanyId) {
       return supplierFail('FORBIDDEN', '跨公司会话不能执行该供应商操作。', 403);

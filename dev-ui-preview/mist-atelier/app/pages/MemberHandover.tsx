@@ -14,6 +14,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { businessWhen } from './modules/pageKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { maxValidRevision } from './modules/useRevisionLock';
 
 type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
 const validRevision = (value: unknown): number | undefined =>
@@ -79,7 +80,14 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
     }
   }, [scopeKey, renderedRevision]);
   const captureRevision = (): RevisionToken => {
-    const live = validRevision(workspace.getLiveRevision?.()) ?? renderedRevisionRef.current;
+    if (scopeRef.current !== scopeKey) {
+      return {
+        scope: scopeKey,
+        epoch: scopeEpochRef.current + 1,
+        expectedRevision: validRevision(workspace.getLiveRevision?.()) ?? renderedRevision,
+      };
+    }
+    const live = maxValidRevision(workspace.getLiveRevision?.(), renderedRevisionRef.current, renderedRevision);
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;

@@ -222,7 +222,7 @@ export function internalFabricCommandPermission(command: InternalFabricCommand) 
 export function applyInternalFabricCommand(root: MistState, command: InternalFabricCommand, context: MistContext): MistCommandResult {
   if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效', 'VALIDATION');
   internalFabricCommandPermission(command); actorGroup(context, 'garment');
-  const rows = root.internalFabricAllocations || (root.internalFabricAllocations = []);
+  const rows = root.internalFabricAllocations || [];
   if (command.type === 'order.fabric.shortClose') {
     const row=rows.find(value=>value.id===identity(command.payload.id,'面料分配'));
     if (!row || row.status!=='active') fail('有效面料分配不存在');
@@ -275,7 +275,10 @@ export function applyInternalFabricCommand(root: MistState, command: InternalFab
   const fact: AllocationFact = { fabricOrderId: supply.order.id, fabricLineId: supply.line.id, metres, status: 'active', revision: expected + 1, updatedAt: context.now, updatedBy: context.actorId!, updatedByName: context.actorName };
   if (!row && rows.length >= 20000) fail('内部面料分配台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
   if (row) { const { id: _id, orderId: _order, lineId: _line, history: _history, ...previous } = row; row.history = [...row.history, previous].slice(-200); Object.assign(row, fact); }
-  else rows.push({ id: context.id(), orderId: target.order.id, lineId: target.line.id, history: [], ...fact });
+  else {
+    if (!root.internalFabricAllocations) root.internalFabricAllocations = rows;
+    rows.push({ id: context.id(), orderId: target.order.id, lineId: target.line.id, history: [], ...fact });
+  }
   const saved = row || rows[rows.length - 1];
   root.events.unshift({ id: context.id(), entityType: 'order', entityId: target.order.id, actor: context.actorName, at: context.now, text: `分配内部面料 ${supply.order.code} · ${supply.line.style} ${metres} 米`, fileIds: [] });
   return { id: saved.id, orderId: target.order.id, lineId: target.line.id, revision: saved.revision };

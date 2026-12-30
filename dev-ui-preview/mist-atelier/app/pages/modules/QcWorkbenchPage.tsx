@@ -131,7 +131,7 @@ export function groupTasks(tasks: FulfillmentQcTask[], state?: MistState, canRea
     const group = groups.get(key) || { key, factory: factoryDisplay, location: task.location || '地点未记录', tasks: [], open: 0, earliest: '', contacts: [] };
     group.tasks.push(task);
     if (isOpen(task, state)) { group.open++; if (task.due && (!group.earliest || task.due < group.earliest)) group.earliest = task.due; }
-    if (task.contact && !group.contacts.includes(task.contact)) group.contacts.push(task.contact);
+    if (canReadSuppliers && task.contact && !group.contacts.includes(task.contact)) group.contacts.push(task.contact);
     groups.set(key, group);
   }
   for (const group of groups.values()) group.tasks.sort((a, b) => Number(isOpen(b, state)) - Number(isOpen(a, state)) || (isOpen(a, state) ? (a.due || '9').localeCompare(b.due || '9') : b.createdAt.localeCompare(a.createdAt)));
@@ -224,7 +224,7 @@ export function QcWorkbenchPage() {
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const scoped = all.filter(t => t.domain === domain && t.kind === kind);
   const needle = query.trim().toLowerCase();
-  const searched = scoped.filter(t => (!needle || `${t.code} ${canReadSuppliers ? t.factory : ''} ${t.location} ${t.contact} ${t.requestedBy} ${t.assignee} ${state ? fulfillmentSourceObjectTitle(state, t.source) : ''} ${state ? fulfillmentSourceLabel(state, t.source) : ''} ${state ? taskSubject(state, t) : ''}`.toLowerCase().includes(needle))
+  const searched = scoped.filter(t => (!needle || `${t.code} ${canReadSuppliers ? t.factory : ''} ${t.location} ${canReadSuppliers ? t.contact : ''} ${t.requestedBy} ${t.assignee} ${state ? fulfillmentSourceObjectTitle(state, t.source) : ''} ${state ? fulfillmentSourceLabel(state, t.source) : ''} ${state ? taskSubject(state, t) : ''}`.toLowerCase().includes(needle))
     && (owner === 'all' || (owner === 'mine' ? t.assigneeId === session.user?.id : !t.assigneeId)));
   const rows = searched.filter(t => stateFilter === 'all' || t.state === stateFilter);
   const current = all.find(t => t.id === selected);
@@ -364,19 +364,19 @@ export function QcWorkbenchPage() {
   const qcAccess = workspace?.access;
   const isQcDevWritable = (devId?: string) => {
     const manageable = qcAccess?.manageableCustomerIds;
-    if (!state || !Array.isArray(manageable) || qcAccess?.teamViews === undefined) return true;
+    if (!state || !Array.isArray(manageable)) return true;
     if (!devId) return false;
     const dev = state.devs.find(d => d.id === devId);
     if (!dev) return false;
     if (dev.customerId && manageable.includes(dev.customerId)) return true;
     if (qcMeId && dev.ownerId === qcMeId) return true;
     const inTeamViews = (k: string, recId?: string) =>
-      Boolean(recId && Object.values(qcAccess.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
+      Boolean(recId && Object.values(qcAccess?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
     if (inTeamViews('development', dev.id)) return true;
     return (state.crm?.opportunities ?? []).some(o => ((Boolean(qcMeId) && o.ownerId === qcMeId) || inTeamViews('opportunity', o.id)) && o.devIds?.includes(dev.id));
   };
   const isQcOrderWritable = (orderId?: string) => {
-    if (!state || !Array.isArray(qcAccess?.manageableCustomerIds) || qcAccess?.teamViews === undefined) return true;
+    if (!state || !Array.isArray(qcAccess?.manageableCustomerIds)) return true;
     if (!orderId) return false;
     return isOrderWritableInScope(state.orders.find(o => o.id === orderId), state, qcAccess, qcMeId);
   };
@@ -539,7 +539,7 @@ export function QcWorkbenchPage() {
     : <div className="mist-col" data-qc-groups>
         {!groups.length && <Card>{empty}</Card>}
         {groups.map(group => { const open = !collapsed.includes(group.key); const groupTitle = `${group.factory} · ${group.location}`; return <Card key={group.key} data-qc-group={group.key}>
-          <CardHeader title={groupTitle} preserveTitle sub={[group.open ? ui`${group.open} 条待办` : uiText('已回传'), group.earliest ? ui`最早 ${shortWhen(group.earliest)}` : '', group.contacts.length ? ui`联系人 ${group.contacts.join(locale === 'en-US' ? ', ' : '、')}` : uiText('现场联系人未记录')].filter(Boolean).join(' · ')} preserveSub
+          <CardHeader title={groupTitle} preserveTitle sub={[group.open ? ui`${group.open} 条待办` : uiText('已回传'), group.earliest ? ui`最早 ${shortWhen(group.earliest)}` : '', !canReadSuppliers ? '' : group.contacts.length ? ui`联系人 ${group.contacts.join(locale === 'en-US' ? ', ' : '、')}` : uiText('现场联系人未记录')].filter(Boolean).join(' · ')} preserveSub
             leading={<Tile icon={domain === 'fabric' ? Layers : Shirt} tone={group.open ? 'accent' : undefined} />}
             tools={<Button size="sm" variant="quiet" icon={open ? ChevronDown : ChevronRight} aria-expanded={open} aria-label={open ? ui`收起 ${groupTitle}` : ui`展开 ${groupTitle}`} onClick={() => toggleGroup(group.key)}>{group.tasks.length}{uiText(" 条")}</Button>} />
           {open && <div className="mist-tasks">{group.tasks.map(task => <button key={task.id} type="button" className="mist-task" data-workbench-item aria-pressed={task.id === current?.id} onClick={() => pick(task)}>
@@ -731,7 +731,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canReadSuppliers = 
       <Facts items={[
         { label: '工厂', value: !canReadSuppliers ? uiText('已隐藏') : (task.factory || uiText('未记录')) },
         { label: '检查地点', value: task.location || uiText('未记录') },
-        { label: '现场联系人', value: task.contact || uiText('未记录') },
+        { label: '现场联系人', value: !canReadSuppliers ? uiText('已隐藏') : (task.contact || uiText('未记录')) },
         { label: '预计检查日', value: <span className={isOverdue(task, today()) ? 'mist-tone-bad' : undefined}>{task.due || uiText('未排期')}{uiText(isOverdue(task, today()) ? ' · 已过期' : '')}</span> },
         { label: '当前QC', value: task.assignee || uiText('待认领') },
       ]} />
@@ -830,6 +830,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const session = useOptionalMistSession();
   const hasPending = Boolean(pending || pendingCreate);
   const canWriteQc = session ? session.hasPermission(`qc:${task.domain}_chain:write`) : true;
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const editorScopeKey = `${session?.sessionKey ?? ''}\0${session?.user?.id ?? ''}\0${workspace?.id ?? ''}\0${task.id}`;
   const [source, setSource]=React.useState(()=>({scopeKey:editorScopeKey,workspaceId:workspace?.id,basis:qcReportSource(state,task.id)}));
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey:editorScopeKey});
@@ -1162,9 +1163,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
       </div>
       <div>
         <Card>
-          <CardHeader title={uiText("本次检查")} sub={ui`${task.factory} · ${task.location}`} />
+          <CardHeader title={uiText("本次检查")} sub={ui`${canReadSuppliers ? (task.factory || uiText('未记录')) : uiText('已隐藏')} · ${task.location}`} />
           <CardBody><div className="mist-col">
-            <Facts cols={2} items={[{ label: '任务', value: <Mono>{task.code}</Mono> }, { label: '预计检查日', value: task.due || uiText('未排期') }, { label: '现场联系人', value: task.contact || uiText('未记录') }, { label: '已有报告', value: ui`${previous.length} 份` }]} />
+            <Facts cols={2} items={[{ label: '任务', value: <Mono>{task.code}</Mono> }, { label: '预计检查日', value: task.due || uiText('未排期') }, { label: '现场联系人', value: canReadSuppliers ? (task.contact || uiText('未记录')) : uiText('已隐藏') }, { label: '已有报告', value: ui`${previous.length} 份` }]} />
             <span className="mist-note">{uiText("来源：")}{state ? qcSourceDisplayLabel(state, task.source) : ''}</span>
           </div></CardBody>
         </Card>

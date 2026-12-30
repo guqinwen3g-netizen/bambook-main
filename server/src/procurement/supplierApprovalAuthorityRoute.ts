@@ -40,8 +40,8 @@ export function createSupplierApprovalAuthorityRouter(options: { prisma: PrismaC
   router.get('/:kind/:family', run(async (req, res) => {
     const kind = kindOf(req), family = familyOf(req), actor = actorOf(req);
     const item = await options.prisma.$transaction(async tx => {
-      await freshSupplierActor(tx, actor, 'config');
-      const key = supplierAuthorityKey(kind, family), row = await tx.systemConfig.findUnique({ where: { id: supplierAuthorityConfigId(key, actor.companyId ?? null) } });
+      const freshActor = await freshSupplierActor(tx, actor, 'config');
+      const key = supplierAuthorityKey(kind, family), row = await tx.systemConfig.findUnique({ where: { id: supplierAuthorityConfigId(key, freshActor.companyId) } });
       if (!row) return { key, version: 0, userIds: [] };
       const value = parseConfig(row.value);
       if (!Array.isArray(value.userIds) || value.userIds.some((id: unknown) => typeof id !== 'string')) {

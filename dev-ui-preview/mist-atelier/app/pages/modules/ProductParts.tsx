@@ -213,8 +213,8 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
     {product.category==='garment'&&!!product.materialUses?.length&&<section className="mist-product-section"><CardHeader title={uiText('归档用料')}/><GarmentMaterialRows rows={product.materialUses}/></section>}
     {product.category==='trimming'&&<TrimCatalogDetails key={`trim:${product.id}`} product={product}/>}
     <section className="mist-product-section" aria-label={uiText("客户编码表")}>
-      <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" disabled={writeLocked} onClick={() => { setEditingSnap(revLock.capture()); setEditing(true); }}>{uiText("编辑")}</Button> : undefined} />
-      {product.customerCodes?.length ? <KeyValue items={product.customerCodes.map(c => ({ label: w.state?.customers.find(x => x.id === c.customerId)?.name || uiText('客户已不存在'), value: c.code, mono: true }))} /> : <EmptyState compact title={uiText("未登记客户编码")} />}
+      <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" disabled={writeLocked || !session.hasPermission('relations:read')} onClick={() => { if (!session.hasPermission('relations:read')) return; setEditingSnap(revLock.capture()); setEditing(true); }}>{uiText("编辑")}</Button> : undefined} />
+      {product.customerCodes?.length ? <KeyValue items={product.customerCodes.map(c => ({ label: !session.hasPermission('relations:read') ? uiText('已隐藏') : (w.state?.customers.find(x => x.id === c.customerId)?.name || uiText('客户已不存在')), value: c.code, mono: true }))} /> : <EmptyState compact title={uiText("未登记客户编码")} />}
     </section>
     <ProductSources key={`sources:${product.id}`} product={product} canWrite={canWrite} revLock={revLock} scopeKey={scopeKey} />
     <section className="mist-product-section" aria-label={uiText("来源链")}>
@@ -289,7 +289,8 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
     liveRef.current = true;
     return () => { liveRef.current = false; };
   }, []);
-  const canWrite = session.hasPermission('products:write');
+  const canReadCustomers = session.hasPermission('relations:read');
+  const canWrite = session.hasPermission('products:write') && canReadCustomers;
   const currentSnapshot = React.useMemo(() => stableJson(rows.map(r => ({ customerId: r.customerId, code: r.code }))), [rows]);
   const [initialSnapshot] = React.useState(currentSnapshot);
   const dirty = canWrite && !w.pending && !w.pendingCreate && currentSnapshot !== initialSnapshot;
@@ -305,7 +306,7 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
       onClose();
     }
   }, [canWrite, busy, onClose, unsaved.release]);
-  const free = activeCustomers(w.state).filter(c => canManageCustomer(c.id) && !rows.some(r => r.customerId === c.id));
+  const free = canReadCustomers ? activeCustomers(w.state).filter(c => canManageCustomer(c.id) && !rows.some(r => r.customerId === c.id)) : [];
   const save = async () => {
     if (lockRef.current || submitBlocked) return;
     if (rows.some(r => !r.code.trim())) { setError('请填写每个客户的编码，或删除空行'); return; }
@@ -338,11 +339,13 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
         {rows.map((r, i) => {
           const rowOutOfScope = !canManageCustomer(r.customerId);
           const rowLocked = submitBlocked || rowOutOfScope;
-          const rowOptions = rowOutOfScope
-            ? [{ value: r.customerId, label: customers.find(c => c.id === r.customerId)?.name || r.customerId, preserveLabel: true as const }]
-            : activeCustomers(w.state, r.customerId)
-                .filter(c => canManageCustomer(c.id) && (c.id === r.customerId || !rows.some(x => x.customerId === c.id)))
-                .map(c => ({ value: c.id, label: c.name, preserveLabel: true as const }));
+          const rowOptions = !canReadCustomers
+            ? [{ value: r.customerId, label: uiText('已隐藏'), preserveLabel: true as const }]
+            : rowOutOfScope
+              ? [{ value: r.customerId, label: customers.find(c => c.id === r.customerId)?.name || r.customerId, preserveLabel: true as const }]
+              : activeCustomers(w.state, r.customerId)
+                  .filter(c => canManageCustomer(c.id) && (c.id === r.customerId || !rows.some(x => x.customerId === c.id)))
+                  .map(c => ({ value: c.id, label: c.name, preserveLabel: true as const }));
           return <div key={r.customerId} className="mist-row mist-product-code-row">
             <Field label={uiText(i === 0 ? '客户' : '')}><Select aria-label={uiText("客户")} disabled={rowLocked} value={r.customerId} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, customerId: e.target.value } : x))} options={rowOptions} /></Field>
             <Field label={uiText(i === 0 ? '客户编码' : '')}><TextInput aria-label={uiText("客户编码")} disabled={rowLocked} value={r.code} maxLength={80} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, code: e.target.value } : x))} /></Field>

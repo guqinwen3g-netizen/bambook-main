@@ -81,6 +81,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     productionSupplierUnavailableReason(row, today) || (w.state ? relationHoldReason(w.state, { supplierId: row.id }) : '');
   const suppliers = allSuppliers.filter(row => !supplierBlockReason(row));
   const tasks = dev.trimTasks ?? [], canWrite = session?.hasPermission('products:write') && !trimTaskChangeBlocker(dev);
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canEditRequest = canWrite && session?.hasPermission('suppliers:read');
   const canOpenProducts = !session?.canAccessView || session.canAccessView(View.Products);
   React.useEffect(() => {
@@ -149,7 +150,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     const uploadBox: UploadBox = { count: 0 };
     editorPermRef.current = 'write';
     setEditor({
-      title: '确认辅料', submitLabel: '确认', description: task.code + ' · ' + task.supplierName,
+      title: '确认辅料', submitLabel: '确认', description: task.code + ' · ' + (canReadSuppliers ? task.supplierName : uiText('已隐藏')),
       onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) uploadBox.count += count; },
       fields: [
         { key: 'name', label: '辅料名称', required: true }, { key: 'specification', label: '最终规格', type: 'textarea', required: true },
@@ -233,12 +234,12 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
       const product = w.state?.market.products.find(row => row.id === task.catalogProductId);
       return <div key={task.id} className="mist-section" data-trim-task={task.id}>
         <div className="mist-row" style={{ flexWrap: 'wrap' }}>
-          <strong>{task.code} · {task.supplierName}</strong>
+          <strong>{task.code} · {canReadSuppliers ? task.supplierName : uiText('已隐藏')}</strong>
           <Pill tone={task.confirmed ? 'ok' : 'neutral'}>{uiText(task.confirmed ? '已确认' : '待确认')}</Pill>
         </div>
         <Facts items={[
           { label: '开发要求', value: task.requirements }, { label: '数量', value: task.quantity + ' ' + task.unit },
-          { label: '交期', value: task.dueDate }, ...(task.contact ? [{ label: '联系人', value: task.contact }] : []),
+          { label: '交期', value: task.dueDate }, ...(canReadSuppliers && task.contact ? [{ label: '联系人', value: task.contact }] : []),
           ...(task.confirmed ? [
             { label: '辅料名称', value: task.confirmed.name }, { label: '最终规格', value: task.confirmed.specification },
             { label: '颜色', value: task.confirmed.color || '—' }, { label: '确认人', value: task.confirmed.by },

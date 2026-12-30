@@ -315,7 +315,6 @@ export function FinancePage() {
   React.useEffect(() => { setConfirmImportEmptyRefDup(false); }, [importEmptyRefDupKey]);
   const finAccess = workspace.workspace?.access;
   const manageableCustomerIds = finAccess?.manageableCustomerIds;
-  const hasTeamViewsMeta = finAccess?.teamViews !== undefined;
   const meUserId = session.user?.id || '';
   const isRowScoped = Array.isArray(manageableCustomerIds);
   const canFund=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canVoucher=session.hasPermission(MIST_FINANCE_SCOPES.voucher),canCompanyVoucher=canVoucher&&!isRowScoped,canInvoice=session.hasPermission(MIST_FINANCE_SCOPES.invoice);
@@ -761,22 +760,22 @@ export function FinancePage() {
     const inTeamViews = (k: string, recId?: string) =>
       Boolean(recId && Object.values(finAccess?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
     for (const o of state?.crm?.opportunities ?? []) {
-      if (o.customerId && (!hasTeamViewsMeta || (Boolean(meUserId) && o.ownerId === meUserId) || inTeamViews('opportunity', o.id))) {
+      if (o.customerId && ((Boolean(meUserId) && o.ownerId === meUserId) || inTeamViews('opportunity', o.id))) {
         ids.add(o.customerId);
       }
     }
     for (const o of state?.orders ?? []) {
-      if ((!o.governance || o.governance.status === 'approved') && o.customerId && (!hasTeamViewsMeta || (!!state && isOrderWritableInScope(o, state, finAccess, meUserId)))) {
+      if ((!o.governance || o.governance.status === 'approved') && o.customerId && !!state && isOrderWritableInScope(o, state, finAccess, meUserId)) {
         ids.add(o.customerId);
       }
     }
     for (const q of state?.market?.quotations ?? []) {
-      if (q.approval?.status === 'approved' && q.customerId && (!hasTeamViewsMeta || (!!state && !isQuotationWriteOutOfScope(q, state, finAccess, meUserId)))) {
+      if (q.approval?.status === 'approved' && q.customerId && !!state && !isQuotationWriteOutOfScope(q, state, finAccess, meUserId)) {
         ids.add(q.customerId);
       }
     }
     return ids;
-  }, [manageableCustomerIds, hasTeamViewsMeta, finAccess, meUserId, state, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
+  }, [manageableCustomerIds, finAccess, meUserId, state, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
   const hasSameCurrencyFundingOrder = (customerId: string, currency?: string) =>
     Boolean(currency && (state?.orders ?? []).some(o => o.customerId === customerId && o.currency === currency && isFundingOrderWritable(o)));
   const openFunding=(source:MistReceipt,assignment?:OrderFundingAssignment,release=false)=>{

@@ -191,6 +191,7 @@ describe('Wave BO1: fabric sourcing self-upload lock, relation customer mask & o
         companyLibrary: true,
         hidden: [],
         manageableCustomerIds: undefined,
+        teamViews: undefined,
       },
     };
     mocks.route = { view: 'development', section: undefined, id: undefined };
@@ -418,6 +419,7 @@ describe('Wave BO1: fabric sourcing self-upload lock, relation customer mask & o
 
   it('BO1-05: SampleRequests filters customer picker by manageableCustomerIds union approved orders/quotations/opportunities and sanitizes unauthorized route.customerId', async () => {
     mocks.workspace.access.manageableCustomerIds = ['cus-own'];
+    mocks.workspace.access.teamViews = { 'team-collab': [{ kind: 'order', id: 'ord-col' }] };
     mocks.state!.customers = [
       { id: 'cus-own', code: 'CUS-OWN', name: '本人负责客户', currency: 'USD', creditLimit: 0, owner: '张业务', ownerId: 'u-1' } as any,
       { id: 'cus-collab', code: 'CUS-COL', name: '可见订单协作客户', currency: 'USD', creditLimit: 0, owner: '李经理', ownerId: 'u-2' } as any,

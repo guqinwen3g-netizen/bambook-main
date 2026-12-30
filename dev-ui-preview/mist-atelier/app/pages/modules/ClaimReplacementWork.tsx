@@ -7,32 +7,38 @@ import {choiceField,field,text,today} from './fulfillmentKit';
 import {moduleFileIds,type ModuleEditorSpec} from './ModuleWorkbench';
 import { INCOTERMS } from '../../runtime/tradeOptions';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
-import { isRevisionConflictError } from './useRevisionLock';
+import { useOptionalMistSession } from '../../runtime/auth';
+import { isRevisionConflictError, maxValidRevision } from './useRevisionLock';
 
 const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
 
 export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,onOrder}:{state:MistState;claim:PlatformClaim;canCreate:boolean;busy:boolean;open:(spec:ModuleEditorSpec)=>void;command:(c:MistCommand,options?:{expectedRevision?:number})=>Promise<unknown>;onOrder?:(id:string)=>void}){
  const workspaceCtx=useOptionalMistWorkspace();
+ const sessionCtx=useOptionalMistSession();
  const workspaceId=workspaceCtx?.workspace?.id??'';
  const workspaceRevision=validRevision(workspaceCtx?.workspace?.revision);
  const workspaceRevisionRef=React.useRef<number|undefined>(workspaceRevision);
  workspaceRevisionRef.current=workspaceRevision;
- const scopeKey=JSON.stringify([workspaceId,claim.id]);
+ const workspaceIdentity=JSON.stringify([sessionCtx?.sessionKey??'',sessionCtx?.user?.id??'',sessionCtx?.user?.companyId??'',workspaceId]);
+ const scopeKey=JSON.stringify([workspaceIdentity,claim.id]);
  const liveRef=React.useRef(true);
  const canCreateRef=React.useRef(canCreate);
  canCreateRef.current=canCreate;
  const scopeEpochRef=React.useRef(0);
  const activeScopeRef=React.useRef(scopeKey);
- const activeWorkspaceIdRef=React.useRef(workspaceId);
+ const activeWorkspaceIdRef=React.useRef(workspaceIdentity);
  const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined);
  const consumedRevisionRef=React.useRef<number|undefined>(undefined);
  React.useLayoutEffect(()=>{
-  if(activeWorkspaceIdRef.current!==workspaceId){activeWorkspaceIdRef.current=workspaceId;lastReceiptRevisionRef.current=undefined;consumedRevisionRef.current=undefined;}
+  if(activeWorkspaceIdRef.current!==workspaceIdentity){activeWorkspaceIdRef.current=workspaceIdentity;lastReceiptRevisionRef.current=undefined;consumedRevisionRef.current=undefined;}
   if(activeScopeRef.current!==scopeKey){scopeEpochRef.current+=1;activeScopeRef.current=scopeKey;}
- },[workspaceId,scopeKey]);
+ },[workspaceIdentity,scopeKey]);
  React.useEffect(()=>{liveRef.current=true;return()=>{liveRef.current=false;};},[]);
  const liveRevision=()=>{
-  const liveWsRev=validRevision(workspaceCtx?.getLiveRevision?.())??workspaceRevisionRef.current;
+  if(activeWorkspaceIdRef.current!==workspaceIdentity){
+   return validRevision(workspaceCtx?.getLiveRevision?.())??validRevision(workspaceCtx?.workspace?.revision);
+  }
+  const liveWsRev=maxValidRevision(workspaceCtx?.getLiveRevision?.(),workspaceRevisionRef.current);
   const fromReceipt=lastReceiptRevisionRef.current;
   const candidate=liveWsRev!==undefined&&fromReceipt!==undefined?Math.max(liveWsRev,fromReceipt):(fromReceipt??liveWsRev);
   const consumed=consumedRevisionRef.current;
@@ -74,7 +80,7 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
     if(liveRef.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===scope&&isRevisionConflictError(err)){
      consumedRevisionRef.current=undefined;
      selfUploadedSteps=0;
-     const refreshed=validRevision(workspaceCtx?.getLiveRevision?.())??liveRevision();
+     const refreshed=maxValidRevision(workspaceCtx?.getLiveRevision?.(),liveRevision());
      if(refreshed!==undefined)openedRevision=refreshed;
     }
     throw err;

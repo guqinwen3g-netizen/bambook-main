@@ -14,7 +14,7 @@ import { DetailBlock, shortWhen } from './pageKit';
 import { XiaozhuLink } from './XiaozhuLink';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useUnsavedGuard } from './useUnsavedGuard';
-import { isRevisionConflictError } from './useRevisionLock';
+import { isRevisionConflictError, maxValidRevision } from './useRevisionLock';
 
 type Exec = (command: MistCommand, done?: string, expectedRevision?: number) => Promise<unknown>;
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -45,10 +45,15 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
   const reviewRevisionRef = React.useRef<number | undefined>(undefined);
   const submitRevisionRef = React.useRef<number | undefined>(undefined);
   const handlingRevisionRef = React.useRef<number | undefined>(undefined);
+  const panelScopeKey = JSON.stringify([m.id, session.sessionKey ?? '', session.user?.id ?? '', workspace?.id ?? '']);
+  const activePanelScopeRef = React.useRef(panelScopeKey);
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const liveRevision = () => {
-    const fromWorkspace = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+    if (activePanelScopeRef.current !== panelScopeKey) {
+      return validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+    }
+    const fromWorkspace = maxValidRevision(getLiveRevision?.(), workspace?.revision);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
       ? Math.max(fromWorkspace, fromReceipt)
@@ -60,7 +65,7 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
   const didExecConflict = (beforeSeq: number | undefined): number | undefined | null => {
     const latest = getLastExecFailure?.();
     if (beforeSeq !== undefined && latest && latest.seq > beforeSeq && latest.conflict) {
-      return validRevision(latest.refreshedRevision) ?? validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+      return maxValidRevision(latest.refreshedRevision, getLiveRevision?.(), workspace?.revision);
     }
     return null;
   };
@@ -94,6 +99,16 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       setHandling(null);
     }
   }, [can, busy, unsaved.release]);
+  React.useLayoutEffect(() => {
+    if (activePanelScopeRef.current !== panelScopeKey) {
+      activePanelScopeRef.current = panelScopeKey;
+      reviewRevisionRef.current = undefined;
+      submitRevisionRef.current = undefined;
+      handlingRevisionRef.current = undefined;
+      lastReceiptRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+    }
+  }, [panelScopeKey]);
   React.useEffect(() => {
     generation.current++;
     analyzeControllerRef.current?.abort();
@@ -272,7 +287,7 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       if (epoch === generation.current) {
         if (isRevisionConflictError(problem)) {
           consumedRevisionRef.current = undefined;
-          const refreshed = validRevision(getLiveRevision?.()) ?? liveRevision();
+          const refreshed = maxValidRevision(getLiveRevision?.(), liveRevision());
           if (refreshed !== undefined) reviewRevisionRef.current = refreshed;
         }
         const message = problem instanceof Error ? problem.message : '复核结果未保存';
@@ -310,7 +325,7 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       if (epoch === generation.current) {
         if (isRevisionConflictError(problem)) {
           consumedRevisionRef.current = undefined;
-          const refreshed = validRevision(getLiveRevision?.()) ?? liveRevision();
+          const refreshed = maxValidRevision(getLiveRevision?.(), liveRevision());
           if (refreshed !== undefined) submitRevisionRef.current = refreshed;
         }
         const message = problem instanceof Error ? problem.message : '提交未完成，请重试';
@@ -347,7 +362,7 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       if (epoch === generation.current) {
         if (isRevisionConflictError(problem)) {
           consumedRevisionRef.current = undefined;
-          const refreshed = validRevision(getLiveRevision?.()) ?? liveRevision();
+          const refreshed = maxValidRevision(getLiveRevision?.(), liveRevision());
           if (refreshed !== undefined) handlingRevisionRef.current = refreshed;
         }
         const message = problem instanceof Error ? problem.message : '处理结果未保存';

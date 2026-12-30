@@ -796,7 +796,6 @@ function roundFactoryTasks(state: MistState, dev: MistDev, factories: string[], 
 }
 /** 建立新一轮：校验共同要求、参考版本与参与工厂，为首次参与的工厂固定字母，并逐厂建立 R{轮次}-{字母} 大版本。 */
 function createRound(state: MistState, dev: MistDev, input: RoundInput, context: MistContext) {
-  state.rounds ||= [];
   const blocked = developmentRoundBlocker(state, dev);
   if(blocked)throw new MistCommandError('PRECONDITION', blocked);
   if(Array.isArray(input.factories)){const duplicated=duplicateRoundFactories(input.factories);if(duplicated.length)throw new MistCommandError('VALIDATION','同一轮内工厂不能重复：'+duplicated.map(id=>factoryName(state,id)).join('、'));}
@@ -816,10 +815,10 @@ function createRound(state: MistState, dev: MistDev, input: RoundInput, context:
   const references = referenceVersionIds.map(id => { const version = find(state.versions, id, '参考版本'); if(version.devId!==dev.id||!dev.versionIds.includes(id))throw new MistCommandError('VALIDATION','参考版本须属于本开发案'); return version; });
   const tasks = roundFactoryTasks(state, dev, outputs, input.factoryTasks, targetDate, context);
   const number = nextRoundNumber(state, dev), letters = assignFactoryLetters(state, dev, outputs);
-  if (state.rounds.length >= 30000) throw new MistCommandError('LIMIT_EXCEEDED', '开发轮次台账已达上限（最多 30000 条），请联系管理员归档后再建');
+  if ((state.rounds?.length ?? 0) >= 30000) throw new MistCommandError('LIMIT_EXCEEDED', '开发轮次台账已达上限（最多 30000 条），请联系管理员归档后再建');
   if (state.versions.length + outputs.length > 50000) throw new MistCommandError('LIMIT_EXCEEDED', '开发版本台账已达上限（最多 50000 条），请联系管理员归档后再建');
   const round: MistRound = { id: context.id(), devId: dev.id, number, requirements, fileIds, referenceVersionIds, factories, targetDate, createdAt: context.now, createdBy: context.actorName, ...(plan?{stages:plan}:{}) };
-  state.rounds.push(round);
+  (state.rounds ||= []).push(round);
   const fabric = developmentDomain(dev.values)==='fabric', created: MistVersion[] = [];
   for(const factory of outputs){
     const base = references.find(version => version.factoryId===factory) || references[0];

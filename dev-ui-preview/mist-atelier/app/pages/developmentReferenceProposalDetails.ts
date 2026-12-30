@@ -24,7 +24,8 @@ export function developmentReferenceSourceFingerprint(command:DevelopmentReferen
  return stableJson([access?.writableDevIds.includes(p.devId)===true,command.type==='development.reference.add'?access?.writableSampleIds.includes(command.payload.sampleId):undefined,ids.map(id=>caps.find(c=>c.referenceId===id)),developmentReferenceReadKeys(state,command).map(path=>[path,valueAt(state,path)])]);
 }
 /** Current response capability is authority only for UI review, never a model-supplied snapshot or a source grant. */
-export function developmentReferenceProposalDetails(command:AgentProposalCommandBody,state:MistState|null|undefined,access:DevelopmentReferenceAccess|undefined,now?:string):DevelopmentTaskProposalReview|null{
+export function developmentReferenceProposalDetails(command:AgentProposalCommandBody,state:MistState|null|undefined,access:DevelopmentReferenceAccess|undefined,now?:string,visibility?:{canReadSuppliers?:boolean}):DevelopmentTaskProposalReview|null{
+ const canReadSuppliers=visibility?.canReadSuppliers??true;
  const title=titles[command.type];if(!title)return null;const unavailable=(reason='参考实物资料已变化或当前不可办理'):DevelopmentTaskProposalReview=>({title,reason,rows:[],fingerprint:''});
  if(!state||!access)return unavailable('参考资料尚未读取，请重新读取');const p=command.payload,dev=state.devs.find(d=>d.id===p?.devId);if(!dev||!access.writableDevIds.includes(dev.id))return unavailable();
  if((command.type==='development.reference.dispatch'||command.type==='development.reference.return')&&(!keys(p.delivery,['kind','recipient','address','carrier','trackingNo','evidence'])||p.note!==undefined&&(typeof p.note!=='string'||p.note.length>1000)))return unavailable();
@@ -32,7 +33,7 @@ export function developmentReferenceProposalDetails(command:AgentProposalCommand
  const rows:DevelopmentTaskProposalReview['rows']=[],caps=access.referencesByDev[dev.id]||[],selectedCaps:unknown[]=[],add=(field:string,value:string)=>rows.push({field,path:'referenceReview.'+rows.length,value});add('开发案',dev.code+' · '+dev.name);
  const refs=dev.sampleReferences||[],samples=state.fulfillment.samples,at=now||state.settings.businessClock?.at||new Date().toISOString(),today=safeBusinessDate(at);
  const facts=(s:FulfillmentSample)=>{add('实物',s.code+' · '+s.name);add('形态规格',[s.category,s.form,s.size,s.color].filter(Boolean).join(' · '));add('原登记量',s.quantity+' '+s.unit);add('当前可用',s.available+' '+s.unit);add('原来源',origin(state,s));};
- const deliveryRows=(value:any)=>{const d=normalizeDevelopmentDelivery(value);add('交接方式',d.kind==='courier'?'快递':'当面交接');add('收件人',d.recipient);add('收件地址',d.address);if(d.kind==='courier'){add('快递公司',d.carrier);add('运单号',d.trackingNo);}else add('交接依据',d.evidence);};
+ const deliveryRows=(value:any)=>{const d=normalizeDevelopmentDelivery(value);add('交接方式',d.kind==='courier'?'快递':'当面交接');add('收件人',canReadSuppliers?d.recipient:'已隐藏');add('收件地址',canReadSuppliers?d.address:'已隐藏');if(d.kind==='courier'){add('快递公司',d.carrier);add('运单号',d.trackingNo);}else add('交接依据',d.evidence);};
  try{
   if(command.type==='development.reference.add'){
    if(dev.closure||!keys(p,['devId','sampleId','purpose','fileIds'])||!text(p.purpose))return unavailable();const s=samples.find(s=>s.id===p.sampleId);if(!s||!access.writableSampleIds.includes(s.id)||!s.code)return unavailable();const fileIds=p.fileIds===undefined?[]:p.fileIds;
@@ -47,7 +48,7 @@ export function developmentReferenceProposalDetails(command:AgentProposalCommand
    const supplier=state.market.suppliers.find(s=>s.id===v.factoryId);if(!supplier||productionSupplierUnavailableReason(supplier,today))return unavailable('工厂资料不可读取或当前不可用');
    const created=(v.roundId?state.rounds?.find(r=>r.id===v.roundId&&r.devId===dev.id)?.createdAt:undefined)||dev.createdAt;if(created&&Number.isFinite(Date.parse(created))&&p.sentAt<platformBusinessDate(created))return unavailable('寄送日不得早于工厂任务建立日');
    if(!Array.isArray(p.items)||!p.items.length||p.items.length>100||new Set(p.items.map(i=>JSON.stringify([i?.referenceId,i?.sourceLocation]))).size!==p.items.length)return unavailable();
-   add('工厂任务',v.label+' · '+supplier.name);add('实际寄送日',p.sentAt);if(typeof p.expectedReturn==='string'&&p.expectedReturn)add('预计归还日',p.expectedReturn);const totals=new Map<string,number>();
+   add('工厂任务',v.label+' · '+(canReadSuppliers?supplier.name:'已隐藏'));add('实际寄送日',p.sentAt);if(typeof p.expectedReturn==='string'&&p.expectedReturn)add('预计归还日',p.expectedReturn);const totals=new Map<string,number>();
    for(const item of p.items){if(!keys(item,['referenceId','quantity','sourceLocation'])||!quantity(item.quantity)||typeof item.sourceLocation!=='string')return unavailable();const e=caps.find(e=>e.referenceId===item.referenceId),r=refs.find(r=>r.id===item.referenceId),s=r&&samples.find(s=>s.id===r.sampleId);if(!e?.readable||!e.canDispatch||!r||r.withdrawn||!s||!access.writableSampleIds.includes(s.id))return unavailable(e?.blocker||'参考实物不可借送');selectedCaps.push(e);
     const position=fulfillmentPositions(s).find(pos=>pos.location===item.sourceLocation);if(!position||qtyTicks(item.quantity)>qtyTicks(position.available)||!sampleUnitAllowsDecimal(s.unit)&&!Number.isInteger(item.quantity)||s.sizeQuantities&&item.quantity!==s.quantity)return unavailable('借送数量或本次位置已变化');const totalTicks=addTicks(totals,s.id,item.quantity);if(totalTicks>qtyTicks(s.available))return unavailable('当前可用量不足');
     add('借送实物',s.code+' · '+s.name);add('形态规格',[s.form,s.size,s.color].filter(Boolean).join(' · '));add('本次借送',item.quantity+' '+s.unit);add('本次出库位置',item.sourceLocation||'未记录位置');

@@ -15,6 +15,7 @@ import { OptionInput } from './OptionInput';
 import { CURRENCIES } from '../runtime/tradeOptions';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { maxValidRevision } from './modules/useRevisionLock';
 
 /** 公司代码：同事在登录页「立即注册 › 加入公司」时填写；读不到（如本地模式）时不显示。 */
 function CompanyJoinCode() {
@@ -279,8 +280,9 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
       if (mounted.current && activeScope.current === bound && opEpochRef.current === token) {
         const errObj = failure as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
         if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          ackRevisionRef.current = undefined;
           consumedRevisionRef.current = undefined;
-          const liveNow = validRevision(workspace.getLiveRevision?.()) ?? renderedRevisionRef.current;
+          const liveNow = maxValidRevision(workspace.getLiveRevision?.(), renderedRevisionRef.current);
           if (liveNow !== undefined) {
             renderedRevisionRef.current = liveNow;
             expectedRevisionRef.current = liveNow;

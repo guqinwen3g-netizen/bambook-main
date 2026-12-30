@@ -37,9 +37,7 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { safeBusinessDate } from '../../runtime/businessClock';
 import { isOrderWritableInScope } from './PricingPage';
 import { isQuotationWriteOutOfScope } from './QuotationsPage';
-
-const validRevision = (revision: unknown): number | undefined =>
-  typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+import { maxValidRevision, validRevision } from './useRevisionLock';
 
 type Shelf = 'fabric' | 'garment' | 'other';
 type SampleTab = Shelf | 'requests';
@@ -590,10 +588,12 @@ export function SamplesPage() {
   };
   const sampleMeId = session.user?.id || '';
   const sampleAccess = workspace?.access;
-  const hasSampleTeamViewsMeta = sampleAccess?.teamViews !== undefined;
+  const isSampleRowScoped = Array.isArray(sampleAccess?.manageableCustomerIds);
+  const isSampleShipmentWritable = (sh: MistState['fulfillment']['shipments'][number] | undefined): boolean =>
+    Boolean(sh && !sh.hiddenCount && (!isSampleRowScoped || ((sh.lines?.length ?? 0) > 0 && sh.lines.every(l => Boolean(l.orderId) && isOrderWritableInScope(state?.orders.find(o => o.id === l.orderId), state!, sampleAccess, sampleMeId)))));
   const isSampleSourceWritable = (optValue: string): boolean => {
     const manageable = sampleAccess?.manageableCustomerIds;
-    if (!state || !Array.isArray(manageable) || !hasSampleTeamViewsMeta) return true;
+    if (!state || !Array.isArray(manageable)) return true;
     if (optValue.startsWith('production:')) {
       const prod = state.productions.find(p => p.id === optValue.slice(11));
       return Boolean(prod && isOrderWritableInScope(state.orders.find(o => o.id === prod.orderId), state, sampleAccess, sampleMeId));
@@ -605,21 +605,23 @@ export function SamplesPage() {
       if (dev.customerId && manageable.includes(dev.customerId)) return true;
       if (sampleMeId && dev.ownerId === sampleMeId) return true;
       const inTeamViews = (k: string, recId?: string) =>
-        Boolean(recId && Object.values(sampleAccess.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
+        Boolean(recId && Object.values(sampleAccess?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
       if (inTeamViews('development', dev.id)) return true;
       return (state.crm?.opportunities ?? []).some(o => ((Boolean(sampleMeId) && o.ownerId === sampleMeId) || inTeamViews('opportunity', o.id)) && o.devIds?.includes(dev.id));
     }
     return true;
   };
-  const sampleSources = hasShipmentContext ? [emptyOption, ...shipmentProductions.map(branch => ({ value: 'production:' + branch.id, label: branchLabel(branch) }))]
-    : hasProductionContext ? (contextProduction ? [{ value: 'production:' + contextProduction.id, label: branchLabel(contextProduction) }] : [emptyOption])
-    : hasOrderLineContext && orderLineSourceOption ? [...orderLineProductions.map(branch => ({ value: 'production:' + branch.id, label: branchLabel(branch) })), orderLineSourceOption]
+  const sampleSources = hasShipmentContext ? [emptyOption, ...shipmentProductions.filter(branch => isSampleSourceWritable('production:' + branch.id)).map(branch => ({ value: 'production:' + branch.id, label: branchLabel(branch) }))]
+    : hasProductionContext ? (contextProduction && isSampleSourceWritable('production:' + contextProduction.id) ? [{ value: 'production:' + contextProduction.id, label: branchLabel(contextProduction) }] : [emptyOption])
+    : hasOrderLineContext && orderLineSourceOption ? [...orderLineProductions.filter(branch => isSampleSourceWritable('production:' + branch.id)).map(branch => ({ value: 'production:' + branch.id, label: branchLabel(branch) })), ...(isSampleSourceWritable(orderLineSourceOption.value) ? [orderLineSourceOption] : [])]
     : [{ value: 'manual', label: '手工 / 无系统来源' }, ...sourceOptions(state, true, canLinkSuppliers).filter(option => option.value && !option.value.startsWith('line:') && isSampleSourceWritable(option.value)).sort((a, b) => Number(sourceMatchesShelf(b.value)) - Number(sourceMatchesShelf(a.value)))];
   const defaultOrderLineSource = hasOrderLineContext ? (orderLineProductions.length === 1 ? 'production:' + orderLineProductions[0].id : orderLineSourceOption ? orderLineSourceOption.value : 'manual') : 'manual';
   const contextRole = hasShipmentContext ? 'shipping' : route.productionId ? (state?.orders.find(order => order.id === state.productions.find(branch => branch.id === route.productionId)?.orderId)?.type === 'fabric' ? 'pioneer' : 'pp') : hasOrderLineContext && orderLineProductions.length === 1 ? (contextOrder?.type === 'fabric' ? 'pioneer' : 'pp') : '';
   const productionSources = sampleSources.filter(option => option.value.startsWith('production:')).map(option => option.value);
   const roleOptions = hasShipmentContext ? [{ value: 'shipping', label: '船样' }] : [emptyOption, ...(!contextShelf || contextShelf==='garment' ? [{ value: 'pp', label: '成衣产前样' }] : []), ...(!contextShelf || contextShelf==='fabric' ? [{ value: 'pioneer', label: '面料先锋样' }, { value: 'head', label: '面料匹头样' }] : []), { value: 'shipping', label: '船样' }];
-  const shipmentOptions = hasShipmentContext ? (sourceShipment ? [{ value: sourceShipment.id, label: sourceShipment.code }] : [emptyOption]) : [emptyOption, ...(state?.fulfillment.shipments || []).filter(shipment => shipment.state !== 'cancelled'&&!shipmentHasDeparted(shipment)).map(shipment => ({ value: shipment.id, label: shipment.code }))];
+  const shipmentOptions = hasShipmentContext
+    ? (sourceShipment && isSampleShipmentWritable(sourceShipment) ? [{ value: sourceShipment.id, label: sourceShipment.code }] : [emptyOption])
+    : [emptyOption, ...(state?.fulfillment.shipments || []).filter(shipment => shipment.state !== 'cancelled' && !shipmentHasDeparted(shipment) && isSampleShipmentWritable(shipment)).map(shipment => ({ value: shipment.id, label: shipment.code }))];
   const defaultCategory = contextShelf ? (contextShelf === 'fabric' ? '面料' : '成衣') : shelf === 'garment' ? '成衣' : shelf === 'other' ? '其他' : '面料';
   const shippingGarment=hasShipmentContext&&sourceShipment?.domain==='garment';
   const manageableCustomerIds=workspace?.access?.manageableCustomerIds;
@@ -627,11 +629,11 @@ export function SamplesPage() {
     if(!manageableCustomerIds)return undefined;
     const ids=new Set<string>(manageableCustomerIds);
     const inTeamViews=(k:string,recId?:string)=>Boolean(recId&&Object.values(sampleAccess?.teamViews??{}).some(refs=>refs?.some(r=>r.kind===k&&r.id===recId)));
-    for(const o of state?.orders||[])if((!o.governance||o.governance.status==='approved')&&o.customerId&&(!hasSampleTeamViewsMeta||isOrderWritableInScope(o,state,sampleAccess,sampleMeId)))ids.add(o.customerId);
-    for(const q of state?.market?.quotations||[])if(q.approval?.status==='approved'&&q.customerId&&(!hasSampleTeamViewsMeta||!state||!isQuotationWriteOutOfScope(q,state,sampleAccess,sampleMeId)))ids.add(q.customerId);
-    for(const op of state?.crm?.opportunities||[])if(op.customerId&&(!hasSampleTeamViewsMeta||(Boolean(sampleMeId)&&op.ownerId===sampleMeId)||inTeamViews('opportunity',op.id)))ids.add(op.customerId);
+    for(const o of state?.orders||[])if((!o.governance||o.governance.status==='approved')&&o.customerId&&isOrderWritableInScope(o,state,sampleAccess,sampleMeId))ids.add(o.customerId);
+    for(const q of state?.market?.quotations||[])if(q.approval?.status==='approved'&&q.customerId&&(!state||!isQuotationWriteOutOfScope(q,state,sampleAccess,sampleMeId)))ids.add(q.customerId);
+    for(const op of state?.crm?.opportunities||[])if(op.customerId&&((Boolean(sampleMeId)&&op.ownerId===sampleMeId)||inTeamViews('opportunity',op.id)))ids.add(op.customerId);
     return [...ids];
-  },[manageableCustomerIds,hasSampleTeamViewsMeta,sampleAccess,sampleMeId,state]);
+  },[manageableCustomerIds,sampleAccess,sampleMeId,state]);
   const scopedRouteCustomerId=route.customerId&&(!allowedCustomerIds||allowedCustomerIds.includes(route.customerId))?route.customerId:undefined;
   const manualFields=manualLinkFields(state,canLinkCustomers,canLinkSuppliers,undefined,undefined,allowedCustomerIds);
   const formOptionsForShelf = defaultCategory === '面料' ? FABRIC_SAMPLE_FORMS : defaultCategory === '成衣' ? GARMENT_SAMPLE_FORMS : SAMPLE_FORMS;
@@ -803,7 +805,7 @@ export function SamplesPage() {
   };
   const editSpec = (sample: FulfillmentSample): ModuleEditorSpec => {
     const hideSize = sample.category === '面料' && !sample.size;
-    let baseRevision = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+    let baseRevision = maxValidRevision(getLiveRevision?.(), workspace?.revision);
     const boundScope = scopeKey;
     const boundEpoch = scopeEpochRef.current;
     let selfUploaded = 0;
@@ -817,7 +819,7 @@ export function SamplesPage() {
         if (!isScopeCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前上下文已切换，请重新操作'));
         const manualLinks=changedManualLinks(sample,values);
         const command={type:'fulfillment.samples.edit' as const,payload:{id:sample.id,location:sample.location,name:text(values,'name'),form:text(values,'form'),size:hideSize ? '' : text(values,'size'),color:text(values,'color'),note:text(values,'note'),fileIds:moduleFileIds(values.files),...(manualLinks?{manualLinks}:{})}};
-        const liveRevision=validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+        const liveRevision=maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
         const expectedRevision=baseRevision!==undefined&&selfUploaded>0&&liveRevision===baseRevision+selfUploaded
           ?liveRevision
           :baseRevision;
@@ -827,7 +829,7 @@ export function SamplesPage() {
           const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
           if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
             selfUploaded = 0;
-            const refreshed = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+            const refreshed = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
             if (refreshed !== undefined) baseRevision = refreshed;
           }
           throw err;
@@ -938,7 +940,7 @@ export function SamplesPage() {
     const existing = state.fulfillment.qcTasks.find(task => task.sampleId === sample.id);
     const qcTarget = sample.role === 'shipping' && sample.shipmentId ? { section: 'shipment:' + sample.shipmentId, productionId: source.kind === 'orderLine' ? source.productionId : undefined } : { section: 'sample', ...(source.kind === 'orderLine' ? { orderLineId: source.lineId, productionId: source.productionId } : { versionId: source.versionId }) };
     if (existing) { if (session.canAccessView && !session.canAccessView(AppView.QcWorkbench)) return; go('qc-workbench', existing.id, qcTarget); return; }
-    let expectedRevision = validRevision(getLiveRevision?.()) ?? workspace?.revision;
+    let expectedRevision = maxValidRevision(getLiveRevision?.(), workspace?.revision);
     const boundScope = scopeKey;
     const boundEpoch = scopeEpochRef.current;
     const canReadSuppliers = session.hasPermission('suppliers:read');
@@ -968,8 +970,8 @@ export function SamplesPage() {
           saved = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
         } catch (err) {
           const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
-          if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
-            const refreshed = validRevision(getLiveRevision?.()) ?? liveRevisionRef.current;
+          if (isScopeCurrent(boundScope, boundEpoch) && (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT')) {
+            const refreshed = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
             if (refreshed !== undefined) expectedRevision = refreshed;
           }
           throw err;
@@ -1031,7 +1033,7 @@ export function SamplesPage() {
     : <EmptyState icon={shelf === 'garment' ? Shirt : Layers} title={uiText("样品详情")} description={uiText(loading ? '正在读取样品' : '从列表选择一条样品记录')} compact />;
 
   return <MistPage>
-    <PageHeader description={sourceHint ? uiText(sourceHint) : (sourceShipment?.code || (hasProductionContext && contextProduction ? `${contextProduction.code} · ${contextProduction.factory}` : hasOrderLineContext && contextOrderLine ? `${contextOrder?.code || uiText('订单')} · ${contextOrderLine.style} · ${contextOrderLine.name}` : undefined))} preserveDescription eyebrow={uiText("订单履约 · 实体样品")} title={uiText("样品仓库")}
+    <PageHeader description={sourceHint ? uiText(sourceHint) : (sourceShipment?.code || (hasProductionContext && contextProduction ? `${contextProduction.code}${contextProduction.factory ? ` · ${canLinkSuppliers && contextProduction.factory !== '已隐藏' ? contextProduction.factory : uiText('已隐藏')}` : ''}` : hasOrderLineContext && contextOrderLine ? `${contextOrder?.code || uiText('订单')} · ${contextOrderLine.style} · ${contextOrderLine.name}` : undefined))} preserveDescription eyebrow={uiText("订单履约 · 实体样品")} title={uiText("样品仓库")}
       actions={<>
         {sourceShipment && session.canAccessView?.(AppView.Shipments) !== false && <Button onClick={() => go('shipments', sourceShipment.id, shipmentReturnTarget(state, sourceShipment))}>{uiText("返回本票出运")}</Button>}
         {hasProductionContext && contextProduction && session.canAccessView?.(AppView.ProductionBoard) !== false && <Button onClick={() => go('production-board', undefined, {productionId:contextProduction.id,orderLineId:contextProduction.lineId})}>{uiText("返回生产单")}</Button>}
@@ -1089,6 +1091,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
   const locale = useInterfaceLanguage();
   const { go } = useNav(), session = useMistSession();
   const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
+  const canReadSuppliers = session.hasPermission('suppliers:read');
   const canProduction = canOpenView(AppView.ProductionBoard), canProcurement = canOpenView(AppView.Procurement), canShipments = canOpenView(AppView.Shipments), canQcView = canOpenView(AppView.QcWorkbench), canDevelopment = canOpenView(AppView.Development);
   const primary = row.primary, status = rowStatusById.get(row.id) ?? rowStatusFromFacts(row, factsBySampleId);
   const shipment = primary.shipmentId ? sampleIndex.shipmentById.get(primary.shipmentId) : undefined;
@@ -1122,7 +1125,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill>{formatSampleCategoryLabel(primary.category)}</Pill><Pill tone={status.tone}>{uiText(status.label)}</Pill>{primary.role && <Pill tone="accent">{uiText(fulfillmentSampleRoleLabel(primary.role))}</Pill>}</div>
     <Facts items={[
       { label: '来源', value: <SourceLink source={primary.source} sampleId={primary.id} /> },
-      ...(prod ? [{ label: '生产单', value: canProduction ? <TextLink preserveLabel onClick={() => go('production-board', undefined, { productionId: prod.id, orderLineId: prod.lineId })}><Mono>{prod.code}</Mono>{prod.factory ? ` · ${prod.factory}` : ''}</TextLink> : <span><Mono>{prod.code}</Mono>{prod.factory ? ` · ${prod.factory}` : ''}</span> }] : []),
+      ...(prod ? [{ label: '生产单', value: (() => { const factorySuffix = prod.factory ? ` · ${canReadSuppliers && prod.factory !== '已隐藏' ? prod.factory : uiText('已隐藏')}` : ''; return canProduction ? <TextLink preserveLabel onClick={() => go('production-board', undefined, { productionId: prod.id, orderLineId: prod.lineId })}><Mono>{prod.code}</Mono>{factorySuffix}</TextLink> : <span><Mono>{prod.code}</Mono>{factorySuffix}</span>; })() }] : []),
       ...(po ? [{ label: '对应采购', value: canProcurement ? <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> : <Mono>{po.code}</Mono> }] : []),
       ...(primary.source.kind==='developmentIncoming'&&primary.incoming?[{label:'实际收样日',value:primary.incoming.receivedAt}]:[]),
       { label: row.shelf === 'fabric' ? '样品数' : '规格', value: row.shelf === 'fabric' ? `${row.samples.length}` : [primary.size, primary.color].filter(Boolean).join(' · ') || uiText('未记录') },

@@ -25,7 +25,7 @@ import { setComposeIntent } from '../../runtime/composeIntent';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec } from './ModuleWorkbench';
 import { useRouteDraft } from './useRouteDraft';
 import { useUnsavedGuard } from './useUnsavedGuard';
-import { isRevisionConflictError } from './useRevisionLock';
+import { isRevisionConflictError, maxValidRevision } from './useRevisionLock';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, formatDisplayAmount, shortWhen, useListDetailRoute } from './pageKit';
 import { FileName, PreviewButton } from '../../runtime/files';
 import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
@@ -741,7 +741,7 @@ export function QuotationConvertDialog({
     setError('');
     const effectiveTradeScope = activeQuotation.currency.trim().toUpperCase() === 'CNY' ? tradeScope : 'export';
     const baseRevision = validRevision(dialogRevisionRef.current);
-    const liveRevision = validRevision(getLiveRevisionRef.current?.()) ?? currentRevisionRef.current;
+    const liveRevision = maxValidRevision(getLiveRevisionRef.current?.(), currentRevisionRef.current);
     const expectedRevision = baseRevision !== undefined && selfUploadStepsRef.current > 0 && liveRevision === baseRevision + selfUploadStepsRef.current
       ? liveRevision
       : baseRevision;
@@ -763,7 +763,7 @@ export function QuotationConvertDialog({
         const errObj = cause as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
         if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
           selfUploadStepsRef.current = 0;
-          const refreshed = validRevision(getLiveRevisionRef.current?.()) ?? currentRevisionRef.current;
+          const refreshed = maxValidRevision(getLiveRevisionRef.current?.(), currentRevisionRef.current);
           if (refreshed !== undefined) dialogRevisionRef.current = refreshed;
         }
         setError(cause instanceof Error ? cause.message : '订单草稿未创建，请重试');

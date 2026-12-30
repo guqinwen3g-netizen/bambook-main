@@ -125,7 +125,13 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
    if(typeof (tx as any).$queryRaw==='function')await (tx as any).$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${found.id} FOR NO KEY UPDATE`;
    const user=await tx.userAccount.findUnique({where:{id:found.id},include:accountInclude});
    const record=await tx.userVerificationCode.findUnique({where:{email_purpose:{email:emailAddress,purpose:purpose(input.kind)}}});
-   if(!eligible(user)||!record||record.id!==`access:${input.kind}:${found.id}`||record.consumedAt||record.expiresAt.getTime()<=Date.now()||record.attempts>=5||!hashMatches(record.codeHash,hash(input.token)))return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
+   if(!eligible(user)||!record||record.id!==`access:${input.kind}:${found.id}`||record.consumedAt||record.expiresAt.getTime()<=Date.now()||record.attempts>=5)return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
+   if(!hashMatches(record.codeHash,hash(input.token))){
+    if(typeof (tx.userVerificationCode as any)?.update==='function'){
+     await tx.userVerificationCode.update({where:{id:record.id},data:{attempts:{increment:1}}});
+    }
+    return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
+   }
    const metadata=meta(user!.metadata);
    if(input.kind==='invite'&&!metadata.forceChangePassword || Date.parse(metadata.passwordChangedAt||'')>record.issuedAt.getTime())return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
    const at=new Date().toISOString();

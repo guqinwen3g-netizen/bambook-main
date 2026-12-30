@@ -60,7 +60,6 @@ export function RisksPage() {
   const day = platformBusinessDate(businessNow());
   const riskAccess = work.workspace?.access;
   const manageableCustomerIds = riskAccess?.manageableCustomerIds;
-  const hasTeamViewsMeta = riskAccess?.teamViews !== undefined;
   const me = session.user?.displayName || '', meId = session.user?.id || '';
   const inRiskTeamViews = React.useCallback(
     (kind: string, recId?: string) =>
@@ -71,22 +70,22 @@ export function RisksPage() {
     if (!manageableCustomerIds) return null;
     const ids = new Set(manageableCustomerIds);
     for (const o of state?.crm?.opportunities ?? []) {
-      if (o.customerId && (!hasTeamViewsMeta || (Boolean(meId) && o.ownerId === meId) || inRiskTeamViews('opportunity', o.id))) {
+      if (o.customerId && ((Boolean(meId) && o.ownerId === meId) || inRiskTeamViews('opportunity', o.id))) {
         ids.add(o.customerId);
       }
     }
     for (const o of state?.orders ?? []) {
-      if ((!o.governance || o.governance.status === 'approved') && o.customerId && (!hasTeamViewsMeta || (!!state && isOrderWritableInScope(o, state, riskAccess, meId)))) {
+      if ((!o.governance || o.governance.status === 'approved') && o.customerId && !!state && isOrderWritableInScope(o, state, riskAccess, meId)) {
         ids.add(o.customerId);
       }
     }
     for (const q of state?.market?.quotations ?? []) {
-      if (q.approval?.status === 'approved' && q.customerId && (!hasTeamViewsMeta || (!!state && !isQuotationWriteOutOfScope(q, state, riskAccess, meId)))) {
+      if (q.approval?.status === 'approved' && q.customerId && !!state && !isQuotationWriteOutOfScope(q, state, riskAccess, meId)) {
         ids.add(q.customerId);
       }
     }
     return ids;
-  }, [manageableCustomerIds, hasTeamViewsMeta, meId, inRiskTeamViews, riskAccess, state, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
+  }, [manageableCustomerIds, meId, inRiskTeamViews, riskAccess, state, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
   const readAllowedCustomerIds = React.useMemo(() => {
     if (!manageableCustomerIds) return null;
     const ids = new Set(manageableCustomerIds);

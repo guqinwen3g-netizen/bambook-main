@@ -35,9 +35,21 @@ export function orderApprovalBusinessLine(order: any): OrderApprovalBusinessLine
   throw new OrderMainApprovalError('ORDER_APPROVAL_DOMAIN_UNKNOWN', 409, '订单业务域无法明确识别为面料或成衣，暂不能提交主单审批。');
 }
 
-/** 审批资格所属公司：显式传入优先，其次是请求级公司上下文；都没有为 null（无公司的单租户/历史配置）。 */
+/** 审批资格所属公司：显式传入优先，其次是请求级公司上下文；空白或跨司失配一律拒绝，都没有为 null（无公司的单租户/历史配置）。 */
 export function orderApprovalCompanyScope(companyId?: string | null): string | null {
-  return companyId !== undefined ? companyId : currentCompanyId() ?? null;
+  if (typeof companyId === 'string' && !companyId.trim()) {
+    throw new OrderMainApprovalError('FORBIDDEN', 403, '公司上下文无效，无法确定订单审批归属。');
+  }
+  const rawCtx = currentCompanyId();
+  if (typeof rawCtx === 'string' && !rawCtx.trim()) {
+    throw new OrderMainApprovalError('FORBIDDEN', 403, '请求公司上下文无效，无法确定订单审批归属。');
+  }
+  const ctxCompany = rawCtx === undefined ? undefined : (typeof rawCtx === 'string' ? rawCtx.trim() : rawCtx);
+  const inputCompany = companyId === undefined ? undefined : (typeof companyId === 'string' ? companyId.trim() : companyId);
+  if (ctxCompany !== undefined && inputCompany !== undefined && ctxCompany !== inputCompany) {
+    throw new OrderMainApprovalError('FORBIDDEN', 403, '跨公司上下文禁止读取或修改订单主单审批配置。');
+  }
+  return inputCompany !== undefined ? inputCompany : (ctxCompany ?? null);
 }
 const activeCompanyUser = (companyId: string) => ({ status: 'active', deletedAt: null, companyMembers: { some: { companyId, status: 'active' } } });
 

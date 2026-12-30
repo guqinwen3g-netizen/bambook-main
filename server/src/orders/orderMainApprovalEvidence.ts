@@ -38,14 +38,46 @@ export function verifyOrderMainFrozenEvidence(approval: any, currentOrder: any):
   return digest({ order: source, businessLine: snapshot.businessLine }) === payload.contentFingerprint ? 'legacy_verified' : 'legacy_unverifiable';
 }
 
+function auditRowTimeMs(row: any): number {
+  const v = row?.createdAt;
+  if (v instanceof Date) return v.getTime();
+  if (typeof v === 'number' && Number.isFinite(v)) return v;
+  const parsed = typeof v === 'string' ? Date.parse(v) : NaN;
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+function pickNewerAuditRow(a: any, b: any): any {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  const ta = auditRowTimeMs(a), tb = auditRowTimeMs(b);
+  if (tb > ta) return b;
+  if (ta > tb) return a;
+  return String(b.id ?? '') > String(a.id ?? '') ? b : a;
+}
+
 export async function readOrderMainRejection(tx: any, approval: any) {
   if (approval.status !== 'rejected') return { rejectionReason: null, requestedChanges: null };
-  let audit = await tx.auditLog.findFirst({ where: { targetType: 'ApprovalRequest', targetId: approval.id,
-    action: 'reject_order_main_approval', actorId: approval.reviewerId }, orderBy: { createdAt: 'desc' } });
-  if (!audit && approval.reviewerId) {
-    const sysAudit = await tx.auditLog.findFirst({ where: { targetType: 'ApprovalRequest', targetId: approval.id,
-      action: 'reject_order_main_approval', actorId: SYSTEM_AUDIT_ACTOR }, orderBy: { createdAt: 'desc' } });
-    if (sysAudit?.detail?.unknownActorClaim === approval.reviewerId) audit = sysAudit;
+  const expectedReviewer = typeof approval.reviewerId === 'string' && approval.reviewerId.trim() ? approval.reviewerId.trim() : '';
+  if (!expectedReviewer) return { rejectionReason: null, requestedChanges: null };
+  const baseWhere = { targetType: 'ApprovalRequest', targetId: approval.id, action: 'reject_order_main_approval' };
+  let audit: any = null;
+  if (typeof tx.auditLog?.findMany === 'function') {
+    const rows = await tx.auditLog.findMany({
+      where: { ...baseWhere, actorId: { in: [expectedReviewer, SYSTEM_AUDIT_ACTOR] } },
+    });
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const matched = row?.actorId === expectedReviewer
+        || (row?.actorId === SYSTEM_AUDIT_ACTOR && row?.detail?.unknownActorClaim === expectedReviewer);
+      if (matched) audit = pickNewerAuditRow(audit, row);
+    }
+  } else {
+    const orderBy = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
+    const directAudit = await tx.auditLog.findFirst({ where: { ...baseWhere, actorId: expectedReviewer }, orderBy });
+    const sysAuditRaw = await tx.auditLog.findFirst({
+      where: { ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR, detail: { path: ['unknownActorClaim'], equals: expectedReviewer } },
+      orderBy,
+    });
+    const sysAudit = sysAuditRaw?.detail?.unknownActorClaim === expectedReviewer ? sysAuditRaw : null;
+    audit = pickNewerAuditRow(directAudit, sysAudit);
   }
   const values = audit?.detail?.after;
   return { rejectionReason: typeof values?.rejectionReason === 'string' ? values.rejectionReason : null,

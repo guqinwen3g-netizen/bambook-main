@@ -148,7 +148,12 @@ function reopenProposalDetails(command:AgentProposal['command'],state?:MistState
   {field:'关闭状态',path:'closure.kind',value:({archived:'已归档',cancelled:'已取消',closed:'已结案'}as const)[source.closure.kind]},
   {field:'原关闭原因',path:'closure.reason',value:source.closure.reason},{field:'本次恢复原因',path:'reason',value:p.reason.trim()}]};
 }
-export function proposalFieldChanges(command: AgentProposal['command'], full = false, state?:MistState|null): { rows: Array<{ field: string; path: string; value: string }>; omitted: number } {
+export type ProposalVisibilityOptions = { canReadSuppliers?: boolean; canReadCustomers?: boolean; canReadProcurementPrice?: boolean; canReadCost?: boolean };
+export function proposalFieldChanges(command: AgentProposal['command'], full = false, state?:MistState|null, visibility?: ProposalVisibilityOptions): { rows: Array<{ field: string; path: string; value: string }>; omitted: number } {
+  const canReadSuppliers = visibility?.canReadSuppliers ?? true;
+  const canReadCustomers = visibility?.canReadCustomers ?? true;
+  const canReadProcurementPrice = visibility?.canReadProcurementPrice ?? true;
+  const canReadCost = visibility?.canReadCost ?? true;
   const reopening=reopenProposalDetails(command,state);if(reopening)return{rows:reopening.rows,omitted:0};
   const rows: Array<{ field: string; path: string; value: string }> = [], limit = full ? 200 : 40;
   const development=command.type==='development.saveDraft',quotation=command.type==='market.quotation.save',rfqCommand=command.type.startsWith('rfq.');
@@ -167,7 +172,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
   if(creditChange){
     const p=command.payload.patch as Record<string,unknown>,amount=p.creditLimit??customer!.creditLimit,denomination=String(p.currency??customer!.currency);
     const money=(value:unknown,currency:string)=>typeof value==='number'&&Number.isFinite(value)?value.toFixed(2)+' '+currency:'金额无效';
-    rows.push({field:'客户',path:'customer',value:customer!.name+' · '+customer!.code},{field:'原信用额度',path:'credit.before',value:money(customer!.creditLimit,customer!.currency)},{field:'拟设信用额度',path:'credit.after',value:money(amount,denomination)});
+    rows.push({field:'客户',path:'customer',value:canReadCustomers?(customer!.name+' · '+customer!.code):uiText('已隐藏')},{field:'原信用额度',path:'credit.before',value:money(customer!.creditLimit,customer!.currency)},{field:'拟设信用额度',path:'credit.after',value:money(amount,denomination)});
   }
   let omitted = 0;
   const walk = (value: unknown, path: string) => {
@@ -186,12 +191,12 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
     }
     if (rows.length >= limit) { omitted++; return; }
     let text = typeof value === 'string' ? value : JSON.stringify(value) ?? '',field=proposalFieldLabel(path);
-    if(customerUpdate&&path==='id')text=customer?customer.name+' · '+customer.code:'客户已不可见';
+    if(customerUpdate&&path==='id')text=!canReadCustomers?uiText('已隐藏'):(customer?customer.name+' · '+customer.code:'客户已不可见');
     if(orderCreate||orderContract){
       const key=path.split('.').at(-1);
       field=path.split('.').filter(p=>!orderContract||!['input','orderPatch'].includes(p)).map(p=>/^\d+$/.test(p)?ui`第${p}项`:uiText(ORDER_LABEL[p]||FIELD_LABEL[p]||'补充项')).join(' · ');
       if(path==='orderId')text=currentOrder?.code||'订单已不可见';
-      else if(path==='customerId')text=state?.customers.find(c=>c.id===value)?.name||'客户已不可见';
+      else if(path==='customerId')text=!canReadCustomers?uiText('已隐藏'):(state?.customers.find(c=>c.id===value)?.name||'客户已不可见');
       else if(/^lines\.\d+\.id$/.test(path)){
         const line=state?.orderLines.find(line=>line.id===value&&line.orderId===currentOrder?.id)??currentOrder?.governance?.changeDraft?.lines.find(line=>line.id===value);
         const proposed=Array.isArray(command.payload.lines)?command.payload.lines.find(line=>line?.id===value):undefined;
@@ -220,6 +225,8 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       field=path.split('.').filter(p=>p!=='values').map(p=>/^\d+$/.test(p)?'第'+p+'项':DEVELOPMENT_LABEL[p]||FIELD_LABEL[p]||'补充项').join(' · ');
       if(path==='draftId')text=state?.drafts.find(d=>d.id===value)?.values.name||'开发草稿';
       else if(/^fileIds\.\d+$/.test(path)&&state)text=state.files.find(f=>f.id===value)?.name||'附件已不可见';
+      else if((path==='values.customer'||path==='values.customerId')&&!canReadCustomers)text=uiText('已隐藏');
+      else if((/^(?:values\.)?factories\.\d+$/.test(path)||path==='values.factory'||/^(?:values\.)?stages\.\d+\.factoryId$/.test(path))&&!canReadSuppliers)text=uiText('已隐藏');
       else if(path==='values.kind')text=({new:'全新开发',rev:'基于已有改版',copy:'复制其他客户款'} as Record<string,string>)[text]||text;
       else if(path==='values.domain')text=({garment:'成衣',fabric:'面料'} as Record<string,string>)[text]||text;
       else if(typeof value==='boolean')text=value?'是':'否';
@@ -229,7 +236,9 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
     if(quotation){
       field=path.split('.').filter(p=>p!=='input').map(p=>/^\d+$/.test(p)?'第'+p+'项':QUOTATION_LABEL[p]||FIELD_LABEL[p]||'补充项').join(' · ');
       if(path==='id'||path==='input.previousId')text=state?.market.quotations.find(q=>q.id===value)?.code||'报价已不可见';
-      else if(path==='input.customerId')text=state?.customers.find(c=>c.id===value)?.name||'客户已不可见';
+      else if(path==='input.customerId')text=!canReadCustomers?uiText('已隐藏'):(state?.customers.find(c=>c.id===value)?.name||'客户已不可见');
+      else if(!canReadCost&&/(?:^|\.)(cost|unitCost|fabricCost|baseCost)$/.test(path))text=uiText('已隐藏');
+      else if(!canReadSuppliers&&/(?:^|\.)(supplierId|supplier|supplierName|factory|factoryName)$/.test(path))text=uiText('已隐藏');
       else if(/^input\.fileIds\.\d+$/.test(path))text=state?.files.find(f=>f.id===value)?.name||'附件已不可见';
       else if(/\.productId$/.test(path))text=value?state?.market.products.find(p=>p.id===value)?.name||'产品已不可见':'未指定';
       else if(/\.sourceDevId$/.test(path))text=value?state?.devs.find(d=>d.id===value)?.code||'开发案已不可见':'未指定';
@@ -242,8 +251,9 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       const key=path.split('.').at(-1);
       field=path.split('.').filter(p=>p!=='input').map(p=>/^\d+$/.test(p)?'第'+p+'项':RFQ_LABEL[p]||FIELD_LABEL[p]||'补充项').join(' · ');
       if(path==='id')text=rfq?.code||'询价单已不可见';
-      else if(path==='quoteId'){const q=rfq?.quotes.find(q=>q.id===value);text=q?(rfq?.priceMasked?`${q.supplier} · ${uiText('已隐藏')}`:`${q.supplier} · ${q.price} ${q.currency}/${rfq!.unit}`):'报价已不可见';}
-      else if(key==='supplierId'||/supplierIds\.\d+$/.test(path))text=state?.market.suppliers.find(s=>s.id===value)?.name||rfq?.quotes.find(q=>q.supplierId===value)?.supplier||'供应商已不可见';
+      else if(path==='quoteId'){const q=rfq?.quotes.find(q=>q.id===value);const supText=!canReadSuppliers?uiText('已隐藏'):(q?.supplier||'');const priceText=(rfq?.priceMasked||!canReadProcurementPrice)?uiText('已隐藏'):`${q?.price} ${q?.currency}/${rfq?.unit}`;text=q?`${supText} · ${priceText}`:'报价已不可见';}
+      else if(key==='supplierId'||/supplierIds\.\d+$/.test(path))text=!canReadSuppliers?uiText('已隐藏'):(state?.market.suppliers.find(s=>s.id===value)?.name||rfq?.quotes.find(q=>q.supplierId===value)?.supplier||'供应商已不可见');
+      else if(!canReadProcurementPrice&&(key==='price'||key==='unitPrice'))text=uiText('已隐藏');
       else if(/fileIds\.\d+$/.test(path))text=state?.files.find(f=>f.id===value)?.name||'附件已不可见';
       else if(key==='orderId')text=state?.orders.find(o=>o.id===value)?.code||'订单已不可见';
       else if(key==='lineId'){const line=state?.orderLines.find(l=>l.id===value);text=line?.style||line?.name||'条目已不可见';}
@@ -254,7 +264,16 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
     }
     if (!orderCreate && !orderContract && !development && !quotation && !rfqCommand) {
       const key = path.split('.').at(-1) ?? '';
-      if (typeof value === 'boolean') {
+      const isProcCmd = command.type.startsWith('fulfillment.procurement.');
+      const isSupCmd = command.type.startsWith('market.supplier.') || command.type.startsWith('supplier.');
+      const isCustCmd = command.type.startsWith('market.customer.') || command.type.startsWith('customer.');
+      if (!canReadProcurementPrice && isProcCmd && ['price', 'unitPrice', 'amount', 'totalAmount', 'cost', 'unitCost'].includes(key)) {
+        text = uiText('已隐藏');
+      } else if (!canReadSuppliers && (['supplier', 'supplierName', 'factory', 'factoryName', 'vendor'].includes(key) || (key === 'contact' && (command.type.startsWith('fulfillment.qc.') || isSupCmd)) || (key === 'name' && isSupCmd))) {
+        text = uiText('已隐藏');
+      } else if (!canReadCustomers && (['customer', 'customerName', 'payer'].includes(key) || (key === 'name' && isCustCmd))) {
+        text = uiText('已隐藏');
+      } else if (typeof value === 'boolean') {
         text = uiText(value ? '是' : '否');
       } else if (typeof value === 'string') {
       if (key === 'tradeScope') {
@@ -306,9 +325,9 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
         } else if (/^(?:.*\.)?(fileIds|confirmationFileIds)\.\d+$/.test(path)) {
           text = state.files.find(f => f.id === value)?.name || '附件已不可见';
         } else if (key === 'customerId') {
-          text = state.customers.find(c => c.id === value)?.name || text;
+          text = !canReadCustomers ? uiText('已隐藏') : (state.customers.find(c => c.id === value)?.name || text);
         } else if (key === 'supplierId' || key === 'deliverToSupplierId') {
-          text = state.market.suppliers.find(s => s.id === value)?.name || text;
+          text = !canReadSuppliers ? uiText('已隐藏') : (state.market.suppliers.find(s => s.id === value)?.name || text);
         } else if (key === 'orderId') {
           text = state.orders.find(o => o.id === value)?.code || text;
         } else if (key === 'lineId') {
@@ -357,7 +376,8 @@ export type ProposalAccountRow = { label: string; after: string; before?: string
  * 收款账户类提议逐项对照原值与新值。账号必须完整显示：摘要只有“修改银行账户”或尾号，本人无法据此核对收款去向。
  * 原记录不在本人可见范围时只列新值，不猜测原值。
  */
-export function proposalAccountRows(command: AgentProposal['command'], state?: MistState | null): ProposalAccountRow[] | null {
+export function proposalAccountRows(command: AgentProposal['command'], state?: MistState | null, visibility?: ProposalVisibilityOptions): ProposalAccountRow[] | null {
+  const canReadSuppliers = visibility?.canReadSuppliers ?? true;
   const p = command.payload as Record<string, unknown>, s = (v: unknown) => v === undefined || v === null ? '' : String(v).trim();
   const row = (label: string, after: unknown, before?: unknown, mono = false): ProposalAccountRow => ({ label, after: s(after), ...(before === undefined ? {} : { before: s(before) }), ...(mono ? { mono } : {}) });
   if (command.type === 'finance.account.save') {
@@ -374,7 +394,7 @@ export function proposalAccountRows(command: AgentProposal['command'], state?: M
   if (command.type === 'market.supplier.bank.save') {
     const supplier = state?.market?.suppliers?.find(x => x.id === p.supplierId), currency = s(p.currency).toUpperCase();
     const old = supplier?.bankAccounts?.find(a => a.state === 'active' && a.currency === currency);
-    return [row('供应商', supplier?.name || p.supplierId), row('币种', currency), row('账户名称', p.accountName, old?.accountName), row('开户行', p.bankName, old?.bankName),
+    return [row('供应商', !canReadSuppliers ? uiText('已隐藏') : (supplier?.name || p.supplierId)), row('币种', currency), row('账户名称', p.accountName, old?.accountName), row('开户行', p.bankName, old?.bankName),
       row('银行账号', s(p.accountNo).replace(/\s+/g, ''), old?.accountNo, true), ...(p.swift || old?.swift ? [row('SWIFT', s(p.swift).toUpperCase(), old?.swift, true)] : []), row('核实记录', p.verification)];
   }
   return null;
@@ -481,8 +501,14 @@ export function AgentProposalDialog(props: {
     hasCapturedOpenRef.current=true;
   },[effectiveScopeKey,proposal?.id,hasGetRevision,getRevision]);
   React.useEffect(() => { busyLockRef.current=null; setNote(''); setFailure(''); setPassword(''); setSignature(null);setPendingFailure(false);setMissingReceiptId(undefined);setBusy(false); }, [proposal?.id,effectiveScopeKey]);
-  const incoming=proposal?incomingProposalDetails(proposal.command,state,incomingAccess,businessNow().toISOString()):null;
-  const sourceReview=proposal?(developmentReferenceProposalDetails(proposal.command,state,referenceAccess,businessNow().toISOString())||commercialSampleProposalDetails(proposal.command,state,commercialSampleLoanSources,canConfirmShippingBasis,businessNow().toISOString())||developmentTaskProposalDetails(proposal.command,state,taskClosePlans)||shippingSampleProposalDetails(proposal.command,state,canConfirmShippingBasis)):null;
+  const hasPerm = typeof session?.hasPermission === 'function' ? (p: string) => session.hasPermission(p) : () => true;
+  const canReadSuppliers = !session || hasPerm('suppliers:read');
+  const canReadCustomers = !session || hasPerm('relations:read');
+  const canReadProcurementPrice = !session || hasPerm('procurement:write') || hasPerm('reports:admin');
+  const canReadCost = !session || hasPerm('sensitive:cost') || hasPerm('pricing:admin');
+  const proposalVisibility: ProposalVisibilityOptions = { canReadSuppliers, canReadCustomers, canReadProcurementPrice, canReadCost };
+  const incoming=proposal?incomingProposalDetails(proposal.command,state,incomingAccess,businessNow().toISOString(),{canReadSuppliers,canReadCustomers}):null;
+  const sourceReview=proposal?(developmentReferenceProposalDetails(proposal.command,state,referenceAccess,businessNow().toISOString(),{canReadSuppliers})||commercialSampleProposalDetails(proposal.command,state,commercialSampleLoanSources,canConfirmShippingBasis,businessNow().toISOString())||developmentTaskProposalDetails(proposal.command,state,taskClosePlans,{canReadSuppliers})||shippingSampleProposalDetails(proposal.command,state,canConfirmShippingBasis)):null;
   const sourceBasis=React.useRef({key:'',fingerprint:''}),sourceKey=effectiveScopeKey+':'+proposal?.id;
   if(sourceBasis.current.key!==sourceKey)sourceBasis.current={key:sourceKey,fingerprint:''};
   if(sourceReview&&!sourceReview.reason&&!sourceBasis.current.fingerprint)sourceBasis.current.fingerprint=sourceReview.fingerprint;
@@ -496,9 +522,9 @@ export function AgentProposalDialog(props: {
   const reopening=reopenProposalDetails(proposal.command,state);
   // 风险等级与服务端共用 agentProposalRisk：未登记的普通写入按中风险，付款、核销、审批等按高风险须输入密码。服务端仍会独立校验档位、密码与原业务权限。
   const risk = agentProposalRisk(proposal, state), detailed = risk !== 'low' && !mail;
-  const account = detailed ? proposalAccountRows(proposal.command, state) : null;
+  const account = detailed ? proposalAccountRows(proposal.command, state, proposalVisibility) : null;
   const orderCreate=proposal.command.type==='order.create';
-  const fields = incoming?{rows:incoming.rows,omitted:0}:sourceReview?{rows:sourceReview.rows,omitted:0}:detailed ? proposalFieldChanges(proposal.command, risk === 'high'||orderCreate, state) : { rows: [], omitted: 0 };
+  const fields = incoming?{rows:incoming.rows,omitted:0}:sourceReview?{rows:sourceReview.rows,omitted:0}:detailed ? proposalFieldChanges(proposal.command, risk === 'high'||orderCreate, state, proposalVisibility) : { rows: [], omitted: 0 };
   const draftSourceMissing=proposal.command.type==='development.saveDraft'&&state&&(
     proposal.command.payload.draftId&&!state.drafts.some(d=>d.id===proposal.command.payload.draftId)
     ||Array.isArray(proposal.command.payload.fileIds)&&proposal.command.payload.fileIds.some(id=>!state.files.some(f=>f.id===id)));
