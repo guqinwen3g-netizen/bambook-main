@@ -14,6 +14,7 @@ import {useNav} from '../nav';
 import {CURRENCIES} from '../runtime/tradeOptions';
 import {RecordFiles,today,useRecordAttachment} from './modules/fulfillmentKit';
 import {useRouteScope} from './modules/useRouteDraft';
+import {isRevisionConflictError, validRevision} from './modules/useRevisionLock';
 import {useUnsavedGuard} from './modules/useUnsavedGuard';
 import {useTablePagination} from './modules/pageKit';
 import {View} from '../../../../types';
@@ -51,6 +52,8 @@ export function DevIncomingSamplesCard(props:IncomingProps){
 }
 function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingChange}:IncomingProps){
  const workspace=useMistWorkspace(),session=useOptionalMistSession(),{go,route}=useNav(),routeScope=useRouteScope(),attach=useRecordAttachment();
+ const workspaceRef=React.useRef(workspace);workspaceRef.current=workspace;
+ const readLiveRevision=()=>{const g=validRevision(workspaceRef.current.getLiveRevision?.()),p=validRevision(workspaceRef.current.workspace?.revision);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);};
  const canRead=!!access?.readableDevIds.includes(dev.id)&&session?.hasPermission('products:read')===true,canWrite=canRead&&!!access?.writableDevIds.includes(dev.id)&&session?.hasPermission('products:write')===true,canDispatch=canWrite&&(!session||typeof session.hasPermission!=='function'||session.hasPermission('suppliers:read')===true);
  const key=workspace.workspace?.id+':'+session?.user?.id+':'+session?.sessionKey+':'+dev.id,keyRef=React.useRef(key);keyRef.current=key;
  const [mode,setMode]=React.useState<Mode|null>(null),[basis,setBasis]=React.useState<{state:MistState;revision:number;key:string}|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState(''),[selected,setSelected]=React.useState('');
@@ -73,8 +76,9 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
  React.useEffect(()=>{if(route.section?.startsWith('incoming:')){const id=route.section.slice(9);if(records.some(s=>s.id===id))setSelected(id);}else if(route.section?.startsWith('incoming-receipt:')){const id=records.find(s=>s.source.kind==='developmentIncoming'&&s.source.receiptId===route.section!.slice(17))?.id;if(id)setSelected(id);}},[route.section,records.map(s=>s.id).join('|')]);
  React.useEffect(()=>{const id=route.section?.startsWith('incoming-dispatch:')?'mist-incoming-dispatch-'+route.section.slice(18):route.section?.startsWith('incoming:')?'mist-incoming-'+route.section.slice(9):route.section?.startsWith('incoming-receipt:')?'mist-dev-incoming':'';if(!id)return;const timer=window.setTimeout(()=>document.getElementById(id)?.scrollIntoView?.({block:'start',behavior:'smooth'}),0);return()=>window.clearTimeout(timer);},[route.section,chosen?.id,groups.length]);
  const open=(action:Mode,sample?:FulfillmentSample,dispatchId?:string)=>{
-  if(!canWrite||(action==='dispatch'&&!canDispatch)||locked||!Number.isSafeInteger(workspace.workspace?.revision))return;if(action!=='return'&&dev.closure)return;
-  const snapshot=checkedState(state,dev);setBasis({state:snapshot,revision:workspace.workspace!.revision,key});setFailure('');
+  const liveRev=readLiveRevision();
+  if(!canWrite||(action==='dispatch'&&!canDispatch)||locked||liveRev===undefined)return;if(action!=='return'&&dev.closure)return;
+  const snapshot=checkedState(state,dev);setBasis({state:snapshot,revision:liveRev,key});setFailure('');
   if(action==='receive'){const nextReceipt:ReceiptForm={name:dev.name,form:domain==='garment'?'原样':'',quantity:'',unit:domain==='garment'?'件':'',size:'',color:'',location:'',contact:'',date:today(),note:''};setReceipt(nextReceipt);setInitialSnapshot(incomingDraftSnapshot(action,nextReceipt,parcel));}
   else{const form=emptyParcel();if(action==='dispatch'&&sample)form.items=[{key:++itemKey.current,id:sample.id,quantity:sample.unit==='件'?'1':'',location:fulfillmentPositions(sample).length===1?fulfillmentPositions(sample)[0].location:'__choose__'}];if(action==='return'){form.dispatchId=dispatchId||'';const group=groups.find(g=>g.id===dispatchId);form.items=(group?.movements||[]).filter(m=>m.kind==='lend'&&sampleLoanRemaining(state,m.id)>0).map(m=>({key:++itemKey.current,id:m.id,quantity:'',location:''}));}setParcel(form);setInitialSnapshot(incomingDraftSnapshot(action,receipt,form));}
   unsavedRestoreRef.current();
@@ -92,7 +96,7 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
   if(invalid){setFailure(invalid);return;}const deliveryMissing=mode!=='receive'&&(!parcel.delivery.recipient.trim()||!parcel.delivery.address.trim()||(parcel.delivery.kind==='courier'?(!parcel.delivery.carrier.trim()||!parcel.delivery.trackingNo.trim()):!parcel.delivery.evidence.trim()));if(mode==='receive'&&(!receipt.name.trim()||!receipt.date)||mode==='dispatch'&&(!parcel.taskId||parcel.items.some(item=>item.location==='__choose__')||!parcel.date)||mode==='return'&&!parcel.date||deliveryMissing){setFailure('请补齐本次来样与交接的必填资料');return;}if(mode==='dispatch'&&Number(parcel.amount)===0&&!parcel.zeroReason.trim()){setFailure('请填写零支出原因');return;}if(changed){setFailure('来样或工厂任务已变化，请重新打开核对');return;}
   const bound=key,boundEpoch=scopeEpochRef.current,boundScope=routeScope;inFlightEpochRef.current=boundEpoch;setBusy(true);
   try{const result=await workspace.run(command,{expectedRevision:basis.revision});if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){if(Array.isArray(result.result.sampleIds))setSelected(String(result.result.sampleIds[0]||''));if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);}}
-  catch(e){if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){const message=e instanceof Error?e.message:String(e);setFailure(message);workspace.dismissError?.(message);}}
+  catch(e){if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){if(isRevisionConflictError(e)){const refreshed=readLiveRevision();if(refreshed!==undefined)setBasis(cur=>cur?{...cur,revision:refreshed}:cur);}const message=e instanceof Error?e.message:String(e);setFailure(message);workspace.dismissError?.(message);}}
   finally{if(inFlightEpochRef.current===boundEpoch)inFlightEpochRef.current=null;if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent())setBusy(false);}
  };
  const recover=async()=>{if(!ownPending||busy||inFlightEpochRef.current===scopeEpochRef.current)return;const bound=key,boundEpoch=scopeEpochRef.current,boundScope=routeScope;inFlightEpochRef.current=boundEpoch;setBusy(true);try{const result=await workspace.recover();if(result&&keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){if(Array.isArray(result.result.sampleIds))setSelected(String(result.result.sampleIds[0]||''));if(dirtyRef.current)unsavedReleaseRef.current();setFailure('');setMode(null);setInitialSnapshot(null);}}catch(e){if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent())setFailure(e instanceof Error?e.message:String(e));}finally{if(inFlightEpochRef.current===boundEpoch)inFlightEpochRef.current=null;if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent())setBusy(false);}};

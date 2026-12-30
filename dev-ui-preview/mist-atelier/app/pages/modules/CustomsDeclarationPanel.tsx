@@ -14,6 +14,7 @@ import { generatedDocFingerprint } from '../../../../../server/src/shared/mistGe
 import { field, number, text } from './fulfillmentKit';
 import { ActionBar, DetailBlock, businessWhen, useTablePagination, type ReasonedAction } from './pageKit';
 import { CUSTOMS_ELEMENT_OPTIONS, CUSTOMS_UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
+import { isRevisionConflictError } from './useRevisionLock';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 
@@ -110,7 +111,9 @@ export function classificationSpec(family: CustomsFamily, run: MistRunFn, old?: 
 
 export function CustomsClassificationLedger({ state, domain, needle, can, locked, open, run, onSwitchDomain, scopeKey = '' }: { state: MistState; domain: CustomsFamily; needle: string; can: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: MistRunFn; onSwitchDomain?: (next: CustomsFamily) => void; scopeKey?: string }) {
   const locale = useInterfaceLanguage();
-  const { workspace } = useMistWorkspace();
+  const { workspace, getLiveRevision } = useMistWorkspace();
+  const getLiveRevisionRef = React.useRef(getLiveRevision);
+  getLiveRevisionRef.current = getLiveRevision;
   const session = useOptionalMistSession();
   const workspaceId = workspace?.id ?? '';
   const ledgerScope = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}\0${scopeKey}`;
@@ -122,7 +125,11 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const mountedRef = React.useRef(true);
   const computeLiveRevision = () => {
-    const fromWorkspace = renderedRevisionRef.current;
+    const fromGetter = validRevision(getLiveRevisionRef.current?.());
+    const fromProp = renderedRevisionRef.current;
+    const fromWorkspace = fromGetter !== undefined && fromProp !== undefined
+      ? Math.max(fromGetter, fromProp)
+      : (fromGetter ?? fromProp);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
       ? Math.max(fromWorkspace, fromReceipt)
@@ -180,11 +187,11 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
       consumedRevisionRef.current = undefined;
     }
   }, [ledgerScope, renderedRevision, state, scopeKey, run]);
-  const guardClassification = (source: CustomsClassification): { runner: MistRunFn; openedRevision: number | undefined } => {
+  const guardClassification = (source: CustomsClassification): { runner: MistRunFn } => {
     const sourceScopeKey = scopeKey;
     const sourceLedgerScope = ledgerScope;
     const sourceEpoch = scopeEpochRef.current;
-    const openedRevision = computeLiveRevision();
+    let openedRevision = computeLiveRevision();
     const basis = generatedDocFingerprint(source);
     const runner: MistRunFn = (command, options) => {
       const checked = liveRef.current;
@@ -201,15 +208,22 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
           noteReceiptRevision(res, usedRevision);
         }
         return res;
+      }).catch(err => {
+        if (mountedRef.current && scopeEpochRef.current === sourceEpoch && activeScopeRef.current === sourceLedgerScope && isRevisionConflictError(err)) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = computeLiveRevision();
+          if (refreshed !== undefined) openedRevision = refreshed;
+        }
+        throw err;
       });
     };
-    return { runner, openedRevision };
+    return { runner };
   };
   const openNewClassification = () => {
     const sourceScopeKey = scopeKey;
     const sourceLedgerScope = ledgerScope;
     const sourceEpoch = scopeEpochRef.current;
-    const openedRevision = computeLiveRevision();
+    let openedRevision = computeLiveRevision();
     const runner: MistRunFn = (command, options) => {
       const checked = liveRef.current;
       if (!mountedRef.current || scopeEpochRef.current !== sourceEpoch || checked.ledgerScope !== sourceLedgerScope || checked.scopeKey !== sourceScopeKey) {
@@ -221,9 +235,16 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
           noteReceiptRevision(res, usedRevision);
         }
         return res;
+      }).catch(err => {
+        if (mountedRef.current && scopeEpochRef.current === sourceEpoch && activeScopeRef.current === sourceLedgerScope && isRevisionConflictError(err)) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = computeLiveRevision();
+          if (refreshed !== undefined) openedRevision = refreshed;
+        }
+        throw err;
       });
     };
-    open(classificationSpec(domain, runner, undefined, undefined, openedRevision));
+    open(classificationSpec(domain, runner));
   };
   const voidSpec = (c: CustomsClassification): ModuleEditorSpec => {
     const { runner: guardedRun } = guardClassification(c);
@@ -235,7 +256,7 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
     { key: 'elements', header: '申报要素', hideOnMobile: true, render: c => <small>{[c.brandType, c.preference, ...c.elements].join('|')}</small> },
     { key: 'unit', header: '法定单位', width: '100px', hideOnMobile: true, render: c => [uiUnit(c.legalUnit), uiUnit(c.secondUnit)].filter(Boolean).join(' / ') },
     { key: 'styles', header: '适用款号', width: 'minmax(120px,1fr)', preserveCell: true, render: c => c.styles.join(locale === 'en-US' ? ', ' : '、')+(c.family==='fabric'?` · ${c.colors?.length?c.colors.join(locale === 'en-US' ? ', ' : '、'):uiText('全部颜色')}`:'') },
-    ...(can ? [{ key: 'act', header: '', width: 'minmax(160px, 200px)', align: 'right' as const, render: (c: CustomsClassification) => c.voided ? <span className="mist-muted">{c.voided.reason}</span> : <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}><Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`修改 ${c.code}`} onClick={() => { const g = guardClassification(c); open(classificationSpec(c.family, g.runner, c, undefined, g.openedRevision)); }}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废此条 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废此条")}</Button></span> }] : []),
+    ...(can ? [{ key: 'act', header: '', width: 'minmax(160px, 200px)', align: 'right' as const, render: (c: CustomsClassification) => c.voided ? <span className="mist-muted">{c.voided.reason}</span> : <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}><Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`修改 ${c.code}`} onClick={() => { const g = guardClassification(c); open(classificationSpec(c.family, g.runner, c)); }}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废此条 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废此条")}</Button></span> }] : []),
   ];
   return <div className="mist-section"><Card data-customs-classifications>
     <CardHeader title={ui`${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类 · ${all.filter(c => !c.voided).length}`}
@@ -264,7 +285,9 @@ export function adjustItemSpec(c: FulfillmentCustoms, item: CustomsDeclarationIt
 
 export function CustomsItemsBlock({ record: c, state, can, locked, run, open, onClassify }: { record: FulfillmentCustoms; state: MistState; can: boolean; locked: boolean; run: MistRunFn; open: (spec: ModuleEditorSpec) => void; onClassify: () => void }) {
   const locale = useInterfaceLanguage();
-  const { workspace } = useMistWorkspace();
+  const { workspace, getLiveRevision } = useMistWorkspace();
+  const getLiveRevisionRef = React.useRef(getLiveRevision);
+  getLiveRevisionRef.current = getLiveRevision;
   const session = useOptionalMistSession();
   const workspaceId = workspace?.id ?? '';
   const workspaceScopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}`;
@@ -309,7 +332,11 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     }
   }, [workspaceScopeKey, recordKey, renderedRevision, run]);
   const computeLiveRevision = () => {
-    const fromWorkspace = renderedRevisionRef.current;
+    const fromGetter = validRevision(getLiveRevisionRef.current?.());
+    const fromProp = renderedRevisionRef.current;
+    const fromWorkspace = fromGetter !== undefined && fromProp !== undefined
+      ? Math.max(fromGetter, fromProp)
+      : (fromGetter ?? fromProp);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
       ? Math.max(fromWorkspace, fromReceipt)
@@ -347,11 +374,11 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     setActionError('');
   }, [recordKey]);
   const submitting = inFlightIdsRef.current.has(recordKey);
-  const guardDialogRun = (): { runner: MistRunFn; openedRevision: number | undefined } => {
+  const guardDialogRun = (): { runner: MistRunFn } => {
     const capturedKey = recordKey;
     const capturedEpoch = opEpochRef.current;
     const capturedDialogEpoch = dialogEpochRef.current;
-    const openedRevision = computeLiveRevision();
+    let openedRevision = computeLiveRevision();
     const runner: MistRunFn = (command, options) => {
       if (
         !mountedRef.current ||
@@ -372,9 +399,22 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
           noteReceiptRevision(res, usedRevision);
         }
         return res;
+      }).catch(err => {
+        if (
+          mountedRef.current &&
+          opEpochRef.current === capturedEpoch &&
+          dialogEpochRef.current === capturedDialogEpoch &&
+          currentKeyRef.current === capturedKey &&
+          isRevisionConflictError(err)
+        ) {
+          consumedRevisionRef.current = undefined;
+          const refreshed = computeLiveRevision();
+          if (refreshed !== undefined) openedRevision = refreshed;
+        }
+        throw err;
       });
     };
-    return { runner, openedRevision };
+    return { runner };
   };
   const executeAction = (command: MistCommand) => {
     const capturedKey = recordKey;
@@ -441,7 +481,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     { key: 'name', header: '商品名称及规格型号', width: 'minmax(200px,2fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.declaredName}</b><small className="mist-muted">{i.elements}</small>{i.adjusted && <small data-customs-item-adjusted={i.no}><Pill tone="warn">{uiText("手工调整")}</Pill> {i.adjusted.fields.map(k => uiText(CUSTOMS_FIELD_LABEL[k])).join(locale === 'en-US' ? ', ' : '、')} · {i.adjusted.actor} · {i.adjusted.reason}</small>}</div> },
     { key: 'qty', header: '数量及单位', width: 'minmax(120px,1fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{qtyWithUnit(i.quantity, i.unit)}</span><small className="mist-muted">{uiText("法定 ")}{qtyWithUnit(i.legalQty, i.legalUnit)}{i.secondUnit ? <> · {qtyWithUnit(i.secondQty ?? '—', i.secondUnit)}</> : ''}</small></div> },
     { key: 'price', header: '单价 / 总价', width: '140px', align: 'right', render: i => { const lineMinor = safeCustomsItemMinor(i.amount); return <div className="mist-col" style={{ gap: 2 }}><span>{typeof i.unitPrice === 'number' && Number.isFinite(i.unitPrice) && i.unitPrice >= 0 ? i.unitPrice : '—'}</span><b>{i.currency} {lineMinor === null ? '—' : formatMinorBig(lineMinor)}</b></div>; } },
-    ...(editable ? [{ key: 'act', header: '', width: '84px', align: 'right' as const, render: (i: CustomsDeclarationItem) => <Button size="sm" icon={Pencil} disabled={busy} aria-label={ui`调整商品项 ${i.no}`} onClick={() => { const g = guardDialogRun(); open(adjustItemSpec(c, i, g.runner, g.openedRevision)); }}>{uiText("调整")}</Button> }] : []),
+    ...(editable ? [{ key: 'act', header: '', width: '84px', align: 'right' as const, render: (i: CustomsDeclarationItem) => <Button size="sm" icon={Pencil} disabled={busy} aria-label={ui`调整商品项 ${i.no}`} onClick={() => { const g = guardDialogRun(); open(adjustItemSpec(c, i, g.runner)); }}>{uiText("调整")}</Button> }] : []),
   ];
   return <DetailBlock title={uiText("申报商品项")} aside={items.length ? <span className="mist-muted">{c.itemsBy} · {c.itemsAt?businessWhen(c.itemsAt):'—'}</span> : undefined}>
     {items.length > 0 ? <>
@@ -454,7 +494,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}><span>{draft.blockers.map(b => translateCustomsBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；')}</span></Banner>}
     {can && c.status !== 'cleared' && <ActionBar busy={busy} actions={[
       { label: items.length ? '重新生成商品项' : '生成申报商品项', icon: ListChecks, primary: editable && (!items.length || stale), reason, guideKey: 'customs.items-generate', sensitive: true, onClick: () => executeAction({ type: 'fulfillment.customs.items', payload: { id: c.id } } as MistCommand) },
-      ...(seed && editable ? [{ label: '为本票款号建立归类', icon: Plus, onClick: () => { const g = guardDialogRun(); open(classificationSpec(family, g.runner, undefined, seed, g.openedRevision)); } }] : []),
+      ...(seed && editable ? [{ label: '为本票款号建立归类', icon: Plus, onClick: () => { const g = guardDialogRun(); open(classificationSpec(family, g.runner, undefined, seed)); } }] : []),
       { label: '维护商品归类', onClick: onClassify },
     ] as ReasonedAction[]} />}
     {s && <ActionBar busy={busy} actions={[

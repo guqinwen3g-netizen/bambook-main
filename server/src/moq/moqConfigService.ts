@@ -303,10 +303,20 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
         });
         const prev = current ?? { ...MOQ_FALLBACK_CONSTANTS };
         if (current) {
-          await tx.moqThresholdConfig.update({
-            where: { id: current.id },
-            data: { isActive: false, effectiveTo: now },
-          });
+          if (typeof tx.moqThresholdConfig?.updateMany === 'function') {
+            const cas = await tx.moqThresholdConfig.updateMany({
+              where: { id: current.id, isActive: true },
+              data: { isActive: false, effectiveTo: now },
+            });
+            if (cas.count !== 1) {
+              throw moqError(MOQ_UPDATE_FAILED, '存在并发 MOQ 配置更新，请刷新后重试', 409);
+            }
+          } else {
+            await tx.moqThresholdConfig.update({
+              where: { id: current.id },
+              data: { isActive: false, effectiveTo: now },
+            });
+          }
         }
         const row = await tx.moqThresholdConfig.create({
           data: {
@@ -345,11 +355,11 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
       return created;
     } catch (e: any) {
       logger.error('[MoqConfig] updateConfig 失败（并发由 DB 唯一索引兜底）', { error: e?.message, code: e?.code });
-      const isUniqueConflict = e?.code === 'P2002';
+      const isConflict = e?.code === 'P2002' || (e?.code === MOQ_UPDATE_FAILED && e?.statusCode === 409);
       throw moqError(
         MOQ_UPDATE_FAILED,
-        isUniqueConflict ? '存在并发 MOQ 配置更新，请刷新后重试' : 'MOQ 配置更新失败，请稍后重试',
-        isUniqueConflict ? 409 : 500,
+        isConflict ? '存在并发 MOQ 配置更新，请刷新后重试' : 'MOQ 配置更新失败，请稍后重试',
+        isConflict ? 409 : 500,
       );
     }
   }

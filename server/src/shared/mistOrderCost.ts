@@ -263,13 +263,16 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
     }
     const linked = expensePayableBill(root, e!); if (linked) fail(`这笔费用已转应付票据 ${linked.code}`, 'CONFLICT');
     const supplier = (root.market?.suppliers || []).find(x => x.id === p.supplierId); if (!supplier) fail('请选择已建档的供应商（货代、报关行等先在供应商管理建档）');
+    if ((root.market?.relations || []).some(rel => rel.supplierId === supplier!.id && rel.status === 'archived')) {
+      fail('该供应商档案已归档，不能登记新应付票据', 'PRECONDITION');
+    }
     const unavailable = supplierUnavailableReason(supplier!, platformBusinessDate(c.now));
     if (unavailable) fail(unavailable, 'PRECONDITION');
     const held = relationHoldReason(root, { supplierId: supplier!.id });
     if (held) fail(held, 'PRECONDITION');
     const invoiceNo = text(p.invoiceNo ?? e!.ref, '发票号', 80, true);
-    const payables = ((root as MistState & { payables?: ReturnType<typeof createPayablesState> }).payables ||= createPayablesState());
-    if (payables.bills.some(b => b.state === 'open' && b.supplierId === supplier!.id && b.invoiceNo.trim().toLowerCase() === invoiceNo.toLowerCase())) fail(`该供应商的发票号 ${invoiceNo} 已登记过`, 'CONFLICT');
+    const existingBills = (root as MistState & { payables?: ReturnType<typeof createPayablesState> }).payables?.bills || [];
+    if (existingBills.some(b => b.state === 'open' && b.supplierId === supplier!.id && b.invoiceNo.trim().toLowerCase() === invoiceNo.toLowerCase())) fail(`该供应商的发票号 ${invoiceNo} 已登记过`, 'CONFLICT');
     const due = String(p.due || '').trim();
     if (!due) fail('请填写付款到期日');
     if (!isCalendarDay(due)) fail('付款到期日格式无效');
@@ -278,9 +281,10 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
     if (taxMinor < 0 || taxMinor > mistMoneyMinor(e!.amount)) fail('税额须在 0 与费用金额之间');
     if (taxMinor === mistMoneyMinor(e!.amount)) fail('税额必须小于费用金额');
     if (taxMinor > 0 && e!.currency !== 'CNY') fail('仅人民币费用票据可登记中国增值税进项税额，外币费用税额须为 0');
+    if (existingBills.length >= 20000) fail('应付票据台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+    const payables = ((root as MistState & { payables?: ReturnType<typeof createPayablesState> }).payables ||= createPayablesState());
     const id = c.id();
     const bill: SupplierBill = { id, code: nextPayableCode('AP', payables.bills, c.now), supplierId: supplier!.id, supplier: supplier!.name, invoiceNo, invoiceDate: e!.date, currency: e!.currency, amount: e!.amount, taxAmount: major(taxMinor), taxRate: '', ...(taxMinor === 0 ? { invoiceType: 'other' as const } : {}), lines: [], terms: [], due, dueBasis: `费用台账 ${e!.code}（${EXPENSE_CATEGORIES[e!.category]}）`, fileIds: [], note: text(p.note, '备注', 500), state: 'open', registeredAt: c.now, registeredBy: c.actorName, expenseId: e!.id };
-    if (payables.bills.length >= 20000) fail('应付票据台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
     payables.bills.push(bill); e!.payableBillId = id;
     root.events.unshift({ id: c.id(), entityType: 'payable', entityId: id, actor: c.actorName, at: c.now, text: `费用 ${e!.code} 转应付票据 ${bill.code}（${supplier!.name} · ${e!.amount} ${e!.currency}）`, fileIds: [] });
     return { id };

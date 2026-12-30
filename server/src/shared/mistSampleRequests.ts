@@ -59,8 +59,8 @@ export const sampleRequestSent = (r: Pick<MistSampleRequest, 'shipments'>) =>
 
 export function applySampleRequestCommand(root: Root, command: SampleRequestCommand, c: MistContext): { id: string; invoiceId?: string } {
   if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效');
-  const list = root.sampleRequests ||= [], p = command.payload as Record<string, unknown>;
-  const find = (id: unknown) => list.find(r => r.id === id) || fail('索样申请不存在', 'NOT_FOUND');
+  const existingList = root.sampleRequests || [], p = command.payload as Record<string, unknown>;
+  const find = (id: unknown) => existingList.find(r => r.id === id) || fail('索样申请不存在', 'NOT_FOUND');
   switch (command.type) {
     case 'sample.request.save': {
       const existing = p.id ? find(p.id) : undefined;
@@ -68,11 +68,6 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       if (existing?.shipments.length) fail('已部分寄出的申请不能修改', 'PRECONDITION');
       const customer = root.customers.find(x => x.id === p.customerId) || fail('客户不存在', 'NOT_FOUND');
       const customerChanged = !existing || existing.customerId !== customer.id;
-      if (customerChanged && customerArchived(root, customer.id)) fail(existing ? '客户已停用，不能关联索样申请' : '客户已停用，不能新建索样申请', 'PRECONDITION');
-      if (customerChanged) {
-        const held = relationHoldReason(root, { customerId: customer.id });
-        if (held) fail(held, 'PRECONDITION');
-      }
       const orderId = typeof p.orderId === 'string' && p.orderId.trim() ? p.orderId.trim() : undefined;
       const orderChanged = !existing || existing.orderId !== orderId;
       if (orderId) {
@@ -93,14 +88,25 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
         if (feeMinor <= 0) return fail('样品费须大于零');
         fee = { amount: feeMinor / 100, currency };
       }
+      const exposureIncreased = !existing
+        || customerChanged
+        || quantity > existing.quantity
+        || (fee?.amount ?? 0) > (existing.fee?.amount ?? 0);
+      if (exposureIncreased && customerArchived(root, customer.id)) {
+        fail(existing ? '客户已停用，不能关联索样申请' : '客户已停用，不能新建索样申请', 'PRECONDITION');
+      }
+      if (exposureIncreased) {
+        const held = relationHoldReason(root, { customerId: customer.id });
+        if (held) fail(held, 'PRECONDITION');
+      }
       const actorId = c.actorId?.trim() || '';
       const row: MistSampleRequest = {
-        id: existing?.id || c.id(), code: existing?.code || nextYearCode('SR', list.map(x => x.code), c.now, 3), customerId: customer.id, customer: customer.name, ...(orderId ? { orderId } : {}),
+        id: existing?.id || c.id(), code: existing?.code || nextYearCode('SR', existingList.map(x => x.code), c.now, 3), customerId: customer.id, customer: customer.name, ...(orderId ? { orderId } : {}),
         description: text(p.description, '样品要求'), quantity, unit, recipient: text(p.recipient, '收件人', true, 200), address: text(p.address, '寄送地址', true, 500), neededBy: day(p.neededBy, '需要日期'), note: text(p.note, '备注', false),
         ...(fee ? { fee } : {}), state: 'open', requesterId: existing?.requesterId || actorId, requester: existing?.requester || c.actorName, createdAt: existing?.createdAt || c.now, shipments: [],
       };
-      if (!existing && list.length >= 10000) fail('索样申请台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
-      if (existing) Object.assign(existing, row); else list.unshift(row);
+      if (!existing && existingList.length >= 10000) fail('索样申请台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+      if (existing) Object.assign(existing, row); else (root.sampleRequests ||= []).unshift(row);
       if (existing && !fee) delete existing.fee;
       if (existing && !orderId) delete existing.orderId;
       root.events.unshift({ id: c.id(), entityType: 'sampleRequest', entityId: row.id, actor: c.actorName, at: c.now, text: `${existing ? '修改' : '提交'}索样申请 ${row.code}：${customer.name} · ${row.description} ${quantity} ${unit}`, fileIds: [] });

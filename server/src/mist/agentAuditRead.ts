@@ -181,7 +181,9 @@ export function readableCommand(command: AgentCommandAudit['command'], actor: To
   if(effective.type.startsWith('teamScope.'))return hasScope(actor,'hr:write');
   if(effective.type.startsWith('settings.'))return hasScope(actor,'settings:system:read');
   if(['finance.account.save','finance.account.close','finance.account.reopen'].includes(effective.type))return hasScope(actor,'vouchers:write');
-  if((effective.type.startsWith('payable.')||effective.type.startsWith('market.supplier.bank.')) && (!hasScope(actor,'invoices:read')||!hasScope(actor,'vouchers:read')))return false;
+  if(effective.type.startsWith('funding.'))return hasScope(actor,'finance:read')&&hasScope(actor,'invoices:read')&&hasScope(actor,'vouchers:read');
+  if((effective.type.startsWith('payable.')||effective.type.startsWith('market.supplier.bank.')||effective.type.startsWith('cost.expense.')||effective.type.startsWith('finance.receipt.')||effective.type.startsWith('finance.payment.')||effective.type==='finance.reconcile'||effective.type.startsWith('finance.advance.')||effective.type==='finance.acceptSuggestions'||effective.type==='finance.importReceipts'||effective.type.startsWith('finance.allocation.')||effective.type.startsWith('finance.period.')||effective.type.startsWith('opening.payable.')) && (!hasScope(actor,'invoices:read')||!hasScope(actor,'vouchers:read')))return false;
+  if(effective.type.startsWith('market.relation.')&&(effective.payload?.category==='Supplier'||Boolean(effective.payload?.supplierId))&&!hasScope(actor,'suppliers:read'))return false;
   try { const scope=permission(effective);if(typeof scope==='string')return scopeReadable(actor,scope);if(Array.isArray(scope))return scope.some(item=>scopeReadable(actor,item));return /^(calendar\.|notification\.|task\.)/.test(effective.type)||effective.type==='review.escalate'||effective.type==='agent.proposal.reject'||effective.type==='agent.task.cancel'; } catch{return false;}
 }
 
@@ -521,7 +523,7 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
   const references=Object.fromEntries([...needed].map(id=>[id,names.get(id)!]));
   const targets:AgentAuditDetail['targets']=[],targetKeys=new Set<string>(),targetRecords:any[]=[];
   const target=(type:string,id:unknown)=>{
-    if(typeof id!=='string')return;const definition=AGENT_OBJECT_TYPES.find(t=>t.type===type);if(!definition||!hasScope(actor,definition.scope))return;
+    if(typeof id!=='string')return;const definition=AGENT_OBJECT_TYPES.find(t=>t.type===type);if(!definition||!hasScope(actor,definition.scope)||(definition.extraScopes?.some(s=>!hasScope(actor,s))??false))return;
     // Partial ledger aliases support delta comparison, not navigation into a full-record view.
     const rows=read(input.visible,definition.path.map(k=>'k:'+k));const record=Array.isArray(rows)?rows.find(r=>r.id===id):undefined;if(!record)return;
     const linkId=definition.linkId?definition.linkId(record):record.id,key=definition.view+':'+(definition.section??'')+':'+linkId;if(typeof linkId!=='string'||targetKeys.has(key))return;

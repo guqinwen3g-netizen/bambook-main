@@ -13,6 +13,7 @@ import { mistBusinessDate, shiftCalendarDay } from '../shared/mistBusinessClock'
 import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
 import type { MistState, MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import type { MistDataScope } from '../shared/mistDataScope';
+import { emailAccountAccessible } from '../shared/mistEmail';
 import { getMistAssistantStatus, resolveAssistantRoleFromActor, type MistAssistantDependencies, type MistAssistantRole } from './assistant';
 import { redactCredentials } from './redactCredentials';
 import { buildXiaozhuIdentityPrompt, resolveActorRoleLabels } from './xiaozhuPersona';
@@ -403,15 +404,32 @@ export function buildDailyBriefFacts(
   const canApproveQuotes = hasScope(actor, 'quotations:approve');
   const canApprovePurchases = hasScope(actor, 'procurement:approve');
   const canReadSuppliers = hasScope(actor, 'suppliers:read');
+  const canReadOrders = hasScope(actor, 'orders:read');
+  const canReadQuotations = hasScope(actor, 'quotations:read');
+  const canReadProcurement = hasScope(actor, 'procurement:read');
+  const canReadAiChat = hasScope(actor, 'ai:chat');
+  const canReadProduction = hasScope(actor, 'production:read');
+  const canReadShipments = hasScope(actor, 'shipments:read');
+  const canReadCustoms = hasScope(actor, 'customs:read');
+  const canReadQc = hasScope(actor, 'qc:read');
+  const canReadProducts = hasScope(actor, 'products:read');
+  const canReadAftersales = hasScope(actor, 'aftersales:read');
+  const canReadRisk = hasScope(actor, 'risk:read');
+  const canReadInvoices = hasScope(actor, 'invoices:read');
+  const canReadTax = hasScope(actor, 'tax:read');
+  const canReadEmails = hasScope(actor, 'emails:read');
 
   // 汇总当前员工可见且待审批事项（订单主单/变更/取消/条目结案/超装审批、报价审批；付款申请单列 payments_pending，不再重复计入 approvals）
   const terminatedOrderStates = new Set(['已取消', '已作废', '已完成', '履约完成', '内部交付完成', '已交接']);
   const isTerminatedOrder = (o: NonNullable<MistState['orders']>[number]): boolean =>
     o.governance?.status === 'cancelled' || o.governance?.status === 'void' || terminatedOrderStates.has(o.state);
-  const orderById = new Map((state.orders ?? []).map(o => [o.id, o]));
+  const readableOrders = canReadOrders ? (state.orders ?? []) : [];
+  const readableOrderLines = canReadOrders ? (state.orderLines ?? []) : [];
+  const readableQuotations = canReadQuotations ? (state.market?.quotations ?? []) : [];
+  const orderById = new Map(readableOrders.map(o => [o.id, o]));
   const pendingApprovalLabels: string[] = [];
   let hasActionableBusinessApproval = false;
-  for (const o of state.orders ?? []) {
+  for (const o of readableOrders) {
     if (o.governance?.status === 'cancelled' || o.governance?.status === 'void') continue;
     if (o.governance?.status === 'pending') {
       pendingApprovalLabels.push(cleanText(`${o.code} · ${o.customer}`, 60));
@@ -443,7 +461,7 @@ export function buildDailyBriefFacts(
       }
     }
   }
-  for (const rawLine of state.orderLines ?? []) {
+  for (const rawLine of readableOrderLines) {
     const line = rawLine as typeof rawLine & {
       closure?: { status?: string; requesterId?: string; reviewerIds?: string[] };
       overShips?: Array<{ status?: string; requesterId?: string; reviewerIds?: string[] }>;
@@ -468,7 +486,7 @@ export function buildDailyBriefFacts(
       }
     }
   }
-  for (const q of state.market?.quotations ?? []) {
+  for (const q of readableQuotations) {
     if (q.approval?.status === 'pending') {
       const cust = customerNameById.get(q.customerId) || '';
       pendingApprovalLabels.push(cleanText(`${q.code}${cust ? ` · ${cust}` : ''}`, 60));
@@ -480,10 +498,12 @@ export function buildDailyBriefFacts(
       }
     }
   }
-  const pendingPayments = (state.payables?.requests ?? []).filter(r => r.state === 'pending');
-  const pendingPurchases = (state.fulfillment?.purchases ?? []).filter(
-    p => p.state === 'pending' || (Array.isArray(p.amendments) && p.amendments.some(a => a.state === 'pending')),
-  );
+  const pendingPayments = canReadInvoices ? (state.payables?.requests ?? []).filter(r => r.state === 'pending') : [];
+  const pendingPurchases = canReadProcurement
+    ? (state.fulfillment?.purchases ?? []).filter(
+        p => p.state === 'pending' || (Array.isArray(p.amendments) && p.amendments.some(a => a.state === 'pending')),
+      )
+    : [];
   if (pendingApprovalLabels.length > 0) {
     addFact(
       'approvals',
@@ -526,9 +546,11 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const pendingProposals = (state.agentProposals ?? []).filter(
-    p => p.state === 'pending' && !(p as { blocked?: unknown }).blocked,
-  );
+  const pendingProposals = canReadAiChat
+    ? (state.agentProposals ?? []).filter(
+        p => p.state === 'pending' && !(p as { blocked?: unknown }).blocked && (!p.ownerId || p.ownerId === actor.userId),
+      )
+    : [];
   if (pendingProposals.length > 0) {
     addFact(
       'proposals',
@@ -539,7 +561,7 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const activeProductions = (state.productions ?? []).filter(p => !p.closed && p.col !== 'done');
+  const activeProductions = canReadProduction ? (state.productions ?? []).filter(p => !p.closed && p.col !== 'done') : [];
   const overdueProductions = activeProductions.filter(p => {
     const d = safeDay(p.due);
     return d && d < today;
@@ -568,7 +590,7 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const shipments = (state.fulfillment?.shipments ?? []).filter(s => s.state !== 'cancelled');
+  const shipments = canReadShipments ? (state.fulfillment?.shipments ?? []).filter(s => s.state !== 'cancelled') : [];
   const pendingLogisticsShipments = shipments.filter(s => s.state === 'preparing' && Boolean(s.handoff) && !s.accepted);
   if (pendingLogisticsShipments.length > 0) {
     const first = pendingLogisticsShipments[0];
@@ -595,7 +617,7 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const pendingCustoms = (state.fulfillment?.customs ?? []).filter(c => c.status === 'draft' || c.status === 'submitted');
+  const pendingCustoms = canReadCustoms ? (state.fulfillment?.customs ?? []).filter(c => c.status === 'draft' || c.status === 'submitted') : [];
   if (pendingCustoms.length > 0) {
     const first = pendingCustoms[0];
     addFact(
@@ -607,14 +629,16 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const qcTasks = (state.fulfillment?.qcTasks ?? []).filter(t => t.state === 'pending' || t.state === 'working');
+  const qcTasks = canReadQc ? (state.fulfillment?.qcTasks ?? []).filter(t => t.state === 'pending' || t.state === 'working') : [];
   const qcTaskVersionIds = new Set(
     qcTasks.flatMap(t => (t.source.kind === 'version' && t.source.versionId ? [t.source.versionId] : [])),
   );
   const closedDevIds = new Set((state.devs ?? []).filter(d => Boolean(d.closure)).map(d => d.id));
-  const qcVersions = (state.versions ?? []).filter(
-    v => v.returnedAt && !v.qc && !v.qcDecision && !v.taskEnd && !v.archivedAt && !closedDevIds.has(v.devId) && !qcTaskVersionIds.has(v.id),
-  );
+  const qcVersions = (canReadQc || canReadProducts)
+    ? (state.versions ?? []).filter(
+        v => v.returnedAt && !v.qc && !v.qcDecision && !v.taskEnd && !v.archivedAt && !closedDevIds.has(v.devId) && !qcTaskVersionIds.has(v.id),
+      )
+    : [];
   const qcPending = qcTasks.length + qcVersions.length;
   if (qcPending > 0) {
     const firstTask = qcTasks[0];
@@ -631,7 +655,7 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const openClaims = (state.platform?.claims ?? []).filter(c => c.state !== 'Closed' && c.state !== 'Cancelled');
+  const openClaims = canReadAftersales ? (state.platform?.claims ?? []).filter(c => c.state !== 'Closed' && c.state !== 'Cancelled') : [];
   if (openClaims.length > 0) {
     const first = openClaims[0];
     addFact(
@@ -643,7 +667,7 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const highRisks = (state.platform?.risks ?? []).filter(r => r.state !== 'Resolved' && (r.level === 'warning' || r.level === 'critical'));
+  const highRisks = canReadRisk ? (state.platform?.risks ?? []).filter(r => r.state !== 'Resolved' && (r.level === 'warning' || r.level === 'critical')) : [];
   if (highRisks.length > 0) {
     const first = highRisks[0];
     addFact(
@@ -655,7 +679,7 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const openInvoices = (state.invoices ?? []).filter(inv => isRecognizedMistInvoice(inv) && typeof inv.open === 'number' && inv.open > 0);
+  const openInvoices = canReadInvoices ? (state.invoices ?? []).filter(inv => isRecognizedMistInvoice(inv) && typeof inv.open === 'number' && inv.open > 0) : [];
   const overdueInvoices = openInvoices.filter(inv => {
     const d = safeDay(inv.due);
     return d && d < today;
@@ -670,7 +694,7 @@ export function buildDailyBriefFacts(
       { view: 'payment-vouchers', id: first.id },
     );
   }
-  const unmatchedReceipts = (state.receipts ?? []).filter(r => typeof r.remaining === 'number' && Number.isFinite(r.remaining) && r.remaining > 0);
+  const unmatchedReceipts = canReadInvoices ? (state.receipts ?? []).filter(r => typeof r.remaining === 'number' && Number.isFinite(r.remaining) && r.remaining > 0) : [];
   const canReadReceiptAmount =
     (hasScope(actor, 'invoices:read') && (hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write') || hasScope(actor, 'invoices:reconcile')))
     || hasScope(actor, 'reports:admin');
@@ -694,7 +718,7 @@ export function buildDailyBriefFacts(
       { view: 'payment-vouchers' },
     );
   }
-  const pendingExportRebates = (state.exportRebate?.claims ?? []).filter(c => c.state === 'filed' || c.state === 'approved');
+  const pendingExportRebates = canReadTax ? (state.exportRebate?.claims ?? []).filter(c => c.state === 'filed' || c.state === 'approved') : [];
   if (pendingExportRebates.length > 0) {
     const first = pendingExportRebates[0];
     addFact(
@@ -706,7 +730,7 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const expiringQuotes = (state.market?.quotations ?? []).filter(q => {
+  const expiringQuotes = readableQuotations.filter(q => {
     if (q.status !== 'Sent') return false;
     const d = safeDay(q.validUntil);
     return d && d <= quoteSoonLimit;
@@ -723,7 +747,14 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const unreadEmails = (state.email?.messages ?? []).filter(m => m.folder === 'inbox' && !m.read && m.example !== true);
+  const emailAccountById = new Map((state.email?.accounts ?? []).map(a => [a.id, a]));
+  const unreadEmails = canReadEmails
+    ? (state.email?.messages ?? []).filter(m => {
+        if (m.folder !== 'inbox' || m.read || m.example === true) return false;
+        const acc = m.accountId ? emailAccountById.get(m.accountId) : undefined;
+        return !acc || emailAccountAccessible(acc, actor.userId);
+      })
+    : [];
   if (unreadEmails.length > 0) {
     const first = unreadEmails[0];
     addFact(
@@ -743,7 +774,7 @@ export function buildDailyBriefFacts(
     const duty = t.permission && !t.permission.endsWith(':read') ? t.permission : undefined;
     if (duty && hasScope(actor, duty as any)) return true;
     if (assignees.length > 0) return false;
-    if (t.permission) return hasScope(actor, t.permission as any);
+    if (t.permission) return Boolean(duty && hasScope(actor, duty as any));
     return true;
   };
   const openTasks = (state.tasks ?? []).filter(t => !t.done && isTaskRelevantToActor(t));
@@ -762,8 +793,8 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const activeDevs = (state.devs ?? []).filter(d => d.stage < 4 && !d.closure);
-  const activeOrders = (state.orders ?? []).filter(o => !isTerminatedOrder(o));
+  const activeDevs = canReadProducts ? (state.devs ?? []).filter(d => d.stage < 4 && !d.closure) : [];
+  const activeOrders = readableOrders.filter(o => !isTerminatedOrder(o));
   if (activeDevs.length > 0) {
     const first = activeDevs[0];
     addFact(

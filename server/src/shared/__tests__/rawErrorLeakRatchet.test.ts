@@ -42,7 +42,6 @@ const RAW_MESSAGE_LEAK_BASELINE: Record<string, number> = {
   'src/orders/orderLifecycleService.ts': 2,
 
   'src/dictionaries/dataDictionaryService.ts': 1,
-  'src/lib/asyncHandler.ts': 1,
   // 2026-11-06: orderChangeRequestService direct-cancel no longer forwards a storage error's own message (0).
   'src/shared/errorCodes.ts': 2,
   'src/ai/codexSubscription.ts': 1,
@@ -122,7 +121,6 @@ const TRUTH_FILE_SITE_LEAKS: Record<string, number> = {
   //   ⚠️ 但它也**不是给业务员看的话**（英文 + 枚举合法态，属 B42 文案质量族）—— 挪表不等于修好，已另记待办。
   //   另：本文件真正的原文直发风险在 `toError()` 的 `String(e?.message ?? e)`（未预期异常原文进响应体），
   //   它不匹配 LEAK_RE 的 `message: X.message` 形状 ⇒ **本表盖不住它**，按 D49 另立 §9 待办而不是改判据把它算成"已收敛"。
-  'src/lib/asyncHandler.ts': 1,
   'src/auth/authorizationSnapshotGuard.ts': 1,
   'src/hr/route.ts': 4,
 };
@@ -250,7 +248,7 @@ it('★ 未接真源的那一半（B22 欠债本体）只许减不许增，且�
     const stale = Object.entries(TRUTH_FILE_SITE_LEAKS).filter(([f, n]) => (actual[f] ?? 0) < n)
       .map(([f, n]) => `${f}: 基线 ${n} → 实际 ${actual[f] ?? 0}`);
     expect(stale, `已经核准/改接了就同步删掉那一行（留着会把下一次回潮算成正常）：${JSON.stringify(stale)}`).toEqual([]);
-    expect(Object.values(actual).reduce((a, b) => a + b, 0), '候选清单总数').toBe(20); // 2026-12-28 admin/route.ts 收口 RoleWriteRejectedError(5→4)，总量 21→20。
+    expect(Object.values(actual).reduce((a, b) => a + b, 0), '候选清单总数').toBe(19); // 2026-12-30 asyncHandler.ts 清零(1→0)且 auth/platform/route.ts 保持 7/3，总量 20→19。
     // 阳性对照：**同一个文件里**既有收敛完成态又有原始取用时，本判据必须只放过前者、仍数到后者
     expect(countLeaksIn([
       "import { safeRouteError } from '../shared/routeError';",
@@ -274,8 +272,8 @@ it('★ 未接真源的那一半（B22 欠债本体）只许减不许增，且�
   it('★ 基线自身不是空表（空表 = 恒绿 = 没守卫）', () => {
     const total = Object.values(RAW_MESSAGE_LEAK_BASELINE).reduce((a, b) => a + b, 0);
     const unfiltered = Object.values(UNFILTERED_LEAK_BASELINE).reduce((a, b) => a + b, 0);
-    expect(total).toBe(27); // 2026-12-28 admin/route.ts 收口 RoleWriteRejectedError(5→4)，总量 28→27。
-    expect(Object.keys(RAW_MESSAGE_LEAK_BASELINE).length).toBe(11); // 2026-11-09 五个旧服务文件删除（原 16）。
+    expect(total).toBe(26); // 2026-12-30 asyncHandler.ts 清零(1→0)，总量 27→26。
+    expect(Object.keys(RAW_MESSAGE_LEAK_BASELINE).length).toBe(10); // 2026-12-30 asyncHandler.ts 退出基线（原 11）。
     // 114 / 38：2026-09-22 v2.73 清掉 `systemConfigRoute` 的 3 处后同步（那批只同步了根侧那把尺，server 侧这三份基线漏改 ⇒ server 全量当场红）。
 // 105 / 39：2026-09-21 G-4 起 原口径 ↓ `invoiceMutationService` 因 import 真源而被分类到另一侧
     //   ⇒ **未接真源侧少 1 处、已接真源侧多 1 处，总量表 117 一处未动**。

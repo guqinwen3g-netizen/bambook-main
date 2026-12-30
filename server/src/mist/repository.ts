@@ -3885,6 +3885,11 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     || command.type === 'email.extraction.review'
     || command.type === 'email.followUp'
     || command.type === 'email.link'
+    || command.type === 'email.unlink'
+    || command.type === 'email.flag'
+    || command.type === 'email.move'
+    || command.type === 'email.state.retry'
+    || command.type === 'email.bulk'
     || command.type === 'email.purge'
   ) {
     const keys: string[][] = [];
@@ -3923,8 +3928,48 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
       }
       return keys;
     }
+    if (command.type === 'email.bulk') {
+      const ids = Array.isArray(p.ids) ? p.ids.filter((x: unknown): x is string => typeof x === 'string' && Boolean(x)) : [];
+      for (const mid of ids) {
+        if (p.action === 'move') keys.push(['k:email', 'k:messages', 'i:' + mid, 'k:folder']);
+        else if (p.action === 'link') keys.push(['k:email', 'k:messages', 'i:' + mid, 'k:links']);
+        else if (p.action === 'star' || p.action === 'unstar' || p.flag === 'starred') keys.push(['k:email', 'k:messages', 'i:' + mid, 'k:starred']);
+        else if (p.action === 'read' || p.action === 'unread' || p.flag === 'read') keys.push(['k:email', 'k:messages', 'i:' + mid, 'k:read']);
+        const msg = (state.email?.messages || []).find(m => m.id === mid);
+        if (msg?.accountId) {
+          keys.push(
+            ['k:email', 'k:accounts', 'i:' + msg.accountId, 'k:ownerId'],
+            ['k:email', 'k:accounts', 'i:' + msg.accountId, 'k:memberIds'],
+          );
+        }
+      }
+      if (p.action === 'link') pushEmailLinkKeys(p.link);
+      return keys;
+    }
     const msgId = typeof p.id === 'string' ? p.id : '';
     const msg = msgId ? (state.email?.messages || []).find(m => m.id === msgId) : undefined;
+    if (
+      command.type === 'email.flag'
+      || command.type === 'email.move'
+      || command.type === 'email.unlink'
+      || command.type === 'email.state.retry'
+    ) {
+      if (msgId) {
+        if (command.type === 'email.move') keys.push(['k:email', 'k:messages', 'i:' + msgId, 'k:folder']);
+        else if (command.type === 'email.unlink') keys.push(['k:email', 'k:messages', 'i:' + msgId, 'k:links']);
+        else if (command.type === 'email.flag') {
+          keys.push(['k:email', 'k:messages', 'i:' + msgId, p.flag === 'starred' ? 'k:starred' : 'k:read']);
+        }
+      }
+      if (msg?.accountId) {
+        keys.push(
+          ['k:email', 'k:accounts', 'i:' + msg.accountId, 'k:ownerId'],
+          ['k:email', 'k:accounts', 'i:' + msg.accountId, 'k:memberIds'],
+        );
+      }
+      if (command.type === 'email.unlink') pushEmailLinkKeys(p.link);
+      return keys;
+    }
     if (msgId) keys.push(['k:email', 'k:messages', 'i:' + msgId]);
     if (msg?.accountId) keys.push(['k:email', 'k:accounts', 'i:' + msg.accountId]);
     if (command.type === 'email.submitExtraction' || command.type === 'email.link') pushEmailLinkKeys(p.link);
@@ -4636,6 +4681,46 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
       ['k:payables', 'k:payments'],
       ['k:invoices'],
     ];
+  }
+  if (command.type === 'team.nudge') {
+    const keys: string[][] = [['k:tasks']];
+    const kind = typeof p.kind === 'string' ? p.kind : '';
+    const tid = typeof p.targetId === 'string' && p.targetId ? p.targetId : (typeof p.id === 'string' && p.id ? p.id : '');
+    const target = p.target && typeof p.target === 'object' && !Array.isArray(p.target) ? (p.target as { view?: unknown; id?: unknown }) : null;
+    const view = typeof target?.view === 'string' ? target.view : kind;
+    const refId = typeof target?.id === 'string' && target.id ? target.id : tid;
+    if (refId) {
+      if (view === 'orders' || view === 'orders/detail' || view === 'order') keys.push(['k:orders', 'i:' + refId]);
+      else if (view === 'development' || view === 'development/detail') keys.push(['k:devs', 'i:' + refId]);
+      else if (view === 'crm' || view === 'customer') keys.push(['k:customers', 'i:' + refId]);
+      else if (view === 'quotations' || view === 'quotation') keys.push(['k:market', 'k:quotations', 'i:' + refId]);
+      else if (view === 'invoices' || view === 'payment-vouchers' || view === 'invoice') keys.push(['k:invoices', 'i:' + refId]);
+      else if (view === 'shipments' || view === 'shipment') keys.push(['k:fulfillment', 'k:shipments', 'i:' + refId]);
+      else if (view === 'procurement' || view === 'purchase') keys.push(['k:fulfillment', 'k:purchases', 'i:' + refId]);
+    }
+    return keys;
+  }
+  if (command.type === 'platform.employee.save') {
+    return [['k:platform', 'k:employees']];
+  }
+  if (command.type === 'platform.assistant.saveDraft') {
+    const keys: string[][] = [];
+    const did = typeof p.id === 'string' && p.id ? p.id : '';
+    if (did) keys.push(['k:platform', 'k:assistantDrafts', 'i:' + did]);
+    if (typeof p.orderId === 'string' && p.orderId) keys.push(['k:orders', 'i:' + p.orderId]);
+    return keys;
+  }
+  if (command.type === 'report.schedule.stop') {
+    const sid = typeof p.id === 'string' && p.id ? p.id : '';
+    return sid ? [['k:reportSchedules', 'i:' + sid]] : [['k:reportSchedules']];
+  }
+  if (command.type === 'task.save' || command.type === 'task.complete') {
+    const tid = typeof p.id === 'string' && p.id ? p.id : '';
+    return tid ? [['k:tasks', 'i:' + tid]] : (command.type === 'task.complete' ? [['k:tasks']] : []);
+  }
+  if (command.type === 'calendar.save' || command.type === 'calendar.delete') {
+    const cid = typeof p.id === 'string' && p.id ? p.id : '';
+    return cid ? [['k:calendar', 'i:' + cid]] : (command.type === 'calendar.delete' ? [['k:calendar']] : []);
   }
   return [];
 }

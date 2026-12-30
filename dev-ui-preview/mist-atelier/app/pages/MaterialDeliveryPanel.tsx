@@ -7,6 +7,7 @@ import { useOptionalMistSession } from '../runtime/auth';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { field, text,RecordFiles } from './modules/fulfillmentKit';
 import { RecordDisclosure, shortWhen } from './modules/pageKit';
+import { isRevisionConflictError } from './modules/useRevisionLock';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -25,6 +26,8 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
   const scopeKey = `${workspace.workspace?.id ?? ''}\0${session?.sessionKey ?? session?.user?.id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const workspaceRef = React.useRef(workspace);
+  workspaceRef.current = workspace;
   const workspaceRunRef = React.useRef(workspace.run);
   const mountedRef = React.useRef(true);
   const activeScopeRef = React.useRef(scopeKey);
@@ -51,7 +54,11 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
     }
   }, [scopeKey, renderedRevision, workspace.run]);
   const computeLiveRevision = () => {
-    const fromWorkspace = renderedRevisionRef.current;
+    const fromGetter = validRevision(workspaceRef.current.getLiveRevision?.());
+    const fromProp = renderedRevisionRef.current;
+    const fromWorkspace = fromGetter !== undefined && fromProp !== undefined
+      ? Math.max(fromGetter, fromProp)
+      : (fromGetter ?? fromProp);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
       ? Math.max(fromWorkspace, fromReceipt)
@@ -119,7 +126,7 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
       const status = row.outstanding === '0' ? '已退回' : row.pending !== '0' ? row.accepted !== '0' || row.rejected !== '0' ? '部分点收' : '待接收' : row.rejected !== '0' ? row.accepted !== '0' ? '部分接收' : '已拒收' : '已接收';
       const partial = row.kind === 'direct' || row.returned === '0' || !!row.delivery.receivingChecks?.length;
       const receive = () => {
-        const openedRevision = computeLiveRevision();
+        let openedRevision = computeLiveRevision();
         const capturedScope = activeScopeRef.current;
         const capturedEpoch = scopeEpochRef.current;
         const expectedReceivingRevision = row.delivery.receivingChecks?.length || 0;
@@ -127,14 +134,22 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
           if (!mountedRef.current || scopeEpochRef.current !== capturedEpoch || activeScopeRef.current !== capturedScope) {
             return Promise.reject(new Error('工作区已切换，请重新打开后核对'));
           }
-          const call = openedRevision !== undefined
-            ? workspaceRunRef.current(command, { expectedRevision: openedRevision })
+          const usedRevision = openedRevision;
+          const call = usedRevision !== undefined
+            ? workspaceRunRef.current(command, { expectedRevision: usedRevision })
             : workspaceRunRef.current(command);
           return Promise.resolve(call).then(receipt => {
             if (mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope) {
-              noteReceiptRevision(receipt, openedRevision);
+              noteReceiptRevision(receipt, usedRevision);
             }
             return receipt;
+          }).catch(err => {
+            if (mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope && isRevisionConflictError(err)) {
+              consumedRevisionRef.current = undefined;
+              const refreshed = computeLiveRevision();
+              if (refreshed !== undefined) openedRevision = refreshed;
+            }
+            throw err;
           });
         };
         activeRowKeyRef.current = `${row.kind}:${row.id}`;

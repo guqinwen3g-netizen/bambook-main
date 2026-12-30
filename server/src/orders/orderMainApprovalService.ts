@@ -73,6 +73,9 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
   }
 
   async function submit(orderId: string, requesterId: string, trustedActor?: TokenPayload | null) {
+    if (typeof orderId !== 'string' || !orderId.trim() || typeof requesterId !== 'string' || !requesterId.trim()) {
+      throw new OrderMainApprovalError('VALIDATION_FAILED', 400, '订单与提交人标识不能为空。');
+    }
     if (trustedActor && trustedActor.userId !== requesterId) throw new OrderMainApprovalError('FORBIDDEN', 403, '提交主体与当前账号不一致。');
     try { return await prisma.$transaction(async (tx: any) => {
       const { actor: submitActor } = await authorizeOrderLineWrite(tx, orderId, trustedActor ?? { userId: requesterId } as TokenPayload, 'update');
@@ -203,6 +206,12 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
 
   async function decide(input: { approvalId: string; actorId: string; decision: 'approved' | 'rejected'; note?: string;
     rejectionReason?: string; requestedChanges?: string; reviewContentVersion?: string; trustedActor?: TokenPayload | null }) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+      || typeof input.approvalId !== 'string' || !input.approvalId.trim()
+      || typeof input.actorId !== 'string' || !input.actorId.trim()
+      || (input.decision !== 'approved' && input.decision !== 'rejected')) {
+      throw new OrderMainApprovalError('VALIDATION_FAILED', 400, '审批参数或决议类型无效。');
+    }
     if (input.trustedActor && input.trustedActor.userId !== input.actorId) throw new OrderMainApprovalError('FORBIDDEN', 403, '审批主体与当前账号不一致。');
     const prior = input.trustedActor ?? { userId: input.actorId } as TokenPayload;
     await currentOrderLineWriteActor(prisma, prior, 'update');
@@ -269,7 +278,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       } });
       if (changed.count !== 1) throw new OrderMainApprovalError('APPROVAL_ALREADY_DECIDED', 409, '该主单审批已由其他审批人处理。');
       if (input.decision === 'approved') {
-        const updated = await tx.order.updateMany({ where: { id: order.id, status: 'Pending' }, data: { status: 'Confirmed', updatedAt: BigInt(Date.now()) } });
+        const updated = await tx.order.updateMany({ where: { id: order.id, status: 'Pending', deletedAt: null }, data: { status: 'Confirmed', updatedAt: BigInt(Date.now()) } });
         if (updated.count !== 1) throw new OrderMainApprovalError('ORDER_NOT_DRAFT', 409, '订单状态已变化，批准未能生效。');
         const transitionId = `OST_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
         await tx.orderStatusTransition.create({ data: { id: transitionId, orderId: order.id, fromStatus: 'Pending', toStatus: 'Confirmed',
@@ -318,6 +327,11 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
   }
 
   async function withdraw(input: { approvalId: string; actor: TokenPayload; requestKey: string; reviewContentVersion: string; reason: string }) {
+    if (!input || typeof input !== 'object' || Array.isArray(input)
+      || typeof input.approvalId !== 'string' || !input.approvalId.trim()
+      || typeof input.actor?.userId !== 'string' || !input.actor.userId.trim()) {
+      throw new OrderMainApprovalError('VALIDATION_FAILED', 400, '撤回审批参数无效。');
+    }
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (!reason || reason.length > 4000 || typeof input.requestKey !== 'string' || !input.requestKey.trim() || input.requestKey.length > 128
       || !/^[a-f0-9]{64}$/.test(input.reviewContentVersion)) throw new OrderMainApprovalError('VALIDATION_FAILED', 400, '撤回须填写原因、稳定请求键和准确审批版本。');

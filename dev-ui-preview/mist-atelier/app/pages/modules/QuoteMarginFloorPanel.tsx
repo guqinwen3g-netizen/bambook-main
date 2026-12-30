@@ -9,6 +9,7 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { isRevisionConflictError } from './useRevisionLock';
 import { useUnsavedGuard } from './useUnsavedGuard';
 
 const FAMILIES: MarginFloorFamily[] = ['garment', 'fabric'];
@@ -55,6 +56,14 @@ export function QuoteMarginFloorPanel() {
   const mountedRef = React.useRef(true);
   const lockRef = React.useRef<symbol | null>(null);
   const opEpochRef = React.useRef(0);
+  const wRef = React.useRef(w);
+  wRef.current = w;
+
+  const readLiveRevision = (): number | undefined => {
+    const g = validRevision(wRef.current.getLiveRevision?.());
+    const p = renderedRevisionRef.current;
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
 
   const resolveRevision = (liveInput: number | undefined): number | undefined => {
     const live = validRevision(liveInput);
@@ -101,7 +110,9 @@ export function QuoteMarginFloorPanel() {
       consumedRevisionRef.current = undefined;
     }
     if (dirty && !wasDirtyRef.current) {
-      lockedRevisionRef.current = resolveRevision(renderedRevision);
+      const liveNow = validRevision(wRef.current.getLiveRevision?.());
+      const base = liveNow !== undefined && renderedRevision !== undefined ? Math.max(liveNow, renderedRevision) : (liveNow ?? renderedRevision);
+      lockedRevisionRef.current = resolveRevision(base);
     } else if (!dirty && wasDirtyRef.current) {
       lockedRevisionRef.current = undefined;
     }
@@ -153,7 +164,7 @@ export function QuoteMarginFloorPanel() {
     const boundScopeEpoch = scopeEpochRef.current;
     const opEpoch = ++opEpochRef.current;
     const submitted = input;
-    const expectedRevision = dirtyRef.current ? lockedRevisionRef.current : resolveRevision(renderedRevisionRef.current);
+    const expectedRevision = dirtyRef.current ? lockedRevisionRef.current : resolveRevision(readLiveRevision());
     lockRef.current = token;
     setBusy(true);
     setError('');
@@ -173,6 +184,11 @@ export function QuoteMarginFloorPanel() {
       setBaseline(nextInput);
     } catch (e) {
       if (!mountedRef.current || activeKeyRef.current !== bound || scopeEpochRef.current !== boundScopeEpoch || opEpochRef.current !== opEpoch) return;
+      if (isRevisionConflictError(e)) {
+        consumedRevisionRef.current = undefined;
+        const refreshed = resolveRevision(readLiveRevision());
+        if (refreshed !== undefined) lockedRevisionRef.current = refreshed;
+      }
       unsavedRestoreRef.current();
       setError(e instanceof Error ? e.message : '未能保存最低毛利率');
     } finally {

@@ -655,6 +655,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
               credentials: 'include',
             });
             if ([401, 403, 404].includes(res.status)) {
+              void res.body?.cancel?.().catch(() => {});
               streamDone = true;
               evictStreamed([taskId]);
               markSse('stopped');
@@ -665,6 +666,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
               return;
             }
             if (!res.ok || !res.body?.getReader || !res.headers?.get?.('content-type')?.includes('text/event-stream')) {
+              void res.body?.cancel?.().catch(() => {});
               markSse('degraded');
               continue;
             }
@@ -800,6 +802,9 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
                   processBlock(buf.slice(0, idx));
                   buf = buf.slice(idx + 2);
                   idx = buf.indexOf('\n\n');
+                }
+                if (buf.length > 1024 * 1024) {
+                  throw new Error('cowork sse buffer limit exceeded');
                 }
                 if (done) {
                   if (buf.trim()) processBlock(buf);

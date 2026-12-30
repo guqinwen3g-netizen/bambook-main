@@ -833,10 +833,10 @@ export function createAuthRouter(options: AuthRouterOptions) {
         }
         const user = await tx.userAccount.findUnique({ where: { id: userId }, select: { status: true, deletedAt: true, metadata: true } });
         if (!user || user.status !== 'active' || user.deletedAt != null) {
-          return { ok: false as const, status: 401, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' };
+          return { ok: false as const, status: 401, error: 'UNAUTHORIZED', copy: '账号已被停用或不可用，请联系管理员。' };
         }
         if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
-          return { ok: false as const, status: 401, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' };
+          return { ok: false as const, status: 401, error: 'SESSION_REVOKED', copy: '登录已失效，请重新登录。' };
         }
         const metadata = (user.metadata && typeof user.metadata === 'object' && !Array.isArray(user.metadata)) ? user.metadata as Record<string, unknown> : {};
         const at = new Date().toISOString();
@@ -848,7 +848,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
         : await applyLogoutAll(options.prisma);
       if (!txResult.ok) {
         clearSessionCookie(res);
-        return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.message });
+        return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.copy });
       }
       const { at } = txResult;
       invalidateAccountStatusCache(userId);

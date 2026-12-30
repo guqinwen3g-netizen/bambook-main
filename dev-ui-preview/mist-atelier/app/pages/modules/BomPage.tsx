@@ -5,6 +5,7 @@ import { Banner, Button, DataTable, Dialog, KeyValue, Mono } from '../../../../.
 import { isBomOrderTerminated, type PlatformBom, type PlatformBomLine, type PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
 import { View } from '../../../../../types';
 import { CostPage } from './CostPage';
+import { isOrderWritableInScope } from './PricingPage';
 import { useRouteDraft } from './useRouteDraft';
 import { downloadModuleCsv, ModuleEditorPage, ModuleWorkbench, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { sanitizeExportFilename } from '../../runtime/exportRequests';
@@ -130,6 +131,8 @@ function ReferenceCostPage() {
   const lock = React.useRef(false);
   const lockOwner = React.useRef<symbol | null>(null);
   const resetConfirmRef = React.useRef<() => void>(() => {});
+  const wRef = React.useRef(w);
+  wRef.current = w;
 
   React.useLayoutEffect(() => {
     mountedRef.current = true;
@@ -175,10 +178,16 @@ function ReferenceCostPage() {
     return candidate;
   };
 
+  const readLiveRevision = (): number | undefined => {
+    const g = validRevision(wRef.current.getLiveRevision?.());
+    const p = renderedRevisionRef.current;
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
+
   const captureRevision = () => ({
     scope: activeScopeRef.current,
     epoch: scopeEpochRef.current,
-    expectedRevision: resolveRevision(renderedRevisionRef.current),
+    expectedRevision: resolveRevision(readLiveRevision()),
   });
 
   const recordReceipt = (sentRevision: number | undefined, receipt: unknown, boundScope: string, boundEpoch: number) => {
@@ -227,7 +236,7 @@ function ReferenceCostPage() {
         const errObj = e as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
         if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
           consumedRevisionRef.current = undefined;
-          const liveNow = validRevision(w.getLiveRevision?.()) ?? validRevision(w.workspace?.revision);
+          const liveNow = resolveRevision(readLiveRevision());
           if (liveNow !== undefined) setConfirm(prev => (prev && prev.id === target.id ? { ...prev, expectedRevision: liveNow } : prev));
         }
         setError(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('操作失败'));
@@ -249,12 +258,49 @@ function ReferenceCostPage() {
     if (!result.result.id) throw Error(uiText('回执缺少准确参考记录，请核对原请求'));
     return result;
   };
+  const meId = w.session.user?.id || '';
+  const access = w.workspace?.access;
+  const isOrderInWriteScope = (o: { id: string; customerId?: string; ownerId?: string } | undefined) =>
+    isOrderWritableInScope(o, w.state, access, meId);
+  const isDevInWriteScope = (d: { id: string; customerId?: string; ownerId?: string } | undefined) => {
+    if (!w.state || !Array.isArray(access?.manageableCustomerIds)) return true;
+    if (!d) return false;
+    if (d.customerId && access.manageableCustomerIds.includes(d.customerId)) return true;
+    if (meId && d.ownerId === meId) return true;
+    const inTeamViews = (kind: string, id?: string) =>
+      Boolean(id && Object.values(access.teamViews ?? {}).some(refs => refs?.some(ref => ref.kind === kind && ref.id === id)));
+    if (inTeamViews('development', d.id)) return true;
+    const collabOpps = (w.state.crm?.opportunities ?? []).filter(
+      o => (Boolean(meId) && o.ownerId === meId) || inTeamViews('opportunity', o.id),
+    );
+    return collabOpps.some(o => o.devIds?.includes(d.id));
+  };
+  const isProductInWriteScope = (p: { id: string; customerId?: string; sourceDevId?: string } | undefined) => {
+    if (!w.state || !Array.isArray(access?.manageableCustomerIds)) return true;
+    if (!p) return false;
+    if (!p.customerId || access.manageableCustomerIds.includes(p.customerId)) return true;
+    if (p.sourceDevId) {
+      const dev = w.state.devs.find(d => d.id === p.sourceDevId);
+      if (dev && isDevInWriteScope(dev)) return true;
+    }
+    return false;
+  };
+  const isBomRowWritable = (row: PlatformBom) => {
+    if (!w.state || !Array.isArray(access?.manageableCustomerIds)) return true;
+    if (row.orderId) return isOrderInWriteScope(w.state.orders.find(o => o.id === row.orderId));
+    if (row.devId || row.versionId) {
+      const devId = row.devId || w.state.versions.find(v => v.id === row.versionId)?.devId;
+      return Boolean(devId && isDevInWriteScope(w.state.devs.find(d => d.id === devId)));
+    }
+    if (row.productId) return isProductInWriteScope(w.state.market.products.find(p => p.id === row.productId));
+    return true;
+  };
   const rows = (w.platform?.boms ?? []).filter(r => !w.route.customerId || w.state?.orders.some(o => o.id === r.orderId && o.customerId === w.route.customerId));
   const encodeAnchor = (kind: 'o' | 'p', a: string) => `${kind}:${encodeURIComponent(a)}`;
   const encodePairAnchor = (kind: 'l' | 'v', a: string, b: string) => `${kind}:${encodeURIComponent(a)}:${encodeURIComponent(b)}`;
   const anchorEntriesFor = (r?: PlatformBom) => [
     ...(w.state?.orders ?? [])
-      .filter(o => (!w.route.customerId || o.customerId === w.route.customerId) && (!isBomOrderTerminated(o) || o.id === r?.orderId))
+      .filter(o => (!w.route.customerId || o.customerId === w.route.customerId) && (!isBomOrderTerminated(o) || o.id === r?.orderId) && (isOrderInWriteScope(o) || o.id === r?.orderId))
       .flatMap(o => {
         const terminated = isBomOrderTerminated(o);
         const tag = terminated ? uiText(o.governance?.status === 'void' || o.state === '已作废' ? '（已作废）' : '（已取消）') : '';
@@ -266,9 +312,10 @@ function ReferenceCostPage() {
         ];
       }),
     ...(w.state?.market.products ?? [])
-      .filter(p => p.status !== 'archived' || p.id === r?.productId)
+      .filter(p => (p.status !== 'archived' || p.id === r?.productId) && (isProductInWriteScope(p) || p.id === r?.productId))
       .map(p => ({ value: encodeAnchor('p', p.id), label: `${uiText('产品')} ${p.sku} · ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}`, payload: { productId: p.id } })),
     ...(w.state?.versions ?? [])
+      .filter(v => isDevInWriteScope(w.state?.devs.find(d => d.id === v.devId)) || v.id === r?.versionId)
       .map(v => ({ value: encodePairAnchor('v', v.devId, v.id), label: `${uiText('开发')} ${w.state?.devs.find(d => d.id === v.devId)?.code || ''} · ${v.label}`, payload: { devId: v.devId, versionId: v.id } })),
   ];
   const anchorOf = (r?: PlatformBom) => {
@@ -283,10 +330,12 @@ function ReferenceCostPage() {
   const workbenchLocked = busy || w.saving || !!w.pending || !!w.pendingCreate || !w.state || w.loading;
   const canBomWrite = w.session.hasPermission('bom:write');
   const canBomAdmin = w.session.hasPermission('bom:admin');
+  const canReadBomCost = w.session.hasPermission('sensitive:cost') || w.session.hasPermission('bom:write') || w.session.hasPermission('bom:admin') || w.session.hasPermission('reports:admin');
+  const isRowCostMasked = (r?: PlatformBom) => Boolean(r && (r.costMasked || !canReadBomCost));
   const canBomWriteRef = React.useRef(canBomWrite);
   canBomWriteRef.current = canBomWrite;
   const openForm = (r?: PlatformBom) => {
-    if (workbenchLocked || !canBomWrite) return;
+    if (workbenchLocked || !canBomWrite || isRowCostMasked(r) || (r && !isBomRowWritable(r))) return;
     const snap = captureRevision();
     const entries = anchorEntriesFor(r);
     const anchorPayloadMap = new Map<string, { orderId?: string; lineId?: string; productId?: string; devId?: string; versionId?: string }>(entries.map(e => [e.value, e.payload]));
@@ -322,7 +371,7 @@ function ReferenceCostPage() {
           const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
           if ((((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') && isLockCurrent(snap.scope, snap.epoch)) {
             consumedRevisionRef.current = undefined;
-            const liveNow = validRevision(w.getLiveRevision?.()) ?? validRevision(w.workspace?.revision);
+            const liveNow = resolveRevision(readLiveRevision());
             if (liveNow !== undefined) snap.expectedRevision = liveNow;
           }
           throw err;
@@ -332,7 +381,6 @@ function ReferenceCostPage() {
   };
   React.useEffect(() => { if (!canBomWrite && !w.saving && !w.pending && !w.pendingCreate) setEditor(null); }, [canBomWrite, w.saving, w.pending, w.pendingCreate]);
   React.useEffect(() => { if (!canBomAdmin && !busy) setConfirm(null); }, [canBomAdmin, busy]);
-  const canReadBomCost = w.session.hasPermission('sensitive:cost') || w.session.hasPermission('bom:write') || w.session.hasPermission('bom:admin') || w.session.hasPermission('reports:admin');
   if (editor && (canBomWrite || w.saving || !!w.pending || !!w.pendingCreate)) return <ModuleEditorPage spec={editor} onClose={() => setEditor(null)} />;
   return <>
     <PlatformErrorNotice />
@@ -350,12 +398,12 @@ function ReferenceCostPage() {
         { key: 'state', header: '状态', render: r => platformStatus(r.state) },
       ]}
       rowActions={[
-        { label: '确认成本版本', sensitive: false, disabled: r => workbenchLocked || r.state !== 'Draft' || !canBomAdmin, run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Confirmed', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
-        { label: '归档', sensitive: false, disabled: r => workbenchLocked || r.state === 'Archived' || !canBomAdmin, run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Archived', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
+        { label: '确认成本版本', sensitive: false, disabled: r => workbenchLocked || r.state !== 'Draft' || !canBomAdmin || !isBomRowWritable(r), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Confirmed', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
+        { label: '归档', sensitive: false, disabled: r => workbenchLocked || r.state === 'Archived' || !canBomAdmin || !isBomRowWritable(r), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Archived', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
       ]}
       exportRows={(filtered = rows) => downloadModuleCsv(sanitizeExportFilename(`${uiText('参考成本')}.csv`, '参考成本.csv'), ['参考记录', '依据', '币种', '单位参考成本', '状态'].map(uiText), filtered.map(r => [r.code, r.description, r.currency, (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : r.total, uiText(platformLabel[r.state])]))}
       detail={r => <>
-        {r.state === 'Draft' && w.session.hasPermission('bom:write') && <div className="mist-row mist-module-actions"><Button icon={Edit3} disabled={workbenchLocked} data-ai-sensitive="false" onClick={() => openForm(r)}>{uiText("编辑")}</Button></div>}
+        {r.state === 'Draft' && w.session.hasPermission('bom:write') && !isRowCostMasked(r) && isBomRowWritable(r) && <div className="mist-row mist-module-actions"><Button icon={Edit3} disabled={workbenchLocked} data-ai-sensitive="false" onClick={() => openForm(r)}>{uiText("编辑")}</Button></div>}
         <p>{r.description}</p>
         <BomSourceAnchors row={r} />
         <DataTable ariaLabel={uiText("物料明细")} rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => <span>{l.description}</span> }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + uiUnit(l.unit) }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : platformMoney(l.unitCost, 4) }]} />

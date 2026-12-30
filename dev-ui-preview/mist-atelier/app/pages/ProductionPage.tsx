@@ -23,6 +23,7 @@ import { useMistSession } from '../runtime/auth';
 import { canOpenMistView } from '../routeAccess';
 import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { ModuleEditorPage, ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
+import { useRevisionLock } from './modules/useRevisionLock';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { PRODUCTION_HOLD_CATEGORIES, fulfillmentProductionColumn, fulfillmentProductionQcPassed, productionCompletionReversalBlocker, type FulfillmentQcTask, type FulfillmentSampleRole, type FulfillmentSizeQuantity } from '../../../../server/src/shared/mistFulfillment';
 import { isDomesticOrder } from '../../../../server/src/shared/mistDomesticTrade';
@@ -934,8 +935,10 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
   task: FulfillmentQcTask; state: MistState; workspaceId?: string; revision?: number; canBusiness: boolean; onClose: () => void; onOpenWorkbench?: () => void;
 }) {
   const session = useMistSession();
-  const { run, saving, pending, pendingCreate } = useMistWorkspace(), toast = useToast();
+  const { run, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), toast = useToast();
   const reviewSessionScope = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', workspaceId ?? '', task.id]);
+  const revLock = useRevisionLock(reviewSessionScope, validRevision(revision), undefined, getLiveRevision);
+  const snapRef = React.useRef(revLock.capture());
   const [confirmResult, setConfirmResult] = React.useState<'approved' | 'rejected'>('approved');
   const [confirmNote, setConfirmNote] = React.useState('');
   const [continueNote, setContinueNote] = React.useState('');
@@ -958,6 +961,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
     busyRef.current = false;
     setBusy(false);
     setPendingConfirm(null);
+    snapRef.current = revLock.capture();
     baseline.current = { workspaceId, taskId: task.id, fingerprint: qcDecisionFingerprint(task) };
     setConfirmResult('approved');
     setConfirmNote('');
@@ -977,12 +981,25 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
   }, [canBusiness, busy, unsaved.release]);
   const requestClose = () => { if (!lockedClose) unsaved.guard(onClose); };
   const requestOpenWorkbench = () => { if (!lockedClose && onOpenWorkbench) unsaved.guard(onOpenWorkbench); };
-  const runChecked = (command: Parameters<typeof run>[0]) => {
+  const runChecked = async (command: Parameters<typeof run>[0]) => {
     const current = state.fulfillment.qcTasks.find(row => row.id === task.id);
     if (!current || !workspaceId || baseline.current.workspaceId !== workspaceId || qcDecisionFingerprint(current) !== baseline.current.fingerprint) {
       throw new Error('QC资料已更新，请重新打开后核对');
     }
-    return revision !== undefined ? run(command, { expectedRevision: revision }) : run(command);
+    const snap = snapRef.current;
+    const hasRevisionTracking = validRevision(revision) !== undefined || validRevision(getLiveRevision?.()) !== undefined;
+    const usedRev = hasRevisionTracking ? snap.expectedRevision : undefined;
+    try {
+      const receipt = usedRev !== undefined ? await run(command, { expectedRevision: usedRev }) : await run(command);
+      if (hasRevisionTracking) {
+        revLock.recordReceipt(usedRev, receipt, snap.scope, snap.epoch);
+        snapRef.current = revLock.capture();
+      }
+      return receipt;
+    } catch (err) {
+      if (hasRevisionTracking) revLock.refreshOnConflict(snapRef.current, err);
+      throw err;
+    }
   };
   const submitConfirm = async () => {
     if (disabled || busyRef.current || !!pendingConfirm) return;

@@ -1251,7 +1251,11 @@ export function AssistantDrawer({
     if (!incoming.length || !onAttachFiles || busy) return;
     const currentDraft = draft.trim();
     const accepted = onAttachFiles(incoming, currentDraft || undefined);
-    if (accepted !== false) setDraft('');
+    if (accepted !== false) {
+      stopVoiceSession(true);
+      showVoiceNotice('');
+      setDraft('');
+    }
   };
 
   return (
@@ -1319,7 +1323,7 @@ export function AssistantDrawer({
           </div>
           <div className="mist-ai-float-tools">
             {onClear && !busy && messages.some(m => m.role === 'user') && (
-              <IconButton icon={Trash2} label="清空对话" size="sm" onClick={() => { showVoiceNotice(''); onClear(); }} />
+              <IconButton icon={Trash2} label="清空对话" size="sm" onClick={() => { stopVoiceSession(true); showVoiceNotice(''); onClear(); }} />
             )}
             {onOpenManual && (
               <IconButton icon={BookOpen} label="使用手册" size="sm" onClick={onOpenManual} />
@@ -1333,6 +1337,8 @@ export function AssistantDrawer({
                 disabled={expandDisabled}
                 onClick={() => {
                   if (expandDisabled) return;
+                  stopVoiceSession(true);
+                  showVoiceNotice('');
                   const currentDraft = draft.trim();
                   if (currentDraft) setDraft('');
                   onExpand(currentDraft || undefined);

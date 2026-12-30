@@ -11,6 +11,7 @@ import {useMistWorkspace} from '../runtime/workspace';
 import {useOptionalMistSession} from '../runtime/auth';
 import {useNav} from '../nav';
 import {useRouteScope} from './modules/useRouteDraft';
+import {isRevisionConflictError, validRevision} from './modules/useRevisionLock';
 import {useUnsavedGuard} from './modules/useUnsavedGuard';
 import {today,RecordFiles} from './modules/fulfillmentKit';
 import {CURRENCIES} from '../runtime/tradeOptions';
@@ -42,6 +43,8 @@ export function DevReferenceSamplesCard(props:Props){
 }
 function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditingChange}:Props){
  const w=useMistWorkspace(),session=useOptionalMistSession(),{route,go}=useNav(),scope=useRouteScope(),canRead=session?.hasPermission('products:read')===true,canWrite=canRead&&session?.hasPermission('products:write')===true&&access?.writableDevIds.includes(dev.id)===true,canDispatch=canWrite&&(!session||typeof session.hasPermission!=='function'||session.hasPermission('suppliers:read')===true);
+ const wRef=React.useRef(w);wRef.current=w;
+ const readLiveRevision=()=>{const g=validRevision(wRef.current.getLiveRevision?.()),p=validRevision(wRef.current.workspace?.revision);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);};
  const key=w.workspace?.id+':'+session?.user?.id+':'+session?.sessionKey+':'+dev.id+':'+(route.versionId||'')+':'+(route.section||''),keyRef=React.useRef(key);keyRef.current=key;
  const [mode,setMode]=React.useState<Mode|null>(null),[selected,setSelected]=React.useState(''),[form,setForm]=React.useState<Form>(blank),[basis,setBasis]=React.useState<{state:MistState;access:DevelopmentReferenceAccess;revision:number}|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');const count=React.useRef(0);
  const scopeEpochRef=React.useRef(0),prevKeyRef=React.useRef(key),inFlightEpochRef=React.useRef<number|null>(null);
@@ -68,12 +71,13 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
  React.useEffect(()=>{if(route.section?.startsWith('reference:')){const id=route.section.slice(10);if(entries.some(e=>e.referenceId===id))setSelected(id);const timer=setTimeout(()=>document.getElementById('mist-dev-references')?.scrollIntoView?.({block:'start'}),0);return()=>clearTimeout(timer);}},[route.section,entries.map(e=>e.referenceId).join('|')]);
  const loans=state.fulfillment.sampleMovements.filter(m=>m.kind==='lend'&&m.referenceTransfer?.devId===dev.id),groups=[...new Set(loans.map(m=>m.referenceTransfer!.dispatchId))].map(id=>({id,movements:loans.filter(m=>m.referenceTransfer!.dispatchId===id)}));
  const open=(next:Mode,e?:Entry,dispatchId?:string)=>{
-  if(!canWrite||(next==='dispatch'&&!canDispatch)||locked||!access||!Number.isSafeInteger(w.workspace?.revision)||(next==='add'||next==='dispatch')&&dev.closure)return;const f=blank(),r=refs.find(r=>r.id===e?.referenceId),s=r&&state.fulfillment.samples.find(s=>s.id===r.sampleId);
+  const liveRev=readLiveRevision();
+  if(!canWrite||(next==='dispatch'&&!canDispatch)||locked||!access||liveRev===undefined||(next==='add'||next==='dispatch')&&dev.closure)return;const f=blank(),r=refs.find(r=>r.id===e?.referenceId),s=r&&state.fulfillment.samples.find(s=>s.id===r.sampleId);
   if(next==='add'&&r&&s){f.sampleId=s.id;f.purpose=r.purpose;f.fileIds=r.snapshots.at(-1)!.facts.fileIds.filter(id=>s.fileIds.includes(id)&&state.files.some(x=>x.id===id));}
   if(next==='remove'){if(!e?.canRemove)return;f.sampleId=e.referenceId;}
   if(next==='dispatch'){if(!e?.canDispatch||!s||s.available<=0)return;const positions=fulfillmentPositions(s);f.items=[{key:++count.current,id:e.referenceId,quantity:'',location:positions.length===1?positions[0].location:'__choose__'}];}
   if(next==='return'){f.dispatchId=dispatchId||'';f.items=loans.filter(m=>m.referenceTransfer!.dispatchId===dispatchId&&developmentReferenceLoanRemaining(state,m)>0&&entries.some(e=>e.referenceId===m.referenceTransfer!.referenceId&&e.canReturn)).map(m=>({key:++count.current,id:m.id,quantity:'',location:''}));if(!f.items.length)return;}
-  setBasis({state:checkedState(state),access:structuredClone(access),revision:w.workspace!.revision});setFailure('');setForm(f);setInitialSnapshot(referenceDraftSnapshot(next,f));unsavedRestoreRef.current();setMode(next);
+  setBasis({state:checkedState(state),access:structuredClone(access),revision:liveRev});setFailure('');setForm(f);setInitialSnapshot(referenceDraftSnapshot(next,f));unsavedRestoreRef.current();setMode(next);
  };
  const closeDialog=()=>{if(dirtyRef.current)unsavedReleaseRef.current();setInitialSnapshot(null);setMode(null);setFailure('');};
  const requestClose=()=>{if(busy||inFlightEpochRef.current===scopeEpochRef.current)return;unsaved.guard(closeDialog);};
@@ -89,7 +93,7 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
    if((mode==='dispatch'||mode==='return')&&form.items.some(i=>i.quantity.trim()&&(!Number.isFinite(Number(i.quantity))||Number(i.quantity)<=0))){setFailure('请填写正数数量');return;}
    if(mode==='dispatch'&&!form.amount.trim()){setFailure('请填写我方邮费');return;}const r=developmentReferenceProposalDetails(command,state,access);if(!r||r.reason){setFailure(r?.reason||'资料无法完整核对');return;}}
   const bound=key,boundEpoch=scopeEpochRef.current,boundScope=scope;inFlightEpochRef.current=boundEpoch;setBusy(true);try{const result=recover?await w.recover():await w.run(command,{expectedRevision:basis.revision});if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){if(!result){setFailure('原操作结果尚待核对');return;}if(result.result.referenceId)setSelected(String(result.result.referenceId));if(dirtyRef.current)unsavedReleaseRef.current();setInitialSnapshot(null);setMode(null);}}
-  catch(e){if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){const message=e instanceof Error?e.message:String(e);setFailure(message);w.dismissError?.(message);}}finally{if(inFlightEpochRef.current===boundEpoch)inFlightEpochRef.current=null;if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent())setBusy(false);}
+  catch(e){if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){if(isRevisionConflictError(e)){const refreshed=readLiveRevision();if(refreshed!==undefined)setBasis(cur=>cur?{...cur,revision:refreshed}:cur);}const message=e instanceof Error?e.message:String(e);setFailure(message);w.dismissError?.(message);}}finally{if(inFlightEpochRef.current===boundEpoch)inFlightEpochRef.current=null;if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent())setBusy(false);}
  };
  const update=(patch:Partial<Form>)=>setForm(f=>({...f,...patch})),item=(key:number,patch:Partial<Item>)=>setForm(f=>({...f,items:f.items.map(i=>i.key===key?{...i,...patch}:i)}));
  const columns:Column<Entry>[]=[{key:'sample',header:uiText('原实物'),width:'2fr',render:e=>{const r=refs.find(r=>r.id===e.referenceId),s=r&&state.fulfillment.samples.find(s=>s.id===r.sampleId);return s?<><Mono preserve>{s.code}</Mono> · {s.name}</>:uiText('来源不可读');}},{key:'purpose',header:uiText('参考用途'),width:'2fr',hideOnMobile:true,preserveCell:true,render:e=>refs.find(r=>r.id===e.referenceId)?.purpose||'—'},{key:'state',header:uiText('状态'),width:'110px',render:e=><Pill tone={e.withdrawn?'neutral':!e.readable?'warn':'accent'}>{uiText(e.withdrawn?'已撤回':e.readable?'引用中':'来源不可读')}</Pill>}];

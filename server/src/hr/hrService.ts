@@ -1519,7 +1519,7 @@ export function createHrService(prisma: PrismaClient) {
       if (typeof tx.trainingCourse?.updateMany === 'function') {
         const cas = await tx.trainingCourse.updateMany({ where: { id, deletedAt: null }, data: updateData });
         if (cas.count !== 1) throw new HrError('COURSE_NOT_FOUND', `课程 ${id} 不存在`);
-        updated = (await tx.trainingCourse.findUnique({ where: { id } })) ?? { ...locked, ...updateData };
+        updated = (typeof tx.trainingCourse?.findUnique === 'function' ? await tx.trainingCourse.findUnique({ where: { id } }) : null) ?? { ...locked, ...updateData };
       } else {
         updated = await tx.trainingCourse.update({ where: { id }, data: updateData });
       }
@@ -1630,7 +1630,7 @@ export function createHrService(prisma: PrismaClient) {
           data: updateData,
         });
         if (cas.count !== 1) throw new HrError('INVALID_TRANSITION', '报名状态已并发变更，请刷新后重试');
-        updated = (await tx.trainingEnrollment.findUnique({ where: { id: enrollmentId } })) ?? { ...latestEnrollment, ...updateData };
+        updated = (typeof tx.trainingEnrollment?.findUnique === 'function' ? await tx.trainingEnrollment.findUnique({ where: { id: enrollmentId } }) : null) ?? { ...latestEnrollment, ...updateData };
       } else {
         updated = await tx.trainingEnrollment.update({ where: { id: enrollmentId }, data: updateData });
       }

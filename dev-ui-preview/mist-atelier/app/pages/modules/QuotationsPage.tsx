@@ -859,7 +859,7 @@ export function QuotationConvertDialog({
   );
 }
 
-function isQuotationWriteOutOfScope(
+export function isQuotationWriteOutOfScope(
   q: MarketQuotation,
   state: MistState,
   access: { manageableCustomerIds?: string[]; teamViews?: Record<string, Array<{ kind: string; id: string }>> } | null | undefined,

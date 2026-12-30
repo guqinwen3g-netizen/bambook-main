@@ -1,4 +1,5 @@
 import {useEditorStepFocus} from '../../runtime/editorFocus';
+import { isQuotationWriteOutOfScope } from './QuotationsPage';
 import {useStableKeys} from './useStableKeys';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** Quote-entry professional costing; internal, manual and auditable, not AI prediction. */
@@ -405,7 +406,10 @@ export function QuotationCostingPage() {
   };
   const [uploading, setUploading] = React.useState(false);
   const canWriteQuotation = session.hasPermission("quotations:write");
-  const can = canWriteQuotation && canReadCostPerm,
+  const outOfScope = Boolean(
+    q && w.state && isQuotationWriteOutOfScope(q, w.state, w.workspace?.access, session.user?.id || ""),
+  );
+  const can = canWriteQuotation && canReadCostPerm && !outOfScope,
     frozen =
       q?.status !== "Draft" ||
       q?.approval?.status === "pending" ||
@@ -859,7 +863,7 @@ export function QuotationCostingPage() {
         >{uiText("核对原请求，不重新保存或写入报价。")}</Banner>
       )}
       {(!can || frozen) && (
-        <Banner variant="status" title={uiText(can ? "本版本只读" : !canWriteQuotation ? "没有报价写权限" : "没有报价成本查看权限")}>{uiText("审批中、已发送或已转单的报价不能改核算；需要改价时从报价主线建立适用新版本。")}</Banner>
+        <Banner variant="status" title={uiText(can ? "本版本只读" : !canWriteQuotation ? "没有报价写权限" : !canReadCostPerm ? "没有报价成本查看权限" : "只读查看")}>{uiText("审批中、已发送或已转单的报价不能改核算；需要改价时从报价主线建立适用新版本。")}</Banner>
       )}
       {isEditing ? (
         <div ref={stepRef} className="mist-wizard" role="group" aria-label={(locale === 'en-US' ? `Step ${step + 1}` : `第 ${step + 1} 步`)+' · '+uiText(['成本来源与拆解','本次报价策略','核对并冻结'][step])} tabIndex={-1}>

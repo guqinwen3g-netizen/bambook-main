@@ -4,6 +4,7 @@ import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
+import { resolveAuditActorId } from '../audit/routeAudit';
 
 export class CompanyAccountError extends Error {
   constructor(message: string, public statusCode: number, public code: string) { super(message); }
@@ -55,17 +56,28 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
     }
     const status = input.enabled ? 'active' : 'suspended';
     if (member.status === status) return false;
-    if (!input.enabled) {
-      // 锁内复核非平台发起人仍为本公司在用成员，防止两位总经理并发互停导致双双被停用。
-      if (!input.isPlatformCompany && typeof tx.companyMember?.findUnique === 'function') {
-        const actorMember = await tx.companyMember.findUnique({
-          where: { companyId_userId: { companyId: input.companyId, userId: input.actorId } },
-          include: { user: true },
+    if (input.isPlatformCompany) {
+      if (typeof tx.userAccount?.findUnique === 'function') {
+        const platformActor = await tx.userAccount.findUnique({
+          where: { id: input.actorId },
+          select: { status: true, deletedAt: true, platformRole: true },
         });
-        if (!actorMember || actorMember.status !== 'active' || (actorMember.user && (actorMember.user.status !== 'active' || actorMember.user.deletedAt !== null))) {
-          throw new CompanyAccountError('当前账号已无权操作该公司成员。', 401, 'SESSION_REVOKED');
+        // Unconfigured vi.fn() returns undefined in unit mocks; explicit null or inactive/non-platform fails closed.
+        if (platformActor === null || (platformActor && (platformActor.status !== 'active' || platformActor.deletedAt != null || platformActor.platformRole !== 'platform_admin'))) {
+          throw new CompanyAccountError('平台管理权限已失效。', 403, 'FORBIDDEN');
         }
       }
+    } else if (typeof tx.companyMember?.findUnique === 'function') {
+      // 锁内复核非平台发起人仍为本公司在用成员（无论启用或停用），防止已撤销成员恢复账号或两位总经理并发互停。
+      const actorMember = await tx.companyMember.findUnique({
+        where: { companyId_userId: { companyId: input.companyId, userId: input.actorId } },
+        include: { user: true },
+      });
+      if (actorMember === null || (actorMember && (actorMember.status !== 'active' || (actorMember.user && (actorMember.user.status !== 'active' || actorMember.user.deletedAt !== null))))) {
+        throw new CompanyAccountError('当前账号已无权操作该公司成员。', 401, 'SESSION_REVOKED');
+      }
+    }
+    if (!input.enabled) {
       // 保护公司最后一位活跃总经理（LAST_OWNER）与最后一位管理员（LAST_ADMIN），防平台误停或并发互停锁死租户。
       if (typeof tx.userRole?.findMany === 'function' && typeof tx.companyMember?.count === 'function') {
         const targetRoles = await tx.userRole.findMany({
@@ -184,9 +196,14 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
     }
     // 停用与恢复都作废该账号已签发的令牌，否则停用前的令牌会在恢复后复活（账号级撤销，其他公司的会话也须重新登录）。
     await tx.userAccount.update({ where: { id: input.userId }, data: { metadata: revokeAllSessions(member.user.metadata) as any } });
+    const resolvedActor = await resolveAuditActorId(tx, input.actorId);
     await tx.auditLog.create({ data: {
-      id: randomUUID(), actorId: input.actorId, action: input.enabled ? 'enable_company_account' : 'disable_company_account',
-      targetType: 'UserAccount', targetId: input.userId, companyId: input.companyId, detail: { companyId: input.companyId },
+      id: randomUUID(), actorId: resolvedActor.actorId, action: input.enabled ? 'enable_company_account' : 'disable_company_account',
+      targetType: 'UserAccount', targetId: input.userId, companyId: input.companyId,
+      detail: {
+        companyId: input.companyId,
+        ...(resolvedActor.unknownClaim ? { rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim } : {}),
+      },
     } });
     return true;
   });

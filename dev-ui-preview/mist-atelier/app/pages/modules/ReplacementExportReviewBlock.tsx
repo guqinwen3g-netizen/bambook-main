@@ -6,6 +6,7 @@ import type {FulfillmentCustoms} from '../../../../../server/src/shared/mistFulf
 import {emptyOption,field,RecordFiles,text} from './fulfillmentKit';
 import {DetailBlock} from './pageKit';
 import type {ModuleEditorSpec} from './ModuleWorkbench';
+import {isRevisionConflictError} from './useRevisionLock';
 import {useOptionalMistWorkspace} from '../../runtime/workspace';
 import {useOptionalMistSession} from '../../runtime/auth';
 
@@ -45,6 +46,10 @@ export function parseReplacementUnitPrice(raw:unknown):number|null{return checkR
 export function ReplacementExportReviewBlock({state,customs,can,busy,open,run,scopeKey,workspaceRevision}:{state:MistState;customs:FulfillmentCustoms;can:boolean;busy:boolean;open:(spec:ModuleEditorSpec)=>void;run:(command:MistCommand,options?:{expectedRevision?:number})=>Promise<unknown>;scopeKey?:string;workspaceRevision?:number}){
  const optionalWorkspace=useOptionalMistWorkspace();
  const optionalSession=useOptionalMistSession();
+ const optionalWorkspaceRef=React.useRef(optionalWorkspace);
+ optionalWorkspaceRef.current=optionalWorkspace;
+ const runRef=React.useRef(run);
+ runRef.current=run;
  const effectiveScopeKey=scopeKey??`${optionalSession?.sessionKey||optionalSession?.user?.id||''}\0${optionalWorkspace?.workspace?.id??''}`;
  const renderedRevision=validRevision(workspaceRevision??optionalWorkspace?.workspace?.revision);
  const mountedRef=React.useRef(true);
@@ -88,11 +93,16 @@ export function ReplacementExportReviewBlock({state,customs,can,busy,open,run,sc
   return candidate;
  };
 
- const capture=()=>({
-  scope:activeScopeRef.current,
-  epoch:scopeEpochRef.current,
-  expectedRevision:resolveRevision(renderedRevisionRef.current),
- });
+ const capture=()=>{
+  const fromGetter=validRevision(optionalWorkspaceRef.current?.getLiveRevision?.());
+  const fromRendered=renderedRevisionRef.current;
+  const liveNow=fromGetter!==undefined&&fromRendered!==undefined?Math.max(fromGetter,fromRendered):(fromGetter??fromRendered);
+  return{
+   scope:activeScopeRef.current,
+   epoch:scopeEpochRef.current,
+   expectedRevision:resolveRevision(liveNow),
+  };
+ };
 
  const recordReceipt=(sentRevision:number|undefined,receipt:unknown,boundScope:string,boundEpoch:number)=>{
   if(!isCurrent(boundScope,boundEpoch))return;
@@ -122,7 +132,7 @@ export function ReplacementExportReviewBlock({state,customs,can,busy,open,run,sc
  const ids=new Set(shipment.lines.map(line=>line.orderId)),orders=state.orders.filter(order=>ids.has(order.id)&&order.replacementSource);
  if(!orders.length)return null;
  return <>{orders.map(order=>{const review=customs.replacementReviews?.find(row=>row.orderId===order.id),line=state.orderLines.find(line=>line.orderId===order.id),issued=!!shipment&&state.fulfillment.documents.some(d=>d.shipmentId===shipment.id&&d.orderId===order.id&&d.type==='CI'&&d.status==='issued');
- const edit=()=>{const snap=capture();open({title:'核对补发出口',fields:[{...field('unitPrice',ui`申报单价（${order.currency}/${uiUnit(line?.unit??'件')}）`,'number'),min:0.0001,step:'0.0001',validate:v=>checkReplacementUnitPrice(v).error},field('originalDeclarationNo','原出口单号'),field('returnReference','退运依据'),field('taxHandling','退税处理','textarea'),field('basis','估价依据','textarea'),field('fileId','核对附件','select',true,[emptyOption,...state.files.map(file=>({value:file.id,label:file.name}))])],initialValues:{unitPrice:review?.unitPrice??'',originalDeclarationNo:review?.originalDeclarationNo??'',returnReference:review?.returnReference??'',taxHandling:review?.taxHandling??'',basis:review?.basis??'',fileId:review?.fileIds[0]??''},submit:v=>{const checked=checkReplacementUnitPrice(v.unitPrice);if(checked.value===null)return Promise.reject(new Error(checked.error));if(!isCurrent(snap.scope,snap.epoch))return Promise.reject(new Error('当前账号或公司已变化，请重新打开核对'));const cmd:MistCommand={type:'fulfillment.customs.reviewReplacement',payload:{id:customs.id,orderId:order.id,unitPrice:checked.value,originalDeclarationNo:text(v,'originalDeclarationNo'),returnReference:text(v,'returnReference'),taxHandling:text(v,'taxHandling'),basis:text(v,'basis'),fileIds:[text(v,'fileId')]}};const pending=snap.expectedRevision!==undefined?run(cmd,{expectedRevision:snap.expectedRevision}):run(cmd);return Promise.resolve(pending).then(result=>{recordReceipt(snap.expectedRevision,result,snap.scope,snap.epoch);return result;});}});};
+ const edit=()=>{const snap=capture();open({title:'核对补发出口',fields:[{...field('unitPrice',ui`申报单价（${order.currency}/${uiUnit(line?.unit??'件')}）`,'number'),min:0.0001,step:'0.0001',validate:v=>checkReplacementUnitPrice(v).error},field('originalDeclarationNo','原出口单号'),field('returnReference','退运依据'),field('taxHandling','退税处理','textarea'),field('basis','估价依据','textarea'),field('fileId','核对附件','select',true,[emptyOption,...state.files.map(file=>({value:file.id,label:file.name}))])],initialValues:{unitPrice:review?.unitPrice??'',originalDeclarationNo:review?.originalDeclarationNo??'',returnReference:review?.returnReference??'',taxHandling:review?.taxHandling??'',basis:review?.basis??'',fileId:review?.fileIds[0]??''},submit:v=>{const checked=checkReplacementUnitPrice(v.unitPrice);if(checked.value===null)return Promise.reject(new Error(checked.error));if(!isCurrent(snap.scope,snap.epoch))return Promise.reject(new Error('当前账号或公司已变化，请重新打开核对'));const cmd:MistCommand={type:'fulfillment.customs.reviewReplacement',payload:{id:customs.id,orderId:order.id,unitPrice:checked.value,originalDeclarationNo:text(v,'originalDeclarationNo'),returnReference:text(v,'returnReference'),taxHandling:text(v,'taxHandling'),basis:text(v,'basis'),fileIds:[text(v,'fileId')]}};const usedRev=snap.expectedRevision;const pending=usedRev!==undefined?runRef.current(cmd,{expectedRevision:usedRev}):runRef.current(cmd);return Promise.resolve(pending).then(result=>{recordReceipt(usedRev,result,snap.scope,snap.epoch);return result;}).catch(err=>{if(isCurrent(snap.scope,snap.epoch)&&isRevisionConflictError(err)){consumedRevisionRef.current=undefined;const refreshed=capture().expectedRevision;if(refreshed!==undefined)snap.expectedRevision=refreshed;}throw err;});}});};
  return <DetailBlock key={order.id} title={uiText('补发出口')} aside={can&&customs.status==='draft'&&!['departed','cancelled'].includes(shipment.state)?<Button disabled={busy||issued} onClick={edit}>{uiText(review?'修改核对':'核对出口')}</Button>:undefined}><Facts items={[{label:'补发订单',value:order.code},{label:'客户收款',value:uiText('无需收款')},{label:'申报单价',value:review?review.unitPrice+' '+order.currency+'/'+uiUnit(line?.unit??''):uiText('待核定')},...(review?[{label:'原出口单号',value:review.originalDeclarationNo},{label:'退运依据',value:review.returnReference},{label:'退税处理',value:review.taxHandling},{label:'估价依据',value:review.basis},{label:'核对人',value:review.actor}]:[])]}/>{review&&<RecordFiles ids={review.fileIds}/>}</DetailBlock>;
  })}</>;
 }

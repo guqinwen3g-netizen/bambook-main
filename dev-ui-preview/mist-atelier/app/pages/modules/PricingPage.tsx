@@ -24,6 +24,7 @@ import {QuoteMarginFloorPanel} from './QuoteMarginFloorPanel';
 import {PricingParamsPanel} from './PricingParamsPanel';
 import {FabricCostCalculatorPanel, FabricCostSnapshotDetailCard, FabricCostStandardsPanel} from './FabricCostingPanel';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { isQuotationWriteOutOfScope } from './QuotationsPage';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { View } from '../../../../../types';
 
@@ -112,13 +113,41 @@ const tabOf=(section?:string):Tab=>section==='fabric-cost'||section==='fabric-st
 const EMPTY_INPUT_JSON=JSON.stringify(blank());
 const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
 /** Quote-line trials not yet written back; writing the price resets the quotation's approval like costing does. */
+export function isOrderWritableInScope(
+ order:{id:string;customerId?:string;ownerId?:string;sourceQuotationId?:string;sourceDevId?:string}|undefined,
+ state:MistState|null|undefined,
+ access:{manageableCustomerIds?:string[];teamViews?:Record<string,Array<{kind:string;id:string}>>}|null|undefined,
+ meId:string,
+):boolean{
+ if(!state||!Array.isArray(access?.manageableCustomerIds))return true;
+ if(!order)return false;
+ if(order.customerId&&access.manageableCustomerIds.includes(order.customerId))return true;
+ if(meId&&order.ownerId===meId)return true;
+ const inTeamViews=(kind:string,id?:string)=>Boolean(id&&Object.values(access.teamViews??{}).some(refs=>refs?.some(r=>r.kind===kind&&r.id===id)));
+ if(inTeamViews('order',order.id))return true;
+ const collabOpps=(state.crm?.opportunities??[]).filter(o=>(Boolean(meId)&&o.ownerId===meId)||inTeamViews('opportunity',o.id));
+ if(collabOpps.some(o=>o.orderIds?.includes(order.id)))return true;
+ if(order.sourceDevId){
+  const dev=state.devs?.find(d=>d.id===order.sourceDevId);
+  if((dev?.customerId&&access.manageableCustomerIds.includes(dev.customerId))||(meId&&dev?.ownerId===meId)||inTeamViews('development',order.sourceDevId)||collabOpps.some(o=>o.devIds?.includes(order.sourceDevId!)))return true;
+ }
+ if(order.sourceQuotationId){
+  const srcQ=state.market?.quotations?.find(q=>q.id===order.sourceQuotationId);
+  if(srcQ&&!isQuotationWriteOutOfScope(srcQ,state,access,meId))return true;
+ }
+ return false;
+}
+
 function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWrite:boolean;disabled:boolean}){
  useInterfaceLanguage();
  const w=useMistWorkspace(),session=useMistSession(),toast=useToast(),[error,setError]=React.useState(''),[note,setNote]=React.useState(''),[picked,setPicked]=React.useState(''),[busy,setBusy]=React.useState(false);
+ const wRef=React.useRef(w);wRef.current=w;
+ const readApplyLiveRev=()=>{const g=validRevision(wRef.current.getLiveRevision?.()),p=validRevision(wRef.current.workspace?.revision);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);};
+ const meId=session.user?.id||'';
  const workspaceKey=`${session.sessionKey||''}:${session.user?.id||''}:${w.workspace?.id||''}`,activeKeyRef=React.useRef(workspaceKey),scopeEpochRef=React.useRef(0),mountedRef=React.useRef(true),lockRef=React.useRef<symbol|null>(null),pickedRevisionRef=React.useRef<number|undefined>(undefined);
  React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;scopeEpochRef.current+=1;};},[]);
  React.useLayoutEffect(()=>{activeKeyRef.current=workspaceKey;scopeEpochRef.current+=1;lockRef.current=null;pickedRevisionRef.current=undefined;setBusy(false);setPicked('');setNote('');setError('');},[workspaceKey]);
- const quotes=w.state?.market.quotations||[],open=rows.filter(r=>r.quotationId&&!r.appliedAt&&typeof r.finalUnitPrice==='number'&&Number.isFinite(r.finalUnitPrice)&&(()=>{try{const rounded=roundHalfUpToCentsText(r.finalUnitPrice);return rounded!=='0.00'&&!rounded.startsWith('-');}catch{return false;}})()&&quotes.some(q=>q.id===r.quotationId&&q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&(r.currency||'USD')===q.currency&&q.lines.some(l=>l.id===r.lineId&&(!r.unit||r.unit===(l.unit||'').trim()))));
+ const quotes=w.state?.market.quotations||[],open=rows.filter(r=>r.quotationId&&!r.appliedAt&&(!r.orderId||!w.state||isOrderWritableInScope(w.state.orders.find(o=>o.id===r.orderId),w.state,w.workspace?.access,meId))&&typeof r.finalUnitPrice==='number'&&Number.isFinite(r.finalUnitPrice)&&(()=>{try{const rounded=roundHalfUpToCentsText(r.finalUnitPrice);return rounded!=='0.00'&&!rounded.startsWith('-');}catch{return false;}})()&&quotes.some(q=>q.id===r.quotationId&&(!w.state||!isQuotationWriteOutOfScope(q,w.state,w.workspace?.access,meId))&&q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&(r.currency||'USD')===q.currency&&q.lines.some(l=>l.id===r.lineId&&(!r.unit||r.unit===(l.unit||'').trim()))));
  const pickedRow=open.find(r=>r.id===picked);
  React.useEffect(()=>{if(picked&&!pickedRow){pickedRevisionRef.current=undefined;setPicked('');}},[picked,pickedRow]);
  if(!open.length)return null;
@@ -129,7 +158,8 @@ function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWr
   const token=Symbol('pricing-apply'),bound=workspaceKey,boundEpoch=scopeEpochRef.current;
   const isCurrent=()=>mountedRef.current&&activeKeyRef.current===bound&&scopeEpochRef.current===boundEpoch;
   const command={type:'platform.pricing.apply' as const,payload:{id:pickedRow.id,note:note.trim()}};
-  const rev=validRevision(pickedRevisionRef.current??w.workspace?.revision);
+  const liveNow=readApplyLiveRev();
+  const rev=validRevision(pickedRevisionRef.current??liveNow);
   lockRef.current=token;setBusy(true);setError('');
   void (rev!==undefined?w.run(command,{expectedRevision:rev}):w.run(command)).then(()=>{
    if(!isCurrent())return;
@@ -138,7 +168,7 @@ function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWr
    if(!isCurrent())return;
    const errObj=e as {status?:unknown;statusCode?:unknown;code?:unknown}|null;
    if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){
-    const refreshed=validRevision(w.getLiveRevision?.())??validRevision(w.workspace?.revision);
+    const refreshed=readApplyLiveRev();
     if(refreshed!==undefined)pickedRevisionRef.current=refreshed;
    }
    setError(e instanceof Error?e.message:'写入失败');
@@ -149,7 +179,7 @@ function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWr
  return <Card><CardHeader title={uiText('带回报价')}/><div className="mist-card-body mist-col">
   {error&&<FailureNotice title={'未能写入'} detail={error} />}
   {pickedFabricSnapshot?.result.needsManualReview&&<Banner tone="warn" title={`${ui`已关联面料核价 ${pickedFabricSnapshot.code}`} · ${uiText('需人工复核')}`}><span>{pickedFabricSnapshot.result.reviewReasons.join('；')}</span></Banner>}
-  <FormGrid><Field label={uiText('试算记录')} required><Select aria-label={uiText('待带回的试算')} value={picked} disabled={disabled||busy||!canWrite} options={[{value:'',label:'请选择'},...open.map(r=>({value:r.id,label:label(r),preserveLabel:true}))]} onChange={e=>{const next=e.target.value;pickedRevisionRef.current=next?validRevision(w.workspace?.revision):undefined;setPicked(next);}}/></Field><Field label={uiText('写入说明')} required><TextInput aria-label={uiText('写入说明')} value={note} disabled={disabled||busy||!canWrite} onChange={e=>setNote(e.target.value)}/></Field></FormGrid>
+  <FormGrid><Field label={uiText('试算记录')} required><Select aria-label={uiText('待带回的试算')} value={picked} disabled={disabled||busy||!canWrite} options={[{value:'',label:'请选择'},...open.map(r=>({value:r.id,label:label(r),preserveLabel:true}))]} onChange={e=>{const next=e.target.value;pickedRevisionRef.current=next?readApplyLiveRev():undefined;setPicked(next);}}/></Field><Field label={uiText('写入说明')} required><TextInput aria-label={uiText('写入说明')} value={note} disabled={disabled||busy||!canWrite} onChange={e=>setNote(e.target.value)}/></Field></FormGrid>
   <div className="mist-row"><span className="mist-note">{uiText('写入后报价需重新审批')}</span><span className="mist-spacer"/><Button variant="primary" data-ai-sensitive="true" loading={busy} disabled={disabled||busy||!canWrite||!pickedRow||!note.trim()} onClick={apply}>{uiText('写入报价')}</Button></div>
  </div></Card>;
 }
@@ -180,8 +210,10 @@ export function PricingPage(){
  const calcUnsaved=useUnsavedGuard({dirty:calcDirty});
  const tabRef=React.useRef(tab);tabRef.current=tab;
  const calcDirtyRef=React.useRef(calcDirty);calcDirtyRef.current=calcDirty;
+ const wRef=React.useRef(w);wRef.current=w;
+ const liveRevisionNow=()=>{const g=validRevision(wRef.current.getLiveRevision?.()),p=validRevision(wRef.current.workspace?.revision);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);};
  const draftRevisionRef=React.useRef<number|undefined>(undefined);
- const captureDraftRevision=()=>{if(draftRevisionRef.current===undefined)draftRevisionRef.current=validRevision(w.workspace?.revision);};
+ const captureDraftRevision=()=>{if(draftRevisionRef.current===undefined)draftRevisionRef.current=liveRevisionNow();};
  const updateInput=(next:ReturnType<typeof blank>|((prev:ReturnType<typeof blank>)=>ReturnType<typeof blank>))=>{captureDraftRevision();setInput(next);};
  const workspaceKey=`${session.sessionKey||''}:${session.user?.id||''}:${w.workspace?.id||''}`,activeKey=React.useRef(workspaceKey),lock=React.useRef<symbol|null>(null);activeKey.current=workspaceKey;
  const routeKey=`${route.id||''}\0${route.section||''}`;
@@ -249,9 +281,10 @@ export function PricingPage(){
   const deviation=(typed-bocFx.settlementBuy)/bocFx.settlementBuy;
   return Math.abs(deviation)>FX_DEVIATION_THRESHOLD?{typed,reference:bocFx.settlementBuy,publishedAt:bocFx.publishedAt,deviation}:null;
  },[input.exchangeRate,bocFx]);
- const quotes=React.useMemo(()=>(w.state?.market.quotations||[]).filter(q=>q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&q.currency!=='CNY'),[w.state?.market.quotations,w.state?.market.quotations.length]);
+ const meId=session.user?.id||'';
+ const quotes=React.useMemo(()=>(w.state?.market.quotations||[]).filter(q=>q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&q.currency!=='CNY'&&(!w.state||!isQuotationWriteOutOfScope(q,w.state,w.workspace?.access,meId))),[w.state,w.state?.market.quotations,w.state?.market.quotations.length,w.workspace?.access,meId]);
  const quoteSource=input.source.startsWith('q:')?(()=>{const [,qid,lid]=input.source.split(':'),q=quotes.find(x=>x.id===qid),line=q?.lines.find(l=>l.id===lid);return q&&line?{q,line}:undefined;})():undefined;
- const sourceOptions=React.useMemo(()=>[{value:'',label:'选择来源'},...orders.filter(o=>!isBomOrderTerminated(o)).map(o=>({value:'o:'+o.id,label:`${uiText('订单')} ${o.code} · ${o.customer}`,preserveLabel:true})),...quotes.flatMap(q=>q.lines.map((l,index)=>({value:`q:${q.id}:${l.id}`,label:`${uiText('报价')} ${quoteLineLabel(q,l,index)} · ${q.currency}`,preserveLabel:true})))],[orders,orders.length,quotes,locale,englishReady]);
+ const sourceOptions=React.useMemo(()=>[{value:'',label:'选择来源'},...orders.filter(o=>!isBomOrderTerminated(o)&&isOrderWritableInScope(o,w.state,w.workspace?.access,meId)).map(o=>({value:'o:'+o.id,label:`${uiText('订单')} ${o.code} · ${o.customer}`,preserveLabel:true})),...quotes.flatMap(q=>q.lines.map((l,index)=>({value:`q:${q.id}:${l.id}`,label:`${uiText('报价')} ${quoteLineLabel(q,l,index)} · ${q.currency}`,preserveLabel:true})))],[orders,orders.length,quotes,w.state,w.workspace?.access,meId,locale,englishReady]);
  const sourceOptionValues=React.useMemo(()=>new Set(sourceOptions.map(o=>o.value).filter(Boolean)),[sourceOptions]);
  const family=order?.type||(quoteSource?.line.family==='fabric'?'fabric':quoteSource?'garment':undefined);
  const disabled=busy||w.loading||w.saving||!!w.pending||!!w.pendingCreate;
@@ -283,11 +316,11 @@ export function PricingPage(){
  };
  const save=async()=>{
   if(disabled||lock.current||!canWrite)return;const problem=validatePlatformPricingDraft(input);if(problem){setError(problem);return;}if((!order&&!quoteSource)||(input.source&&!sourceOptionValues.has(input.source))){setError('准确来源不可见，请重新选择');return;}if(below&&!input.deviationReason.trim()){setError(ui`成本加成率低于${uiText(pricingParamsText(standard!))}，请填写偏离理由`);return;}
-  const token=Symbol('pricing'),bound=workspaceKey,savedSnap=inputSnapshot,rev=validRevision(draftRevisionRef.current??w.workspace?.revision);
+  const token=Symbol('pricing'),bound=workspaceKey,savedSnap=inputSnapshot,rev=validRevision(draftRevisionRef.current??liveRevisionNow());
   const command={type:'platform.pricing.save' as const,payload:{...(input.source.startsWith('q:')?{quotationId:input.source.split(':')[1],lineId:input.source.split(':')[2]}:{orderId:input.orderId}),currency:input.currency,basis:input.basis,purchaseCostCny:Number(input.purchaseCostCny),refundRate:Number(input.refundRate),exchangeRate:Number(input.exchangeRate),profitMargin:Number(input.profitMargin),commissionRate:Number(input.commissionRate),...((below||maskedStandard)&&input.deviationReason.trim()?{deviationReason:input.deviationReason.trim()}:{}),...(input.fabricCostSnapshotId?{fabricCostSnapshotId:input.fabricCostSnapshotId}:{})}};
   lock.current=token;setBusy(true);setError('');calcUnsaved.release();
   try{const receipt=await (rev!==undefined?w.run(command,{expectedRevision:rev}):w.run(command));if(!scope.isCurrent()||activeKey.current!==bound)return;if(typeof receipt.result.id!=='string'||!receipt.result.id)throw new Error('回执未包含准确记录编号，请核对原请求，不能报告保存成功');draftRevisionRef.current=undefined;setSavedInputSnapshot(savedSnap);toast('计算与依据已保存；原有记录未改写');}
-  catch(e){if(scope.isCurrent()&&activeKey.current===bound){const errObj=e as {status?:unknown;statusCode?:unknown;code?:unknown}|null;if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){const refreshed=validRevision(w.getLiveRevision?.())??validRevision(w.workspace?.revision);if(refreshed!==undefined)draftRevisionRef.current=refreshed;}calcUnsaved.restore();setError(e instanceof Error?e.message:'保存失败');}}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}
+  catch(e){if(scope.isCurrent()&&activeKey.current===bound){const errObj=e as {status?:unknown;statusCode?:unknown;code?:unknown}|null;if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){const refreshed=liveRevisionNow();if(refreshed!==undefined)draftRevisionRef.current=refreshed;}calcUnsaved.restore();setError(e instanceof Error?e.message:'保存失败');}}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}
  };
  const recover=async()=>{if(busy||w.loading||w.saving||lock.current)return;const token=Symbol('recover'),bound=workspaceKey;lock.current=token;setBusy(true);setError('');try{const recovered=await w.recover();if(!recovered)throw new Error('原请求仍待核对，请保留输入');if(scope.isCurrent()&&activeKey.current===bound)toast('原请求结果已核对');}catch(e){if(scope.isCurrent()&&activeKey.current===bound)setError(e instanceof Error?e.message:'原请求仍待核对');}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}};
  const exportScope=current?[current]:shown;
@@ -323,8 +356,8 @@ export function PricingPage(){
   navigate('calculator');
  };
  React.useEffect(()=>{
-  if(tabOf(route.section)==='calculator'&&!route.id&&copyRef.current){const copied=copyRef.current;copyRef.current=null;if(copied.key===workspaceKey&&canWrite&&canCopy(copied.record)){draftRevisionRef.current=validRevision(w.workspace?.revision);setInput(draftOf(copied.record));}}
-  if(tabOf(route.section)==='calculator'&&!route.id&&fabricApplyRef.current){const applied=fabricApplyRef.current;fabricApplyRef.current=null;if(applied.key===workspaceKey&&canWrite){draftRevisionRef.current=validRevision(w.workspace?.revision);setInput(prev=>({...prev,purchaseCostCny:String(applied.purchaseCostCny),basis:applied.basis,fabricCostSnapshotId:applied.fabricCostSnapshotId||''}));}}
+  if(tabOf(route.section)==='calculator'&&!route.id&&copyRef.current){const copied=copyRef.current;copyRef.current=null;if(copied.key===workspaceKey&&canWrite&&canCopy(copied.record)){draftRevisionRef.current=liveRevisionNow();setInput(draftOf(copied.record));}}
+  if(tabOf(route.section)==='calculator'&&!route.id&&fabricApplyRef.current){const applied=fabricApplyRef.current;fabricApplyRef.current=null;if(applied.key===workspaceKey&&canWrite){draftRevisionRef.current=liveRevisionNow();setInput(prev=>({...prev,purchaseCostCny:String(applied.purchaseCostCny),basis:applied.basis,fabricCostSnapshotId:applied.fabricCostSnapshotId||''}));}}
  },[route.section,route.id]);
  const fabricSnapshots=w.state?.platform.fabricCostSnapshots||[];
  const linkedFabricSnapshot=input.fabricCostSnapshotId?fabricSnapshots.find(s=>s.id===input.fabricCostSnapshotId):undefined;

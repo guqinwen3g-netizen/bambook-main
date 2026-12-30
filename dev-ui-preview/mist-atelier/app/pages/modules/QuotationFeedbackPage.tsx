@@ -1,4 +1,5 @@
 import {useEditorStepFocus} from '../../runtime/editorFocus';
+import { isQuotationWriteOutOfScope } from './QuotationsPage';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 import React from "react";
@@ -293,7 +294,10 @@ export function QuotationFeedbackPage() {
   };
   const locale = useInterfaceLanguage();
   const [uploading, setUploading] = React.useState(false);
-  const can = session.hasPermission("quotations:write"),
+  const outOfScope = Boolean(
+    q && w.state && isQuotationWriteOutOfScope(q, w.state, w.workspace?.access, session.user?.id || ""),
+  );
+  const can = session.hasPermission("quotations:write") && !outOfScope,
     frozen = q?.status === "Draft" || q?.status === "Voided",
     disabled = busy || uploading || w.saving || w.loading || !!w.pending || !!w.pendingCreate || !can || frozen;
   const isEditing = Boolean(q && (!correctionId || old) && editing && can && !frozen);

@@ -7,6 +7,7 @@ import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { companyAdministratorIds } from '../auth/companyAdministration';
+import { resolveAuditActorId } from '../audit/routeAudit';
 
 /** 允许归属公司顶层（departmentId 为 null）的系统岗位：公司级与跨部门共享职能岗位。 */
 const MAX_USER_ROLES = 50;
@@ -311,8 +312,9 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
         }
       }
     }
-    await tx.auditLog.create({ data: { id: randomUUID(), actorId: input.actorId, action: 'update_account_assignment', targetType: 'UserAccount', targetId: input.userId, companyId: input.companyId,
-      detail: { companyId: input.companyId, departmentId, roleIds, identityChanged: displayName !== target.displayName || email !== target.email, ...(initialGeneralManager ? { initialGeneralManager: true } : {}) } } });
+    const resolvedActor = await resolveAuditActorId(tx, input.actorId);
+    await tx.auditLog.create({ data: { id: randomUUID(), actorId: resolvedActor.actorId, action: 'update_account_assignment', targetType: 'UserAccount', targetId: input.userId, companyId: input.companyId,
+      detail: { companyId: input.companyId, departmentId, roleIds, identityChanged: displayName !== target.displayName || email !== target.email, ...(initialGeneralManager ? { initialGeneralManager: true } : {}), ...(resolvedActor.unknownClaim ? { rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim } : {}) } } });
   });
   if (shouldInvalidateAuthCache) invalidateAccountStatusCache(input.userId);
   invalidateTeamMembershipCache();

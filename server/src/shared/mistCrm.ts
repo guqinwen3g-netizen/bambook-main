@@ -6,6 +6,7 @@ import type { MistContext, MistState } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { ownerChangeText, resolveMember } from './mistAccounts';
 import { creditDocumentFingerprint } from './mistCreditDocuments';
+import { relationHoldReason } from './mistRelationHold';
 
 export type CrmFollowUpMethod = 'call' | 'email' | 'meeting' | 'visit' | 'im' | 'other';
 export type CrmLinkKind = 'development' | 'quotation' | 'order' | 'opportunity' | 'invoice';
@@ -131,6 +132,12 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
     case 'crm.followUp.save': {
       if (root.crm.followUps.length >= MAX_CRM_FOLLOWUPS) fail(`跟进记录已达上限（${MAX_CRM_FOLLOWUPS} 条），请联系管理员归档后再建`, 'LIMIT_EXCEEDED');
       const p = command.payload, c = customer(root, p.customerId);
+      if (p.link !== undefined && p.link !== null && (typeof p.link !== 'object' || Array.isArray(p.link))) fail('关联对象格式无效', 'VALIDATION');
+      if (p.collection !== undefined && p.collection !== null && (typeof p.collection !== 'object' || Array.isArray(p.collection))) fail('催收参数格式无效', 'VALIDATION');
+      const isCollection = p.collection !== undefined && p.collection !== null;
+      if (!isCollection) {
+        if ((root.market?.relations || []).some(r => r.customerId === c.id && r.status === 'archived')) fail('客户已停用，不能登记销售跟进', 'PRECONDITION');
+      }
       if (!Object.keys(CRM_METHOD_LABEL).includes(p.method)) fail('跟进方式无效');
       const content = text(p.content, '跟进内容', true, 4000), at = text(p.at, '跟进时间', true, 40);
       // 严格白名单解析；下界对齐上海业务日 2000-01-01 00:00+08:00（1999-12-31T16:00:00.000Z）。
@@ -192,6 +199,10 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
       if (row.stage === stage) return { id: row.id };
       if (stage !== 'lost' && (root.market?.relations || []).some(r => r.customerId === row.customerId && r.status === 'archived')) {
         fail('客户已停用，请先恢复客户档案再推进商机', 'PRECONDITION');
+      }
+      if (stage === 'won') {
+        const held = relationHoldReason(root, { customerId: row.customerId });
+        if (held) fail(held, 'PRECONDITION');
       }
       if (stage === 'lost' && !note) fail('请填写流失原因');
       if (stage === 'won') {

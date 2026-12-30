@@ -401,9 +401,9 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       const password = deliveryMode === 'password' ? body.initialPassword : randomBytes(32).toString('base64url');
       const passwordHash = ownerUserId ? null : await auth.hashPassword(password);
 
-      const result = await options.prisma.$transaction(async (tx) => {
+      const txResult = await options.prisma.$transaction(async (tx) => {
         if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) {
-          throw Object.assign(new Error('当前平台账号已停用或失效，请重新登录。'), { httpStatus: 403, errorCode: 'PLATFORM_ADMIN_INACTIVE' });
+          return { ok: false as const, status: 403, error: 'PLATFORM_ADMIN_INACTIVE', copy: '当前平台账号已停用或失效，请重新登录。' };
         }
         if (!ownerUserId) {
           const account = await tx.userAccount.create({ data: { id: `usr_${randomUUID()}`, displayName: ownerName || ownerEmail.split('@')[0], email: ownerEmail, passwordHash: passwordHash!, status: 'active', metadata: { forceChangePassword: true, forceChangeReason: deliveryMode === 'password' ? 'initial' : 'invite' } } });
@@ -418,13 +418,13 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
               select: { id: true, status: true, deletedAt: true, platformRole: true },
             });
             if (!liveOwner || liveOwner.deletedAt !== null) {
-              throw Object.assign(new Error('该邮箱对应的账号未启用，请先在账号管理里处理。'), { httpStatus: 409, errorCode: 'OWNER_ACCOUNT_INACTIVE' });
+              return { ok: false as const, status: 409, error: 'OWNER_ACCOUNT_INACTIVE', copy: '该邮箱对应的账号未启用，请先在账号管理里处理。' };
             }
             if (liveOwner.platformRole) {
-              throw Object.assign(new Error('平台人员不能成为客户公司的负责人。'), { httpStatus: 403, errorCode: 'PLATFORM_IDENTITY_ONLY' });
+              return { ok: false as const, status: 403, error: 'PLATFORM_IDENTITY_ONLY', copy: '平台人员不能成为客户公司的负责人。' };
             }
             if (liveOwner.status !== 'active') {
-              throw Object.assign(new Error('该邮箱对应的账号未启用，请先在账号管理里处理。'), { httpStatus: 409, errorCode: 'OWNER_ACCOUNT_INACTIVE' });
+              return { ok: false as const, status: 409, error: 'OWNER_ACCOUNT_INACTIVE', copy: '该邮箱对应的账号未启用，请先在账号管理里处理。' };
             }
           }
         }
@@ -451,8 +451,12 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
           },
         });
         await writeCompanyAudit(tx, admin.userId, 'platform.company.create', created.company.id, { slug, name, ownerEmail, ownerRoleCode, deliveryMode });
-        return created;
+        return { ok: true as const, created };
       });
+      if (!txResult.ok) {
+        return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.copy });
+      }
+      const result = txResult.created;
 
       if (ownerUserId) invalidateAccountStatusCache(ownerUserId);
 
@@ -470,9 +474,6 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         invitation,
       });
     } catch (error: any) {
-      if (typeof error?.httpStatus === 'number' && typeof error?.errorCode === 'string') {
-        return res.status(error.httpStatus).json({ ok: false, error: error.errorCode, message: error.message });
-      }
       if (error?.code === 'P2002') {
         const target = Array.isArray(error?.meta?.target) ? error.meta.target.join(',') : String(error?.meta?.target ?? '');
         if (/email/i.test(target)) {
@@ -517,13 +518,13 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '没有要修改的内容。' });
     }
     try {
-      const { updated, affectedUserIds } = await options.prisma.$transaction(async tx => {
+      const txResult = await options.prisma.$transaction(async tx => {
         if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) {
-          throw Object.assign(new Error('当前平台账号已停用或失效，请重新登录。'), { httpStatus: 403, errorCode: 'PLATFORM_ADMIN_INACTIVE' });
+          return { ok: false as const, status: 403, error: 'PLATFORM_ADMIN_INACTIVE', copy: '当前平台账号已停用或失效，请重新登录。' };
         }
         // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', id);
-        if (typeof data.seatLimit === 'number' && data.seatLimit < await tx.companyMember.count({ where: { companyId: id, status: 'active', user: { status: 'active', deletedAt: null } } })) throw Object.assign(new Error('席位上限不能少于当前有效成员数。'), { code: 'SEAT_LIMIT_BELOW_USAGE' });
+        if (typeof data.seatLimit === 'number' && data.seatLimit < await tx.companyMember.count({ where: { companyId: id, status: 'active', user: { status: 'active', deletedAt: null } } })) throw Object.assign(new Error('席位上限不能少于当前有效成员数。'), { code: 'SEAT_LIMIT_BELOW_USAGE', statusCode: 409 });
         const company = await tx.company.update({ where: { id }, data });
         const members = data.status !== undefined
           ? await tx.companyMember.findMany({ where: { companyId: id, status: 'active' }, select: { userId: true } })
@@ -543,15 +544,18 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
           }
         }
         await writeCompanyAudit(tx, admin.userId, 'platform.company.update', id, data);
-        return { updated: company, affectedUserIds };
+        return { ok: true as const, updated: company, affectedUserIds };
       });
+      if (!txResult.ok) {
+        return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.copy });
+      }
+      const { updated, affectedUserIds } = txResult;
       if (data.status !== undefined) {
         for (const uid of affectedUserIds) invalidateAccountStatusCache(uid);
         invalidateTeamMembershipCache();
       }
       return res.json({ ok: true, company: { id: updated.id, name: updated.name, status: updated.status, plan: updated.plan, seatLimit: updated.seatLimit } });
     } catch (error: any) {
-      if (error?.httpStatus === 403 && error?.errorCode === 'PLATFORM_ADMIN_INACTIVE') return res.status(403).json({ ok: false, error: error.errorCode, message: error.message });
       if (error?.code === 'P2025') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
       if (error?.code === 'SEAT_LIMIT_BELOW_USAGE') return res.status(409).json({ ok: false, error: error.code, message: error.message });
       logger.error('[platform] update company failed', { id, error: formatSafeErrorWithUrls(error) });

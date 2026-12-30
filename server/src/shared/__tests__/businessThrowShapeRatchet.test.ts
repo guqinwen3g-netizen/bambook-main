@@ -86,7 +86,6 @@ const BASELINE: Record<string, number> = {
   'src/mist/mail/stateProtocol.ts': 1,
   'src/mist/mail/stateWorker.ts': 1,
   'src/mist/standalone.ts': 1,
-  'src/platform/route.ts': 6,
 };
 
 describe('B34 · 抛点缺 statusCode 的计量（只减不增）', () => {
@@ -97,8 +96,8 @@ describe('B34 · 抛点缺 statusCode 的计量（只减不增）', () => {
     // Fixed c9ab5189: original toolRuntime four and quotationService two
     // retired; new quotationApproval/packing sites were fixed in production,
     // never grandfathered. Original scanner and every negative control remain.
-    expect(total, `全仓公开「抛点缺 statusCode」总数（Wave BS2 收紧至 19）`).toBe(19);
-    expect(Object.keys(actual).length, '含此类抛点的文件数').toBe(9);
+    expect(total, `全仓公开「抛点缺 statusCode」总数（Wave BW2 收紧至 13）`).toBe(13);
+    expect(Object.keys(actual).length, '含此类抛点的文件数').toBe(8);
     const grew = Object.entries(actual)
       .filter(([f, n]) => (BASELINE[f] ?? 0) < n)
       .map(([f, n]) => `${f}: 基线 ${BASELINE[f] ?? 0} → 实际 ${n}`);

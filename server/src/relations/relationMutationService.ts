@@ -342,7 +342,7 @@ export async function updateRelation(params: {
       if (typeof tx.relation?.updateMany === 'function') {
         const cas = await tx.relation.updateMany({ where: { id: relationId, deletedAt: null }, data: payload });
         if (cas.count !== 1) throwCoded('NOT_FOUND', 'relation not found', 404);
-        upd = (await tx.relation.findUnique({ where: { id: relationId } })) ?? { ...existing, ...payload };
+        upd = (typeof tx.relation?.findUnique === 'function' ? await tx.relation.findUnique({ where: { id: relationId } }) : null) ?? { ...existing, ...payload };
       } else {
         upd = await tx.relation.update({ where: { id: relationId }, data: payload });
       }

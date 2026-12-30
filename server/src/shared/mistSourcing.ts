@@ -112,6 +112,9 @@ function assertRfqSourceOpen(root: Root, r: MistRfq) {
 }
 function supplierOk(root: Root, id: string, today: string) {
   const s = root.market.suppliers.find(x => x.id === id) || fail('供应商不存在', 'NOT_FOUND');
+  if ((root.market?.relations || []).some(rel => rel.supplierId === s.id && rel.status === 'archived')) {
+    fail(`${s.name}：供应商关系已归档，不可参与询价或报价`, 'PRECONDITION');
+  }
   const blocked = productionSupplierUnavailableReason(s, today) || relationHoldReason(root, { supplierId: s.id });
   if (blocked) fail(`${s.name}：${blocked}`);
   return s;
@@ -151,10 +154,10 @@ function event(root: Root, c: MistContext, r: MistRfq, value: string) { root.eve
 export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext): { id: string; purchaseId?: string; quoteId?: string } {
   if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
   if (command.type === 'rfq.save' && command.payload.input !== undefined && !isRecord(command.payload.input)) fail('询价内容格式无效');
-  const list = root.rfqs ||= [], today = supplierBusinessDay(c.now), p = command.payload as Record<string, unknown>;
+  const existingList = root.rfqs || [], today = supplierBusinessDay(c.now), p = command.payload as Record<string, unknown>;
   switch (command.type) {
     case 'rfq.save': {
-      if (list.length >= 5000) throw new MistCommandError('LIMIT_EXCEEDED', '询价单数量已达上限（5000）', 409);
+      if (existingList.length >= 5000) throw new MistCommandError('LIMIT_EXCEEDED', '询价单数量已达上限（5000）', 409);
       const i = (p.input || {}) as RfqInput;
       const dev = i.devId ? root.devs.find(d => d.id === i.devId) || fail('开发案不存在', 'NOT_FOUND') : undefined;
       if (dev?.closure) fail('开发案已结案，不能再询价', 'PRECONDITION');
@@ -169,7 +172,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const ids = idList(i.supplierIds, '供应商名单', 100);
       if (ids.length < 2) fail('请至少邀请两家供应商报价');
       ids.forEach(id => supplierOk(root, id, today));
-      const code = nextYearCode('RFQ', list.map(r => r.code), c.now, 3);
+      const code = nextYearCode('RFQ', existingList.map(r => r.code), c.now, 3);
       let devMaterialKind: MistMaterialKind | undefined;
       const rawMaterialKind: unknown = i.materialKind;
       if (!order && rawMaterialKind !== undefined && rawMaterialKind !== '') {
@@ -180,7 +183,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       }
       const r: MistRfq = { id: c.id(), code, ...(dev ? { devId: dev.id } : {}), orderId: order?.id || '', lineId: line?.id || '', kind: i.kind, ...(order && line ? (assertGarmentProcurement(order,line,i.kind,i.materialKind,root)?{materialKind:i.materialKind}:{}) : devMaterialKind ? { materialKind: devMaterialKind } : {}), domain: order ? order.type : developmentDomain(dev!.values), description: text(i.description, '询价内容', true, 500), quantity: positive(i.quantity, '需求数量'), unit: text(i.unit, '单位', true, 20), currency: currencyOf(i.currency),
         due, destination: text(i.destination, '交付地点', true, 200), deadline, supplierIds: ids, quotes: [], note: text(i.note, '备注', false, 2000), state: 'open', createdAt: c.now, actor: c.actorName };
-      list.unshift(r);
+      (root.rfqs ||= []).unshift(r);
       event(root, c, r, `发起询价 ${r.code}：${r.description} ${r.quantity} ${r.unit}，邀请 ${ids.map(id => root.market.suppliers.find(s => s.id === id)!.name).join('、')}，${deadline} 截止报价`);
       return { id: r.id };
     }
@@ -199,6 +202,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const supplierId = typeof p.supplierId === 'string' ? p.supplierId.trim() : ''; if (!r.supplierIds.includes(supplierId)) fail('该供应商不在本次询价邀请名单中');
       const s = root.market.suppliers.find(x => x.id === supplierId) || fail('供应商不存在', 'NOT_FOUND');
       const declined = p.declined === true;
+      if (!declined) supplierOk(root, supplierId, today);
       const q: MistRfqQuote = declined
         ? { id: c.id(), supplierId, supplier: s.name, declined: true, declineReason: text(p.declineReason, '谢绝原因', true, 1000), price: 0, currency: r.currency, moq: 0, promisedDue: '', terms: '', validUntil: '', note: '', fileIds: [], at: c.now, actor: c.actorName }
         : { id: c.id(), supplierId, supplier: s.name, declined: false, declineReason: '', price: positive(p.price, '报价单价'), currency: currencyOf(p.currency), moq: p.moq === undefined || p.moq === '' ? 0 : positive(p.moq, 'MOQ', 4), promisedDue: day(p.promisedDue, '承诺交期'),

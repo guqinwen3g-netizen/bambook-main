@@ -17,10 +17,40 @@ export class ClaimVisibilityError extends Error {
 const missing = () => new ClaimVisibilityError('NOT_FOUND', '记录不存在或不在当前业务范围内');
 const invalid = (message: string) => new ClaimVisibilityError('VALIDATION_FAILED', message);
 const unavailable = () => new ClaimVisibilityError('DEPENDENCY_CHECK_FAILED', '暂时无法核验售后业务来源和数据范围，请稍后重试');
+const MAX_CLAIM_OFFSET = 100_000;
+function parseClaimPageInt(raw: unknown, fallback: number): number | null {
+  if (raw === undefined || raw === null) return fallback;
+  if (typeof raw === 'number') return Number.isSafeInteger(raw) ? raw : null;
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!/^\d+$/.test(trimmed)) return null;
+    const n = Number(trimmed);
+    return Number.isSafeInteger(n) ? n : null;
+  }
+  return null;
+}
+function assertCandidateFilter(filter: unknown): Record<string, unknown> {
+  if (filter === undefined) return {};
+  if (filter === null || typeof filter !== 'object' || Array.isArray(filter)) {
+    throw invalid('筛选参数格式无效');
+  }
+  const obj = filter as Record<string, unknown>;
+  if (obj.search !== undefined && obj.search !== null) {
+    if (typeof obj.search !== 'string' || obj.search.trim().length > 200) {
+      throw invalid('搜索关键词须为不超过 200 字的字符串');
+    }
+  }
+  return obj;
+}
 export function claimPage(input: { offset?: unknown; limit?: unknown } = {}) {
-  const limit = input.limit == null ? 100 : Number(input.limit);
-  const offset = input.offset == null ? 0 : Number(input.offset);
-  if (!Number.isInteger(limit) || limit < 1 || limit > 500 || !Number.isInteger(offset) || offset < 0) throw invalid('limit 须为 1–500 的整数，offset 须为非负整数');
+  if (input === null || typeof input !== 'object' || Array.isArray(input)) {
+    throw invalid('分页参数格式无效');
+  }
+  const limit = parseClaimPageInt(input.limit, 100);
+  const offset = parseClaimPageInt(input.offset, 0);
+  if (limit === null || limit < 1 || limit > 500 || offset === null || offset < 0 || offset > MAX_CLAIM_OFFSET) {
+    throw invalid(`limit 须为 1–500 的整数，offset 须为 0–${MAX_CLAIM_OFFSET} 的整数`);
+  }
   return { limit, offset };
 }
 async function checked<T>(fn: () => Promise<T>): Promise<T> {
@@ -229,9 +259,11 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
   }
   async function candidateCustomers(filter: any = {}) {
     return checked(async () => {
-      const ctx = await context(), page = claimPage(filter);
+      const safeFilter = assertCandidateFilter(filter);
+      const ctx = await context(), page = claimPage(safeFilter);
+      const search = typeof safeFilter.search === 'string' ? safeFilter.search.trim() : '';
       const where = { deletedAt: null, category: 'Customer', AND: [ctx.relationWhere,
-        ...(filter.search ? [{ name: { contains: String(filter.search), mode: 'insensitive' } }] : [])] };
+        ...(search ? [{ name: { contains: search, mode: 'insensitive' } }] : [])] };
       const [items, total] = await Promise.all([
         prisma.relation.findMany({ where, select: { id: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }], skip: page.offset, take: page.limit }),
         prisma.relation.count({ where }),
@@ -241,8 +273,9 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
   }
   async function candidateOrders(filter: any = {}) {
     return checked(async () => {
-      const ctx = await context(), page = claimPage(filter);
-      const where = { deletedAt: null, ...(filter.customerRelationId ? { customerRelationId: String(filter.customerRelationId) } : {}), AND: [ctx.orderWhere] };
+      const safeFilter = assertCandidateFilter(filter);
+      const ctx = await context(), page = claimPage(safeFilter);
+      const where = { deletedAt: null, ...(safeFilter.customerRelationId ? { customerRelationId: String(safeFilter.customerRelationId) } : {}), AND: [ctx.orderWhere] };
       const [items, total] = await Promise.all([
         prisma.order.findMany({ where, select: { id: true, code: true, poNumber: true, customerRelationId: true, customer: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: page.offset, take: page.limit }),
         prisma.order.count({ where }),
@@ -253,12 +286,13 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
   }
   async function candidateInvoices(filter: any = {}) {
     return checked(async () => {
-      const ctx = await context(), page = claimPage(filter);
-      let sourceWhere: any = filter.customerRelationId ? { customerRelationId: String(filter.customerRelationId) } : {};
-      if (filter.sourceOrderId) {
-        const order = await prisma.order.findFirst({ where: { id: String(filter.sourceOrderId), deletedAt: null, AND: [ctx.orderWhere] } });
+      const safeFilter = assertCandidateFilter(filter);
+      const ctx = await context(), page = claimPage(safeFilter);
+      let sourceWhere: any = safeFilter.customerRelationId ? { customerRelationId: String(safeFilter.customerRelationId) } : {};
+      if (safeFilter.sourceOrderId) {
+        const order = await prisma.order.findFirst({ where: { id: String(safeFilter.sourceOrderId), deletedAt: null, AND: [ctx.orderWhere] } });
         if (!order) throw missing();
-        if (filter.customerRelationId && filter.customerRelationId !== order.customerRelationId) throw invalid('筛选客户与来源订单不一致');
+        if (safeFilter.customerRelationId && safeFilter.customerRelationId !== order.customerRelationId) throw invalid('筛选客户与来源订单不一致');
         const allocations = await prisma.invoiceOrderAllocation.findMany({ where: { orderId: order.id, deletedAt: null }, select: { invoiceId: true } });
         sourceWhere = { OR: [{ orderId: order.id }, { id: { in: allocations.map((row: any) => row.invoiceId) } }] };
       }

@@ -138,7 +138,7 @@ export function selfRegistrationRouter(options: Options) {
       const verified = await options.verification.verifyCode(email, text(body.code), 'register');
       if (verified.ok === false) { fail(res, 400, verified.error, verified.message); return null; }
     }
-    const existing = await options.prisma.userAccount.findFirst({ where: { email: { equals: email, mode: 'insensitive' }, deletedAt: null }, select: { id: true } });
+    const existing = await options.prisma.userAccount.findFirst({ where: { email: { equals: email, mode: 'insensitive' } }, select: { id: true } });
     if (existing) { fail(res, 409, 'DUPLICATE', '该邮箱已注册或正在审批中，请直接登录或找回密码。'); return null; }
     return { email, displayName };
   }
@@ -159,11 +159,21 @@ export function selfRegistrationRouter(options: Options) {
       const code = await uniqueCompanyCode(options.prisma, companyName);
       const userId = `usr_${randomUUID()}`;
       const company = await options.prisma.$transaction(async tx => {
+        if (typeof (tx as any).$executeRaw === 'function') {
+          await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${account.email}, 91))`;
+        }
+        if (typeof tx.userAccount?.findFirst === 'function') {
+          const dup = await tx.userAccount.findFirst({ where: { email: { equals: account.email, mode: 'insensitive' } }, select: { id: true } });
+          if (dup) throw Object.assign(new Error('DUPLICATE_EMAIL'), { code: 'P2002', statusCode: 409 });
+        }
+        const txCode = typeof tx.company?.findUnique === 'function'
+          ? await uniqueCompanyCode(tx as any, companyName)
+          : code;
         await tx.userAccount.create({ data: { id: userId, displayName: account.displayName, email: account.email, passwordHash, status: 'active', metadata: metadata(req, { selfRegistration: 'company' }) } });
         const defaults = await readCompanyDefaults(tx);
-        const created = await createCompany(tx, { slug: code, name: companyName, plan: defaults.plan, seatLimit: defaults.seatLimit, ownerUserId: userId });
+        const created = await createCompany(tx, { slug: txCode, name: companyName, plan: defaults.plan, seatLimit: defaults.seatLimit, ownerUserId: userId });
         if (business || size) await tx.company.update({ where: { id: created.company.id }, data: { settings: { ...((created.company.settings as Record<string, unknown>) ?? {}), registration: { ...(business ? { business } : {}), ...(size ? { size } : {}) } } } });
-        await tx.auditLog.create({ data: { id: randomUUID(), actorId: userId, action: 'platform.company.self_register', targetType: 'Company', targetId: created.company.id, companyId: created.company.id, detail: { name: companyName, code, adminEmail: account.email }, ip: req.ip } });
+        await tx.auditLog.create({ data: { id: randomUUID(), actorId: userId, action: 'platform.company.self_register', targetType: 'Company', targetId: created.company.id, companyId: created.company.id, detail: { name: companyName, code: txCode, adminEmail: account.email }, ip: req.ip } });
         return created.company;
       });
       return res.status(201).json({ ok: true, company: { name: company.name, code: company.slug }, email: account.email });
@@ -194,6 +204,13 @@ export function selfRegistrationRouter(options: Options) {
           if (!liveCompany || liveCompany.status !== 'active') {
             throw Object.assign(new Error('COMPANY_INACTIVE'), { code: 'COMPANY_INACTIVE' });
           }
+        }
+        if (typeof (tx as any).$executeRaw === 'function') {
+          await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${account.email}, 91))`;
+        }
+        if (typeof tx.userAccount?.findFirst === 'function') {
+          const dup = await tx.userAccount.findFirst({ where: { email: { equals: account.email, mode: 'insensitive' } }, select: { id: true } });
+          if (dup) throw Object.assign(new Error('DUPLICATE_EMAIL'), { code: 'P2002', statusCode: 409 });
         }
         await tx.userAccount.create({ data: { id: userId, displayName: account.displayName, email: account.email, passwordHash, status: 'pending', metadata: metadata(req, { selfRegistration: 'join', joinCompanyId: company.id }) } });
         await tx.companyMember.create({ data: { id: randomUUID(), companyId: company.id, userId, status: 'pending' } });

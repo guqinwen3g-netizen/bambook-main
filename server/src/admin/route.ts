@@ -12,6 +12,7 @@ import { revokeAllSessions } from '../auth/sessionRevocation';
 import { createModuleAuthGuard } from '../auth/moduleGuard';
 import { buildAuditLogQuery, sanitizeAuditLogsForSalaryAccess } from '../audit/entityQuery';
 import { buildEntityAuditCsv } from '../audit/entityCsv';
+import { resolveAuditActorId } from '../audit/routeAudit';
 import { AgentRole } from '../agent/types';
 import { EmailService, buildApprovalApprovedEmail, createEmailService } from '../auth/email';
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
@@ -432,17 +433,25 @@ export function createAdminRouter(options: AdminRouterOptions) {
     },
   ) {
     const actor = (req as any).actor;
+    const rawActorId = data.actorId || actor?.userId || 'system';
+    const actorLookupClient = typeof (client as any)?.userAccount?.count === 'function'
+      ? { userAccount: { count: (client as any).userAccount.count.bind((client as any).userAccount) } }
+      : undefined;
+    const resolvedActor = await resolveAuditActorId(actorLookupClient, rawActorId);
     const resolvedCompanyId = data.companyId !== undefined ? data.companyId : actorCompanyId(req);
     const resolvedIp = data.ip !== undefined ? data.ip : req.ip;
+    const mergedDetail = resolvedActor.unknownClaim
+      ? { ...(data.detail ?? {}), rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim }
+      : data.detail;
     return client.auditLog.create({
       data: {
         id: auditId(),
-        actorId: data.actorId || actor?.userId || 'system',
+        actorId: resolvedActor.actorId,
         action: data.action,
         targetType: data.targetType,
         targetId: data.targetId,
         ...(resolvedCompanyId ? { companyId: resolvedCompanyId } : {}),
-        ...(data.detail !== undefined ? { detail: data.detail } : {}),
+        ...(mergedDetail !== undefined ? { detail: mergedDetail } : {}),
         ...(resolvedIp !== undefined ? { ip: resolvedIp } : {}),
       },
     });
