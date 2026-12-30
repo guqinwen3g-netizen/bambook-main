@@ -42,8 +42,9 @@ function leadInput(
   parentId: string,
   r?: MarketLead,
 ): ModuleEditorSpec {
+  const manageable = w.workspace?.access?.manageableCustomerIds;
   const archivedCustomerIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
-  const selectableCustomers = (w.state?.customers || []).filter(c => c.id === r?.customerId || !archivedCustomerIds.has(c.id));
+  const selectableCustomers = (w.state?.customers || []).filter(c => c.id === r?.customerId || (!archivedCustomerIds.has(c.id) && (!manageable || manageable.includes(c.id))));
   return {
     title: r ? '编辑线索' : '录入线索',
     initialValues: r ? marketFormValues(r) : { name: '', company: '', email: '', phone: '', demand: '', customerId: '', followUpDate: '', estimatedValue: '0', currency: preferredMarketCurrency(w.state, (source === 'show' ? w.market.shows : w.market.campaigns).find(parent => parent.id === parentId)?.currency), note: '' },
@@ -104,15 +105,19 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
     }
   }, [can, canCrm, canMarketing, dialog?.kind, w.saving, setEditor, setDialog]);
   const locked = w.saving || !!w.pending || !!w.pendingCreate || !w.state || w.loading;
+  const manageable = w.workspace?.access?.manageableCustomerIds;
+  const leadCustomerOutOfScope = (r: MarketLead) => Boolean(manageable && r.customerId && !manageable.includes(r.customerId));
+  const leadWriteOutOfScope = (r: MarketLead) => leadCustomerOutOfScope(r) && !r.ownerId;
   const day = marketBusinessDate(businessNow()), rows = w.market.leads.filter(l => l.source === source && l.parentId === parentId).sort((a, b) => Number(leadOverdue(b, day)) - Number(leadOverdue(a, day)) || a.followUpDate.localeCompare(b.followUpDate));
   const parent = source === 'campaign' ? w.market.campaigns.find(x => x.id === parentId) : w.market.shows.find(x => x.id === parentId);
   const convert = (r: MarketLead): ModuleEditorSpec => {
+    const manageable = w.workspace?.access?.manageableCustomerIds;
     const archivedIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
-    const activeCusts = (w.state?.customers || []).filter(c => !archivedIds.has(c.id));
+    const activeCusts = (w.state?.customers || []).filter(c => !archivedIds.has(c.id) && (!manageable || manageable.includes(c.id)));
     const same = activeCusts.find(c => c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
-    const archivedSame = !same ? (w.state?.customers || []).find(c => archivedIds.has(c.id) && c.name.trim().toLowerCase() === r.company.trim().toLowerCase()) : undefined;
+    const archivedSame = !same ? (w.state?.customers || []).find(c => archivedIds.has(c.id) && (!manageable || manageable.includes(c.id)) && c.name.trim().toLowerCase() === r.company.trim().toLowerCase()) : undefined;
     const archivedLinked = Boolean(r.customerId && archivedIds.has(r.customerId));
-    const initialCustomerId = (r.customerId && !archivedIds.has(r.customerId)) ? r.customerId : (same?.id || '');
+    const initialCustomerId = (r.customerId && activeCusts.some(c => c.id === r.customerId)) ? r.customerId : (same?.id || '');
     const convertIssue = (v: Parameters<NonNullable<ModuleEditorSpec['issue']>>[0]) => {
       const picked = marketText(v, 'customerId');
       if (!picked) {
@@ -196,7 +201,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       rows={rows}
       pageSize={20}
       headerActions={can && parent ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId))}>{uiText('新建')}</Button> : undefined}
-      rowActions={can ? [{ label: '编辑', disabled: (r: MarketLead) => r.status === 'Converted', disabledReason: (r: MarketLead) => r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : undefined, run: (r: MarketLead) => { setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, r)); } }] : []}
+      rowActions={can ? [{ label: '编辑', disabled: (r: MarketLead) => r.status === 'Converted' || leadWriteOutOfScope(r), disabledReason: (r: MarketLead) => r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : leadWriteOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : undefined, run: (r: MarketLead) => { setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, r)); } }] : []}
       columns={[
         { key: 'name', header: '联系人', width: 'minmax(180px,1fr)', render: r => <ObjectCell name={r.name} meta={r.company} /> },
         { key: 'demand', header: '需求', width: 'minmax(150px,1fr)', render: r => <span>{r.demand}</span> },
@@ -217,12 +222,12 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
             ...(r.followUps?.length ? [{ label: '跟进记录', value: <div className="mist-col" style={{ gap: 2 }} data-lead-followups>{r.followUps.map((f, i) => <span key={i}>{f.actor} · {businessWhen(f.at)} · {uiText(marketLabel(f.status))}{f.note ? ' · ' + f.note : ''}</span>)}</div> }] : []),
           ]} />
           <ActionBar busy={w.saving || !!w.pending || !!w.pendingCreate} actions={[
-            { label: '记录进展', onClick: () => setDialog({ kind: 'progress', spec: progress(r) }), reason: !can ? '没有线索写权限' : r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : false },
-            { label: '转入 CRM', onClick: () => setDialog({ kind: 'convert', spec: convert(r) }), reason: !canCrm ? '需要客户关系写权限' : !canMarketing ? '需要营销写权限' : r.status === 'Converted' ? '已转 CRM，无需重复转入' : r.status === 'Lost' ? '请先恢复联系，再转入 CRM' : false },
+            { label: '记录进展', onClick: () => setDialog({ kind: 'progress', spec: progress(r) }), reason: !can ? '没有线索写权限' : r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : leadWriteOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : false },
+            { label: '转入 CRM', onClick: () => setDialog({ kind: 'convert', spec: convert(r) }), reason: !canCrm ? '需要客户关系写权限' : !canMarketing ? '需要营销写权限' : r.status === 'Converted' ? '已转 CRM，无需重复转入' : r.status === 'Lost' ? '请先恢复联系，再转入 CRM' : leadCustomerOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : false },
             ...(r.customerId ? [...(canOpenView(View.CRM) ? [{ label: '客户业务 · 商机', onClick: () => w.go('crm', r.customerId, { customerId: r.customerId, section: 'opportunities' }) }] : []), { label: '从客户发起开发', onClick: () => w.go('development/new', undefined, { customerId: r.customerId }), reason: !w.session.hasPermission('products:write') || !canOpenView(View.Development) ? '需要开发写权限' : false as const }] : [{ label: '从客户发起开发', onClick: () => {}, reason: '请先转入 CRM，确定客户后再发起开发' }]),
           ]} />
         </MarketDetailCard>
-        <MarketAttachments kind={source === 'show' ? 'showLead' : 'lead'} row={r} locked={!can || r.status === 'Converted'} />
+        <MarketAttachments kind={source === 'show' ? 'showLead' : 'lead'} row={r} locked={!can || r.status === 'Converted' || leadWriteOutOfScope(r)} />
         <MarketHistory id={r.id} />
       </>}
     />
@@ -383,7 +388,7 @@ export function MarketingPage() {
     rowActions={[
       ...(can ? [
         { label: '编辑', disabled: (r: MarketLookbook) => r.status !== 'Draft', disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可编辑' : undefined, run: (r: MarketLookbook) => { setEditor(lookbookInput(r)); } },
-        { label: '准备资料', sensitive: true, disabled: (r: MarketLookbook) => r.status !== 'Draft', disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可准备资料' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }, snap); } },
+        { label: '准备资料', sensitive: true, disabled: (r: MarketLookbook) => r.status !== 'Draft' || !r.productIds.length || r.productIds.some(id => { const p = w.market.products.find(x => x.id === id); return !p || p.status !== 'active'; }), disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可准备资料' : !r.productIds.length ? '准备画册至少选择一个产品' : r.productIds.some(id => { const p = w.market.products.find(x => x.id === id); return !p || p.status !== 'active'; }) ? '画册包含已归档或不存在的产品，请先编辑移除' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }, snap); } },
         { label: '退回草稿', disabled: (r: MarketLookbook) => r.status !== 'Prepared', disabledReason: (r: MarketLookbook) => r.status !== 'Prepared' ? '仅已准备画册可退回草稿' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Draft' } }, snap); } },
         { label: '归档', disabled: (r: MarketLookbook) => r.status === 'Archived', disabledReason: (r: MarketLookbook) => r.status === 'Archived' ? '画册已归档' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); setArchiveDialog({ title: `归档画册 ${r.name}，归档后不能再修改`, submitLabel: '归档', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }, snap) }); } },
       ] : []),

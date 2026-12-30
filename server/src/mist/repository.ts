@@ -3808,14 +3808,159 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   if (command.type === 'finance.period.close' || command.type === 'finance.period.reopen') {
     return [
       ['k:periodCloses'], ['k:invoices'], ['k:receipts'], ['k:allocations'], ['k:payments'],
-      ['k:fxRecords'], ['k:fxRevaluations'], ['k:payables'], ['k:orderCosts'], ['k:exportRebate'],
-      ['k:platform', 'k:credits'], ['k:platform', 'k:creditApplications'], ['k:bankAccounts'],
+      ['k:fxPeriodRates'], ['k:fxRecords'], ['k:fxRevaluations'], ['k:orderFunding'], ['k:financeReversals'],
+      ['k:payables'], ['k:orderCosts'], ['k:exportRebate'],
+      ['k:platform', 'k:claims'], ['k:platform', 'k:credits'], ['k:platform', 'k:creditApplications'],
+      ['k:fulfillment', 'k:documents'], ['k:bankAccounts'],
     ];
   }
   if (command.type === 'fxrate.reval.post' || command.type === 'fxrate.reval.void') {
     return [
       ['k:fxRevaluations'], ['k:fxPeriodRates'], ['k:fxRecords'], ['k:bankAccounts'],
       ['k:invoices'], ['k:receipts'], ['k:allocations'], ['k:payments'], ['k:payables'], ['k:periodCloses'],
+      ['k:platform', 'k:credits'], ['k:platform', 'k:creditApplications'], ['k:exportRebate', 'k:claims'],
+      ['k:platform', 'k:claims'], ['k:financeReversals'], ['k:fulfillment', 'k:documents'],
+    ];
+  }
+  if (command.type === 'finance.statement.generate') {
+    const cid = typeof p.customerId === 'string' ? p.customerId : '';
+    return [
+      ['k:settings', 'k:companyProfile'], ['k:bankAccounts'], ['k:customerStatements'],
+      ['k:invoices'], ['k:receipts'], ['k:allocations'],
+      ['k:orderFunding'], ['k:exportRebate'], ['k:financeReversals'], ['k:orders'], ['k:devs'],
+      ['k:platform', 'k:claims'], ['k:platform', 'k:credits'], ['k:platform', 'k:creditApplications'],
+      ...(cid ? [['k:customers', 'i:' + cid]] : [['k:customers']]),
+    ];
+  }
+  if (command.type === 'platform.credit.issue') {
+    const cid = typeof p.creditId === 'string' ? p.creditId : '';
+    const credit = cid ? (state.platform?.credits || []).find(n => n.id === cid) : undefined;
+    const keys: string[][] = [['k:settings', 'k:companyProfile'], ['k:bankAccounts'], ['k:files'], ['k:platform', 'k:credits']];
+    if (cid) keys.push(['k:platform', 'k:credits', 'i:' + cid]);
+    if (credit?.claimId) keys.push(['k:platform', 'k:claims', 'i:' + credit.claimId]);
+    if (credit?.customerId) keys.push(['k:customers', 'i:' + credit.customerId]);
+    if (credit?.sourceInvoiceId) keys.push(['k:invoices', 'i:' + credit.sourceInvoiceId]);
+    return keys;
+  }
+  if (command.type === 'fulfillment.procurement.document') {
+    const pid = typeof p.id === 'string' ? p.id : '';
+    const po = pid ? (state.fulfillment?.purchases || []).find(x => x.id === pid) : undefined;
+    const members = po?.groupId
+      ? (state.fulfillment?.purchases || []).filter(x => x.groupId === po.groupId)
+      : (po ? [po] : []);
+    const keys: string[][] = [['k:settings', 'k:companyProfile'], ['k:bankAccounts'], ['k:rfqs'], ['k:fulfillment', 'k:purchases']];
+    if (pid) keys.push(['k:fulfillment', 'k:purchases', 'i:' + pid]);
+    for (const m of members) {
+      keys.push(['k:fulfillment', 'k:purchases', 'i:' + m.id]);
+      if (m.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + m.supplierId]);
+      if (m.orderId) keys.push(['k:orders', 'i:' + m.orderId]);
+      if (m.lineId) keys.push(['k:orderLines', 'i:' + m.lineId]);
+    }
+    return keys;
+  }
+  if (command.type === 'market.quotation.document') {
+    const qid = typeof p.id === 'string' ? p.id : '';
+    const q = qid ? (state.market?.quotations || []).find(x => x.id === qid) : undefined;
+    const keys: string[][] = [['k:settings', 'k:companyProfile'], ['k:bankAccounts'], ['k:market', 'k:products']];
+    if (qid) keys.push(['k:market', 'k:quotations', 'i:' + qid]);
+    if (q?.customerId) keys.push(['k:customers', 'i:' + q.customerId]);
+    return keys;
+  }
+  if (command.type === 'development.notice.generate') {
+    const devId = typeof p.devId === 'string' ? p.devId : '';
+    const versionId = typeof p.versionId === 'string' ? p.versionId : '';
+    const dev = devId ? (state.devs || []).find(d => d.id === devId) : undefined;
+    const keys: string[][] = [['k:settings', 'k:companyProfile'], ['k:market', 'k:suppliers'], ['k:rounds'], ['k:files']];
+    if (devId) keys.push(['k:devs', 'i:' + devId]);
+    if (versionId) keys.push(['k:versions', 'i:' + versionId]);
+    if (dev?.customerId) keys.push(['k:customers', 'i:' + dev.customerId]);
+    return keys;
+  }
+  if (command.type === 'order.document.generate') {
+    const oid = typeof p.orderId === 'string' ? p.orderId : '';
+    const order = oid ? (state.orders || []).find(o => o.id === oid) : undefined;
+    const keys: string[][] = [['k:settings', 'k:companyProfile'], ['k:bankAccounts'], ['k:seals']];
+    if (oid) {
+      keys.push(['k:orders', 'i:' + oid]);
+      for (const line of state.orderLines || []) if (line.orderId === oid) keys.push(['k:orderLines', 'i:' + line.id]);
+    }
+    if (order?.customerId) keys.push(['k:customers', 'i:' + order.customerId]);
+    return keys;
+  }
+  if (command.type === 'fulfillment.documents.generate') {
+    const sid = typeof p.shipmentId === 'string' ? p.shipmentId : '';
+    const sh = sid ? (state.fulfillment?.shipments || []).find(s => s.id === sid) : undefined;
+    const keys: string[][] = [
+      ['k:settings', 'k:companyProfile'], ['k:bankAccounts'],
+      ['k:fulfillment', 'k:packing'], ['k:fulfillment', 'k:documents'], ['k:fulfillment', 'k:customs'],
+      ['k:letterOfCredits'], ['k:invoices'], ['k:platform', 'k:claims'],
+    ];
+    if (sid) keys.push(['k:fulfillment', 'k:shipments', 'i:' + sid]);
+    if (sh?.customerId) keys.push(['k:customers', 'i:' + sh.customerId]);
+    for (const line of sh?.lines || []) {
+      if (line.orderId) keys.push(['k:orders', 'i:' + line.orderId]);
+      if (line.lineId) keys.push(['k:orderLines', 'i:' + line.lineId]);
+    }
+    return keys;
+  }
+  if (command.type === 'finance.importReceipts') {
+    return [['k:receipts'], ['k:bankAccounts'], ['k:periodCloses']];
+  }
+  if (command.type === 'platform.invoice.issue') {
+    const draftId = typeof p.id === 'string' ? p.id : '';
+    const draft = draftId ? (state.platform?.invoiceDrafts || []).find(d => d.id === draftId) : undefined;
+    const oid = draft?.orderId || '';
+    const keys: string[][] = [
+      ['k:platform', 'k:invoiceDrafts'], ['k:invoices'], ['k:periodCloses'], ['k:customers'],
+      ['k:fulfillment', 'k:shipments'],
+    ];
+    if (draftId) keys.push(['k:platform', 'k:invoiceDrafts', 'i:' + draftId]);
+    if (oid) {
+      keys.push(['k:orders', 'i:' + oid]);
+      for (const line of state.orderLines || []) if (line.orderId === oid) keys.push(['k:orderLines', 'i:' + line.id]);
+    }
+    return keys;
+  }
+  if (command.type === 'development.billing.issue') {
+    const devId = typeof p.devId === 'string' ? p.devId : '';
+    const keys: string[][] = [['k:invoices'], ['k:periodCloses'], ['k:customers'], ['k:files']];
+    if (devId) {
+      keys.push(['k:devs', 'i:' + devId]);
+      for (const v of state.versions || []) if (v.devId === devId) keys.push(['k:versions', 'i:' + v.id]);
+    }
+    return keys;
+  }
+  if (command.type === 'opening.receivable.import') {
+    return [['k:invoices'], ['k:customers'], ['k:market', 'k:relations'], ['k:periodCloses']];
+  }
+  if (command.type === 'opening.payable.import') {
+    return [['k:payables', 'k:bills'], ['k:market', 'k:suppliers'], ['k:market', 'k:relations'], ['k:periodCloses']];
+  }
+  if (command.type === 'handover.account' || command.type === 'handover.customer') {
+    return [
+      ['k:customers'], ['k:orders'], ['k:devs'], ['k:fabrics'], ['k:crm', 'k:opportunities'],
+      ['k:market', 'k:suppliers'], ['k:market', 'k:leads'], ['k:market', 'k:relations'],
+      ['k:platform', 'k:risks'], ['k:platform', 'k:fabricCostSnapshots'],
+      ['k:sampleRequests'], ['k:invoices'], ['k:productions'], ['k:internalDeliveries'],
+      ['k:fulfillment', 'k:shippingPlans'], ['k:fulfillment', 'k:qcTasks'],
+      ['k:tasks'], ['k:email', 'k:accounts'], ['k:email', 'k:messages'],
+    ];
+  }
+  if (command.type === 'market.season.review') {
+    return [['k:market', 'k:seasons'], ['k:orders'], ['k:devs'], ['k:market', 'k:products']];
+  }
+  if (command.type === 'order.split' || command.type === 'order.merge') {
+    return [
+      ['k:orders'], ['k:orderLines'], ['k:productions'], ['k:rfqs'], ['k:tasks'],
+      ['k:market', 'k:relations'], ['k:market', 'k:quotations'], ['k:crm', 'k:opportunities'],
+      ['k:fulfillment', 'k:purchases'], ['k:fulfillment', 'k:shipments'],
+      ['k:fulfillment', 'k:samples'], ['k:fulfillment', 'k:stock'], ['k:fulfillment', 'k:qcTasks'],
+      ['k:fulfillment', 'k:shippingPlans'], ['k:fulfillment', 'k:shippingTerms'], ['k:fulfillment', 'k:documents'],
+      ['k:invoices'], ['k:allocations'], ['k:orderFunding'], ['k:orderCosts'],
+      ['k:internalFabricAllocations'], ['k:internalDeliveries'],
+      ['k:platform', 'k:claims'], ['k:platform', 'k:credits'],
+      ['k:platform', 'k:invoiceDrafts'], ['k:platform', 'k:risks'], ['k:platform', 'k:boms'], ['k:platform', 'k:pricing'],
+      ['k:letterOfCredits'], ['k:sampleRequests'],
     ];
   }
   if (command.type === 'rebate.claim.file') {
@@ -3845,9 +3990,21 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     const docId = typeof p.id === 'string' ? p.id : '';
     const doc = docId ? (state.fulfillment?.documents || []).find(d => d.id === docId) : undefined;
     const shipment = doc?.shipmentId ? (state.fulfillment?.shipments || []).find(s => s.id === doc.shipmentId) : undefined;
-    const keys: string[][] = [['k:fulfillment', 'k:packing'], ['k:invoices'], ['k:letterOfCredits'], ['k:periodCloses']];
+    const keys: string[][] = [
+      ['k:seals'], ['k:settings', 'k:companyProfile'], ['k:bankAccounts'], ['k:customers'],
+      ['k:fulfillment', 'k:packing'], ['k:fulfillment', 'k:customs'],
+      ['k:invoices'], ['k:letterOfCredits'], ['k:periodCloses'], ['k:platform', 'k:claims'],
+    ];
     if (docId) keys.push(['k:fulfillment', 'k:documents', 'i:' + docId]);
-    if (doc?.shipmentId) keys.push(['k:fulfillment', 'k:shipments', 'i:' + doc.shipmentId]);
+    if (doc?.shipmentId) {
+      keys.push(['k:fulfillment', 'k:shipments', 'i:' + doc.shipmentId]);
+      for (const sibling of state.fulfillment?.documents || []) {
+        if (sibling.shipmentId === doc.shipmentId) keys.push(['k:fulfillment', 'k:documents', 'i:' + sibling.id]);
+      }
+      for (const cus of state.fulfillment?.customs || []) {
+        if (cus.shipmentId === doc.shipmentId) keys.push(['k:fulfillment', 'k:customs', 'i:' + cus.id]);
+      }
+    }
     if (shipment) {
       const seenOrders = new Set<string>();
       for (const line of shipment.lines || []) {

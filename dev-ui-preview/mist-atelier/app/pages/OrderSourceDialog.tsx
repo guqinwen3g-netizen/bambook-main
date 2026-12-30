@@ -55,6 +55,8 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const state = w.state as (typeof w.state & { market?: MarketState }) | null;
   const session = useOptionalMistSession(), members = workspaceMembers(w.workspace, w.state, session?.user);
   const canConvertQuotation = canWrite && (typeof session?.hasPermission === 'function' ? session.hasPermission('quotations:convert') : true);
+  const canChangeOwner = !session || !!session.localMode || (typeof session.hasPermission === 'function' ? session.hasPermission('relations:admin') : true);
+  const selfOwnerId = defaultMemberId(members, session?.user?.id);
   const wsLocked = Boolean(w.saving || w.pending || w.pendingCreate);
   const sessionKey = session?.sessionKey ?? '';
   const userId = session?.user?.id != null ? String(session.user.id) : '';
@@ -206,6 +208,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
     if (!picked) { setFailure('请选择一份报价'); return; }
     if (!chosen.length) { setFailure('请至少勾选一个条目'); return; }
     if (!due || !owner) { setFailure('请填写订单交期和负责人'); return; }
+    if (!canChangeOwner && selfOwnerId && owner !== selfOwnerId) { setFailure('当前账号无权将订单负责人指定为其他成员'); return; }
     const token = Symbol('market.quotation.convert');
     const boundScope = activeScopeRef.current;
     const boundEpoch = epochRef.current;
@@ -264,7 +267,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
         <small className="mist-muted">{uiText("勾选本次转单的条目；未勾选的条目之后可再转另一张订单，或在报价详情标记不再转。")}</small>
         {pickedLines.map(line => { const blocked = blockers.find(b => b.lineId === line.id); return <Checkbox key={line.id} checked={chosen.includes(line.id)} disabled={!!blocked || formLocked} onChange={on => setLineIds(ids => on ? [...ids, line.id] : ids.filter(id => id !== line.id))} label={<span>{line.name} · <span className="mist-num">{line.qty} {uiText(line.unit)} × {line.price}</span>{blocked && <small className="mist-tone-warn">{uiText(" · 未获认可，暂不能转")}</small>}</span>} />; })}
       </div>}
-      {kind === 'quotation' ? <FormGrid><Field label={uiText("订单交期")} required><TextInput disabled={formLocked} aria-label={uiText("订单交期")} type="date" value={due} onChange={event => setDue(event.target.value)} /></Field><Field label={uiText("负责人")} required><Select disabled={formLocked} aria-label={uiText("负责人")} value={owner} placeholder={uiText("选择负责人")} onChange={event => setOwner(event.target.value)} options={memberSelectOptions(members)} /></Field></FormGrid>
+      {kind === 'quotation' ? <FormGrid><Field label={uiText("订单交期")} required><TextInput disabled={formLocked} aria-label={uiText("订单交期")} type="date" value={due} onChange={event => setDue(event.target.value)} /></Field><Field label={uiText("负责人")} required><Select disabled={formLocked || !canChangeOwner} aria-label={uiText("负责人")} value={owner} placeholder={uiText("选择负责人")} onChange={event => setOwner(event.target.value)} options={memberSelectOptions(members)} /></Field></FormGrid>
         : <p className="mist-note">{uiText("将带入品名、款号 / 品号与单位；数量、销售单价、交期在草稿中填写，来源会随条目一起保存。")}</p>}
       {kind === 'quotation' && <p className="mist-note">{uiText("报价的条目、数量、单价与币种原样承接；转单后订单为草稿，仍需上传客户 PO / 书面确认并提交主单审批。")}</p>}
     </div></fieldset>}

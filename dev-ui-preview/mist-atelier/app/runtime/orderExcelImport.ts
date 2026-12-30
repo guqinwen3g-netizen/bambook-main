@@ -341,6 +341,10 @@ export type OrderImportContext = {
   defaults?: OrderImportDefaults;
   /** Excel 1904 日期纪元标记（由 `parseSpreadsheetWorkbook` 读取 `WBProps.date1904` 传入）。 */
   date1904?: boolean;
+  /** 无 `relations:admin` 时禁止将负责人指定为其他成员。 */
+  canChangeOwner?: boolean;
+  /** 受限账号可维护的客户 ID 白名单；为空或未传时不限。 */
+  manageableCustomerIds?: readonly string[];
 };
 
 export type HeaderCellMatch = { key: string; required: boolean };
@@ -1916,6 +1920,9 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
       customerRes = matchCustomer('', ctx.state);
     }
     if (customerRes.error) errors.push(customerRes.error);
+    else if (ctx.manageableCustomerIds && customerRes.customer && !ctx.manageableCustomerIds.includes(customerRes.customer.id)) {
+      errors.push(uiText('所选客户不在当前可维护范围内'));
+    }
 
     const poNumber = cellText(getCell(cells, 'poNumber')) || defaultPoNumber || (map.poNumber === undefined ? extractedDefaults.poNumber : '') || '';
     if (poNumber.length > 120) errors.push(uiText('PO号最多 120 字'));
@@ -2183,6 +2190,8 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
         resolvedOwnerId = def.ownerId;
         resolvedOwnerName = def.ownerName;
       }
+    } else if (ctx.canChangeOwner === false && ctx.defaultOwnerId && resolvedOwnerId !== ctx.defaultOwnerId) {
+      pushGroupLevelError(uiText('当前账号无权将订单负责人指定为其他成员'));
     }
 
     const customer = first.customerId ? customerById.get(first.customerId) ?? null : null;

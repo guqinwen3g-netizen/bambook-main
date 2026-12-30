@@ -37,6 +37,7 @@ export function calendarFormError(form: {title:string;date:string;time:string;re
     const parsedUntil=parseDay(until);
     if(!/^\d{4}-\d{2}-\d{2}$/.test(until)||Number.isNaN(parsedUntil.getTime())||utcDayKey(parsedUntil)!==until)return '请选择有效的重复截止日期';
     if(until<form.date)return '重复截止日期不能早于日程日期';
+    if(Date.parse(until)-Date.parse(form.date)>366*86400000)return '重复最长一年';
   }
   return null;
 }
@@ -156,6 +157,7 @@ export function CalendarPage() {
   const dirty=Boolean(activeEditing!==undefined&&!hasPending&&initialDraftSnapshot!==null&&currentDraftSnapshot!==initialDraftSnapshot);
   const unsaved=useUnsavedGuard({dirty});
   const activeRecord=typeof activeEditing==='string'?state?.calendar.find(event=>event.id===activeEditing):undefined;
+  const targetLocked=activeRecord?.target?.view==='emails';
   const canManageParticipants=activeEditing===null||!!activeRecord&&(!activeRecord.ownerId||activeRecord.ownerId===me);
   const canChangeVisibility=activeEditing===null||!!activeRecord?.ownerId&&activeRecord.ownerId===me;
   const canDelete=!!activeRecord&&(!activeRecord.ownerId||activeRecord.ownerId===me);
@@ -263,8 +265,8 @@ export function CalendarPage() {
   },[originalTarget,targets]);
   const save = async () => {
     if(locked.current||submitLock.current||!state||loading||saving||hasPending||formScope!==scopeKey)return;const invalid=calendarFormError({...form,repeat:extra.repeat,until:extra.until});if(invalid){setFailure(invalid);return;}
-    const target=form.targetKey==='original'?originalTarget:targets.find(choice=>choice.value===form.targetKey)?.target;
-    if(form.targetKey&&form.targetKey!=='original'&&!target){setFailure('关联业务已不可用，请重新选择或取消关联');return;}
+    const target=targetLocked?originalTarget:(form.targetKey==='original'?originalTarget:targets.find(choice=>choice.value===form.targetKey)?.target);
+    if(!targetLocked&&form.targetKey&&form.targetKey!=='original'&&!target){setFailure('关联业务已不可用，请重新选择或取消关联');return;}
     const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===editing),revision=checked.revision;
     // A refreshed workspace cannot lend its revision to an older calendar form.
     if(editing&&(!current||source.current!==stableJson(current))){setFailure('日程已更新，请重新打开后核对');return;}
@@ -323,7 +325,7 @@ export function CalendarPage() {
         <Field label={uiText("日程名称")} required full><TextInput aria-label={uiText("日程名称")} maxLength={200} value={form.title} onChange={event=>setForm(previous=>({...previous,title:event.target.value}))} /></Field>
         <Field label={uiText("日期")} required><TextInput aria-label={uiText("日期")} type="date" value={form.date} onChange={event=>setForm(previous=>({...previous,date:event.target.value}))} /></Field>
         <Field label={uiText("时间")} required><TextInput aria-label={uiText("时间")} type="time" value={form.time} onChange={event=>setForm(previous=>({...previous,time:event.target.value}))} /></Field>
-        <Field label={uiText("关联业务")} full><Select aria-label={uiText("关联业务")} value={form.targetKey} onChange={event=>setForm(previous=>({...previous,targetKey:event.target.value}))} options={[{value:'',label:uiText('不关联业务')},...(form.targetKey==='original'?[{value:'original',label:originalTargetLabel,preserveLabel:true}]:[]),...targets.map(({value,label})=>({value,label,preserveLabel:true}))]} /></Field>
+        <Field label={uiText("关联业务")} full hint={targetLocked?uiText('邮件跟进日程的关联业务不可变更'):undefined}><Select aria-label={uiText("关联业务")} disabled={targetLocked} value={form.targetKey} onChange={event=>setForm(previous=>({...previous,targetKey:event.target.value}))} options={[{value:'',label:uiText('不关联业务')},...(form.targetKey==='original'?[{value:'original',label:originalTargetLabel,preserveLabel:true}]:[]),...targets.map(({value,label})=>({value,label,preserveLabel:true}))]} /></Field>
         <Field label={uiText("安排说明")} full><TextArea aria-label={uiText("安排说明")} maxLength={8000} value={form.note} onChange={event=>setForm(previous=>({...previous,note:event.target.value}))} /></Field>
         <Field label={uiText("提醒")}><Select aria-label={uiText("提醒")} value={extra.remind} onChange={event=>setExtra(x=>({...x,remind:event.target.value}))} options={[{value:'',label:uiText('不提醒')},{value:'15',label:uiText('提前 15 分钟')},{value:'60',label:uiText('提前 1 小时')},{value:'1440',label:uiText('提前 1 天')}]} /></Field>
         <Field label={uiText("重复")}><Select aria-label={uiText("重复")} value={extra.repeat} onChange={event=>setExtra(x=>({...x,repeat:event.target.value as ''|'week'|'month'}))} options={[{value:'',label:uiText('不重复')},{value:'week',label:uiText('每周')},{value:'month',label:uiText('每月')}]} /></Field>

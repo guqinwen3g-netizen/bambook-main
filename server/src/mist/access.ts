@@ -1005,6 +1005,14 @@ const sanitizePricingTrialFabricDetail = (value: string): string => {
   const out: string[] = [];
   let section: 'none' | 'review' | 'basis' | 'deviation' = 'none';
   for (const part of parts) {
+    // 依据/偏离理由位于末尾自由文本区，一旦进入禁止被后续文本中伪造的结构化前缀逃逸；仅允许从 basis 切到 deviation。
+    if (section === 'basis' || section === 'deviation') {
+      if (section === 'basis' && part.startsWith('偏离理由：')) {
+        section = 'deviation';
+        out.push('偏离理由：已隐藏');
+      }
+      continue;
+    }
     if (part.startsWith('净成本 ')) {
       section = 'none';
       out.push('净成本 已隐藏');
@@ -1020,6 +1028,12 @@ const sanitizePricingTrialFabricDetail = (value: string): string => {
       out.push('佣金 已隐藏');
       continue;
     }
+    const paramsPrefix = /^(?:成衣|面料)标准参数\s+V\d+：/.exec(part);
+    if (paramsPrefix) {
+      section = 'none';
+      out.push(`${paramsPrefix[0]}已隐藏`);
+      continue;
+    }
     if (part.startsWith('依据：')) {
       section = 'basis';
       out.push('依据：已隐藏');
@@ -1033,10 +1047,6 @@ const sanitizePricingTrialFabricDetail = (value: string): string => {
     if (part.startsWith('需人工复核：')) {
       section = 'review';
       out.push('需人工复核：' + sanitizeFabricReviewReasonForMask(part.slice('需人工复核：'.length)));
-      continue;
-    }
-    if (section === 'basis' || section === 'deviation') {
-      // 自由输入的依据/偏离理由若含中文分号，后续分片一并吞掉防泄密。
       continue;
     }
     if (section === 'review') {

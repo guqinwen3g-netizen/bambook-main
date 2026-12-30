@@ -1589,10 +1589,18 @@ function addSample(root: MistState, input: Omit<SampleInput,'source'>&{source:Fu
     const id = ctx.id();
     const manualLinks=input.manualLinks===undefined?undefined:normalizeManualSampleLinks(root,ctx,{source:s,category},input.manualLinks);
     const created: FulfillmentSample = { id, ...(manualLinks?{manualLinks}:{}), code: code('SMP', f.samples, ctx), name: text(input.name, '名称'), category, form: text(input.form, '形态'), unit, quantity, available: quantity, location: text(input.location, '位置', false), size: sizeQuantities?sizeQuantities.map(row=>`${row.size} ${row.quantity}`).join(' / '):text(input.size, '尺码', false),...(sizeQuantities?{sizeQuantities}:{}), color: text(input.color, '颜色', false), source: s, ...(s.kind === 'manual' && ctx.actorId ? {registeredById:ctx.actorId} : {}), ...(s.kind === 'version' ? { sourceSampleCode: get(root.versions, s.versionId, '来源版本').sample } : {}), ...(input.role ? { role: input.role } : {}), ...(s.kind === 'orderLine' && input.role === 'pp' ? {materialPlan:garmentMaterialFingerprint(root,s.orderId,s.lineId)} : {}), ...(input.shipmentId ? { shipmentId: input.shipmentId } : {}), qualityRevision: 1, fileIds: files(root, input.fileIds), note: text(input.note, '备注', false), createdAt: ctx.now };
-    f.samples.push(created);
-    f.sampleMovements.push({ id: ctx.id(), sampleId: id, kind: 'receive', quantity, person: ctx.actorName, location: input.location, note: input.note, at: ctx.now, actor: ctx.actorName });
-    if (input.role === 'shipping' && input.shipmentId) {
-        initializeShippingSampleBasis(root, created, { kind: input.shippingQuantityBasisKind, evidence: input.shippingQuantityBasisEvidence, independentSource: input.shippingQuantityBasisSource }, ctx);
+    const prevSamples = structuredClone(f.samples);
+    const prevSampleMovements = structuredClone(f.sampleMovements);
+    try {
+        f.samples.push(created);
+        f.sampleMovements.push({ id: ctx.id(), sampleId: id, kind: 'receive', quantity, person: ctx.actorName, location: input.location, note: input.note, at: ctx.now, actor: ctx.actorName });
+        if (input.role === 'shipping' && input.shipmentId) {
+            initializeShippingSampleBasis(root, created, { kind: input.shippingQuantityBasisKind, evidence: input.shippingQuantityBasisEvidence, independentSource: input.shippingQuantityBasisSource }, ctx);
+        }
+    } catch (err) {
+        f.samples = prevSamples;
+        f.sampleMovements = prevSampleMovements;
+        throw err;
     }
     return id;
 }
@@ -2172,26 +2180,44 @@ export function applyFulfillmentSampleMove(
         if (existingExpenses.length >= 20000) fail('订单费用台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
     }
     const id = ctx.id();
-    const commercialLoan = p.kind === 'lend' ? openCommercialSampleLoan(root as MistState, s, id, quantity, p.commercialSources, sourcePosition(s, p.sourceLocation).location, ctx) : undefined;
-    if (p.kind === 'return' && loan) returnCommercialSampleLoan(root as MistState, s, loan, quantity, location, id, ctx);
+    const prevSamples = structuredClone(f.samples);
+    const prevSampleMovements = structuredClone(f.sampleMovements);
+    const prevStock = structuredClone(f.stock);
+    const prevStockMovements = structuredClone(f.stockMovements);
+    const prevOrderCosts = (root as MistState & { orderCosts?: unknown }).orderCosts !== undefined
+        ? structuredClone((root as MistState & { orderCosts?: unknown }).orderCosts)
+        : undefined;
+    let commercialLoan: ReturnType<typeof openCommercialSampleLoan> | undefined;
     let sourceLocation: string | undefined;
-    if (p.kind === 'return') addAtPosition(s, quantity, location);
-    else {
-        const position = sourcePosition(s, p.sourceLocation);
-        if (p.kind === 'move') quantity = position.available;
-        sourceLocation = removeAtPosition(s, quantity, position.location);
-        if (p.kind === 'move') addAtPosition(s, quantity, location);
-    }
-    const borrowers = options?.externalBorrower ? [] : borrower ? [borrower] : (ctx.members || (ctx.actorId ? [{ id: ctx.actorId, name: ctx.actorName, active: true }] : [])).filter(member => member.active && member.name === person);
-    f.sampleMovements.push({ id, sampleId: s.id, kind: p.kind, quantity, person, location, note, at: ctx.now, actor: ctx.actorName, ...shipping, ...(p.kind === 'lend' ? { borrowerId: borrowers.length === 1 ? borrowers[0].id : '' } : {}), ...(fee ? { fee } : {}), ...(sourceLocation === undefined ? {} : { sourceLocation }), ...(loan ? { loanId: loan.id } : {}), ...(expectedReturn ? { expectedReturn } : {}), ...(sendPurpose ? { sendPurpose } : {}), ...(commercialLoan ? { commercialLoan } : {}) });
-    // ord17：订单样品的寄样费记入该订单费用台账，客户样品等无订单来源的只记在流水上。
-    if (fee && s.source.kind === 'orderLine') {
-        const order = get(root.orders, s.source.orderId, '订单'), costs = ((root as MistState & { orderCosts?: { expenses: unknown[] } }).orderCosts ||= { expenses: [] }) as { expenses: Array<Record<string, unknown>> };
-        const expenseId = ctx.id();
-        const expenseYear = platformBusinessDate(ctx.now).slice(0, 4);
-        const expenseCode = nextSerialCode(`EX-${expenseYear}-`, costs.expenses.map(e => typeof e.code === 'string' ? e.code : undefined), 4);
-        costs.expenses.push({ id: expenseId, code: expenseCode, category: 'courier', vendor: shipping.carrier || '', ref: shipping.trackingNo || '', date: platformBusinessDate(ctx.now), currency: fee.currency, amount: fee.amount, note: `寄样 ${s.code}`, scope: 'orders', basis: 'manual', shares: [{ orderId: order.id, orderCode: order.code, basisValue: fee.amount, amount: fee.amount }], createdAt: ctx.now, createdBy: ctx.actorName, createdById: ctx.actorId || '' });
-        f.sampleMovements.at(-1)!.fee = { ...fee, expenseId };
+    try {
+        commercialLoan = p.kind === 'lend' ? openCommercialSampleLoan(root as MistState, s, id, quantity, p.commercialSources, sourcePosition(s, p.sourceLocation).location, ctx) : undefined;
+        if (p.kind === 'return' && loan) returnCommercialSampleLoan(root as MistState, s, loan, quantity, location, id, ctx);
+        if (p.kind === 'return') addAtPosition(s, quantity, location);
+        else {
+            const position = sourcePosition(s, p.sourceLocation);
+            if (p.kind === 'move') quantity = position.available;
+            sourceLocation = removeAtPosition(s, quantity, position.location);
+            if (p.kind === 'move') addAtPosition(s, quantity, location);
+        }
+        const borrowers = options?.externalBorrower ? [] : borrower ? [borrower] : (ctx.members || (ctx.actorId ? [{ id: ctx.actorId, name: ctx.actorName, active: true }] : [])).filter(member => member.active && member.name === person);
+        f.sampleMovements.push({ id, sampleId: s.id, kind: p.kind, quantity, person, location, note, at: ctx.now, actor: ctx.actorName, ...shipping, ...(p.kind === 'lend' ? { borrowerId: borrowers.length === 1 ? borrowers[0].id : '' } : {}), ...(fee ? { fee } : {}), ...(sourceLocation === undefined ? {} : { sourceLocation }), ...(loan ? { loanId: loan.id } : {}), ...(expectedReturn ? { expectedReturn } : {}), ...(sendPurpose ? { sendPurpose } : {}), ...(commercialLoan ? { commercialLoan } : {}) });
+        // ord17：订单样品的寄样费记入该订单费用台账，客户样品等无订单来源的只记在流水上。
+        if (fee && s.source.kind === 'orderLine') {
+            const order = get(root.orders, s.source.orderId, '订单'), costs = ((root as MistState & { orderCosts?: { expenses: unknown[] } }).orderCosts ||= { expenses: [] }) as { expenses: Array<Record<string, unknown>> };
+            const expenseId = ctx.id();
+            const expenseYear = platformBusinessDate(ctx.now).slice(0, 4);
+            const expenseCode = nextSerialCode(`EX-${expenseYear}-`, costs.expenses.map(e => typeof e.code === 'string' ? e.code : undefined), 4);
+            costs.expenses.push({ id: expenseId, code: expenseCode, category: 'courier', vendor: shipping.carrier || '', ref: shipping.trackingNo || '', date: platformBusinessDate(ctx.now), currency: fee.currency, amount: fee.amount, note: `寄样 ${s.code}`, scope: 'orders', basis: 'manual', shares: [{ orderId: order.id, orderCode: order.code, basisValue: fee.amount, amount: fee.amount }], createdAt: ctx.now, createdBy: ctx.actorName, createdById: ctx.actorId || '' });
+            f.sampleMovements.at(-1)!.fee = { ...fee, expenseId };
+        }
+    } catch (err) {
+        f.samples = prevSamples;
+        f.sampleMovements = prevSampleMovements;
+        f.stock = prevStock;
+        f.stockMovements = prevStockMovements;
+        if (prevOrderCosts !== undefined) (root as MistState & { orderCosts?: unknown }).orderCosts = prevOrderCosts;
+        else delete (root as MistState & { orderCosts?: unknown }).orderCosts;
+        throw err;
     }
     audit(root, ctx, 'sample', s.id, `样品${({ lend: '借出', return: '归还', send: '寄出', move: '移位', scrap: '报废', returnFactory: '退还工厂' } as Record<string, string>)[p.kind]}${sendPurpose ? ' · ' + SAMPLE_SEND_PURPOSES[sendPurpose] : ''}`);
     return { id };
@@ -3635,7 +3661,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const evidence = text(p.evidence, '处置依据'), movementId = ctx.id(), quantity = returned.quarantinedQuantity!;
             const purchase = p.decision === 'supplierReturn' ? get(f.purchases, stock.purchaseId || '', '来源采购') : undefined;
             if (p.decision !== 'release' && stock.onHand !== undefined && stock.onHand < quantity) fail('隔离库存现存数量不一致');
-            assertStockMovementCapacity(root);
+            // 隔离料释放 / 退供应商 / 报废属终态清理与释放路径，豁免库存流水容量上限，避免满载后隔离库存永久死锁。
             stock.locked = sum([stock.locked || 0, -quantity]);
             if (p.decision === 'release') addAtPosition(stock, quantity, returned.location);
             else if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, -quantity]);
@@ -3843,17 +3869,45 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (hasActiveDomesticShipmentInvoice(root, id)) fail('已关联有效国内含税发票，请先驳回或作废关联发票后再修改出运');
                 if (f.packing.some(a => a.shipmentId === id) || f.documents.some(d => d.shipmentId === id && d.status === 'issued') || f.customs.some(c => c.shipmentId === id && c.status !== 'draft'))
                     fail('已有装箱/正式单据/申报事实，不能覆盖出运来源');
-                Object.assign(old, row);
-                if (!domestic) delete old.tradeScope;
-                delete old.accepted;
-                delete old.returned;
-                delete old.documentsSentAt;
-                replaceWarehouseShipmentReservations(root, old, ctx);
-                if (linkedPlan) reconcileConvertedShippingPlan(root, linkedPlan, lines, ctx, old.code);
+                const prevShipments = structuredClone(f.shipments);
+                const prevStock = structuredClone(f.stock);
+                const prevStockMovements = structuredClone(f.stockMovements);
+                const prevShippingPlans = f.shippingPlans ? structuredClone(f.shippingPlans) : undefined;
+                const prevEvents = structuredClone(root.events);
+                try {
+                    Object.assign(old, row);
+                    if (!domestic) delete old.tradeScope;
+                    delete old.accepted;
+                    delete old.returned;
+                    delete old.documentsSentAt;
+                    replaceWarehouseShipmentReservations(root, old, ctx);
+                    if (linkedPlan) reconcileConvertedShippingPlan(root, linkedPlan, lines, ctx, old.code);
+                } catch (err) {
+                    f.shipments = prevShipments;
+                    f.stock = prevStock;
+                    f.stockMovements = prevStockMovements;
+                    if (prevShippingPlans !== undefined) f.shippingPlans = prevShippingPlans; else delete f.shippingPlans;
+                    root.events = prevEvents;
+                    throw err;
+                }
             } else {
-                f.shipments.push(row);
-                if (explicitHandoff) replaceWarehouseShipmentReservations(root, row, ctx);
-                if (linkedPlan) markShippingPlanConverted(linkedPlan, id, ctx, root, lines);
+                const prevShipments = structuredClone(f.shipments);
+                const prevStock = structuredClone(f.stock);
+                const prevStockMovements = structuredClone(f.stockMovements);
+                const prevShippingPlans = f.shippingPlans ? structuredClone(f.shippingPlans) : undefined;
+                const prevEvents = structuredClone(root.events);
+                try {
+                    f.shipments.push(row);
+                    if (explicitHandoff) replaceWarehouseShipmentReservations(root, row, ctx);
+                    if (linkedPlan) markShippingPlanConverted(linkedPlan, id, ctx, root, lines);
+                } catch (err) {
+                    f.shipments = prevShipments;
+                    f.stock = prevStock;
+                    f.stockMovements = prevStockMovements;
+                    if (prevShippingPlans !== undefined) f.shippingPlans = prevShippingPlans; else delete f.shippingPlans;
+                    root.events = prevEvents;
+                    throw err;
+                }
             }
             audit(root,ctx,'shipment',id,explicitHandoff ? '提交本票出运交接' : '保存出运请求',{ view: 'shipments', id },notificationOwners(root,'shipment',id));
             return { id };
@@ -4125,13 +4179,29 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const hold = heldShipmentRelease(root as any, s.customerId);
             if (hold.held && !hold.risk)
                 fail(hold.held + '。冻结期间出运须由部门主管批准「带风险放行」（风险管理 → 申请审批），每次批准放行一票', 'PRECONDITION');
-            s.departureEvidence = text(p.evidence, dom ? '实际发货依据' : '实际离港/起飞依据');
-            s.fileIds = [...new Set([...s.fileIds, ...files(root, p.fileIds)])];
-            s.departedAt = at;
-            s.state = 'departed';
-            // Finished goods held in our warehouse for these lines leave stock with the shipment.
-            autoIssueForDeparture(root, s, ctx);
-            consumeShipmentSamples(root as MistState,s,ctx);
+            const departureEvidence = text(p.evidence, dom ? '实际发货依据' : '实际离港/起飞依据');
+            const nextFileIds = [...new Set([...s.fileIds, ...files(root, p.fileIds)])];
+            const prevShipments = structuredClone(f.shipments);
+            const prevStock = structuredClone(f.stock);
+            const prevStockMovements = structuredClone(f.stockMovements);
+            const prevSamples = structuredClone(f.samples);
+            const prevSampleMovements = structuredClone(f.sampleMovements);
+            try {
+                s.departureEvidence = departureEvidence;
+                s.fileIds = nextFileIds;
+                s.departedAt = at;
+                s.state = 'departed';
+                // Finished goods held in our warehouse for these lines leave stock with the shipment.
+                autoIssueForDeparture(root, s, ctx);
+                consumeShipmentSamples(root as MistState,s,ctx);
+            } catch (err) {
+                f.shipments = prevShipments;
+                f.stock = prevStock;
+                f.stockMovements = prevStockMovements;
+                f.samples = prevSamples;
+                f.sampleMovements = prevSampleMovements;
+                throw err;
+            }
             audit(root,ctx,'shipment',s.id,dom ? '已登记实际发货' : '已登记实际出运',{ view: 'orders/detail', id: s.lines[0].orderId, orderLineId: s.lines[0].lineId },notificationOwners(root,'shipment',s.id));
             if (hold.risk?.release) { Object.assign(hold.risk.release, { shipmentId: s.id, shipmentCode: s.code, usedAt: ctx.now }); audit(root,ctx,'risk',hold.risk.id,`带风险放行已用于 ${s.code}（往来冻结中，下一票须重新申请）`,{ view: 'risks', id: hold.risk.id },notificationOwners(root,'risk',hold.risk.id)); }
             return { id: s.id };

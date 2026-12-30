@@ -313,13 +313,18 @@ export function CustomerPage() {
     contactUnsaved.release();
     await execute({ type: 'market.contact.delete', payload: { kind:'customer',parentId:customer.id,id:contact.id } }, () => { if (!wasDirty) contactUnsaved.restore(); setDeleteContact(false); setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); toast('联系人已删除'); }, current.revision, () => { contactUnsaved.restore(); });
   };
-  const buildCreateSpec = (snap: LockSnapshot): ModuleEditorSpec => ({
+  const buildCreateSpec = (snap: LockSnapshot): ModuleEditorSpec => {
+    const selfOwner = defaultMemberId(members, session.user?.id);
+    const ownerOptions = canChangeOwner
+      ? memberSelectOptions(members)
+      : memberSelectOptions(members).filter(option => option.value === selfOwner);
+    return {
     title:'新建客户',submitLabel:'创建客户档案',
-    initialValues:{name:'',code:'',country:'',city:'',industry:'',ownerId:defaultMemberId(members,session.user?.id),grade:'',currency:state?.settings.companyProfile?.defaultCurrency||'USD',terms:'',incoterm:'',categories:'',since:'',creditLimit:canCredit?'':0},
+    initialValues:{name:'',code:'',country:'',city:'',industry:'',ownerId:selfOwner,grade:'',currency:state?.settings.companyProfile?.defaultCurrency||'USD',terms:'',incoterm:'',categories:'',since:'',creditLimit:canCredit?'':0},
     fields:[
       {key:'name',label:'客户名称',required:true},{key:'code',label:'客户编码',hint:'留空时由公司自动生成唯一编码'},
       {key:'country',label:'国家',type:'choice',options:COUNTRIES},{key:'city',label:'城市'},{key:'industry',label:'行业',type:'choice',options:INDUSTRIES},
-      {key:'ownerId',label:'客户经理',type:'select',required:true,options:memberSelectOptions(members)},...(canGrade?[{key:'grade',label:'等级',type:'choice' as const,options:CUSTOMER_GRADES}]:[]),
+      {key:'ownerId',label:'客户经理',type:'select',required:true,readonly:!canChangeOwner,options:ownerOptions.length?ownerOptions:memberSelectOptions(members)},...(canGrade?[{key:'grade',label:'等级',type:'choice' as const,options:CUSTOMER_GRADES}]:[]),
       {key:'currency',label:'结算币种',type:'select',required:true,options:withCurrent(CURRENCIES,state?.settings.companyProfile?.defaultCurrency||'USD')},
       {key:'terms',label:'付款条款',type:'choice',options:CUSTOMER_PAYMENT_TERMS},{key:'incoterm',label:'贸易术语',type:'incoterm'},{key:'categories',label:'主要品类',type:'choice',options:PRODUCT_CATEGORIES},
       {key:'since',label:'合作起始日',type:'date'},...(canCredit?[{key:'creditLimit',label:'信用额度（结算币种）',type:'number' as const,required:true,min:0,step:'0.01',validate:(val:unknown)=>{const raw=String(val??'').trim();const num=Number(raw);return raw===''||!Number.isFinite(num)||num<0?'信用额度须为大于或等于 0 的有效数字':undefined;}}]:[]),
@@ -329,13 +334,15 @@ export function CustomerPage() {
       const rawCredit=value('creditLimit').trim();
       const creditLimit=canCredit?(rawCredit===''?Number.NaN:Number(rawCredit)):0;
       if(canCredit&&(!Number.isFinite(creditLimit)||creditLimit<0))throw new Error('信用额度须为大于或等于 0 的有效数字');
-      const receipt=await runWithLock({type:'market.customer.create',payload:{input:{name:value('name'),code:value('code'),country:value('country'),city:value('city'),industry:value('industry'),ownerId:value('ownerId'),grade:value('grade'),currency:value('currency'),terms:value('terms'),incoterm:value('incoterm'),categories:value('categories'),since:value('since'),creditLimit}}},snap);
+      const chosenOwnerId = canChangeOwner ? value('ownerId') : (selfOwner || value('ownerId'));
+      const receipt=await runWithLock({type:'market.customer.create',payload:{input:{name:value('name'),code:value('code'),country:value('country'),city:value('city'),industry:value('industry'),ownerId:chosenOwnerId,grade:value('grade'),currency:value('currency'),terms:value('terms'),incoterm:value('incoterm'),categories:value('categories'),since:value('since'),creditLimit}}},snap);
       if(!lock.isCurrent(snap.scope,snap.epoch))return;
       const id=(receipt as {result?:{customerId?:unknown}}|undefined)?.result?.customerId;
       if(typeof id!=='string'||!id)throw new Error('保存回执没有客户编号，请核对原操作结果');
       setCreateSpec(null);live.current.go('crm',id,{customerId:id});
     },
-  });
+  };
+  };
   React.useEffect(() => {
     if (!canCreate && !saving) setCreateSpec(null);
   }, [canCreate, saving]);

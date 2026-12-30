@@ -798,11 +798,17 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
   const dirtyRef = React.useRef(dirty);
   const activeScopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
+  const liveRevisionRef = React.useRef<number | undefined>(validRevision(workspace?.revision));
+  liveRevisionRef.current = validRevision(workspace?.revision);
+  const selfUploadedStepsRef = React.useRef(0);
   const unsavedReleaseRef = React.useRef(unsaved.release);
   const unsavedRestoreRef = React.useRef(unsaved.restore);
   dirtyRef.current = dirty;
   unsavedReleaseRef.current = unsaved.release;
   unsavedRestoreRef.current = unsaved.restore;
+  React.useEffect(() => {
+    selfUploadedStepsRef.current = 0;
+  }, [expectedRevision, scopeKey]);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -856,7 +862,11 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
     setError('');
     try {
       const payload = fileIds.length ? { productionId, note: trimmed, fileIds } : { productionId, note: trimmed };
-      await onSubmit(payload, expectedRevision);
+      const liveRev = liveRevisionRef.current;
+      const effectiveRevision = expectedRevision !== undefined && selfUploadedStepsRef.current > 0 && liveRev === expectedRevision + selfUploadedStepsRef.current
+        ? liveRev
+        : expectedRevision;
+      await onSubmit(payload, effectiveRevision);
       if (!isCurrent()) return;
       unsavedReleaseRef.current();
       dirtyRef.current = false;
@@ -885,6 +895,7 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
             key={scopeKey}
             ids={fileIds}
             onChange={ids => { if (mountedRef.current && activeScopeRef.current === scopeKey) setFileIds(ids); }}
+            onFilesUploaded={count => { if (mountedRef.current && activeScopeRef.current === scopeKey && count > 0) selfUploadedStepsRef.current += count; }}
             onBusyChange={next => { if (mountedRef.current && activeScopeRef.current === scopeKey) setUploading(next); }}
             disabled={formLocked}
           />

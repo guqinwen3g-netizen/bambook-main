@@ -26,7 +26,7 @@ import { supplierBusinessDay, productionSupplierUnavailableReason, supplierUnava
 import {assignFactoryLetters,defaultFactoryTask,developmentClosure,developmentRoundBlocker,duplicateRoundFactories,factoryTaskError,factoryTaskNote,factoryTaskSync,factoryTaskSyncBlocker,minorVersionBlocker,minorVersionLabel,minorVersions,nextRoundNumber,nextPhysicalVersionNumber,physicalVersionLabel,roundVersionLabel,type FactoryTaskInput} from './mistDevelopmentRounds';
 import {createFulfillmentState,applyFulfillmentCommand,applyFulfillmentSampleMove,ensureDevelopmentQcTasks,recordDevelopmentQcOnTasks,fulfillmentCommandPermission,assertProductionTransition,fulfillmentProductionFact,fulfillmentProductionColumn,type FulfillmentState,type FulfillmentCommand} from './mistFulfillment';
 import {createMarketState,applyMarketCommand,backfillQuoteLineFamilies,marketCommandPermission,type MarketState,type MarketCommand} from './mistMarket';
-import {createCrmState,applyCrmCommand,crmCommandPermission,type CrmState,type CrmCommand} from './mistCrm';
+import {createCrmState,applyCrmCommand,crmCommandPermission,MAX_CRM_FOLLOWUPS,type CrmState,type CrmCommand} from './mistCrm';
 import {crmCalendarTaskLinks} from './mistCrmCalendar';
 import {seedDemoModules,DEMO_SEED_VERSION} from './mistDemoSeed';
 import {mistBusinessDate,isCalendarDay,shiftCalendarDay,nextYearCode,nextDayCode,nextSerialCode} from './mistBusinessClock';
@@ -1482,6 +1482,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(p.quantity>sample.available)throw new MistCommandError('PRECONDITION','寄出数量超过可用余额（'+sample.available+' '+sample.unit+'）');
       const recipient=text(p.recipient,'收件方',true,240), trackingNo=text(p.trackingNo||'','运单号',false,120), fee=p.fee==null?null:sampleFee(p.fee), note=text(p.note||'','备注',false,1000);
       const sendBlocked=sampleSendBlocker(state,sample,purpose,note,p.purpose!==undefined);if(sendBlocked)throw new MistCommandError('PRECONDITION',sendBlocked);
+      if((v.dispatches?.length||0)>=500)throw new MistCommandError('LIMIT_EXCEEDED','单个开发版本寄样记录已达上限（最多 500 条），请新建版本后再寄样');
       // 开发案直寄走开发业务权限（与开发来样/参考实物寄厂一致），不经过直接样品间命令双权门禁。
       const {id:movementId}=applyFulfillmentSampleMove(state,{id:sample.id,kind:'send',sendPurpose:purpose,quantity:p.quantity,person:recipient,location:'',note:['寄样 '+dev.code+' '+v.label,trackingNo&&('运单 '+trackingNo),note].filter(Boolean).join('；'),...(p.sourceLocation!==undefined?{sourceLocation:p.sourceLocation}:{})},context) as {id:string};
       const dispatchId=context.id(), movement=find(state.fulfillment.sampleMovements,movementId,'出库流水');
@@ -2454,6 +2455,8 @@ export {orderDownstreamFacts};
 function convertLeadToCrm(state:MistState,p:Extract<MarketCommand,{type:'market.lead.convertToCrm'}>['payload'],context:MistContext):MistCommandResult{
   const lead=state.market.leads.find(l=>l.id===p?.id);if(!lead)throw new MistCommandError('NOT_FOUND','线索不存在',404);
   if(lead.status==='Converted')throw new MistCommandError('PRECONDITION','线索已转化');if(lead.status==='Lost')throw new MistCommandError('PRECONDITION','已流失的线索请先恢复跟进');
+  const migratedFollowUps=lead.followUps?.length||1;
+  if((state.crm.followUps?.length||0)+migratedFollowUps>MAX_CRM_FOLLOWUPS)throw new MistCommandError('LIMIT_EXCEEDED',`跟进记录将超过上限（${MAX_CRM_FOLLOWUPS} 条），请联系管理员归档后再转入 CRM`);
   let customerId=p.customerId||lead.customerId||'';
   if(customerId){
     if(!state.customers.some(c=>c.id===customerId))throw new MistCommandError('NOT_FOUND','客户不存在',404);

@@ -177,6 +177,7 @@ export function EmailsPage() {
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const [compose, setCompose] = React.useState<Compose | null>(null), [composeKey, setComposeKey] = React.useState(0), [followUp, setFollowUp] = React.useState<EmailMessage | null>(null);
   const composeGenRef = React.useRef(0);
+  const composeUploadStepsRef = React.useRef(0);
   const composeGuardRef = React.useRef<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>(null);
   const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
   const childGuardsRef = React.useRef<PageNavigationGuard[]>([]);
@@ -194,13 +195,14 @@ export function EmailsPage() {
   const openCompose = (next: Compose) => {
     const runOpen = () => {
       composeGenRef.current += 1;
+      composeUploadStepsRef.current = 0;
       setComposeKey(k => k + 1);
       setCompose({ ...next, openedRevision: validRevision(next.openedRevision ?? workspace?.revision) });
     };
     if (compose) runOpen();
     else guardChildLeave(runOpen);
   };
-  const closeCompose = () => { composeGenRef.current += 1; setCompose(null); };
+  const closeCompose = () => { composeGenRef.current += 1; composeUploadStepsRef.current = 0; setCompose(null); };
   const [selecting, setSelecting] = React.useState(false), [chosen, setChosen] = React.useState<string[]>([]), [purging, setPurging] = React.useState(false);
   const [failure, setFailure] = React.useState(''), [notice, setNotice] = React.useState<{ tone: Tone; title: string; text: string } | null>(null);
   const [accountsOpen, setAccountsOpen] = React.useState(false), [confirmResend, setConfirmResend] = React.useState<EmailSend | null>(null);
@@ -727,17 +729,23 @@ export function EmailsPage() {
         ? <SendDetail send={selected.send} state={state} can={can} me={me} locked={locked} onRetry={row => void retrySend(row)} onVerify={row => void verifySend(row)} onConfirmResend={setConfirmResend} />
         : <MessageDetail message={selected.message} state={state} can={can} locked={locked} canOpenView={canOpenView} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={(view, id) => { if (canOpenView(view)) go(view, id); }} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFailure(''); setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
     : <div className="mist-mail-read-empty"><EmptyState icon={MailOpen} title={uiText(rows.length ? '选择一封邮件阅读' : '没有可阅读的邮件')} description={loading ? uiText('正在读取邮箱') : undefined} compact /></div>;
-  const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose', openedRevision: validRevision(compose.openedRevision ?? currentRevision) }); };
+  const resolveComposeRevision = (targetCompose?: Compose | null): number | undefined => {
+    const baseRev = validRevision(targetCompose?.openedRevision ?? currentRevision);
+    const steps = targetCompose && targetCompose === compose ? composeUploadStepsRef.current : 0;
+    return baseRev !== undefined && steps > 0 && currentRevision === baseRev + steps ? currentRevision : baseRev;
+  };
+  const sendCompose = async (input: EmailDraftInput, requestKey: string) => { if (compose) setPendingSend({ input, requestKey, ...(compose.id ? { draftId: compose.id } : {}), ...(compose.forwardOfId ? { forwardOfId: compose.forwardOfId } : {}), ...(compose.afterSent ? { afterSent: compose.afterSent } : {}), source: 'compose', openedRevision: resolveComposeRevision(compose) }); };
   const saveDraft = async (input: EmailDraftInput, id?: string, expectedCompose?: Compose) => {
     const epoch = scopeEpochRef.current;
     const expectedGen = composeGenRef.current;
     const expectedId = id ?? expectedCompose?.id;
-    const rev = validRevision(expectedCompose?.openedRevision ?? currentRevision);
+    const rev = resolveComposeRevision(expectedCompose ?? compose);
     const receipt = await exec({ type: 'email.draft.save', payload: { ...(id ? { id } : {}), input } }, '草稿已保存', rev);
     if (epoch !== scopeEpochRef.current) return false;
     if (receipt) {
       if (composeGenRef.current === expectedGen) {
         composeGenRef.current += 1;
+        composeUploadStepsRef.current = 0;
         setCompose(current => (current && (!expectedCompose || current === expectedCompose) && current.id === expectedId ? null : current));
       }
       return true;
@@ -773,7 +781,7 @@ export function EmailsPage() {
     {notice && <Banner tone={notice.tone} title={uiText(notice.title)} preserveTitle preserveText actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{uiText(notice.text)}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>
       {nav}
-      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} can={can} locked={locked} hasPending={hasPending} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
+      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} can={can} locked={locked} hasPending={hasPending} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} onFileUploaded={() => { composeUploadStepsRef.current += 1; }} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
       <section className="mist-mail-listpane" aria-label={uiText("邮件列表")}>
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
@@ -1009,7 +1017,7 @@ export function applyEmailTemplateBody(currentBody: string, templateBody: string
   return `${nextBody}${sigBlock}${quotePart}`;
 }
 
-function ComposePane({ state, initial, can = true, locked, hasPending = false, sendKeyEpoch = 0, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; can?: boolean; locked: boolean; hasPending?: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
+function ComposePane({ state, initial, can = true, locked, hasPending = false, sendKeyEpoch = 0, guardRef, onFileUploaded, onClose, onSave, onSend }: { state: MistState; initial: Compose; can?: boolean; locked: boolean; hasPending?: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onFileUploaded?: () => void; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
   const locale = useInterfaceLanguage();
   const [v, setV] = React.useState<EmailDraftInput>(initial.input), [showCc, setShowCc] = React.useState(!!(initial.input.cc || initial.input.bcc)), [picking, setPicking] = React.useState(false);
   /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递；人工核对关闭后自动轮换。 */
@@ -1088,6 +1096,7 @@ function ComposePane({ state, initial, can = true, locked, hasPending = false, s
         if (!composeAliveRef.current || uploadEpochRef.current !== epoch) return;
         const stored = await uploadFile(file);
         if (!composeAliveRef.current || uploadEpochRef.current !== epoch) return;
+        onFileUploaded?.();
         added.push(stored.id);
         setV(prev => ({ ...prev, fileIds: [...new Set([...prev.fileIds, stored.id])] }));
       }
@@ -1116,6 +1125,7 @@ function ComposePane({ state, initial, can = true, locked, hasPending = false, s
     });
   };
   const toggleFile = (id: string, on: boolean) => set('fileIds', on ? [...v.fileIds, id] : v.fileIds.filter(row => row !== id));
+  const crossMailboxDraft = Boolean(initial.id && v.accountId !== initial.input.accountId);
   const title = initial.id ? '编辑草稿' : initial.forwardOfId ? '转发' : v.replyToId ? '回复' : '写邮件';
   const blocked = sendBlocked(account) || (!v.to.trim() && !v.cc.trim() && !v.bcc.trim() ? '请填写收件人' : false);
   const [fileQuery, setFileQuery] = React.useState('');
@@ -1150,7 +1160,7 @@ function ComposePane({ state, initial, can = true, locked, hasPending = false, s
     </div>}
     </div>
     <footer className="mist-mail-composer-foot">
-      <div className="mist-mail-cbar"><Button variant="primary" icon={Send} disabled={locked || isUploading || savingDraft || !!blocked} title={uiText(isUploading ? '附件上传中，请稍候' : blocked || undefined)} onClick={() => { if (!uploadingRef.current && !saveDraftLockRef.current) void onSend(v, requestKey); }}>{uiText("发送")}</Button><Button icon={PenLine} loading={savingDraft} disabled={locked || isUploading || savingDraft || !account} title={uiText(isUploading ? '附件上传中，请稍候' : undefined)} onClick={() => void handleSaveDraft()}>{uiText("保存草稿")}</Button>
+      <div className="mist-mail-cbar"><Button variant="primary" icon={Send} disabled={locked || isUploading || savingDraft || !!blocked} title={uiText(isUploading ? '附件上传中，请稍候' : blocked || undefined)} onClick={() => { if (!uploadingRef.current && !saveDraftLockRef.current) void onSend(v, requestKey); }}>{uiText("发送")}</Button><Button icon={PenLine} loading={savingDraft} disabled={locked || isUploading || savingDraft || !account || crossMailboxDraft} title={uiText(isUploading ? '附件上传中，请稍候' : crossMailboxDraft ? '已切换发件邮箱，可直接发送或切回原邮箱保存草稿' : undefined)} onClick={() => { if (!crossMailboxDraft) void handleSaveDraft(); }}>{uiText("保存草稿")}</Button>
         <Button variant="quiet" icon={Paperclip} aria-expanded={picking} onClick={() => setPicking(open => !open)}>{v.fileIds.length ? ui`附件 ${v.fileIds.length}` : uiText('公司文件')}</Button>
         <Button variant="quiet" icon={Upload} disabled={locked || isUploading || savingDraft} onClick={() => uploadRef.current?.click()}>{uiText('上传附件')}</Button><input ref={uploadRef} type="file" multiple hidden aria-label={uiText('上传附件')} onChange={event => void upload(event.target.files)} />
         <Select aria-label={uiText("模板")} disabled={locked || savingDraft || isUploading} title={uiText("【】处替换为实际内容；签名取自邮箱账号设置")} value={v.template} onChange={event => applyTemplate(event.target.value)} placeholder={uiText("不使用模板")} options={templates.map(t => ({ value: t.value, label: t.label, ...(t.custom ? { preserveLabel: true as const } : {}) }))} />

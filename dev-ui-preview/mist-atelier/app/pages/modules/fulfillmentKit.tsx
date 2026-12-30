@@ -275,7 +275,7 @@ export function RecordFiles({ ids, onAttach, onPrint }: {
   </div>;
 }
 /** 表单草稿附件：上传新文件或移除，变化只写回草稿 ids，随表单一并提交。 */
-export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上传报价单、邮件截图等原始凭据', max = 20 }: { ids: string[]; onChange: (ids: string[]) => void; onBusyChange?: (busy: boolean) => void; disabled?: boolean; hint?: string; max?: number }) {
+export function DraftFiles({ ids, onChange, onBusyChange, onFilesUploaded, disabled, hint = '上传报价单、邮件截图等原始凭据', max = 20 }: { ids: string[]; onChange: (ids: string[]) => void; onBusyChange?: (busy: boolean) => void; onFilesUploaded?: (addedCount: number) => void; disabled?: boolean; hint?: string; max?: number }) {
     useInterfaceLanguage();
     const { state, workspace, uploadFile, downloadFile, saving, pending, pendingCreate } = useMistWorkspace();
     const session = useSafeOptionalMistSession();
@@ -291,6 +291,8 @@ export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上�
     const [failure, setFailure] = React.useState(''), [busy, setBusy] = React.useState(false);
     const onBusyChangeRef = React.useRef(onBusyChange);
     onBusyChangeRef.current = onBusyChange;
+    const onFilesUploadedRef = React.useRef(onFilesUploaded);
+    onFilesUploadedRef.current = onFilesUploaded;
     React.useEffect(() => {
       mountedRef.current = true;
       return () => {
@@ -344,7 +346,10 @@ export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上�
             onBusyChangeRef.current?.(false);
           }
         }
-        if (!stale && isCurrent(epoch) && added.length) onChange([...new Set([...idsRef.current, ...added])]);
+        if (!stale && isCurrent(epoch) && added.length) {
+          onFilesUploadedRef.current?.(added.length);
+          onChange([...new Set([...idsRef.current, ...added])]);
+        }
       }
     };
     return <div className="mist-col" style={{ gap: 6 }}>{failure && <FailureNotice title={"附件未上传"} detail={failure} />}

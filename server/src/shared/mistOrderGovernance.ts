@@ -180,11 +180,11 @@ function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:Mis
 }
 function reviewers(context:MistContext,type:MistOrder['type']){const authority=context.authority as (MistContext['authority']&{orderReviewerIds?:Record<'garment'|'fabric',string[]>})|undefined;return [...new Set((authority?.orderReviewerIds?.[type]||[]).filter(id=>typeof id==='string'&&id.trim()))];}
 function applySnapshot(root:MistState,order:GovernedOrder,s:OrderGovernanceSnapshot){
- const prior=root.orderLines.filter(l=>l.orderId===order.id);root.orderLines=root.orderLines.filter(l=>l.orderId!==order.id).concat(s.lines.map(l=>{const next={...prior.find(p=>p.id===l.id),...l,orderId:order.id,made:prior.find(p=>p.id===l.id)?.made||0,qc:prior.find(p=>p.id===l.id)?.qc||0} as MistOrderLine&OrderGovernanceLine;if(!l.nameEn)delete next.nameEn;if(!l.due)delete next.due;if(!l.note)delete next.note;if(!l.breakdown)delete next.breakdown;if(!l.sampleGate)delete next.sampleGate;if(l.fulfillmentMode===undefined)delete next.fulfillmentMode;if(l.cmtIncludedItems===undefined)delete next.cmtIncludedItems;return next;}));
- order.season=s.season;order.currency=s.currency;order.due=s.due;if(s.orderDate)order.orderDate=s.orderDate;else delete order.orderDate;order.lines=s.lines.length;
  const qtyScaled=s.lines.reduce((sum,l)=>sum+tolScaled4(l.qty),BigInt(0));
  const amountMinor=s.lines.reduce((sum,l)=>sum+BigInt(mistMoneyMinor(lineAmount(l.qty,l.price))),BigInt(0));
  if(amountMinor>BigInt(Number.MAX_SAFE_INTEGER))fail('订单金额超出安全范围');
+ const prior=root.orderLines.filter(l=>l.orderId===order.id);root.orderLines=root.orderLines.filter(l=>l.orderId!==order.id).concat(s.lines.map(l=>{const next={...prior.find(p=>p.id===l.id),...l,orderId:order.id,made:prior.find(p=>p.id===l.id)?.made||0,qc:prior.find(p=>p.id===l.id)?.qc||0} as MistOrderLine&OrderGovernanceLine;if(!l.nameEn)delete next.nameEn;if(!l.due)delete next.due;if(!l.note)delete next.note;if(!l.breakdown)delete next.breakdown;if(!l.sampleGate)delete next.sampleGate;if(l.fulfillmentMode===undefined)delete next.fulfillmentMode;if(l.cmtIncludedItems===undefined)delete next.cmtIncludedItems;return next;}));
+ order.season=s.season;order.currency=s.currency;order.due=s.due;if(s.orderDate)order.orderDate=s.orderDate;else delete order.orderDate;order.lines=s.lines.length;
  order.qty=Number(qtyScaled)/10000;order.amount=Number(amountMinor)/100;
 }
 function event(root:MistState,c:MistContext,order:GovernedOrder,message:string){root.events.unshift({id:c.id(),entityType:'order',entityId:order.id,actor:c.actorName,at:c.now,text:message,fileIds:[]});}
@@ -296,6 +296,8 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
   const lines=checkLineSources(root,order,validateLines(root,order,p.lines||root.orderLines.filter(l=>l.orderId===id).map(snapshotLine)),contract.kind==='internal');
   assertReplacementOrder(root,order,{contract,lines,currency:orderPatch.currency});
   assertInternalFabricOrderChange(root,order,lines,contract);
+  const draftAmountMinor=lines.reduce((sum,l)=>sum+BigInt(mistMoneyMinor(lineAmount(l.qty,l.price))),BigInt(0));
+  if(draftAmountMinor>BigInt(Number.MAX_SAFE_INTEGER))fail('订单金额超出安全范围');
   const nextOwner=g.status!=='approved'&&p.orderPatch?.ownerId!==undefined&&p.orderPatch.ownerId!==order.ownerId?resolveMember(context,p.orderPatch.ownerId,'订单负责人'):undefined;
   if(g.status==='approved'){
    const reason=text(p.reason||'','变更原因',true);

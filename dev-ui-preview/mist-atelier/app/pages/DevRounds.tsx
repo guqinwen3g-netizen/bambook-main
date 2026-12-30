@@ -123,8 +123,8 @@ export function DevRoundsCard({ state, dev, versionId, busy, writeLocked, onSele
   </Card>;
 }
 
-export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFactory = true, failure, factoryOptions, initial, onClose, onAddFactory, onSubmit, onUpload }: {
-  open: boolean; initial?: Partial<NewRoundInput>; state: MistState; dev: MistDev; busy: boolean; writeLocked?: boolean; canAddFactory?: boolean; failure: string; factoryOptions: FactoryOption[];
+export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFactory = true, failure, factoryOptions, initial, addedFactory, onClose, onAddFactory, onSubmit, onUpload }: {
+  open: boolean; initial?: Partial<NewRoundInput>; addedFactory?: { id: string; seq: number } | null; state: MistState; dev: MistDev; busy: boolean; writeLocked?: boolean; canAddFactory?: boolean; failure: string; factoryOptions: FactoryOption[];
   onClose: () => void; onAddFactory: () => void; onSubmit: (input: NewRoundInput, releaseGuard?: () => void) => void; onUpload: (files: File[]) => Promise<string[]>;
 }) {
   const submitLocked = busy || Boolean(writeLocked);
@@ -169,6 +169,10 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
       setInitialSnapshot(null);
     }
   }, [open, dev.id]);
+  React.useEffect(() => {
+    if (!open || !addedFactory?.id) return;
+    setForm(previous => previous.stages ? previous : { ...previous, factories: [...new Set([...previous.factories, addedFactory.id])] });
+  }, [open, addedFactory?.seq, addedFactory?.id]);
   const source = form.resampleFromVersionId ? state.versions.find(version => version.id === form.resampleFromVersionId) : undefined;
   const toggle = (key: 'factories' | 'referenceVersionIds', value: string, checked: boolean) => setForm(previous => ({ ...previous, [key]: checked ? [...previous[key], value] : previous[key].filter(item => item !== value) }));
   const setTask = (task: FactoryTaskInput, patch: Partial<FactoryTaskInput>) => setEdited(previous => ({ ...previous, [task.factory]: { ...task, ...patch } }));

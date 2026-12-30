@@ -81,6 +81,8 @@ export function OrderExcelImportDialog({
   const scopeKey = `${sessionKey}:${userId}:${workspaceId}`;
   const renderedRevision = validRevision(workspaceRevision ?? workspace.workspace?.revision);
   const canCreateCustomer = !!session?.canAccessView?.(View.CRM) && !!session?.hasPermission?.('relations:write');
+  const canChangeOwner = !session || !!session.localMode || session.hasPermission('relations:admin');
+  const manageableCustomerIds = workspace.workspace?.access?.manageableCustomerIds;
   const canAiChat = !!session?.hasPermission?.('ai:chat') && (!session.canAccessView || session.canAccessView(View.Assistant));
   const aiScope = `${sessionKey}:${workspaceId}`;
   const aiStorageScope = stableAssistantStorageScope(userId, workspaceId);
@@ -97,13 +99,15 @@ export function OrderExcelImportDialog({
   const customerOptions = React.useMemo(
     () =>
       workspace.state
-        ? activeCustomers(workspace.state).map(c => ({
-            value: c.id,
-            label: c.code ? `${c.name} (${c.code})` : c.name,
-            preserveLabel: true,
-          }))
+        ? activeCustomers(workspace.state)
+            .filter(c => !manageableCustomerIds || manageableCustomerIds.includes(c.id))
+            .map(c => ({
+              value: c.id,
+              label: c.code ? `${c.name} (${c.code})` : c.name,
+              preserveLabel: true,
+            }))
         : [],
-    [workspace.state],
+    [workspace.state, manageableCustomerIds],
   );
 
   const [pickerKey, setPickerKey] = React.useState(0);
@@ -297,6 +301,8 @@ export function OrderExcelImportDialog({
         defaultType,
         defaults: nextDefaults,
         date1904,
+        canChangeOwner,
+        manageableCustomerIds,
       });
       if (next.fatalError) {
         setParsed(null);
@@ -310,7 +316,7 @@ export function OrderExcelImportDialog({
         setViewTab('orders');
       }
     },
-    [workspace.state, members, defaultOwnerId, defaultType],
+    [workspace.state, members, defaultOwnerId, defaultType, canChangeOwner, manageableCustomerIds],
   );
 
   const handleFiles = async (files: File[]) => {

@@ -657,7 +657,7 @@ describe('Wave AW2 backend 0-DDL pricing side-channel, handover scope, fx reval,
     expect(rev2).toEqual({ ok: true, data: { revoked: false } });
   });
 
-  it('AW2-15: blocks procurement.rejectReceived and inventory.quarantine.dispose at MAX_STOCK_MOVEMENTS capacity', () => {
+  it('AW2-15: blocks procurement.rejectReceived at MAX_STOCK_MOVEMENTS while exempting terminal inventory.quarantine.dispose (Wave BN2-05)', () => {
     const state = createMistState(baseCtx(), 'empty');
     state.orders.push({ id: 'ord-1', code: 'SO-1', customerId: 'c-1', customer: 'Buyer', type: 'fabric', currency: 'USD', amount: 1000, createdAt: NOW, due: '2026-12-01', progress: 0, state: '执行中', tone: 'accent', owner: 'Owner', ownerId: 'u-owner' } as any);
     state.fulfillment.purchases.push({ id: 'po-1', code: 'PO-1', orderId: 'ord-1', lineId: 'ol-1', supplierId: 'sup-1', supplier: 'Mill', kind: 'material', currency: 'CNY', quantity: 100, received: 50, rejected: 0, price: 10, unit: '米', terms: 'TT', due: '2026-11-20', state: 'approved' } as any);
@@ -676,11 +676,12 @@ describe('Wave AW2 backend 0-DDL pricing side-channel, handover scope, fx reval,
       }, baseCtx()),
     ).toThrow(/库存流水数量已达上限/);
 
-    expect(() =>
-      applyFulfillmentCommand(state, {
-        type: 'fulfillment.inventory.quarantine.dispose',
-        payload: { returnId: 'mv-ret-1', decision: 'scrap', evidence: '报废处理' },
-      }, baseCtx()),
-    ).toThrow(/库存流水数量已达上限/);
+    // Wave BN2-05: 隔离料释放 / 退供应商 / 报废属终态清理路径，豁免库存流水容量上限以防死锁
+    const disposed = applyFulfillmentCommand(state, {
+      type: 'fulfillment.inventory.quarantine.dispose',
+      payload: { returnId: 'mv-ret-1', decision: 'scrap', evidence: '报废处理' },
+    }, baseCtx());
+    expect(disposed.stockId).toBe('st-1');
+    expect(state.fulfillment.stock[0].locked).toBe(0);
   });
 });
