@@ -51,7 +51,11 @@ function useLockedRevision(scopeKey: string, rawRevision: unknown, getLiveRevisi
   renderedRevisionRef.current = renderedRevision;
   const getLiveRevisionRef = React.useRef(getLiveRevision);
   getLiveRevisionRef.current = getLiveRevision;
-  const readLiveRevision = () => validRevision(getLiveRevisionRef.current?.()) ?? renderedRevisionRef.current;
+  const readLiveRevision = () => {
+    const g = validRevision(getLiveRevisionRef.current?.());
+    const p = renderedRevisionRef.current;
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
   const activeScopeRef = React.useRef(scopeKey);
   activeScopeRef.current = scopeKey;
   const prevScopeRef = React.useRef(scopeKey);

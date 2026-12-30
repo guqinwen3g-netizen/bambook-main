@@ -21,6 +21,8 @@ import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, useListDetailRoute, businessDay, businessWhen, shortWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
+import { isOrderWritableInScope } from './PricingPage';
+import { isQuotationWriteOutOfScope } from './QuotationsPage';
 
 type Tab = 'signals' | 'ledger';
 type LedgerFilter = 'open' | 'escalated' | 'closed' | 'all';
@@ -56,18 +58,41 @@ export function RisksPage() {
   const englishReady = isEnglishCatalogueLoaded();
   const work = useMistWorkspace(), { state, error, refresh, loading, saving, pending, pendingCreate } = work, session = useMistSession(), { go, route } = useNav();
   const day = platformBusinessDate(businessNow());
-  const manageableCustomerIds = work.workspace?.access?.manageableCustomerIds;
+  const riskAccess = work.workspace?.access;
+  const manageableCustomerIds = riskAccess?.manageableCustomerIds;
+  const hasTeamViewsMeta = riskAccess?.teamViews !== undefined;
+  const me = session.user?.displayName || '', meId = session.user?.id || '';
+  const inRiskTeamViews = React.useCallback(
+    (kind: string, recId?: string) =>
+      Boolean(recId && Object.values(riskAccess?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === recId))),
+    [riskAccess?.teamViews],
+  );
   const allowedCustomerIds = React.useMemo(() => {
+    if (!manageableCustomerIds) return null;
+    const ids = new Set(manageableCustomerIds);
+    for (const o of state?.crm?.opportunities ?? []) {
+      if (o.customerId && (!hasTeamViewsMeta || (Boolean(meId) && o.ownerId === meId) || inRiskTeamViews('opportunity', o.id))) {
+        ids.add(o.customerId);
+      }
+    }
+    for (const o of state?.orders ?? []) {
+      if ((!o.governance || o.governance.status === 'approved') && o.customerId && (!hasTeamViewsMeta || (!!state && isOrderWritableInScope(o, state, riskAccess, meId)))) {
+        ids.add(o.customerId);
+      }
+    }
+    for (const q of state?.market?.quotations ?? []) {
+      if (q.approval?.status === 'approved' && q.customerId && (!hasTeamViewsMeta || (!!state && !isQuotationWriteOutOfScope(q, state, riskAccess, meId)))) {
+        ids.add(q.customerId);
+      }
+    }
+    return ids;
+  }, [manageableCustomerIds, hasTeamViewsMeta, meId, inRiskTeamViews, riskAccess, state, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
+  const readAllowedCustomerIds = React.useMemo(() => {
     if (!manageableCustomerIds) return null;
     const ids = new Set(manageableCustomerIds);
     for (const o of state?.crm?.opportunities ?? []) if (o.customerId) ids.add(o.customerId);
     for (const o of state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
     for (const q of state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
-    return ids;
-  }, [manageableCustomerIds, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
-  const readAllowedCustomerIds = React.useMemo(() => {
-    if (!allowedCustomerIds) return null;
-    const ids = new Set(allowedCustomerIds);
     const approvedOrderIds = new Set(
       (state?.orders ?? [])
         .filter(o => !o.governance || o.governance.status === 'approved')
@@ -88,7 +113,7 @@ export function RisksPage() {
       }
     }
     return ids;
-  }, [allowedCustomerIds, state?.orders, state?.orderLines, state?.devs]);
+  }, [manageableCustomerIds, state?.crm?.opportunities, state?.orders, state?.market?.quotations, state?.orderLines, state?.devs]);
   const isRowScoped = allowedCustomerIds !== null;
   const inScopedRiskSource = React.useCallback((kind: RiskSourceKind, id: string, orderId?: string): boolean => {
     if (!readAllowedCustomerIds) return true;
@@ -145,7 +170,11 @@ export function RisksPage() {
     liveWorkRef.current = work;
     liveNavRef.current = { go };
   }, [work, go]);
-  const lock = useRevisionLock(scopeKey, validRevision(work.workspace?.revision), () => { setDialog(null); }, work.getLiveRevision);
+  const lock = useRevisionLock(scopeKey, validRevision(work.workspace?.revision), () => { setDialog(null); }, () => {
+    const g = validRevision(liveWorkRef.current.getLiveRevision?.());
+    const p = validRevision(liveWorkRef.current.workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  });
   const guardCheckRef = React.useRef<(g: RiskDialogGuard) => boolean>(() => false);
   const dialogSubmittingRef = React.useRef(false);
   const runWithLock = async (command: Parameters<typeof work.run>[0], snap: LockSnapshot, guard?: RiskDialogGuard) => {
@@ -170,9 +199,35 @@ export function RisksPage() {
   const full = useListDetailRoute();
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); } else { setPicked(null); setDrawer(false); } }, [route.id]);
   const canAll = session.hasPermission('risk:write'), canOrders = session.hasPermission('orders:write'), canCustomers = session.hasPermission('relations:write');
-  const me = session.user?.displayName || '', meId = session.user?.id || '';
   const can = canAll || canOrders || canCustomers;
   const locked = saving || !!pending || !!pendingCreate;
+  const isRiskSourceWritableInScope = (kind: RiskSourceKind, id: string, orderId?: string): boolean => {
+    if (!isRowScoped || !state) return true;
+    if (orderId) return isOrderWritableInScope(state.orders.find(o => o.id === orderId), state, riskAccess, meId);
+    if (kind === 'order') return isOrderWritableInScope(state.orders.find(o => o.id === id), state, riskAccess, meId);
+    if (kind === 'production') {
+      const prod = state.productions.find(p => p.id === id);
+      return Boolean(prod && isOrderWritableInScope(state.orders.find(o => o.id === prod.orderId), state, riskAccess, meId));
+    }
+    if (kind === 'invoice') {
+      const inv = state.invoices.find(i => i.id === id);
+      if (!inv) return false;
+      if (inv.orderId) return isOrderWritableInScope(state.orders.find(o => o.id === inv.orderId), state, riskAccess, meId);
+      if (inv.devId) {
+        const dev = state.devs.find(d => d.id === inv.devId);
+        const collabDev = (state.crm?.opportunities ?? []).some(
+          o => ((Boolean(meId) && o.ownerId === meId) || inRiskTeamViews('opportunity', o.id)) && (o.devIds ?? []).includes(inv.devId!),
+        );
+        return Boolean(dev && ((Boolean(dev.customerId) && manageableCustomerIds!.includes(dev.customerId)) || (meId && dev.ownerId === meId) || inRiskTeamViews('development', dev.id) || collabDev));
+      }
+      if (inv.sampleRequestId) {
+        const sr = (state.sampleRequests ?? []).find(s => s.id === inv.sampleRequestId);
+        return Boolean(sr && (manageableCustomerIds!.includes(sr.customerId) || (meId && sr.requesterId === meId) || (sr.orderId && isOrderWritableInScope(state.orders.find(o => o.id === sr.orderId), state, riskAccess, meId))));
+      }
+      return Boolean(inv.customerId && manageableCustomerIds!.includes(inv.customerId));
+    }
+    return true;
+  };
   /** 处理权（与服务端同口径的前端提示；以服务端核验为准）：风险写权限不限来源，否则须是来源负责人且持对应岗位写权限；受限行级范围账号不得跨越可管理客户边界或登记供应商风险。 */
   const handleReason = (kind: RiskSourceKind, id: string): string | false => {
     if (isRowScoped) {
@@ -181,6 +236,9 @@ export function RisksPage() {
       if (kind === 'relation') {
         const cid = state?.market?.relations?.find(r => r.id === id)?.customerId;
         if (!cid || !allowedCustomerIds.has(cid)) return '超出当前账号可管理的客户范围';
+      }
+      if ((kind === 'order' || kind === 'production' || kind === 'invoice') && !isRiskSourceWritableInScope(kind, id)) {
+        return '超出当前账号可管理的客户范围';
       }
     }
     if (canAll) return false;
@@ -191,17 +249,23 @@ export function RisksPage() {
   };
   const riskReason = (r: RiskRecord) => {
     const src = riskSource(state, r);
-    if (src && isRowScoped) {
-      if (src.kind === 'supplier') return '受限数据范围账号不能处理供应商风险';
-      if (src.kind === 'customer' && !allowedCustomerIds.has(src.id)) return '超出当前账号可管理的客户范围';
-      if (src.kind === 'relation') {
-        const cid = state?.market?.relations?.find(rel => rel.id === src.id)?.customerId;
-        if (!cid || !allowedCustomerIds.has(cid)) return '超出当前账号可管理的客户范围';
+    if (isRowScoped) {
+      if (r.orderId && !isRiskSourceWritableInScope('order', r.orderId, r.orderId)) return '超出当前账号可管理的客户范围';
+      if (src) {
+        if (src.kind === 'supplier') return '受限数据范围账号不能处理供应商风险';
+        if (src.kind === 'customer' && !allowedCustomerIds.has(src.id)) return '超出当前账号可管理的客户范围';
+        if (src.kind === 'relation') {
+          const cid = state?.market?.relations?.find(rel => rel.id === src.id)?.customerId;
+          if (!cid || !allowedCustomerIds.has(cid)) return '超出当前账号可管理的客户范围';
+        }
+        if ((src.kind === 'order' || src.kind === 'production' || src.kind === 'invoice') && !isRiskSourceWritableInScope(src.kind, src.id, r.orderId)) {
+          return '超出当前账号可管理的客户范围';
+        }
       }
     }
     return riskHandleBlocker(state, r, meId, { all: canAll, orders: canOrders, customers: canCustomers });
   };
-  const ownOrders = (state?.orders || []).filter(o => canAll || (canOrders && !!meId && o.ownerId === meId));
+  const ownOrders = (state?.orders || []).filter(o => (!isRowScoped || !state || isOrderWritableInScope(o, state, riskAccess, meId)) && (canAll || (canOrders && !!meId && o.ownerId === meId)));
   const ownCustomers = (state?.customers || []).filter(c => (!allowedCustomerIds || allowedCustomerIds.has(c.id)) && (canAll || (canCustomers && !!meId && c.ownerId === meId)));
   const ownSuppliers = canAll && !isRowScoped ? (state?.market?.suppliers || []) : [];
   const hasManualSource = ownOrders.length > 0 || ownCustomers.length > 0 || ownSuppliers.length > 0;

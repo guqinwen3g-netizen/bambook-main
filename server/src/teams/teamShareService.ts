@@ -154,9 +154,10 @@ export function createTeamShareService(prisma: PrismaClient) {
   async function loadUserTeamsUncached(userId: string, explicitCompanyId?: string | null): Promise<{ teamIds: string[]; grantedRelationIds: string[] }> {
     const companyId = effectiveCompanyId(explicitCompanyId);
     // 明确无公司的会话不加载任何公司的小组数据，避免跨公司泄漏。
-    if (companyId === null || companyId === '') return { teamIds: [], grantedRelationIds: [] };
-    const teamScope = companyId
-      ? { deletedAt: null, status: 'active', department: { companyId } }
+    if (isUnboundCompanyId(companyId)) return { teamIds: [], grantedRelationIds: [] };
+    const cleanCompanyId = typeof companyId === 'string' ? companyId.trim() : undefined;
+    const teamScope = cleanCompanyId
+      ? { deletedAt: null, status: 'active', department: { companyId: cleanCompanyId } }
       : { deletedAt: null, status: 'active' };
     // 用户所在组：未退组（leftAt null）且组未解散（§5.4 失效优先级）
     const memberships = await prisma.teamMember.findMany({
@@ -186,8 +187,8 @@ export function createTeamShareService(prisma: PrismaClient) {
     // A fresh lookup neither consumes nor refreshes that existing cache contract.
     if (options.fresh) return loadUserTeamsUncached(userId, options.companyId);
     const companyId = effectiveCompanyId(options.companyId);
-    if (companyId === null || companyId === '') return { teamIds: [], grantedRelationIds: [] };
-    const cacheKey = userTeamsCacheKey(userId, companyId);
+    if (isUnboundCompanyId(companyId)) return { teamIds: [], grantedRelationIds: [] };
+    const cacheKey = userTeamsCacheKey(userId, typeof companyId === 'string' ? companyId.trim() : companyId);
     const now = Date.now();
     const cached = userTeamsCache.get(cacheKey);
     if (cached && cached.expiresAt > now) {
@@ -215,7 +216,18 @@ export function createTeamShareService(prisma: PrismaClient) {
   //    §6.1 不变量：有写权限才可共享；也是 L2 业务层「跟进人」锚的实现。
   // ══════════════════════════════════════════════════════════════
 
-  async function hasRelationWriteAccess(actor: TokenPayload, relationId: string, db: any = prisma): Promise<boolean> {
+  const isUnboundCompanyId = (cid: string | null | undefined): boolean =>
+    cid === null || (typeof cid === 'string' && !cid.trim());
+
+  async function hasRelationWriteAccess(
+    actor: TokenPayload,
+    relationId: string,
+    db: any = prisma,
+    options: { companyId?: string | null } = {},
+  ): Promise<boolean> {
+    if (!actor) return false;
+    const effCompanyId = effectiveCompanyId(options.companyId !== undefined ? options.companyId : actor.companyId);
+    if (isUnboundCompanyId(effCompanyId)) return false;
     const resolver = await permSvc.getDataScopeResolver(actor, 'relations');
     const writeKind = resolveWriteKind(resolver.rule);
     if (writeKind === 'all') return true;
@@ -244,8 +256,10 @@ export function createTeamShareService(prisma: PrismaClient) {
    */
   async function hasBizReadAccess(actor: TokenPayload | null | undefined, relationId: string, options: { fresh?: boolean; companyId?: string | null } = {}): Promise<boolean> {
     if (!actor) return false;
-    if (await hasRelationWriteAccess(actor, relationId)) return true; // 跟进人 ∨ all-scope
     const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
+    const effCompanyId = effectiveCompanyId(companyId);
+    if (isUnboundCompanyId(effCompanyId)) return false;
+    if (await hasRelationWriteAccess(actor, relationId, prisma, { companyId })) return true; // 跟进人 ∨ all-scope
     const { grantedRelationIds } = await getUserTeams(actor.userId, { ...options, companyId });
     return grantedRelationIds.includes(relationId);                   // 组共享（read / read+followup 均可读）
   }
@@ -256,6 +270,9 @@ export function createTeamShareService(prisma: PrismaClient) {
    */
   async function resolveVisibleRelationIds(actor: TokenPayload | null | undefined, options: { fresh?: boolean; companyId?: string | null } = {}): Promise<string[]> {
     if (!actor) return [];
+    const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
+    const effCompanyId = effectiveCompanyId(companyId);
+    if (isUnboundCompanyId(effCompanyId)) return [];
     const ids = new Set<string>();
     const rels = await prisma.relation.findMany({
       where: {
@@ -265,7 +282,6 @@ export function createTeamShareService(prisma: PrismaClient) {
       select: { id: true },
     });
     for (const r of rels) ids.add(r.id);
-    const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
     for (const id of await getActiveGrantedRelationIds(actor.userId, { ...options, companyId })) ids.add(id);
     return Array.from(ids);
   }
@@ -276,6 +292,9 @@ export function createTeamShareService(prisma: PrismaClient) {
    */
   async function resolveWritableRelationIds(actor: TokenPayload | null | undefined, options: { fresh?: boolean; companyId?: string | null } = {}): Promise<string[]> {
     if (!actor) return [];
+    const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
+    const effCompanyId = effectiveCompanyId(companyId);
+    if (isUnboundCompanyId(effCompanyId)) return [];
     const resolver = await permSvc.getDataScopeResolver(actor, 'relations');
     const writeKind = resolveWriteKind(resolver.rule);
     if (writeKind === 'self') {
@@ -322,7 +341,7 @@ export function createTeamShareService(prisma: PrismaClient) {
 
   async function isTeamLeader(actor: TokenPayload, teamId: string, db: any = prisma): Promise<boolean> {
     const companyId = effectiveCompanyId(actor.companyId);
-    if (companyId === null) return false;
+    if (isUnboundCompanyId(companyId)) return false;
     const teamScope = companyId
       ? { deletedAt: null, status: 'active', department: { companyId } }
       : { deletedAt: null, status: 'active' };
@@ -417,7 +436,7 @@ export function createTeamShareService(prisma: PrismaClient) {
 
       // 租户隔离与组状态校验（防跨租户与向已解散/已停用组建授权，T-25）
       const companyId = effectiveCompanyId(actor.companyId);
-      if (companyId === null) return fail('TEAM_NOT_FOUND', '小组不存在');
+      if (isUnboundCompanyId(companyId)) return fail('TEAM_NOT_FOUND', '小组不存在');
       const team = companyId
         ? await prisma.team.findFirst({ where: { id: teamId, department: { companyId } }, select: { id: true, deletedAt: true, status: true } })
         : await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true, status: true } });
@@ -572,7 +591,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       }
 
       const companyId = effectiveCompanyId(actor.companyId);
-      if (companyId === null) return fail('TEAM_NOT_FOUND', '小组不存在');
+      if (isUnboundCompanyId(companyId)) return fail('TEAM_NOT_FOUND', '小组不存在');
       const runRevoke = async (tx: any): Promise<TeamShareResult<{ revoked: boolean }>> => {
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} FOR SHARE`;
@@ -660,7 +679,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       const expectedDate = parsedVersion.date;
 
       const companyId = effectiveCompanyId(actor.companyId);
-      if (companyId === null) return fail('TEAM_NOT_FOUND', '小组不存在');
+      if (isUnboundCompanyId(companyId)) return fail('TEAM_NOT_FOUND', '小组不存在');
       const team = companyId
         ? await prisma.team.findFirst({
             where: { id: teamId, department: { companyId } },
@@ -790,13 +809,14 @@ export function createTeamShareService(prisma: PrismaClient) {
   /** 实体被共享给的组（详情页 chips，§8.3；权限=该数据可见者） */
   async function getEntityTeamShares(entityType: GrantEntityType, entityId: string): Promise<TeamShareChip[]> {
     const companyId = currentCompanyId();
-    if (companyId === null || companyId === '') return [];
+    if (isUnboundCompanyId(companyId)) return [];
+    const cleanCompanyId = typeof companyId === 'string' ? companyId.trim() : undefined;
     const grants = await prisma.teamDataGrant.findMany({
       where: {
         entityType,
         entityId,
         revokedAt: null,
-        team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) },
+        team: { deletedAt: null, status: 'active', ...(cleanCompanyId ? { department: { companyId: cleanCompanyId } } : {}) },
       },
       include: { team: { select: { id: true, name: true } } },
       orderBy: { grantedAt: 'desc' },
@@ -822,13 +842,14 @@ export function createTeamShareService(prisma: PrismaClient) {
   ): Promise<Map<string, TeamShareChip[]>> {
     const result = new Map<string, TeamShareChip[]>();
     const effCompanyId = effectiveCompanyId();
-    if (!userId || entityIds.length === 0 || effCompanyId === null || effCompanyId === '') return result;
+    if (!userId || entityIds.length === 0 || isUnboundCompanyId(effCompanyId)) return result;
+    const cleanEffCompanyId = typeof effCompanyId === 'string' ? effCompanyId.trim() : undefined;
     const uniqueEntityIds = [...new Set(entityIds.filter(id => typeof id === 'string' && id.length > 0))];
     if (uniqueEntityIds.length === 0) return result;
     const { teamIds } = await getUserTeams(userId);
     if (teamIds.length === 0) return result;
-    const teamScope = effCompanyId
-      ? { deletedAt: null, status: 'active', department: { companyId: effCompanyId } }
+    const teamScope = cleanEffCompanyId
+      ? { deletedAt: null, status: 'active', department: { companyId: cleanEffCompanyId } }
       : { deletedAt: null, status: 'active' };
     const CHUNK_SIZE = 2000;
     for (let offset = 0; offset < uniqueEntityIds.length; offset += CHUNK_SIZE) {
@@ -872,12 +893,13 @@ export function createTeamShareService(prisma: PrismaClient) {
     if (!actor) return 'none';
     const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
     const effCompanyId = effectiveCompanyId(companyId);
-    if (effCompanyId === null || effCompanyId === '') return 'none';
-    if (await hasRelationWriteAccess(actor, relationId)) return 'owner';
+    if (isUnboundCompanyId(effCompanyId)) return 'none';
+    const cleanEffCompanyId = typeof effCompanyId === 'string' ? effCompanyId.trim() : undefined;
+    if (await hasRelationWriteAccess(actor, relationId, prisma, { companyId })) return 'owner';
     const teams = await getUserTeams(actor.userId, { ...options, companyId });
     if (!teams.grantedRelationIds.includes(relationId)) return 'none';
-    const teamScope = effCompanyId
-      ? { deletedAt: null, status: 'active', department: { companyId: effCompanyId } }
+    const teamScope = cleanEffCompanyId
+      ? { deletedAt: null, status: 'active', department: { companyId: cleanEffCompanyId } }
       : { deletedAt: null, status: 'active' };
     const grants = await prisma.teamDataGrant.findMany({
       where: {

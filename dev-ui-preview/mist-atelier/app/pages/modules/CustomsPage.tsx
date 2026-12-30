@@ -35,6 +35,7 @@ import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
 import { safeBusinessDate } from '../../runtime/businessClock';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
 import { isRevisionConflictError } from './useRevisionLock';
+import { isOrderWritableInScope } from './PricingPage';
 
 const PAGE_SIZE = 20;
 const validRevision = (revision: unknown): number | undefined =>
@@ -202,7 +203,17 @@ export function CustomsPage() {
     setLcLinkDialog(null);
   }, [curWorkspaceId, curUserId, curSessionKey]);
   const f = state?.fulfillment, day = today(), locked = saving || !!pending || !!pendingCreate;
-  const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:validRevision(getLiveRevision?.())??workspace?.revision,loading,scopeKey,getLiveRevision});liveCustoms.current={state,workspaceId:workspace?.id,revision:validRevision(getLiveRevision?.())??workspace?.revision,loading,scopeKey,getLiveRevision};
+  const computeCustomsLiveRevision = () => {
+    const g = validRevision(getLiveRevision?.());
+    const p = validRevision(workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
+  const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:computeCustomsLiveRevision(),loading,scopeKey,getLiveRevision});liveCustoms.current={state,workspaceId:workspace?.id,revision:computeCustomsLiveRevision(),loading,scopeKey,getLiveRevision};
+  const readLiveCustomsRevision = () => {
+    const g = validRevision(liveCustoms.current.getLiveRevision?.());
+    const p = validRevision(liveCustoms.current.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
   const wrapDialogSpec = <T extends ModuleEditorSpec>(spec: T, openedRevision: number | undefined): T => {
     const boundScopeKey = scopeKey;
     const boundEpoch = scopeEpochRef.current;
@@ -223,7 +234,7 @@ export function CustomsPage() {
             scopeEpochRef.current === boundEpoch &&
             isRevisionConflictError(err)
           ) {
-            const refreshed = validRevision(liveCustoms.current.getLiveRevision?.()) ?? validRevision(liveCustoms.current.revision);
+            const refreshed = readLiveCustomsRevision();
             if (refreshed !== undefined) currentRevision = refreshed;
           }
           throw err;
@@ -236,7 +247,7 @@ export function CustomsPage() {
     };
   };
   const openDialog = (spec: CustomsEditorSpec, defaultPerm?: CustomsDialogPerm) => {
-    const openedRevision = validRevision(liveCustoms.current.getLiveRevision?.()) ?? validRevision(liveCustoms.current.revision);
+    const openedRevision = readLiveCustomsRevision();
     const tagged: CustomsEditorSpec = defaultPerm && !spec.requiredPerm ? { ...spec, requiredPerm: defaultPerm } : spec;
     setDialog(wrapDialogSpec(tagged, openedRevision));
   };
@@ -244,7 +255,7 @@ export function CustomsPage() {
     setDialog(null);
   };
   const openLcLinkDialog = (spec: ModuleEditorSpec) => {
-    const openedRevision = validRevision(liveCustoms.current.getLiveRevision?.()) ?? validRevision(liveCustoms.current.revision);
+    const openedRevision = readLiveCustomsRevision();
     setLcLinkDialog(wrapDialogSpec(spec, openedRevision));
   };
   const closeLcLinkDialog = () => {
@@ -442,15 +453,23 @@ export function CustomsPage() {
         .sort((a, b) => (rebateEvidenceById.get(a.id)?.ready ?? 0) - (rebateEvidenceById.get(b.id)?.ready ?? 0) || (b.clearedAt || b.declaredAt || '').localeCompare(a.clearedAt || a.declaredAt || ''))),
     [state, tab, inDomain, needle, customsIndex, rebateEvidenceById],
   );
+  const isShipmentWritableForCustoms = React.useCallback(
+    (s: FulfillmentShipment): boolean =>
+      !s.hiddenCount &&
+      (!Array.isArray(workspace?.access?.manageableCustomerIds) ||
+        ((s.lines?.length ?? 0) > 0 &&
+          (!state || s.lines.every(l => isOrderWritableInScope(customsIndex.orderById.get(l.orderId), state, workspace?.access, curUserId))))),
+    [state, customsIndex.orderById, workspace?.access, curUserId],
+  );
   const pendingShipments = React.useMemo(
     () => (f?.shipments || [])
-      .filter(s => customsIndex.exportShipmentIds.has(s.id) && (hasContext ? s.id === route.section : s.domain === domain) && isOpenShipment(s) && !customsIndex.customsShipmentIds.has(s.id))
+      .filter(s => customsIndex.exportShipmentIds.has(s.id) && (hasContext ? s.id === route.section : s.domain === domain) && isOpenShipment(s) && !customsIndex.customsShipmentIds.has(s.id) && isShipmentWritableForCustoms(s))
       .sort((a, b) => (a.plannedDate || '9').localeCompare(b.plannedDate || '9')),
-    [f?.shipments, customsIndex, hasContext, route.section, domain],
+    [f?.shipments, customsIndex, hasContext, route.section, domain, isShipmentWritableForCustoms],
   );
   const eligible = React.useMemo(
-    () => (f?.shipments || []).filter(s => customsIndex.exportShipmentIds.has(s.id) && isOpenShipment(s) && !customsIndex.customsShipmentIds.has(s.id) && (!hasContext || s.id === route.section)),
-    [f?.shipments, customsIndex, hasContext, route.section],
+    () => (f?.shipments || []).filter(s => customsIndex.exportShipmentIds.has(s.id) && isOpenShipment(s) && !customsIndex.customsShipmentIds.has(s.id) && (!hasContext || s.id === route.section) && isShipmentWritableForCustoms(s)),
+    [f?.shipments, customsIndex, hasContext, route.section, isShipmentWritableForCustoms],
   );
   const rows = tab === 'rebate' ? rebateRows : declarationRows;
   const [page, setPage] = React.useState(1);
@@ -541,8 +560,10 @@ export function CustomsPage() {
     : tab === 'rebate'
       ? <EmptyState icon={Receipt} title={uiText("还没有可核对的退税资料")} description={uiText("报关单已申报或放行后，在此核对收汇、专票并登记退税。")} action={<Button onClick={() => changeTab('declarations')}>{uiText("查看报关单")}</Button>} />
       : <EmptyState icon={Stamp} title={invalidContext ? uiText('来源出运不存在') : hasContext ? uiText('本票还没有报关记录') : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报关记录`} description={invalidContext ? uiText('来源出运不可用') : !hasContext && !eligible.length ? uiText('需先有已建出运批次') : undefined} action={createButton && !invalidContext && eligible.length ? <Button icon={Plus} disabled={locked} data-ai-sensitive="false" onClick={() => openDialog(createSpec())}>{uiText("建立报关记录")}</Button> : !invalidContext && !hasContext && !eligible.length && canShipments ? <Button onClick={() => go('shipments')}>{uiText("前往货运管理")}</Button> : undefined} />;
+  const selectedShipment = selected ? shipmentOf(selected) : undefined;
+  const selectedShipmentWritable = selectedShipment ? isShipmentWritableForCustoms(selectedShipment) : false;
   const detail = selected && state
-    ? <CustomsDetail record={selected} state={state} onAmend={kind => openDialog(amendSpec(selected, kind))} can={can} canClear={canClear} canInvoices={canInvoices} canTaxRead={canTaxRead} canRebate={canRebate} canRebateApprove={canRebateApprove} canReconcile={canReconcile} canShipments={canShipments} locked={locked} open={openDialog} run={scopedRunner(selected)} scopeKey={scopeKey} workspaceRevision={workspace?.revision}
+    ? <CustomsDetail record={selected} state={state} onAmend={kind => openDialog(amendSpec(selected, kind))} can={can && selectedShipmentWritable} canClear={canClear && selectedShipmentWritable} canInvoices={canInvoices} canTaxRead={canTaxRead} canRebate={canRebate && selectedShipmentWritable} canRebateApprove={canRebateApprove} canReconcile={canReconcile} canShipments={canShipments} locked={locked} open={openDialog} run={scopedRunner(selected)} scopeKey={scopeKey} workspaceRevision={workspace?.revision}
         onBill={canVouchers ? id => go('payment-vouchers', id, { section: 'payables' }) : undefined} onReceipt={canVouchers ? id => go('payment-vouchers', id) : undefined}
         onEdit={() => openDialog(editSpec(selected))} onDeclare={() => openDialog(declareSpec(selected, selected.status === 'submitted'))} onRelease={() => { if (canClear) openDialog(releaseSpec(selected)); }}
         onAttach={added => attachFiles(root=>root.fulfillment.customs.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status==='cleared')throw new Error('报关记录已放行，请重新打开后核对附件');return {type:'fulfillment.customs.save',payload:payload(current,{fileIds})};},added)}

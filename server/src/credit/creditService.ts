@@ -869,22 +869,36 @@ export function createCreditService(opts: CreditServiceOptions) {
       const activeLimits = await prisma.creditLimit.findMany({
         where: { relationId, status: 'Active', deletedAt: null },
       });
-      for (const cl of activeLimits) {
-        const reason = `60 天逾期规则自动冻结：应收发票最大逾期 ${maxDays} 天（阈值 >${OVERDUE_FREEZE_THRESHOLD_DAYS} 天）`;
-        const ids = await prisma.$transaction(async (tx: any) =>
-          transitionLimits(tx, [cl], 'Frozen', {
-            actorId: SYSTEM_CREDIT_ACTOR,
-            reason,
-            triggerType: 'credit_freeze',
-            triggerId: null,
-            auditAction: 'credit:60d-overdue-freeze',
-            auditSource: 'service:credit:auto-scan',
-            markAutoScan: true,
-          }),
-        );
-        if (ids.length > 0) {
-          frozen.push({ relationId, creditLimitId: ids[0], maxOverdueDays: maxDays });
+      if (!activeLimits.length) continue;
+      const scanTxResult = await prisma.$transaction(async (tx: any) => {
+        if (typeof tx?.$executeRaw === 'function') {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
         }
+        let txDays = maxDays;
+        if (typeof tx?.invoice?.findMany === 'function') {
+          txDays = await maxOverdueDays(tx, relationId, todayMs);
+          if (txDays <= OVERDUE_FREEZE_THRESHOLD_DAYS) return { ids: [] as string[], days: txDays };
+        }
+        const liveActiveLimits = typeof tx?.creditLimit?.findMany === 'function'
+          ? await tx.creditLimit.findMany({
+              where: { relationId, status: 'Active', deletedAt: null },
+            })
+          : activeLimits;
+        if (!liveActiveLimits.length) return { ids: [] as string[], days: txDays };
+        const reason = `60 天逾期规则自动冻结：应收发票最大逾期 ${txDays} 天（阈值 >${OVERDUE_FREEZE_THRESHOLD_DAYS} 天）`;
+        const ids = await transitionLimits(tx, liveActiveLimits, 'Frozen', {
+          actorId: SYSTEM_CREDIT_ACTOR,
+          reason,
+          triggerType: 'credit_freeze',
+          triggerId: null,
+          auditAction: 'credit:60d-overdue-freeze',
+          auditSource: 'service:credit:auto-scan',
+          markAutoScan: true,
+        });
+        return { ids, days: txDays };
+      });
+      for (const id of scanTxResult.ids) {
+        frozen.push({ relationId, creditLimitId: id, maxOverdueDays: scanTxResult.days });
       }
     }
 

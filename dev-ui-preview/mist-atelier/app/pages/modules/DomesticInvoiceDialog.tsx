@@ -11,6 +11,7 @@ import { fmt } from '../../data';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
+import { isOrderWritableInScope } from './PricingPage';
 
 export type DomesticInvoiceIssueCommand = Extract<MistCommand, { type: 'finance.domesticInvoice.issue' }>;
 
@@ -97,8 +98,25 @@ export function DomesticInvoiceDialog({
   const session = useOptionalMistSession();
   const canIssueInvoice = session ? session.hasPermission('invoices:write') : true;
   const workspaceId = workspace?.id ?? '';
+  const meUserId = session?.user?.id || '';
   const sessionScope = `${session?.sessionKey || ''}:${session?.user?.id || ''}`;
-  const orders = React.useMemo(() => domesticInvoiceEligibleOrders(state), [state]);
+  const isOrderWritable = React.useCallback(
+    (order: MistOrder | undefined): boolean => Boolean(order && isOrderWritableInScope(order, state, workspace?.access, meUserId)),
+    [state, workspace?.access, meUserId],
+  );
+  const isDomesticShipmentWritable = React.useCallback(
+    (s: MistState['fulfillment']['shipments'][number]): boolean =>
+      !s.hiddenCount &&
+      s.state !== 'cancelled' &&
+      isDomesticShipment(state, s) &&
+      s.lines.length > 0 &&
+      s.lines.every(l => isOrderWritable(state.orders.find(o => o.id === l.orderId))),
+    [state, isOrderWritable],
+  );
+  const orders = React.useMemo(
+    () => domesticInvoiceEligibleOrders(state).filter(o => isOrderWritable(o)),
+    [state, isOrderWritable],
+  );
   const [orderId, setOrderId] = React.useState('');
   const [shipmentId, setShipmentId] = React.useState('');
   const [amountText, setAmountText] = React.useState('');
@@ -166,9 +184,7 @@ export function DomesticInvoiceDialog({
       (state.fulfillment?.shipments || []).some(
         s =>
           s.id === initialShipmentId &&
-          !s.hiddenCount &&
-          s.state !== 'cancelled' &&
-          isDomesticShipment(state, s) &&
+          isDomesticShipmentWritable(s) &&
           s.lines.some(l => l.orderId === nextOrderId),
       )
         ? initialShipmentId
@@ -222,9 +238,9 @@ export function DomesticInvoiceDialog({
   const remainingMinor = selectedOrder ? orderRemainingMinor(state, selectedOrder) : 0;
   const orderShipments = React.useMemo(
     () => (state.fulfillment?.shipments || []).filter(
-      s => !s.hiddenCount && s.state !== 'cancelled' && isDomesticShipment(state, s) && s.lines.some(l => l.orderId === orderId),
+      s => isDomesticShipmentWritable(s) && s.lines.some(l => l.orderId === orderId),
     ),
-    [state, orderId],
+    [state, orderId, isDomesticShipmentWritable],
   );
 
   const handleOrderChange = (nextId: string) => {

@@ -19,7 +19,7 @@ import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadTarget, calendarVisibleTo, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
-import { emailAccountAccessible } from '../shared/mistEmail';
+import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
@@ -2308,6 +2308,19 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const canViewSuppliers = hasScope(actor, 'suppliers:read');
   const canViewProcurementPrice = canReadProcurementPrice(actor);
   const canViewProductCost = canReadProductCost(actor);
+  let cachedEmailEntityIds: ReadonlySet<string> | null | undefined;
+  const getAccessibleEmailEntityIds = (): ReadonlySet<string> | null => {
+    if (cachedEmailEntityIds !== undefined) return cachedEmailEntityIds;
+    cachedEmailEntityIds = (state.email?.accounts?.length ?? 0) > 0
+      ? emailVisibleScope(state.email, actor.userId).entityIds
+      : null;
+    return cachedEmailEntityIds;
+  };
+  const isEmailTargetAccessible = (target?: { view?: string; id?: string }): boolean => {
+    if (!(target?.view === 'emails' && target.id)) return true;
+    const ids = getAccessibleEmailEntityIds();
+    return !ids || ids.has(target.id);
+  };
   const isEmailAccessible = (m: NonNullable<MistWorkspaceEnvelope['state']['email']>['messages'][number]): boolean => {
     if (m.folder === 'trash') return false;
     const accounts = state.email?.accounts ?? [];
@@ -2316,7 +2329,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     return emailAccountAccessible(acc, actor.userId);
   };
   const isCalendarAccessible = (ev: MistWorkspaceEnvelope['state']['calendar'][number]): boolean =>
-    calendarVisibleTo(ev, actor.userId) && (!ev.target || canReadTarget(actor, ev.target));
+    calendarVisibleTo(ev, actor.userId) && (!ev.target || (canReadTarget(actor, ev.target) && isEmailTargetAccessible(ev.target)));
 
   const buildPurchaseFact = (p: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['purchases'][number]): Fact => {
     const oc = orderCodeOf(p.orderId);
@@ -2503,7 +2516,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         sku: p.sku, name: p.name, category: p.category, status: p.status, season: p.season,
         composition: p.composition, specification: p.specification, color: p.color, unit: p.unit,
         currency: p.currency,
-        ...(!costMasked && p.refPrice ? { refPrice: p.refPrice } : {}),
+        ...(p.refPrice ? { refPrice: p.refPrice } : {}),
         ...(costMasked ? { costMasked: true } : (p.cost ? { cost: p.cost } : {})),
       },
     };
@@ -2677,6 +2690,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   };
 
   const isTaskVisibleToActor = (t: MistWorkspaceEnvelope['state']['tasks'][number]): boolean => {
+    if (t.target && (!canReadTarget(actor, t.target) || !isEmailTargetAccessible(t.target))) return false;
     const assignedDirect = Array.isArray(t.assigneeIds) && t.assigneeIds.includes(actor.userId);
     if (t.kind === 'personal' || t.kind === 'account-handover') return assignedDirect;
     if (t.kind === 'supervision') {

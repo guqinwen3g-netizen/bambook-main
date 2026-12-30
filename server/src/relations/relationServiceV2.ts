@@ -438,6 +438,14 @@ export function createRelationServiceV2(prisma: PrismaClient) {
     filter: RelationListFilter = {},
   ): Promise<RelationV2Result<RelationListResult>> {
     try {
+      const MAX_RELATION_LIST_OFFSET = 100_000;
+      const rawLimit = typeof filter.limit === 'number' && Number.isFinite(filter.limit) ? Math.trunc(filter.limit) : 50;
+      const rawOffset = typeof filter.offset === 'number' && Number.isFinite(filter.offset) ? Math.trunc(filter.offset) : 0;
+      if (rawOffset > MAX_RELATION_LIST_OFFSET) {
+        return { ok: false, error: { code: 'VALIDATION_FAILED', message: `offset 超出最大允许上限（${MAX_RELATION_LIST_OFFSET}）` } };
+      }
+      const limit = Math.min(Math.max(rawLimit, 1), 500);
+      const offset = Math.max(rawOffset, 0);
       const scopeWhere = await buildScopeWhere(actor);
       const where: Record<string, unknown> = {
         deletedAt: null,
@@ -451,10 +459,6 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       if (filter.ownerId) where.ownerId = filter.ownerId;
       if (filter.departmentId) where.departmentId = filter.departmentId;
       const idFilters: Array<{ id: { in: string[] } }> = [];
-      const rawLimit = typeof filter.limit === 'number' && Number.isFinite(filter.limit) ? Math.trunc(filter.limit) : 50;
-      const rawOffset = typeof filter.offset === 'number' && Number.isFinite(filter.offset) ? Math.trunc(filter.offset) : 0;
-      const limit = Math.min(Math.max(rawLimit, 1), 500);
-      const offset = Math.max(rawOffset, 0);
       if (filter.teamId) {
         // DR-042 §8.2 组筛选器：只看某个组的共享数据（与 scope / bizScope 求交）
         const companyId = currentCompanyId();

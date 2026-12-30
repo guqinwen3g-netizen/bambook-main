@@ -31,7 +31,8 @@ import { COUNTRIES, CURRENCIES, CUSTOMER_GRADES, CUSTOMER_PAYMENT_TERMS, INDUSTR
 import { FailureNotice } from '../runtime/FailureNotice';
 import { useRouteScope } from './modules/useRouteDraft';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
-import { quotationStage, quotationStageLabel } from './modules/QuotationsPage';
+import { quotationStage, quotationStageLabel, isQuotationWriteOutOfScope } from './modules/QuotationsPage';
+import { isOrderWritableInScope } from './modules/PricingPage';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './modules/useRevisionLock';
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 const CUSTOMER_CHOICES: Partial<Record<string, TradeOption[]>> = { country: COUNTRIES, industry: INDUSTRIES, grade: CUSTOMER_GRADES, terms: CUSTOMER_PAYMENT_TERMS, categories: PRODUCT_CATEGORIES };
@@ -197,7 +198,11 @@ export function CustomerPage() {
     setCreateSpec(null);
     busyRef.current = null;
     setBusy(false);
-  }, getLiveRevision);
+  }, () => {
+    const g = validRevision(live.current.getLiveRevision?.());
+    const p = validRevision(live.current.workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  });
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
     if (!lock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前上下文已切换，请重新操作');
     const runFn = live.current.run;
@@ -271,7 +276,9 @@ export function CustomerPage() {
   };
   const checkedWorkspace = () => {
     const current = live.current.workspace;
-    const liveRev = validRevision(live.current.getLiveRevision?.()) ?? validRevision(current?.revision);
+    const g = validRevision(live.current.getLiveRevision?.());
+    const p = validRevision(current?.revision);
+    const liveRev = g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
     if (!current || liveRev === undefined) { showFailure('公司资料尚未读取，请重试。'); return null; }
     return { ...current, revision: liveRev };
   };
@@ -355,6 +362,33 @@ export function CustomerPage() {
   React.useEffect(() => {
     if (!canCreate && !saving) setCreateSpec(null);
   }, [canCreate, saving]);
+  const custAccess = workspace?.access;
+  const meUserId = session.user?.id || '';
+  const inCustomerTradeScope = React.useMemo(() => {
+    if (!customer) return false;
+    if (!Array.isArray(manageableCustomers)) return true;
+    if (manageableCustomers.includes(customer.id)) return true;
+    if (!state) return false;
+    const inTeamViews = (k: string, recId?: string) =>
+      Boolean(recId && Object.values(custAccess?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
+    for (const o of state.crm?.opportunities ?? []) {
+      const oppWritable = (Boolean(meUserId) && o.ownerId === meUserId) || inTeamViews('opportunity', o.id);
+      if (!oppWritable) continue;
+      if (o.customerId === customer.id) return true;
+      if ((o.devIds ?? []).some(did => state.devs.some(d => d.id === did && d.customerId === customer.id))) return true;
+    }
+    for (const d of state.devs ?? []) {
+      if (d.customerId === customer.id && ((Boolean(meUserId) && d.ownerId === meUserId) || inTeamViews('development', d.id))) return true;
+    }
+    for (const ord of state.orders ?? []) {
+      if (ord.customerId === customer.id && (!ord.governance || ord.governance.status === 'approved') && isOrderWritableInScope(ord, state, custAccess, meUserId)) return true;
+    }
+    for (const qt of state.market?.quotations ?? []) {
+      if (qt.customerId === customer.id && qt.approval?.status === 'approved' && !isQuotationWriteOutOfScope(qt, state, custAccess, meUserId)) return true;
+    }
+    return false;
+  }, [customer, manageableCustomers, state, custAccess, meUserId]);
+  const canCollabFollowUp = canMaintainCustomer || Boolean(canCreate && inCustomerTradeScope);
   const openCreate = () => { setCreateSpec(buildCreateSpec(lock.capture())); };
   const createCustomerButton = canCreate ? <Button variant="primary" icon={Plus} disabled={unavailable} data-ai-guide="crm.create" data-ai-guide-label={uiText("新建客户")} onClick={openCreate}>{uiText("新建客户")}</Button> : null;
   const listActions = <>{(canCreate || saving) && <BaseDataImportButton kind="customer" disabled={unavailable} />}</>;
@@ -384,7 +418,6 @@ export function CustomerPage() {
     const isPrimary = primaryContactIds.has(item.id);
     return <button key={item.id} type="button" onClick={() => { openContact({ ...item, primary: isPrimary }); setFailure(''); }}><Avatar name={item.name} identityKey={`contact:${item.id}`} tone={item.tone} /><span><b style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>{item.name}{isPrimary && <Pill tone="accent" plain>{uiText('主联系人')}</Pill>}</b><small>{item.role} · {item.email || item.phone || uiText('待补充联系方式')}</small></span></button>;
   }) : <EmptyState compact title={uiText("还没有联系人")} action={canMaintainContacts?<Button onClick={() => openContact({ name: '', role: '', email: '', phone: '' })}>{uiText("添加联系人")}</Button>:undefined} />}</div>;
-  const inCustomerTradeScope = Boolean(customer) && (!manageableCustomers || manageableCustomers.includes(customer.id));
   const outOfScopeBlocked = !inCustomerTradeScope ? '所选客户不在当前可维护范围内' : '';
   const newTradeBlocked = outOfScopeBlocked || (customerArchived ? '客户已停用，请先在关系档案恢复后再新建业务' : customerHeld || '');
   const newDevBlocked = outOfScopeBlocked || (customerArchived ? '客户已停用，请先在关系档案恢复后再新建开发案' : '');
@@ -392,7 +425,7 @@ export function CustomerPage() {
     <IdentityHeader thumb={<span className="mist-thumb" data-size="lg" style={{ fontSize: 22, fontWeight: 300, color: 'var(--mist-accent-ink)', background: 'var(--mist-accent-tint)' }}>{customer.name.slice(0, 2)}</span>}
       meta={[[customer.country, customer.city].filter(Boolean).join(' · '), customer.industry, <Mono key="code">{customer.code}</Mono>].filter(Boolean)} title={<>{customer.name}</>}
       facts={[{ label: '客户经理', value: <><Avatar name={customer.owner} identityKey={customer.ownerId} size="xs" />{customer.owner}</> }, { label: '等级', value: <Pill tone={customer.grade ? "accent" : "neutral"}>{customer.grade || uiText('未评级')}</Pill> }, ...(canShipments && plannedShippingPlans.length > 0 ? [{ label: uiText('出运计划'), value: <Pill tone="accent">{ui`${plannedShippingPlans.length} 项`}</Pill> }] : [])]}
-      actions={<>{detailCustomerActions}{canQuote&&<Button icon={FileText} disabled={!!newTradeBlocked} title={newTradeBlocked ? uiText(newTradeBlocked) : undefined} data-ai-guide="crm.detail.new-quote" data-ai-guide-label={uiText("新建报价")} onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button>}{canOrder&&<Button icon={ShoppingBag} disabled={!!newTradeBlocked} title={newTradeBlocked ? uiText(newTradeBlocked) : undefined} onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button>}{canShipments&&<Button icon={Ship} onClick={() => go('shipments', undefined, { section: 'plans', customerId: customer.id })}>{uiText("出运计划")}{plannedShippingPlans.length > 0 && <Pill tone="accent" plain>{plannedShippingPlans.length}</Pill>}</Button>}{canMaintainCustomer&&<Button icon={MessageSquarePlus} onClick={() => { selectTab('followups'); setFollowUpSignal(n => n + 1); }}>{uiText("记跟进")}</Button>}{canMail&&<Button icon={Mail} disabled={!customerEmail} title={customerEmail ? undefined : uiText('请先添加含有效邮箱的联系人')} onClick={() => writeMail(customerEmail)}>{uiText("写邮件")}</Button>}{canDevelop&&<Button variant="primary" icon={Plus} disabled={!!newDevBlocked} title={newDevBlocked ? uiText(newDevBlocked) : undefined} onClick={() => go('development/new', undefined, { customerId: customer.id })}>{uiText("新建开发案")}</Button>}{canMaintainCustomer&&<IconButton icon={Ellipsis} label={uiText("编辑客户资料")} onClick={() => { const limitText = Number.isFinite(customer.creditLimit) ? String(customer.creditLimit) : ''; const origin = customerProfileSource(customer); setEdit({ ...customer }); setEditCreditLimit(limitText); setEditOrigin(origin); setEditInitialSnapshot(origin + '|' + limitText); setFailure(''); profileUnsaved.restore(); }} />}</>} />
+      actions={<>{detailCustomerActions}{canQuote&&<Button icon={FileText} disabled={!!newTradeBlocked} title={newTradeBlocked ? uiText(newTradeBlocked) : undefined} data-ai-guide="crm.detail.new-quote" data-ai-guide-label={uiText("新建报价")} onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button>}{canOrder&&<Button icon={ShoppingBag} disabled={!!newTradeBlocked} title={newTradeBlocked ? uiText(newTradeBlocked) : undefined} onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button>}{canShipments&&<Button icon={Ship} onClick={() => go('shipments', undefined, { section: 'plans', customerId: customer.id })}>{uiText("出运计划")}{plannedShippingPlans.length > 0 && <Pill tone="accent" plain>{plannedShippingPlans.length}</Pill>}</Button>}{canCollabFollowUp&&<Button icon={MessageSquarePlus} onClick={() => { selectTab('followups'); setFollowUpSignal(n => n + 1); }}>{uiText("记跟进")}</Button>}{canMail&&<Button icon={Mail} disabled={!customerEmail} title={customerEmail ? undefined : uiText('请先添加含有效邮箱的联系人')} onClick={() => writeMail(customerEmail)}>{uiText("写邮件")}</Button>}{canDevelop&&<Button variant="primary" icon={Plus} disabled={!!newDevBlocked} title={newDevBlocked ? uiText(newDevBlocked) : undefined} onClick={() => go('development/new', undefined, { customerId: customer.id })}>{uiText("新建开发案")}</Button>}{canMaintainCustomer&&<IconButton icon={Ellipsis} label={uiText("编辑客户资料")} onClick={() => { const limitText = Number.isFinite(customer.creditLimit) ? String(customer.creditLimit) : ''; const origin = customerProfileSource(customer); setEdit({ ...customer }); setEditCreditLimit(limitText); setEditOrigin(origin); setEditInitialSnapshot(origin + '|' + limitText); setFailure(''); profileUnsaved.restore(); }} />}</>} />
     {customerArchived && <Banner variant="status" tone="bad" title={uiText('客户档案已停用')}>{uiText('客户已停用，新建报价、订单、开发案及联系人维护已暂停，请先在关系档案中恢复。')}</Banner>}
     {customerHeld && <Banner variant="status" tone="bad" title={uiText('客户往来已冻结')}>{uiText(customerHeld)}</Banner>}
     {!edit && !contact && !deleteContact && !pending && (error || failure) && <FailureNotice title={"操作尚未完成"} detail={failure || error} />}
@@ -434,8 +467,8 @@ export function CustomerPage() {
             { key: 'st', header: '阶段', width: '120px', hideOnMobile: true, render: dev => <><StageProgress total={5} current={dev.stage} /><span className="mist-cell-sub" style={{ marginTop: 6 }}>{uiText(STAGES[dev.stage])}</span></> },
             { key: 's', header: '状态', width: '118px', render: dev => <Pill tone={dev.tone}>{dev.state}</Pill> },
           ]} footer={devsPagination.pages > 1 ? <Pagination page={devsPagination.currentPage} pages={devsPagination.pages} onChange={devsPagination.setPage} /> : undefined} /></Card>}
-        {state?.crm && (tab === 'overview' || tab === 'opportunities') && <OpportunityPanel customer={customer} state={state} can={canMaintainCustomer} />}
-        {state?.crm && tab === 'followups' && <FollowUpPanel customer={customer} state={state} can={canMaintainCustomer} openSignal={followUpSignal} onOpenSignalConsumed={() => setFollowUpSignal(0)} />}
+        {state?.crm && (tab === 'overview' || tab === 'opportunities') && <OpportunityPanel customer={customer} state={state} can={canMaintainCustomer} canCollaborate={canCreate} />}
+        {state?.crm && tab === 'followups' && <FollowUpPanel customer={customer} state={state} can={canMaintainCustomer} canCollaborate={canCreate} openSignal={followUpSignal} onOpenSignalConsumed={() => setFollowUpSignal(0)} />}
         {state && tab === 'mail' && <CustomerMailPanel customer={customer} state={state} />}
         {tab === 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainContacts?<IconButton icon={Plus} label={uiText("添加联系人")} onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
         {tab === 'files' && <Card><CardHeader title={uiText("客户关联文件")} /><DataTable ariaLabel={uiText("客户关联文件")} density={density} rows={files.slice(filesPagination.start, filesPagination.end)} rowKey={file => file.id} onRowClick={file => filePreview.open(file, files)} empty={<EmptyState compact title={uiText("还没有关联文件")} description={uiText("开发案及沟通记录的附件会汇总到这里。")} />} columns={[
@@ -445,7 +478,7 @@ export function CustomerPage() {
       <div className="mist-detail-rail">
         <Card><CardHeader title={uiText("档案")} /><KeyValue items={[{ label: '结算币种', value: customer.currency }, { label: '付款条款', value: customer.terms }, { label: '贸易术语', value: customer.incoterm }, { label: '主要品类', value: customer.categories }, { label: '信用额度', value: `${fmt(customer.creditLimit, 2)} ${customer.currency}` }]} /></Card>
         {tab !== 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainContacts?<IconButton icon={Plus} label={uiText("添加联系人")} size="sm" onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
-        {state?.crm && tab !== 'followups' && <FollowUpPanel customer={customer} state={state} can={canMaintainCustomer} compact />}
+        {state?.crm && tab !== 'followups' && <FollowUpPanel customer={customer} state={state} can={canMaintainCustomer} canCollaborate={canCreate} compact />}
         <Card><CardHeader title={uiText("沟通动态")} tools={<IconButton icon={TrendingUp} label={uiText("业务动态统计")} size="sm" onClick={() => setFrequency(true)} />} /><Timeline events={events.map(event => ({ who: event.actor, when: formatEventTime(event.at), text: event.text }))} />{!events.length && <EmptyState compact title={uiText("暂无动态")} />}</Card>
       </div>
     </div>

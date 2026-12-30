@@ -10,7 +10,7 @@ import { hasScope } from '../auth/permissionService';
 import type { PermissionScope } from '../_shared/rolePermissionMatrix';
 import type { MistState } from '../shared/mistWorkspace';
 import { mistBusinessDate } from '../shared/mistBusinessClock';
-import { emailSendEffectiveStatus, emailSendRecipients } from '../shared/mistEmail';
+import { emailSendEffectiveStatus, emailSendRecipients, emailVisibleScope } from '../shared/mistEmail';
 import { developmentReopenSource } from '../shared/mistDevelopmentLifecycle';
 import type { MarketQuotation } from '../shared/mistMarket';
 import { quotationLegacyConverted } from '../shared/mistQuotationLineConversion';
@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { canReadFabricCost, maskExplicitQuotationCostText, maskFabricCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadTarget, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationProfitText, projectBomRecord, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
@@ -279,6 +279,10 @@ const QUERY_RESULT_MAX = 20_000; // 留出公司等字段的空间，低于本�
 function deny(code: string, message: string, status = 400): never { throw new MistApiError(code, message, status); }
 
 function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
+  const hasConfiguredEmailAccounts = (state.email?.accounts?.length ?? 0) > 0;
+  const emailScope = actor && hasConfiguredEmailAccounts ? emailVisibleScope(state.email, actor.userId) : null;
+  const isEmailTargetVisible = (target?: { view?: string; id?: string }): boolean =>
+    !(target?.view === 'emails' && target.id && emailScope && !emailScope.entityIds.has(target.id));
   if (type.flatten) return type.flatten(state, actor).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor));
   if (type.type === 'workspace_member') {
     const rawMembers = Array.isArray(state.members) ? state.members : [];
@@ -306,6 +310,7 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
       .filter((task: any) => {
         if (!task || typeof task !== 'object' || typeof task.id !== 'string') return false;
         if (!actor) return true;
+        if (task.target && (!canReadTarget(actor, task.target) || !isEmailTargetVisible(task.target))) return false;
         const assignedDirect = Array.isArray(task.assigneeIds) && task.assigneeIds.includes(actor.userId);
         if (task.kind === 'personal' || task.kind === 'account-handover') return assignedDirect;
         if (task.kind === 'supervision') {
@@ -318,6 +323,27 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
         if (hasSpecificAssignees) return assignedDirect || assignedByRole;
         return assignedByRole || !task.permission;
       })
+      .map((row: any) => mailReadRecord(type.type, row, actor));
+  }
+  if (type.type === 'calendar_event') {
+    const rawEvents = Array.isArray(state.calendar) ? state.calendar : [];
+    return rawEvents
+      .filter((ev: any) => {
+        if (!ev || typeof ev !== 'object' || typeof ev.id !== 'string') return false;
+        if (!actor) return true;
+        return calendarVisibleTo(ev, actor.userId)
+          && (!ev.target || (canReadTarget(actor, ev.target) && isEmailTargetVisible(ev.target)));
+      })
+      .map((row: any) => mailReadRecord(type.type, row, actor));
+  }
+  if ((type.type === 'email' || type.type === 'email_draft' || type.type === 'email_send') && emailScope) {
+    const scopedList = type.type === 'email'
+      ? emailScope.messages
+      : type.type === 'email_draft'
+        ? emailScope.drafts
+        : emailScope.sends;
+    return (scopedList ?? [])
+      .filter((r: any) => r && typeof r === 'object' && typeof r.id === 'string')
       .map((row: any) => mailReadRecord(type.type, row, actor));
   }
   if (type.type === 'shipping_plan') {
@@ -894,8 +920,81 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
   if(type==='fabric_cost_snapshot')return fabricCostSnapshotReadRecord(row,actor);
   if(type==='bom')return projectBomRecord(row,actor);
   if(type==='quotation')return quotationReadRecord(row,actor);
+  if(type==='product'&&actor){
+    const canCost=canReadProductCost(actor)&&!row.costMasked;
+    const canSuppliers=hasScope(actor,'suppliers:read');
+    const canSourcePrice=canSuppliers&&canReadProductCost(actor)&&!row.costMasked;
+    if(canCost&&canSuppliers&&canSourcePrice)return row;
+    const next={...row};
+    if(!canCost){
+      if(/[1-9]/.test(String(row.cost??''))&&Number(row.cost)>0)next.hasApprovedCost=true;
+      next.cost='';
+      next.costMasked=true;
+    }
+    if(!canSuppliers){
+      next.supplierId='';
+      next.supplierCode='';
+      next.supplierMasked=true;
+      if(next.trimProfile){
+        const tp={...next.trimProfile,...(next.trimProfile.parameters?{parameters:{...next.trimProfile.parameters}}:{})};
+        delete tp.manufacturerRelationId;
+        if(tp.parameters)delete tp.parameters.supplierInformation;
+        next.trimProfile=tp;
+      }
+    }
+    if((!canSourcePrice||!canSuppliers)&&Array.isArray(row.sources)){
+      next.sources=row.sources.map((rawSrc:any)=>{
+        if(!rawSrc||typeof rawSrc!=='object')return rawSrc;
+        const {quoteTerms:_terms,...srcRest}=rawSrc;
+        const base=!canSourcePrice?srcRest:rawSrc;
+        return{
+          ...base,
+          ...(!canSourcePrice?{price:'',priceMasked:true,...(rawSrc.note?{note:maskProcurementPriceText(rawSrc.note)}:{})}:{}),
+          ...(!canSuppliers?{supplierId:'',supplierCode:'',supplierMasked:true}:{}),
+        };
+      });
+    }
+    if((!canSourcePrice||!canSuppliers)&&Array.isArray(row.priceHistory)){
+      next.priceHistory=row.priceHistory.map((rawH:any)=>{
+        if(!rawH||typeof rawH!=='object')return rawH;
+        const {previousTerms:_prev,newTerms:_nextTerms,...hRest}=rawH;
+        const base=!canSourcePrice?hRest:rawH;
+        return{
+          ...base,
+          ...(!canSourcePrice?{from:rawH.from?'已隐藏':'',to:rawH.to?'已隐藏':'',...(rawH.note?{note:maskProcurementPriceText(rawH.note)}:{})}:{}),
+          ...(!canSuppliers?{supplierId:'',supplierMasked:true}:{}),
+        };
+      });
+    }
+    return next;
+  }
+  if(type==='rebate_claim'&&actor&&(!hasScope(actor,'sensitive:tax_base')||row.taxMasked)){
+    return{
+      ...row,
+      taxable:0,
+      expected:0,
+      ...(row.approved!==undefined?{approved:0}:{}),
+      ...(row.received!==undefined?{received:0}:{}),
+      taxMasked:true,
+    };
+  }
   // 报价、订单与采购记录里内嵌的生成文件都不带快照，和单独读取文件一致（同时避免采购合同快照向无单价权限岗位泄漏价格）。
-  if((type==='order'||type==='purchase')&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
+  if(type==='purchase'){
+    let next=Array.isArray(row.documents)?{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)}:row;
+    if(actor){
+      const maskPrice=!canReadProcurementPrice(actor)||Boolean(next.priceMasked);
+      const maskSupplier=!hasScope(actor,'suppliers:read');
+      if(maskPrice||maskSupplier){
+        next={
+          ...next,
+          ...(maskPrice?{price:0,priceMasked:true}:{}),
+          ...(maskSupplier?{supplier:'已隐藏',supplierId:'',supplierMasked:true}:{}),
+        };
+      }
+    }
+    return next;
+  }
+  if(type==='order'&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
   if(type==='customer_statement'){const{snapshot:_snapshot,...rest}=row;return rest;}
   if(type==='customer_credit'&&Array.isArray(row.printVersions))return{...row,printVersions:row.printVersions.map(({snapshot:_snapshot,...version}:any)=>version)};
   if(type==='shipment_document')return documentReadRecord(row);

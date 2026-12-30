@@ -295,7 +295,7 @@ export function auditActorFrom(params: { actorId?: string | null } | undefined |
  *
  * @returns `actorId` 落库用的身份；`unknownClaim` 非空＝发生了降级（原值不在 UserAccount）
  */
-const INVALID_ACTOR_SENTINELS = new Set(['api', 'agent', 'unknown', 'anonymous']);
+const INVALID_ACTOR_SENTINELS = new Set(['api', 'agent', 'unknown', 'anonymous', 'system_credit_scan', 'cron', 'scheduler', 'webhook']);
 
 export async function resolveAuditActorId(
   prismaOrTx: any,

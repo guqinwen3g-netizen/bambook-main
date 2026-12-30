@@ -512,6 +512,9 @@ export function createCrmService(prisma: PrismaClient) {
     }
 
     const runInTx = async (tx: any) => {
+      if (typeof tx?.$executeRaw === 'function') {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
+      }
       // BP2-02：冻结（Frozen）或吊销（Revoked）的信用额度不得经 setCreditLimit 直接覆写新建 Active 绕过信用控制解冻流程
       if (typeof tx.creditLimit?.findFirst === 'function') {
         const blocked = await tx.creditLimit.findFirst({

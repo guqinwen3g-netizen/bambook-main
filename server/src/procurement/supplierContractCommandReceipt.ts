@@ -10,9 +10,11 @@ export type SupplierCommand = { actor: TokenPayload; requestKey: string; operati
 export async function beginSupplierCommand(tx: SupplierContractTx, command: SupplierCommand) {
   supplierText(command.requestKey, '原请求标识', 150);
   const actor = await freshSupplierActor(tx, command.actor, command.mode ?? 'write');
-  await lockSupplierCommand(tx, actor.userId, command.requestKey);
+  const rawCompanyId = actor.companyId ?? command.actor.companyId ?? null;
+  const scopedCompanyId = typeof rawCompanyId === 'string' && rawCompanyId.trim() ? rawCompanyId.trim() : null;
+  await lockSupplierCommand(tx, actor.userId, command.requestKey, scopedCompanyId);
   // Caller checks exact current source authority before exposing a stored result.
-  return { actor, receiptId: `SCR_${randomUUID()}`, fingerprint: supplierFingerprint({ actorId: actor.userId, operation: command.operation,
+  return { actor, receiptId: `SCR_${randomUUID()}`, fingerprint: supplierFingerprint({ actorId: actor.userId, ...(scopedCompanyId ? { companyId: scopedCompanyId } : {}), operation: command.operation,
     contractKind: command.kind, targetId: command.targetId, input: command.input }) };
 }
 export async function replaySupplierCommand(tx: SupplierContractTx, command: SupplierCommand, fingerprint: string): Promise<SupplierCommandResponse | null> {

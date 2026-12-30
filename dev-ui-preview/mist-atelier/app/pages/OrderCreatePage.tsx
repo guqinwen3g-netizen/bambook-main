@@ -1,4 +1,6 @@
 import { activeCustomers } from '../runtime/activeCustomers';
+import { isOrderWritableInScope } from './modules/PricingPage';
+import { isQuotationWriteOutOfScope } from './modules/QuotationsPage';
 import { OrderNumberInput } from './OrderNumberInput';
 import { OptionInput, incotermPlaces } from './OptionInput';
 import { CURRENCIES, CUSTOMER_PAYMENT_TERMS, INCOTERMS, INTERNAL_DELIVERY, PAYMENT_METHODS, UNITS, paymentMethodLabel, paymentTermPatch, seasonOptions, splitIncoterm, withCurrent } from '../runtime/tradeOptions';
@@ -104,8 +106,11 @@ export function OrderCreatePage() {
   usePendingRecoveryClaim(!!pending);
   const session = useOptionalMistSession(),members=workspaceMembers(workspace.workspace,state,session?.user),viewerOwner=defaultMemberId(members,session?.user?.id);
   const canWrite = session ? session.hasPermission('orders:write') : true;
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const canChangeOwner = !session || !!session.localMode || session.hasPermission('relations:admin');
-  const manageableCustomers = workspace.workspace?.access?.manageableCustomerIds;
+  const access = workspace.workspace?.access;
+  const manageableCustomers = access?.manageableCustomerIds;
+  const meUserId = session?.user?.id || '';
   const scope=`${workspace.workspace?.id||''}:${workspace.workspace?.ownerId||''}:${session?.sessionKey||''}:${session?.user?.id||''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const activeScope=React.useRef(scope);
@@ -128,10 +133,10 @@ export function OrderCreatePage() {
   const source=React.useMemo<DraftSource|null>(()=>{
     if(!state)return null;
     const unit=initialType==='garment'?'件':'米';
-    if(route.versionId){const version=state.versions.find(row=>row.id===route.versionId),dev=version&&state.devs.find(row=>row.id===version.devId);if(!version||!dev)return null;return{kind:'version',label:`开发版本 ${dev.code} · ${version.label}`,detail:`${dev.name} · ${dev.style} · ${version.factory||'工厂未填'}`,customerId:dev.customerId||undefined,line:{key:'source',name:dev.name,style:dev.style,img:version.img||dev.img,qty:1,unit,price:0,origin:{sourceDevId:dev.id,sourceVersionId:version.id},seed:breakdownFromSource(initialType,{sizes:version.size,colors:version.sampleColor,width:version.fabricRequirements?.widthValue,weight:version.fabricRequirements?.weightValue,composition:version.fabricRequirements?.composition})}};}
+    if(route.versionId){const version=state.versions.find(row=>row.id===route.versionId),dev=version&&state.devs.find(row=>row.id===version.devId);if(!version||!dev)return null;const factoryLabel=!canReadSuppliers?(version.factory&&version.factory!=='已隐藏'?uiText('已隐藏'):''):(version.factory||'工厂未填');return{kind:'version',label:`开发版本 ${dev.code} · ${version.label}`,detail:[dev.name,dev.style,factoryLabel].filter(Boolean).join(' · '),customerId:dev.customerId||undefined,line:{key:'source',name:dev.name,style:dev.style,img:version.img||dev.img,qty:1,unit,price:0,origin:{sourceDevId:dev.id,sourceVersionId:version.id},seed:breakdownFromSource(initialType,{sizes:version.size,colors:version.sampleColor,width:version.fabricRequirements?.widthValue,weight:version.fabricRequirements?.weightValue,composition:version.fabricRequirements?.composition})}};}
     if(route.id?.startsWith('product:')){const market=(state as typeof state&{market?:{products:Array<{id:string;sku:string;name:string;specification:string;unit:string;sourceDevId:string;sourceVersionId:string;color?:string;composition?:string}>}}).market,product=market?.products.find(row=>row.id===route.id!.slice(8));if(!product)return null;return{kind:'product',label:`数字档案 ${product.sku}`,detail:product.name,line:{key:'source',name:product.name,style:product.sku,img:initialType==='garment'?'coat':'clay',qty:1,unit:product.unit||unit,price:0,origin:{sourceProductId:product.id,...(product.sourceDevId?{sourceDevId:product.sourceDevId}:{}),...(product.sourceVersionId?{sourceVersionId:product.sourceVersionId}:{})},seed:breakdownFromSource(initialType,{colors:product.color,composition:product.composition})}};}
     return null;
-  },[!!state,route.versionId,route.id,initialType, interfaceLocale()]);
+  },[!!state,route.versionId,route.id,initialType,canReadSuppliers,interfaceLocale()]);
   const sourceMissing=!!state&&(!!route.versionId||!!route.id?.startsWith('product:'))&&!source;
   const [step, setStep] = React.useState('basic'), [done, setDone] = React.useState<Record<string, boolean>>({});
   const stepRef=useEditorStepFocus(step);
@@ -186,9 +191,40 @@ export function OrderCreatePage() {
   const editLines: typeof setLines = update => { lockOnFirstEdit(); setLines(update); setDirty(true); setFailure(''); };
   const busy=working||loading||saving||hasPending||!canWrite;
   const index = STEPS.findIndex(item => item.id === step);
+  const collabCustomerIds = React.useMemo(() => {
+    if (!Array.isArray(manageableCustomers)) return null;
+    const ids = new Set<string>(manageableCustomers);
+    if (!state) return ids;
+    const devIds = new Set<string>();
+    const inTeamViews = (k: string, recId?: string) =>
+      Boolean(recId && Object.values(access?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
+    for (const o of state.crm?.opportunities ?? []) {
+      if ((Boolean(meUserId) && o.ownerId === meUserId) || inTeamViews('opportunity', o.id)) {
+        if (o.customerId) ids.add(o.customerId);
+        for (const did of o.devIds ?? []) devIds.add(did);
+      }
+    }
+    for (const d of state.devs ?? []) {
+      if ((Boolean(meUserId) && d.ownerId === meUserId) || inTeamViews('development', d.id) || devIds.has(d.id)) {
+        devIds.add(d.id);
+        if (d.customerId) ids.add(d.customerId);
+      }
+    }
+    for (const ord of state.orders ?? []) {
+      if ((!ord.governance || ord.governance.status === 'approved') && ord.customerId && isOrderWritableInScope(ord, state, access, meUserId)) {
+        ids.add(ord.customerId);
+      }
+    }
+    for (const qt of state.market?.quotations ?? []) {
+      if (qt.approval?.status === 'approved' && qt.customerId && !isQuotationWriteOutOfScope(qt, state, access, meUserId)) {
+        ids.add(qt.customerId);
+      }
+    }
+    return ids;
+  }, [manageableCustomers, access, state, meUserId]);
   const customer = state?.customers.find(item => item.id === form.customerId);
-  const selectableCustomers = activeCustomers(state, form.customerId).filter(item => item.id === form.customerId || !manageableCustomers || manageableCustomers.includes(item.id));
-  const customerOutOfScope = contract.kind === 'external' && Boolean(form.customerId && manageableCustomers && !manageableCustomers.includes(form.customerId));
+  const selectableCustomers = activeCustomers(state, form.customerId).filter(item => item.id === form.customerId || !collabCustomerIds || collabCustomerIds.has(item.id));
+  const customerOutOfScope = contract.kind === 'external' && Boolean(form.customerId && collabCustomerIds && !collabCustomerIds.has(form.customerId));
   const customerArchived = contract.kind === 'external' && Boolean(state && form.customerId && (state.market?.relations || []).some(r => r.customerId === form.customerId && r.status === 'archived'));
   const customerFrozen=contract.kind==='external'&&!!state&&!!relationHoldReason(state,{customerId:form.customerId});
   const amounts = orderAmounts(lines);
@@ -327,7 +363,12 @@ export function OrderCreatePage() {
     const message = ['basic', 'items', 'plan'].map(validation).find(Boolean);
     if (message) { setFailure(message); return; }
     const bound=scope,boundEpoch=epochRef.current;
-    const liveFromWorkspace = validRevision(workspace.getLiveRevision?.()) ?? renderedRevisionRef.current;
+    const readCurrentLiveRevision = () => {
+      const g = validRevision(workspace.getLiveRevision?.());
+      const p = renderedRevisionRef.current;
+      return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+    };
+    const liveFromWorkspace = readCurrentLiveRevision();
     const liveRev = resolveLiveRevision(liveFromWorkspace);
     const baseLocked = resolveLockedRevision(lockedRevisionRef.current);
     const usedRevision = (dirtyRef.current && wasDirtyRef.current)
@@ -351,7 +392,7 @@ export function OrderCreatePage() {
         if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
           selfUploadStepsRef.current = 0;
           consumedRevisionRef.current = undefined;
-          const refreshed = validRevision(workspace.getLiveRevision?.()) ?? resolveLiveRevision(renderedRevisionRef.current);
+          const refreshed = resolveLiveRevision(readCurrentLiveRevision()) ?? readCurrentLiveRevision();
           if (refreshed !== undefined) lockedRevisionRef.current = refreshed;
         }
         setFailure(problem instanceof Error ? problem.message : '订单未能创建，请重试');

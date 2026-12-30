@@ -35,6 +35,8 @@ import { QC_STATE_LABEL } from './QcWorkbenchPage';
 import { quotationStageLabel } from './QuotationsPage';
 import { PLAN_STATE_LABEL } from './ShippingPlansPanel';
 import { PlatformErrorNotice, platformField, platformLabel, platformMoney, platformOrderOptions, PlatformSourceOrder, platformStr, usePlatform } from './platformShared';
+import { isRevisionConflictError } from './useRevisionLock';
+import { isOrderWritableInScope } from './PricingPage';
 
 const ORDER_FINISHED_STATES = ['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款', '内部交付完成', '已交接'];
 const TASK_INTENT_KIND_SET = new Set<string>(AGENT_TASK_INTENT_KINDS);
@@ -767,6 +769,7 @@ export function AssistantPage() {
     for (const q of w.state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
     return ids;
   }, [manageableCustomerIds, w.state?.crm?.opportunities, w.state?.orders, w.state?.market?.quotations]);
+  const canReadSuppliers = typeof w.session?.hasPermission === 'function' ? w.session.hasPermission('suppliers:read') : true;
   const data = (
     kind === 'customers' ? (w.state?.customers ?? []).filter(c => !allowedCustomerIds || allowedCustomerIds.has(c.id)).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), view: 'crm' }))
       : kind === 'suppliers' ? (w.state?.market.suppliers ?? []).map(s => ({ id: 'suppliers:' + s.id, entityId: s.id, label: s.name, detail: [s.code, uiText(s.type), s.country].filter(Boolean).join(' · '), view: 'suppliers' }))
@@ -777,14 +780,14 @@ export function AssistantPage() {
           const totalText = Number.isFinite(amount) ? `${platformMoney(amount)} ${q.currency}` : '—';
           return { id: 'quotations:' + q.id, entityId: q.id, label: q.code, detail: `${uiText(quotationStageLabel(Array.isArray(q.lines) ? q : { ...q, lines: [] }))} · ${totalText}`, view: 'quotations' };
         })
-      : kind === 'purchases' ? (w.state?.fulfillment.purchases ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'purchases:' + p.id, entityId: p.id, label: p.code + ' · ' + p.supplier, detail: p.description, view: 'procurement' }))
-      : kind === 'productions' ? (w.state?.productions ?? []).filter(p => !p.closed).map(p => ({ id: 'productions:' + p.id, entityId: p.id, label: p.code + ' · ' + p.name, detail: `${p.factory} · ${p.pct}%`, view: 'production-board' }))
-      : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => ({ id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [t.factory, uiText(QC_STATE_LABEL[t.state] ?? t.state), t.due].filter(Boolean).join(' · '), view: 'qc-workbench' }))
+      : kind === 'purchases' ? (w.state?.fulfillment.purchases ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'purchases:' + p.id, entityId: p.id, label: canReadSuppliers && p.supplier && p.supplier !== '已隐藏' ? p.code + ' · ' + p.supplier : p.code, detail: p.description, view: 'procurement' }))
+      : kind === 'productions' ? (w.state?.productions ?? []).filter(p => !p.closed).map(p => ({ id: 'productions:' + p.id, entityId: p.id, label: p.code + ' · ' + p.name, detail: canReadSuppliers && p.factory && p.factory !== '已隐藏' ? `${p.factory} · ${p.pct}%` : `${p.pct}%`, view: 'production-board' }))
+      : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => ({ id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [canReadSuppliers && t.factory && t.factory !== '已隐藏' ? t.factory : '', uiText(QC_STATE_LABEL[t.state] ?? t.state), t.due].filter(Boolean).join(' · '), view: 'qc-workbench' }))
       : kind === 'stock' ? (w.state?.fulfillment.stock ?? []).map(st => ({ id: 'stock:' + st.id, entityId: st.id, label: st.batchNumber ? `${st.batchNumber} · ${st.name}` : st.name, detail: `${st.available}/${st.quantity} ${uiUnit(st.unit)} · ${st.location}`, view: 'inventory' }))
       : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => ({ id: 'shipments:' + x.id, entityId: x.id, label: x.code + ' · ' + x.customer, detail: uiText(fulfillmentStatus[x.state] ?? x.state), view: 'shipments' }))
       : kind === 'shippingPlans' ? (w.state?.fulfillment.shippingPlans ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'shippingPlans:' + p.id, entityId: p.id, label: p.code + ' · ' + p.customer, detail: [p.targetDate, uiText(PLAN_STATE_LABEL[p.state] ?? p.state)].filter(Boolean).join(' · '), view: 'shipments' }))
       : kind === 'developments' ? (w.state?.devs ?? []).map(d => ({ id: 'developments:' + d.id, entityId: d.id, label: d.code + ' · ' + d.name, detail: uiText(d.state), view: 'development/detail' }))
-      : kind === 'fabricCostStandards' ? (w.state?.platform?.fabricCostStandards ?? []).map(std => ({ id: 'fabricCostStandards:' + std.id, entityId: std.id, label: `${std.supplierName} v${std.version}`, detail: [std.effectiveFrom, std.active ? uiText('已启用') : uiText('已停用')].filter(Boolean).join(' · '), view: 'pricing' }))
+      : kind === 'fabricCostStandards' ? (w.state?.platform?.fabricCostStandards ?? []).map(std => ({ id: 'fabricCostStandards:' + std.id, entityId: std.id, label: `${canReadSuppliers && std.supplierName ? std.supplierName : uiText('已隐藏')} v${std.version}`, detail: [std.effectiveFrom, std.active ? uiText('已启用') : uiText('已停用')].filter(Boolean).join(' · '), view: 'pricing' }))
       : kind === 'orders' ? (w.state?.orders ?? []).map(o => ({ id: 'orders:' + o.id, entityId: o.id, label: o.code + ' · ' + o.customer, detail: uiText(o.state) + ' · ' + platformMoney(o.amount) + ' ' + o.currency, view: 'orders/detail' }))
       : kind === 'invoices' ? (w.state?.invoices ?? []).map(i => ({ id: 'invoices:' + i.id, entityId: i.id, label: i.code + ' · ' + i.customer, detail: uiText('未收') + ' ' + platformMoney(i.open) + ' ' + i.currency, view: 'invoices' }))
       : (w.platform?.risks ?? []).map(r => ({ id: 'risks:' + r.id, entityId: r.id, label: r.title, detail: uiText(platformLabel[r.state] ?? r.state), view: 'risks' }))
@@ -1153,9 +1156,12 @@ export function AssistantPage() {
     const boundWsScope = activeWorkspaceScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
     draftDialogRevisionRef.current = openRevision;
+    const writableOrderOptions = platformOrderOptions(w.state).filter(opt =>
+      !w.state || isOrderWritableInScope(w.state.orders.find(o => o.id === opt.value), w.state, w.workspace?.access, w.session.user?.id || ''),
+    );
     setEditor({
       title: '保存可审阅草稿',
-      fields: [platformField('title', '标题'), platformField('orderId', '关联订单', 'select', { required: false, options: [{ value: '', label: '不关联订单' }, ...platformOrderOptions(w.state)] }), platformField('content', '草稿内容', 'textarea')],
+      fields: [platformField('title', '标题'), platformField('orderId', '关联订单', 'select', { required: false, options: [{ value: '', label: '不关联订单' }, ...writableOrderOptions] }), platformField('content', '草稿内容', 'textarea')],
       initialValues: { title: '', orderId: '', content },
       submit: async v => {
         if (!canChatRef.current) throw new Error('当前账号没有保存助手草稿的权限');
@@ -1164,12 +1170,20 @@ export function AssistantPage() {
         }
         const expectedRevision = validRevision(draftDialogRevisionRef.current);
         const cmd = { type: 'platform.assistant.saveDraft' as const, payload: { title: platformStr(v, 'title'), content: platformStr(v, 'content'), orderId: platformStr(v, 'orderId') } };
-        const receipt = await (expectedRevision !== undefined ? w.command(cmd, { expectedRevision }) : w.command(cmd));
-        if (activeWorkspaceScopeRef.current === boundWsScope && scopeEpochRef.current === boundEpoch) {
-          noteReceiptRevision(receipt, expectedRevision, boundWsScope);
-          draftDialogRevisionRef.current = undefined;
+        try {
+          const receipt = await (expectedRevision !== undefined ? w.command(cmd, { expectedRevision }) : w.command(cmd));
+          if (activeWorkspaceScopeRef.current === boundWsScope && scopeEpochRef.current === boundEpoch) {
+            noteReceiptRevision(receipt, expectedRevision, boundWsScope);
+            draftDialogRevisionRef.current = undefined;
+          }
+          return receipt;
+        } catch (err) {
+          if (activeWorkspaceScopeRef.current === boundWsScope && scopeEpochRef.current === boundEpoch && isRevisionConflictError(err)) {
+            const refreshed = computeLiveRevision();
+            if (refreshed !== undefined) draftDialogRevisionRef.current = refreshed;
+          }
+          throw err;
         }
-        return receipt;
       },
     });
   };

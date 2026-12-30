@@ -529,7 +529,7 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
 export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistContext): { id: string } {
   if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
   if (!c.actorId?.trim()) fail('需要真实账号', 'FORBIDDEN');
-  const list = root.fxPeriodRates ||= [];
+  const existingRates = Array.isArray(root.fxPeriodRates) ? root.fxPeriodRates : [];
   const p = command.payload as Record<string, unknown>;
   if (command.type === 'fxrate.period.save') {
     const month = assertValidMonth(text(p.month, '月份', 7));
@@ -537,16 +537,16 @@ export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistCo
     const currency = text(p.currency, '币种', 3).toUpperCase(); if (!/^[A-Z]{3}$/.test(currency)) fail('币种无效'); if (currency === 'CNY') fail('人民币不需要登记汇率');
     const rate = text(p.rate, '汇率', 20); if (!/^\d{1,6}(\.\d{1,6})?$/.test(rate) || !(Number(rate) > 0)) fail('汇率须为正数，最多 6 位小数（1 单位外币兑人民币）');
     const source = text(p.source, '汇率依据');
-    if (list.some(r => !r.voided && r.month === month && r.currency === currency)) fail(`${month} ${currency} 已登记月末汇率；如有误请先作废原记录`, 'CONFLICT');
-    if (list.length >= 5000) fail('月末汇率记录已达上限（最多 5000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
-    const head = 'FXM-' + platformBusinessDate(c.now).slice(0, 4) + '-'; let n = list.filter(r => r.code.startsWith(head)).length + 1; while (list.some(r => r.code === head + String(n).padStart(4, '0'))) n++;
+    if (existingRates.some(r => !r.voided && r.month === month && r.currency === currency)) fail(`${month} ${currency} 已登记月末汇率；如有误请先作废原记录`, 'CONFLICT');
+    if (existingRates.length >= 5000) fail('月末汇率记录已达上限（最多 5000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+    const head = 'FXM-' + platformBusinessDate(c.now).slice(0, 4) + '-'; let n = existingRates.filter(r => r.code.startsWith(head)).length + 1; while (existingRates.some(r => r.code === head + String(n).padStart(4, '0'))) n++;
     const id = c.id();
-    list.push({ id, code: head + String(n).padStart(4, '0'), month, currency, rate, source, createdAt: c.now, actor: c.actorName });
+    (root.fxPeriodRates ||= []).push({ id, code: head + String(n).padStart(4, '0'), month, currency, rate, source, createdAt: c.now, actor: c.actorName });
     root.events.unshift({ id: c.id(), entityType: 'finance', entityId: id, actor: c.actorName, at: c.now, text: `登记 ${month} ${currency} 月末汇率 ${rate}（${source}）`, fileIds: [] });
     return { id };
   }
   if (command.type === 'fxrate.period.void') {
-    const r = list.find(x => x.id === p.id) || fail('月末汇率记录不存在', 'NOT_FOUND');
+    const r = existingRates.find(x => x.id === p.id) || fail('月末汇率记录不存在', 'NOT_FOUND');
     if (r.voided) fail('该记录已作废', 'PRECONDITION');
     const usedBy = readFxRevaluations(root).find(rv =>
       !rv.voided
@@ -563,11 +563,11 @@ export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistCo
     const note = typeof p.note === 'string' ? p.note.trim().slice(0, 500) : '';
     const today = platformBusinessDate(c.now), view = fxRevaluationPreview(root, month, today);
     if (view.blockers.length) fail(view.blockers[0], view.blockers[0].includes('已登记') ? 'CONFLICT' : 'PRECONDITION');
-    const all = root.fxRevaluations ||= [], head = 'FXR-' + month.slice(0, 4) + '-';
-    if (all.length >= 2000) fail('期末调汇记录已达上限（最多 2000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
-    let n = all.filter(r => r.code.startsWith(head)).length + 1; while (all.some(r => r.code === head + String(n).padStart(4, '0'))) n++;
+    const existingRevals = readFxRevaluations(root), head = 'FXR-' + month.slice(0, 4) + '-';
+    if (existingRevals.length >= 2000) fail('期末调汇记录已达上限（最多 2000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+    let n = existingRevals.filter(r => r.code.startsWith(head)).length + 1; while (existingRevals.some(r => r.code === head + String(n).padStart(4, '0'))) n++;
     const id = c.id();
-    all.push({ id, code: head + String(n).padStart(4, '0'), month, monthEnd: view.monthEnd, lines: view.lines, currencies: view.currencies, unrealized: view.unrealized, realized: view.realized, total: view.total, note, createdAt: c.now, actor: c.actorName });
+    (root.fxRevaluations ||= []).push({ id, code: head + String(n).padStart(4, '0'), month, monthEnd: view.monthEnd, lines: view.lines, currencies: view.currencies, unrealized: view.unrealized, realized: view.realized, total: view.total, note, createdAt: c.now, actor: c.actorName });
     const sign = (v: number) => (v >= 0 ? '收益 ' : '损失 ') + Math.abs(v).toFixed(2);
     root.events.unshift({ id: c.id(), entityType: 'finance', entityId: id, actor: c.actorName, at: c.now, text: `登记 ${month} 期末调汇：未实现${sign(view.unrealized)}、结汇${sign(view.realized)}（人民币）`, fileIds: [] });
     return { id };

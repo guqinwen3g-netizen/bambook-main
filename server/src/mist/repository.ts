@@ -779,6 +779,24 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
       ...[...orderIds].map(id => ['k:orders', 'i:' + id]),
       ...[...lineIds].map(id => ['k:orderLines', 'i:' + id]),
     ];
+    const oldPlan = typeof p.id === 'string' && p.id ? (state.fulfillment?.shippingPlans || []).find(sp => sp.id === p.id) : undefined;
+    const customerIds = new Set<string>();
+    if (oldPlan?.customerId) customerIds.add(oldPlan.customerId);
+    for (const oid of orderIds) {
+      const ord = (state.orders || []).find(o => o.id === oid);
+      if (ord?.customerId) customerIds.add(ord.customerId);
+    }
+    for (const cid of customerIds) {
+      keys.push(['k:customers', 'i:' + cid]);
+      let foundRel = false;
+      for (const r of state.market?.relations || []) {
+        if (r.customerId === cid) {
+          keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+          foundRel = true;
+        }
+      }
+      if (!foundRel) keys.push(['k:market', 'k:relations']);
+    }
     for (const pr of state.productions || []) if (lineIds.has(pr.lineId)) keys.push(['k:productions', 'i:' + pr.id]);
     for (const sp of state.fulfillment?.shippingPlans || []) if (sp.lines.some(l => lineIds.has(l.lineId))) keys.push(['k:fulfillment', 'k:shippingPlans', 'i:' + sp.id]);
     for (const sh of state.fulfillment?.shipments || []) if (sh.lines.some(l => lineIds.has(l.lineId))) keys.push(['k:fulfillment', 'k:shipments', 'i:' + sh.id]);
@@ -3514,6 +3532,37 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
         if (cs && typeof cs.stockId === 'string' && cs.stockId) keys.push(['k:fulfillment', 'k:stock', 'i:' + cs.stockId]);
       }
     }
+    for (const ml of [p.manualLinks, sample?.manualLinks]) {
+      if (!ml || typeof ml !== 'object') continue;
+      const links = ml as { archiveId?: unknown; productId?: unknown; customerId?: unknown; supplierId?: unknown };
+      if (typeof links.archiveId === 'string' && links.archiveId) keys.push(['k:fulfillment', 'k:samples', 'i:' + links.archiveId]);
+      if (typeof links.productId === 'string' && links.productId) keys.push(['k:market', 'k:products', 'i:' + links.productId]);
+      if (typeof links.customerId === 'string' && links.customerId) {
+        keys.push(['k:customers', 'i:' + links.customerId]);
+        let foundRel = false;
+        for (const r of state.market?.relations || []) {
+          if (r.customerId === links.customerId) {
+            keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+            foundRel = true;
+          }
+        }
+        if (!foundRel) keys.push(['k:market', 'k:relations']);
+      }
+      if (typeof links.supplierId === 'string' && links.supplierId) {
+        keys.push(['k:market', 'k:suppliers', 'i:' + links.supplierId]);
+        let foundRel = false;
+        for (const r of state.market?.relations || []) {
+          if (r.supplierId === links.supplierId) {
+            keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+            foundRel = true;
+          }
+        }
+        if (!foundRel) keys.push(['k:market', 'k:relations']);
+      }
+    }
+    for (const fid of new Set([...(Array.isArray(p.fileIds) ? p.fileIds : []), ...(Array.isArray(sample?.fileIds) ? sample!.fileIds : [])])) {
+      if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
+    }
     if (command.type === 'fulfillment.samples.sync') {
       keys.push(['k:versions'], ['k:fulfillment', 'k:samples']);
     }
@@ -3910,11 +3959,17 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
         keys.push(['k:market', 'k:quotations', 'i:' + lid]);
         const qt = (state.market?.quotations || []).find(q => q.id === lid);
         if (qt?.customerId) keys.push(['k:customers', 'i:' + qt.customerId]);
-      } else if (kind === 'rfq') keys.push(['k:rfqs', 'i:' + lid]);
-      else if (kind === 'invoice') {
+      } else if (kind === 'rfq') {
+        keys.push(['k:rfqs', 'i:' + lid]);
+        const rfq = (state.rfqs || []).find(r => r.id === lid);
+        if (rfq?.orderId) keys.push(['k:orders', 'i:' + rfq.orderId]);
+        if (rfq?.devId) keys.push(['k:devs', 'i:' + rfq.devId]);
+      } else if (kind === 'invoice') {
         keys.push(['k:invoices', 'i:' + lid]);
         const inv = (state.invoices || []).find(i => i.id === lid);
         if (inv?.orderId) keys.push(['k:orders', 'i:' + inv.orderId]);
+        if (inv?.devId) keys.push(['k:devs', 'i:' + inv.devId]);
+        if (inv?.sampleRequestId) keys.push(['k:sampleRequests', 'i:' + inv.sampleRequestId]);
         if (inv?.customerId) keys.push(['k:customers', 'i:' + inv.customerId]);
       }
     };
@@ -3974,7 +4029,26 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     if (msg?.accountId) keys.push(['k:email', 'k:accounts', 'i:' + msg.accountId]);
     if (command.type === 'email.submitExtraction' || command.type === 'email.link') pushEmailLinkKeys(p.link);
     if (command.type === 'email.followUp') {
-      for (const lnk of msg?.links || []) pushEmailLinkKeys(lnk);
+      keys.push(['k:tasks'], ['k:calendar'], ['k:crm', 'k:followUps']);
+      if (typeof p.ownerId === 'string' && p.ownerId.trim()) keys.push(['k:members']);
+      const linkedCustomerIds = new Set<string>();
+      for (const lnk of msg?.links || []) {
+        pushEmailLinkKeys(lnk);
+        if (!lnk || typeof lnk !== 'object') continue;
+        const cid = emailLinkCustomerId(state, lnk as any);
+        if (cid) linkedCustomerIds.add(cid);
+      }
+      for (const cid of linkedCustomerIds) {
+        keys.push(['k:customers', 'i:' + cid]);
+        let foundRel = false;
+        for (const r of state.market?.relations || []) {
+          if (r.customerId === cid) {
+            keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+            foundRel = true;
+          }
+        }
+        if (!foundRel) keys.push(['k:market', 'k:relations']);
+      }
     }
     return keys;
   }
@@ -4430,9 +4504,17 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     if (effSource === 'show' && typeof inp.parentId === 'string' && inp.parentId) keys.push(['k:market', 'k:shows', 'i:' + inp.parentId]);
     if (old?.source === 'campaign' && old.parentId) keys.push(['k:market', 'k:campaigns', 'i:' + old.parentId]);
     if (old?.source === 'show' && old.parentId) keys.push(['k:market', 'k:shows', 'i:' + old.parentId]);
+    if (typeof inp.ownerId === 'string' && inp.ownerId.trim()) keys.push(['k:members']);
     for (const cid of new Set([inp.customerId, old?.customerId].filter((x): x is string => typeof x === 'string' && x.length > 0))) {
       keys.push(['k:customers', 'i:' + cid]);
-      for (const r of state.market?.relations || []) if (r.customerId === cid) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+      let foundRel = false;
+      for (const r of state.market?.relations || []) {
+        if (r.customerId === cid) {
+          keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+          foundRel = true;
+        }
+      }
+      if (!foundRel) keys.push(['k:market', 'k:relations']);
     }
     for (const fid of new Set([...(Array.isArray(inp.fileIds) ? inp.fileIds : []), ...(Array.isArray(old?.fileIds) ? old!.fileIds : [])])) {
       if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
@@ -4448,7 +4530,14 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     if (old?.source === 'campaign' && old.parentId) keys.push(['k:market', 'k:campaigns', 'i:' + old.parentId]);
     for (const cid of new Set([p.customerId, old?.customerId].filter((x): x is string => typeof x === 'string' && x.length > 0))) {
       keys.push(['k:customers', 'i:' + cid]);
-      for (const r of state.market?.relations || []) if (r.customerId === cid) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+      let foundRel = false;
+      for (const r of state.market?.relations || []) {
+        if (r.customerId === cid) {
+          keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+          foundRel = true;
+        }
+      }
+      if (!foundRel) keys.push(['k:market', 'k:relations']);
     }
     for (const fid of old?.fileIds || []) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
     return keys;

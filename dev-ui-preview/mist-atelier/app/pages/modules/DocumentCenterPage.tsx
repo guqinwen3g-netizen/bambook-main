@@ -33,6 +33,7 @@ import { DOCUMENT_ISSUERS } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
+import { isOrderWritableInScope } from './PricingPage';
 
 type Tab = 'documents' | 'letterhead';
 type Domain = FulfillmentShipment['domain'];
@@ -143,10 +144,18 @@ export function DocumentCenterPage() {
   const [page, setPage] = React.useState(1);
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const scopeKey = `${workspace?.id ?? ''}\0${session.sessionKey || ''}\0${session.user?.id || ''}`;
-  const liveCdIssue = React.useRef({ state, workspaceId: workspace?.id, revision: validRevision(getLiveRevision?.()) ?? workspace?.revision, loading, error, getLiveRevision });
+  const computeDocLiveRevision = () => {
+    const g = validRevision(getLiveRevision?.());
+    const p = validRevision(workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
+  const liveCdIssue = React.useRef({ state, workspaceId: workspace?.id, revision: computeDocLiveRevision(), loading, error, getLiveRevision });
   const routeIdRef = React.useRef(route.id);
   React.useLayoutEffect(() => {
-    liveCdIssue.current = { state, workspaceId: workspace?.id, revision: validRevision(getLiveRevision?.()) ?? workspace?.revision, loading, error, getLiveRevision };
+    const g = validRevision(getLiveRevision?.());
+    const p = validRevision(workspace?.revision);
+    const mergedRev = g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+    liveCdIssue.current = { state, workspaceId: workspace?.id, revision: mergedRev, loading, error, getLiveRevision };
     routeIdRef.current = route.id;
   }, [state, workspace?.id, workspace?.revision, loading, error, route.id, getLiveRevision]);
   const revLock = useRevisionLock(scopeKey, workspace?.revision, () => {
@@ -169,7 +178,11 @@ export function DocumentCenterPage() {
     setQuery('');
     setPicked(routeIdRef.current || null);
     setDrawer(!!routeIdRef.current);
-  }, getLiveRevision);
+  }, () => {
+    const g = validRevision(liveCdIssue.current.getLiveRevision?.());
+    const p = validRevision(liveCdIssue.current.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  });
   const canRef = React.useRef(can);
   canRef.current = can;
   const dialogSubmittingRef = React.useRef(false);
@@ -404,16 +417,28 @@ export function DocumentCenterPage() {
 
   const pick = (d: FulfillmentDocument) => { setPicked(d.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, d.id, target, { keepScroll: true }); };
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStatusFilter('active'); setPicked(null); };
+  const meUserId = session.user?.id || '';
+  const isShipmentWritableForDocs = React.useCallback(
+    (s: FulfillmentShipment | undefined): boolean =>
+      Boolean(
+        s &&
+        !s.hiddenCount &&
+        (!Array.isArray(workspace?.access?.manageableCustomerIds) ||
+          ((s.lines?.length ?? 0) > 0 &&
+            (!state || s.lines.every(l => isOrderWritableInScope(orderById.get(l.orderId), state, workspace?.access, meUserId))))),
+      ),
+    [state, orderById, workspace?.access, meUserId],
+  );
   const shipments = React.useMemo(
-    () => (f?.shipments || []).filter(s => s.state !== 'cancelled' && !isDomesticShipment({ orders: state?.orders || [] }, s) && (!hasContext || s.id === route.section)),
-    [f?.shipments, state?.orders, hasContext, route.section],
+    () => (f?.shipments || []).filter(s => s.state !== 'cancelled' && !isDomesticShipment({ orders: state?.orders || [] }, s) && (!hasContext || s.id === route.section) && isShipmentWritableForDocs(s)),
+    [f?.shipments, state?.orders, hasContext, route.section, isShipmentWritableForDocs],
   );
   const contractDueTerms=(orderId:string)=>shipmentReceivableDueCondition(orderById.get(orderId)?.governance?.contract)?.terms||'';
   const ciDueFields:ModuleField[]=[{...field('dueDate','应收到期日','date'),when:[{key:'type',values:['CI']},{key:'orderId',values:fixedDueOrderIds}]},{...field('conditionalDueTerms','合同账期','text',false),readonly:true,when:[{key:'type',values:['CI']},{key:'orderId',values:conditionalDueOrderIds}]}];
   const orderOptionsForShipment=(shipmentId:string)=>{
     const ship=shipmentById.get(shipmentId);
     const ids=ship?[...new Set(ship.lines.map(line=>line.orderId))]:[];
-    return [emptyOption,...(ids.length?ids.map(id=>({value:id,label:orderCode(id)||'订单不可用'})):(state?.orders||[]).map(o=>({value:o.id,label:o.code})))];
+    return [emptyOption,...(ids.length?ids.map(id=>({value:id,label:orderCode(id)||'订单不可用'})):(state?.orders||[]).filter(o => !state || isOrderWritableInScope(o, state, workspace?.access, meUserId)).map(o=>({value:o.id,label:o.code})))];
   };
   const dueOrderChange=(key:string,value:unknown,values:Record<string,unknown>)=>{
     if(key==='shipmentId'){
@@ -661,7 +686,7 @@ export function DocumentCenterPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setTypeFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={FileText} title={uiText(invalidContext ? '来源出运不存在' : hasContext ? '本票还没有单据' : domain === 'fabric' ? '还没有面料出运单据' : '还没有成衣出运单据')} description={invalidContext ? uiText('来源出运不可用') : !hasContext && !shipments.length ? uiText('需先建立出运批次再生成单据') : undefined} action={createButton && !invalidContext && shipments.length ? <Button icon={FilePlus2} disabled={locked} title={uiText(locked ? '正在处理' : undefined)} data-ai-sensitive="false" onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button> : !invalidContext && !hasContext && !shipments.length && canReadShipments ? <Button onClick={() => go('shipments')}>{uiText("前往货运管理")}</Button> : undefined} />;
   const detail = selected && state
-    ? <DocumentDetail doc={selected} state={state} workspaceKey={`${session.sessionKey}:${workspace?.id || ''}`} can={can} canInvoices={canInvoices} canVoidRecognizedInvoice={canVoidRecognizedInvoice} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
+    ? <DocumentDetail doc={selected} state={state} workspaceKey={`${session.sessionKey}:${workspace?.id || ''}`} can={can && isShipmentWritableForDocs(shipmentById.get(selected.shipmentId))} canInvoices={canInvoices} canVoidRecognizedInvoice={canVoidRecognizedInvoice} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
         onEdit={() => setDialog(docSpec(selected))} onVersion={() => setDialog(docSpec(undefined, selected))} onArchive={() => setDialog(archiveSpec(selected))} onVoid={() => setDialog(voidSpec(selected))}
         onIssue={() => setDialog(issueSpec(selected))} onBl={() => setDialog(blSpec(selected))} onRegenerate={() => setDialog(generateSpec(f?.shipments.find(row => row.id === selected.shipmentId), selected.type as OwnDocumentType, selected.orderId || undefined))}
         onAttach={added => attachFiles(root=>root.fulfillment.documents.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status!=='draft')throw new Error('单据已不在草稿状态，请重新打开后核对附件');return {type:'fulfillment.documents.save',payload:{id:current.id,shipmentId:current.shipmentId,orderId:current.orderId,type:current.type,number:current.number,...(current.externalRef?{externalRef:current.externalRef}:{}),title:current.title,dueDate:current.dueDate,content:current.content,fileIds}};},added)}

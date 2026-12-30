@@ -34,6 +34,7 @@ import { fabricStageWeighed, type FabricStageTerms } from '../../../../../server
 import { isDomesticSupplier, procurementCurrencyProblem } from '../../../../../server/src/shared/mistProcurementCurrency';
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { isRevisionConflictError } from './useRevisionLock';
+import { isOrderWritableInScope } from './PricingPage';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
@@ -221,8 +222,8 @@ export function BatchPurchaseEditor({
     };
   }, []);
   const eligibleOrders = React.useMemo(
-    () => state.orders.filter(o => o.type === domain && !sourceOrderBlocker(o)),
-    [state.orders, domain],
+    () => state.orders.filter(o => o.type === domain && !sourceOrderBlocker(o) && isOrderWritableInScope(o, state, mistWorkspace?.workspace?.access, mistSession?.user?.id || '')),
+    [state, state.orders, domain, mistWorkspace?.workspace?.access, mistSession?.user?.id],
   );
   const eligibleOrderMap = React.useMemo(() => new Map(eligibleOrders.map(o => [o.id, o])), [eligibleOrders]);
   const [orderFilter, setOrderFilter] = React.useState<string>(() =>

@@ -55,10 +55,13 @@ function readScopeCompanyId(payload: unknown): string | null {
   return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
 }
 
+const APPROVAL_UNKNOWN_REQUESTER_KEY = '_unknownRequesterClaim';
+
 function stripInternalApprovalScope(payload: unknown): unknown {
-  if (!isPlainRecord(payload) || !(APPROVAL_SCOPE_COMPANY_KEY in payload)) return payload;
+  if (!isPlainRecord(payload) || (!(APPROVAL_SCOPE_COMPANY_KEY in payload) && !(APPROVAL_UNKNOWN_REQUESTER_KEY in payload))) return payload;
   const copy: Record<string, unknown> = { ...payload };
   delete copy[APPROVAL_SCOPE_COMPANY_KEY];
+  delete copy[APPROVAL_UNKNOWN_REQUESTER_KEY];
   return copy;
 }
 
@@ -230,6 +233,11 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
       const clientSupplied = Boolean(clientSuppliedReviewerId && String(clientSuppliedReviewerId).trim());
 
       try {
+        const resolvedRequester = await resolveAuditActorId(db, requesterId);
+        const effectiveRequesterId = resolvedRequester.actorId;
+        const expectedUnknownClaim = resolvedRequester.unknownClaim ?? null;
+        const matchesRequesterClaim = (cand: any) =>
+          ((cand?.payload as Record<string, unknown> | undefined)?.[APPROVAL_UNKNOWN_REQUESTER_KEY] ?? null) === expectedUnknownClaim;
         // 1.4 事务级咨询锁：关闭 check-then-create TOCTOU 竞态（不改 schema/迁移）
         if (typeof db.$executeRaw === 'function') {
           const lockKey = `approval-create:${effectiveCompanyId ?? ''}:${requesterId}:${actionType}:${targetType}:${targetId ?? ''}`;
@@ -247,9 +255,9 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         };
         let existing: any = null;
         if (typeof db.approvalRequest.findMany === 'function') {
-          const candidates = await db.approvalRequest.findMany({
+          const candidates = (await db.approvalRequest.findMany({
             where: {
-              requesterId,
+              requesterId: effectiveRequesterId,
               actionType,
               targetType,
               targetId,
@@ -258,7 +266,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
             },
             orderBy: { createdAt: 'desc' },
             take: 50,
-          });
+          })).filter(matchesRequesterClaim);
           if (!effectiveCompanyId) {
             existing = candidates[0] ?? null;
           } else {
@@ -291,7 +299,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         } else {
           const cand = await db.approvalRequest.findFirst({
             where: {
-              requesterId,
+              requesterId: effectiveRequesterId,
               actionType,
               targetType,
               targetId,
@@ -301,7 +309,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
             },
             orderBy: { createdAt: 'desc' },
           });
-          if (cand) {
+          if (cand && matchesRequesterClaim(cand)) {
             const candScope = readScopeCompanyId(cand.payload);
             if (!effectiveCompanyId || !candScope || candScope === effectiveCompanyId) {
               existing = cand;
@@ -330,10 +338,13 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         // 2. 创建审批单：三个 createOnce 字段来自解析结果，绝不使用前端传入值
         const id = `ar_${randomUUID()}`;
         const storedPayload = stampApprovalPayload(payload, effectiveCompanyId);
+        if (resolvedRequester.unknownClaim) {
+          storedPayload[APPROVAL_UNKNOWN_REQUESTER_KEY] = resolvedRequester.unknownClaim;
+        }
         const created = await db.approvalRequest.create({
           data: {
             id,
-            requesterId,
+            requesterId: effectiveRequesterId,
             actionType,
             targetType,
             targetId,

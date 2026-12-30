@@ -5,6 +5,7 @@ import { assertOrderLineOpen, lineShipLimit } from './mistOrderClosure';
 import { MistCommandError } from './mistWorkspacePure';
 import { assertMistOrderApproved, assertMistOrderOpen } from './mistOrderGovernance';
 import { isSampleLoanHold, ordinarySampleLoanReserved, sampleLoanHoldOpen } from './mistStockSampleLoan';
+import { relationHoldReason } from './mistRelationHold';
 import type { MistContext, MistCommandResult, MistState } from './mistWorkspace';
 
 export type ShippingPlanLine = {
@@ -780,11 +781,11 @@ export function applyShippingPlanCommand(
     throw new MistCommandError('VALIDATION', '请求参数格式无效');
   }
   const f = root.fulfillment as MistState['fulfillment'] & { shippingPlans?: FulfillmentShippingPlan[] };
-  if (!Array.isArray(f.shippingPlans)) f.shippingPlans = [];
+  const existingPlans = Array.isArray(f.shippingPlans) ? f.shippingPlans : [];
 
   if (command.type === 'fulfillment.shippingPlans.save') {
     const p = command.payload;
-    const old = p.id ? f.shippingPlans.find(row => row.id === p.id) : undefined;
+    const old = p.id ? existingPlans.find(row => row.id === p.id) : undefined;
     if (p.id && !old) fail('出运计划不存在', 'NOT_FOUND');
     if (old && old.state !== 'planned') fail('仅计划中的出运计划可修改', 'PRECONDITION');
 
@@ -877,10 +878,32 @@ export function applyShippingPlanCommand(
       fail('余量出运计划不能跨客户或跨业务板块改写，请新建出运计划', 'PRECONDITION');
     }
 
+    const exposureIncreased =
+      !old ||
+      firstOrder.customerId !== old.customerId ||
+      lines.some(nl => {
+        const oldMatchedQty = sum(
+          old.lines
+            .filter(ol => ol.orderId === nl.orderId && ol.lineId === nl.lineId && (ol.productionId || '') === (nl.productionId || ''))
+            .map(ol => ol.quantity),
+        );
+        return toUnits(nl.quantity) > toUnits(oldMatchedQty);
+      });
+    if (exposureIncreased) {
+      if ((root.market?.relations || []).some(r => r.status === 'archived' && r.customerId === firstOrder.customerId)) {
+        fail('客户已停用，不能新建或调增出运计划', 'PRECONDITION');
+      }
+      const held = relationHoldReason(root, { customerId: firstOrder.customerId });
+      if (held) fail(held, 'PRECONDITION');
+    }
+    if (!old && existingPlans.length >= 10000) {
+      throw new MistCommandError('LIMIT_EXCEEDED', '出运计划已达上限（最多 10000 条），请联系管理员归档后再建', 409);
+    }
+
     const id = old?.id || ctx.id();
     const row: FulfillmentShippingPlan = {
       id,
-      code: old?.code || nextMonthCode('SPL', f.shippingPlans.map(item => item.code), ctx.now, 3),
+      code: old?.code || nextMonthCode('SPL', existingPlans.map(item => item.code), ctx.now, 3),
       customerId: firstOrder.customerId,
       customer: firstOrder.customer,
       domain: firstOrder.type,
@@ -899,12 +922,12 @@ export function applyShippingPlanCommand(
       updatedAt: ctx.now,
     };
 
+    const targetPlans = (f.shippingPlans ||= []);
     if (old) {
-      const idx = f.shippingPlans.indexOf(old);
-      f.shippingPlans[idx] = row;
+      const idx = targetPlans.indexOf(old);
+      targetPlans[idx] = row;
     } else {
-      if (f.shippingPlans.length >= 10000) throw new MistCommandError('LIMIT_EXCEEDED', '出运计划已达上限（最多 10000 条），请联系管理员归档后再建', 409);
-      f.shippingPlans.push(row);
+      targetPlans.push(row);
     }
 
     root.events.unshift({
@@ -921,7 +944,7 @@ export function applyShippingPlanCommand(
 
   if (command.type === 'fulfillment.shippingPlans.cancel') {
     const p = command.payload;
-    const plan = f.shippingPlans.find(row => row.id === p.id);
+    const plan = existingPlans.find(row => row.id === p.id);
     if (!plan) fail('出运计划不存在', 'NOT_FOUND');
     if (plan.state === 'converted') fail('该计划已转为正式出运单，请先取消对应出运单', 'PRECONDITION');
     if (plan.state === 'cancelled') fail('该出运计划已取消', 'CONFLICT');

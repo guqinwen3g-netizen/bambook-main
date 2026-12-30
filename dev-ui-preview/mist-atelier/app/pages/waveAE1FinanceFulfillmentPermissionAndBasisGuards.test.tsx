@@ -203,6 +203,7 @@ describe('Wave AE1 finance & fulfillment permission and basis guards', () => {
   it('AE1-14: RfqLedger hides email button when Emails view is denied and localizes MOQ/rank/pending list in en-US', async () => {
     await ensureEnglishCatalogue();
     setInterfaceLanguage('en-US');
+    env.permissions.add('suppliers:read');
     const state = createMistState(ctx, 'empty');
     state.orders = [{ id: 'o1', code: 'SO-G-1', type: 'garment', customer: 'Cust', ownerId: 'user-ae1', governance: { status: 'approved', contract: { kind: 'external' } } }] as any;
     state.orderLines = [{ id: 'l1', orderId: 'o1', name: 'Coat', style: 'C-01', qty: 100, unit: '件', price: 50 }] as any;

@@ -19,7 +19,7 @@ export async function freshSupplierActor(tx: SupplierContractTx, prior: TokenPay
   try {
     const user = await loadUserWithRoles(tx as PrismaClient, prior.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) return supplierFail('ACCOUNT_DISABLED', '账号已失效，请重新登录。', 401);
-    const current = await buildLoadedAuthTokenPayload(tx as PrismaClient, user, prior.companyId);
+    const current = await buildLoadedAuthTokenPayload(tx as PrismaClient, user, prior.companyId, prior.platformCompany);
     if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
     if (!hasActualSupplierScope(current, mode === 'config' ? 'dictionary:write' : `procurement:${mode}`)
       || mode === 'config' && !current.roles.some(role => role === 'admin' || role === 'owner'))
@@ -34,8 +34,10 @@ export async function freshSupplierActor(tx: SupplierContractTx, prior: TokenPay
     return supplierFail('AUTHORIZATION_UNAVAILABLE', '暂时无法核验当前账号权限，请稍后重试。', 503);
   }
 }
-export async function lockSupplierCommand(tx: SupplierContractTx, actorId: string, requestKey: string): Promise<void> {
-  await tx.$queryRaw(Prisma.sql`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`supplier-command:${actorId}:${requestKey}`}, 0))) AS supplier_command_lock`);
+export async function lockSupplierCommand(tx: SupplierContractTx, actorId: string, requestKey: string, companyId?: string | null): Promise<void> {
+  const cleanCompanyId = typeof companyId === 'string' && companyId.trim() ? companyId.trim() : '';
+  const lockKey = cleanCompanyId ? `supplier-command:${cleanCompanyId}:${actorId}:${requestKey}` : `supplier-command:${actorId}:${requestKey}`;
+  await tx.$queryRaw(Prisma.sql`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))) AS supplier_command_lock`);
 }
 export async function lockSupplierContracts(tx: SupplierContractTx, contracts: Array<{ kind: 'purchase' | 'processing'; id: string }>): Promise<void> {
   for (const entry of [...new Map(contracts.map(row => [`${row.kind}:${row.id}`, row])).values()].sort((a, b) => compareCodePoint(`${a.kind}:${a.id}`, `${b.kind}:${b.id}`))) {

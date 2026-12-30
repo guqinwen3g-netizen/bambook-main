@@ -13,7 +13,8 @@ import { mistBusinessDate, shiftCalendarDay } from '../shared/mistBusinessClock'
 import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
 import type { MistState, MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import type { MistDataScope } from '../shared/mistDataScope';
-import { emailAccountAccessible } from '../shared/mistEmail';
+import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
+import { canReadTarget } from './access';
 import { getMistAssistantStatus, resolveAssistantRoleFromActor, type MistAssistantDependencies, type MistAssistantRole } from './assistant';
 import { redactCredentials } from './redactCredentials';
 import { buildXiaozhuIdentityPrompt, resolveActorRoleLabels } from './xiaozhuPersona';
@@ -747,12 +748,15 @@ export function buildDailyBriefFacts(
     );
   }
 
-  const emailAccountById = new Map((state.email?.accounts ?? []).map(a => [a.id, a]));
+  const configuredEmailAccounts = state.email?.accounts ?? [];
+  const hasConfiguredEmailAccounts = configuredEmailAccounts.length > 0;
+  const emailAccountById = new Map(configuredEmailAccounts.map(a => [a.id, a]));
+  const emailScope = hasConfiguredEmailAccounts ? emailVisibleScope(state.email, actor.userId) : null;
   const unreadEmails = canReadEmails
     ? (state.email?.messages ?? []).filter(m => {
         if (m.folder !== 'inbox' || m.read || m.example === true) return false;
         const acc = m.accountId ? emailAccountById.get(m.accountId) : undefined;
-        return !acc || emailAccountAccessible(acc, actor.userId);
+        return acc ? emailAccountAccessible(acc, actor.userId) : !hasConfiguredEmailAccounts;
       })
     : [];
   if (unreadEmails.length > 0) {
@@ -767,14 +771,23 @@ export function buildDailyBriefFacts(
   }
 
   const isTaskRelevantToActor = (t: MistState['tasks'][number]): boolean => {
+    if (t.target?.view === 'emails') {
+      if (!canReadTarget(actor, t.target)) return false;
+      if (t.target.id && emailScope && !emailScope.entityIds.has(t.target.id)) return false;
+    }
+    const duty = t.permission && !t.permission.endsWith(':read') ? t.permission : undefined;
+    const holdsDuty = Boolean(duty && hasScope(actor, duty as any));
+    if (t.target && t.target.view !== 'emails' && !holdsDuty && !canReadTarget(actor, t.target)) return false;
     const assignees = Array.isArray(t.assigneeIds) ? t.assigneeIds : [];
     const assignedDirect = assignees.includes(actor.userId);
-    if (t.kind === 'personal' || t.kind === 'account-handover' || t.kind === 'supervision') return assignedDirect;
+    if (t.kind === 'personal' || t.kind === 'account-handover') return assignedDirect;
+    if (t.kind === 'supervision') {
+      return assignedDirect || (t as { nudge?: { byId?: string } }).nudge?.byId === actor.userId || hasScope(actor, 'relations:admin');
+    }
     if (assignedDirect) return true;
-    const duty = t.permission && !t.permission.endsWith(':read') ? t.permission : undefined;
-    if (duty && hasScope(actor, duty as any)) return true;
+    if (holdsDuty) return true;
     if (assignees.length > 0) return false;
-    if (t.permission) return Boolean(duty && hasScope(actor, duty as any));
+    if (t.permission) return holdsDuty;
     return true;
   };
   const openTasks = (state.tasks ?? []).filter(t => !t.done && isTaskRelevantToActor(t));
