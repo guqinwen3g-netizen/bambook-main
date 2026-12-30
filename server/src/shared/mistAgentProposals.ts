@@ -121,7 +121,7 @@ export function applyAgentProposalCommand(state: MistState, command: AgentPropos
   if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效');
   if (!['agent.proposal.create', 'agent.proposal.confirm', 'agent.proposal.reject'].includes(command.type)) fail('未知 Agent 提议操作');
   if (command.type === 'agent.proposal.create' && (!context.viaAgent || !context.actorId)) fail('只有 Agent 可以提交提议', 'FORBIDDEN');
-  const list = (state.agentProposals ??= []);
+  const list = Array.isArray(state.agentProposals) ? state.agentProposals : [];
   if (command.type === 'agent.proposal.create') {
     const { command: body, summary } = command.payload ?? ({} as never);
     if (!body || typeof body.type !== 'string' || !/^[a-z][\w]*(\.[\w]+)+$/.test(body.type) || body.type.startsWith('agent.') || !body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) fail('提议的命令格式无效');
@@ -131,6 +131,7 @@ export function applyAgentProposalCommand(state: MistState, command: AgentPropos
     // 裁剪过旧的已终态提议历史（仅保留最近 1000 条已确认/已拒绝记录），防止单行 JSONB 状态无界膨胀；待确认提议永不裁剪。
     const MAX_SETTLED_AGENT_PROPOSALS = 1000;
     const settled = list.filter(p => p.state !== 'pending');
+    let targetList: NonNullable<MistState['agentProposals']>;
     if (settled.length > MAX_SETTLED_AGENT_PROPOSALS) {
       const keepSettled = new Set(
         settled
@@ -139,9 +140,11 @@ export function applyAgentProposalCommand(state: MistState, command: AgentPropos
           .slice(0, MAX_SETTLED_AGENT_PROPOSALS)
           .map(p => p.id),
       );
-      state.agentProposals = list.filter(p => p.state === 'pending' || keepSettled.has(p.id));
+      targetList = list.filter(p => p.state === 'pending' || keepSettled.has(p.id));
+      state.agentProposals = targetList;
+    } else {
+      targetList = (state.agentProposals ??= []);
     }
-    const targetList = state.agentProposals!;
     const id = context.id();
     const sourceRevision = typeof context.agentTaskSourceRevision === 'number' && Number.isSafeInteger(context.agentTaskSourceRevision) && context.agentTaskSourceRevision >= 0
       ? context.agentTaskSourceRevision

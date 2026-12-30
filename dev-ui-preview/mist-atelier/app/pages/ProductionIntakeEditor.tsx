@@ -11,6 +11,7 @@ import { DraftFiles, RecordFiles } from './modules/fulfillmentKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { MistPresentedErrorContext } from '../runtime/errorPresentation';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { isOrderWritableInScope } from './modules/PricingPage';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -20,10 +21,12 @@ const intakeSnapshot = (values: IntakeValues, fileIds: string[]) =>
 
 export function ProductionIntakeEditor({ productionId, initial, onClose }: { productionId: string; initial: boolean; onClose: () => void }) {
   const workspace = useMistWorkspace(), session = useMistSession(), toast = useToast();
-  const canPlan = session.hasPermission('production:write');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
   const presentedError=React.useContext(MistPresentedErrorContext);
   const previous = workspace.state && (productionObservation(workspace.state, productionId) || productionIntake(workspace.state, productionId)?.snapshot);
   const branch=workspace.state?.productions.find(p=>p.id===productionId),order=workspace.state?.orders.find(o=>o.id===branch?.orderId);
+  const orderWritable = !workspace.state || !branch || isOrderWritableInScope(order, workspace.state, workspace.workspace?.access, session.user?.id || '');
+  const canPlan = session.hasPermission('production:write') && orderWritable;
   const unit=workspace.state?.orderLines.find(line=>line.id===branch?.lineId&&line.orderId===branch?.orderId)?.unit||'';
   const unitDisplay = uiUnit(unit);
   const isGarment = order?.type === 'garment';
@@ -239,12 +242,13 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
       onClose();
     });
   };
+  const branchFactoryDisplay = branch ? (canReadSuppliers ? branch.factory : uiText('已隐藏')) : '';
   return <MistPage><BackLink onClick={requestClose}>{uiText('返回生产单')}</BackLink>
-    <PageHeader eyebrow={branch?[branch.code,branch.factory].filter(Boolean).join(' · '):undefined} title={uiText(initial ? '登记线下在制' : '登记实际进度')} />
+    <PageHeader eyebrow={branch?[branch.code,branchFactoryDisplay].filter(Boolean).join(' · '):undefined} title={uiText(initial ? '登记线下在制' : '登记实际进度')} />
     {failure && presentedError!==failure && <FailureNotice title={'未能保存'} detail={failure} />}
     {(workspace.pending || workspace.pendingCreate) && <Banner tone="warn" title={uiText('请先核对上次操作')} actions={<Button disabled={busy || workspace.saving} onClick={()=>void recover()}>{uiText('核对原请求')}</Button>} />}
     <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText('第 ')+(step+1)+uiText(' 步')+' · '+uiText(['生产事实','来源依据','确认'][step])} tabIndex={-1}><VerticalSteps current={String(step)} onSelect={id => { if (!blocked && Number(id) < step) setStep(Number(id)); }} steps={[{ id: '0', label: '生产事实', done: step > 0 }, { id: '1', label: '来源依据', done: step > 1 }, { id: '2', label: '确认' }]} /><Card>
-      <FormSection title={uiText(['生产事实','来源依据','确认'][step])}>{step === 2 ? <><KeyValue items={[{label:'生产单',value:branch?.code||''},{label:'工厂',value:branch?.factory||''},{label:'计划数量',value:branch?`${branch.qty}${unitDisplay ? ` ${unitDisplay}` : ''}`:''},{label:'进度截至日',value:values.asOf},{label:'实际开产日',value:values.startedOn||uiText('待核')},{label:'实际工序',value:values.stage?uiText(labels[values.stage as keyof typeof OBSERVED_PRODUCTION_STAGES]):uiText('待核')},{label:'工厂进度',value:values.percent===''?uiText('待核'):values.percent+'%'},{label:'本工序已完成数量',value:values.quantity?`${values.quantity}${unitDisplay ? ` ${unitDisplay}` : ''}`:uiText('待核')},{label:'资料来源',value:values.sourceName},{label:'事实依据',value:values.evidence}]}/><RecordFiles ids={fileIds}/></> : step === 0 ? <FormGrid>
+      <FormSection title={uiText(['生产事实','来源依据','确认'][step])}>{step === 2 ? <><KeyValue items={[{label:'生产单',value:branch?.code||''},{label:'工厂',value:branchFactoryDisplay},{label:'计划数量',value:branch?`${branch.qty}${unitDisplay ? ` ${unitDisplay}` : ''}`:''},{label:'进度截至日',value:values.asOf},{label:'实际开产日',value:values.startedOn||uiText('待核')},{label:'实际工序',value:values.stage?uiText(labels[values.stage as keyof typeof OBSERVED_PRODUCTION_STAGES]):uiText('待核')},{label:'工厂进度',value:values.percent===''?uiText('待核'):values.percent+'%'},{label:'本工序已完成数量',value:values.quantity?`${values.quantity}${unitDisplay ? ` ${unitDisplay}` : ''}`:uiText('待核')},{label:'资料来源',value:values.sourceName},{label:'事实依据',value:values.evidence}]}/><RecordFiles ids={fileIds}/></> : step === 0 ? <FormGrid>
         <Field label={uiText('进度截至日')} required><TextInput aria-label={uiText('进度截至日')} type="date" value={values.asOf} disabled={blocked} onChange={e => change('asOf', e.target.value)} /></Field>
         <Field label={uiText('实际开产日')}><TextInput aria-label={uiText('实际开产日')} type="date" value={values.startedOn} disabled={blocked} onChange={e => change('startedOn', e.target.value)} /></Field>
         <Field label={uiText('实际工序')}><Select aria-label={uiText('实际工序')} value={values.stage} disabled={blocked} options={[{ value: '', label: '待核' }, ...Object.entries(labels).map(([value, label]) => ({ value, label }))]} onChange={e => change('stage', e.target.value)} /></Field>

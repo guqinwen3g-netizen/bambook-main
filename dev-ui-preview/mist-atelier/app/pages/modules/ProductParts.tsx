@@ -22,6 +22,83 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 import {TrimCatalogDetails} from './TrimCatalogDetails';
 import {FileName} from '../../runtime/files';
 import { isRevisionConflictError, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
+import { isOrderWritableInScope } from './PricingPage';
+
+export function buildWritableProductCustomerSet(
+  state: ReturnType<typeof useMistWorkspace>['state'],
+  access: NonNullable<ReturnType<typeof useMistWorkspace>['workspace']>['access'],
+  meId: string,
+  opts?: { forCustomerCodes?: boolean },
+): Set<string> | null {
+  const rawManageable = access?.manageableCustomerIds;
+  if (!Array.isArray(rawManageable)) return null;
+  const baseIds = new Set(rawManageable);
+  const rawTeamViews = access?.teamViews as unknown;
+  const flatTeamViews: Array<{ kind: string; id: string }> = Array.isArray(rawTeamViews)
+    ? (rawTeamViews as Array<{ kind: string; id: string }>)
+    : rawTeamViews && typeof rawTeamViews === 'object'
+      ? Object.values(rawTeamViews as Record<string, Array<{ kind: string; id: string }>>).flatMap(refs => (Array.isArray(refs) ? refs : []))
+      : [];
+  const teamViewSet = new Set(flatTeamViews.map(v => `${v.kind}:${v.id}`));
+  for (const v of flatTeamViews) {
+    if (v.kind === 'customer' && v.id) baseIds.add(v.id);
+  }
+  const ids = new Set(baseIds);
+  if (!state) return ids;
+  const opps = state.crm?.opportunities ?? [];
+  const writableOpps = opps.filter(o =>
+    Boolean(meId && o.ownerId === meId)
+    || teamViewSet.has(`opportunity:${o.id}`)
+    || Boolean(o.customerId && baseIds.has(o.customerId)),
+  );
+  for (const o of writableOpps) {
+    if (o.customerId) ids.add(o.customerId);
+  }
+  const writableDevIds = new Set<string>();
+  for (const d of state.devs ?? []) {
+    const devWritable = Boolean(meId && d.ownerId === meId)
+      || teamViewSet.has(`development:${d.id}`)
+      || Boolean(d.customerId && baseIds.has(d.customerId))
+      || writableOpps.some(o => (o.devIds ?? []).includes(d.id));
+    if (devWritable) {
+      writableDevIds.add(d.id);
+      if (!opts?.forCustomerCodes && d.customerId) ids.add(d.customerId);
+    }
+  }
+  for (const o of state.orders ?? []) {
+    if (!o.customerId) continue;
+    if (opts?.forCustomerCodes && o.governance && o.governance.status !== 'approved') continue;
+    if (isOrderWritableInScope(o, state, access, meId)) {
+      ids.add(o.customerId);
+    }
+  }
+  const market = (state as (typeof state & { market?: MarketState }))?.market;
+  const quotations = market?.quotations ?? [];
+  const writableQuoteIds = new Set<string>();
+  for (const q of quotations) {
+    const directWritable = teamViewSet.has(`quotation:${q.id}`)
+      || Boolean(q.customerId && baseIds.has(q.customerId))
+      || writableOpps.some(o => (o.quotationIds ?? []).includes(q.id))
+      || Boolean(q.lines?.some(l => l.sourceDevId && !l.productId && writableDevIds.has(l.sourceDevId)));
+    if (directWritable) writableQuoteIds.add(q.id);
+  }
+  let addedQuote = true;
+  while (addedQuote) {
+    addedQuote = false;
+    for (const q of quotations) {
+      if (!writableQuoteIds.has(q.id) && q.previousId && writableQuoteIds.has(q.previousId)) {
+        writableQuoteIds.add(q.id);
+        addedQuote = true;
+      }
+    }
+  }
+  for (const q of quotations) {
+    if (!q.customerId || !writableQuoteIds.has(q.id)) continue;
+    if (opts?.forCustomerCodes && q.approval?.status !== 'approved') continue;
+    ids.add(q.customerId);
+  }
+  return ids;
+}
 
 
 export const PRODUCT_CATEGORY_LABEL: Record<MarketProduct['category'], string> = { fabric: '面料', garment: '成衣', trimming: '辅料' };
@@ -96,11 +173,17 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   const writeLocked = w.saving || !!w.pending || !!w.pendingCreate;
   const [editing, setEditing] = React.useState(false);
   const [editingSnap, setEditingSnap] = React.useState<LockSnapshot | null>(null);
+  const canReadSuppliers = session.hasPermission('suppliers:read');
   const scopeKey = `${w.workspace?.id ?? ''}\0${session.sessionKey || ''}\0${session.user?.id || ''}`;
+  const readLiveProductRevision = React.useCallback(() => {
+    const g = validRevision(w.getLiveRevision?.());
+    const p = validRevision(w.workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  }, [w.getLiveRevision, w.workspace?.revision]);
   const revLock = useRevisionLock(scopeKey, w.workspace?.revision, () => {
     setEditing(false);
     setEditingSnap(null);
-  }, w.getLiveRevision);
+  }, readLiveProductRevision);
   React.useLayoutEffect(() => {
     setEditing(false);
     setEditingSnap(null);
@@ -138,7 +221,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
       <CardHeader title={uiText("来源链")} />
       {product.sourceVersionId ? <ol className="mist-product-chain">
         <li><span>{uiText("开发案")}</span><strong>{dev ? <Mono preserve>{dev.code}</Mono> : '开发案已不存在'}</strong>{dev && <small>{dev.name}</small>}</li>
-        <li><span>{uiText("准确版本")}</span><strong>{uiText(version ? version.label : '版本已不存在')}</strong>{version && <small>{version.factory}</small>}</li>
+        <li><span>{uiText("准确版本")}</span><strong>{uiText(version ? version.label : '版本已不存在')}</strong>{version && <small>{canReadSuppliers ? version.factory : uiText('已隐藏')}</small>}</li>
         <li><span>{uiText("QC 结论")}</span><strong>{uiText(version?.qc ? ({ pass: '通过', conditional: '有保留通过 · 需关注', reject: '不通过' } as const)[version.qc.result] : '无记录')}</strong>{version?.qc && <small>{version.qc.reviewer} · {version.qc.report}</small>}{version?.qc?.result === 'conditional' && <small>{uiText("QC 意见：")}{version.qc.opinion || '见 QC 报告'}</small>}</li>
         <li><span>{uiText("数字档案")}</span><strong><Mono preserve>{product.sku}</Mono></strong><small>{safeBusinessDate(product.createdAt)}{uiText(" 建档")}</small></li>
       </ol> : <EmptyState compact title={uiText("手工建档")} />}
@@ -155,8 +238,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
       </>}
       {(() => {
         const activeCustomerSet = new Set(activeCustomers(w.state).map(c => c.id));
-        const rawManageable = w.workspace?.access?.manageableCustomerIds;
-        const manageableSet = Array.isArray(rawManageable) ? new Set(rawManageable) : null;
+        const manageableSet = buildWritableProductCustomerSet(w.state, w.workspace?.access, session.user?.id || '', { forCustomerCodes: false });
         const canManageCust = (cid?: string) => !cid || !manageableSet || manageableSet.has(cid);
         const boundCustomerId = dev && developmentInitiator(dev.values) === 'customer' ? (dev.customerId || '') : '';
         const boundBlockedReason = boundCustomerId
@@ -188,17 +270,10 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
   const w = useMistWorkspace();
   const session = useMistSession();
   const customers = w.state?.customers || [];
-  const manageableCustomerIds = w.workspace?.access?.manageableCustomerIds;
-  const writableCustomerSet = React.useMemo(() => {
-    if (!Array.isArray(manageableCustomerIds)) return null;
-    const ids = new Set(manageableCustomerIds);
-    for (const o of w.state?.crm?.opportunities ?? []) if (o.customerId) ids.add(o.customerId);
-    for (const o of w.state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
-    for (const q of (w.state as (typeof w.state & { market?: MarketState }) | null)?.market?.quotations ?? []) {
-      if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
-    }
-    return ids;
-  }, [manageableCustomerIds, w.state]);
+  const writableCustomerSet = React.useMemo(
+    () => buildWritableProductCustomerSet(w.state, w.workspace?.access, session.user?.id || '', { forCustomerCodes: true }),
+    [w.workspace?.access, w.state, session.user?.id],
+  );
   const canManageCustomer = (customerId: string) => !writableCustomerSet || writableCustomerSet.has(customerId);
   const [rows, setRows] = React.useState(() => product.customerCodes?.map(c => ({ customerId: c.customerId, code: c.code })) || []);
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
@@ -301,7 +376,9 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     setViewingTerms(null);
   }, [product.id, scopeKey]);
   const liveRevisionRef = React.useRef(w.workspace?.revision);
-  liveRevisionRef.current = validRevision(w.getLiveRevision?.()) ?? w.workspace?.revision;
+  const gLiveRev = validRevision(w.getLiveRevision?.());
+  const pLiveRev = validRevision(w.workspace?.revision);
+  liveRevisionRef.current = gLiveRev !== undefined && pLiveRev !== undefined ? Math.max(gLiveRev, pLiveRev) : (gLiveRev ?? pLiveRev);
   const runWithLock = async (command: MistCommand, snap: LockSnapshot) => {
     if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('页面状态已切换，请重新打开后操作');
     try {
@@ -339,7 +416,9 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
         ]:[]),{ key: 'note', label: '说明', type: 'textarea' }],
       submit: async v => {
         if (!canQuoteRef.current) throw new Error('没有维护供应来源报价的权限');
-        const liveRev = revLock.resolveRevision(validRevision(w.getLiveRevision?.()) ?? liveRevisionRef.current);
+        const liveG = validRevision(w.getLiveRevision?.());
+        const liveBest = liveG !== undefined && liveRevisionRef.current !== undefined ? Math.max(liveG, liveRevisionRef.current) : (liveG ?? liveRevisionRef.current);
+        const liveRev = revLock.resolveRevision(liveBest);
         if (snap.expectedRevision !== undefined && selfUploaded > 0 && liveRev === snap.expectedRevision + selfUploaded) {
           snap.expectedRevision = liveRev;
           selfUploaded = 0;
@@ -374,7 +453,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
       {!(currentOffer.priceMasked||!canSeeSourcePrice)&&terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file}/>:null;})}
     </Dialog>}
     {!!product.priceHistory?.length && canSeeSourcePrice && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => { const masked = Boolean(h.supplierMasked || !canReadSuppliers || product.costMasked || sources.find(s => !s.supplierMasked && s.supplierId && s.supplierId === h.supplierId)?.priceMasked); return { label: `${safeBusinessDate(h.at)} · ${name(h.supplierId, h.supplierMasked)}`, value: masked ? uiText('已隐藏') : h.from ? `${h.from} → ${h.to}` : h.to }; })} />}
-    {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => canOpenProcurement ? <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {p.supplier}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</Button> : <span key={p.id} className="mist-note">{p.code} · {p.supplier}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</span>)}</div>}
+    {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => { const supLabel = canReadSuppliers ? p.supplier : uiText('已隐藏'); return canOpenProcurement ? <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {supLabel}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</Button> : <span key={p.id} className="mist-note">{p.code} · {supLabel}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</span>; })}</div>}
     <ModuleEditorDialog spec={canQuote || w.saving ? editing : null} onClose={() => setEditing(null)} />
   </section>;
 }

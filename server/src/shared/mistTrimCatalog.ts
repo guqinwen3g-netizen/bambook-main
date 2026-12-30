@@ -1,5 +1,6 @@
 import {TRIMMING_CATEGORIES,validateTrimmingCategoryParameters,type TrimmingCategory,type TrimmingCategoryParameters} from '../_shared/trimmingFields';
-import {isCalendarDay} from './mistBusinessClock';
+import {isCalendarDay,mistBusinessDate} from './mistBusinessClock';
+import {productionSupplierUnavailableReason} from './mistSupplierStatus';
 import { MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import type {MarketProduct,ProductSource} from './mistMarket';
@@ -26,6 +27,14 @@ export function saveTrimProfile(root:MistState,ctx:MistContext,product:MarketPro
       const relation=root.market.relations.find(r=>r.id===input.manufacturerRelationId);
       const isSupplierRelation=Boolean(relation&&(relation.supplierId||relation.category==='Supplier'));
       if(!relation||relation.status!=='active'||(isSupplierRelation&&!canReadSuppliers))throw new MistCommandError('PRECONDITION','所选生产厂家资料不可用');
+      if(input.manufacturerRelationId!==product.trimProfile?.manufacturerRelationId){
+        if(relation.hold)throw new MistCommandError('PRECONDITION',`${relation.name} 往来已冻结：${relation.hold.reason}`);
+        if(relation.supplierId){
+          const sup=root.market.suppliers.find(s=>s.id===relation.supplierId);
+          const supReason=sup?.status?productionSupplierUnavailableReason(sup,mistBusinessDate(ctx.now)):'';
+          if(supReason)throw new MistCommandError('PRECONDITION',supReason);
+        }
+      }
       manufacturerRelationId=relation.id;
     }
   }

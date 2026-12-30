@@ -623,9 +623,22 @@ export function InventoryPage() {
     const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>runWithLock(cmd,snap,opts);
     return returning?(trip?repairReturnSpec(state,goods,record,trip,boundRun,snap.expectedRevision):null):repairDispatchSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers);
   };
-  const canStockWrite = (_stock: FulfillmentStock) => {
-    return can;
+  const isInvOrderWritable = (orderId?: string): boolean => {
+    if (!orderId) return true;
+    const order = inventoryIndex.orderById.get(orderId) ?? state?.orders.find(o => o.id === orderId);
+    return isOrderWritableInScope(order, state, workspace?.access, session.user?.id || '');
   };
+  const isPurchaseGroupWritable = (purchaseId?: string): boolean => {
+    if (!purchaseId) return true;
+    if (!Array.isArray(workspace?.access?.manageableCustomerIds)) return true;
+    const p = inventoryIndex.purchaseById.get(purchaseId) ?? state?.fulfillment.purchases.find(x => x.id === purchaseId);
+    if (!p || !isInvOrderWritable(p.orderId)) return false;
+    const members = p.groupId ? (state?.fulfillment.purchases || []).filter(x => x.groupId === p.groupId && x.state !== 'cancelled') : [p];
+    return members.every(m => isInvOrderWritable(m.orderId));
+  };
+  const isStockScopeWritable = (stock: FulfillmentStock): boolean =>
+    isInvOrderWritable(stock.orderId) && isPurchaseGroupWritable(stock.purchaseId);
+  const canStockWrite = (stock: FulfillmentStock): boolean => can && isStockScopeWritable(stock);
   const issueTargets = (stock: FulfillmentStock) => !!state && materialDeliveryRequired(state, stock.purchaseId || '') ? workspace?.materialIssueTargets?.[stock.id] ?? materialDeliveryTargets(state, stock.purchaseId || '', stock.id) : null;
   // When every receiving contract is blocked by the source's quality state, say why before the form is opened.
   // An empty target list means no processing contract can receive yet; say so rather than opening a form with nothing to pick.
@@ -815,14 +828,14 @@ export function InventoryPage() {
         onInspect={returnId => { const snap = revLock.capture(); openDialog('inventory', {title:'隔离料送复检',submitLabel:'发起复检',fields:[field('due','预计检查日','date')],initialValues:{due:today()},submit:v=>runWithLock({type:'fulfillment.inventory.quarantine.request',payload:{returnId,due:text(v,'due')}},snap)}); }}
         onRelease={returnId => { const snap = revLock.capture(); openDialog('inventory', {title:'恢复可用库存',submitLabel:'确认恢复',fields:[field('evidence','处置依据','textarea')],initialValues:{evidence:''},submit:v=>runWithLock({type:'fulfillment.inventory.quarantine.dispose',payload:{returnId,decision:'release',evidence:text(v,'evidence')}},snap)}); }}
         onDispose={(returnId,decision) => { const snap = revLock.capture(); openDialog('inventory', {title:decision==='scrap'?'登记隔离料报废':'登记退供应商',submitLabel:'确认登记',submitVariant:'danger',fields:[{...field('evidence',decision==='scrap'?'报废依据':'供应商接收依据','textarea'),hint:'采购结算需另行核对'},confirmField(decision==='scrap'?'报废后不可撤销':'退回后不可撤销')],initialValues:{evidence:'',confirm:false},submit:v=>confirmed(v) && runWithLock({type:'fulfillment.inventory.quarantine.dispose',payload:{returnId,decision,evidence:text(v,'evidence')}},snap)}); }}
-        canDecideRecovery={canDecideRecovery}
+        canDecideRecovery={canDecideRecovery && isStockScopeWritable(selected)}
         onDecideRecovery={returnId=>{const snap=revLock.capture();const reference=recoveryReference(state,returnId,canCost);openDialog('recovery', {title:'追偿决定',submitLabel:'确认决定',fields:[field('decision','决定','select',true,[{value:'recovery',label:'向供应商追偿'},{value:'noRecovery',label:'不追偿'}]),{...field('amount',`追偿金额（${reference.currency}）`,'number'),min:0.01,step:'0.01',when:{key:'decision',values:['recovery']}},field('evidence','决定依据','textarea')],initialValues:{decision:'recovery',amount:reference.amount??'',evidence:''},submit:v=>text(v,'decision')==='recovery'?runWithLock({type:'fulfillment.inventory.quarantine.recovery',payload:{returnId,amount:number(v,'amount'),reason:text(v,'evidence')}},snap):runWithLock({type:'fulfillment.inventory.quarantine.noRecovery',payload:{returnId,evidence:text(v,'evidence')}},snap)});}}
         onRevokeRecovery={(returnId,recovery)=>{const snap=revLock.capture();openDialog('recovery', {title:recovery?'撤回追偿决定':'撤回不追偿决定',submitLabel:'确认撤回',fields:[field('reason','撤回原因','textarea')],initialValues:{reason:''},submit:v=>runWithLock(recovery?{type:'fulfillment.inventory.quarantine.recovery.revoke',payload:{returnId,reason:text(v,'reason')}}:{type:'fulfillment.inventory.quarantine.noRecovery.revoke',payload:{returnId,reason:text(v,'reason')}},snap)});}}
         onLinkShipment={issueId => { const snap = revLock.capture(); const branch=state.productions.find(p=>p.sourcePurchaseId===selected.purchaseId&&p.orderId===selected.orderId&&p.lineId===selected.lineId); const held=state.fulfillment.stockMovements.find(m=>m.id===issueId)?.shipmentCorrectionHold; const options=state.fulfillment.shipments.filter(s=>s.state!=='cancelled'&&(!held||s.state==='departed')&&s.lines.some(l=>l.orderId===selected.orderId&&l.lineId===selected.lineId&&l.productionId===branch?.id)).map(s=>({value:s.id,label:s.code,preserveLabel:true})); const issueUnit=uiUnit(selected.unit); openDialog('inventory', {title:'关联出运',submitLabel:'确认关联',fields:[{...field('issue','本次出库'),readonly:true},field('shipmentId','出运单','select',true,[emptyOption,...options]),field('evidence','核对依据','textarea')],initialValues:{issue:`${selected.name} · ${stockIssueRemaining(state,issueId)}${issueUnit?` ${issueUnit}`:''}`,shipmentId:options.length===1?options[0].value:'',evidence:''},submit:v=>runWithLock({type:'fulfillment.inventory.shipment.link',payload:{issueId,shipmentId:text(v,'shipmentId'),evidence:text(v,'evidence')}},snap)}); }}
         onUnlinkShipment={issueId => { const snap = revLock.capture(); openDialog('inventory', {title:'解除出运关联',submitLabel:'确认解除',fields:[field('reason','解除原因','textarea')],initialValues:{reason:''},submit:v=>runWithLock({type:'fulfillment.inventory.shipment.unlink',payload:{issueId,reason:text(v,'reason')}},snap)}); }}
         onCorrectShipment={issueId => {const snap=revLock.capture();const issue=f?.stockMovements.find(m=>m.id===issueId);if(!issue||!f)return;const branch=state.productions.find(p=>p.sourcePurchaseId===selected.purchaseId&&p.orderId===selected.orderId&&p.lineId===selected.lineId);const options=f.shipments.filter(s=>s.state==='departed'&&s.lines.some(l=>l.orderId===selected.orderId&&l.lineId===selected.lineId&&l.productionId===branch?.id)).map(s=>({value:s.id,label:s.code,preserveLabel:true}));openDialog('inventory', {title:'更正已离港关联',submitLabel:'确认更正',fields:[{...field('shipmentId','准确出运单','select',false,[{value:'',label:'暂未确认'},...options]),hint:'暂未确认时保留待核对，不能普通退库'},field('reason','更正原因','textarea'),field('evidence','核对依据','textarea')],initialValues:{shipmentId:issue.shipmentLink?.shipmentId||'',reason:'',evidence:''},submit:v=>runWithLock({type:'fulfillment.inventory.shipment.correct',payload:{issueId,shipmentId:text(v,'shipmentId'),reason:text(v,'reason'),evidence:text(v,'evidence')}},snap)});}}
         onQc={id=>go('qc-workbench',id,{section:'quarantine'})} canQc={session.canAccessView(View.QcWorkbench)}
-        canReserve={canReserve} canCost={canCost} canTransfer={canTransferStock(selected)}
+        canReserve={canReserve && isStockScopeWritable(selected)} canCost={canCost} canTransfer={canTransferStock(selected)}
         onTransfer={() => openDialog('inventory', transferSpec(selected))} onTransferReceive={id => openDialog('inventory', transferReceiveSpec(id))} onCount={() => openDialog('inventory', countSpec(selected))} onReserve={() => openDialog('reserve', reserveSpec(selected))} onReleaseReservation={id => openDialog('reserve', releaseSpec(selected, id))}
         onPurchase={canOpenProcurement ? id => go('procurement', id) : undefined} onClaim={(id, section) => section ? go('claims', id, { section }) : go('claims', id)} canClaims={session.canAccessView(View.Claims)} />
     : <EmptyState icon={Boxes} title={uiText(loading ? '正在读取库存' : '未选择批次')} compact />;
@@ -837,7 +850,7 @@ export function InventoryPage() {
       <div className="mist-row" style={{ flexWrap: 'wrap' }}><span className="mist-eyebrow">{uiText("退货收货 · ")}{claim?.code}</span><span className="mist-spacer" /></div>
       <div className="mist-row" style={{ flexWrap: 'wrap' }}>
         <Select aria-label={uiText("退货条目")} value={selectedGoods} onChange={event => setSelectedGoods(event.target.value)} options={[emptyOption, ...claimGoods.map(goods => { const rtCode = f?.returnReceipts.find(rt => rt.id === goods.returnReceiptId)?.code || uiText('退货单不可用'); const u = unitSuffix(goods.unit); return { value: goods.id, label: ui`${rtCode} · ${goods.source?.style || ''} · 批准${goods.quantity}${u} / 已收${goods.receivedQuantity || 0}${u}`, preserveLabel: true }; })]} />
-        {can && <Button variant="primary" icon={PackageMinus} disabled={locked || receivingBlocked} title={uiText(receivingReason || undefined)} onClick={receive}>{uiText("登记收货")}</Button>}
+        {can && (!claim?.orderId || isInvOrderWritable(claim.orderId)) && <Button variant="primary" icon={PackageMinus} disabled={locked || receivingBlocked} title={uiText(receivingReason || undefined)} onClick={receive}>{uiText("登记收货")}</Button>}
       </div>
       {can && receivingBlocked && receivingReason && !['请先选择退货条目','本条目已全部收货'].includes(receivingReason) && <span className="mist-note">{uiText("登记收货：")}{receivingReason}</span>}
     </div></Card></div>}
@@ -868,10 +881,10 @@ export function InventoryPage() {
       return <div className="mist-section"><Card><div className="mist-card-body mist-col">
         <span className="mist-eyebrow">{ui`工厂发仓待入库 · ${inTransitTransfers.length} 笔`}</span>
         <DataTable ariaLabel={uiText('工厂发仓待入库')} rows={pagedInTransitTransfers} rowKey={row => row.transfer.id} footer={transfersPagination.pages > 1 ? <Pagination page={transfersPagination.page} pages={transfersPagination.pages} onChange={transfersPagination.setPage} /> : undefined} columns={[
-          { key: 'code', header: '采购单', render: row => <><Mono>{row.purchase.code}</Mono> · {row.purchase.supplier}</> },
+          { key: 'code', header: '采购单', render: row => <><Mono>{row.purchase.code}</Mono> · {canReadSuppliers ? row.purchase.supplier : uiText('已隐藏')}</> },
           { key: 'wh', header: '目标仓库', render: row => { const wh = warehouseName(row.transfer.warehouseId); return <span>{wh === '仓库不可用' ? uiText(wh) : wh}</span>; } },
           { key: 'qty', header: '在途待收', align: 'right', render: row => { const u = uiUnit(row.purchase.unit); return `${row.remaining}${u ? ` ${u}` : ''}`; } },
-          { key: 'act', header: '', align: 'right', render: row => canReceivePurchase ? <Button size="sm" disabled={locked} onClick={() => {
+          { key: 'act', header: '', align: 'right', render: row => (canReceivePurchase && isPurchaseGroupWritable(row.purchase.id)) ? <Button size="sm" disabled={locked} onClick={() => {
             const snap = revLock.capture();
             openDialog('purchase', {
               title: '工厂发仓入库验收', submitLabel: '确认入库',
@@ -963,7 +976,7 @@ function StockDetail({ stock, issueBlocker, state, can, canReadSuppliers = true,
       ? <KeyValue items={[{ label: '来源订单', value: <SourceLink source={{ kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }} /> }, { label: '入库日期 / 库龄', value: `${stockReceiptDay(state,stock)} · ${ui`${age} 天`}` }, { label: '正式退货单', value: returnCode(state, stock) || uiText('不可用') }, { label: '来源案件', value: sourceClaim?.code || uiText('不可用') }, { label: '来源CI', value: state.invoices.find(invoice => invoice.id === stock.invoiceId)?.code || uiText('来源发票不可用') }, { label: '来源出运', value: f.shipments.find(shipment => shipment.id === record?.source.shipmentId)?.code || uiText('来源出运不可用') }, { label: '批号', value: stock.batchNumber }, { label: '累计入库', value: qtyWithUnit(stock.quantity) }, { label: '在库数量', value: qtyWithUnit(stock.onHand ?? 0) }, { label: '隔离数量', value: qtyWithUnit(stock.locked ?? 0) }, { label: '可用数量', value: qtyWithUnit(stock.available) }, { label: '仓库', value: warehouse ? `${warehouse.code} · ${warehouse.name}` : uiText('仓库不可用') }, { label: '位置', value: stock.location }, { label: '货权', value: stock.owner }, { label: '货权确认日期', value: stock.ownershipDate }, { label: '货权依据', value: stock.ownershipEvidence }, { label: '计量单位', value: unitLabel || '—' }]} />
       : <Facts items={[
         { label: '来源订单条目', value: <SourceLink source={{ kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }} /> },
-        other ? { label: '来源', value: stock.otherReceipt?.source || uiText('其他入库') } : { label: '来源采购', value: purchase ? (onPurchase ? <TextLink onClick={() => onPurchase(purchase.id)}>{purchase.code} · {purchase.supplier}</TextLink> : <span>{purchase.code} · {purchase.supplier}</span>) : uiText('来源采购不可用') },
+        other ? { label: '来源', value: stock.otherReceipt?.source || uiText('其他入库') } : { label: '来源采购', value: purchase ? (onPurchase ? <TextLink onClick={() => onPurchase(purchase.id)}>{purchase.code} · {canReadSuppliers ? purchase.supplier : uiText('已隐藏')}</TextLink> : <span>{purchase.code} · {canReadSuppliers ? purchase.supplier : uiText('已隐藏')}</span>) : uiText('来源采购不可用') },
         { label: '入库日期 / 库龄', value: `${stockReceiptDay(state,stock)} · ${ui`${age} 天`}` },
         ...(stock.dyeLot || stock.shade ? [{ label: '缸号 / 色号', value: [stock.dyeLot, stock.shade].filter(Boolean).join(' · ') }] : []),
         { label: '累计入库', value: qtyWithUnit(stock.quantity) },

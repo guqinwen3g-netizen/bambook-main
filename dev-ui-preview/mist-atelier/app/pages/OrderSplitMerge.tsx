@@ -11,6 +11,7 @@ import { uiText } from '../../../../services/interfaceLanguage';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useOptionalMistWorkspace } from '../runtime/workspace';
 import { isRevisionConflictError } from './modules/useRevisionLock';
+import { isOrderWritableInScope } from './modules/PricingPage';
 
 type Governed = MistOrder & { governance?: OrderGovernanceFields };
 type SplitMergeRun = (command: MistCommand, options?: { expectedRevision?: number }) => Promise<{ result: { id?: unknown }; revision?: number }>;
@@ -76,8 +77,11 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
       ackRevisionRef.current = undefined;
     }
   }, [workspaceScopeKey, order.id, renderedRevision]);
-  const readLiveRevision = (): number | undefined =>
-    validRevision(optionalWorkspace?.getLiveRevision?.()) ?? renderedRevisionRef.current;
+  const readLiveRevision = (): number | undefined => {
+    const g = validRevision(optionalWorkspace?.getLiveRevision?.());
+    const p = renderedRevisionRef.current;
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
   const captureRevision = (): number | undefined => {
     const live = readLiveRevision();
     const consumed = consumedRevisionRef.current;
@@ -115,11 +119,14 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
     setSpec(null);
   };
   const hasOrderWrite = optionalSession?.hasPermission('orders:write') !== false;
-  const hasOrderWriteRef = React.useRef(hasOrderWrite);
-  hasOrderWriteRef.current = hasOrderWrite;
+  const canRelationsAdmin = !optionalSession || Boolean(optionalSession.localMode) || optionalSession.hasPermission('relations:admin');
+  const orderWritable = isOrderWritableInScope(order, state, optionalWorkspace?.workspace?.access, userId);
+  const canSplitOrMerge = hasOrderWrite && orderWritable;
+  const hasOrderWriteRef = React.useRef(canSplitOrMerge);
+  hasOrderWriteRef.current = canSplitOrMerge;
   const customerArchived = (state.market?.relations || []).some(r => r.customerId === order.customerId && r.status === 'archived');
   const customerHeld = Boolean(relationHoldReason(state, { customerId: order.customerId }));
-  const eligible = hasOrderWrite && open(order) && !customerArchived && !customerHeld && !orderDownstreamFacts(state as never, order.id).length;
+  const eligible = canSplitOrMerge && open(order) && !customerArchived && !customerHeld && !orderDownstreamFacts(state as never, order.id).length;
   const inFlight = Boolean(submitLockRef.current || busy || optionalWorkspace?.saving || optionalWorkspace?.pending || optionalWorkspace?.pendingCreate);
   React.useEffect(() => {
     if (!eligible && spec && !submitLockRef.current && !busy && !optionalWorkspace?.saving && !optionalWorkspace?.pending && !optionalWorkspace?.pendingCreate) {
@@ -130,7 +137,7 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
   if (!eligible && !(spec && inFlight)) return null;
   const lines = state.orderLines.filter(l => l.orderId === order.id);
   const singleBreakdownOnly = lines.length === 1 && Boolean((lines[0] as { breakdown?: unknown }).breakdown);
-  const partners = (state.orders as Governed[]).filter(o => o.id !== order.id && o.customerId === order.customerId && o.type === order.type && o.currency === order.currency && orderTradeScope(o) === orderTradeScope(order) && open(o) && !orderDownstreamFacts(state as never, o.id).length && lines.length + state.orderLines.filter(l => l.orderId === o.id).length <= 200);
+  const partners = (state.orders as Governed[]).filter(o => o.id !== order.id && o.customerId === order.customerId && o.type === order.type && o.currency === order.currency && orderTradeScope(o) === orderTradeScope(order) && open(o) && isOrderWritableInScope(o, state, optionalWorkspace?.workspace?.access, userId) && (canRelationsAdmin || o.ownerId === order.ownerId) && !orderDownstreamFacts(state as never, o.id).length && lines.length + state.orderLines.filter(l => l.orderId === o.id).length <= 200);
   const approved = order.governance?.status === 'approved';
   const split = (): ModuleEditorSpec => ({ title: `拆分 ${order.code}`, submitLabel: '拆分', description: approved ? '原订单与新订单都需重新提交主单审批。' : undefined,
     sections: [{ id: 'lines', label: '移出的条目', fields: lines.map(l => 'q:' + l.id) }, { id: 'new', label: '新订单', fields: ['due', 'reason'] }],

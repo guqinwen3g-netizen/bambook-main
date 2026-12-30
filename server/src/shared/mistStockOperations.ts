@@ -45,6 +45,8 @@ const sumScale4Big = (values: number[]): bigint => values.reduce((a, b) => a + s
 const sum = (values: number[]) => Number(sumScale4Big(values)) / 10000;
 const code = (prefix: string, rows: { code: string }[], ctx: MistContext) => nextMonthCode(prefix, rows.map(r => r.code), ctx.now, 3);
 type Ops = { stockCounts: StockCount[]; stockTransfers: StockTransfer[] };
+const readStockCounts = (root: MistState): StockCount[] => Array.isArray(root.fulfillment.stockCounts) ? root.fulfillment.stockCounts : [];
+const readStockTransfers = (root: MistState): StockTransfer[] => Array.isArray(root.fulfillment.stockTransfers) ? root.fulfillment.stockTransfers : [];
 const stockOps = (root: MistState): Ops => { const f = root.fulfillment; f.stockCounts ||= []; f.stockTransfers ||= []; return f as Ops; };
 const stockOf = (root: MistState, id: unknown) => root.fulfillment.stock.find(s => s.id === id) || fail('库存批次不存在', 'NOT_FOUND');
 const warehouseOf = (root: MistState, id: unknown) => { const w = root.fulfillment.warehouses.find(row => row.id === id); if (!w || !w.active) fail('请选择启用中的仓库'); return w!; };
@@ -188,9 +190,10 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       }
       if (inferredFromWarehouseId && to.id === inferredFromWarehouseId) fail('调入仓库与原仓库相同，请用移位');
       if (quantity > freeQuantity(stock)) fail(`可调拨数量不足（可用 ${freeQuantity(stock)} ${stock.unit}）`);
-      const ops = stockOps(root);
-      if (ops.stockTransfers.length >= MAX_STOCK_TRANSFERS) fail(`调拨单数量已达上限（${MAX_STOCK_TRANSFERS} 条），请联系管理员归档后再建`, 'PRECONDITION');
+      const currentTransfers = readStockTransfers(root);
+      if (currentTransfers.length >= MAX_STOCK_TRANSFERS) fail(`调拨单数量已达上限（${MAX_STOCK_TRANSFERS} 条），请联系管理员归档后再建`, 'PRECONDITION');
       if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
+      const ops = stockOps(root);
       const from = removeAtPosition(stock, quantity, p.sourceLocation);
       const fromWarehouseId = positionWarehouseId(root, stock, from);
       // In transit the goods leave the lot's positions; the open transfer carries them until received (see stockInTransit).
@@ -201,7 +204,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       return { id };
     }
     case 'fulfillment.stock.transfer.receive': {
-      const ops = stockOps(root), t = ops.stockTransfers.find(x => x.id === p.id);
+      const currentTransfers = readStockTransfers(root), t = currentTransfers.find(x => x.id === p.id);
       if (!t || t.state !== 'inTransit') return fail('没有在途调拨', 'NOT_FOUND');
       warehouseOf(root, t.toWarehouseId);
       // 在途调拨结清白名单：即使库存流水已达上限也允许在途调拨到仓点收，避免货物永久悬空在途。
@@ -215,9 +218,9 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
         const prefix = warehousePrefix(root, t.toWarehouseId);
         addAtPosition(stock, t.quantity, prefix + t.toLocation);
         const positions = (stock.positions || []).filter(pos => pos.available > 0);
-        const stillAway = ops.stockTransfers.some(x => x.stockId === stock.id && x.state === 'inTransit' && x.id !== t.id);
+        const stillAway = currentTransfers.some(x => x.stockId === stock.id && x.state === 'inTransit' && x.id !== t.id);
         const hasUnreleasedReservation = (stock.reservations || []).some(r => !r.releasedAt);
-        const hasPendingCount = ops.stockCounts.some(c => c.state === 'pending' && c.lines.some(l => l.stockId === stock.id));
+        const hasPendingCount = readStockCounts(root).some(c => c.state === 'pending' && c.lines.some(l => l.stockId === stock.id));
         const hasPendingShipmentIssue = (f.shipments || []).some(s =>
           s.state !== 'departed' && s.state !== 'cancelled' && (s.warehouseIssues || []).some(issue => issue.stockId === stock.id && !issue.reversed),
         );
@@ -262,16 +265,18 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
         }
         return { stockId: stock.id, location, counted, book, difference };
       });
-      const ops = stockOps(root), id = ctx.id(), differs = lines.some(l => l.difference !== 0);
-      if (ops.stockCounts.length >= MAX_STOCK_COUNTS) fail(`盘点单数量已达上限（${MAX_STOCK_COUNTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
+      const currentCounts = readStockCounts(root), differs = lines.some(l => l.difference !== 0);
+      if (currentCounts.length >= MAX_STOCK_COUNTS) fail(`盘点单数量已达上限（${MAX_STOCK_COUNTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
       const reviewers = differs ? countReviewers(root, { authority: ctx.authority, actorId }, lines.map(l => l.stockId)) : [];
       if (differs && !reviewers.length) fail('盘点有差异，尚无除盘点人外的审批人', 'PRECONDITION');
-      ops.stockCounts.push({ id, code: code('STK', ops.stockCounts, ctx), ...(p.warehouseId ? { warehouseId: p.warehouseId } : {}), lines, note: text(p.note, '盘点说明'), state: differs ? 'pending' : 'approved', requesterId: actorId, requester: ctx.actorName, at: ctx.now, reviewerIds: reviewers });
+      const countNote = text(p.note, '盘点说明');
+      const ops = stockOps(root), id = ctx.id();
+      ops.stockCounts.push({ id, code: code('STK', ops.stockCounts, ctx), ...(p.warehouseId ? { warehouseId: p.warehouseId } : {}), lines, note: countNote, state: differs ? 'pending' : 'approved', requesterId: actorId, requester: ctx.actorName, at: ctx.now, reviewerIds: reviewers });
       event(root, ctx, lines[0].stockId, differs ? `盘点有差异，待审批调整` : '盘点无差异');
       return { id };
     }
     case 'fulfillment.stock.count.decide': {
-      const ops = stockOps(root), count = ops.stockCounts.find(x => x.id === p.id);
+      const count = readStockCounts(root).find(x => x.id === p.id);
       if (!count || count.state !== 'pending') return fail('盘点单已处理或不存在', 'CONFLICT');
       const requesterId = count.requesterId?.trim() || '';
       const effective = resolveEffectiveReviewers(count.reviewerIds, countReviewers(root, { authority: ctx.authority, actorId: requesterId }, count.lines.map(l => l.stockId)), { excludedIds: [requesterId] });

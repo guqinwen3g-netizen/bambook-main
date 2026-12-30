@@ -17,7 +17,7 @@ export async function assertOriginalQuantityDecision(tx:any,approval:any){
  if(!approval||approval.status!=='approved'||approval.payload?.changeType!=='quantity'||typeof approval.payload?.contentFingerprint!=='string'||approval.payload.contentFingerprint!==quantityApprovalFingerprint(approval.payload)||!approval.decidedAt)fail();
  const actorId=approval.bossFinalBypassBy??approval.reviewerId;if(!actorId)fail();
  const audits=await tx.auditLog.findMany({where:{targetType:'ApprovalRequest',targetId:approval.id}});
- const facts=audits.filter((a:any)=>{const fact=a.detail?.approvalDecisionFact;return a.actorId===actorId&&fact?.schemaVersion===1&&fact.status==='approved'&&fact.actionType===approval.actionType&&fact.targetType===approval.targetType&&fact.targetId===approval.targetId&&fact.decisionActorId===actorId&&fact.decidedAt===approval.decidedAt.toISOString()&&fact.contentFingerprint===approval.payload.contentFingerprint;});
+ const facts=audits.filter((a:any)=>{const fact=a.detail?.approvalDecisionFact;const actorMatches=a.actorId===actorId||(a.actorId===SYSTEM_AUDIT_ACTOR&&a.detail?.unknownActorClaim===actorId);return actorMatches&&fact?.schemaVersion===1&&fact.status==='approved'&&fact.actionType===approval.actionType&&fact.targetType===approval.targetType&&fact.targetId===approval.targetId&&fact.decisionActorId===actorId&&fact.decidedAt===approval.decidedAt.toISOString()&&fact.contentFingerprint===approval.payload.contentFingerprint;});
  if(facts.length!==1)fail();
 }
 export function moqApprovalFingerprint(payload:any): string {

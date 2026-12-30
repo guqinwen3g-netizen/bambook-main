@@ -37,6 +37,7 @@ import { breakdownSizeTotals, type OrderLineBreakdown } from '../../../../server
 import { useDevice } from '../runtime/devicePreferences';
 import { usePageFailure } from '../runtime/errorPresentation';
 import { COMMON_COLORS, FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, GARMENT_SINGLE_SIZES } from '../runtime/tradeOptions';
+import { isOrderWritableInScope } from './modules/PricingPage';
 
 export function parseProductionSizes(value:string):FulfillmentSizeQuantity[] { if(!value.trim())return []; return value.split(/\n+/).map(line=>{ const match=line.trim().match(/^(.+?)[:：]\s*(\d+(?:\.\d{1,4})?)$/);if(!match)throw new Error('尺码数量请逐行填写，例如 M:10');return {size:match[1].trim(),quantity:Number(match[2])}; }); }
 export type ProductionRange = 'week' | 'month' | 'all';
@@ -327,7 +328,20 @@ export function ProductionPage() {
   const sampleChecks = React.useMemo(()=>fact?.release?.sampleChecks ?? (state && selected ? productionSampleRequirements(state, selected, selectedDomain === 'fabric' ? 'pioneer' : 'pp').flatMap(row => row.evidence ? [row.evidence] : []) : []),[fact?.release?.sampleChecks,state,selected,selectedDomain]);
   const productionUnit=(item:MistProduction)=>prodIndex.orderLineByOrderAndId.get(`${item.orderId}\0${item.lineId}`)?.unit||'单位未记录';
   const canOpenView = (view: View) => session.canAccessView ? session.canAccessView(view) : true;
-  const canPlan=session.hasPermission('production:write'), canRelease=session.hasPermission('orders:write'), canSample=session.hasPermission('products:write'), canOrders=canOpenView(View.Orders), canShipments=session.hasPermission('shipments:read')&&canOpenView(View.Shipments), canSamples=canOpenView(View.Samples), canQc=canOpenView(View.QcWorkbench), canProcurement=session.hasPermission('procurement:read')&&canOpenView(View.Procurement);
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const displayFactory = (raw?: string) => (canReadSuppliers ? (raw || '') : uiText('已隐藏'));
+  const readLiveProdRevision = () => {
+    const g = validRevision(getLiveRevision?.());
+    const p = validRevision(workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
+  const isProdOrderWritable = React.useCallback(
+    (oid?: string) => !state || !oid || isOrderWritableInScope(prodIndex.orderById.get(oid), state, workspace?.access, session.user?.id || ''),
+    [state, prodIndex.orderById, workspace?.access, session.user?.id],
+  );
+  const selectedWritable = !selected || isProdOrderWritable(selected.orderId);
+  const rawCanPlan=session.hasPermission('production:write'), rawCanRelease=session.hasPermission('orders:write'), rawCanSample=session.hasPermission('products:write');
+  const canPlan=rawCanPlan && selectedWritable, canRelease=rawCanRelease && selectedWritable, canSample=rawCanSample && selectedWritable, canOrders=canOpenView(View.Orders), canShipments=session.hasPermission('shipments:read')&&canOpenView(View.Shipments), canSamples=canOpenView(View.Samples), canQc=canOpenView(View.QcWorkbench), canProcurement=session.hasPermission('procurement:read')&&canOpenView(View.Procurement);
   React.useEffect(() => {
     if (!operation || saving || pending || pendingCreate) return;
     const allowed = operation.requiredPerm === 'release' ? canRelease : operation.requiredPerm === 'plan' ? canPlan : (canPlan || canRelease);
@@ -363,7 +377,7 @@ export function ProductionPage() {
     const baseName=orderLine?.name||selected.name;
     const fabricColorRequired=isFabric&&orderLine?.breakdown?.kind==='fabric'&&orderColors.length>0;
     const fabricUnits=['米','码','公斤','张','卡','色位','份'];
-    const expectedRevision=validRevision(workspace?.revision);
+    const expectedRevision=readLiveProdRevision();
     const opProductionId=selected.id;
     setQuickDialog({
       title:`快捷登记${roleLabelMap[initialRole]}`,
@@ -422,13 +436,13 @@ export function ProductionPage() {
   };
   const qcReviewTask=qcReviewTaskId?prodIndex.qcTaskById.get(qcReviewTaskId):undefined;
   const sizesText=(sizes:FulfillmentSizeQuantity[])=>sizes.map(size=>`${size.size}:${size.quantity}`).join('\n');
-  const openPlan=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'release',title:'登记生产分支尺码',fields:[{key:'sizes',label:'实际生产尺码与计划数量',type:'sizes',required:true}],initialValues:{sizes:sizesText(fact?.sizes?.length?fact.sizes:breakdownSizeTotals((prodIndex.orderLineById.get(selected.lineId) as {breakdown?:OrderLineBreakdown}|undefined)?.breakdown))},submit:values=>runDrawerOperation({type:'fulfillment.production.plan',payload:{productionId:selected.id,sizes:parseProductionSizes(String(values.sizes||''))}},expectedRevision,{productionId:opProductionId})});};
-  const openRelease=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'release',title:releaseLabel,fields:[{key:'note',label:'放行依据',type:'textarea',required:true}],initialValues:{note:''},submit:values=>runDrawerOperation({type:'fulfillment.production.release',payload:{productionId:selected.id,note:String(values.note||'')}},expectedRevision,{productionId:opProductionId,syncDraft:true})});};
+  const openPlan=()=>{if(!selected)return;const expectedRevision=readLiveProdRevision(),opProductionId=selected.id;setOperation({requiredPerm:'release',title:'登记生产分支尺码',fields:[{key:'sizes',label:'实际生产尺码与计划数量',type:'sizes',required:true}],initialValues:{sizes:sizesText(fact?.sizes?.length?fact.sizes:breakdownSizeTotals((prodIndex.orderLineById.get(selected.lineId) as {breakdown?:OrderLineBreakdown}|undefined)?.breakdown))},submit:values=>runDrawerOperation({type:'fulfillment.production.plan',payload:{productionId:selected.id,sizes:parseProductionSizes(String(values.sizes||''))}},expectedRevision,{productionId:opProductionId})});};
+  const openRelease=()=>{if(!selected)return;const expectedRevision=readLiveProdRevision(),opProductionId=selected.id;setOperation({requiredPerm:'release',title:releaseLabel,fields:[{key:'note',label:'放行依据',type:'textarea',required:true}],initialValues:{note:''},submit:values=>runDrawerOperation({type:'fulfillment.production.release',payload:{productionId:selected.id,note:String(values.note||'')}},expectedRevision,{productionId:opProductionId,syncDraft:true})});};
   const fmtUnitQty=(qty:number|string,unit?:string|null)=>{const u=uiUnit(unit);return u?`${qty} ${u}`:`${qty}`;};
-  const openComplete=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;const completeUnit=uiUnit(productionUnit(selected));const qtyLabel=completeUnit?(interfaceLocale()==='en-US'?`${uiText('最终实际完工数量')} (${completeUnit})`:`${uiText('最终实际完工数量')}（${completeUnit}）`):uiText('最终实际完工数量');setOperation({requiredPerm:'release',title:'登记最终实际完工',fields:[{key:'quantity',label:qtyLabel,type:'number',required:true,min:selectedDomain==='garment'?1:0.0001,step:selectedDomain==='garment'?'1':'0.0001'},...(quantityBasis?.scope==='size'?[{key:'sizes',label:'各实际尺码数量',type:'sizes' as const,required:true,syncQuantityKey:'quantity'}]:[]),{key:'date',label:'实际完工日',type:'date',required:true},{key:'evidence',label:'最终点数及完工依据',type:'textarea',required:true}],initialValues:{quantity:'',sizes:'',date:businessToday(),evidence:''},submit:values=>{const quantity=Number(values.quantity);if(!Number.isFinite(quantity)||quantity<=0)throw new Error('完工数量须为正数');if(selectedDomain==='garment'&&!Number.isSafeInteger(quantity))throw new Error('成衣完工件数须为正整数');if(selectedDomain!=='garment'&&Math.abs(quantity*10000-Math.round(quantity*10000))>=0.00001)throw new Error('完工数量最多四位小数');return runDrawerOperation({type:'fulfillment.production.complete',payload:{productionId:selected.id,quantity,sizeQuantities:parseProductionSizes(String(values.sizes||'')),date:String(values.date||''),evidence:String(values.evidence||''),fileIds:[]}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,pct:100})});}});};
+  const openComplete=()=>{if(!selected)return;const expectedRevision=readLiveProdRevision(),opProductionId=selected.id;const completeUnit=uiUnit(productionUnit(selected));const qtyLabel=completeUnit?(interfaceLocale()==='en-US'?`${uiText('最终实际完工数量')} (${completeUnit})`:`${uiText('最终实际完工数量')}（${completeUnit}）`):uiText('最终实际完工数量');setOperation({requiredPerm:'release',title:'登记最终实际完工',fields:[{key:'quantity',label:qtyLabel,type:'number',required:true,min:selectedDomain==='garment'?1:0.0001,step:selectedDomain==='garment'?'1':'0.0001'},...(quantityBasis?.scope==='size'?[{key:'sizes',label:'各实际尺码数量',type:'sizes' as const,required:true,syncQuantityKey:'quantity'}]:[]),{key:'date',label:'实际完工日',type:'date',required:true},{key:'evidence',label:'最终点数及完工依据',type:'textarea',required:true}],initialValues:{quantity:'',sizes:'',date:businessToday(),evidence:''},submit:values=>{const quantity=Number(values.quantity);if(!Number.isFinite(quantity)||quantity<=0)throw new Error('完工数量须为正数');if(selectedDomain==='garment'&&!Number.isSafeInteger(quantity))throw new Error('成衣完工件数须为正整数');if(selectedDomain!=='garment'&&Math.abs(quantity*10000-Math.round(quantity*10000))>=0.00001)throw new Error('完工数量最多四位小数');return runDrawerOperation({type:'fulfillment.production.complete',payload:{productionId:selected.id,quantity,sizeQuantities:parseProductionSizes(String(values.sizes||'')),date:String(values.date||''),evidence:String(values.evidence||''),fileIds:[]}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,pct:100})});}});};
   const completionReversalBlocker=React.useMemo(()=>state&&selected&&fact?.completion?productionCompletionReversalBlocker(state,selected.id):null,[state,selected,fact?.completion]);
-  const openReverseComplete=()=>{if(!selected||!fact?.completion)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'release',title:'撤回误登记完工',description:ui`${selected.code} · 原完工数量 ${fact.completion.quantity} ${uiUnit(productionUnit(selected))}（${fact.completion.date}）。原记录保留在撤回留痕中。`.replace(/\s{2,}/g,' ').replace(/ （/g,'（'),fields:[{key:'reason',label:'撤回原因',type:'textarea',required:true}],initialValues:{reason:''},submitLabel:'确认撤回',submit:values=>runDrawerOperation({type:'fulfillment.production.complete.reverse',payload:{productionId:selected.id,reason:String(values.reason||'').trim()}},expectedRevision,{productionId:opProductionId,syncDraft:true})});};
-  const openAccept=()=>{if(!selected)return;setAcceptSpec({productionId:selected.id,expectedRevision:validRevision(workspace?.revision)});};
+  const openReverseComplete=()=>{if(!selected||!fact?.completion)return;const expectedRevision=readLiveProdRevision(),opProductionId=selected.id;setOperation({requiredPerm:'release',title:'撤回误登记完工',description:ui`${selected.code} · 原完工数量 ${fact.completion.quantity} ${uiUnit(productionUnit(selected))}（${fact.completion.date}）。原记录保留在撤回留痕中。`.replace(/\s{2,}/g,' ').replace(/ （/g,'（'),fields:[{key:'reason',label:'撤回原因',type:'textarea',required:true}],initialValues:{reason:''},submitLabel:'确认撤回',submit:values=>runDrawerOperation({type:'fulfillment.production.complete.reverse',payload:{productionId:selected.id,reason:String(values.reason||'').trim()}},expectedRevision,{productionId:opProductionId,syncDraft:true})});};
+  const openAccept=()=>{if(!selected)return;setAcceptSpec({productionId:selected.id,expectedRevision:readLiveProdRevision()});};
   const gateMembers=React.useMemo(()=>workspaceMembers(workspace,state,session.user),[workspace,state,session.user]);
   const gate=React.useMemo(()=>state&&selected?productionReleaseGate(state,selected,{actorId:session.user?.id,actorName:session.user?.displayName||'',members:gateMembers.map(member=>({...member,active:true}))},workspace?.scopedFabricAccess?.[selected.lineId]?.blocker,workspace?.scopedFabricAccess?.[selected.lineId]?.sampleRequirements?.[selected.id]):[],[state,selected,session.user?.id,session.user?.displayName,gateMembers,workspace?.scopedFabricAccess,locale,englishReady]);
   const gateBlocked=gate.find(item=>!item.ok);
@@ -448,9 +462,9 @@ export function ProductionPage() {
         : !quantityBasis
           ? '请先核对并批准订单数量口径'
           : '';
-  const openHold=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'plan',title:'异常暂停生产',description:`${selected.code} · 暂停期间不能推进进度、登记完工、出运或加工收货；QC 仍可检查。`,fields:[{key:'category',label:'暂停类别',type:'select',required:true,options:Object.entries(PRODUCTION_HOLD_CATEGORIES).map(([value,label])=>({value,label}))},{key:'reason',label:'暂停原因',type:'textarea',required:true}],initialValues:{category:'quality',reason:''},submitLabel:'确认暂停',submit:values=>{const category=String(values.category) as keyof typeof PRODUCTION_HOLD_CATEGORIES,reason=String(values.reason||'').trim(),nextRisk=`异常暂停（${PRODUCTION_HOLD_CATEGORIES[category]}）：${reason}`;return runDrawerOperation({type:'fulfillment.production.hold',payload:{productionId:selected.id,category,reason}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,risk:nextRisk})});}});};
-  const openResume=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'plan',title:'恢复生产',description:fact?.hold?`暂停于 ${safeBusinessDate(fact.hold.at)} · ${PRODUCTION_HOLD_CATEGORIES[fact.hold.category]}：${fact.hold.reason}`:undefined,fields:[{key:'note',label:'恢复依据',type:'textarea',required:true}],initialValues:{note:''},submitLabel:'恢复生产',submit:values=>runDrawerOperation({type:'fulfillment.production.resume',payload:{productionId:selected.id,note:String(values.note||'').trim()}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,risk:prev.risk.startsWith('异常暂停')?'':prev.risk})})});};
-  const openDelay=()=>{if(!selected)return;const expectedRevision=validRevision(workspace?.revision),opProductionId=selected.id;setOperation({requiredPerm:'release',title:'登记延期',description:`${selected.code} · 原交期 ${selected.due}`,fields:[{key:'due',label:'新交期',type:'date',required:true},{key:'reason',label:'延期原因',type:'textarea',required:true},{key:'informed',label:'是否已告知客户',type:'select',required:true,options:[{value:'yes',label:'已告知客户'},{value:'no',label:'尚未告知客户'}]}],initialValues:{due:'',reason:'',informed:'no'},submitLabel:'保存延期',submit:values=>{const due=String(values.due||''),reason=String(values.reason||'').trim();if(!due||!reason)throw new Error('请填写新交期与延期原因');if(due<=selected.due)throw new Error('新交期须晚于原交期 '+selected.due);const nextRisk=`延期 ${selected.due} → ${due}：${reason}（${values.informed==='yes'?'已告知客户':'尚未告知客户'}）`;return runDrawerOperation({type:'production.update',payload:{id:selected.id,pct:selected.pct,due,risk:nextRisk}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,due,risk:nextRisk})});}});};
+  const openHold=()=>{if(!selected)return;const expectedRevision=readLiveProdRevision(),opProductionId=selected.id;setOperation({requiredPerm:'plan',title:'异常暂停生产',description:`${selected.code} · 暂停期间不能推进进度、登记完工、出运或加工收货；QC 仍可检查。`,fields:[{key:'category',label:'暂停类别',type:'select',required:true,options:Object.entries(PRODUCTION_HOLD_CATEGORIES).map(([value,label])=>({value,label}))},{key:'reason',label:'暂停原因',type:'textarea',required:true}],initialValues:{category:'quality',reason:''},submitLabel:'确认暂停',submit:values=>{const category=String(values.category) as keyof typeof PRODUCTION_HOLD_CATEGORIES,reason=String(values.reason||'').trim(),nextRisk=`异常暂停（${PRODUCTION_HOLD_CATEGORIES[category]}）：${reason}`;return runDrawerOperation({type:'fulfillment.production.hold',payload:{productionId:selected.id,category,reason}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,risk:nextRisk})});}});};
+  const openResume=()=>{if(!selected)return;const expectedRevision=readLiveProdRevision(),opProductionId=selected.id;setOperation({requiredPerm:'plan',title:'恢复生产',description:fact?.hold?`暂停于 ${safeBusinessDate(fact.hold.at)} · ${PRODUCTION_HOLD_CATEGORIES[fact.hold.category]}：${fact.hold.reason}`:undefined,fields:[{key:'note',label:'恢复依据',type:'textarea',required:true}],initialValues:{note:''},submitLabel:'恢复生产',submit:values=>runDrawerOperation({type:'fulfillment.production.resume',payload:{productionId:selected.id,note:String(values.note||'').trim()}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,risk:prev.risk.startsWith('异常暂停')?'':prev.risk})})});};
+  const openDelay=()=>{if(!selected)return;const expectedRevision=readLiveProdRevision(),opProductionId=selected.id;setOperation({requiredPerm:'release',title:'登记延期',description:`${selected.code} · 原交期 ${selected.due}`,fields:[{key:'due',label:'新交期',type:'date',required:true},{key:'reason',label:'延期原因',type:'textarea',required:true},{key:'informed',label:'是否已告知客户',type:'select',required:true,options:[{value:'yes',label:'已告知客户'},{value:'no',label:'尚未告知客户'}]}],initialValues:{due:'',reason:'',informed:'no'},submitLabel:'保存延期',submit:values=>{const due=String(values.due||''),reason=String(values.reason||'').trim();if(!due||!reason)throw new Error('请填写新交期与延期原因');if(due<=selected.due)throw new Error('新交期须晚于原交期 '+selected.due);const nextRisk=`延期 ${selected.due} → ${due}：${reason}（${values.informed==='yes'?'已告知客户':'尚未告知客户'}）`;return runDrawerOperation({type:'production.update',payload:{id:selected.id,pct:selected.pct,due,risk:nextRisk}},expectedRevision,{productionId:opProductionId,syncDraft:true,draftPatch:prev=>({...prev,due,risk:nextRisk})});}});};
   const garmentCount=prodIndex.garmentItems.length, fabricCount=prodIndex.fabricItems.length;
   const routedId=route.productionId??route.id;
   const routedItem=routedId?prodIndex.itemById.get(routedId):undefined;
@@ -520,7 +534,7 @@ export function ProductionPage() {
     if (selected) {
       const nextDraft = { pct: selected.pct, risk: productionRiskText(selected), note: '', startDate: selected.startDate ?? '', due: selected.due };
       setDraftState({ value: nextDraft, initialSnapshot: stableJson(nextDraft) });
-      drawerRevisionRef.current = validRevision(workspace?.revision);
+      drawerRevisionRef.current = readLiveProdRevision();
       pendingDraftSyncRef.current = null;
       unsaved.restore();
     } else {
@@ -541,7 +555,7 @@ export function ProductionPage() {
       pendingDraftSyncRef.current = null;
       return;
     }
-    const currentRev = validRevision(workspace?.revision);
+    const currentRev = readLiveProdRevision();
     if (pending.targetRevision !== undefined && currentRev !== undefined && currentRev < pending.targetRevision) return;
     if (pending.targetRevision !== undefined && currentRev !== undefined && currentRev > pending.targetRevision) {
       pendingDraftSyncRef.current = null;
@@ -579,9 +593,9 @@ export function ProductionPage() {
       if (!needle) return true;
       const line = prodIndex.orderLineById.get(item.lineId);
       const po = item.sourcePurchaseId ? prodIndex.purchaseById.get(item.sourcePurchaseId) : undefined;
-      return `${item.name} ${item.code} ${item.factory} ${item.order} ${line?.style || ''} ${po?.code || ''}`.toLowerCase().includes(needle);
+      return `${item.name} ${item.code} ${canReadSuppliers ? item.factory : ''} ${item.order} ${line?.style || ''} ${po?.code || ''}`.toLowerCase().includes(needle);
     });
-  }, [domainItems, orderId, q, prodIndex.orderLineById, prodIndex.purchaseById]);
+  }, [domainItems, orderId, q, canReadSuppliers, prodIndex.orderLineById, prodIndex.purchaseById]);
   const dayKey = businessToday();
   const { window, shown, offlineShown, normalShown, risks, doneShownCount } = React.useMemo(() => {
     const window = productionWindow(range, businessNow(), matching);
@@ -618,8 +632,8 @@ export function ProductionPage() {
     { label: range === 'all' ? '已完成' : range === 'week' ? '本周完成' : '本月完成', value: doneShownCount, unit: '个' },
   ], [activeCount, units, unreleased, nokCount, domainRiskCount, range, doneShownCount, locale, englishReady]);
   const move = async (id: string, col: string) => {
-    if (busy || busyRef.current || !canRelease || !PROD_COLUMNS.some(column => column.id === col)) return;
-    const item = prodIndex.itemById.get(id); if (!item || item.col === col) return;
+    if (busy || busyRef.current || !rawCanRelease || !PROD_COLUMNS.some(column => column.id === col)) return;
+    const item = prodIndex.itemById.get(id); if (!item || item.col === col || !isProdOrderWritable(item.orderId)) return;
     const itemFact = prodIndex.factByProductionId.get(item.id);
     if(itemFact?.hold)return;
     if(itemFact?.intakes?.length){setFailure('请通过登记实际进度记录线下工序');return;}
@@ -627,7 +641,7 @@ export function ProductionPage() {
     const title = columns.find(column => column.id === col)?.title ?? '';
     const moveEpoch = opEpochRef.current;
     const expectedScope = scopeRef.current;
-    let expectedRevision = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+    let expectedRevision = readLiveProdRevision();
     setOperation({ requiredPerm: 'release', title: ui`${item.code} 移至${title}`, fields: [{ key: 'note', label: '备注', type: 'textarea', required: false }], initialValues: { note: '' }, submitLabel: '确认移动',
       submit: async values => {
         if (busyRef.current) throw new Error('正在处理其他操作，请稍候重试');
@@ -644,7 +658,7 @@ export function ProductionPage() {
         } catch (err) {
           const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
           if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
-            const refreshed = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+            const refreshed = readLiveProdRevision();
             if (refreshed !== undefined) expectedRevision = refreshed;
           }
           throw err;
@@ -679,7 +693,7 @@ export function ProductionPage() {
     </Toolbar>
     {!shown.length && !loading ? <Card><EmptyState title={uiText(q || orderId !== 'all' ? '没有匹配的生产单' : range==='all'?`暂无${domain==='fabric'?'面料':'成衣'}生产单`:`本${range === 'week' ? '周' : '月'}没有计划中的${domain==='fabric'?'面料':'成衣'}生产单`)} description={!(q || orderId !== 'all') && range === 'all' ? uiText('批准加工或成品采购合同后自动生成') : undefined} action={range!=='all'||q||orderId!=='all'?<Button onClick={() => { setQ(''); setOrderId('all'); setRange('all'); }}>{uiText("查看全部生产单")}</Button>:canProcurement?<Button onClick={() => go('procurement')}>{uiText("前往采购管理")}</Button>:undefined} /></Card> : gantt ? <Card><CardHeader title={uiText("生产计划")} sub={`${window.start.toLocaleDateString(interfaceLocale(), { timeZone: 'Asia/Shanghai' })} — ${new Date(window.end.getTime() - 1).toLocaleDateString(interfaceLocale(), { timeZone: 'Asia/Shanghai' })}`} /><DataTable density={density} ariaLabel={uiText("生产甘特图")} rows={pagedShown} loading={loading} rowKey={item => item.id} onRowClick={item => openProduction(item.id)} footer={ganttPaginationFooter} columns={[
       { key: 'object', header: '生产单', width: 'minmax(180px,1fr)', render: item => <ObjectCell name={item.name} meta={<Mono preserve>{item.code}</Mono>} /> },
-      { key: 'factory', header: '工厂', width: '120px', render: item => <span>{item.factory}</span> },
+      { key: 'factory', header: '工厂', width: '120px', render: item => <span>{displayFactory(item.factory)}</span> },
       { key: 'schedule', header: '计划时间', width: 'minmax(220px,2fr)', render: item => <><svg width="100%" height="28" viewBox="0 0 100 12" role="img" aria-label={item.startDate ? ui`${item.startDate} 至 ${item.due}` : uiText(`交期 ${item.due}，未记录开始日`)}>
         <rect x="0" y="4.5" width="100" height="3" rx="1.5" fill="var(--mist-fill)" />
         {item.startDate ? <line x1={position(item.startDate)} y1="6" x2={position(item.due)} y2="6" stroke="var(--mist-accent)" strokeWidth="3.5" strokeLinecap="round" /> : <circle cx={position(item.due)} cy="6" r="3.2" fill="var(--mist-accent)" />}</svg><span className="mist-cell-sub">{uiText(item.startDate ? `${item.startDate} → ${item.due}` : `交期 ${item.due}（未设开始日）`)}</span></> },
@@ -696,7 +710,7 @@ export function ProductionPage() {
         return <Meter segments={[{ value: item.pct, tone: item.pct === 100 ? 'ok' : 'accent' }]} caption={uiText(`${item.pct}%`)} />;
       } },
     ]} /></Card> : <>{normalShown.length>0&&<div className="mist-section" data-ai-guide="production.board" data-ai-guide-label={uiText("在手生产看板")}>{offlineShown.length>0&&<div className="mist-row" style={{marginBottom:8}}><b className="mist-h3">{ui`在手看板 · ${normalShown.length}`}</b></div>}<Kanban columns={columns.map(column => ({ ...column, items: normalShown.filter(item => item.col === column.id) }))} itemKey={item => item.id}
-      onMove={busy||workspaceLocked||!canRelease ? undefined : (id, col) => { void move(id, col); }} canMove={item=>!prodIndex.factByProductionId.get(item.id)?.hold} onOpen={item => openProduction(item.id)} renderCard={item => {
+      onMove={busy||workspaceLocked||!rawCanRelease ? undefined : (id, col) => { void move(id, col); }} canMove={item=>!prodIndex.factByProductionId.get(item.id)?.hold && isProdOrderWritable(item.orderId)} onOpen={item => openProduction(item.id)} renderCard={item => {
         const displayCode = (item.sourcePurchaseId ? prodIndex.purchaseById.get(item.sourcePurchaseId)?.code : undefined) || item.code;
         const lineStyle = prodIndex.orderLineById.get(item.lineId)?.style || uiText('条目不可用');
         const itemFact = prodIndex.factByProductionId.get(item.id);
@@ -705,10 +719,10 @@ export function ProductionPage() {
         return <>
         <div className="mist-row"><Thumb src={IMG[item.img]} icon={Layers} size="sm" /><div style={{ minWidth: 0 }}><b>{item.name}</b><div className="mist-obj-meta" title={`${displayCode} · ${item.order} · ${lineStyle}`}><Mono preserve>{displayCode}</Mono> · {item.order} · {lineStyle}</div></div></div>
         {itemFact?.completion?<div className="mist-cell-sub">{uiText('已完工')} · {fmtUnitQty(itemFact.completion.quantity, productionUnit(item))}</div>:itemFact?.intakes?.length?<div className="mist-cell-sub">{uiText(itemObs ? (itemObs.percent === null ? '进度待核' : `${itemObs.percent}%`) : `${item.pct}%`)} · {uiText(itemObs?.stage?observedProductionStages(prodIndex.orderById.get(item.orderId)?.type)[itemObs.stage]: '工序待核')} · {fmtUnitQty(item.qty, productionUnit(item))}</div>:<Meter segments={[{ value: item.pct, tone: item.pct === 100 ? 'ok' : 'accent' }]} caption={`${item.pct}% · ${fmtUnitQty(item.qty.toLocaleString(interfaceLocale(), { maximumFractionDigits: 4 }), productionUnit(item))}`} />}
-        <div className="mist-kb-card-foot"><Factory className="mist-icon" data-size="xs" />{item.factory}<span className="mist-spacer" />{prodIndex.nokByProductionId.has(item.id) ? <Pill tone="bad">QC NOK</Pill> : prodIndex.awaitingBusinessByProductionId.has(item.id) ? <Pill tone="warn">{uiText("待业务确认")}</Pill> : prodIndex.conditionalQcByProductionId.has(item.id) ? <Pill tone="warn">{uiText("QC 有保留")}</Pill> : itemRisk ? <Pill tone="warn" preserveLabel>{itemRisk.length>14?itemRisk.slice(0,14)+'…':itemRisk}</Pill> : !itemFact?.release ? <Pill tone="neutral">{uiText("待放行")}</Pill> : <span>{item.due}</span>}</div>
+        <div className="mist-kb-card-foot"><Factory className="mist-icon" data-size="xs" />{displayFactory(item.factory)}<span className="mist-spacer" />{prodIndex.nokByProductionId.has(item.id) ? <Pill tone="bad">QC NOK</Pill> : prodIndex.awaitingBusinessByProductionId.has(item.id) ? <Pill tone="warn">{uiText("待业务确认")}</Pill> : prodIndex.conditionalQcByProductionId.has(item.id) ? <Pill tone="warn">{uiText("QC 有保留")}</Pill> : itemRisk ? <Pill tone="warn" preserveLabel>{itemRisk.length>14?itemRisk.slice(0,14)+'…':itemRisk}</Pill> : !itemFact?.release ? <Pill tone="neutral">{uiText("待放行")}</Pill> : <span>{item.due}</span>}</div>
       </>; }} /></div>}{offlineShown.length>0&&<Card className="mist-section"><CardHeader title={ui`线下在制 · ${offlineShown.length}`} sub={uiText('已登记线下承接、尚未完工的分支')} /><DataTable density={density} ariaLabel={uiText('线下在制生产')} rows={pagedOfflineShown} rowKey={item=>item.id} onRowClick={item=>openProduction(item.id)} footer={offlinePaginationFooter} columns={[
       {key:'object',header:'生产单',width:'minmax(140px,1fr)',render:item=><ObjectCell name={item.name} meta={<><Mono preserve>{item.code}</Mono> · {fmtUnitQty(item.qty, productionUnit(item))}</>}/>},
-      {key:'factory',header:'工厂',width:'140px',hideOnMobile:true,render:item=><span>{item.factory}</span>},
+      {key:'factory',header:'工厂',width:'140px',hideOnMobile:true,render:item=><span>{displayFactory(item.factory)}</span>},
       {key:'observed',header:'工厂进度',width:'120px',render:item=>{const row=prodIndex.factByProductionId.get(item.id)?.observations?.at(-1);return <>{uiText(row ? (row.percent === null ? '进度待核' : `${row.percent}%`) : `${item.pct}%`)}<span className="mist-cell-sub">{uiText(row?.stage?observedProductionStages(prodIndex.orderById.get(item.orderId)?.type)[row.stage]:'工序待核')}</span></>;}},
       {key:'asOf',header:'截至日',width:'110px',hideOnMobile:true,render:item=>prodIndex.factByProductionId.get(item.id)?.observations?.at(-1)?.asOf||'—'},
       {key:'status',header:'状态',width:'100px',render:item=>{const r=prodIndex.factByProductionId.get(item.id)?.intakes?.at(-1),itemNok=prodIndex.nokByProductionId.get(item.id),itemAwaiting=prodIndex.awaitingBusinessByProductionId.get(item.id),conditional=prodIndex.conditionalQcByProductionId.get(item.id);return <Pill tone={itemNok?'bad':itemAwaiting||conditional||r?.status==='rejected'?'warn':'neutral'}>{uiText(itemNok?'QC NOK':itemAwaiting?'待业务确认':conditional?conditional.state==='awaiting_business'?'待业务确认':'QC 有保留':r?.status==='pending'?'承接待确认':r?.status==='rejected'?'承接已退回':'承接已确认')}</Pill>;}},
@@ -732,7 +746,7 @@ export function ProductionPage() {
           if (!mountedRef.current || opEpochRef.current !== epoch || scopeRef.current !== expectedScope) return;
           const errObj = problem as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
           if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
-            const refreshed = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+            const refreshed = readLiveProdRevision();
             if (refreshed !== undefined) drawerRevisionRef.current = refreshed;
           }
           if (wasDirty) unsaved.restore();
@@ -811,8 +825,13 @@ function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, 
   const dirtyRef = React.useRef(dirty);
   const activeScopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
-  const liveRevisionRef = React.useRef<number | undefined>(validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision));
-  liveRevisionRef.current = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+  const readAcceptLiveRevision = () => {
+    const g = validRevision(getLiveRevision?.());
+    const p = validRevision(workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
+  const liveRevisionRef = React.useRef<number | undefined>(readAcceptLiveRevision());
+  liveRevisionRef.current = readAcceptLiveRevision();
   const baseRevisionRef = React.useRef<number | undefined>(expectedRevision);
   const selfUploadedStepsRef = React.useRef(0);
   const unsavedReleaseRef = React.useRef(unsaved.release);

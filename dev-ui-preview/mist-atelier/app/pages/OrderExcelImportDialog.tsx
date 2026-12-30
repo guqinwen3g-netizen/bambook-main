@@ -26,6 +26,7 @@ import { useOptionalMistSession } from '../runtime/auth';
 import { defaultMemberId, workspaceMembers } from '../runtime/members';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { isOrderWritableInScope } from './modules/PricingPage';
 import {
   downloadOrderImportTemplate,
   parseOrderImportRows,
@@ -82,7 +83,37 @@ export function OrderExcelImportDialog({
   const renderedRevision = validRevision(workspaceRevision ?? workspace.workspace?.revision);
   const canCreateCustomer = !!session?.canAccessView?.(View.CRM) && !!session?.hasPermission?.('relations:write');
   const canChangeOwner = !session || !!session.localMode || session.hasPermission('relations:admin');
-  const manageableCustomerIds = workspace.workspace?.access?.manageableCustomerIds;
+  const importAccess = workspace.workspace?.access;
+  const rawManageableCustomerIds = importAccess?.manageableCustomerIds;
+  const manageableCustomerIds = React.useMemo(() => {
+    if (!Array.isArray(rawManageableCustomerIds)) return undefined;
+    const ids = new Set(rawManageableCustomerIds);
+    const st = workspace.state;
+    if (st && importAccess?.teamViews !== undefined) {
+      const inTeamViews = (kind: string, recId?: string) =>
+        Boolean(recId && Object.values(importAccess.teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === recId)));
+      const collabOpps = (st.crm?.opportunities ?? []).filter(
+        o => (Boolean(userId) && o.ownerId === userId) || inTeamViews('opportunity', o.id) || (o.customerId && ids.has(o.customerId)),
+      );
+      for (const o of collabOpps) if (o.customerId) ids.add(o.customerId);
+      const writableDevIds = new Set<string>();
+      for (const d of st.devs ?? []) {
+        if ((Boolean(userId) && d.ownerId === userId) || inTeamViews('development', d.id) || collabOpps.some(o => (o.devIds ?? []).includes(d.id))) {
+          writableDevIds.add(d.id);
+          if (d.customerId) ids.add(d.customerId);
+        }
+      }
+      for (const q of st.market?.quotations ?? []) {
+        if (q.customerId && (inTeamViews('quotation', q.id) || collabOpps.some(o => (o.quotationIds ?? []).includes(q.id)) || (q.lines ?? []).some(l => Boolean(l.sourceDevId && !l.productId && writableDevIds.has(l.sourceDevId))))) {
+          ids.add(q.customerId);
+        }
+      }
+      for (const o of st.orders ?? []) {
+        if (o.customerId && isOrderWritableInScope(o, st, importAccess, userId)) ids.add(o.customerId);
+      }
+    }
+    return [...ids];
+  }, [rawManageableCustomerIds, workspace.state, importAccess, userId]);
   const canAiChat = !!session?.hasPermission?.('ai:chat') && (!session.canAccessView || session.canAccessView(View.Assistant));
   const aiScope = `${sessionKey}:${workspaceId}`;
   const aiStorageScope = stableAssistantStorageScope(userId, workspaceId);

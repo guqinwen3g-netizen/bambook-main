@@ -70,7 +70,7 @@ export function DevStageChainEditor({ state, value, options, onChange, disabled 
 export const emptyStagePlan = (): DevStagePlan[] => [{ factoryId: '', process: '织造' }, { factoryId: '', process: '染整' }];
 
 /** Version detail: the chain, each upstream handover, and the action to record the next one. */
-export function DevStageChainCard({ version, today, canWrite, busy, onHandover, onHandoverOpen, onHandoverClose }: { version: MistVersion; today: string; canWrite: boolean; busy: boolean; onHandover: (input: { stageIndex: number; quantity: number; unit: string; date: string; note: string }) => Promise<void>; onHandoverOpen?: () => void; onHandoverClose?: () => void }) {
+export function DevStageChainCard({ version, today, canWrite, canReadSuppliers = true, busy, onHandover, onHandoverOpen, onHandoverClose }: { version: MistVersion; today: string; canWrite: boolean; canReadSuppliers?: boolean; busy: boolean; onHandover: (input: { stageIndex: number; quantity: number; unit: string; date: string; note: string }) => Promise<void>; onHandoverOpen?: () => void; onHandoverClose?: () => void }) {
   const stages = version.stages || [], pending = devStagePendingHandovers(version), next = pending[0];
   const [form, setForm] = React.useState<{ stageIndex: number; quantity: string; unit: string; date: string; note: string } | null>(null), [error, setError] = React.useState(''), [saving, setSaving] = React.useState(false);
   const onCloseRef = React.useRef(onHandoverClose);
@@ -150,12 +150,16 @@ export function DevStageChainCard({ version, today, canWrite, busy, onHandover, 
       }
     }
   };
+  const maskStageFactory = (raw?: string) => (canReadSuppliers ? (raw || '') : uiText('已隐藏'));
+  const chainSummaryText = canReadSuppliers
+    ? devStageChainText(stages)
+    : stages.map(s => `${uiText('已隐藏')}（${uiText(s.process)}）`).join(' → ');
   return <section className="mist-section" data-stage-chain style={{ padding: '10px 22px' }}>
-    <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Workflow size={16} aria-hidden="true" /><b style={{ fontWeight: 500 }}>{uiText('工序链')}</b><span className="mist-muted" style={{ fontSize: 12.5 }}>{devStageChainText(stages)}</span></div>
+    <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Workflow size={16} aria-hidden="true" /><b style={{ fontWeight: 500 }}>{uiText('工序链')}</b><span className="mist-muted" style={{ fontSize: 12.5 }}>{chainSummaryText}</span></div>
     <ol className="mist-list" style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12.5 }}>{stages.slice(0, -1).map((stage, index) => { const row = version.stageHandovers?.find(item => item.stageIndex === index); return <li key={`${stage.factoryId || stage.factory}-${stage.process}-${index}`} data-handover={index}>
-      {stage.factory} → {stages[index + 1].factory}：{row ? <>{row.quantity} {uiText(row.unit)} · {row.date} · {row.note} <span className="mist-muted">（{row.actor}）</span></> : <Pill tone="warn">{uiText('待交接')}</Pill>}
+      {maskStageFactory(stage.factory)} → {maskStageFactory(stages[index + 1].factory)}：{row ? <>{row.quantity} {uiText(row.unit)} · {row.date} · {row.note} <span className="mist-muted">（{row.actor}）</span></> : <Pill tone="warn">{uiText('待交接')}</Pill>}
     </li>; })}</ol>
-    {canWrite && next !== undefined && !form && <div className="mist-row" style={{ marginTop: 6 }}><Button size="sm" disabled={locked || !!blocker} title={uiText(blocker || undefined)} onClick={() => { onHandoverOpen?.(); setForm({ stageIndex: next, quantity: '', unit: version.task?.sampleUnit || '米', date: today, note: '' }); }}>{ui`登记 ${stages[next].factory} 交接`}</Button></div>}
+    {canWrite && next !== undefined && !form && <div className="mist-row" style={{ marginTop: 6 }}><Button size="sm" disabled={locked || !!blocker} title={uiText(blocker || undefined)} onClick={() => { onHandoverOpen?.(); setForm({ stageIndex: next, quantity: '', unit: version.task?.sampleUnit || '米', date: today, note: '' }); }}>{ui`登记 ${maskStageFactory(stages[next].factory)} 交接`}</Button></div>}
     {form && next !== undefined && form.stageIndex === next && <div className="mist-col" style={{ marginTop: 8 }}>
       {error && <FailureNotice title={'交接尚未保存'} detail={error} />}
       <FormGrid>

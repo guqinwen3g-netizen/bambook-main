@@ -8,6 +8,7 @@ import { AccessHiddenNotice } from '../AccessHiddenNotice';
 import { MIST_FINANCE_WRITE_PERMISSIONS } from '../../../../../server/src/shared/mistFinancePermissions';
 import React from 'react';
 import { Download, RefreshCw, ArrowLeft, Receipt, Clock, FileText, ArrowUpRight, ShieldCheck } from 'lucide-react';
+import { isOrderWritableInScope } from './PricingPage';
 import { View } from '../../../../../types';
 import { Banner, Button, Card, DataTable, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, Segmented, Select, StatCard, StatGrid, Tabs, Toolbar, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistInvoice, MistState } from '../../../../../server/src/shared/mistWorkspace';
@@ -196,54 +197,46 @@ export function InvoicePage() {
   const manageableCustomerIds = w.workspace?.access?.manageableCustomerIds;
   const teamViews = w.workspace?.access?.teamViews;
   const meId = session.user?.id || '';
-  const allowedCustomerIds = React.useMemo(() => {
-    if (!Array.isArray(manageableCustomerIds)) return null;
-    const ids = new Set(manageableCustomerIds);
-    for (const o of w.state?.crm?.opportunities ?? []) if (o.customerId && (!meId || o.ownerId === meId || ids.has(o.customerId))) ids.add(o.customerId);
-    for (const o of w.state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId && (!meId || o.ownerId === meId || ids.has(o.customerId))) ids.add(o.customerId);
-    for (const q of w.state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId && ids.has(q.customerId)) ids.add(q.customerId);
-    return ids;
-  }, [manageableCustomerIds, meId, w.state?.crm?.opportunities, w.state?.orders, w.state?.market?.quotations]);
-  const collectionOutOfScope = React.useMemo(() => {
-    if (!current || !Array.isArray(manageableCustomerIds)) return false;
-    const isOwnedCustomer = Boolean(customerId && manageableCustomerIds.includes(customerId));
-    if (current.opening && !current.orderId && !current.devId && !current.sampleRequestId) {
-      return !isOwnedCustomer;
-    }
-    if (isOwnedCustomer) return false;
-    const inTeamViews = (kind: string, id?: string) =>
-      Boolean(id && Object.values(teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === id)));
-    const collabOpps = (w.state?.crm?.opportunities ?? []).filter(
-      o => (Boolean(meId) && o.ownerId === meId) || inTeamViews('opportunity', o.id),
-    );
-    const isCollabOrder = (orderId?: string) => {
-      if (!orderId) return false;
-      const ord = w.state?.orders?.find(o => o.id === orderId);
-      return Boolean(
-        (ord?.customerId && manageableCustomerIds.includes(ord.customerId))
-        || (meId && ord?.ownerId === meId)
-        || inTeamViews('order', orderId)
-        || collabOpps.some(o => o.orderIds?.includes(orderId)),
+  const isInvoiceWritable = React.useCallback(
+    (inv: InvoiceLedgerRow | null | undefined) => {
+      if (!inv) return false;
+      if (!w.state || !Array.isArray(manageableCustomerIds)) return true;
+      const invCustId = invoiceCustomerId(w.state, inv);
+      if (inv.opening && !inv.orderId && !inv.devId && !inv.sampleRequestId) {
+        return Boolean(invCustId && manageableCustomerIds.includes(invCustId));
+      }
+      if (invCustId && manageableCustomerIds.includes(invCustId)) return true;
+      const inTeamViews = (kind: string, id?: string) =>
+        Boolean(id && Object.values(teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === id)));
+      const collabOpps = (w.state.crm?.opportunities ?? []).filter(
+        o => (Boolean(meId) && o.ownerId === meId) || inTeamViews('opportunity', o.id),
       );
-    };
-    const isCollabDev = (devId?: string) => {
-      if (!devId) return false;
-      const dev = w.state?.devs?.find(d => d.id === devId);
-      return Boolean(
-        (dev?.customerId && manageableCustomerIds.includes(dev.customerId))
-        || (meId && dev?.ownerId === meId)
-        || inTeamViews('development', devId)
-        || collabOpps.some(o => o.devIds?.includes(devId)),
-      );
-    };
-    if (current.sampleRequestId) {
-      const sr = (w.state?.sampleRequests ?? []).find(r => r.id === current.sampleRequestId);
-      return !((meId && sr?.requesterId === meId) || (sr?.orderId && isCollabOrder(sr.orderId)));
-    }
-    if (current.devId) return !isCollabDev(current.devId);
-    if (current.orderId) return !isCollabOrder(current.orderId);
-    return !(customerId && allowedCustomerIds?.has(customerId));
-  }, [allowedCustomerIds, current, customerId, manageableCustomerIds, meId, teamViews, w.state]);
+      const isDevWritable = (devId?: string) => {
+        if (!devId) return false;
+        const dev = w.state?.devs?.find(d => d.id === devId);
+        if (!dev) return false;
+        if (dev.customerId && manageableCustomerIds.includes(dev.customerId)) return true;
+        if (meId && dev.ownerId === meId) return true;
+        if (inTeamViews('development', dev.id)) return true;
+        return collabOpps.some(o => (o.devIds ?? []).includes(dev.id));
+      };
+      if (inv.sampleRequestId) {
+        const sr = (w.state.sampleRequests ?? []).find(r => r.id === inv.sampleRequestId);
+        if (!sr) return false;
+        return Boolean(
+          (sr.customerId && manageableCustomerIds.includes(sr.customerId))
+          || (meId && sr.requesterId === meId)
+          || (sr.orderId && isOrderWritableInScope(w.state.orders.find(o => o.id === sr.orderId), w.state, w.workspace?.access, meId)),
+        );
+      }
+      if (inv.devId) return isDevWritable(inv.devId);
+      if (inv.orderId) return isOrderWritableInScope(w.state.orders.find(o => o.id === inv.orderId), w.state, w.workspace?.access, meId);
+      return Boolean(invCustId && manageableCustomerIds.includes(invCustId));
+    },
+    [manageableCustomerIds, meId, teamViews, w.state, w.workspace?.access],
+  );
+  const currentInvoiceWritable = React.useMemo(() => isInvoiceWritable(current), [current, isInvoiceWritable]);
+  const collectionOutOfScope = !currentInvoiceWritable;
   const customerArchived = Boolean(customerId && (w.state?.market?.relations || []).some(r => r.customerId === customerId && r.status === 'archived'));
   const isPermAllowed = React.useCallback((perm?: InvoiceEditorSpec['requiredPerm']) => {
     if (!perm) return true;
@@ -299,24 +292,21 @@ export function InvoicePage() {
   const confirmSpec=(row:InvoiceLedgerRow):InvoiceEditorSpec=>{const openRevision:RevisionBox={current:readLiveRevision()};const bScope=scopeKey,bEpoch=scopeEpochRef.current;return{requiredPerm:'invoice',title:`确认应收 · ${row.code}`,submitLabel:'确认应收',description:row.receivableDueCondition?`${money(row.amount,row.currency)} · ${row.receivableDueCondition.terms}，到期日另行核对。`:`${money(row.amount,row.currency)}，到期 ${row.due}。确认后计入应收余额、账龄和报表，并可核销。`,fields:[{key:'note',label:'确认备注 / 依据',type:'textarea',required:false}],initialValues:{note:''},submit:v=>{const note=String(v.note??'').trim();return runWithOpenRevision({type:'finance.receivable.confirm',payload:{invoiceId:row.id,...(note?{note}:{})}},openRevision,'invoice',bScope,bEpoch);}};};
   const dueSpec=(row:InvoiceLedgerRow):InvoiceEditorSpec=>{
     const source=dueSourceBasis(w.state,row.id),sourceWorkspaceId=w.workspace?.id,correction=!!row.dueConfirmation;
+    const openRevision:RevisionBox={current:readLiveRevision()};
     const bScope=scopeKey,bEpoch=scopeEpochRef.current;
     return {requiredPerm:'invoice',title:correction?ui`更正验收日 · ${row.code}`:ui`核对账期 · ${row.code}`,submitLabel:correction?'保存更正':'核对账期',description:`${row.receivableDueCondition!.terms} · 签收 ${invoiceWhen(dueDeliveryAt(w.state,row))}`,fields:[{key:'acceptanceDate',label:'客户验收日',type:'date',required:true},{key:'acceptanceBasis',label:'验收依据',type:'textarea',required:true},...(correction?[{key:'reason',label:'更正原因',type:'textarea' as const,required:true}]:[])],initialValues:{acceptanceDate:row.dueConfirmation?.acceptanceDate||'',acceptanceBasis:'',reason:''},submit:async v=>{
       if(prevInvoiceScopeRef.current!==bScope||scopeEpochRef.current!==bEpoch)throw new Error('当前上下文已切换，请重新打开后操作');
       if(!permAllowedRef.current('invoice'))throw new Error('当前账号没有该票据操作权限');
-      const checked=liveWorkspace.current,checkedRev=readLiveRevision()??checked.revision;if(!checked.state||!checked.workspaceId||typeof checkedRev!=='number'||!Number.isSafeInteger(checkedRev)||checkedRev<0)throw new Error('账期资料未读取，请重新打开后核对');
+      const checked=liveWorkspace.current,checkedRev=openRevision.current??readLiveRevision()??checked.revision;if(!checked.state||!checked.workspaceId||typeof checkedRev!=='number'||!Number.isSafeInteger(checkedRev)||checkedRev<0)throw new Error('账期资料未读取，请重新打开后核对');
       if(checked.workspaceId!==sourceWorkspaceId||dueSourceBasis(checked.state,row.id)!==source)throw new Error('账期来源已更新，请重新打开后核对');
-      ownSubmitRef.current=true;
-      try {
-        return await w.run({type:'finance.receivable.due',payload:{invoiceId:row.id,acceptanceDate:String(v.acceptanceDate||''),acceptanceBasis:String(v.acceptanceBasis||'').trim(),...(correction?{reason:String(v.reason||'').trim()}:{})}},{expectedRevision:checkedRev});
-      } finally {
-        ownSubmitRef.current=false;
-      }
+      openRevision.current=checkedRev;
+      return runWithOpenRevision({type:'finance.receivable.due',payload:{invoiceId:row.id,acceptanceDate:String(v.acceptanceDate||''),acceptanceBasis:String(v.acceptanceBasis||'').trim(),...(correction?{reason:String(v.reason||'').trim()}:{})}},openRevision,'invoice',bScope,bEpoch);
     }};
   };
   React.useEffect(() => {
     if (!dialog?.requiredPerm || ownSubmitRef.current) return;
-    if (!isPermAllowed(dialog.requiredPerm)) setDialog(null);
-  }, [dialog, isPermAllowed, w.saving, setDialog]);
+    if (!isPermAllowed(dialog.requiredPerm) || (current && !currentInvoiceWritable)) setDialog(null);
+  }, [dialog, isPermAllowed, current, currentInvoiceWritable, w.saving, setDialog]);
   const collection = current && w.state ? invoiceCollectionStatus(w.state, current.id, today) : null;
   const collectionRows: CrmFollowUp[] = current ? (w.state?.crm?.followUps || []).filter(f => f.link?.kind === 'invoice' && f.link.id === current.id).sort((a, b) => b.at.localeCompare(a.at)) : [];
   // 收汇银行扣费：客户汇款被中间行 / 收款行扣费造成的小额短收，须已把该笔到账核销到本票；单票累计不超过上限，更大的短收走贷项或索赔。
@@ -352,6 +342,10 @@ export function InvoicePage() {
     submit: v => { let atIso = ''; try { atIso = businessInputInstant(String(v.at ?? '').trim()); } catch { throw new Error('请填写有效的跟进时间'); } return runWithOpenRevision({ type: 'crm.followUp.save', payload: { customerId: customerId || '', method: String(v.method) as CrmFollowUp['method'], content: String(v.content ?? ''), at: atIso, nextDate: String(v.nextDate ?? ''), link: { kind: 'invoice', id: row.id }, collection: { level: Number(v.level) as CrmCollectionLevel, promisedDate: String(v.promisedDate ?? ''), promisedAmount: String(v.promisedAmount ?? '').trim() } } }, openRevision, 'collect', bScope, bEpoch); } }; };
   const source = current ? invoiceSource(w.state, current) : null, facts = current ? invoiceFinancialFacts(w.state, current) : null, document = source?.document;
   const reviewedAdjustment = current ? adjustmentSource(w.state, current.id) : null;
+  const adjustmentRevisionRef = React.useRef<number | undefined>(undefined);
+  React.useLayoutEffect(() => {
+    adjustmentRevisionRef.current = readLiveRevision();
+  }, [current?.id, scopeKey, w.workspace?.revision]);
   async function runAdjustment(command: Extract<MistCommand, { type: 'finance.receivable.writeoff' | 'finance.receivable.writeoff.reverse' }>, options?: { signature?: { svg: string } }) {
     const neededPerm: InvoiceDialogPerm =
       command.type === 'finance.receivable.writeoff' && command.payload.kind === 'difference'
@@ -361,14 +355,24 @@ export function InvoicePage() {
       throw new Error(neededPerm === 'reconcile' ? '当前账号没有核销权限' : '当前账号没有核销调整权限');
     }
     const latest = liveWorkspace.current;
-    const latestRev = readLiveRevision() ?? latest.revision;
+    const liveRev = readLiveRevision() ?? latest.revision;
+    const latestRev = adjustmentRevisionRef.current !== undefined && liveRev !== undefined ? Math.max(adjustmentRevisionRef.current, liveRev) : (liveRev ?? adjustmentRevisionRef.current);
     if (!reviewedAdjustment || latest.workspaceId !== workspaceId || typeof latestRev !== 'number' ||
         !Number.isSafeInteger(latestRev) || latestRev < 0 || adjustmentSource(latest.state, command.payload.invoiceId) !== reviewedAdjustment) {
       throw new Error('应收资料已更新，请重新打开后核对');
     }
     ownSubmitRef.current = true;
     try {
-      return await w.run(command, { ...options, expectedRevision: latestRev });
+      const receipt = await w.run(command, { ...options, expectedRevision: latestRev });
+      const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
+      if (nextRev !== undefined) adjustmentRevisionRef.current = nextRev;
+      return receipt;
+    } catch (err) {
+      if (isRevisionConflictError(err)) {
+        const refreshed = readLiveRevision();
+        if (refreshed !== undefined) adjustmentRevisionRef.current = refreshed;
+      }
+      throw err;
     } finally {
       ownSubmitRef.current = false;
     }
@@ -386,16 +390,16 @@ export function InvoicePage() {
     {current && facts ? <div className="mist-col" data-module-detail>
       <Card><div className="mist-card-body mist-col"><Pill tone={current.state === 'void' ? 'bad' : current.state === 'settled' ? 'ok' : current.state === 'pending' ? 'accent' : 'neutral'}>{uiText(labels[current.state])}</Pill>
 
-        {current.state === 'pending' && canConfirm && <ActionBar busy={locked} actions={[{ label: '确认应收', icon: ShieldCheck, primary: true, guideKey: 'invoices.confirm', sensitive: false, onClick:()=>setDialog(confirmSpec(current)) }, { label: current.devId || current.sampleRequestId ? '驳回发票' : '驳回 CI', sensitive: false, onClick: () => setDialog(rejectSpec(current)) }]} />}
-        {current.receivableDueCondition?.kind==='deliveryAcceptance'&&current.state!=='void'&&canConfirm&&<ActionBar busy={locked} actions={[{label:current.dueConfirmation?'更正验收日':'核对账期',primary:current.state!=='pending'&&!current.dueConfirmation,reason:current.receivableDueSource&&!current.receivableDueSource.sourceCurrent?'账期来源不可用，请核对原CI':!dueDeliveryAt(w.state,current)?'待客户签收后核对验收资料':false,onClick:()=>setDialog(dueSpec(current))}]} />}
+        {current.state === 'pending' && canConfirm && currentInvoiceWritable && <ActionBar busy={locked} actions={[{ label: '确认应收', icon: ShieldCheck, primary: true, guideKey: 'invoices.confirm', sensitive: false, onClick:()=>setDialog(confirmSpec(current)) }, { label: current.devId || current.sampleRequestId ? '驳回发票' : '驳回 CI', sensitive: false, onClick: () => setDialog(rejectSpec(current)) }]} />}
+        {current.receivableDueCondition?.kind==='deliveryAcceptance'&&current.state!=='void'&&canConfirm&&currentInvoiceWritable&&<ActionBar busy={locked} actions={[{label:current.dueConfirmation?'更正验收日':'核对账期',primary:current.state!=='pending'&&!current.dueConfirmation,reason:current.receivableDueSource&&!current.receivableDueSource.sourceCurrent?'账期来源不可用，请核对原CI':!dueDeliveryAt(w.state,current)?'待客户签收后核对验收资料':false,onClick:()=>setDialog(dueSpec(current))}]} />}
         {current.draft && <Banner tone="warn" title={uiText("历史独立草稿只读")}>{uiText("未签发，未形成应收。")}</Banner>}
         {source?.problem && <Banner tone="warn" title={uiText("单据关联待核对")}>{uiText(source.problem)}</Banner>}
         {facts.writeoffError && <Banner tone="bad" title={uiText("数据待核对")}>{uiText(facts.writeoffError)}</Banner>}
         {facts.unexplained !== 0 && <Banner tone="warn" title={uiText("票款明细待核对")}>{ui`票款明细相差 ${money(facts.unexplained, current.currency)}，请核对原始记录。`}</Banner>}
         <Facts items={[{ label: '对方', value: current.customer }, ...(invoiceExternalRef(current) ? [{ label: uiText('外部发票号'), value: <Mono>{invoiceExternalRef(current)}</Mono> }] : []), { label: '准确来源', value: uiText(source?.label || '未找到') }, { label: current.devId ? '来源开发案' : current.sampleRequestId ? '来源索样单' : '来源订单', value: current.order }, { label: '原币票面', value: money(current.amount, current.currency) }, { label: '实际到账核销', value: current.draft ? uiText('未形成应收') : money(facts.cash, current.currency) }, { label: '贷项抵扣', value: current.draft ? '—' : money(facts.credit, current.currency) }, { label: '银行扣费', value: current.draft ? '—' : money(facts.charged, current.currency) }, { label: '核销调整', value: current.draft ? '—' : facts.writtenOff === null ? uiText('数据待核对') : money(facts.writtenOff, current.currency) }, { label: '当前未收', value: current.draft ? uiText('未形成应收') : current.state === 'pending' ? uiText('待财务确认') : money(current.open, current.currency) }, { label: '到期 / 账龄', value: `${invoiceDueLabel(current)} · ${uiText(current.state === 'open' ? ageLabels[invoiceAge(current.due, today).group] : '不计当前未结账龄')}` }]} />
-        <ActionBar busy={locked} actions={[{ label: '收款与核销', guideKey: 'invoices.reconcile', hidden: !canVouchers, onClick: () => go('payment-vouchers', undefined, {section:'invoice:'+current.id}), primary: current.state!=='pending'&&!(current.receivableDueCondition?.kind==='deliveryAcceptance'&&!current.dueConfirmation), reason: current.draft ? '历史草稿未形成应收' : current.state === 'pending' ? '应收待财务确认，确认前不能登记收款核销' : current.state === 'void' ? '已作废票据不可新增核销' : false }, source?.devId ? { label: '来源开发案', hidden: !canDev, onClick: () => go('development/detail', source.devId), reason: !devRecord && '来源开发案不可见' } : current.sampleRequestId ? { label: '来源索样单', hidden: !canSamples, onClick: () => sampleRequest && go('samples', sampleRequest.id, { section: 'requests' }), reason: (!sampleRequest || !session.hasPermission('products:read')) && '来源索样单不可见' } : current.opening ? { label: '客户档案', hidden: !canCrm, onClick: () => go('crm', current.customerId, { customerId: current.customerId }), reason: !current.customerId && '未记录客户' } : { label: '来源订单', hidden: !canOrders, onClick: () => go('orders/detail', current.orderId), reason: !order && '准确来源订单不可见' }, ...(!current.devId && !current.sampleRequestId ? [{ label: '来源 CI / 作废回程', hidden: !canDocCenter, onClick: () => go('document-center', document?.id), reason: !document && (source?.problem || '没有准确 CI 关联，不能从票据号猜来源') }, { label: '来源出运', hidden: !canShipments, onClick: () => go('shipments', shipment?.id), reason: !shipment && '没有准确出运关联' }] : [])]} />
+        <ActionBar busy={locked} actions={[{ label: '收款与核销', guideKey: 'invoices.reconcile', hidden: !canVouchers || !currentInvoiceWritable, onClick: () => go('payment-vouchers', undefined, {section:'invoice:'+current.id}), primary: current.state!=='pending'&&!(current.receivableDueCondition?.kind==='deliveryAcceptance'&&!current.dueConfirmation), reason: current.draft ? '历史草稿未形成应收' : current.state === 'pending' ? '应收待财务确认，确认前不能登记收款核销' : current.state === 'void' ? '已作废票据不可新增核销' : false }, source?.devId ? { label: '来源开发案', hidden: !canDev, onClick: () => go('development/detail', source.devId), reason: !devRecord && '来源开发案不可见' } : current.sampleRequestId ? { label: '来源索样单', hidden: !canSamples, onClick: () => sampleRequest && go('samples', sampleRequest.id, { section: 'requests' }), reason: (!sampleRequest || !session.hasPermission('products:read')) && '来源索样单不可见' } : current.opening ? { label: '客户档案', hidden: !canCrm, onClick: () => go('crm', current.customerId, { customerId: current.customerId }), reason: !current.customerId && '未记录客户' } : { label: '来源订单', hidden: !canOrders, onClick: () => go('orders/detail', current.orderId), reason: !order && '准确来源订单不可见' }, ...(!current.devId && !current.sampleRequestId ? [{ label: '来源 CI / 作废回程', hidden: !canDocCenter, onClick: () => go('document-center', document?.id), reason: !document && (source?.problem || '没有准确 CI 关联，不能从票据号猜来源') }, { label: '来源出运', hidden: !canShipments, onClick: () => go('shipments', shipment?.id), reason: !shipment && '没有准确出运关联' }] : [])]} />
         {(current.devId || current.sampleRequestId) && !!current.fileIds?.length && <DetailBlock title={uiText('发票原件')}><RecordFiles ids={current.fileIds} /></DetailBlock>}
-        {current.opening && <DetailBlock title={uiText("期初登记")}><Facts items={[{ label: '原票面金额', value: money(current.opening.originalAmount, current.currency) }, { label: '启用时未收', value: money(current.amount, current.currency) }, { label: '登记', value: `${current.opening.registeredBy} · ${Number.isFinite(Date.parse(current.opening.registeredAt)) ? businessDate(current.opening.registeredAt) : current.opening.registeredAt.slice(0, 10)}` }, ...(current.opening.note ? [{ label: '备注', value: current.opening.note }] : [])]} />{current.state !== 'void' && canInvoice && <ActionBar busy={locked} actions={[{ label: '作废期初登记', sensitive: false, onClick: () => setDialog(voidOpeningSpec(current)), reason: facts.allocations.length ? '已有收款核销，须先冲回核销' : facts.credits.length ? '已有贷项抵扣' : uiText(openingAdjustmentVoidBlock(current)) }]} />}</DetailBlock>}
+        {current.opening && <DetailBlock title={uiText("期初登记")}><Facts items={[{ label: '原票面金额', value: money(current.opening.originalAmount, current.currency) }, { label: '启用时未收', value: money(current.amount, current.currency) }, { label: '登记', value: `${current.opening.registeredBy} · ${Number.isFinite(Date.parse(current.opening.registeredAt)) ? businessDate(current.opening.registeredAt) : current.opening.registeredAt.slice(0, 10)}` }, ...(current.opening.note ? [{ label: '备注', value: current.opening.note }] : [])]} />{current.state !== 'void' && canInvoice && currentInvoiceWritable && <ActionBar busy={locked} actions={[{ label: '作废期初登记', sensitive: false, onClick: () => setDialog(voidOpeningSpec(current)), reason: facts.allocations.length ? '已有收款核销，须先冲回核销' : facts.credits.length ? '已有贷项抵扣' : uiText(openingAdjustmentVoidBlock(current)) }]} />}</DetailBlock>}
         {current.note && <DetailBlock title={uiText("历史草稿说明")}><p className="mist-note">{current.note}</p></DetailBlock>}
         {current.dueConfirmation&&<DetailBlock title={uiText('账期核对')}><Facts items={[{label:'客户验收日',value:current.dueConfirmation.acceptanceDate},{label:'应收到期日',value:current.due},{label:'核对人',value:current.dueConfirmation.actor},{label:'核对时间',value:invoiceWhen(current.dueConfirmation.at)}]}/><p>{current.dueConfirmation.basis}</p></DetailBlock>}
         {!!current.dueHistory?.length&&<RecordDisclosure title="账期核对历史"><div className="mist-col">{current.dueHistory.map((entry,index)=><div key={entry.at+':'+index}><Facts items={[{label:'客户验收日',value:entry.acceptanceDate},{label:'应收到期日',value:entry.due},{label:'核对人',value:entry.actor},{label:'核对时间',value:invoiceWhen(entry.at)},{label:'更正人',value:entry.replacedBy},{label:'更正时间',value:invoiceWhen(entry.replacedAt)}]}/><p>{entry.basis}</p><p>{entry.replacementReason}</p></div>)}</div></RecordDisclosure>}
@@ -405,19 +409,23 @@ export function InvoicePage() {
       {document && <Card><div className="mist-card-body mist-col"><DetailBlock title={uiText("准确 CI 来源与原件")}><Facts items={[{ label: 'CI 号', value: document.number }, { label: '单据状态', value: document.status === 'issued' ? uiText('已签发') : document.status === 'void' ? uiText('已作废') : uiText('草稿') }, { label: '签发时间', value: invoiceWhen(document.issuedAt) }, { label: '来源出运', value: shipment?.code || uiText('来源出运未找到') }]} /><p className="mist-note">{document.content || uiText('正文未记录')}</p>{fileError && <FailureNotice title={"原件读取失败"} detail={fileError} />}<div className="mist-row mist-module-actions">{document.fileIds.map(id => { const file = w.state?.files.find(f => f.id === id); return file ? <span key={id} className="mist-file-row"><FileName file={file} files={document.fileIds.map(x => w.state?.files.find(f => f.id === x))} /><Button variant="quiet" onClick={() => { setFileError(''); void w.downloadFile(file).catch(e => { if (scope.isCurrent() && activeWorkspace.current===workspaceId) setFileError(e instanceof Error ? e.message : '原件读取失败'); }); }}>{uiText("下载")}</Button></span> : <span className="mist-note" key={id}>{uiText("原件不可见：")}{id}</span>; })}</div></DetailBlock></div></Card>}
       <Card><div className="mist-card-body mist-col"><DetailBlock title={uiText("到账核销记录")}>{facts.allocations.length ? facts.allocations.map(a => { const receipt = w.state?.receipts.find(r => r.id === a.receiptId); return <div className="mist-col" key={a.id}><div className="mist-row mist-module-actions"><Mono>{receipt?.code || uiText('来源到账未找到')}</Mono><span>{money(a.amount, a.currency)}</span>{canVouchers && <Button disabled={!receipt} onClick={() => go('payment-vouchers', a.receiptId, { section: 'records' })}>{uiText("查看到账流水")}</Button>}</div><span className="mist-note">{invoiceWhen(a.createdAt)} · {a.actor}{a.payerBasis ? ` · ${a.payerBasis}` : ''}</span></div>; }) : <EmptyState compact title={uiText("尚无到账核销")} />}</DetailBlock></div></Card>
       {(facts.bankCharges.length > 0 || (current.state === 'open' && facts.allocations.length > 0)) && (() => {
-        const allocatedReceipts = facts.allocations.map(a => w.state?.receipts.find(r => r.id === a.receiptId)).filter((r): r is NonNullable<typeof r> => !!r);
+        const partialReceiptIds = new Set((w.state?.partialReceipts ?? []).map(r => r.id));
+        const allocatedReceipts = facts.allocations
+          .filter(a => !partialReceiptIds.has(a.receiptId))
+          .map(a => w.state?.receipts.find(r => r.id === a.receiptId))
+          .filter((r): r is NonNullable<typeof r> => !!r);
         const receipts = allocatedReceipts.filter(r => r.currency === current.currency)
           .filter((r, i, all) => all.findIndex(x => x.id === r.id) === i).map(r => ({ id: r.id, label: `${r.code || r.ref} · ${money(r.amount, r.currency)}` }));
         const hasCrossCurrencyOnly = !receipts.length && allocatedReceipts.some(r => r.currency !== current.currency);
         const left = Math.max(0, (Math.round(MIST_BANK_CHARGE_LIMIT * 100) - Math.round(facts.charged * 100)) / 100);
         return <Card><div className="mist-card-body mist-col"><DetailBlock title={uiText("银行扣费")}>
-          {facts.bankCharges.length ? facts.bankCharges.map(c => { const receipt = w.state?.receipts.find(r => r.id === c.receiptId); return <div className="mist-col" key={c.id} data-bank-charge={c.id}>
-            <div className="mist-row mist-module-actions"><Mono>{receipt?.code || receipt?.ref || uiText('来源到账未找到')}</Mono><span>{money(c.amount, c.currency)}</span>{c.reversed ? <Pill tone="neutral">{uiText('已冲回')}</Pill> : canReconcile && <Button disabled={locked} data-ai-sensitive="false" onClick={() => setDialog(reverseChargeSpec(current, c.id))}>{uiText('冲回')}</Button>}</div>
+          {facts.bankCharges.length ? facts.bankCharges.map(c => { const receipt = w.state?.receipts.find(r => r.id === c.receiptId); const receiptPartial = partialReceiptIds.has(c.receiptId) || !receipt; return <div className="mist-col" key={c.id} data-bank-charge={c.id}>
+            <div className="mist-row mist-module-actions"><Mono>{receipt?.code || receipt?.ref || uiText('来源到账未找到')}</Mono><span>{money(c.amount, c.currency)}</span>{c.reversed ? <Pill tone="neutral">{uiText('已冲回')}</Pill> : canReconcile && currentInvoiceWritable && !receiptPartial && <Button disabled={locked} data-ai-sensitive="false" onClick={() => setDialog(reverseChargeSpec(current, c.id))}>{uiText('冲回')}</Button>}</div>
             <span className="mist-note">{invoiceWhen(c.at)} · {c.actor} · {c.reason}{c.reversed ? ` · ${ui`冲回：${c.reversed.reason}`}` : ''}</span></div>; }) : <EmptyState compact title={uiText("尚无银行扣费")} />}
-          {current.state === 'open' && <ActionBar busy={locked} actions={[{ label: '登记银行扣费', sensitive: false, onClick: () => setDialog(chargeSpec(current, receipts, left)), reason: !canReconcile ? '需要核销权限（财务）' : !receipts.length ? (hasCrossCurrencyOnly ? (locale === 'en-US' ? `Receipt and invoice currencies differ; allocate a same-currency (${current.currency}) receipt first` : `到账和发票币种不同，请先核销同币种（${current.currency}）到账`) : '先把到账核销到本票') : left <= 0 ? `本票银行扣费已达 ${MIST_BANK_CHARGE_LIMIT} ${current.currency} 上限` : undefined }]} />}
+          {current.state === 'open' && currentInvoiceWritable && <ActionBar busy={locked} actions={[{ label: '登记银行扣费', sensitive: false, onClick: () => setDialog(chargeSpec(current, receipts, left)), reason: !canReconcile ? '需要核销权限（财务）' : !receipts.length ? (hasCrossCurrencyOnly ? (locale === 'en-US' ? `Receipt and invoice currencies differ; allocate a same-currency (${current.currency}) receipt first` : `到账和发票币种不同，请先核销同币种（${current.currency}）到账`) : '先把到账核销到本票') : left <= 0 ? `本票银行扣费已达 ${MIST_BANK_CHARGE_LIMIT} ${current.currency} 上限` : undefined }]} />}
         </DetailBlock></div></Card>;
       })()}
-      {((current.state === 'open' && (canReconcile || canWriteoff || facts.allocations.length > 0)) || !!current.writeoffs?.length) && (() => {
+      {((current.state === 'open' && currentInvoiceWritable && (canReconcile || canWriteoff || facts.allocations.length > 0)) || !!current.writeoffs?.length) && (() => {
         const existingDiffMinor = (() => {
           try {
             return mistInvoiceWriteoffMinor({ writeoffs: (current.writeoffs || []).filter(w => w.kind === 'difference') });
@@ -431,12 +439,12 @@ export function InvoicePage() {
         const diffMax = Math.max(0, Math.min(current.open, diffLeft));
         return (
         <Card><div className="mist-card-body mist-col"><DetailBlock title={uiText('核销调整')}>
-          {current.state === 'open' && <ActionBar busy={locked} actions={[
+          {current.state === 'open' && currentInvoiceWritable && <ActionBar busy={locked} actions={[
             { label: '尾差核销', sensitive: false, onClick: () => setDialog({ requiredPerm: 'reconcile', title: `尾差核销 · ${current.code}`, submitLabel: '核销', description: `未收 ${money(current.open, current.currency)}`, initialValues: { amount: String(diffMax), reason: '' }, fields: [{ key: 'amount', label: `金额（${current.currency}）`, type: 'number', min: 0.01, max: diffMax, step: '0.01', required: true }, { key: 'reason', label: '尾差说明', type: 'textarea', required: true }], submit: v => runAdjustment({ type: 'finance.receivable.writeoff', payload: { invoiceId: current.id, kind: 'difference', amount: Number(v.amount), reason: String(v.reason ?? '') } }) }), reason: !canReconcile ? '需要核销权限（财务）' : diffLeft <= 0 ? '该发票累计尾差核销已达上限' : current.open > MIST_WRITEOFF_DIFFERENCE_LIMIT ? `未收超过 ${MIST_WRITEOFF_DIFFERENCE_LIMIT} ${current.currency}，不属于尾差` : undefined },
             { label: '坏账核销', sensitive: false, onClick: () => setDialog({ requiredPerm: 'writeoff', title: `坏账核销 · ${current.code}`, submitLabel: '核销', submitVariant: 'danger', description: `未收 ${money(current.open, current.currency)}`, initialValues: { amount: String(current.open), reason: '', confirm: false, signature: '' }, fields: [{ key: 'amount', label: `金额（${current.currency}）`, type: 'number', min: 0.01, max: current.open, step: '0.01', required: true }, { key: 'reason', label: '坏账依据', type: 'textarea', required: true }, { key: 'confirm', label: '确认按坏账核销', type: 'checkbox', required: false }, signatureField('核销签字')], submit: v => { if (v.confirm !== true) throw new Error('请勾选确认'); return runAdjustment({ type: 'finance.receivable.writeoff', payload: { invoiceId: current.id, kind: 'badDebt', amount: Number(v.amount), reason: String(v.reason ?? '') } }, { signature: moduleSignature(v.signature) }); } }), reason: !canWriteoff ? '需要坏账核销审批权限' : !facts.cash && !collection?.count ? uiText('须有催收记录或部分收款') : undefined },
             { label: '红冲更正', onClick: () => setDialog({ requiredPerm: 'writeoff', title: `红冲更正 · ${current.code}`, submitLabel: '红冲', submitVariant: 'danger', description: `未收 ${money(current.open, current.currency)}`, initialValues: { amount: '', reason: '', signature: '' }, fields: [{ key: 'amount', label: `红冲金额（${current.currency}）`, type: 'number', min: 0.01, max: current.open, step: '0.01', required: true }, { key: 'reason', label: '更正原因', type: 'textarea', required: true }, signatureField('红冲签字')], submit: v => runAdjustment({ type: 'finance.receivable.writeoff', payload: { invoiceId: current.id, kind: 'correction', amount: Number(v.amount), reason: String(v.reason ?? '') } }, { signature: moduleSignature(v.signature) }) }), reason: !canWriteoff ? '需要核销审批权限' : !facts.cash ? uiText('红冲更正须有本票到账核销记录') : undefined },
           ]} />}
-          {(current.writeoffs || []).map(wo => <div key={wo.id} className="mist-row mist-module-actions"><Pill tone={wo.kind === 'difference' ? 'neutral' : 'bad'}>{uiText(WRITEOFF_LABEL[wo.kind])}</Pill><span>{money(wo.amount, wo.currency)}</span><span className="mist-note">{wo.actor} · {wo.reason}</span>{wo.reversed ? <Pill tone="neutral">{uiText('已冲回')}</Pill> : canWriteoff && <Button size="sm" disabled={locked} data-ai-sensitive="false" onClick={() => setDialog({ requiredPerm: 'writeoff', title: '冲回核销', submitLabel: '冲回', submitVariant: 'danger', fields: [{ key: 'reason', label: '冲回原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => runAdjustment({ type: 'finance.receivable.writeoff.reverse', payload: { invoiceId: current.id, writeoffId: wo.id, reason: String(v.reason ?? '') } }) })}>{uiText('冲回')}</Button>}</div>)}
+          {(current.writeoffs || []).map(wo => <div key={wo.id} className="mist-row mist-module-actions"><Pill tone={wo.kind === 'difference' ? 'neutral' : 'bad'}>{uiText(WRITEOFF_LABEL[wo.kind])}</Pill><span>{money(wo.amount, wo.currency)}</span><span className="mist-note">{wo.actor} · {wo.reason}</span>{wo.reversed ? <Pill tone="neutral">{uiText('已冲回')}</Pill> : canWriteoff && currentInvoiceWritable && <Button size="sm" disabled={locked} data-ai-sensitive="false" onClick={() => setDialog({ requiredPerm: 'writeoff', title: '冲回核销', submitLabel: '冲回', submitVariant: 'danger', fields: [{ key: 'reason', label: '冲回原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => runAdjustment({ type: 'finance.receivable.writeoff.reverse', payload: { invoiceId: current.id, writeoffId: wo.id, reason: String(v.reason ?? '') } }) })}>{uiText('冲回')}</Button>}</div>)}
         </DetailBlock></div></Card>
         );
       })()}

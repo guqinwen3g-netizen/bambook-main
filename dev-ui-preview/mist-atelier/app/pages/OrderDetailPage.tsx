@@ -53,6 +53,7 @@ import { InternalSupplyFields } from './InternalSupplyFields';
 import { InternalFabricPanel } from './InternalFabricPanel';
 import { InternalDeliveryPanel, InternalDeliveryCreate } from './InternalDeliveryPanel';
 import { RecordFiles, useRecordAttachment } from './modules/fulfillmentKit';
+import { isOrderWritableInScope } from './modules/PricingPage';
 import { readShippingPlans } from '../../../../server/src/shared/mistShippingPlan';
 import type { ClosableLine } from '../../../../server/src/shared/mistOrderClosure';
 import { stableJson } from '../../../../server/src/shared/stableJson';
@@ -93,14 +94,17 @@ function formatOrderDateTime(raw?: string): string {
 
 function OrderContractDialog({order,open,submit=false,onClose,onBusyChange}:{order:MistOrder&{governance?:OrderGovernanceFields};open:boolean;submit?:boolean;onClose:()=>void;onBusyChange?:(busy:boolean)=>void}){
  const w=useMistWorkspace(),toast=useToast(),session=useOptionalMistSession(),{go}=useNav(),members=workspaceMembers(w.workspace,w.state,session?.user);
- const canWriteOrders=session?session.hasPermission('orders:write'):true;
+ const orderWritable=!w.state||isOrderWritableInScope(order,w.state,w.workspace?.access,session?.user?.id||'');
+ const canWriteOrders=(session?session.hasPermission('orders:write'):true)&&orderWritable;
  const canWriteRef=React.useRef(canWriteOrders);canWriteRef.current=canWriteOrders;
+ const readContractLiveRevision=()=>{const g=validRevision(w.getLiveRevision?.()),p=validRevision(w.workspace?.revision);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);};
  const canEditMarkup=!!session?.hasPermission('sensitive:profit');const [contract,setContract]=React.useState<OrderGovernanceInput>(()=>createOrderGovernance({id:()=>'',now:'',actorName:''}).contract),[reason,setReason]=React.useState(''),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[failure,setFailure]=React.useState(''),[saved,setSaved]=React.useState(false),[busy,setBusy]=React.useState(false);
  const active=React.useRef(true),lock=React.useRef(false),openEpochRef=React.useRef(0),openRef=React.useRef(open);openRef.current=open;React.useEffect(()=>{active.current=true;return()=>{active.current=false;openEpochRef.current+=1;lock.current=false;onBusyChange?.(false);};},[onBusyChange]);
  React.useEffect(()=>{onBusyChange?.(busy);},[busy,onBusyChange]);
- const source=React.useRef(''),savedRevisionRef=React.useRef<number|null>(null),liveSource=React.useRef({state:w.state,revision:w.workspace?.revision});
+ const source=React.useRef(''),savedRevisionRef=React.useRef<number|null>(null),liveSource=React.useRef({state:w.state,revision:readContractLiveRevision()});
  React.useLayoutEffect(()=>{
-  liveSource.current={state:w.state,revision:w.workspace?.revision};
+  const nextRev=readContractLiveRevision();
+  liveSource.current={state:w.state,revision:nextRev};
   if(open&&savedRevisionRef.current!==null&&w.workspace?.revision===savedRevisionRef.current&&w.state){
    const refreshed=w.state.orders.find(row=>row.id===order.id);
    if(refreshed)source.current=orderContractSource(refreshed,w.state.orderLines);
@@ -129,7 +133,8 @@ function OrderContractDialog({order,open,submit=false,onClose,onBusyChange}:{ord
   }
   // A synchronized workspace must not lend its new version to an older contract form.
   if(!current||!checked.state||source.current!==orderContractSource(current,checked.state.orderLines)){setFailure('订单合同资料已更新，请重新打开后核对');return;}
-  if(typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)){setFailure('订单资料不可用，请重新打开后核对');return;}
+  const checkedRevision=(()=>{const g=validRevision(w.getLiveRevision?.()),p=validRevision(checked.revision);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);})();
+  if(typeof checkedRevision!=='number'||!Number.isSafeInteger(checkedRevision)){setFailure('订单资料不可用，请重新打开后核对');return;}
   if(submitting&&contract.kind==='external'&&current.customerId){
    if((checked.state.market?.relations||[]).some(r=>r.customerId===current.customerId&&r.status==='archived')){setFailure('客户已停用，请先恢复关系档案后再提交主单审批');return;}
    const liveHeld=relationHoldReason(checked.state,{customerId:current.customerId});
@@ -141,7 +146,7 @@ function OrderContractDialog({order,open,submit=false,onClose,onBusyChange}:{ord
   unsaved.release();
   try{
    const safeContract=stripHiddenMarkupFromContract(contract,canEditMarkup);
-   const receipt=await w.run({type:'order.governance.saveDraft',payload:{orderId:order.id,input:safeContract,...(current.governance?.changeDraft?{lines:current.governance.changeDraft.lines,orderPatch:current.governance.changeDraft.orderPatch}:{}),...(current.governance?.status==='approved'?{reason}: {})}},{expectedRevision:checked.revision});
+   const receipt=await w.run({type:'order.governance.saveDraft',payload:{orderId:order.id,input:safeContract,...(current.governance?.changeDraft?{lines:current.governance.changeDraft.lines,orderPatch:current.governance.changeDraft.orderPatch}:{}),...(current.governance?.status==='approved'?{reason}: {})}},{expectedRevision:checkedRevision});
    if(!active.current||!openRef.current||openEpochRef.current!==epoch)return;
    if(liveSource.current.revision===receipt.revision&&liveSource.current.state){
     const refreshed=liveSource.current.state.orders.find(row=>row.id===order.id);
@@ -155,12 +160,12 @@ function OrderContractDialog({order,open,submit=false,onClose,onBusyChange}:{ord
     setInitialSnapshot(stableJson({contract,reason}));
     if(!canWriteRef.current){setFailure('当前账号订单写权限已失效，资料已保存但未提交审批');return;}
     try{await w.run({type:'order.governance.submit',payload:{orderId:order.id}},{expectedRevision:receipt.revision});}
-    catch(e){if(active.current&&openRef.current&&openEpochRef.current===epoch){unsaved.restore();const message=e instanceof Error?e.message:'主单审批未提交';setFailure(message);w.dismissError?.(message);}return;}
+    catch(e){if(active.current&&openRef.current&&openEpochRef.current===epoch){if(isRevisionConflictError(e))liveSource.current={state:liveSource.current.state,revision:readContractLiveRevision()};unsaved.restore();const message=e instanceof Error?e.message:'主单审批未提交';setFailure(message);w.dismissError?.(message);}return;}
     if(active.current&&openRef.current&&openEpochRef.current===epoch){savedRevisionRef.current=null;toast('已提交订单主单审批');onClose();}return;
    }
    savedRevisionRef.current=null;
    toast(current.governance?.status==='approved'?'变更草稿已保存，原批准内容继续生效':'合同资料已保存');onClose();
-  }catch(e){if(active.current&&openRef.current&&openEpochRef.current===epoch){unsaved.restore();const message=e instanceof Error?e.message:'合同资料未保存';setFailure(message);w.dismissError?.(message);}}
+  }catch(e){if(active.current&&openRef.current&&openEpochRef.current===epoch){if(isRevisionConflictError(e))liveSource.current={state:liveSource.current.state,revision:readContractLiveRevision()};unsaved.restore();const message=e instanceof Error?e.message:'合同资料未保存';setFailure(message);w.dismissError?.(message);}}
   finally{if(openEpochRef.current===epoch){lock.current=false;if(active.current)setBusy(false);}}
  };
  const upload=async(files:File[])=>{if(lock.current||disabled||!openRef.current)return;const epoch=openEpochRef.current;lock.current=true;setBusy(true);setFailure('');try{for(const file of files){const stored=await w.uploadFile(file);if(!active.current||!openRef.current||openEpochRef.current!==epoch)return;setContract(c=>({...c,confirmationFileIds:[...new Set([...c.confirmationFileIds,stored.id])]}));}}catch(e){if(active.current&&openRef.current&&openEpochRef.current===epoch){const message=e instanceof Error?e.message:'原件上传未完成';setFailure(message);w.dismissError?.(message);}}finally{if(openEpochRef.current===epoch){lock.current=false;if(active.current)setBusy(false);}}};
@@ -181,14 +186,15 @@ function editableLineSnapshot(line:MistOrderLine):OrderGovernanceLine{
  return{id:line.id,name:line.name,...(line.nameEn?{nameEn:line.nameEn}:{}),style:line.style,img:line.img,qty:line.qty,unit:line.unit,price:line.price,...(line.due?{due:line.due}:{}),...(line.note?{note:line.note}:{}),...(source.sourceProductId?{sourceProductId:source.sourceProductId}:{}),...(source.sourceDevId?{sourceDevId:source.sourceDevId}:{}),...(source.sourceVersionId?{sourceVersionId:source.sourceVersionId}:{}),...(source.breakdown?{breakdown:structuredClone(source.breakdown)}:{}),...(source.sampleGate?{sampleGate:structuredClone(source.sampleGate)}:{}),...(source.fulfillmentMode?{fulfillmentMode:source.fulfillmentMode,cmtIncludedItems:source.cmtIncludedItems}: {})};
 }
 function OrderLineDialog({order,line,lines,onClose}:{order:MistOrder;line:MistOrderLine|null;lines:MistOrderLine[];onClose:()=>void}){
- const workspace=useMistWorkspace(),toast=useToast(),session=useOptionalMistSession(),canWriteOrders=session?session.hasPermission('orders:write'):true,canEditMarkup=!!session?.hasPermission('sensitive:profit');
+ const workspace=useMistWorkspace(),toast=useToast(),session=useOptionalMistSession(),orderWritable=!workspace.state||isOrderWritableInScope(order,workspace.state,workspace.workspace?.access,session?.user?.id||''),canWriteOrders=(session?session.hasPermission('orders:write'):true)&&orderWritable,canEditMarkup=!!session?.hasPermission('sensitive:profit');
  const canWriteRef=React.useRef(canWriteOrders);canWriteRef.current=canWriteOrders;
+ const readLineLiveRevision=()=>{const g=validRevision(workspace.getLiveRevision?.()),p=validRevision(workspace.workspace?.revision);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);};
  const [fulfillment,setFulfillment]=React.useState<FulfillmentFields>({});
  const [sampleGate,setSampleGate]=React.useState<OrderLineSampleGate>({});
  const [values,setValues]=React.useState({quantity:'',price:'',nameEn:'',due:'',note:'',reason:''}),[breakdown,setBreakdown]=React.useState<OrderLineBreakdown|undefined>(),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[failure,setFailure]=React.useState(''),[busy,setBusy]=React.useState(false);
  const live=React.useRef(true),lock=React.useRef(false),generation=React.useRef(0);
- const source=React.useRef(''),liveSource=React.useRef({state:workspace.state,revision:workspace.workspace?.revision});
- React.useLayoutEffect(()=>{liveSource.current={state:workspace.state,revision:workspace.workspace?.revision};},[workspace.state,workspace.workspace?.revision]);
+ const source=React.useRef(''),liveSource=React.useRef({state:workspace.state,revision:readLineLiveRevision()});
+ React.useLayoutEffect(()=>{liveSource.current={state:workspace.state,revision:readLineLiveRevision()};},[workspace.state,workspace.workspace?.revision]);
  const failureRef=React.useRef<HTMLDivElement>(null);
  React.useEffect(()=>{if(failure)failureRef.current?.scrollIntoView?.({block:'nearest'});},[failure]);
  React.useEffect(()=>{live.current=true;return()=>{live.current=false;generation.current++;};},[]);
@@ -207,7 +213,8 @@ function OrderLineDialog({order,line,lines,onClose}:{order:MistOrder;line:MistOr
   if(!line||disabled||lock.current||!canWriteRef.current)return;
   const checked=liveSource.current,current=checked.state?.orders.find(row=>row.id===order.id);
   if(!current||!checked.state||source.current!==orderContractSource(current,checked.state.orderLines)){setFailure('订单条目资料已更新，请重新打开后核对');return;}
-  if(typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)){setFailure('订单资料不可用，请重新打开后核对');return;}
+  const checkedRevision=(()=>{const g=validRevision(workspace.getLiveRevision?.()),p=validRevision(checked.revision);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);})();
+  if(typeof checkedRevision!=='number'||!Number.isSafeInteger(checkedRevision)){setFailure('订单资料不可用，请重新打开后核对');return;}
   if(breakdown){try{normalizeOrderBreakdown(order.type,breakdown);}catch(error){setFailure(error instanceof Error?error.message:'分色分码填写有误');return;}}
   const quantity=breakdown?breakdownTotal(breakdown):Number(values.quantity),price=Number(values.price);
   if((!breakdown&&!values.quantity.trim())||!Number.isFinite(quantity)||quantity<=0||!values.price.trim()||!Number.isFinite(price)||price<0){setFailure('请填写大于零的订单数量及有效销售单价');return;}
@@ -217,9 +224,9 @@ function OrderLineDialog({order,line,lines,onClose}:{order:MistOrder;line:MistOr
   unsaved.release();
   try{
    const safeInput=stripHiddenMarkupFromContract(proposal?.contract||current.governance?.contract||createOrderGovernance({id:()=>'',now:'',actorName:''}).contract,canEditMarkup);
-   await workspace.run({type:'order.governance.saveDraft',payload:{orderId:order.id,input:safeInput,lines:baseLines.map(item=>{if(item.id!==line.id)return item;const {breakdown:_old,nameEn:_name,due:_due,note:_note,sampleGate:_oldGate,...rest}=item;const nameEn=values.nameEn.trim(),lineDue=values.due.trim(),lineNote=values.note.trim(),normalizedGate=normalizeOrderLineSampleGate(order.type,sampleGate);return {...rest,...(nameEn?{nameEn}:item.nameEn?{nameEn:''}:{}),...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),qty:quantity,price,...(order.type==='garment'?fulfillment:{}),...(breakdown?{breakdown}:{}),...(normalizedGate?{sampleGate:normalizedGate}:{})};}),...(proposal?{orderPatch:proposal.orderPatch}:{}),...(approved?{reason:values.reason}:{})}},{expectedRevision:checked.revision});
+   await workspace.run({type:'order.governance.saveDraft',payload:{orderId:order.id,input:safeInput,lines:baseLines.map(item=>{if(item.id!==line.id)return item;const {breakdown:_old,nameEn:_name,due:_due,note:_note,sampleGate:_oldGate,...rest}=item;const nameEn=values.nameEn.trim(),lineDue=values.due.trim(),lineNote=values.note.trim(),normalizedGate=normalizeOrderLineSampleGate(order.type,sampleGate);return {...rest,...(nameEn?{nameEn}:item.nameEn?{nameEn:''}:{}),...(lineDue?{due:lineDue}:{}),...(lineNote?{note:lineNote}:{}),qty:quantity,price,...(order.type==='garment'?fulfillment:{}),...(breakdown?{breakdown}:{}),...(normalizedGate?{sampleGate:normalizedGate}:{})};}),...(proposal?{orderPatch:proposal.orderPatch}:{}),...(approved?{reason:values.reason}:{})}},{expectedRevision:checkedRevision});
    if(live.current&&ticket===generation.current){toast(approved?'条目变更草稿已保存，原批准内容继续生效':'订单条目已保存');onClose();}
-  }catch(error){if(live.current&&ticket===generation.current){unsaved.restore();const message=error instanceof Error?error.message:'条目未保存，请重试';setFailure(message);workspace.dismissError?.(message);}}
+  }catch(error){if(live.current&&ticket===generation.current){if(isRevisionConflictError(error))liveSource.current={state:liveSource.current.state,revision:readLineLiveRevision()};unsaved.restore();const message=error instanceof Error?error.message:'条目未保存，请重试';setFailure(message);workspace.dismissError?.(message);}}
   finally{if(live.current&&ticket===generation.current){lock.current=false;setBusy(false);}}
  };
  return <><Dialog open={!!line} onClose={requestClose} title={uiText("编辑订单条目")} description={line?`${order.code} · ${line.style} · ${line.name}`:undefined} preserveDescription footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={disabled} loading={busy} data-ai-guide="order-detail.line-dialog.save" data-ai-guide-label={uiText("保存条目")} onClick={()=>void save()}>{uiText("保存条目")}</Button></>}>
@@ -336,15 +343,21 @@ export function OrderDetailPage() {
   const density = useDevice('density');
   const { go, route } = useNav(), toast = useToast();
   const workspace=useMistWorkspace(),{ state, loading, error, run, refresh, saving, pending, pendingCreate, recover } = workspace;
-  const readLiveRevision = () => validRevision(workspace.getLiveRevision?.()) ?? validRevision(workspace.workspace?.revision);
+  const readLiveRevision = () => {
+    const g = validRevision(workspace.getLiveRevision?.());
+    const p = validRevision(workspace.workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
   usePendingRecoveryClaim(!!pending);
   const session = useOptionalMistSession(),members=workspaceMembers(workspace.workspace,state,session?.user);
-  const canWriteOrders=!!session?.hasPermission('orders:write');
+  const order = state?.orders.find(item => item.id === route.id);
+  const orderWritable = !state || !order || isOrderWritableInScope(order, state, workspace.workspace?.access, session?.user?.id || '');
+  const canWriteOrders=!!session?.hasPermission('orders:write') && orderWritable;
   const canChangeOwner=!!session?.localMode||!!session?.hasPermission('relations:admin');
   const canViewProfit=!!session?.hasPermission('sensitive:profit');
   const canReadQuoteCost=!!session?.hasPermission('pricing:read')||!!session?.hasPermission('reports:admin')||!!session?.hasPermission('quotations:approve')||!!session?.hasPermission('sensitive:cost');
   const canReadFabricCost=!!session?.hasPermission('sensitive:cost')||!!session?.hasPermission('pricing:admin');
-  const canReadSuppliers=!!session?.hasPermission('suppliers:read');
+  const canReadSuppliers=!session||session.hasPermission('suppliers:read');
   const canOpenView=(view:View)=>!!session?.canAccessView?.(view);
   const canReadShipping=canOpenView('shipments' as View);
   const canReadDocumentCenter=canOpenView('document-center' as View);
@@ -361,7 +374,6 @@ export function OrderDetailPage() {
   const scope=`${workspace.workspace?.id||''}:${session?.sessionKey||''}:${session?.user?.id||''}:${route.id||''}`,activeScope=React.useRef(scope);activeScope.current=scope;
   const alive=React.useRef(true);React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
   const operation=React.useRef(false);
-  const order = state?.orders.find(item => item.id === route.id);
   const teams = useTeamOrigins('order', route.id ?? '');
   const lines = (state?.orderLines ?? []).filter(line => line.orderId === order?.id);
   const governance=(order as (MistOrder&{governance?:OrderGovernanceFields})|undefined)?.governance;
@@ -419,7 +431,7 @@ export function OrderDetailPage() {
       setFailure('');
     });
   };
-  const canIssueDomesticInvoice = !!order && isDomesticOrder(order) && approved && !locked && !!session?.hasPermission('invoices:write');
+  const canIssueDomesticInvoice = !!order && orderWritable && isDomesticOrder(order) && approved && !locked && !!session?.hasPermission('invoices:write');
   const [contractBusy, setContractBusy] = React.useState(false);
   const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
   const childGuardsRef = React.useRef<PageNavigationGuard[]>([]);
@@ -577,7 +589,7 @@ export function OrderDetailPage() {
         return <Meter segments={[{ value: shippedPct, tone: 'ok' as const }, { value: Math.max(0, receivedPct - shippedPct) }]} caption={ui`已收货 ${receivedPct}% · 已出运 ${shippedPct}%`} />;
       }
       const observedJobs=state?productions.filter(job=>job.lineId===line.id&&productionObservation(state,job.id)):[];
-      if(state&&order&&observedJobs.length){const inspection=lineStages(state,order,line).find(stage=>stage.key==='inspection');return <>{observedJobs.map(job=>{const observed=productionObservation(state,job.id)!,completed=fulfillmentProductionFact(state,job.id)?.completion;return <div key={job.id}>{observedJobs.length>1?job.factory+' · ':''}{uiText(completed?'已完工':observed.percent===null?'进度待核':`工厂进度 ${observed.percent}%`)}</div>;})}<span className="mist-cell-sub"><Pill tone={inspection?.state==='blocked'?'bad':inspection?.state==='done'?'ok':'neutral'}>{uiText(inspection?.caption||'待检验')}</Pill></span></>;}
+      if(state&&order&&observedJobs.length){const inspection=lineStages(state,order,line).find(stage=>stage.key==='inspection');return <>{observedJobs.map(job=>{const observed=productionObservation(state,job.id)!,completed=fulfillmentProductionFact(state,job.id)?.completion;return <div key={job.id}>{observedJobs.length>1?(canReadSuppliers?job.factory:uiText('已隐藏'))+' · ':''}{uiText(completed?'已完工':observed.percent===null?'进度待核':`工厂进度 ${observed.percent}%`)}</div>;})}<span className="mist-cell-sub"><Pill tone={inspection?.state==='blocked'?'bad':inspection?.state==='done'?'ok':'neutral'}>{uiText(inspection?.caption||'待检验')}</Pill></span></>;}
       const progress=lineProgress(line);return <Meter segments={[{ value: progress.qc, tone: 'ok' as const }, { value: Math.max(0, progress.made - progress.qc) }]} caption={ui`${progress.made}% · 已 QC ${progress.qc}%`} />;
     } },
     { key: 's', header: '小计', width: '90px', align: 'right' as const, render: (line: MistOrderLine) => <b className="mist-cell-strong mist-num">{amountLabel(internal&&!line.price?null:lineAmounts.get(line.id))}</b> },
@@ -656,7 +668,7 @@ export function OrderDetailPage() {
   return <PageNavigationGuardContext.Provider value={registerChildGuard}><MistPage><div data-order-detail="">
     <BackLink onClick={detailBack} onTopbarBack={detailBack}>{backLabel}</BackLink>
     <PageHeader description={<>{[customerName, (order.season || '').trim(), lineCountLabel, ownerName ? ui`负责人 ${ownerName}` : ''].filter(Boolean).join(' · ')}{isDomesticOrder(order) ? <>{' · '}<Pill tone="accent">{uiText('纯内销')}</Pill></> : null}{teams.length ? <span className="mist-team-origin" data-team-origin>{' '}{ui`· 所在小组 ${teams.join(isEn ? ', ' : '、')}`}</span> : null}</>} preserveDescription eyebrow={uiText("订单履约 · 订单")} title={order.code} preserveTitle
-      actions={<>{canReadReports&&<Button onClick={()=>go('reports',order.id,{section:'actual'})}>{uiText('成本与利润')}</Button>}{canReadPricing&&<Button onClick={()=>go('pricing',undefined,{section:'snapshots',customerId:order.customerId})}>{uiText('定价记录')}</Button>}{canReadClaims&&order.replacementSource&&state?.platform.claims.some(c=>c.id===order.replacementSource!.claimId)&&<Button onClick={()=>go('claims',order.replacementSource!.claimId)}>{uiText('售后来源')}</Button>}{canWriteOrders&&<Button icon={Pencil} disabled={busy||approvalPending} title={approvalPending?uiText('审批中暂不可编辑'):undefined} data-ai-guide="order-detail.edit" data-ai-guide-label={uiText("编辑")} data-ai-sensitive="false" onClick={() => { editSource.current=orderContractSource(order,lines); const nextEdit={ season: governance?.changeDraft?.orderPatch.season??order.season, due: governance?.changeDraft?.orderPatch.due??order.due, orderDate: governance?.changeDraft?.orderPatch.orderDate??order.orderDate??'', ownerId: order.ownerId,reason:governance?.changeDraft?.reason||'' }; setEdit(nextEdit); setEditInitialSnapshot(stableJson(nextEdit)); editUnsaved.restore(); setEditOpen(true); setFailure(''); }}>{uiText("编辑")}</Button>}{!internal&&!isDomesticOrder(order)&&<Button icon={FileText} data-ai-guide="order-detail.docs" data-ai-guide-label={uiText("客户单据")} data-ai-sensitive="false" onClick={() => { documentRevisionRef.current = renderRevision; setFailure(''); setDocumentOpen(true); }}>{uiText("客户单据")}</Button>}{isDomesticOrder(order)&&approved&&!locked&&session?.hasPermission('invoices:write')&&<Button icon={Wallet} disabled={busy} data-ai-guide="order-detail.docs" data-ai-guide-label={uiText("开具国内发票")} data-ai-sensitive="false" onClick={() => { domesticInvoiceRevisionRef.current = renderRevision; setDomesticInvoiceOpen(true); }}>{uiText("开具国内发票")}</Button>}{canWriteOrders&&<Button disabled={busy||approvalPending} title={approvalPending?uiText('审批中暂不可修改'):undefined} data-ai-guide="order-detail.contract" data-ai-guide-label={uiText("合同与审批资料")} data-ai-sensitive="false" onClick={()=>setContractOpen(true)}>{uiText("合同与审批资料")}</Button>}{!canWriteOrders||locked?null:!approved||governance?.changeDraft?<Button variant="primary" disabled={busy||approvalPending||governance?.changeDraft?.status==='rejected'||!!initialSubmitCustomerBlocked} title={approvalPending?uiText('审批处理中'):governance?.changeDraft?.status==='rejected'?uiText('变更已退回，请修改后重新提交'):initialSubmitCustomerBlocked?uiText(initialSubmitCustomerBlocked):undefined} data-ai-guide="order-detail.approval" data-ai-guide-label={uiText(approvalPending?'待审批':governance?.changeDraft?'提交变更审批':'提交主单审批')} data-ai-sensitive={governance?.changeDraft?'true':'false'} onClick={()=>{if(!governance?.changeDraft&&governance?.status!=='approved'){setContractSubmit(true);setContractOpen(true);return;}void act({type:'order.governance.submit',payload:{orderId:order.id}},()=>toast(governance?.changeDraft?'已提交订单变更审批':'已提交订单主单审批'),revisionOptions(renderRevision));}}>{uiText(approvalPending?'待审批':governance?.changeDraft?'提交变更审批':'提交主单审批')}</Button>:null}{!internal&&(approved||order.handoffAt)&&canReadShipping&&<Button variant={readyToShip?'primary':'secondary'} icon={Ship} data-ai-guide="order-detail.shipment" data-ai-guide-label={uiText(allDeparted?(isDomesticOrder(order)?'查看发货':'查看出运'):(isDomesticOrder(order)?'国内发货':'出运准备'))} onClick={()=>go('shipments',undefined,{section:'order:'+order.id,customerId:order.customerId})}>{uiText(allDeparted?(isDomesticOrder(order)?'查看发货':'查看出运'):(isDomesticOrder(order)?'国内发货':'出运准备'))}</Button>}{state&&canWriteOrders&&<OrderSplitMerge state={state} order={order as MistOrder&{governance?:OrderGovernanceFields}} busy={busy} run={run} go={go}/>}{state&&canWriteOrders&&<OrderTerminationButton state={state} order={order as MistOrder&{governance?:OrderGovernanceFields}} busy={busy} run={run} go={go}/>}</>} />
+      actions={<>{canReadReports&&<Button onClick={()=>go('reports',order.id,{section:'actual'})}>{uiText('成本与利润')}</Button>}{canReadPricing&&<Button onClick={()=>go('pricing',undefined,{section:'snapshots',customerId:order.customerId})}>{uiText('定价记录')}</Button>}{canReadClaims&&order.replacementSource&&state?.platform.claims.some(c=>c.id===order.replacementSource!.claimId)&&<Button onClick={()=>go('claims',order.replacementSource!.claimId)}>{uiText('售后来源')}</Button>}{canWriteOrders&&<Button icon={Pencil} disabled={busy||approvalPending} title={approvalPending?uiText('审批中暂不可编辑'):undefined} data-ai-guide="order-detail.edit" data-ai-guide-label={uiText("编辑")} data-ai-sensitive="false" onClick={() => { editSource.current=orderContractSource(order,lines); const nextEdit={ season: governance?.changeDraft?.orderPatch.season??order.season, due: governance?.changeDraft?.orderPatch.due??order.due, orderDate: governance?.changeDraft?.orderPatch.orderDate??order.orderDate??'', ownerId: order.ownerId,reason:governance?.changeDraft?.reason||'' }; setEdit(nextEdit); setEditInitialSnapshot(stableJson(nextEdit)); editUnsaved.restore(); setEditOpen(true); setFailure(''); }}>{uiText("编辑")}</Button>}{!internal&&!isDomesticOrder(order)&&<Button icon={FileText} data-ai-guide="order-detail.docs" data-ai-guide-label={uiText("客户单据")} data-ai-sensitive="false" onClick={() => { documentRevisionRef.current = renderRevision; setFailure(''); setDocumentOpen(true); }}>{uiText("客户单据")}</Button>}{canIssueDomesticInvoice&&<Button icon={Wallet} disabled={busy} data-ai-guide="order-detail.docs" data-ai-guide-label={uiText("开具国内发票")} data-ai-sensitive="false" onClick={() => { domesticInvoiceRevisionRef.current = renderRevision; setDomesticInvoiceOpen(true); }}>{uiText("开具国内发票")}</Button>}{canWriteOrders&&<Button disabled={busy||approvalPending} title={approvalPending?uiText('审批中暂不可修改'):undefined} data-ai-guide="order-detail.contract" data-ai-guide-label={uiText("合同与审批资料")} data-ai-sensitive="false" onClick={()=>setContractOpen(true)}>{uiText("合同与审批资料")}</Button>}{!canWriteOrders||locked?null:!approved||governance?.changeDraft?<Button variant="primary" disabled={busy||approvalPending||governance?.changeDraft?.status==='rejected'||!!initialSubmitCustomerBlocked} title={approvalPending?uiText('审批处理中'):governance?.changeDraft?.status==='rejected'?uiText('变更已退回，请修改后重新提交'):initialSubmitCustomerBlocked?uiText(initialSubmitCustomerBlocked):undefined} data-ai-guide="order-detail.approval" data-ai-guide-label={uiText(approvalPending?'待审批':governance?.changeDraft?'提交变更审批':'提交主单审批')} data-ai-sensitive={governance?.changeDraft?'true':'false'} onClick={()=>{if(!governance?.changeDraft&&governance?.status!=='approved'){setContractSubmit(true);setContractOpen(true);return;}void act({type:'order.governance.submit',payload:{orderId:order.id}},()=>toast(governance?.changeDraft?'已提交订单变更审批':'已提交订单主单审批'),revisionOptions(renderRevision));}}>{uiText(approvalPending?'待审批':governance?.changeDraft?'提交变更审批':'提交主单审批')}</Button>:null}{!internal&&(approved||order.handoffAt)&&canReadShipping&&<Button variant={readyToShip?'primary':'secondary'} icon={Ship} data-ai-guide="order-detail.shipment" data-ai-guide-label={uiText(allDeparted?(isDomesticOrder(order)?'查看发货':'查看出运'):(isDomesticOrder(order)?'国内发货':'出运准备'))} onClick={()=>go('shipments',undefined,{section:'order:'+order.id,customerId:order.customerId})}>{uiText(allDeparted?(isDomesticOrder(order)?'查看发货':'查看出运'):(isDomesticOrder(order)?'国内发货':'出运准备'))}</Button>}{state&&canWriteOrders&&<OrderSplitMerge state={state} order={order as MistOrder&{governance?:OrderGovernanceFields}} busy={busy} run={run} go={go}/>}{state&&canWriteOrders&&<OrderTerminationButton state={state} order={order as MistOrder&{governance?:OrderGovernanceFields}} busy={busy} run={run} go={go}/>}</>} />
     <OrderTerminationBanner order={order as MistOrder&{governance?:OrderGovernanceFields}}/>
     <InlineReviewBar entityId={order.id} kinds={['order']} />
     {order.handoffAt && logisticsHandoff && <RecordDisclosure key={order.id+':handoff'} title="后勤交接记录"><KeyValue items={[{label:'经办人',value:logisticsHandoff.actor},{label:'时间',value:formatOrderDateTime(logisticsHandoff.at)}]} />{logisticsHandoff.text.replace(/^交接后勤[:：]?/,'').trim() && <p>{logisticsHandoff.text.replace(/^交接后勤[:：]?/,'').trim()}</p>}</RecordDisclosure>}
@@ -926,7 +938,7 @@ export function OrderDetailPage() {
         {canReadProcurement&&<><CardHeader title={uiText("采购")} /><Button block disabled={busy||locked} title={locked?uiText('订单已锁定，不可发起采购'):undefined} onClick={()=>go('procurement',undefined,{orderLineId:selectedLine.id,section:'order:'+order.id,customerId:order.customerId})}>{uiText(approved&&!locked?"发起采购合同":"准备采购草稿")}</Button>
         {!approved&&!locked&&<Banner variant="notice" tone="warn" title={uiText("仅可准备采购草稿")}>{uiText("主单批准前不能提交采购承诺、发出合同或进入生产。")}</Banner>}
         {purchases.filter(purchase=>purchase.lineId===selectedLine.id).map(purchase=><Button key={purchase.id} block onClick={()=>go('procurement',purchase.id,{orderLineId:selectedLine.id,section:'order:'+order.id,customerId:order.customerId})}>{uiText(['draft','rejected'].includes(purchase.state)?'查看采购草稿':'查看采购承诺')} {purchase.code}</Button>)}</>}
-        {(canReadProduction||canReadSamples||canReadShipping)&&<><CardHeader title={uiText("生产与出运")} />{!internal&&state&&!productions.some(item=>item.lineId===selectedLine.id)&&!isDirectFabricLine(state,order,selectedLine)&&<span className="mist-note">{uiText("批准加工/成品采购合同后自动生成生产分支")}</span>}{productions.filter(item => item.lineId === selectedLine.id).map(item => <React.Fragment key={item.id}>{canReadProduction&&<Button block onClick={() => go('production-board', undefined, { productionId: item.id, orderLineId: selectedLine.id })}>{item.code} · {item.factory} · {uiText(fulfillmentProductionFact(state,item.id)?.completion ? '已完工' : productionProgressText(state,item))}</Button>}{canReadSamples&&<Button block variant="quiet" onClick={() => go('samples', undefined, { productionId: item.id, customerId: order.customerId })}>{uiText(order.type === 'fabric' ? '先锋样 / 匹头样 / 船样' : '产前样 / 船样')}</Button>}</React.Fragment>)}{!internal&&!isDomesticOrder(order)&&approved&&!locked&&!isLineClosed(selectedLine)&&canReadShipping&&(()=>{const lineProds=productions.filter(item=>item.lineId===selectedLine.id);return <Button block variant="quiet" icon={CalendarClock} onClick={()=>go('shipments',undefined,{section:'plans',customerId:order.customerId,orderLineId:selectedLine.id,...(lineProds.length===1?{productionId:lineProds[0].id}:{})})}>{uiText("排入出运计划")}</Button>;})()}{canReadShipping&&shipments.filter(shipment=>shipment.lines.some(line=>line.lineId===selectedLine.id)).map(shipment=><Button key={shipment.id} block onClick={()=>go('shipments',shipment.id)}>{uiText("出运 ")}{shipment.code}</Button>)}</>}</div>;
+        {(canReadProduction||canReadSamples||canReadShipping)&&<><CardHeader title={uiText("生产与出运")} />{!internal&&state&&!productions.some(item=>item.lineId===selectedLine.id)&&!isDirectFabricLine(state,order,selectedLine)&&<span className="mist-note">{uiText("批准加工/成品采购合同后自动生成生产分支")}</span>}{productions.filter(item => item.lineId === selectedLine.id).map(item => <React.Fragment key={item.id}>{canReadProduction&&<Button block onClick={() => go('production-board', undefined, { productionId: item.id, orderLineId: selectedLine.id })}>{item.code} · {canReadSuppliers ? item.factory : uiText('已隐藏')} · {uiText(fulfillmentProductionFact(state,item.id)?.completion ? '已完工' : productionProgressText(state,item))}</Button>}{canReadSamples&&<Button block variant="quiet" onClick={() => go('samples', undefined, { productionId: item.id, customerId: order.customerId })}>{uiText(order.type === 'fabric' ? '先锋样 / 匹头样 / 船样' : '产前样 / 船样')}</Button>}</React.Fragment>)}{!internal&&!isDomesticOrder(order)&&approved&&!locked&&!isLineClosed(selectedLine)&&canReadShipping&&(()=>{const lineProds=productions.filter(item=>item.lineId===selectedLine.id);return <Button block variant="quiet" icon={CalendarClock} onClick={()=>go('shipments',undefined,{section:'plans',customerId:order.customerId,orderLineId:selectedLine.id,...(lineProds.length===1?{productionId:lineProds[0].id}:{})})}>{uiText("排入出运计划")}</Button>;})()}{canReadShipping&&shipments.filter(shipment=>shipment.lines.some(line=>line.lineId===selectedLine.id)).map(shipment=><Button key={shipment.id} block onClick={()=>go('shipments',shipment.id)}>{uiText("出运 ")}{shipment.code}</Button>)}</>}</div>;
       })()}
     </Drawer>
     {/* ord35：放弃变更草稿前确认，列出将丢弃的变更。 */}

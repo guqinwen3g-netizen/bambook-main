@@ -64,8 +64,8 @@ type GeneratedDocument = FulfillmentDocument & { sealUseId?: string };
 const fail = (message: string, code = 'PRECONDITION', status?: number): never => { throw new MistCommandError(code, message, status); };
 const text = (value: unknown, label: string, max: number) => typeof value === 'string' && value.trim() && value.trim().length <= max ? value.trim() : fail(`${label}未填写或超过 ${max} 字`, 'VALIDATION');
 
-export const sealsOf = (root: MistState): MistSeal[] => (root.seals ??= []);
-export const sealUsesOf = (root: MistState): MistSealUse[] => (root.sealUses ??= []);
+export const sealsOf = (root: MistState): MistSeal[] => Array.isArray(root.seals) ? root.seals : [];
+export const sealUsesOf = (root: MistState): MistSealUse[] => Array.isArray(root.sealUses) ? root.sealUses : [];
 /** 被任一印章（含已停用）引用的图片文件。 */
 export const sealFileIds = (root: Pick<MistState, 'seals'>): Set<string> => new Set((root.seals || []).map(seal => seal.fileId).filter((id): id is string => !!id));
 
@@ -113,7 +113,7 @@ export function applySealCommand(root: MistState, command: SealCommand, ctx: Mis
     }
     if (seals.length >= 200) fail('印章台账已达上限（最多 200 枚），请联系管理员处理', 'LIMIT_EXCEEDED');
     const seal: MistSeal = { id: ctx.id(), name, kind: p.kind as MistSealKind, fileId, userIds, status: 'active', createdAt: ctx.now, createdBy: ctx.actorName, updatedAt: ctx.now };
-    seals.push(seal);
+    (root.seals ??= []).push(seal);
     event(root, ctx, seal.id, `启用印章「${name}」· 用印人 ${users.map(u => u.name).join('、')}`);
     return { id: seal.id };
   }
@@ -219,7 +219,7 @@ export function applySealedCommand<R extends Record<string, unknown>>(root: Mist
     Object.assign(use, { documentKind: record!.orderKind, documentId: record!.id, documentNumber: record!.number, fileId: record!.fileId });
     event(state, ctx, order!.id, `加盖「${plan.seal.name}」生成 ${record!.number} · ${plan.reason}`, 'order');
   }
-  sealUsesOf(state).push(use);
+  (state.sealUses ??= []).push(use);
   return { state, result: { ...out.result, sealUseId: use.id } };
 }
 

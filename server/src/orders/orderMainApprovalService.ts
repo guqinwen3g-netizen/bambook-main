@@ -99,11 +99,20 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         const value = Number(row.payload?.round);
         return Number.isSafeInteger(value) && value > max ? value : max;
       }, 0) + 1;
+      const submitCompanyId = orderApprovalCompanyScope(submitActor?.companyId ?? trustedActor?.companyId);
       const approval = await tx.approvalRequest.create({ data: {
         id: `OAP_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`, requesterId, reviewerId: null,
         actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId, status: 'pending', risk: 'high',
         eligibleReviewerIds,
-        payload: { schemaVersion: 1, round, businessLine, contentFingerprint, contentFingerprintAlgorithm: 'canonical_v1', snapshot },
+        payload: {
+          schemaVersion: 1,
+          round,
+          businessLine,
+          contentFingerprint,
+          contentFingerprintAlgorithm: 'canonical_v1',
+          snapshot,
+          ...(submitCompanyId ? { _scopeCompanyId: submitCompanyId } : {}),
+        },
         reviewerResolverRoute: 'ORDER_BUSINESS_DOMAIN_PARALLEL', departmentSnapshotId: null,
       } });
       return approval;
@@ -335,11 +344,23 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
     const reason = typeof input.reason === 'string' ? input.reason.trim() : '';
     if (!reason || reason.length > 4000 || typeof input.requestKey !== 'string' || !input.requestKey.trim() || input.requestKey.length > 128
       || !/^[a-f0-9]{64}$/.test(input.reviewContentVersion)) throw new OrderMainApprovalError('VALIDATION_FAILED', 400, '撤回须填写原因、稳定请求键和准确审批版本。');
-    const commandHash = orderMainSnapshotFingerprint({ operation: 'withdraw_order_main_approval', approvalId: input.approvalId,
-      actorId: input.actor.userId, requestKey: input.requestKey, reviewContentVersion: input.reviewContentVersion, reason });
     try { return await prisma.$transaction(async (tx: any) => {
       let actor = await currentOrderLineWriteActor(tx, input.actor, 'update');
       if (!hasScope({ ...actor, roles: [] }, 'orders:write')) throw new OrderMainApprovalError('FORBIDDEN', 403, '当前账号没有订单写权限。');
+      const withdrawCompanyId = orderApprovalCompanyScope(actor?.companyId ?? input.actor.companyId);
+      const commandHash = orderMainSnapshotFingerprint({
+        operation: 'withdraw_order_main_approval',
+        approvalId: input.approvalId,
+        actorId: input.actor.userId,
+        requestKey: input.requestKey,
+        reviewContentVersion: input.reviewContentVersion,
+        reason,
+        ...(withdrawCompanyId ? { companyId: withdrawCompanyId } : {}),
+      });
+      if (typeof tx.$executeRaw === 'function') {
+        const lockKey = `order-main-withdraw:${withdrawCompanyId ?? ''}:${actor.userId}:${input.requestKey}`;
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+      }
       const candidate = await tx.approvalRequest.findUnique({ where: { id: input.approvalId } });
       if (!candidate?.targetId || candidate.actionType !== ORDER_MAIN_APPROVAL_ACTION || candidate.targetType !== 'Order')
         throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
@@ -355,8 +376,14 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       if (!order || !approval || approval.targetId !== order.id) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       if (approval.requesterId !== actor.userId && !(await resolveEligibleReviewerIds(tx, orderApprovalBusinessLine(order), actor?.companyId ?? input.actor.companyId)).includes(actor.userId))
         throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '只有原提交人或当前同域审批负责人可撤回。');
-      const original = await tx.auditLog.findFirst({ where: { actorId: actor.userId, action: 'withdraw_order_main_approval',
-        detail: { path: ['after', 'requestKey'], equals: input.requestKey } } });
+      const original = await tx.auditLog.findFirst({
+        where: {
+          actorId: actor.userId,
+          action: 'withdraw_order_main_approval',
+          ...(withdrawCompanyId ? { companyId: withdrawCompanyId } : {}),
+          detail: { path: ['after', 'requestKey'], equals: input.requestKey },
+        },
+      });
       if (original) {
         if (original.targetId !== approval.id || original.detail?.after?.commandHash !== commandHash)
           throw new OrderMainApprovalError('ORDER_APPROVAL_CONFLICT', 409, '该请求键已经用于不同的撤回内容。');

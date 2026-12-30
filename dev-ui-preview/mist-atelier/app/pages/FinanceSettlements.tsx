@@ -40,9 +40,9 @@ function receiptQcStatus(state: MistState | null, receiptId: string): { label: s
   return { label: '待来料检验', tone: 'warn' };
 }
 
-export function settlementColumns(): Column<SettlementView>[] {
+export function settlementColumns(canReadSuppliers = true): Column<SettlementView>[] {
   return [
-    { key: 'code', header: '结算 / 合同', width: 'minmax(170px,1.4fr)', render: r => <ObjectCell name={<Mono preserve>{r.code}</Mono>} meta={`${r.purchaseCode} · ${r.supplier}${r.final ? ` · ${uiText('最终结算')}` : ''}`} /> },
+    { key: 'code', header: '结算 / 合同', width: 'minmax(170px,1.4fr)', render: r => <ObjectCell name={<Mono preserve>{r.code}</Mono>} meta={`${r.purchaseCode} · ${canReadSuppliers ? r.supplier : uiText('已隐藏')}${r.final ? ` · ${uiText('最终结算')}` : ''}`} /> },
     { key: 'qty', header: '实收结算', width: '120px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num">{fmtQty(r.quantity, r.unit)}</span> },
     { key: 'amount', header: '结算金额', width: '140px', align: 'right', render: r => <span className="mist-num">{money(r.amount, r.currency)}</span> },
     { key: 'pre', header: '预付抵扣', width: '140px', align: 'right', hideOnMobile: true, render: r => r.dataError ? <span className="mist-note">—</span> : r.state === 'confirmed' ? <span className="mist-num">{money(r.confirmation?.prepaymentApplied || 0, r.currency)}</span> : r.state === 'pending' && r.suggested > 0 ? <span className="mist-note">{uiText("建议 ")}{money(r.suggested, r.currency)}</span> : '—' },
@@ -83,8 +83,8 @@ function SettlementContractContext({ state, purchaseId, compact = false }: { sta
   </div>;
 }
 
-export function SettlementDetail({ settlement: st, state, me, busy, canSettle, canConfirm, canBill, onConfirm, onReason, onResubmit, onBill, onLinkBill, onPurchase, children }: {
-  settlement: SettlementView; state: MistState; me: string; busy: boolean; canSettle: boolean; canConfirm: boolean; canBill: boolean;
+export function SettlementDetail({ settlement: st, state, me, busy, canSettle, canConfirm, canBill, canReadSuppliers = true, onConfirm, onReason, onResubmit, onBill, onLinkBill, onPurchase, children }: {
+  settlement: SettlementView; state: MistState; me: string; busy: boolean; canSettle: boolean; canConfirm: boolean; canBill: boolean; canReadSuppliers?: boolean;
   onConfirm: () => void; onReason: (kind: 'return-settlement' | 'cancel-settlement' | 'reverse-settlement') => void; onResubmit?: () => void; onBill: () => void; onLinkBill: (id:string) => void; onPurchase?: () => void; children?: React.ReactNode;
 }) {
   const moved = st.final && st.state === 'confirmed' && prepaymentMoves(state).some(m => !m.reversed && m.purchaseId === st.purchaseId);
@@ -102,7 +102,7 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={SETTLEMENT_STATE[st.state].tone}>{uiText(SETTLEMENT_STATE[st.state].label)}</Pill>{st.dataError && <Pill tone="bad">{uiText('数据待核对')}</Pill>}{st.final && <Pill tone="accent">{uiText("最终结算")}</Pill>}<span className="mist-note">{st.submittedBy}{uiText(" · 提交于 ")}{fmtDay(st.submittedAt)}</span></div>
     {st.dataError && <Banner variant="status" tone="bad" title={uiText('数据待核对')} preserveText>{uiText(st.dataError)}</Banner>}
     <Facts items={[
-      { label: '来源合同', value: <Mono preserve>{st.purchaseCode}</Mono> }, { label: '供应商', value: st.supplier },
+      { label: '来源合同', value: <Mono preserve>{st.purchaseCode}</Mono> }, { label: '供应商', value: canReadSuppliers ? st.supplier : uiText('已隐藏') },
       { label: '实收结算数量', value: `${fmtQty(st.quantity, st.unit)} × ${priceMasked ? uiText('已隐藏') : unitPrice(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) },
       ...(st.dataError
         ? [{ label: '确认折让', value: '—' }, { label: '扣后结算', value: '—' }]
@@ -169,8 +169,8 @@ export function FieldGroup({ label, required, hint, children }: { label: string;
   return <div className="mist-field" role="group" aria-label={uiText(label)}><span className="mist-field-label">{uiText(label)}{required && <em>*</em>}</span>{uiText(children)}{hint && <span className="mist-field-hint">{uiText(hint)}</span>}</div>;
 }
 
-export function SettlementSubmitDialog({ open, state, initialPurchaseId, initialSettlement, busy, inFlight, canSettle, failure, failureIsServer, onClose, execute, onDone }: {
-  open: boolean; state: MistState | null; initialPurchaseId?: string; initialSettlement?: Pick<SettlementView, 'purchaseId' | 'receiptIds' | 'final' | 'disputes' | 'note'> | null; busy: boolean; inFlight?: boolean; canSettle: boolean; failure: string; failureIsServer?: boolean; onClose: () => void;
+export function SettlementSubmitDialog({ open, state, initialPurchaseId, initialSettlement, busy, inFlight, canSettle, canReadSuppliers = true, isPurchaseWritable, failure, failureIsServer, onClose, execute, onDone }: {
+  open: boolean; state: MistState | null; initialPurchaseId?: string; initialSettlement?: Pick<SettlementView, 'purchaseId' | 'receiptIds' | 'final' | 'disputes' | 'note'> | null; busy: boolean; inFlight?: boolean; canSettle: boolean; canReadSuppliers?: boolean; isPurchaseWritable?: (purchaseId?: string) => boolean; failure: string; failureIsServer?: boolean; onClose: () => void;
   execute: (command: PayablesCommand, done: (result: Record<string, unknown>) => void, local?: string) => void; onDone: (id: string) => void;
 }) {
   const [draft, setDraft] = React.useState<SubmitDraft>({ purchaseId: '', receipts: {}, final: false, disputes: [], note: '' }), [local, setLocal] = React.useState('');
@@ -217,7 +217,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
   }, [open, lockedPurchaseId, initialSettlement, disputeKeys.reset]);
   const closeBusy = inFlight ?? busy;
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
-  const purchases = (state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (!lockedPurchaseId || p.id === lockedPurchaseId));
+  const purchases = (state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (!lockedPurchaseId || p.id === lockedPurchaseId) && (!isPurchaseWritable || isPurchaseWritable(p.id)));
   const unavailable = !!lockedPurchaseId && !purchases.some(purchase => purchase.id === lockedPurchaseId);
   const po = purchases.find(p => p.id === draft.purchaseId);
   const rows = state && po ? settlementReceipts(state, po.id) : [];
@@ -259,7 +259,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
       {unavailable && <Banner tone="bad" title={uiText('来源合同已不可用')} />}
       {blocked && <Banner tone="neutral" title={uiText(blocked)} preserveTitle />}
 
-      <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={busy || !!lockedPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${p.supplier}`, preserveLabel: true }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: defaultReceiptsFor(state, e.target.value) })} /></Field>
+      <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={busy || !!lockedPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${canReadSuppliers ? p.supplier : uiText('已隐藏')}`, preserveLabel: true }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: defaultReceiptsFor(state, e.target.value) })} /></Field>
       {po && <Facts items={[{label:'合同数量',value:fmtQty(po.quantity,po.unit)},{label:'合同单价',value:po.priceMasked?uiText('已隐藏'):unitPrice(po.price,po.currency)},{label:'合同金额',value:po.priceMasked?uiText('已隐藏'):contractMinor===null?'—':money(contractMinor/100,po.currency)}]}/>}
       {po && <FieldGroup label={uiText("实际收货记录")} required>
         <div className="mist-col" data-ai-guide="settlement.submit-dialog.receipts" data-ai-guide-label={uiText("实际收货记录")}>

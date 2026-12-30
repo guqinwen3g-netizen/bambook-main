@@ -103,7 +103,17 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
       // Re-read identity, role tree and personal grants. Keep credential ceilings.
       const user = await loadUserWithRoles(prisma, inputActor.userId);
       if (!user || user.status !== 'active' || user.deletedAt != null) throw new ClaimVisibilityError('ACCOUNT_DISABLED', '当前账号不可用');
-      const actor = await buildLoadedAuthTokenPayload(prisma, user, inputActor.companyId);
+      const normCompanyId = inputActor.companyId === undefined
+        ? undefined
+        : typeof inputActor.companyId === 'string'
+          ? (inputActor.companyId.trim() || null)
+          : inputActor.companyId;
+      const matchingPlatformCompany = normCompanyId && inputActor.platformCompany?.companyId === normCompanyId
+        ? inputActor.platformCompany
+        : undefined;
+      const actor = matchingPlatformCompany
+        ? await buildLoadedAuthTokenPayload(prisma, user, normCompanyId, matchingPlatformCompany)
+        : await buildLoadedAuthTokenPayload(prisma, user, normCompanyId);
       if (inputActor.permissionCeiling !== undefined) actor.permissionCeiling = [...inputActor.permissionCeiling];
       // The existing general resolver has compatibility fallbacks on team-query
       // faults. Observe that exact delegated query instead of inventing a role map.

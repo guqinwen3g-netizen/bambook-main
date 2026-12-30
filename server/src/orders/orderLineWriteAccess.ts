@@ -58,6 +58,9 @@ export async function freshOrderLineScope(tx: any, actor: TokenPayload): Promise
   }
 }
 
+const normalizeOptCompanyId = (v?: string | null): string | null | undefined =>
+  v === undefined ? undefined : typeof v === 'string' ? (v.trim() || null) : v;
+
 export async function currentOrderLineWriteActor(tx: any, prior: TokenPayload | null | undefined, action: OrderLineWriteAction): Promise<TokenPayload> {
   requireOrderLineWriteIdentity(prior);
   let current: TokenPayload;
@@ -66,12 +69,18 @@ export async function currentOrderLineWriteActor(tx: any, prior: TokenPayload | 
     if (!user || user.status !== 'active' || user.deletedAt != null) {
       throw new OrderLineWriteError('ACCOUNT_DISABLED', '账号已失效，请重新登录。');
     }
-    const contextCompanyId = currentCompanyId();
-    if (contextCompanyId !== undefined && prior!.companyId !== undefined && contextCompanyId !== prior!.companyId) {
+    const contextCompanyId = normalizeOptCompanyId(currentCompanyId());
+    const priorCompanyId = normalizeOptCompanyId(prior!.companyId);
+    if (contextCompanyId !== undefined && priorCompanyId !== undefined && contextCompanyId !== priorCompanyId) {
       throw new OrderLineWriteError('FORBIDDEN', '当前会话与订单操作公司上下文不一致。');
     }
-    const companyId = contextCompanyId !== undefined ? contextCompanyId : prior!.companyId;
-    current = await buildLoadedAuthTokenPayload(tx, user, companyId);
+    const companyId = contextCompanyId !== undefined ? contextCompanyId : priorCompanyId;
+    const matchingPlatformCompany = companyId && prior!.platformCompany?.companyId === companyId
+      ? prior!.platformCompany
+      : undefined;
+    current = matchingPlatformCompany
+      ? await buildLoadedAuthTokenPayload(tx, user, companyId, matchingPlatformCompany)
+      : await buildLoadedAuthTokenPayload(tx, user, companyId);
     if (prior!.permissionCeiling !== undefined) current.permissionCeiling = [...prior!.permissionCeiling];
   } catch (error) {
     if (error instanceof OrderLineWriteError) throw error;

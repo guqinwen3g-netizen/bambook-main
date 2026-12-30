@@ -27,6 +27,7 @@ import { COMMON_COLORS, CURRENCIES, DEV_SIZE_BASES, FABRIC_CATEGORIES, FABRIC_HA
 import { FailureNotice } from '../runtime/FailureNotice';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { isOrderWritableInScope } from './modules/PricingPage';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -297,7 +298,32 @@ export function DevCreatePage(){
   const sourceId=routeProductId||f.sourceProductId;
   const sourceProduct=sourceId?state?.market?.products?.find(p=>p.id===sourceId):undefined;
   const sourceBlocked=!!(productRoute||sourceId)&&(!sourceProduct||sourceProduct.status!=='active'||sourceProduct.category==='trimming');
-  const manageableCustomers=workspace?.access?.manageableCustomerIds;
+  const devAccess=workspace?.access;
+  const rawManageableCustomers=devAccess?.manageableCustomerIds;
+  const meId=session?.user?.id||'';
+  const manageableCustomers=React.useMemo(()=>{
+    if(!Array.isArray(rawManageableCustomers))return undefined;
+    const ids=new Set(rawManageableCustomers);
+    if(state&&devAccess?.teamViews!==undefined){
+      const inTeamViews=(kind:string,recId?:string)=>Boolean(recId&&Object.values(devAccess.teamViews??{}).some(refs=>refs?.some(r=>r.kind===kind&&r.id===recId)));
+      const collabOpps=(state.crm?.opportunities??[]).filter(o=>(Boolean(meId)&&o.ownerId===meId)||inTeamViews('opportunity',o.id)||(o.customerId&&ids.has(o.customerId)));
+      for(const o of collabOpps)if(o.customerId)ids.add(o.customerId);
+      const writableDevIds=new Set<string>();
+      for(const d of state.devs??[]){
+        if((Boolean(meId)&&d.ownerId===meId)||inTeamViews('development',d.id)||collabOpps.some(o=>(o.devIds??[]).includes(d.id))){
+          writableDevIds.add(d.id);
+          if(d.customerId)ids.add(d.customerId);
+        }
+      }
+      for(const q of state.market?.quotations??[]){
+        if(q.customerId&&(inTeamViews('quotation',q.id)||collabOpps.some(o=>(o.quotationIds??[]).includes(q.id))||(q.lines??[]).some(l=>Boolean(l.sourceDevId&&!l.productId&&writableDevIds.has(l.sourceDevId))))){
+          ids.add(q.customerId);
+        }
+      }
+      for(const o of state.orders??[])if(o.customerId&&isOrderWritableInScope(o,state,devAccess,meId))ids.add(o.customerId);
+    }
+    return [...ids];
+  },[rawManageableCustomers,state,devAccess,meId]);
   const inManageableScope=React.useCallback((id:string)=>!manageableCustomers||manageableCustomers.includes(id),[manageableCustomers]);
   const scopedRouteCustomerId=route.customerId&&inManageableScope(route.customerId)?route.customerId:undefined;
   React.useEffect(()=>{

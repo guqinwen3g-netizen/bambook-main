@@ -31,6 +31,9 @@ function stable(value: any): string {
   if (value && typeof value === 'object') return '{' + Object.keys(value).sort().map(k => JSON.stringify(k)+':'+stable(value[k])).join(',') + '}';
   return JSON.stringify(value);
 }
+const normalizeOptCompanyId = (v?: string | null): string | null | undefined =>
+  v === undefined ? undefined : typeof v === 'string' ? (v.trim() || null) : v;
+
 export async function loadOrderQueryReadAccess(prisma: PrismaClient, context: OrderQueryReadContext = {}): Promise<OrderQueryReadAccess> {
   if (!context.actor?.userId) {
     if (context.developmentRead === true) return {actor:null,orderWhere:{},financeWhere:{},can:()=>true,fingerprint:'explicit-development-read'};
@@ -40,12 +43,18 @@ export async function loadOrderQueryReadAccess(prisma: PrismaClient, context: Or
   try {
     const user = await loadUserWithRoles(prisma, context.actor.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) throw businessError('ACCOUNT_DISABLED', '账号已失效，请重新登录。');
-    const contextCompanyId = currentCompanyId();
-    if (contextCompanyId !== undefined && context.actor.companyId !== undefined && contextCompanyId !== context.actor.companyId) {
+    const contextCompanyId = normalizeOptCompanyId(currentCompanyId());
+    const actorCompanyId = normalizeOptCompanyId(context.actor.companyId);
+    if (contextCompanyId !== undefined && actorCompanyId !== undefined && contextCompanyId !== actorCompanyId) {
       throw businessError('FORBIDDEN', '当前会话与订单查询公司上下文不一致。');
     }
-    const resolvedCompanyId = contextCompanyId !== undefined ? contextCompanyId : context.actor.companyId;
-    current = await buildLoadedAuthTokenPayload(prisma, user, resolvedCompanyId);
+    const resolvedCompanyId = contextCompanyId !== undefined ? contextCompanyId : actorCompanyId;
+    const matchingPlatformCompany = resolvedCompanyId && context.actor.platformCompany?.companyId === resolvedCompanyId
+      ? context.actor.platformCompany
+      : undefined;
+    current = matchingPlatformCompany
+      ? await buildLoadedAuthTokenPayload(prisma, user, resolvedCompanyId, matchingPlatformCompany)
+      : await buildLoadedAuthTokenPayload(prisma, user, resolvedCompanyId);
     if (context.actor.permissionCeiling !== undefined) current.permissionCeiling = [...context.actor.permissionCeiling];
   } catch (error: any) {
     if (error?.code === 'ACCOUNT_DISABLED' || error?.code === 'FORBIDDEN' || error instanceof CompanyAccessError) throw error;
@@ -74,7 +83,7 @@ export async function loadOrderQueryReadAccess(prisma: PrismaClient, context: Or
     }
   }
   return {actor:current,orderWhere,financeWhere,can,
-    fingerprint:stable({userId:current.userId,roles:current.roles,permissions:current.permissions,
+    fingerprint:stable({userId:current.userId,companyId:current.companyId??null,roles:current.roles,permissions:current.permissions,
       ceiling:current.permissionCeiling,orderWhere,financeWhere})};
 }
 export function assertOrderReadAccessUnchanged(before: OrderQueryReadAccess, after: OrderQueryReadAccess) {

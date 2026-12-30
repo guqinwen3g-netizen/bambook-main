@@ -463,7 +463,7 @@ describe('CrmService', () => {
     });
 
     it('queries overdue follow-ups', async () => {
-      const today = new Date().toISOString().slice(0, 10);
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date());
       prisma.followUpRecord.findMany.mockResolvedValue([
         { id: 'fu_1', nextFollowUpAt: '2026-01-01', relation: { name: 'ACME' } },
       ]);

@@ -63,7 +63,7 @@ const safeAdvanceRoomMinor = (state: MistState, settlementId: string): number | 
   try { return settlementAdvanceRoomMinor(state, settlementId); } catch { return null; }
 };
 
-export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { settlement: SettlementView }) {
+export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, allowed, canReadSuppliers = true, failure, failureIsServer, onClose, execute, onDone }: Common & { settlement: SettlementView; canReadSuppliers?: boolean }) {
   const roomMinor = safeAdvanceRoomMinor(state, st.id);
   const roomDataError = roomMinor === null;
   const room = roomMinor === null ? 0 : roomMinor / 100;
@@ -102,7 +102,8 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, al
   };
   const message = local || failure;
   const formLocked = busy || !allowed || roomDataError || !!held;
-  return <><Dialog open onClose={requestClose} width={600} title={uiText("不等票申请付款")} description={ui`${st.code} · ${st.purchaseCode} · ${st.supplier}`} preserveDescription
+  const displaySupplier = canReadSuppliers ? st.supplier : uiText('已隐藏');
+  return <><Dialog open onClose={requestClose} width={600} title={uiText("不等票申请付款")} description={ui`${st.code} · ${st.purchaseCode} · ${displaySupplier}`} preserveDescription
     footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={formLocked} data-ai-guide="finance.payment-request.submit" data-ai-guide-label={uiText("提交审批")} onClick={submit}>{uiText("提交审批")}</Button></>}>
     <div className="mist-col">
       {roomDataError && <Banner tone="bad" title={uiText("数据待核对")}>{uiText("不等票付款额度数据异常，暂不能提交申请。")}</Banner>}
@@ -175,7 +176,7 @@ export function BackfillDialog({ state, plan, busy, inFlight, allowed, failure, 
 }
 
 /** 审批规则前登记的旧付款：事后对应到付款计划，用于计划的已付跟踪。 */
-export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { payment: SupplierPaymentView }) {
+export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, canReadSuppliers = true, failure, failureIsServer, onClose, execute, onDone }: Common & { payment: SupplierPaymentView; canReadSuppliers?: boolean }) {
   const options = legacyPaymentPlanOptions(state, payment);
   const initialPlanId = options[0]?.id || '';
   const [planId, setPlanId] = React.useState(initialPlanId), [note, setNote] = React.useState(''), [local, setLocal] = React.useState('');
@@ -202,7 +203,8 @@ export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, failur
   const submit = () => { if (busy || !allowed || !options.length) return; if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, r => { unsaved.release(); onDone(r); }); };
   const message = local || failure;
   const formLocked = busy || !allowed;
-  return <><Dialog open onClose={requestClose} width={600} title={uiText("旧付款对应付款计划")} description={ui`${payment.code} · ${payment.supplier} · ${money(payment.amount, payment.currency)}。审批规则前登记的付款，对应后计入计划的已付；不改变付款和分配。`} preserveDescription
+  const displayPaymentSupplier = canReadSuppliers ? payment.supplier : uiText('已隐藏');
+  return <><Dialog open onClose={requestClose} width={600} title={uiText("旧付款对应付款计划")} description={ui`${payment.code} · ${displayPaymentSupplier} · ${money(payment.amount, payment.currency)}。审批规则前登记的付款，对应后计入计划的已付；不改变付款和分配。`} preserveDescription
     footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={formLocked || !options.length} data-ai-guide="finance.payment-link.confirm" data-ai-guide-label={uiText("确认对应")} onClick={submit}>{uiText("确认对应")}</Button></>}>
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能对应")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}

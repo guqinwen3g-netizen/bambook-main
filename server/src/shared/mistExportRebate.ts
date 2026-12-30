@@ -1207,7 +1207,7 @@ const requireActorId = (c: MistContext): string => {
 
 export function applyExportRebateCommand(root: Root, command: ExportRebateCommand, c: MistContext): { id: string } {
   if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
-  const today = platformBusinessDate(c.now), s = ledger(root), p = command.payload as any;
+  const today = platformBusinessDate(c.now), s = readRebate(root), p = command.payload as any;
   switch (command.type) {
     case 'rebate.rate.save': {
       requireActorId(c);
@@ -1217,7 +1217,8 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       if (s.rates.some(r => !r.voided && digits(r.hsCode) === digits(hsCode) && r.effectiveFrom === effectiveFrom)) fail(`HS ${hsCode} 在 ${effectiveFrom} 已有生效版本；如登记有误请先作废原版本`, 'CONFLICT');
       if (s.rates.length >= 2000) fail('退税率版本台账已达上限（最多 2000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       const id = c.id();
-      s.rates.push({ id, code: nextCode('TXR', s.rates, c.now), hsCode, rate: String(Number(rate)), effectiveFrom, basis, createdAt: c.now, actor: c.actorName });
+      const targetRates = ledger(root).rates;
+      targetRates.push({ id, code: nextCode('TXR', targetRates, c.now), hsCode, rate: String(Number(rate)), effectiveFrom, basis, createdAt: c.now, actor: c.actorName });
       event(root, c, id, `登记退税率 HS ${hsCode} · ${Number(rate)}%（${effectiveFrom} 起）`);
       return { id };
     }
@@ -1305,16 +1306,18 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       }));
       const taxable = safeSumMinor(lines.map(l => mistMoneyMinor(l.taxable)), '计税金额合计'), expected = safeSumMinor(lines.map(l => mistMoneyMinor(l.rebate)), '应退税额合计');
       const batchRef = text(p.batchRef, '申报批次号 / 受理回执号', true, 120);
+      const filesChecked = files(root, p.fileIds), noteChecked = text(p.note, '备注', false, 1000);
       if (s.claims.length >= 10000) fail('出口退税申报台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
-      const id = c.id(), code = nextCode('RB', s.claims, c.now);
-      s.claims.push({
+      const targetClaims = ledger(root).claims;
+      const id = c.id(), code = nextCode('RB', targetClaims, c.now);
+      targetClaims.push({
         id, code, customsId: customs.id, customsCode: customs.code, declarationNo: customs.declarationNo, shipmentId: customs.shipmentId, shipmentCode: shipment?.code || '', orderIds: shipmentOrderIds(root, customs.shipmentId),
         hsCode: byItems ? [...new Set(plan.bills.flatMap(r => r.parts.map(x => x.hsCode)))].join('、') : customs.hsCode,
         exportDate, rateId: rate.id,
         rate: byItems ? [...new Set(plan.rates.map(r => r.rate))].sort((a, b) => Number(a) - Number(b)).join('/') : rate.rate,
         ...(byItems ? { byItems: true, rateIds: plan.rates.map(r => r.id) } : {}),
         lines, billAllocations, taxable: major(taxable), expected: major(expected),
-        filedAt, batchRef, fileIds: files(root, p.fileIds), note: text(p.note, '备注', false, 1000),
+        filedAt, batchRef, fileIds: filesChecked, note: noteChecked,
         state: 'filed', receipts: [], createdAt: c.now, actor: c.actorName, actorId: filerId,
       });
       event(root, c, id, `登记退税申报 ${code}：报关单 ${customs.declarationNo} · ${lines.length} 张专票 · 应退 ${major(expected).toFixed(2)} CNY（${byItems ? `按 ${plan.rates.length} 个退税率逐项计算` : rate.rate + '%'}${plan.returnedQuantity ? `，已扣减售后实物退货 ${plan.returnedQuantity}` : ''}）`);

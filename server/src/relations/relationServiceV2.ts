@@ -762,28 +762,34 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       if (input.departmentId !== undefined) payload.departmentId = input.departmentId || null;
       if (input.salesRepIds !== undefined) payload.salesRepIds = Array.isArray(input.salesRepIds) ? input.salesRepIds.map(String) : [];
 
-      // v2.2（DR-042 §4.4）：敏感标记变更审计（relation_sensitivity_change，含新旧值）
-      if (input.sensitivity !== undefined) {
-        const before = String((existing as any).sensitivity || 'normal');
-        const after = input.sensitivity === 'confidential' ? 'confidential' : 'normal';
-        if (before !== after) {
-          const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(prisma, actor.userId);
-          await (prisma as any).auditLog.create({
-            data: {
-              id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-              actorId: auditActorId,
-              action: 'relation_sensitivity_change',
-              targetType: 'Relation',
-              targetId: id,
-              detail: {
-                from: before,
-                to: after,
-                ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
-              },
+      // v2.2（DR-042 §4.4）：敏感标记变更审计（relation_sensitivity_change，含新旧值；严格在更新成功后写入，事务路径同生共死）
+      const sensitivityChange = input.sensitivity !== undefined
+        ? (() => {
+            const before = String((existing as any).sensitivity || 'normal');
+            const after = input.sensitivity === 'confidential' ? 'confidential' : 'normal';
+            return before !== after ? { before, after } : null;
+          })()
+        : null;
+      const writeSensitivityAudit = async (dbClient: any) => {
+        if (!sensitivityChange || typeof dbClient?.auditLog?.create !== 'function') return;
+        const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(dbClient, actor.userId);
+        const auditCompanyId = currentCompanyId();
+        await dbClient.auditLog.create({
+          data: {
+            id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            actorId: auditActorId,
+            action: 'relation_sensitivity_change',
+            targetType: 'Relation',
+            targetId: id,
+            ...(auditCompanyId ? { companyId: auditCompanyId } : {}),
+            detail: {
+              from: sensitivityChange.before,
+              to: sensitivityChange.after,
+              ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}),
             },
-          }).catch(() => undefined);
-        }
-      }
+          },
+        });
+      };
 
       const effectiveCurrency = (input as any).currency ?? (existing as any).currency ?? 'CNY';
       const updateAfterCommit: Array<() => Promise<void>> = [];
@@ -813,6 +819,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
             { currency: effectiveCurrency, tx, onAfterCommit: fn => updateAfterCommit.push(fn) },
             actor.userId,
           );
+          await writeSensitivityAudit(tx);
           return updRow;
         });
       } else {
@@ -833,6 +840,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         if (hasCreditLimitChange && parsedUpdateCreditLimit.provided) {
           await syncCreditLimitEntity(id, parsedUpdateCreditLimit.value, { currency: effectiveCurrency }, actor.userId);
         }
+        await writeSensitivityAudit(prisma).catch(() => undefined);
       }
       for (const fn of updateAfterCommit) await fn();
 

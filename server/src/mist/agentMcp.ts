@@ -18,7 +18,7 @@ import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, t
 import { isAgentActor } from './agentDelegation';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
 import { searchManualGuides } from './manualKnowledge';
-import { AGENT_OBJECT_TYPES, MCP_QUERY_LIMIT_MAX, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated, maskFabricCostCalcResult } from './agentRead';
+import { AGENT_OBJECT_TYPES, MAX_AGENT_QUERY_OFFSET, MCP_QUERY_LIMIT_MAX, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated, maskFabricCostCalcResult } from './agentRead';
 import { canReadFabricCost } from './access';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { stableJson } from '../shared/stableJson';
@@ -715,8 +715,8 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       if (args.limit !== undefined && (!Number.isInteger(args.limit) || Number(args.limit) < 1 || Number(args.limit) > MCP_QUERY_LIMIT_MAX)) {
         throw new ToolInputError(`limit 须为 1 至 ${MCP_QUERY_LIMIT_MAX} 的整数`);
       }
-      if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isSafeInteger(args.offset) || args.offset < 0)) {
-        throw new ToolInputError('offset 须为大于或等于 0 的安全整数');
+      if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isSafeInteger(args.offset) || args.offset < 0 || args.offset > MAX_AGENT_QUERY_OFFSET)) {
+        throw new ToolInputError(`offset 须为 0 至 ${MAX_AGENT_QUERY_OFFSET} 的安全整数`);
       }
       const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId'));
       return {
@@ -825,8 +825,8 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit) || args.limit < 1 || args.limit > COMMANDS_LIMIT_MAX)) {
         throw new ToolInputError(`参数 limit 须为 1 至 ${COMMANDS_LIMIT_MAX} 的整数`);
       }
-      if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isSafeInteger(args.offset) || args.offset < 0)) {
-        throw new ToolInputError('参数 offset 须为大于或等于 0 的安全整数');
+      if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isSafeInteger(args.offset) || args.offset < 0 || args.offset > MAX_AGENT_QUERY_OFFSET)) {
+        throw new ToolInputError(`参数 offset 须为 0 至 ${MAX_AGENT_QUERY_OFFSET} 的安全整数`);
       }
       const prefix = typeof args.prefix === 'string' ? args.prefix.trim() : '';
       const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';

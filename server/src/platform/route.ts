@@ -20,6 +20,7 @@ import { clearSessionCookie, SessionExpiredError, sessionLifetime, sessionOf, ty
 import { isCurrentSessionRevoked, issueLogoutTicket, revokeCurrentSession } from '../auth/currentSessionRevocation';
 import { asyncHandler } from '../lib/asyncHandler';
 import { formatSafeErrorWithUrls } from '../mist/redactLogError';
+import { resolveAuditActorId } from '../audit/routeAudit';
 import { mistBusinessDate } from '../shared/mistBusinessClock';
 import { DEFAULT_LIST_TAKE, MAX_LIST_TAKE, parseListPagination, slicePaginatedRows } from '../shared/pagination';
 
@@ -103,22 +104,28 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
   }
 
   // 平台动作针对哪家公司就归属哪家公司（targetId 为公司 id），公司后台可见平台对本公司的操作。
-  function writeCompanyAudit(
+  async function writeCompanyAudit(
     db: Pick<PrismaClient, 'auditLog'>,
     actorId: string,
     action: string,
     targetId: string,
     detail?: unknown,
   ) {
+    const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(db as any, actorId);
+    const mergedDetail = unknownClaim
+      ? (detail && typeof detail === 'object' && !Array.isArray(detail)
+          ? { ...(detail as Record<string, unknown>), unknownActorClaim: unknownClaim }
+          : { ...(detail !== undefined ? { value: detail } : {}), unknownActorClaim: unknownClaim })
+      : detail;
     return db.auditLog.create({
       data: {
         id: randomUUID(),
-        actorId,
+        actorId: auditActorId,
         action,
         targetType: 'Company',
         targetId,
         companyId: UUID_PATTERN.test(targetId) ? targetId : null,
-        ...(detail === undefined ? {} : { detail: detail as any }),
+        ...(mergedDetail === undefined ? {} : { detail: mergedDetail as any }),
       },
     });
   }

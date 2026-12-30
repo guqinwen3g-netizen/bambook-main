@@ -82,13 +82,14 @@ export function roundTasks(dev: MistDev, form: Pick<NewRoundInput, 'factories' |
 const taskSummary = (task: NonNullable<MistVersion['task']>) => `${uiText(task.sampleForm)} ${task.sampleQuantity} ${uiUnit(task.sampleUnit)} · ${uiText('要求')} ${task.dueDate}`;
 
 /** BB-DEV-11 轮次时间线：一轮一行，横排该轮各工厂版本卡（状态只来自已记录事实）；点卡片打开准确版本详情，勾选加入同案对比。 */
-export function DevRoundsCard({ state, dev, versionId, busy, writeLocked, onSelect, onCreate, onEditRequirements, onSync, compareIds = [], onToggleCompare, onCompare, onClearCompare }: { state: MistState; dev: MistDev; versionId?: string; busy: boolean; writeLocked?: boolean; onSelect: (id: string) => void; onCreate?: () => void; onEditRequirements?: (round: MistRound) => void; onSync?: (version: MistVersion) => void; compareIds?: string[]; onToggleCompare?: (id: string, checked: boolean) => void; onCompare?: () => void; onClearCompare?: () => void }) {
+export function DevRoundsCard({ state, dev, versionId, busy, writeLocked, canReadSuppliers = true, onSelect, onCreate, onEditRequirements, onSync, compareIds = [], onToggleCompare, onCompare, onClearCompare }: { state: MistState; dev: MistDev; versionId?: string; busy: boolean; writeLocked?: boolean; canReadSuppliers?: boolean; onSelect: (id: string) => void; onCreate?: () => void; onEditRequirements?: (round: MistRound) => void; onSync?: (version: MistVersion) => void; compareIds?: string[]; onToggleCompare?: (id: string, checked: boolean) => void; onCompare?: () => void; onClearCompare?: () => void }) {
   const actionLocked = busy || Boolean(writeLocked);
   const closure = developmentClosure(state, dev), editBlocker = closure ? `开发案${closure.label}，不能再改共同要求` : null;
   const views = developmentRoundViews(state, dev), letters = caseFactoryLetters(state, dev);
   const label = (id: string) => state.versions.find(version => version.id === id)?.label || '已不可见版本';
+  const maskFactory = (raw?: string) => (!canReadSuppliers ? uiText('已隐藏') : (raw || ''));
   return <Card id="mist-dev-rounds">
-    <CardHeader title={uiText("开发轮次")} sub={Object.keys(letters).length ? `${Object.entries(letters).map(([factory, letter]) => `${letter} ${factoryLabel(state, factory)}`).join(' · ')}` : uiText('尚无参与工厂')} preserveSub tools={onCreate ? (blocker => <><Button size="sm" icon={Plus} disabled={actionLocked || !!blocker} title={uiText(blocker || undefined)} onClick={onCreate}>{uiText("开新一轮")}</Button>{blocker && <span className="mist-note">{uiText(blocker)}</span>}</>)(developmentRoundBlocker(state, dev)) : undefined} />
+    <CardHeader title={uiText("开发轮次")} sub={Object.keys(letters).length ? `${Object.entries(letters).map(([factory, letter]) => `${letter} ${canReadSuppliers ? factoryLabel(state, factory) : uiText('已隐藏')}`).join(' · ')}` : uiText('尚无参与工厂')} preserveSub tools={onCreate ? (blocker => <><Button size="sm" icon={Plus} disabled={actionLocked || !!blocker} title={uiText(blocker || undefined)} onClick={onCreate}>{uiText("开新一轮")}</Button>{blocker && <span className="mist-note">{uiText(blocker)}</span>}</>)(developmentRoundBlocker(state, dev)) : undefined} />
     {views.length ? views.map(view => <div key={view.number} className="mist-section" style={{ padding: '10px 22px' }} data-round={view.number}>
       <div className="mist-row mist-rtl-head"><Pill tone={view.round ? 'accent' : 'neutral'}>{uiText(view.number ? `R${view.number}` : '未编号')}</Pill>
         <span className="mist-muted" style={{ fontSize: 12.5 }}>{ui`${view.versions.length} 个版本 · `}{uiText(view.round ? `目标 ${view.round.targetDate}${view.round.referenceVersionIds.length ? ` · 参考 ${view.round.referenceVersionIds.map(label).join('、')}` : ''}${view.round.fileIds.length ? ` · 附件 ${view.round.fileIds.length}` : ''}` : '历史记录 · 按原版本号只读展示')}</span></div>
@@ -96,9 +97,15 @@ export function DevRoundsCard({ state, dev, versionId, busy, writeLocked, onSele
       {view.round && onEditRequirements && <div className="mist-row" style={{ margin: '0 0 6px' }}><Button size="sm" variant="quiet" icon={Pencil} disabled={actionLocked || !!editBlocker} title={uiText(editBlocker || undefined)} onClick={() => onEditRequirements(view.round!)}>{uiText("修改共同要求")}</Button>{editBlocker && <span className="mist-note">{uiText(editBlocker)}</span>}</div>}
       <div className="mist-rtl-row" role="list" aria-label={ui`第 ${view.number} 轮版本`}>{view.versions.map(version => {
         const status = versionTimelineStatus(version, state), current = versionId === version.id;
+        const versionFactoryDisplay = version.stages
+          ? version.stages.map(stage => maskFactory(stage.factory)).join(' → ')
+          : (version.factory ? maskFactory(version.factory) : uiText('待安排工厂'));
+        const versionFactoryTitle = version.stages
+          ? (canReadSuppliers ? devStageChainText(version.stages) : version.stages.map(stage => `${uiText('已隐藏')}（${stage.process}）`).join(' → '))
+          : (version.factory ? maskFactory(version.factory) : undefined);
         return <div key={version.id} role="listitem" className="mist-rtl-card" data-version={version.label} aria-current={current || undefined}>
           <button type="button" className="mist-rtl-open" aria-pressed={current} disabled={busy} onClick={() => onSelect(version.id)}>
-            <Mono>{version.label}</Mono><span className="mist-rtl-factory" title={version.stages ? devStageChainText(version.stages) : version.factory}>{version.stages ? version.stages.map(stage => stage.factory).join(' → ') : version.factory || uiText('待安排工厂')}</span>
+            <Mono>{version.label}</Mono><span className="mist-rtl-factory" title={versionFactoryTitle}>{versionFactoryDisplay}</span>
             <span className="mist-rtl-tags"><Pill tone={status.tone}>{uiText(status.label)}</Pill>{status.flags.map(flag => <Pill key={flag.label} tone={flag.tone}>{uiText(flag.label)}</Pill>)}</span>
           </button>
           {onToggleCompare && <Checkbox checked={compareIds.includes(version.id)} disabled={busy} onChange={checked => onToggleCompare(version.id, checked)} label={<span aria-label={ui`对比 ${version.label}`}>{uiText("对比")}</span>} />}

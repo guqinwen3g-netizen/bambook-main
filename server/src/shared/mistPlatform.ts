@@ -19,6 +19,8 @@ import { appendClaimCreditSourceVersion, assertCreditSourceVersions, canonicalCr
 import { applyClaimCoordinationCommand, claimCoordinationPermission, assertClaimRecoveriesSettled, withdrawClaimRecoveries, CLAIM_COORDINATION_COMMANDS, type ClaimCoordination, type ClaimCoordinationCommand } from './mistClaimCoordination';
 import { applicablePricingParams, freezePricingParams, markupBelowStandard, normalizePricingPercent, PRICING_PARAM_FAMILY_LABEL, PRICING_PARAM_MAX, type FrozenPricingParams, type PricingParamVersion } from './mistPricingParams';
 import { calculateFabricCost, FabricCostError, normalizeFabricCostMaterialInput, normalizeFabricCostStandardInput, type FabricCostCalcInput, type FabricCostMaterial, type FabricCostMaterialInput, type FabricCostSnapshot, type FabricCostStandard, type FabricCostStandardInput } from './mistFabricCosting';
+import { productionSupplierUnavailableReason } from './mistSupplierStatus';
+import { relationHoldReason } from './mistRelationHold';
 import { stableJson } from './stableJson';
 import { createClaimReturnReceipt, assertClaimGoodsFullyReturned, assertClaimGoodsInventorySettled } from './mistClaimInventory';
 /** A selected, issued CI branch. This is frozen before review and never rebuilt from a later price. */
@@ -442,7 +444,7 @@ case'platform.pricing.apply':{
  return{id:q.id};}
 case'platform.pricingParams.set':{const v=command.payload,family=enumValue(v.family,['garment','fabric'] as const,'板块'),profitMargin=normalizePricingPercent(v.profitMargin,PRICING_PARAM_MAX.profitMargin),commissionRate=normalizePricingPercent(v.commissionRate,PRICING_PARAM_MAX.commissionRate);if(profitMargin===null)fail(`标准成本加成率须为 0–${PRICING_PARAM_MAX.profitMargin} 之间的数字，最多两位小数`);if(commissionRate===null)fail(`标准佣金率须为 0–${PRICING_PARAM_MAX.commissionRate} 之间的数字，最多两位小数`);const effectiveFrom=day(v.effectiveFrom);if(effectiveFrom<platformBusinessDate(c.now))fail('生效日不能早于今天；参数不追溯已保存的定价记录');const reason=text(v.reason,'调整原因',true,1000);if(p.pricingParams.length>=2000)fail('定价标准参数版本已达上限（最多 2000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');const version=p.pricingParams.filter(r=>r.family===family).length+1;const row:PricingParamVersion={id:c.id(),family,version,profitMargin,commissionRate,effectiveFrom,reason,createdAt:c.now,createdBy:c.actorName,createdById:actorId};p.pricingParams.push(row);emit(root,c,'pricing',row.id,`设置${PRICING_PARAM_FAMILY_LABEL[family]}定价标准参数 V${version}：成本加成 ${profitMargin}%、佣金 ${commissionRate}%，${effectiveFrom} 起生效；原因：${reason}`);return{id:row.id};}
 case'platform.fabricCost.material.save':{
- const mats=p.fabricCostMaterials??(p.fabricCostMaterials=[]);
+ const mats=Array.isArray(p.fabricCostMaterials)?p.fabricCostMaterials:[];
  let norm:ReturnType<typeof normalizeFabricCostMaterialInput>;
  try{norm=normalizeFabricCostMaterialInput(command.payload);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
  const existing=norm.id?item(mats,norm.id,'原料参考单价'):undefined;
@@ -457,12 +459,13 @@ case'platform.fabricCost.material.save':{
   }
  }
  const row:FabricCostMaterial={...norm,id:existing?.id??c.id(),updatedAt:c.now,updatedBy:c.actorName};
- if(existing){const idx=mats.indexOf(existing);mats[idx]=row;}else mats.unshift(row);
+ const targetMats=(p.fabricCostMaterials??=[]);
+ if(existing){const idx=targetMats.indexOf(existing);targetMats[idx]=row;}else targetMats.unshift(row);
  emit(root,c,'pricing',row.id,`${existing?'更新':'新增'}原料参考单价 ${row.name}（${row.fiberKey}）：${row.pricePerKg} CNY/kg`);
  return{id:row.id};
 }
 case'platform.fabricCost.material.delete':{
- const mats=p.fabricCostMaterials??(p.fabricCostMaterials=[]);
+ const mats=Array.isArray(p.fabricCostMaterials)?p.fabricCostMaterials:[];
  const row=item(mats,text(command.payload.id,'原料编号',true,120),'原料参考单价');
  const fiberKey=row.fiberKey.toLowerCase();
  const hasSameFiberBackup=mats.some(m=>m.id!==row.id&&m.fiberKey.toLowerCase()===fiberKey);
@@ -476,11 +479,22 @@ case'platform.fabricCost.material.delete':{
  return{id:row.id};
 }
 case'platform.fabricCost.standard.save':{
- const standards=p.fabricCostStandards??(p.fabricCostStandards=[]);
+ const standards=Array.isArray(p.fabricCostStandards)?p.fabricCostStandards:[];
  let norm:ReturnType<typeof normalizeFabricCostStandardInput>;
  try{norm=normalizeFabricCostStandardInput(command.payload);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
- if(norm.supplierId&&!root.market.suppliers.some(s=>s.id===norm.supplierId))fail('关联的供应商不存在','NOT_FOUND');
  const existing=norm.id?item(standards,norm.id,'面料核价标准'):undefined;
+ if(norm.supplierId){
+  const sup=root.market.suppliers.find(s=>s.id===norm.supplierId);
+  if(!sup)fail('关联的供应商不存在','NOT_FOUND');
+  if(norm.supplierId!==existing?.supplierId){
+   const unavail=sup.status?productionSupplierUnavailableReason(sup,mistBusinessDate(c.now)):'';
+   if(unavail)fail(unavail,'PRECONDITION');
+   const archivedRel=(root.market.relations??[]).find(r=>r.supplierId===norm.supplierId&&r.status==='archived');
+   if(archivedRel)fail(`${archivedRel.name||sup.name} 关系档案已归档，不能新建或改挂面料核价标准`,'PRECONDITION');
+   const holdReason=relationHoldReason(root,{supplierId:norm.supplierId});
+   if(holdReason)fail(holdReason,'PRECONDITION');
+  }
+ }
  if(!existing&&standards.length>=2000)fail('面料核价标准已达上限（最多 2000 条），请联系管理员清理后再建','LIMIT_EXCEEDED');
  const {id:_dropId,version:_dropVer,...rest}=norm;
  if(existing&&(p.fabricCostSnapshots??[]).some(s=>s.standardId===existing.id)){
@@ -495,12 +509,13 @@ case'platform.fabricCost.standard.save':{
  const nextVersion=existing&&!groupChanged?existing.version:(sameGroup.reduce((m,s)=>Math.max(m,s.version),0)+1);
  const row:FabricCostStandard={...rest,id:existing?.id??c.id(),version:nextVersion,updatedAt:c.now,updatedBy:c.actorName};
  if(row.active)assertFabricCostStandardMaterialsExist(p,row);
- if(existing){const idx=standards.indexOf(existing);standards[idx]=row;}else standards.unshift(row);
+ const targetStandards=(p.fabricCostStandards??=[]);
+ if(existing){const idx=targetStandards.indexOf(existing);targetStandards[idx]=row;}else targetStandards.unshift(row);
  emit(root,c,'pricing',row.id,`${existing?'更新':'新增'}面料核价标准 ${row.supplierName} V${row.version}`);
  return{id:row.id,version:row.version};
 }
 case'platform.fabricCost.standard.status':{
- const standards=p.fabricCostStandards??(p.fabricCostStandards=[]);
+ const standards=Array.isArray(p.fabricCostStandards)?p.fabricCostStandards:[];
  const row=item(standards,text(command.payload.id,'核价标准编号',true,120),'面料核价标准');
  if(typeof command.payload.active!=='boolean')fail('启用状态无效');
  if(command.payload.active)assertFabricCostStandardMaterialsExist(p,row);
@@ -509,9 +524,9 @@ case'platform.fabricCost.standard.status':{
  return{id:row.id,active:row.active};
 }
 case'platform.fabricCost.snapshot.save':{
- const standards=p.fabricCostStandards??(p.fabricCostStandards=[]);
- const mats=p.fabricCostMaterials??(p.fabricCostMaterials=[]);
- const snapshots=p.fabricCostSnapshots??(p.fabricCostSnapshots=[]);
+ const standards=Array.isArray(p.fabricCostStandards)?p.fabricCostStandards:[];
+ const mats=Array.isArray(p.fabricCostMaterials)?p.fabricCostMaterials:[];
+ const snapshots=Array.isArray(p.fabricCostSnapshots)?p.fabricCostSnapshots:[];
  const v=command.payload;
  const canViewFabricCost=!c.can||c.can('sensitive:cost')||c.can('pricing:admin');
  if(!canViewFabricCost&&Array.isArray(v?.input?.compositions)&&v.input.compositions.some((item:any)=>item&&typeof item==='object'&&item.overridePricePerKg!==undefined)){
@@ -521,6 +536,9 @@ case'platform.fabricCost.snapshot.save':{
  if(!std.active)fail(canViewFabricCost?`核价标准「${std.supplierName} V${std.version}」已停用，无法用于新建核价快照`:`核价标准「V${std.version}」已停用，无法用于新建核价快照`,'PRECONDITION');
  let result:ReturnType<typeof calculateFabricCost>;
  try{result=calculateFabricCost(std,mats,v.input,{redactSensitiveNames:!canViewFabricCost});}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
+ const fabricName=v.fabricName!==undefined?text(v.fabricName,'面料品名或布号',false,120):'';
+ const note=v.note!==undefined?text(v.note,'核价备注',false,1000):'';
+ const evictIndices:number[]=[];
  if(snapshots.length>=MAX_FABRIC_COST_SNAPSHOTS){
   const referencedIds=new Set<string>();
   for(const row of p.pricing??[]){
@@ -536,25 +554,27 @@ case'platform.fabricCost.snapshot.save':{
    }
   }
   let idx=snapshots.length-1;
-  while(snapshots.length>=MAX_FABRIC_COST_SNAPSHOTS&&idx>=0){
+  while(snapshots.length-evictIndices.length>=MAX_FABRIC_COST_SNAPSHOTS&&idx>=0){
    const candidate=snapshots[idx];
    // 仅淘汰本人创建的未引用旧快照：createdById===actorId 恒在受限账号数据范围内，
    // 既避免 scopedWriteViolation 触发 404 永久死锁，也避免跨团队静默删除他人核价草稿。
    if(candidate.createdById===actorId&&!referencedIds.has(candidate.id)){
-    snapshots.splice(idx,1);
+    evictIndices.push(idx);
    }
    idx--;
   }
-  if(snapshots.length>=MAX_FABRIC_COST_SNAPSHOTS){
+  if(snapshots.length-evictIndices.length>=MAX_FABRIC_COST_SNAPSHOTS){
    fail(`面料核价快照已达上限（最多 ${MAX_FABRIC_COST_SNAPSHOTS} 条），且当前账号下没有可自动清理的未引用历史快照；请联系管理员清理后再试`,'LIMIT_EXCEEDED');
   }
  }
- const fabricName=v.fabricName!==undefined?text(v.fabricName,'面料品名或布号',false,120):'';
- const note=v.note!==undefined?text(v.note,'核价备注',false,1000):'';
+ const targetSnapshots=(p.fabricCostSnapshots??=[]);
+ for(const evictIdx of evictIndices){
+  targetSnapshots.splice(evictIdx,1);
+ }
  const id=c.id(),code='FC-'+platformBusinessDate(c.now).slice(0,4)+'-'+id;
  const input=projectFabricCostCalcInput(v.input,result);
  const snap:FabricCostSnapshot={id,code,standardId:std.id,standardName:std.supplierName,standardVersion:std.version,...(std.supplierId?{supplierId:std.supplierId}:{}),...(fabricName?{fabricName}:{}),input,result,createdAt:c.now,createdBy:c.actorName,createdById:actorId,...(note?{note}:{})};
- snapshots.unshift(snap);
+ targetSnapshots.unshift(snap);
  emit(root,c,'pricing',snap.id,`保存面料工艺核价 ${code}${fabricName?' · '+fabricName:''}：含税出厂价 ${result.finalExFactoryPriceCny.toFixed(2)} CNY/米（标准 ${canViewFabricCost?`${std.supplierName} `:''}V${std.version}）`);
  return{id:snap.id,code:snap.code,finalExFactoryPriceCny:result.finalExFactoryPriceCny};
 }

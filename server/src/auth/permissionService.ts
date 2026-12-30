@@ -1,4 +1,4 @@
-import { currentCompanyId, currentPlatformCompanyContext } from './requestCompanyContext';
+import { currentCompanyId, currentPlatformCompanyContext, type PlatformCompanyContext } from './requestCompanyContext';
 import { departmentAuthorization } from './departmentAuthorization';
 /**
  * permissionService.ts — Phase 0-02 权限服务层（不含 Express 中间件，纯函数+Prisma 查询）
@@ -188,10 +188,22 @@ export function hasScope(actor: TokenPayload | null | undefined, scope: Permissi
 export function createPermissionService(opts: PermissionServiceOptions) {
   const { prisma } = opts;
 
+  const normOptCompanyId = (v?: string | null): string | null | undefined =>
+    v === undefined ? undefined : typeof v === 'string' ? (v.trim() || null) : v;
+  function resolveScopedCompanyId(explicit?: string | null): string | null | undefined {
+    const ctx = normOptCompanyId(currentCompanyId());
+    const exp = normOptCompanyId(explicit);
+    if (ctx !== undefined && exp !== undefined && ctx !== exp) return null;
+    return ctx !== undefined ? ctx : exp;
+  }
+
   // ══════════════════════════════════════════════════════════════════
   // 0. 内部辅助：递归取 dept 子树（BFS 迭代，避免 PG 递归 CTE 复杂度）
   // ══════════════════════════════════════════════════════════════════
-  async function collectSubtreeDeptIds(rootIds: string[], companyId: string | null | undefined = currentCompanyId()): Promise<string[]> {
+  async function collectSubtreeDeptIds(rootIds: string[], companyIdInput: string | null | undefined = currentCompanyId()): Promise<string[]> {
+    const companyId = companyIdInput === undefined
+      ? resolveScopedCompanyId()
+      : (typeof companyIdInput === 'string' ? (companyIdInput.trim() || null) : companyIdInput);
     if (rootIds.length === 0 || companyId === null) return [];
     const seen = new Set<string>(rootIds);
     let frontier = Array.from(rootIds);
@@ -216,8 +228,11 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   // 1. 从 DB 加载用户完整权限上下文
   //    调用时机：登录、刷新权限、GET /api/auth/permissions
   // ══════════════════════════════════════════════════════════════════
-  async function getUserPermissionContext(userId: string): Promise<UserPermissionContext | null> {
-    const companyId = currentCompanyId();
+  async function getUserPermissionContext(
+    userId: string,
+    opts?: { companyId?: string | null; platformCompany?: PlatformCompanyContext | null },
+  ): Promise<UserPermissionContext | null> {
+    const companyId = resolveScopedCompanyId(opts?.companyId);
     const user = await prisma.userAccount.findUnique({
       where: { id: userId, deletedAt: null },
       select: {
@@ -244,7 +259,8 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     });
     if (!user || user.status !== 'active') return null;
 
-    const management = currentPlatformCompanyContext();
+    const management = currentPlatformCompanyContext()
+      ?? (companyId && opts?.platformCompany?.companyId === companyId ? opts.platformCompany : null);
     if (management && user.platformRole === 'platform_admin') {
       if (management.companyId !== companyId) return null;
       if (!await prisma.company.findFirst({ where: { id: management.companyId }, select: { id: true } })) return null;
@@ -361,12 +377,12 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   }
 
   /** 本人在册的小组 id（小组未软删且 status=active，按所属部门关联公司）。模型缺失/查询失败一律视为无组，绝不放大视野。 */
-  async function resolveActiveTeamIds(userId: string): Promise<string[]> {
+  async function resolveActiveTeamIds(userId: string, explicitCompanyId?: string | null): Promise<string[]> {
     const teamMember = (prisma as any).teamMember;
     if (typeof teamMember?.findMany !== 'function') return [];
     try {
-      const companyId = currentCompanyId();
-      if (companyId === null || companyId === '') return [];
+      const companyId = resolveScopedCompanyId(explicitCompanyId);
+      if (companyId === null) return [];
       const rows = await teamMember.findMany({
         where: {
           userId,
@@ -386,12 +402,12 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   }
 
   /** 小组在册成员 id ∪ 本人（去重、去空） */
-  async function resolveTeamMemberIds(teamIds: string[], selfUserId: string): Promise<string[]> {
+  async function resolveTeamMemberIds(teamIds: string[], selfUserId: string, explicitCompanyId?: string | null): Promise<string[]> {
     const teamMember = (prisma as any).teamMember;
     if (typeof teamMember?.findMany !== 'function') return [selfUserId];
     try {
-      const companyId = currentCompanyId();
-      if (companyId === null || companyId === '') return [selfUserId];
+      const companyId = resolveScopedCompanyId(explicitCompanyId);
+      if (companyId === null) return [selfUserId];
       const rows = await teamMember.findMany({
         where: {
           teamId: { in: teamIds },
@@ -425,7 +441,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     // select L2 rules. Legacy token fields/names/loaded markers cannot restore a
     // withdrawn role, and viewer must never reverse-map to the QC identity.
     let current: UserPermissionContext | null;
-    try { current = await getUserPermissionContext(actor.userId); }
+    try { current = await getUserPermissionContext(actor.userId, { companyId: actor.companyId, platformCompany: actor.platformCompany }); }
     catch { throw businessError('AUTHORIZATION_UNAVAILABLE', '暂时无法核验当前数据范围，请稍后重试。'); }
     if (!current) throw businessError('ACCOUNT_DISABLED', '当前账号不可用，请重新登录。');
     // Real stored legacy role IDs keep their existing explicit mapping. Custom
@@ -466,8 +482,9 @@ export function createPermissionService(opts: PermissionServiceOptions) {
       return { rule: { kind: 'self' }, allowedUserIds: [actor.userId] };
     }
 
+    const scopedCompanyId = resolveScopedCompanyId(actor.companyId);
     if (rule.kind === 'self') {
-      return { rule, allowedUserIds: [actor.userId] };
+      return { rule, ...(scopedCompanyId === null ? { allowedTeamIds: [] } : {}), allowedUserIds: [actor.userId] };
     }
 
     // §10.4.1（2026-09-12 定案）：团队档 = 系统里配的小组（Team/TeamMember），
@@ -477,14 +494,14 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     // 「按单分配」是**实体级**授权（TeamDataGrant: entityType+entityId），无法归入
     // 通用 userId 集合，由各域在实体维度 union（relations 域已有 resolveVisibleRelationIds）。
     if (rule.kind === 'team') {
-      const teamIds = await resolveActiveTeamIds(actor.userId);
+      const teamIds = await resolveActiveTeamIds(actor.userId, actor.companyId);
       if (teamIds.length === 0) return { rule, allowedTeamIds: [], allowedUserIds: [actor.userId] };
-      const memberIds = await resolveTeamMemberIds(teamIds, actor.userId);
+      const memberIds = await resolveTeamMemberIds(teamIds, actor.userId, actor.companyId);
       return { rule, allowedTeamIds: teamIds, allowedUserIds: memberIds };
     }
 
     // department（可能含子部门）
-    const companyId = currentCompanyId();
+    const companyId = scopedCompanyId;
     if (companyId === null) {
       return { rule, allowedDepartmentIds: [], allowedUserIds: rule.kind === 'department' && rule.own ? [actor.userId] : [] };
     }

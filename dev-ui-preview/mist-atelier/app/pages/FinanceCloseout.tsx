@@ -70,7 +70,7 @@ export function BillLinkDialog({ bill, state, busy, inFlight, allowed, failure, 
 }
 
 /** 索赔扣款：工厂已同意“从货款中扣”（或组合方式）的追偿，按票据登记扣款，减少该票未付。 */
-export function DeductionDialog({ bill, state, busy, inFlight, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { bill: PayableBillView }) {
+export function DeductionDialog({ bill, state, busy, inFlight, allowed, canReadSuppliers = true, failure, failureIsServer, onClose, execute, onDone }: Common & { bill: PayableBillView; canReadSuppliers?: boolean }) {
   let options: ReturnType<typeof deductibleRecoveries> = [];
   let room = 0;
   let dataError = false;
@@ -127,7 +127,8 @@ export function DeductionDialog({ bill, state, busy, inFlight, allowed, failure,
   };
   const message = local || failure;
   const formLocked = busy || !allowed || dataError;
-  return <><Dialog open onClose={requestClose} width={640} title={uiText("登记索赔扣款")} description={dataError ? ui`${bill.code} · ${bill.supplier} · ${uiText('数据待核对')}` : ui`${bill.code} · ${bill.supplier} · 可扣 ${money(room / 100, bill.currency)}（未付扣除待付申请）。扣满工厂同意金额后，索赔里的追偿自动记为已落实。`} preserveDescription
+  const billSupplierLabel = canReadSuppliers ? bill.supplier : uiText('已隐藏');
+  return <><Dialog open onClose={requestClose} width={640} title={uiText("登记索赔扣款")} description={dataError ? ui`${bill.code} · ${billSupplierLabel} · ${uiText('数据待核对')}` : ui`${bill.code} · ${billSupplierLabel} · 可扣 ${money(room / 100, bill.currency)}（未付扣除待付申请）。扣满工厂同意金额后，索赔里的追偿自动记为已落实。`} preserveDescription
     footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={formLocked} onClick={submit}>{uiText("登记扣款")}</Button></>}>
     <div className="mist-col">
       {dataError && <Banner tone="bad" title={uiText("数据待核对")}>{uiText("票据或追偿金额数据异常，暂不能登记扣款。")}</Banner>}
@@ -146,14 +147,14 @@ export function DeductionDialog({ bill, state, busy, inFlight, allowed, failure,
 }
 
 /** 剩余预付处理：退款（供应商退回到账）或转抵到同一供应商的其他合同。 */
-export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, allowed, failure, failureIsServer, onClose, execute, onDone }: Common & { kind: 'refund' | 'transfer'; purchaseId: string }) {
+export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, allowed, canReadSuppliers = true, isPurchaseWritable, failure, failureIsServer, onClose, execute, onDone }: Common & { kind: 'refund' | 'transfer'; purchaseId: string; canReadSuppliers?: boolean; isPurchaseWritable?: (purchaseId?: string) => boolean }) {
   const po = state.fulfillment.purchases.find(p => p.id === purchaseId), day = platformBusinessDate(businessNow());
   let r: ReturnType<typeof purchasePrepaymentReadback> | null = null;
   let targets: ReturnType<typeof prepaymentTransferTargets> = [];
   let dataError = false;
   try {
     r = purchasePrepaymentReadback(state, purchaseId);
-    targets = prepaymentTransferTargets(state, purchaseId);
+    targets = prepaymentTransferTargets(state, purchaseId).filter(t => !isPurchaseWritable || isPurchaseWritable(t.id));
   } catch {
     r = null;
     targets = [];
@@ -203,7 +204,8 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, 
   };
   const message = local || failure;
   const formLocked = busy || !allowed || dataError;
-  return <><Dialog open onClose={requestClose} width={620} title={uiText(kind === 'refund' ? '登记剩余预付退款' : '剩余预付转抵到其他合同')} description={dataError ? ui`${po.code} · ${po.supplier} · ${uiText('数据待核对')}` : ui`${po.code} · ${po.supplier} · 剩余预付 ${money(available, po.currency)}。${uiText(kind === 'refund' ? '供应商退回的钱到账后登记，记一笔收款（负数付款）。' : '转入同一供应商、同币种、未最终结算的合同，在该合同结算时抵扣。')}`} preserveDescription
+  const poSupplierLabel = canReadSuppliers ? po.supplier : uiText('已隐藏');
+  return <><Dialog open onClose={requestClose} width={620} title={uiText(kind === 'refund' ? '登记剩余预付退款' : '剩余预付转抵到其他合同')} description={dataError ? ui`${po.code} · ${poSupplierLabel} · ${uiText('数据待核对')}` : ui`${po.code} · ${poSupplierLabel} · 剩余预付 ${money(available, po.currency)}。${uiText(kind === 'refund' ? '供应商退回的钱到账后登记，记一笔收款（负数付款）。' : '转入同一供应商、同币种、未最终结算的合同，在该合同结算时抵扣。')}`} preserveDescription
     footer={<><Button disabled={closeBusy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" loading={closeBusy} disabled={formLocked || (kind === 'transfer' && !targets.length)} onClick={submit}>{uiText(kind === 'refund' ? '登记退款' : '确认转抵')}</Button></>}>
     <div className="mist-col">
       {dataError && <Banner tone="bad" title={uiText("数据待核对")}>{uiText("合同预付金额数据异常，暂不能办理退款或转抵。")}</Banner>}

@@ -236,9 +236,11 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       beforeStatus?: string | null;
       afterStatus?: string | null;
       transactionId?: string | null;
+      companyId?: string | null;
     },
   ) {
     const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, input.actorId);
+    const effectiveCompanyId = (typeof input.companyId === 'string' ? input.companyId.trim() : input.companyId) || currentCompanyId() || null;
     await tx.auditLog.create({
       data: {
         id: auditId(),
@@ -246,6 +248,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         action: input.action,
         targetType: 'Dr013ExceptionRequest',
         targetId: input.exceptionId,
+        ...(effectiveCompanyId ? { companyId: effectiveCompanyId } : {}),
         detail: {
           source: 'service:exceptions',
           ...input.detail,
@@ -325,6 +328,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         actorId: approval.bossFinalBypassBy ?? approval.reviewerId ?? 'system',
         action: projection.auditAction,
         exceptionId: exc.id,
+        companyId: (typeof (exc.attachments as any)?._scopeCompanyId === 'string' && (exc.attachments as any)._scopeCompanyId.trim()) || null,
         detail: {
           approvalRequestId: approval.id, decisionNote: approval.decisionNote ?? null,
           bossFinalBypassReason: approval.bossFinalBypassReason ?? null,
@@ -386,6 +390,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
           actorId: 'system',
           action: 'dr013_exception_expired',
           exceptionId: exc.id,
+          companyId: (typeof (exc.attachments as any)?._scopeCompanyId === 'string' && (exc.attachments as any)._scopeCompanyId.trim()) || null,
           detail: { validUntil: scope.validUntil, evaluatedAt: at.toISOString(), exceptionNumber: exc.exceptionNumber },
           beforeStatus: exc.status,
           afterStatus: EXCEPTION_STATUS.EXPIRED,
@@ -679,6 +684,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         actorId: requesterId,
         action: 'dr013_exception_created',
         exceptionId,
+        companyId,
         detail: {
           exceptionNumber,
           exceptionCategory,
@@ -995,6 +1001,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         if (claimed.count !== 1) return fail('EXCEPTION_CONSUME_CONFLICT', '例外状态或范围已变化，本次未核销，请重新检查门禁', 409);
         await writeAudit(tx, {
           actorId: input.consumedBy, action: 'dr013_exception_consumed', exceptionId: current.id,
+          companyId: companyId || ((typeof (current.attachments as any)?._scopeCompanyId === 'string' && (current.attachments as any)._scopeCompanyId.trim()) || null),
           detail: { exceptionNumber: current.exceptionNumber, exceptionCategory: current.exceptionCategory, action: input.action,
             targetType: input.targetType, targetId: input.targetId, usedCount: nextScope.usedCount, maxUses: scope.maxUses, note: input.note ?? null },
           beforeStatus: current.status, afterStatus: exhausted ? EXCEPTION_STATUS.CONSUMED : current.status,
@@ -1121,6 +1128,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
           actorId,
           action: 'dr013_exception_withdrawn',
           exceptionId: current.id,
+          companyId: companyId || ((typeof (current.attachments as any)?._scopeCompanyId === 'string' && (current.attachments as any)._scopeCompanyId.trim()) || null),
           detail: { exceptionNumber: current.exceptionNumber, approvalRequestId: current.approvalRequestId ?? null },
           beforeStatus: EXCEPTION_STATUS.PENDING,
           afterStatus: EXCEPTION_STATUS.CANCELLED,
@@ -1290,6 +1298,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
               action: 'boss_final_bypass',
               targetType: 'ApprovalRequest',
               targetId: current.approvalRequestId,
+              ...(companyId ? { companyId } : {}),
               detail: {
                 source: 'service:exceptions',
                 actionType: DR013_ACTION_TYPE,
@@ -1310,6 +1319,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
           actorId: bossId,
           action: 'dr013_exception_boss_final_bypass',
           exceptionId: current.id,
+          companyId,
           detail: {
             exceptionNumber: current.exceptionNumber,
             exceptionCategory: current.exceptionCategory,
