@@ -18,7 +18,8 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { canReadBomCost, canReadFabricCost, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadTarget, calendarVisibleTo, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { emailAccountAccessible } from '../shared/mistEmail';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
 import { summarizeOrderQuantity, OrderQuantityError } from '../shared/orderQuantitySummary';
@@ -2305,10 +2306,21 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   };
 
   const canViewSuppliers = hasScope(actor, 'suppliers:read');
+  const canViewProcurementPrice = canReadProcurementPrice(actor);
+  const canViewProductCost = canReadProductCost(actor);
+  const isEmailAccessible = (m: NonNullable<MistWorkspaceEnvelope['state']['email']>['messages'][number]): boolean => {
+    if (m.folder === 'trash') return false;
+    const accounts = state.email?.accounts ?? [];
+    const acc = accounts.find(a => a.id === m.accountId);
+    if (!acc) return accounts.length === 0;
+    return emailAccountAccessible(acc, actor.userId);
+  };
+  const isCalendarAccessible = (ev: MistWorkspaceEnvelope['state']['calendar'][number]): boolean =>
+    calendarVisibleTo(ev, actor.userId) && (!ev.target || canReadTarget(actor, ev.target));
 
   const buildPurchaseFact = (p: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['purchases'][number]): Fact => {
     const oc = orderCodeOf(p.orderId);
-    const priceMasked = Boolean((p as { priceMasked?: boolean }).priceMasked);
+    const priceMasked = Boolean((p as { priceMasked?: boolean }).priceMasked) || !canViewProcurementPrice;
     const safeSupplier = canViewSuppliers ? p.supplier : '已隐藏';
     return {
       source: { id: 'purchases:' + p.id, label: p.code, view: 'procurement', entityId: p.id },
@@ -2480,17 +2492,22 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     },
   });
 
-  const buildProductFact = (p: NonNullable<MistWorkspaceEnvelope['state']['market']>['products'][number]): Fact => ({
-    source: { id: 'products:' + p.id, label: `${p.sku} ${p.name}`.trim(), view: 'products', entityId: p.id },
-    scope: 'products:read',
-    matchKeys: [p.sku, p.name, p.nameEn, ...(canViewSuppliers ? [p.supplierCode] : []), p.composition].filter(Boolean) as string[],
-    orderCodes: [],
-    data: {
-      sku: p.sku, name: p.name, category: p.category, status: p.status, season: p.season,
-      composition: p.composition, specification: p.specification, color: p.color, unit: p.unit,
-      currency: p.currency, ...(p.refPrice ? { refPrice: p.refPrice } : {}),
-    },
-  });
+  const buildProductFact = (p: NonNullable<MistWorkspaceEnvelope['state']['market']>['products'][number]): Fact => {
+    const costMasked = Boolean((p as { costMasked?: boolean }).costMasked) || !canViewProductCost;
+    return {
+      source: { id: 'products:' + p.id, label: `${p.sku} ${p.name}`.trim(), view: 'products', entityId: p.id },
+      scope: 'products:read',
+      matchKeys: [p.sku, p.name, p.nameEn, ...(canViewSuppliers ? [p.supplierCode] : []), p.composition].filter(Boolean) as string[],
+      orderCodes: [],
+      data: {
+        sku: p.sku, name: p.name, category: p.category, status: p.status, season: p.season,
+        composition: p.composition, specification: p.specification, color: p.color, unit: p.unit,
+        currency: p.currency,
+        ...(!costMasked && p.refPrice ? { refPrice: p.refPrice } : {}),
+        ...(costMasked ? { costMasked: true } : (p.cost ? { cost: p.cost } : {})),
+      },
+    };
+  };
 
   const buildShippingPlanFact = (p: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['shippingPlans']>[number]): Fact => {
     const ocs = [...new Set((p.lines ?? []).map(l => orderCodeOf(l.orderId)).filter(Boolean) as string[])];
@@ -2786,7 +2803,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           return r ? buildDevelopmentFact(r) : undefined;
         }
         case 'emails': {
-          const r = (state.email?.messages ?? []).find(item => item.id === entityId && item.folder !== 'trash');
+          const r = (state.email?.messages ?? []).find(item => item.id === entityId && isEmailAccessible(item));
           return r ? buildEmailFact(r) : undefined;
         }
         case 'suppliers': {
@@ -2842,7 +2859,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           return r ? buildDocumentFact(r) : undefined;
         }
         case 'calendar': {
-          const r = (state.calendar ?? []).find(item => item.id === entityId && (!item.ownerId || item.ownerId === actor.userId));
+          const r = (state.calendar ?? []).find(item => item.id === entityId && isCalendarAccessible(item));
           return r ? buildCalendarFact(r) : undefined;
         }
         default:
@@ -3269,7 +3286,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     }
     if (want('emails') && hasScope(actor, 'emails:read')) {
       for (const m of state.email?.messages ?? []) {
-        if (m.folder === 'trash' || m.example === true) continue;
+        if (m.example === true || !isEmailAccessible(m)) continue;
         const emailOrderCode = (l: { kind: string; id: string }) => (l.kind === 'order' ? orderCodeOf(l.id) : undefined);
         entries.push({
           id: 'emails:' + m.id,

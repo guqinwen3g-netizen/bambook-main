@@ -71,6 +71,7 @@ const NET30_DAYS = 30;
 
 /** shiftUsedAmount CAS 重试上限（超限抛错 → 调用方 CREDIT_WRITE_FAILED，fail-closed） */
 const MAX_SHIFT_CAS_ATTEMPTS = 5;
+const MAX_CREDIT_HISTORY_OFFSET = 100_000;
 
 const genId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 const epochNow = () => BigInt(Date.now());
@@ -499,8 +500,14 @@ export function createCreditService(opts: CreditServiceOptions) {
     }
 
     try {
-      const frozen = await prisma.$transaction(async (tx: any) =>
-        transitionLimits(tx, activeLimits, 'Frozen', {
+      const frozen = await prisma.$transaction(async (tx: any) => {
+        if (typeof tx?.$executeRaw === 'function') {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
+        }
+        const txActive = typeof tx?.creditLimit?.findMany === 'function'
+          ? await tx.creditLimit.findMany({ where: { relationId, status: 'Active', deletedAt: null } })
+          : activeLimits;
+        return transitionLimits(tx, txActive, 'Frozen', {
           actorId: input.actorId,
           reason,
           triggerType: 'credit_freeze',
@@ -508,8 +515,8 @@ export function createCreditService(opts: CreditServiceOptions) {
           auditAction: 'credit_freeze',
           auditSource: 'service:credit:freeze',
           companyId: input.companyId,
-        }),
-      );
+        });
+      });
       if (frozen.length === 0) {
         const alreadyFrozen = await prisma.creditLimit.findFirst({
           where: { relationId, status: 'Frozen', deletedAt: null },
@@ -548,8 +555,14 @@ export function createCreditService(opts: CreditServiceOptions) {
     }
 
     try {
-      const thawed = await prisma.$transaction(async (tx: any) =>
-        transitionLimits(tx, frozenLimits, 'Active', {
+      const thawed = await prisma.$transaction(async (tx: any) => {
+        if (typeof tx?.$executeRaw === 'function') {
+          await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
+        }
+        const txFrozen = typeof tx?.creditLimit?.findMany === 'function'
+          ? await tx.creditLimit.findMany({ where: { relationId, status: 'Frozen', deletedAt: null } })
+          : frozenLimits;
+        return transitionLimits(tx, txFrozen, 'Active', {
           actorId: input.actorId,
           reason,
           triggerType: 'credit_thaw',
@@ -557,8 +570,8 @@ export function createCreditService(opts: CreditServiceOptions) {
           auditAction: 'credit_thaw',
           auditSource: 'service:credit:thaw',
           companyId: input.companyId,
-        }),
-      );
+        });
+      });
       if (thawed.length === 0) {
         return fail(CREDIT_ERRORS.CREDIT_NOT_FROZEN, `客户 ${relationId} 无 Frozen 信用额度，无需解冻`, 409);
       }
@@ -593,8 +606,14 @@ export function createCreditService(opts: CreditServiceOptions) {
       return { thawed: false, thawedIds: [], stillOverdueDays: days };
     }
     const reason = `逾期≥${OVERDUE_FREEZE_THRESHOLD_DAYS}天应收已全额核销（当前最大逾期 ${days} 天），系统自动解冻`;
-    const thawedIds = await prisma.$transaction(async (tx: any) =>
-      transitionLimits(tx, autoFrozen, 'Active', {
+    const thawedIds = await prisma.$transaction(async (tx: any) => {
+      if (typeof tx?.$executeRaw === 'function') {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
+      }
+      const txAutoFrozen = typeof tx?.creditLimit?.findMany === 'function'
+        ? await tx.creditLimit.findMany({ where: { relationId, status: 'Frozen', frozenBy: SYSTEM_CREDIT_ACTOR, deletedAt: null } })
+        : autoFrozen;
+      return transitionLimits(tx, txAutoFrozen, 'Active', {
         actorId: SYSTEM_CREDIT_ACTOR,
         reason,
         triggerType: 'credit_thaw',
@@ -603,8 +622,8 @@ export function createCreditService(opts: CreditServiceOptions) {
         auditSource: 'service:credit:auto-thaw',
         markAutoScan: true,
         onlySystemFrozen: true,
-      }),
-    );
+      });
+    });
     if (thawedIds.length > 0) {
       logger.info('[Credit] 逾期款全额核销自动解冻', { relationId, thawedIds });
     }
@@ -797,6 +816,9 @@ export function createCreditService(opts: CreditServiceOptions) {
     if (!relationId) return fail(CREDIT_ERRORS.RELATION_REQUIRED, 'relationId 必填', 400);
     const rawLimit = typeof params.limit === 'number' && Number.isFinite(params.limit) ? Math.trunc(params.limit) : 100;
     const rawOffset = typeof params.offset === 'number' && Number.isFinite(params.offset) ? Math.trunc(params.offset) : 0;
+    if (rawOffset > MAX_CREDIT_HISTORY_OFFSET) {
+      return fail(CREDIT_ERRORS.INVALID_AMOUNT, `offset 超出最大允许上限（${MAX_CREDIT_HISTORY_OFFSET}）`, 400);
+    }
     const take = Math.min(Math.max(rawLimit, 1), 500);
     const skip = Math.max(rawOffset, 0);
     const [items, total] = await Promise.all([

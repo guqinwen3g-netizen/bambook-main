@@ -936,8 +936,17 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
 }) {
   const session = useMistSession();
   const { run, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), toast = useToast();
+  const revisionRef = React.useRef(revision);
+  revisionRef.current = revision;
+  const getLiveRevisionRef = React.useRef(getLiveRevision);
+  getLiveRevisionRef.current = getLiveRevision;
+  const readLiveRevision = React.useCallback((): number | undefined => {
+    const g = validRevision(getLiveRevisionRef.current?.());
+    const p = validRevision(revisionRef.current);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  }, []);
   const reviewSessionScope = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', workspaceId ?? '', task.id]);
-  const revLock = useRevisionLock(reviewSessionScope, validRevision(revision), undefined, getLiveRevision);
+  const revLock = useRevisionLock(reviewSessionScope, validRevision(revision), undefined, readLiveRevision);
   const snapRef = React.useRef(revLock.capture());
   const [confirmResult, setConfirmResult] = React.useState<'approved' | 'rejected'>('approved');
   const [confirmNote, setConfirmNote] = React.useState('');
@@ -986,18 +995,28 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
     if (!current || !workspaceId || baseline.current.workspaceId !== workspaceId || qcDecisionFingerprint(current) !== baseline.current.fingerprint) {
       throw new Error('QC资料已更新，请重新打开后核对');
     }
-    const snap = snapRef.current;
-    const hasRevisionTracking = validRevision(revision) !== undefined || validRevision(getLiveRevision?.()) !== undefined;
+    let snap = snapRef.current;
+    const hasRevisionTracking = validRevision(revisionRef.current) !== undefined || validRevision(readLiveRevision()) !== undefined;
+    if (hasRevisionTracking && snap.expectedRevision === undefined && revLock.isCurrent(snap.scope, snap.epoch)) {
+      const latest = revLock.capture();
+      if (latest.expectedRevision !== undefined) {
+        snapRef.current = latest;
+        snap = latest;
+      }
+    }
     const usedRev = hasRevisionTracking ? snap.expectedRevision : undefined;
     try {
       const receipt = usedRev !== undefined ? await run(command, { expectedRevision: usedRev }) : await run(command);
       if (hasRevisionTracking) {
         revLock.recordReceipt(usedRev, receipt, snap.scope, snap.epoch);
-        snapRef.current = revLock.capture();
+        if (revLock.isCurrent(snap.scope, snap.epoch)) snapRef.current = revLock.capture();
       }
       return receipt;
     } catch (err) {
-      if (hasRevisionTracking) revLock.refreshOnConflict(snapRef.current, err);
+      if (hasRevisionTracking) {
+        revLock.refreshOnConflict(snap, err);
+        if (revLock.isCurrent(snap.scope, snap.epoch)) snapRef.current = revLock.capture();
+      }
       throw err;
     }
   };

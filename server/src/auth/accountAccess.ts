@@ -7,6 +7,7 @@ import { createAuthService } from './service';
 import { invalidateAccountStatusCache } from './accountStatusGuard';
 import { createLoginRateLimiter } from './loginRateLimiter';
 import { passwordProblem } from './passwordPolicy';
+import { resolveAuditActorId } from '../audit/routeAudit';
 import { logger } from '../lib/logger';
 
 type Kind = 'invite' | 'recovery';
@@ -79,7 +80,9 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
     }
    }
    await tx.userAccount.update({where:{id:userId},data:{metadata:{...metadata,accountMailWindow:{startedAt:within?window.startedAt:attemptAt,lastAt:attemptAt,count:within?windowCount+1:1},...(kind==='invite'?{accountInvitation:{status:'sending',at:now.toISOString(),requestId:tokenHash}}:{})}}});
-   await tx.auditLog.create({data:{id:randomUUID(),actorId:actorId||userId,action:kind==='invite'?'platform.invitation.request':`${user!.platformRole?'platform':'account'}.recovery.request`,targetType:'UserAccount',targetId:userId}});
+   const phase1LookupTx=typeof (tx as any)?.userAccount?.count==='function'?tx:undefined;
+   const {actorId:phase1ActorId,unknownClaim:phase1Unknown}=await resolveAuditActorId(phase1LookupTx,actorId||userId);
+   await tx.auditLog.create({data:{id:randomUUID(),actorId:phase1ActorId,...(phase1Unknown?{detail:{unknownActorClaim:phase1Unknown}}:{}),action:kind==='invite'?'platform.invitation.request':`${user!.platformRole?'platform':'account'}.recovery.request`,targetType:'UserAccount',targetId:userId}});
    return{email:user!.email!,platform:!!user!.platformRole,setup,previousLastAt,attemptAt};
   });
   if(!entry)return{status:'unavailable',message:'该账号当前不能接收邀请。'};
@@ -106,7 +109,9 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
     metadataChanged=true;
    }
    if(metadataChanged)await tx.userAccount.update({where:{id:userId},data:{metadata:nextMetadata}});
-   await tx.auditLog.create({data:{id:randomUUID(),actorId:actorId||userId,action:kind==='invite'?`platform.invitation.${status}`:`${entry.platform?'platform':'account'}.recovery.${status}`,targetType:'UserAccount',targetId:userId}});
+   const phase2LookupTx=typeof (tx as any)?.userAccount?.count==='function'?tx:undefined;
+   const {actorId:phase2ActorId,unknownClaim:phase2Unknown}=await resolveAuditActorId(phase2LookupTx,actorId||userId);
+   await tx.auditLog.create({data:{id:randomUUID(),actorId:phase2ActorId,...(phase2Unknown?{detail:{unknownActorClaim:phase2Unknown}}:{}),action:kind==='invite'?`platform.invitation.${status}`:`${entry.platform?'platform':'account'}.recovery.${status}`,targetType:'UserAccount',targetId:userId}});
   });
   return{status,message:status==='sent'?'邮件已提交发送，请收件人检查收件箱及垃圾邮件。':'邮件发送结果未确认。账号已保留，请稍后重发；重发后旧链接失效。'};
  }

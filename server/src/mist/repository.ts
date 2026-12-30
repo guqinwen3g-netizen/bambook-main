@@ -3980,7 +3980,17 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   }
   if (command.type === 'crm.followUp.save') {
     const keys: string[][] = [];
-    if (typeof p.customerId === 'string' && p.customerId) keys.push(['k:customers', 'i:' + p.customerId]);
+    if (typeof p.customerId === 'string' && p.customerId) {
+      keys.push(['k:customers', 'i:' + p.customerId]);
+      let foundRel = false;
+      for (const r of state.market?.relations || []) {
+        if (r.customerId === p.customerId) {
+          keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+          foundRel = true;
+        }
+      }
+      if (!foundRel) keys.push(['k:market', 'k:relations']);
+    }
     const lnk = p.link && typeof p.link === 'object' ? (p.link as { kind?: unknown; id?: unknown }) : null;
     if (lnk && typeof lnk.id === 'string' && lnk.id) {
       if (lnk.kind === 'development') keys.push(['k:devs', 'i:' + lnk.id]);
@@ -4710,9 +4720,46 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     if (typeof p.orderId === 'string' && p.orderId) keys.push(['k:orders', 'i:' + p.orderId]);
     return keys;
   }
+  if (command.type === 'email.account.save') {
+    const aid = typeof p.id === 'string' && p.id ? p.id : '';
+    const keys: string[][] = [['k:email', 'k:accounts'], ['k:members']];
+    if (aid) keys.push(['k:email', 'k:accounts', 'i:' + aid]);
+    return keys;
+  }
+  if (command.type === 'email.draft.delete') {
+    const did = typeof p.id === 'string' && p.id ? p.id : '';
+    const draft = did ? (state.email?.drafts || []).find(d => d.id === did) : undefined;
+    const keys: string[][] = did ? [['k:email', 'k:drafts', 'i:' + did]] : [['k:email', 'k:drafts']];
+    if (draft?.accountId) {
+      keys.push(
+        ['k:email', 'k:accounts', 'i:' + draft.accountId, 'k:ownerId'],
+        ['k:email', 'k:accounts', 'i:' + draft.accountId, 'k:memberIds'],
+      );
+    }
+    return keys;
+  }
+  if (command.type === 'email.template.save') {
+    return [['k:email', 'k:templates']];
+  }
+  if (command.type === 'report.schedule.save') {
+    return [['k:reportSchedules']];
+  }
+  if (command.type === 'report.schedule.sent') {
+    const sid = typeof p.id === 'string' && p.id ? p.id : '';
+    return sid ? [['k:reportSchedules', 'i:' + sid]] : [['k:reportSchedules']];
+  }
   if (command.type === 'report.schedule.stop') {
     const sid = typeof p.id === 'string' && p.id ? p.id : '';
     return sid ? [['k:reportSchedules', 'i:' + sid]] : [['k:reportSchedules']];
+  }
+  if (command.type === 'team.weekly.archive') {
+    return [
+      ['k:teamReports'], ['k:orders'], ['k:devs'], ['k:market', 'k:quotations'],
+      ['k:crm'], ['k:invoices'], ['k:receipts'], ['k:allocations'], ['k:tasks'], ['k:members'],
+    ];
+  }
+  if (command.type === 'member.groups.set') {
+    return [['k:memberGroups'], ['k:members']];
   }
   if (command.type === 'task.save' || command.type === 'task.complete') {
     const tid = typeof p.id === 'string' && p.id ? p.id : '';

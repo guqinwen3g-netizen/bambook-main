@@ -10,6 +10,7 @@ import type { MailRemoteRef, MailStateObservation, MailStateField } from './mist
 import { reviewEmailAnalysis, type EmailAnalysis, type EmailExtractionReview, type EmailReviewInput } from './mistEmailReview';
 import { isCalendarDay, mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
+import { relationHoldReason } from './mistRelationHold';
 
 export const MAX_EMAIL_TEMPLATES = 200;
 export const MAX_EMAIL_DRAFTS_PER_ACCOUNT = 200;
@@ -553,16 +554,17 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       return { id: rows[0].accountId, applied: rows.length };
     }
     case 'email.template.save': {
-      const v = command.payload, list = root.email.templates ||= [];
-      const row = v.id ? list.find(t => t.id === v.id) : undefined;
+      const v = command.payload, existingTemplates = root.email.templates ?? [];
+      const row = v.id ? existingTemplates.find(t => t.id === v.id) : undefined;
       if (v.id && !row) fail('模板不存在', 'NOT_FOUND');
       const name = text(v.name, '模板名称', true, 60), subject = text(v.subject, '主题', false, 300), body = text(v.body, '正文', true, 20000);
-      if (list.some(t => t.id !== row?.id && !t.archived && t.name === name)) fail('已有同名模板');
-      if (row) Object.assign(row, { name, subject, body, archived: v.archived === true, updatedAt: context.now, updatedBy: context.actorName });
-      else {
-        if (list.length >= MAX_EMAIL_TEMPLATES) fail(`邮件模板已达上限（最多 ${MAX_EMAIL_TEMPLATES} 个），请先清理旧模板再新建`, 'LIMIT_EXCEEDED');
-        list.push({ id: context.id(), name, subject, body, updatedAt: context.now, updatedBy: context.actorName });
+      if (existingTemplates.some(t => t.id !== row?.id && !t.archived && t.name === name)) fail('已有同名模板');
+      if (!row && existingTemplates.length >= MAX_EMAIL_TEMPLATES) {
+        fail(`邮件模板已达上限（最多 ${MAX_EMAIL_TEMPLATES} 个），请先清理旧模板再新建`, 'LIMIT_EXCEEDED');
       }
+      const list = (root.email.templates ||= []);
+      if (row) Object.assign(row, { name, subject, body, archived: v.archived === true, updatedAt: context.now, updatedBy: context.actorName });
+      else list.push({ id: context.id(), name, subject, body, updatedAt: context.now, updatedBy: context.actorName });
       log(root, context, row?.id || list.at(-1)!.id, `${row ? (v.archived ? '停用' : '更新') : '新增'}邮件模板 ${name}`);
       return { id: row?.id || list.at(-1)!.id };
     }
@@ -597,9 +599,16 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       }
       if (root.calendar.length >= MAX_EMAIL_CALENDAR_EVENTS) fail(`日程总数已达上限（最多 ${MAX_EMAIL_CALENDAR_EVENTS} 条），请联系管理员清理后再试`, 'LIMIT_EXCEEDED');
       const id = context.id(), customerLink = row.links.map(l => emailLinkCustomerId(root, l)).find(Boolean), target = { view: 'emails', id: row.id };
-      const allowCustomerFollowUp = context.canRecordCustomerFollowUp !== undefined
-        ? context.canRecordCustomerFollowUp
-        : (!context.can || context.can('relations:write'));
+      const customerBlockedForCrmFollowUp = Boolean(
+        customerLink
+        && ((root.market?.relations || []).some(r => r.customerId === customerLink && r.status === 'archived')
+          || Boolean(relationHoldReason(root, { customerId: customerLink }))),
+      );
+      const allowCustomerFollowUp = !customerBlockedForCrmFollowUp && (
+        context.canRecordCustomerFollowUp !== undefined
+          ? context.canRecordCustomerFollowUp
+          : (!context.can || context.can('relations:write'))
+      );
       if (customerLink && root.crm && allowCustomerFollowUp && root.crm.followUps.length >= MAX_EMAIL_CRM_FOLLOWUPS) {
         fail(`跟进记录已达上限（${MAX_EMAIL_CRM_FOLLOWUPS} 条），请联系管理员归档后再建`, 'LIMIT_EXCEEDED');
       }

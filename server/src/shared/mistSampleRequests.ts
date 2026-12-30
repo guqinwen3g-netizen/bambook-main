@@ -91,6 +91,8 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       const exposureIncreased = !existing
         || customerChanged
         || quantity > existing.quantity
+        || unit !== existing.unit
+        || Boolean(existing.fee && fee && fee.currency !== existing.fee.currency)
         || (fee?.amount ?? 0) > (existing.fee?.amount ?? 0);
       if (exposureIncreased && customerArchived(root, customer.id)) {
         fail(existing ? '客户已停用，不能关联索样申请' : '客户已停用，不能新建索样申请', 'PRECONDITION');

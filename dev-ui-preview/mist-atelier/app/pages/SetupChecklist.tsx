@@ -8,7 +8,15 @@ import { Banner, Button, Card, CardHeader, Checklist, useToast } from '../../../
 import { uiText } from '../../../../services/interfaceLanguage';
 import type { MistCommand, MistOnboardingSettings, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { useOptionalMistSession } from '../runtime/auth';
+import * as mistWorkspace from '../runtime/workspace';
 import { organizationApi, type OrgDepartment } from '../runtime/organization';
+
+function useSafeOptionalMistWorkspace() {
+  if (Object.prototype.hasOwnProperty.call(mistWorkspace, 'useOptionalMistWorkspace')) {
+    return mistWorkspace.useOptionalMistWorkspace();
+  }
+  return undefined;
+}
 
 type Workspace = unknown;
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
@@ -187,9 +195,15 @@ export function SetupChecklist({
   disabled?: boolean;
 }) {
   const session = useOptionalMistSession();
+  const optionalWs = useSafeOptionalMistWorkspace();
   const toast = useToast();
   const workspaceId = workspaceIdOf(workspace);
-  const revision = workspaceRevisionOf(workspace);
+  const propRevision = workspaceRevisionOf(workspace);
+  const resolveRevision = () => {
+    const liveRaw = optionalWs?.workspace?.id === workspaceId ? optionalWs?.getLiveRevision?.() : undefined;
+    const liveRev = typeof liveRaw === 'number' && Number.isSafeInteger(liveRaw) && liveRaw >= 0 ? liveRaw : undefined;
+    return liveRev !== undefined && propRevision !== undefined ? Math.max(liveRev, propRevision) : (liveRev ?? propRevision);
+  };
   const userId = providedUserId ?? session?.user?.id;
   const scopeKey = `${userId ?? ''}:${workspaceId ?? ''}`;
   const scopeEpochRef = React.useRef(0);
@@ -271,10 +285,11 @@ export function SetupChecklist({
     savingRef.current = true;
     setSavingKey(key);
     setSaveError('');
+    const expectedRevision = resolveRevision();
     try {
       await run(
         { type: 'settings.update', payload: { onboarding: patch } },
-        revision !== undefined ? { expectedRevision: revision } : undefined,
+        expectedRevision !== undefined ? { expectedRevision } : undefined,
       );
       if (aliveRef.current && scopeEpochRef.current === boundEpoch) {
         if (typeof patch.noOpeningBalance === 'boolean' && workspaceId && userId) {

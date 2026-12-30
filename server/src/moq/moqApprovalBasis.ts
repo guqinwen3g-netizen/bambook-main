@@ -168,9 +168,12 @@ export async function assertCurrentMoqApproval(tx: any, approval: any): Promise<
   const { createMoqResolutionService } = await import('./moqResolutionService');
   const { createMoqValidationService } = await import('./moqValidationService');
   const { loadUserWithRoles, buildLoadedAuthTokenPayload } = await import('../auth/tokenHelpers');
+  const { currentCompanyId } = await import('../auth/requestCompanyContext');
   const storedUser = await loadUserWithRoles(tx, approval.requesterId);
   if (!storedUser || storedUser.status !== 'active' || storedUser.deletedAt != null) fail();
-  const actor = await buildLoadedAuthTokenPayload(tx, storedUser);
+  const ctxCompanyId = currentCompanyId();
+  const scopedCompanyId = ctxCompanyId !== undefined ? ctxCompanyId : ((approval as any)?.companyId !== undefined ? (approval as any).companyId : (document as any)?.companyId);
+  const actor = await buildLoadedAuthTokenPayload(tx, storedUser, scopedCompanyId);
   const configService = createMoqConfigService({ prisma: tx });
   const validation = createMoqValidationService({ prisma: tx, configService, resolutionService: createMoqResolutionService({ prisma: tx, configService }) });
   const lines = await buildActualMoqLines(tx, document.lines, order ? actualMoqFamily(document) : undefined);

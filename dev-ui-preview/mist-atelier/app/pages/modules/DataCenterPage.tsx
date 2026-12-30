@@ -295,10 +295,15 @@ export function DataCenterPage() {
     const boundEpoch = scopeEpochRef.current;
     noOpeningSavingRef.current = true;
     setNoOpeningSaving(true);
+    const validRev = (value: unknown): number | undefined =>
+      typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+    const liveRev = validRev((w as { getLiveRevision?: () => number | undefined }).getLiveRevision?.());
+    const propRev = validRev(w.workspace?.revision);
+    const expectedRevision = liveRev !== undefined && propRev !== undefined ? Math.max(liveRev, propRev) : (liveRev ?? propRev);
     try {
       await w.run(
         { type: 'settings.update', payload: { onboarding: { noOpeningBalance: confirmed } } },
-        w.workspace?.revision !== undefined ? { expectedRevision: w.workspace.revision } : undefined,
+        expectedRevision !== undefined ? { expectedRevision } : undefined,
       );
       if (aliveRef.current && scopeEpochRef.current === boundEpoch) {
         writeNoOpeningBalanceConfirmed(workspaceId, confirmed, userId);

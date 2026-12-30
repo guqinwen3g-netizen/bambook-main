@@ -17,6 +17,8 @@ import { useNav } from '../nav';
 import { formatMoneyCodeAfter } from '../../../../lib/moneyFormat';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { isRevisionConflictError } from './modules/useRevisionLock';
+import { isOrderWritableInScope } from './modules/PricingPage';
+import { isQuotationWriteOutOfScope } from './modules/QuotationsPage';
 
 const ROW: React.CSSProperties = { flexDirection: 'row', alignItems: 'center', gap: 12, width: '100%' };
 type Kind = 'manual' | 'quotation' | 'version' | 'product';
@@ -81,8 +83,11 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const ackRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const openedRevisionRef = React.useRef<number | undefined>(undefined);
-  const readLiveRevision = (): number | undefined =>
-    validRevision(w.getLiveRevision?.()) ?? renderedRevisionRef.current;
+  const readLiveRevision = (): number | undefined => {
+    const g = validRevision(w.getLiveRevision?.());
+    const p = renderedRevisionRef.current;
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
   const captureRevision = (): number | undefined => {
     const live = readLiveRevision();
     const consumed = consumedRevisionRef.current;
@@ -176,18 +181,62 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
     }
   }, [open, canWrite, kind, canConvertQuotation, busy, wsLocked, onClose]);
   const domainLabel = type === 'fabric' ? '面料' : '成衣';
-  const manageableIds = w.workspace?.access?.manageableCustomerIds;
-  const manageableSet = React.useMemo(() => (Array.isArray(manageableIds) ? new Set(manageableIds) : null), [manageableIds]);
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const access = w.workspace?.access;
+  const manageableIds = access?.manageableCustomerIds;
   const activeCustomerSet = React.useMemo(() => new Set(activeCustomers(state as MistState | null).map(c => c.id)), [state]);
-  const canManageCustomer = React.useCallback((cid?: string) => !cid || !manageableSet || manageableSet.has(cid), [manageableSet]);
-  const quotes = convertibleQuotations(state, type).filter(quote => (!customerId || quote.customerId === customerId) && canManageCustomer(quote.customerId));
-  const versions = (state?.versions || []).filter(version => !version.archivedAt && version.confirmations.at(-1)?.result === 'approved').map(version => ({ version, dev: state!.devs.find(dev => dev.id === version.devId) })).filter(row => row.dev && (developmentDomain(row.dev.values) === 'fabric' ? 'fabric' : 'garment') === type && (!customerId || row.dev.customerId === customerId) && (!row.dev.customerId || (activeCustomerSet.has(row.dev.customerId) && canManageCustomer(row.dev.customerId))));
+  const collabScope = React.useMemo(() => {
+    if (!Array.isArray(manageableIds)) return null;
+    const customerIds = new Set<string>(manageableIds);
+    const devIds = new Set<string>();
+    if (!state) return { customerIds, devIds };
+    const inTeamViews = (k: string, recId?: string) =>
+      Boolean(recId && Object.values(access?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
+    const collabOpps = (state.crm?.opportunities ?? []).filter(o => (Boolean(userId) && o.ownerId === userId) || inTeamViews('opportunity', o.id));
+    for (const o of collabOpps) {
+      if (o.customerId) customerIds.add(o.customerId);
+      for (const did of o.devIds ?? []) devIds.add(did);
+    }
+    for (const d of state.devs ?? []) {
+      if ((Boolean(userId) && d.ownerId === userId) || inTeamViews('development', d.id) || devIds.has(d.id)) {
+        devIds.add(d.id);
+        if (d.customerId) customerIds.add(d.customerId);
+      }
+    }
+    for (const ord of state.orders ?? []) {
+      if ((!ord.governance || ord.governance.status === 'approved') && ord.customerId && isOrderWritableInScope(ord, state as MistState, access, userId)) {
+        customerIds.add(ord.customerId);
+      }
+    }
+    for (const qt of state.market?.quotations ?? []) {
+      if (qt.approval?.status === 'approved' && qt.customerId && !isQuotationWriteOutOfScope(qt, state as MistState, access, userId)) {
+        customerIds.add(qt.customerId);
+      }
+    }
+    return { customerIds, devIds };
+  }, [manageableIds, access, state, userId]);
+  const canManageCustomer = React.useCallback(
+    (cid?: string) => !cid || !collabScope || collabScope.customerIds.has(cid),
+    [collabScope],
+  );
+  const isDevWritable = React.useCallback(
+    (dev: NonNullable<typeof state>['devs'][number] | undefined) => {
+      if (!dev) return false;
+      if (!dev.customerId) return true;
+      if (!activeCustomerSet.has(dev.customerId)) return false;
+      if (!collabScope) return true;
+      return collabScope.customerIds.has(dev.customerId) || collabScope.devIds.has(dev.id);
+    },
+    [activeCustomerSet, collabScope],
+  );
+  const quotes = convertibleQuotations(state, type).filter(quote => (!customerId || quote.customerId === customerId) && (canManageCustomer(quote.customerId) || (!!state && !isQuotationWriteOutOfScope(quote, state as MistState, access, userId))));
+  const versions = (state?.versions || []).filter(version => !version.archivedAt && version.confirmations.at(-1)?.result === 'approved').map(version => ({ version, dev: state!.devs.find(dev => dev.id === version.devId) })).filter(row => row.dev && (developmentDomain(row.dev.values) === 'fabric' ? 'fabric' : 'garment') === type && (!customerId || row.dev.customerId === customerId) && isDevWritable(row.dev));
   const products = (state?.market?.products || []).filter((product: MarketProduct) => {
     if (product.status !== 'active' || product.category !== type) return false;
     if (!state) return true;
     const sourceDev = product.sourceDevId ? (state.devs || []).find(dev => dev.id === product.sourceDevId) : undefined;
     if (sourceDev && developmentInitiator(sourceDev.values) === 'customer' && sourceDev.customerId) {
-      if (!activeCustomerSet.has(sourceDev.customerId) || !canManageCustomer(sourceDev.customerId)) return false;
+      if (!isDevWritable(sourceDev)) return false;
     }
     const scopeCustomerId = customerId || sourceDev?.customerId || '';
     return !orderLineSourceProblem(
@@ -260,7 +309,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const row = (id: string, title: React.ReactNode, sub: React.ReactNode, meta: string) => <button key={id} type="button" role="radio" aria-checked={picked === id} disabled={formLocked} className="mist-choice" style={ROW} data-selected={picked === id || undefined} onClick={() => { if (formLocked) return; setPicked(id); setFailure(''); if (kind === 'quotation') { const quote = quotes.find(x => x.id === id); const lines = quote ? convertibleQuoteLines(state, quote, type) : []; const blocked = quote && state ? quotationConversionBlockers(state, { lines }) : []; setLineIds(lines.filter(line => !blocked.some(b => b.lineId === line.id)).map(line => line.id)); } }}>
     <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start', textAlign: 'left' }}><b>{title}</b><small className="mist-muted">{sub}</small></span><span className="mist-spacer" /><small className="mist-muted">{meta}</small></button>;
   const list = kind === 'quotation' ? quotes.filter(quote => match(`${quote.code} ${customerName(quote.customerId)} ${quote.season}`)).map(quote => row(quote.id, <Mono preserve>{quote.code}</Mono>, `${customerName(quote.customerId)} · ${quote.season || uiText('未填季节')} · ${convertibleQuoteLines(state, quote, type).length === quote.lines.length ? ui`${quote.lines.length} 个条目` : ui`${convertibleQuoteLines(state, quote, type).length}/${quote.lines.length} 个条目可转`}`, formatMoneyCodeAfter(quote.total, quote.currency)))
-    : kind === 'version' ? versions.filter(({ version, dev }) => match(`${dev!.code} ${dev!.name} ${dev!.style} ${version.label}`)).map(({ version, dev }) => row(version.id, <><Mono preserve>{dev!.code}</Mono> · {uiText(version.label)}</>, `${dev!.name} · ${dev!.style} · ${version.factory || uiText('工厂未填')}`, dev!.customer || uiText('未关联客户')))
+    : kind === 'version' ? versions.filter(({ version, dev }) => match(`${dev!.code} ${dev!.name} ${dev!.style} ${version.label}`)).map(({ version, dev }) => row(version.id, <><Mono preserve>{dev!.code}</Mono> · {uiText(version.label)}</>, [dev!.name, dev!.style, canReadSuppliers ? (version.factory || uiText('工厂未填')) : ''].filter(Boolean).join(' · '), dev!.customer || uiText('未关联客户')))
     : kind === 'product' ? products.filter(product => match(`${product.sku} ${product.name} ${product.specification}`)).map(product => row(product.id, <Mono preserve>{product.sku}</Mono>, `${product.name} · ${product.specification || uiText('规格未填')}`, product.unit ? uiText(product.unit) : uiText('单位未填')))
     : [];
   const title = kind ? options.find(option => option.kind === kind)!.title : `新建${domainLabel}订单`;

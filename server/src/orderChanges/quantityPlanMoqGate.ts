@@ -23,9 +23,9 @@ export async function assertOriginalQuantityDecision(tx:any,approval:any){
 export function moqApprovalFingerprint(payload:any): string {
  return payload.plannedQuantityChange ? hashMoqBasis({moqBasisHash:payload.moqBasisHash,plannedQuantityChange:payload.plannedQuantityChange}) : payload.moqBasisHash;
 }
-async function currentActor(tx:any,id:string){
+async function currentActor(tx:any,id:string,companyId?:string|null){
  const user=await loadUserWithRoles(tx,id);if(!user||user.status!=='active'||user.deletedAt!=null)throw businessError('CONFLICT','MOQ 原申请人账号不可用');
- return buildLoadedAuthTokenPayload(tx,user);
+ return buildLoadedAuthTokenPayload(tx,user,companyId);
 }
 function configFacts(row:any){return {id:row.id,effectiveFrom:row.effectiveFrom.toISOString(),updatedAt:row.updatedAt.toISOString(),fabricDefaultMoq:row.fabricDefaultMoq,garmentDefaultMoq:row.garmentDefaultMoq,capsuleMoq:row.capsuleMoq};}
 async function lockedActiveConfig(tx:any){
@@ -46,8 +46,9 @@ async function planSnapshotOrder(tx:any,cr:any,order:any){
  const cfg=await lockedActiveConfig(tx);if(!isValidSnapshot(frozen.snapshot)||canonicalClaimJson(configFacts(cfg))!==canonicalClaimJson(frozen.configFacts))throw businessError('CONFLICT','数量计划冻结的 MOQ 配置已变化，请重新申请');
  return {...order,moqSnapshot:frozen.snapshot};
 }
-export async function checkOrderMoqFacts(tx:any,order:any,rows:any[],actorId:string|null,lock=true){
- const actor=actorId?await currentActor(tx,actorId):null,configService=createMoqConfigService({prisma:tx});
+export async function checkOrderMoqFacts(tx:any,order:any,rows:any[],actorId:string|null,lock=true,companyId?:string|null){
+ const scopedCompanyId=companyId!==undefined?companyId:(order?._scopeCompanyId!==undefined?order._scopeCompanyId:(order?.companyId!==undefined?order.companyId:currentCompanyId()));
+ const actor=actorId?await currentActor(tx,actorId,scopedCompanyId):null,configService=createMoqConfigService({prisma:tx});
  const lines=await buildActualMoqLines(tx,[...rows].sort((a,b)=>a.lineNumber-b.lineNumber||a.id.localeCompare(b.id)),actualMoqFamily(order));
  if(lock)await lockMoqBasisRows(tx,lines,order.customerRelationId);
  return createMoqValidationService({prisma:tx,configService,resolutionService:createMoqResolutionService({prisma:tx,configService})}).validateCreate({type:order.type,businessLine:order.businessLine,capsuleExemption:order.capsuleExemption===true,customerRelationId:order.customerRelationId??null,snapshot:order.moqSnapshot,lines},{actor});
@@ -56,9 +57,10 @@ export async function checkProposedPlanMoq(tx:any,cr:any,validated:any){
  validateProposedQuantityPlanMoney(validated);
  if(validated.actual.some((l:any)=>typeof l.moqOverride==='number'&&l.moqOverride>0))throw businessError('CONFLICT','MOQ 行级 override 原授权证据未核实（legacy_unverified），请先核实真实授权依据');
  const effectiveOrder=await planSnapshotOrder(tx,cr,validated.order);
- const original=await checkOrderMoqFacts(tx,effectiveOrder,validated.actual,cr.requesterId);
+ const scopedCompanyId=validated.order?._scopeCompanyId!==undefined?validated.order._scopeCompanyId:(validated.actor?.companyId!==undefined?validated.actor.companyId:(validated.order?.companyId!==undefined?validated.order.companyId:currentCompanyId()));
+ const original=await checkOrderMoqFacts(tx,effectiveOrder,validated.actual,cr.requesterId,true,scopedCompanyId);
  const rows=validated.actual.map((line:any)=>({...line,quantity:validated.plan.lines.find((p:any)=>p.lineId===line.id)!.afterQuantity}));
- const proposed=await checkOrderMoqFacts(tx,effectiveOrder,rows,cr.requesterId);
+ const proposed=await checkOrderMoqFacts(tx,effectiveOrder,rows,cr.requesterId,true,scopedCompanyId);
  return {original,proposed,reference:{changeRequestId:cr.id,lineQuantityPlanHash:validated.hash,originalMoqBasisHash:original.basisHash}};
 }
 /** Caller has validated actor, scope, original approved plan and locks. */
@@ -93,8 +95,10 @@ export async function assertPlannedMoqApproval(tx:any,approval:any){
  const cr=await tx.orderChangeRequest.findUnique({where:{id:ref.changeRequestId}});
  if(!cr||cr.status!=='Approved'||cr.deletedAt||cr.orderId!==approval.targetId||cr.requesterId!==approval.requesterId)fail();
  const creationFact=await assertPlannedMoqRequestFact(tx,approval,cr);
- await currentActor(tx,cr.requesterId);
- const actor=await currentActor(tx,creationFact.creationActorId);
+ const ctxCompanyId=currentCompanyId();
+ const scopedCompanyId=ctxCompanyId!==undefined?ctxCompanyId:(approval?.companyId!==undefined?approval.companyId:cr?.companyId);
+ await currentActor(tx,cr.requesterId,scopedCompanyId);
+ const actor=await currentActor(tx,creationFact.creationActorId,scopedCompanyId);
  if(creationFact.authority.signedCeiling!==null)actor.permissionCeiling=creationFact.authority.signedCeiling;
  const validated=await lockAndValidateQuantityPlan(tx,cr.orderId,cr.afterDelta?.lineQuantityPlan,actor,'order:change_request:apply');
  const changeApproval=await tx.approvalRequest.findUnique({where:{id:cr.approvalRequestId}});

@@ -18,7 +18,8 @@ import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { marketBusinessDate, marketLineAmount, marketSum, quotationProductCost, legalQuoteUnit, quoteLineFamily, quoteUnitOptions, QUOTE_FAMILY_LABEL, type MarketProduct, type MarketQuotation, type MarketQuoteLine } from '../../../../../server/src/shared/mistMarket';
 import { QUOTE_MOQ_LABEL, QUOTE_SPEC_FIELDS, quoteMoqStatus, quoteSpecDefaults, type QuoteLineSpecs } from '../../../../../server/src/shared/mistQuotationSpecs';
 import { developmentDomain as devDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
-import { QuotationWorkbench } from './QuotationsPage';
+import { QuotationWorkbench, isQuotationWriteOutOfScope } from './QuotationsPage';
+import { isOrderWritableInScope } from './PricingPage';
 import { formatDisplayAmount } from './pageKit';
 import { productSpecSummary } from './ProductParts';
 import { IncotermPlaceInput, OptionInput } from '../OptionInput';
@@ -82,11 +83,44 @@ const customerTerms = (h: { deliveryTerms: string; paymentTerms: string }, custo
 });
 
 /** Explicit customer context wins. Product/development origins and unique customer codes are exact references; list order is not. */
-function quotationSourceCustomer(state: MistState | null, product: MarketProduct | undefined, requested?: string, manageableCustomerIds?: string[], dev?: { customerId?: string }): string {
-  const scopedCustomers = (state?.customers || []).filter(customer => !manageableCustomerIds || manageableCustomerIds.includes(customer.id));
-  const activeScopedCustomers = activeCustomers(state).filter(customer => !manageableCustomerIds || manageableCustomerIds.includes(customer.id));
-  const existsInScope = (id: string | undefined) => scopedCustomers.some(customer => customer.id === id);
-  const existsActive = (id: string | undefined) => activeScopedCustomers.some(customer => customer.id === id);
+const validQuoteRevision = (value: unknown): number | undefined =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+function writableQuotationCustomerIdSet(
+  state: MistState | null | undefined,
+  access: { manageableCustomerIds?: string[]; teamViews?: Record<string, Array<{ kind: string; id: string }>> } | null | undefined,
+  meId: string,
+): Set<string> | null {
+  if (!Array.isArray(access?.manageableCustomerIds)) return null;
+  const ids = new Set<string>(access.manageableCustomerIds);
+  if (!state) return ids;
+  const inTeamViews = (kind: string, id?: string) =>
+    Boolean(id && Object.values(access.teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === id)));
+  const collabOpps = (state.crm?.opportunities ?? []).filter(o => (Boolean(meId) && o.ownerId === meId) || inTeamViews('opportunity', o.id));
+  for (const o of collabOpps) if (o.customerId) ids.add(o.customerId);
+  for (const d of state.devs ?? []) {
+    if (d.customerId && ((Boolean(meId) && d.ownerId === meId) || inTeamViews('development', d.id) || collabOpps.some(o => o.devIds?.includes(d.id)))) {
+      ids.add(d.customerId);
+    }
+  }
+  for (const ord of state.orders ?? []) {
+    if ((!ord.governance || ord.governance.status === 'approved') && ord.customerId && isOrderWritableInScope(ord, state, access, meId)) {
+      ids.add(ord.customerId);
+    }
+  }
+  for (const q of state.market?.quotations ?? []) {
+    if (q.approval?.status === 'approved' && q.customerId && !isQuotationWriteOutOfScope(q, state, access, meId)) {
+      ids.add(q.customerId);
+    }
+  }
+  return ids;
+}
+
+function quotationSourceCustomer(state: MistState | null, product: MarketProduct | undefined, requested?: string, allowedCustomerIds?: Set<string> | null, dev?: { customerId?: string }): string {
+  const scopedCustomers = (state?.customers || []).filter(customer => !allowedCustomerIds || allowedCustomerIds.has(customer.id));
+  const activeScopedCustomers = activeCustomers(state).filter(customer => !allowedCustomerIds || allowedCustomerIds.has(customer.id));
+  const existsInScope = (id: string | undefined) => Boolean(id && scopedCustomers.some(customer => customer.id === id));
+  const existsActive = (id: string | undefined) => Boolean(id && activeScopedCustomers.some(customer => customer.id === id));
   if (requested) return existsInScope(requested) ? requested : '';
   if (dev?.customerId && existsActive(dev.customerId)) return dev.customerId;
   if (product) {
@@ -147,7 +181,11 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
   const locale = useInterfaceLanguage();
   const w = useMarket();
   const canReadQuotationCost = w.session.hasPermission('pricing:read') || w.session.hasPermission('reports:admin') || w.session.hasPermission('quotations:approve') || w.session.hasPermission('sensitive:cost');
-  const manageableCustomers = w.workspace?.access?.manageableCustomerIds, seedVersionRef = !existing && !previous ? parseVersionSection(w.route.section) : null, seedProduct = !existing && !previous && w.route.section?.startsWith('product:') ? w.market.products.find(p => p.id === w.route.section!.slice('product:'.length) && p.status === 'active' && (!p.sourceDevId || w.state?.devs.find(d => d.id === p.sourceDevId)?.closure?.kind !== 'cancelled')) : undefined, seedVersion = seedVersionRef ? w.state?.versions.find(v => v.id === seedVersionRef.versionId) : undefined, seedDev = seedVersion ? w.state?.devs.find(d => d.id === seedVersion.devId && d.closure?.kind !== 'cancelled') : undefined, sourceCustomerId = quotationSourceCustomer(w.state, seedProduct, w.route.customerId, manageableCustomers, seedDev), [step, setStep] = React.useState(0), [header, setHeader] = React.useState({ customerId: (existing || previous)?.customerId || sourceCustomerId, currency: (existing || previous)?.currency || seedProduct?.currency || preferredMarketCurrency(w.state, w.state?.customers.find(c => c.id === sourceCustomerId)?.currency), season: (existing || previous)?.season || seedProduct?.season || seedDev?.values.season || '', validUntil: existing?.validUntil || (previous ? '' : defaultQuoteValidUntil(marketBusinessDate(businessNow()))), deliveryTerms: (existing || previous)?.deliveryTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').deliveryTerms, paymentTerms: (existing || previous)?.paymentTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').paymentTerms, fxRate: (existing || previous)?.fxRate || '', note: existing?.note || (previous ? `基于 ${previous.code}${counter ? ` 客户还价（${counter.input.receivedOn}）` : ''} 调整：` : '') }), [lines, setLines] = React.useState<QuoteDraftLine[]>((existing ? existing.lines : previous ? quotationPendingLines(previous) : undefined)?.map(({ id, amount, conversion, skipped, costMasked, ...line }) => { const c = counter?.input.lines.find(x => x.lineId === id); const lineMasked = Boolean(costMasked); const base: QuoteDraftLine = { ...(canReadQuotationCost && !lineMasked ? line : { ...line, cost: '' }), ...(existing ? { id, ...(lineMasked ? { costMasked: true } : {}) } : {}) }; return c ? { ...base, ...(c.price ? { price: c.price } : {}), ...(c.quantity ? { qty: c.quantity } : {}) } : base; }) || [seedProduct ? { ...blankLine(), ...quotationProductFields(seedProduct, header.currency, canReadQuotationCost) } : seedVersion && seedDev ? { ...blankLine(), ...quotationVersionFields(seedDev, seedVersion) } : blankLine()]);
+  const canReadSuppliers = w.session.hasPermission('suppliers:read');
+  const meId = w.session.user?.id || '';
+  const manageableCustomers = w.workspace?.access?.manageableCustomerIds;
+  const writableCustomerIds = React.useMemo(() => writableQuotationCustomerIdSet(w.state, w.workspace?.access, meId), [w.state, w.workspace?.access, meId]);
+  const seedVersionRef = !existing && !previous ? parseVersionSection(w.route.section) : null, seedProduct = !existing && !previous && w.route.section?.startsWith('product:') ? w.market.products.find(p => p.id === w.route.section!.slice('product:'.length) && p.status === 'active' && (!p.sourceDevId || w.state?.devs.find(d => d.id === p.sourceDevId)?.closure?.kind !== 'cancelled')) : undefined, seedVersion = seedVersionRef ? w.state?.versions.find(v => v.id === seedVersionRef.versionId) : undefined, seedDev = seedVersion ? w.state?.devs.find(d => d.id === seedVersion.devId && d.closure?.kind !== 'cancelled') : undefined, sourceCustomerId = quotationSourceCustomer(w.state, seedProduct, w.route.customerId, writableCustomerIds, seedDev), [step, setStep] = React.useState(0), [header, setHeader] = React.useState({ customerId: (existing || previous)?.customerId || sourceCustomerId, currency: (existing || previous)?.currency || seedProduct?.currency || preferredMarketCurrency(w.state, w.state?.customers.find(c => c.id === sourceCustomerId)?.currency), season: (existing || previous)?.season || seedProduct?.season || seedDev?.values.season || '', validUntil: existing?.validUntil || (previous ? '' : defaultQuoteValidUntil(marketBusinessDate(businessNow()))), deliveryTerms: (existing || previous)?.deliveryTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').deliveryTerms, paymentTerms: (existing || previous)?.paymentTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').paymentTerms, fxRate: (existing || previous)?.fxRate || '', note: existing?.note || (previous ? `基于 ${previous.code}${counter ? ` 客户还价（${counter.input.receivedOn}）` : ''} 调整：` : '') }), [lines, setLines] = React.useState<QuoteDraftLine[]>((existing ? existing.lines : previous ? quotationPendingLines(previous) : undefined)?.map(({ id, amount, conversion, skipped, costMasked, ...line }) => { const c = counter?.input.lines.find(x => x.lineId === id); const lineMasked = Boolean(costMasked); const base: QuoteDraftLine = { ...(canReadQuotationCost && !lineMasked ? line : { ...line, cost: '' }), ...(existing ? { id, ...(lineMasked ? { costMasked: true } : {}) } : {}) }; return c ? { ...base, ...(c.price ? { price: c.price } : {}), ...(c.quantity ? { qty: c.quantity } : {}) } : base; }) || [seedProduct ? { ...blankLine(), ...quotationProductFields(seedProduct, header.currency, canReadQuotationCost) } : seedVersion && seedDev ? { ...blankLine(), ...quotationVersionFields(seedDev, seedVersion) } : blankLine()]);
   const lineKeys = useStableKeys(lines.length);
   const op = useMarketOperation();
   const canWrite = w.session.hasPermission('quotations:write');
@@ -179,7 +217,7 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
     }
   }, [canWrite, op.busy, w.saving, unsaved]);
   const allActiveCustomers = activeCustomers(w.state, header.customerId);
-  const quoteCustomers = allActiveCustomers.filter(c => !manageableCustomers || manageableCustomers.includes(c.id) || c.id === (existing || previous)?.customerId);
+  const quoteCustomers = allActiveCustomers.filter(c => !writableCustomerIds || writableCustomerIds.has(c.id) || c.id === (existing || previous)?.customerId);
   const noManageableCustomers = !existing && !previous && quoteCustomers.length === 0;
   const scopedNoCustomers = noManageableCustomers && !!manageableCustomers && allActiveCustomers.length > 0;
   const canCreateCustomer = w.session.hasPermission('relations:write') && (w.session.canAccessView ? w.session.canAccessView(AppView.CRM) : true);
@@ -214,7 +252,7 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
   // 客户专属开发案（含由它建立的产品档案）只列给该客户，同时排除已取消开发案；与服务端 validateSource / quoteSourceCustomerProblem 同一口径。
   const devNotCancelled = (devId?: string) => { const d = devId ? w.state?.devs.find(x => x.id === devId) : undefined; return d?.closure?.kind !== 'cancelled'; };
   const fitsCustomer = (devId?: string) => { const d = devId ? w.state?.devs.find(x => x.id === devId) : undefined; return !d?.customerId || !header.customerId || d.customerId === header.customerId; };
-  const sourceOptions = [{ value: '', label: '选择产品或准确开发版本' }, ...w.market.products.filter(p => p.status === 'active' && devNotCancelled(p.sourceDevId) && fitsCustomer(p.sourceDevId)).map(p => ({ value: 'p:' + p.id, label: p.sku + ' · ' + p.name, preserveLabel: true })), ...(w.state?.versions || []).filter(v => { const d = w.state?.devs.find(x => x.id === v.devId); return !!d && d.closure?.kind !== 'cancelled' && fitsCustomer(v.devId); }).map(v => ({ value: 'v:' + v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label} / ${v.factory}`, preserveLabel: true }))];
+  const sourceOptions = [{ value: '', label: '选择产品或准确开发版本' }, ...w.market.products.filter(p => p.status === 'active' && devNotCancelled(p.sourceDevId) && fitsCustomer(p.sourceDevId)).map(p => ({ value: 'p:' + p.id, label: p.sku + ' · ' + p.name, preserveLabel: true })), ...(w.state?.versions || []).filter(v => { const d = w.state?.devs.find(x => x.id === v.devId); return !!d && d.closure?.kind !== 'cancelled' && fitsCustomer(v.devId); }).map(v => ({ value: 'v:' + v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label}${canReadSuppliers && v.factory && v.factory !== '已隐藏' ? ` / ${v.factory}` : ''}`, preserveLabel: true }))];
   const choose = (i: number, value: string) => { const [kind, id] = value.split(':'); if (kind === 'p') { const p = w.market.products.find(p => p.id === id); if (p) patch(i, { ...quotationProductFields(p, header.currency, canReadQuotationCost), id: undefined, costMasked: undefined }); } else { const v = w.state?.versions.find(v => v.id === id), d = w.state?.devs.find(d => d.id === v?.devId); if (v && d) patch(i, { ...quotationVersionFields(d, v, lines[i]?.unit), id: undefined, costMasked: undefined }); } };
   const familyOf = (l: QuoteDraftLine) => w.state ? quoteLineFamily(w.state, w.market, l) : undefined;
   const unitIssue = (l: QuoteDraftLine) => { const family = familyOf(l), units = quoteUnitOptions(family); if (!l.unit.trim()) return units ? `请从 ${units.join(' / ')} 中选择` : '请填写计价单位'; return units && !units.includes(l.unit) ? `原单位“${l.unit}”不适用于${QUOTE_FAMILY_LABEL[family!]}，请从 ${units.join(' / ')} 中选择` : ''; };
@@ -252,7 +290,9 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
     const boundScope = activeScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
     // Validate and submit against one rendered workspace snapshot, even if run() has synced again.
-    const expectedRevision = w.workspace?.revision;
+    const liveGetterRev = validQuoteRevision((w as { getLiveRevision?: () => number | undefined }).getLiveRevision?.());
+    const propRev = validQuoteRevision(w.workspace?.revision);
+    const expectedRevision = liveGetterRev !== undefined && propRev !== undefined ? Math.max(liveGetterRev, propRev) : (liveGetterRev ?? propRev);
     if (source.current) {
       const current = w.market.quotations.find(q => q.id === source.current!.id);
       if (!current || stableJson(current) !== source.current.fingerprint) throw new Error('报价已更新，请重新打开后核对');
@@ -355,7 +395,7 @@ export function QuotationPage() {
   const reviseFromRoute = !editing && !!w.route.id && !!w.route.section?.startsWith('revise-from:');
   if (canWrite && reviseFromRoute) wasReviseOpenRef.current = true;
   else if (!reviseFromRoute || (!canWrite && !w.saving)) wasReviseOpenRef.current = false;
-  if (w.state && (canWrite || (w.saving && wasReviseOpenRef.current)) && reviseFromRoute) { const source = w.market.quotations.find(q => q.id === w.route.id), feedback = source?.feedback?.find(f => f.id === w.route.section!.slice('revise-from:'.length)); if (source) return <QuotationEditor key={`${editorIdentity}:${w.route.id}:${w.route.section}`} previous={source} counter={feedback} onClose={() => w.go('quotations', source.id, { detail: 'full' })} onSaved={id => w.go('quotations', id)} />; }
+  if (w.state && (canWrite || (w.saving && wasReviseOpenRef.current)) && reviseFromRoute) { const source = w.market.quotations.find(q => q.id === w.route.id), feedback = source?.feedback?.find(f => f.id === w.route.section!.slice('revise-from:'.length)); if (source && !isQuotationWriteOutOfScope(source, w.state, w.workspace?.access, w.session.user?.id || '')) return <QuotationEditor key={`${editorIdentity}:${w.route.id}:${w.route.section}`} previous={source} counter={feedback} onClose={() => w.go('quotations', source.id, { detail: 'full' })} onSaved={id => w.go('quotations', id)} />; }
   const target = editing && editing.mode !== 'new' ? w.market.quotations.find(q => q.id === editing.id) : undefined;
   if (w.state && (canWrite || w.saving) && editing && (editing.mode === 'new' || target)) return <QuotationEditor key={`${editorIdentity}:${editing.mode}:${target?.id || ''}`} existing={editing.mode === 'edit' ? target : undefined} previous={editing.mode === 'revise' ? target : undefined} onClose={() => setEditing(null)} />;
   return <QuotationWorkbench onCreate={() => setEditing({ mode: 'new' })} onEdit={q => setEditing({ mode: 'edit', id: q.id })} onRevise={q => setEditing({ mode: 'revise', id: q.id })} attachments={(q, locked) => <MarketAttachments kind="quotation" row={q} locked={locked} bare />} history={id => <MarketHistory id={id} bare />} />;

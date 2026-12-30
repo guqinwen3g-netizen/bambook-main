@@ -65,18 +65,19 @@ function orderLineDistinguishers(line: MistState['orderLines'][number] | undefin
     shortNote,
   ].filter(Boolean);
 }
-export function productionOptionLabel(s: MistState, p: MistState['productions'][number]): string {
+export function productionOptionLabel(s: MistState, p: MistState['productions'][number], canReadSuppliers = true): string {
   const objectTitle = fulfillmentSourceObjectTitle(s, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId, productionId: p.id });
   const branchCode = fulfillmentBranchCode(s, p.id);
   const line = s.orderLines.find(row => row.id === p.lineId);
-  return [objectTitle, branchCode, p.factory, ...orderLineDistinguishers(line)].filter(Boolean).join(' · ');
+  const factoryPart = canReadSuppliers && p.factory && p.factory !== '已隐藏' ? p.factory : '';
+  return [objectTitle, branchCode, factoryPart, ...orderLineDistinguishers(line)].filter(Boolean).join(' · ');
 }
-export function sourceOptions(s: MistState | null, versions = true) {
+export function sourceOptions(s: MistState | null, versions = true, canReadSuppliers = true) {
   return [
     emptyOption,
-    ...(versions ? s?.versions.filter(v => v.returnedAt).map(v => ({ value: 'version:' + v.id, label: `${s.devs.find(d => d.id === v.devId)?.code} · ${v.label} · ${v.factory}` })) || [] : []),
+    ...(versions ? s?.versions.filter(v => v.returnedAt).map(v => ({ value: 'version:' + v.id, label: [s.devs.find(d => d.id === v.devId)?.code, v.label, canReadSuppliers && v.factory && v.factory !== '已隐藏' ? v.factory : ''].filter(Boolean).join(' · ') })) || [] : []),
     ...(s?.orderLines.map(l => ({ value: 'line:' + l.id, label: [s.orders.find(o => o.id === l.orderId)?.code, l.style, l.name, ...orderLineDistinguishers(l)].filter(Boolean).join(' · ') })) || []),
-    ...(s?.productions.filter(p => !p.closed).map(p => ({ value: 'production:' + p.id, label: productionOptionLabel(s, p) })) || []),
+    ...(s?.productions.filter(p => !p.closed).map(p => ({ value: 'production:' + p.id, label: productionOptionLabel(s, p, canReadSuppliers) })) || []),
   ];
 }
 export function parseSource(s: MistState, value: string): Exclude<FulfillmentSource, {

@@ -46,6 +46,7 @@ import { DISCHARGE_AIRPORTS, DISCHARGE_PORTS } from '../../runtime/tradeOptions'
 import { emptyOption, today } from './fulfillmentKit';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { isRevisionConflictError } from './useRevisionLock';
+import { isOrderWritableInScope } from './PricingPage';
 
 export type ShippingPlanConvertDraft = {
   shippingPlanId: string;
@@ -461,6 +462,9 @@ export function ShippingPlansPanel({
     setFactoryFilter('all');
     setQuery('');
   }, [initialPlanId, allPlans]);
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const meId = session?.user?.id || '';
+  const access = workspace?.access;
   const planMeta = React.useMemo(() => {
     const planDerivedById = new Map<string, PlanDerived>();
     let pendingCount = 0;
@@ -469,7 +473,7 @@ export function ShippingPlansPanel({
     for (const plan of allPlans) {
       if (plan.state === 'planned') pendingCount += 1;
       else if (plan.state === 'converted') convertedCount += 1;
-      const factories = factoriesForPlanIndexed(planIndex, plan);
+      const factories = canReadSuppliers ? factoriesForPlanIndexed(planIndex, plan) : [];
       const factorySet = new Set(factories);
       const orderIdSet = new Set<string>();
       const unitTotals = new Map<string, number>();
@@ -504,8 +508,8 @@ export function ShippingPlansPanel({
         readiness: plan.state === 'planned' ? shippingPlanReadiness(state, plan, planIndex.availability ?? undefined) : undefined,
       });
     }
-    return { planDerivedById, pendingCount, convertedCount };
-  }, [state, allPlans, planIndex]);
+      return { planDerivedById, pendingCount, convertedCount };
+  }, [state, allPlans, planIndex, canReadSuppliers]);
 
   // 待发余量池：当前数据视野内、当前板块所有未排清的已批准外部订单条目
   const { allPoolRows, poolRowByLineId } = React.useMemo(() => {
@@ -515,11 +519,12 @@ export function ShippingPlansPanel({
       if (isLineClosed(line)) continue;
       const order = planIndex.ordersById.get(line.orderId);
       if (!order || order.type !== domain || !isApprovedOpenExternalOrder(order)) continue;
+      if (canPlan && !isOrderWritableInScope(order, state, access, meId)) continue;
       const stats = lineStatsIndexed(planIndex, line.id);
       if (stats.remainingOrdered <= 0) continue;
       const extra = line as { due?: string; note?: string };
       const poNumber = orderPoNumber(order);
-      const factories = factoriesForLineIndexed(planIndex, line.id);
+      const factories = canReadSuppliers ? factoriesForLineIndexed(planIndex, line.id) : [];
       const note = extra.note || '';
       rows.push({
         lineId: line.id,
@@ -549,8 +554,8 @@ export function ShippingPlansPanel({
     rows.sort((a, b) => (a.due || '9999-12-31').localeCompare(b.due || '9999-12-31') || a.orderCode.localeCompare(b.orderCode));
     const byLineId = new Map<string, PoolRow>();
     for (const row of rows) byLineId.set(row.lineId, row);
-    return { allPoolRows: rows, poolRowByLineId: byLineId };
-  }, [state, domain, planIndex]);
+      return { allPoolRows: rows, poolRowByLineId: byLineId };
+  }, [state, domain, planIndex, canPlan, access, meId, canReadSuppliers]);
 
   const customerOptions = React.useMemo(() => {
     const map = new Map<string, string>();
@@ -567,6 +572,7 @@ export function ShippingPlansPanel({
   }, [allPlans, allPoolRows, initialCustomerId, planIndex.customersById]);
 
   const factoryOptions = React.useMemo(() => {
+    if (!canReadSuppliers) return [{ value: 'all', label: '全部工厂' }];
     const names = new Set<string>();
     for (const p of allPlans) {
       const derived = planMeta.planDerivedById.get(p.id);
@@ -577,7 +583,7 @@ export function ShippingPlansPanel({
       { value: 'all', label: '全部工厂' },
       ...[...names].sort().map(name => ({ value: name, label: name, preserveLabel: true })),
     ];
-  }, [allPlans, allPoolRows, planMeta.planDerivedById]);
+  }, [allPlans, allPoolRows, planMeta.planDerivedById, canReadSuppliers]);
 
   const needle = query.trim().toLowerCase();
 
@@ -589,21 +595,21 @@ export function ShippingPlansPanel({
         if (customerFilter !== 'all' && plan.customerId !== customerFilter) return false;
         const derived = planMeta.planDerivedById.get(plan.id);
         if (!derived) return false;
-        if (factoryFilter !== 'all' && !derived.factorySet.has(factoryFilter)) return false;
+        if (canReadSuppliers && factoryFilter !== 'all' && !derived.factorySet.has(factoryFilter)) return false;
         if (needle && !derived.searchText.includes(needle)) return false;
         return true;
       })
       .sort((a, b) => a.targetDate.localeCompare(b.targetDate) || a.code.localeCompare(b.code));
-  }, [allPlans, stateFilter, customerFilter, factoryFilter, needle, state, planMeta.planDerivedById]);
+  }, [allPlans, stateFilter, customerFilter, factoryFilter, canReadSuppliers, needle, state, planMeta.planDerivedById]);
 
   const filteredPool = React.useMemo(() => {
     return allPoolRows.filter(row => {
       if (customerFilter !== 'all' && row.customerId !== customerFilter) return false;
-      if (factoryFilter !== 'all' && !row.factorySet.has(factoryFilter)) return false;
+      if (canReadSuppliers && factoryFilter !== 'all' && !row.factorySet.has(factoryFilter)) return false;
       if (needle && !row.searchText.includes(needle)) return false;
       return true;
     });
-  }, [allPoolRows, customerFilter, factoryFilter, needle]);
+  }, [allPoolRows, customerFilter, factoryFilter, canReadSuppliers, needle]);
 
   const selectedLineIdSet = React.useMemo(() => new Set(selectedLineIds), [selectedLineIds]);
 
@@ -794,6 +800,7 @@ export function ShippingPlansPanel({
       width: 'minmax(120px,1fr)',
       hideOnMobile: true,
       render: plan => {
+        if (!canReadSuppliers) return <span className="mist-muted">{uiText('已隐藏')}</span>;
         const list = planMeta.planDerivedById.get(plan.id)?.factories || [];
         return <span className="mist-muted">{list.length ? list.join(locale === 'en-US' ? ', ' : '、') : '—'}</span>;
       },
@@ -947,7 +954,7 @@ export function ShippingPlansPanel({
       header: '工厂',
       width: 'minmax(110px,1fr)',
       hideOnMobile: true,
-      render: row => <span className="mist-muted">{row.factories.length ? row.factories.join(locale === 'en-US' ? ', ' : '、') : '—'}</span>,
+      render: row => <span className="mist-muted">{!canReadSuppliers ? uiText('已隐藏') : (row.factories.length ? row.factories.join(locale === 'en-US' ? ', ' : '、') : '—')}</span>,
     },
     {
       key: 'ordered',
@@ -1008,7 +1015,7 @@ export function ShippingPlansPanel({
       <Toolbar>
         <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索计划号、客户、PO 或款号')} />
         <Dropdown<string> label={uiText('客户')} value={customerFilter} onChange={setCustomerFilter} options={customerOptions} />
-        <Dropdown<string> label={uiText('工厂')} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />
+        {canReadSuppliers && <Dropdown<string> label={uiText('工厂')} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />}
         <Dropdown<PlanStateFilter>
           label={uiText('状态')}
           value={stateFilter}
@@ -1235,7 +1242,11 @@ function ShippingPlanEditorDialog({
 }) {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
-  const { run, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace();
+  const { workspace, run, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace();
+  const dialogSession = useOptionalMistSession();
+  const canReadSuppliers = !dialogSession || typeof dialogSession.hasPermission !== 'function' || dialogSession.hasPermission('suppliers:read');
+  const meId = dialogSession?.user?.id || '';
+  const access = workspace?.access;
   const hasPending = Boolean(pending || pendingCreate);
   const [targetDate, setTargetDate] = React.useState(plan?.targetDate || today());
   const [consignee, setConsignee] = React.useState(plan?.consignee || '');
@@ -1345,6 +1356,7 @@ function ShippingPlanEditorDialog({
       if (isLineClosed(line)) continue;
       const order = planIndex.ordersById.get(line.orderId);
       if (!order || order.type !== domain || !isApprovedOpenExternalOrder(order)) continue;
+      if (!planLineIdSet.has(line.id) && !isOrderWritableInScope(order, state, access, meId)) continue;
       const stats = lineStatsIndexed(planIndex, line.id, plan?.id);
       if (stats.remaining <= 0 && !planLineIdSet.has(line.id)) continue;
       const po = orderPoNumber(order);
@@ -1367,7 +1379,7 @@ function ShippingPlanEditorDialog({
             domestic: isDomesticOrder(order),
             remaining: stats.remaining,
             unit: line.unit || '',
-            label: [order.customer, po || order.code, `${line.style} · ${line.name}`, branch.factory, suffix].filter(Boolean).join(' · '),
+            label: [order.customer, po || order.code, `${line.style} · ${line.name}`, canReadSuppliers && branch.factory && branch.factory !== '已隐藏' ? branch.factory : '', suffix].filter(Boolean).join(' · '),
           });
         }
       } else {
@@ -1384,7 +1396,7 @@ function ShippingPlanEditorDialog({
       }
     }
     return { eligibleCandidates: items, candidateByValue };
-  }, [state, planIndex, domain, plan, locale, englishReady]);
+  }, [state, planIndex, domain, plan, locale, englishReady, access, meId, canReadSuppliers]);
 
   const anchorOrder = React.useMemo(() => {
     const firstOrderId = lines.find(l => l.orderId)?.orderId;

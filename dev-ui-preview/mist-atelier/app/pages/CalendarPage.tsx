@@ -18,6 +18,9 @@ import { FailureNotice } from '../runtime/FailureNotice';
 import { hasVisibleFloatingDropdown, hasVisibleTooltip, isOverlayNodeVisible } from '../../../../components/mist/AiGuideOverlay';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { useImeEnterGuard } from './modules/useImeEnterGuard';
+import { isRevisionConflictError, validRevision } from './modules/useRevisionLock';
+import { isOrderWritableInScope } from './modules/PricingPage';
+import { isQuotationWriteOutOfScope } from './modules/QuotationsPage';
 import type { View } from '../../../../types';
 
 const dayKey = (date: Date) => businessDate(date);
@@ -102,7 +105,7 @@ const matchesCalendarTarget = (a: MistTarget, b: MistTarget) =>
 export function CalendarPage() {
   useInterfaceLanguage();
   const ime = useImeEnterGuard();
-  const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,pendingCreate,recover,discardPending,saving,dismissError}=useMistWorkspace();const session=useMistSession();const toast=useToast();
+  const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,pendingCreate,recover,discardPending,saving,dismissError,getLiveRevision}=useMistWorkspace();const session=useMistSession();const toast=useToast();
   const hasPending=Boolean(pending||pendingCreate);
   const scopeKey=`${session.sessionKey}:${workspace?.id||''}`;
   const mineOnlyKey=mineOnlyStorageKey(session.sessionKey,session.user?.id,workspace?.id);
@@ -151,7 +154,13 @@ export function CalendarPage() {
   const live=React.useRef(true),locked=React.useRef(false),submitLock=React.useRef(false),lockOwner=React.useRef<symbol|null>(null),scope=React.useRef(scopeKey),sequence=React.useRef(0);
   const source=React.useRef(''),liveSource=React.useRef({state,revision:workspace?.revision});
   React.useLayoutEffect(()=>{liveSource.current={state,revision:workspace?.revision};},[state,workspace?.revision]);
-  if(scope.current!==scopeKey){scope.current=scopeKey;sequence.current++;lockOwner.current=null;locked.current=false;submitLock.current=false;}
+  const readCalendarLiveRevision = () => {
+    const g = validRevision(getLiveRevision?.());
+    const p = validRevision(liveSource.current.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
+  const openedCreateRevisionRef = React.useRef<number | undefined>(undefined);
+  if(scope.current!==scopeKey){scope.current=scopeKey;sequence.current++;lockOwner.current=null;locked.current=false;submitLock.current=false;openedCreateRevisionRef.current=undefined;}
   const activeEditing=formScope===scopeKey?editing:undefined;
   const visibleFailure=formScope===scopeKey?failure:'';
   const currentDraftSnapshot=React.useMemo(()=>calendarDraftSnapshot(form,extra,personal),[form,extra,personal]);
@@ -168,7 +177,7 @@ export function CalendarPage() {
   const hadEditingRef = React.useRef(false);
   const requestCloseEditorRef = React.useRef<() => void>(() => {});
   React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
-  React.useEffect(()=>{triggerRef.current=null;hadEditingRef.current=false;setEditing(undefined);setDeleteId(null);setForm({title:'',date:dayKey(businessNow()),time:'09:00',note:'',targetKey:''});setExtra({participantIds:[],remind:'',repeat:'',until:''});setPersonal(false);setOriginalTarget(undefined);setInitialDraftSnapshot(null);setFailure('');setBusy(false);setFormScope(scopeKey);},[scopeKey]);
+  React.useEffect(()=>{triggerRef.current=null;hadEditingRef.current=false;openedCreateRevisionRef.current=undefined;setEditing(undefined);setDeleteId(null);setForm({title:'',date:dayKey(businessNow()),time:'09:00',note:'',targetKey:''});setExtra({participantIds:[],remind:'',repeat:'',until:''});setPersonal(false);setOriginalTarget(undefined);setInitialDraftSnapshot(null);setFailure('');setBusy(false);setFormScope(scopeKey);},[scopeKey]);
   const safeSelected = isValidDay(selected) ? selected : dayKey(businessNow());
   const visibleEnd = mode === 'month'
     ? (() => {
@@ -217,26 +226,44 @@ export function CalendarPage() {
     if (requiredPerm && typeof session.hasPermission === 'function' && !session.hasPermission(requiredPerm)) return false;
     return true;
   };
-  const manageableCustomerIds = workspace?.access?.manageableCustomerIds;
+  const access = workspace?.access;
+  const manageableCustomerIds = access?.manageableCustomerIds;
+  const isRestrictedScope = Array.isArray(manageableCustomerIds);
+  const inTeamViews = React.useCallback(
+    (kind: string, recId?: string) =>
+      Boolean(recId && Object.values(access?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === recId))),
+    [access?.teamViews],
+  );
+  const collabOpps = React.useMemo(
+    () => (state?.crm?.opportunities ?? []).filter(o => (Boolean(me) && o.ownerId === me) || inTeamViews('opportunity', o.id)),
+    [state?.crm?.opportunities, me, inTeamViews],
+  );
+  const isDevWritable = React.useCallback(
+    (dev: NonNullable<typeof state>['devs'][number]) =>
+      !isRestrictedScope || Boolean((dev.customerId && manageableCustomerIds.includes(dev.customerId)) || (me && dev.ownerId === me) || inTeamViews('development', dev.id) || collabOpps.some(o => o.devIds?.includes(dev.id))),
+    [isRestrictedScope, manageableCustomerIds, me, inTeamViews, collabOpps],
+  );
   const allowedCustomerIds = React.useMemo(() => {
-    if (!Array.isArray(manageableCustomerIds)) return null;
+    if (!isRestrictedScope) return null;
     const ids = new Set(manageableCustomerIds);
-    for (const o of state?.crm?.opportunities ?? []) if (o.customerId) ids.add(o.customerId);
-    for (const o of state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
-    for (const q of state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
+    for (const o of collabOpps) if (o.customerId) ids.add(o.customerId);
+    for (const d of state?.devs ?? []) if (d.customerId && isDevWritable(d)) ids.add(d.customerId);
+    for (const o of state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId && state && isOrderWritableInScope(o, state, access, me)) ids.add(o.customerId);
+    for (const q of state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId && state && !isQuotationWriteOutOfScope(q, state, access, me)) ids.add(q.customerId);
     return ids;
-  }, [manageableCustomerIds, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
+  }, [isRestrictedScope, manageableCustomerIds, collabOpps, state, isDevWritable, access, me]);
   const targets: Array<{value:string;label:string;target:MistTarget}>= [
-    ...(state?.devs.map(dev=>({value:`development:${dev.id}`,label:`${dev.code} · ${dev.name}`,target:{view:'development/detail',id:dev.id,versionId:dev.currentVersionId||undefined}}))||[]),
-    ...(state?.orders.map(order=>({value:`order:${order.id}`,label:`${order.code} · ${order.customer}`,target:{view:'orders/detail',id:order.id}}))||[]),
+    ...(state?.devs.filter(dev=>isDevWritable(dev)).map(dev=>({value:`development:${dev.id}`,label:`${dev.code} · ${dev.name}`,target:{view:'development/detail',id:dev.id,versionId:dev.currentVersionId||undefined}}))||[]),
+    ...(state?.orders.filter(order=>isOrderWritableInScope(order,state,access,me)).map(order=>({value:`order:${order.id}`,label:`${order.code} · ${order.customer}`,target:{view:'orders/detail',id:order.id}}))||[]),
     ...(activeCustomers(state).filter(c=>!allowedCustomerIds||allowedCustomerIds.has(c.id)).map(c=>({value:`customer:${c.id}`,label:ui`客户 · ${c.name}`,target:{view:'crm',id:c.id,customerId:c.id} as MistTarget}))),
     ...(state?.market.suppliers.map(x=>({value:`supplier:${x.id}`,label:ui`供应商 · ${x.name}`,target:{view:'suppliers',id:x.id} as MistTarget}))||[]),
-    ...(state?.market.quotations.map(q=>({value:`quotation:${q.id}`,label:ui`报价 · ${q.code}`,target:{view:'quotations',id:q.id,detail:'full'} as MistTarget}))||[]),
-    ...(state?.fulfillment.shipments.filter(x=>x.state!=='cancelled').map(x=>({value:`shipment:${x.id}`,label:ui`出运 · ${x.code} · ${x.customer}`,target:{view:'shipments',id:x.id} as MistTarget}))||[]),
+    ...(state?.market.quotations.filter(q=>!state||!isQuotationWriteOutOfScope(q,state,access,me)).map(q=>({value:`quotation:${q.id}`,label:ui`报价 · ${q.code}`,target:{view:'quotations',id:q.id,detail:'full'} as MistTarget}))||[]),
+    ...(state?.fulfillment.shipments.filter(x=>x.state!=='cancelled'&&(!allowedCustomerIds||(x.customerId&&allowedCustomerIds.has(x.customerId))||(x.lines??[]).some(l=>isOrderWritableInScope(state?.orders.find(o=>o.id===l.orderId),state,access,me)))).map(x=>({value:`shipment:${x.id}`,label:ui`出运 · ${x.code} · ${x.customer}`,target:{view:'shipments',id:x.id} as MistTarget}))||[]),
   ].filter(choice => canOpenTarget(choice.target));
   const open = (event?: MistCalendarEvent, trigger?: HTMLElement | null) => {
     if(locked.current||submitLock.current||activeEditing!==undefined||loading||saving||hasPending||!state)return;
     triggerRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
+    openedCreateRevisionRef.current = event ? undefined : readCalendarLiveRevision();
     const original=event?state?.calendar.find(e=>e.id===calendarSourceId(event.id))||event:undefined;
     const exactMatch=original?.target?targets.find(choice=>matchesCalendarTarget(original.target!,choice.target)):undefined;
     const targetKey=exactMatch?exactMatch.value:(original?.target?'original':'');
@@ -292,19 +319,21 @@ export function CalendarPage() {
     if(locked.current||submitLock.current||!state||loading||saving||hasPending||formScope!==scopeKey)return;const invalid=calendarFormError({...form,repeat:extra.repeat,until:extra.until});if(invalid){setFailure(invalid);return;}
     const target=targetLocked?originalTarget:(form.targetKey==='original'?originalTarget:targets.find(choice=>choice.value===form.targetKey)?.target);
     if(!targetLocked&&form.targetKey&&form.targetKey!=='original'&&!target){setFailure('关联业务已不可用，请重新选择或取消关联');return;}
-    const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===editing),revision=checked.revision;
+    const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===editing);
+    const revision=editing?readCalendarLiveRevision():(openedCreateRevisionRef.current??readCalendarLiveRevision());
     // A refreshed workspace cannot lend its revision to an older calendar form.
     if(editing&&(!current||source.current!==stableJson(current))){setFailure('日程已更新，请重新打开后核对');return;}
     if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0){setFailure('日程资料不可用，请重新读取后核对');return;}
     const ticket=++sequence.current,lockToken=Symbol('calendar-save'),owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;
     lockOwner.current=lockToken;submitLock.current=true;locked.current=true;setBusy(true);setFailure('');unsaved.release();
-    try {await run({type:'calendar.save',payload:{...(editing?{id:editing}:{}),title:form.title.trim(),date:form.date,time:form.time,note:form.note,...(target?{target}:{}),...(personal?{personal:true}:current?.ownerId?{personal:false}:{}),...calendarExtras(extra,current)}},{expectedRevision:revision});if(owns()){setSelected(form.date);setEditing(undefined);setInitialDraftSnapshot(null);toast(editing?'日程已更新':'日程已创建');}}
-    catch(cause){if(owns()){unsaved.restore();const message=cause instanceof Error?cause.message:'日程保存失败，请重试';setFailure(message);if(!(cause as {mistPendingCommand?:unknown})?.mistPendingCommand)dismissError?.(message);}}
+    try {await run({type:'calendar.save',payload:{...(editing?{id:editing}:{}),title:form.title.trim(),date:form.date,time:form.time,note:form.note,...(target?{target}:{}),...(personal?{personal:true}:current?.ownerId?{personal:false}:{}),...calendarExtras(extra,current)}},{expectedRevision:revision});if(owns()){openedCreateRevisionRef.current=undefined;setSelected(form.date);setEditing(undefined);setInitialDraftSnapshot(null);toast(editing?'日程已更新':'日程已创建');}}
+    catch(cause){if(owns()){if(!editing&&isRevisionConflictError(cause)){const refreshed=readCalendarLiveRevision();if(refreshed!==undefined)openedCreateRevisionRef.current=refreshed;}unsaved.restore();const message=cause instanceof Error?cause.message:'日程保存失败，请重试';setFailure(message);if(!(cause as {mistPendingCommand?:unknown})?.mistPendingCommand)dismissError?.(message);}}
     finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}
   };
   const remove = async () => {
     if(!deleteId || deleteId!==activeEditing || formScope!==scopeKey || locked.current || submitLock.current || loading || saving || hasPending)return;
-    const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===deleteId),revision=checked.revision;
+    const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===deleteId);
+    const revision=readCalendarLiveRevision();
     if(!current||source.current!==stableJson(current)){setDeleteId(null);setFailure('日程已更新，请重新打开后核对');return;}
     if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0){setDeleteId(null);setFailure('日程资料不可用，请重新读取后核对');return;}
     const id=deleteId,ticket=++sequence.current,lockToken=Symbol('calendar-delete'),owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;

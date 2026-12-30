@@ -113,29 +113,54 @@ const tabOf=(section?:string):Tab=>section==='fabric-cost'||section==='fabric-st
 const EMPTY_INPUT_JSON=JSON.stringify(blank());
 const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
 /** Quote-line trials not yet written back; writing the price resets the quotation's approval like costing does. */
+type WritableOrderRef = {
+ id:string;
+ customerId?:string;
+ ownerId?:string;
+ sourceQuotationId?:string;
+ sourceDevId?:string;
+ replacementSource?:{sourceOrderId?:string}|null;
+};
 export function isOrderWritableInScope(
- order:{id:string;customerId?:string;ownerId?:string;sourceQuotationId?:string;sourceDevId?:string}|undefined,
+ order:WritableOrderRef|undefined,
  state:MistState|null|undefined,
  access:{manageableCustomerIds?:string[];teamViews?:Record<string,Array<{kind:string;id:string}>>}|null|undefined,
  meId:string,
 ):boolean{
  if(!state||!Array.isArray(access?.manageableCustomerIds))return true;
  if(!order)return false;
- if(order.customerId&&access.manageableCustomerIds.includes(order.customerId))return true;
- if(meId&&order.ownerId===meId)return true;
+ const manageableIds=access.manageableCustomerIds;
  const inTeamViews=(kind:string,id?:string)=>Boolean(id&&Object.values(access.teamViews??{}).some(refs=>refs?.some(r=>r.kind===kind&&r.id===id)));
- if(inTeamViews('order',order.id))return true;
  const collabOpps=(state.crm?.opportunities??[]).filter(o=>(Boolean(meId)&&o.ownerId===meId)||inTeamViews('opportunity',o.id));
- if(collabOpps.some(o=>o.orderIds?.includes(order.id)))return true;
- if(order.sourceDevId){
-  const dev=state.devs?.find(d=>d.id===order.sourceDevId);
-  if((dev?.customerId&&access.manageableCustomerIds.includes(dev.customerId))||(meId&&dev?.ownerId===meId)||inTeamViews('development',order.sourceDevId)||collabOpps.some(o=>o.devIds?.includes(order.sourceDevId!)))return true;
- }
- if(order.sourceQuotationId){
-  const srcQ=state.market?.quotations?.find(q=>q.id===order.sourceQuotationId);
-  if(srcQ&&!isQuotationWriteOutOfScope(srcQ,state,access,meId))return true;
- }
- return false;
+ const isDevWritable=(devId?:string)=>{
+  if(!devId)return false;
+  const dev=state.devs?.find(d=>d.id===devId);
+  return Boolean((dev?.customerId&&manageableIds.includes(dev.customerId))||(meId&&dev?.ownerId===meId)||inTeamViews('development',devId)||collabOpps.some(o=>o.devIds?.includes(devId)));
+ };
+ const isQuoteWritable=(qid?:string)=>{
+  if(!qid)return false;
+  const srcQ=state.market?.quotations?.find(q=>q.id===qid);
+  return Boolean(srcQ&&!isQuotationWriteOutOfScope(srcQ,state,access,meId));
+ };
+ const checkOrder=(target:WritableOrderRef|undefined,visited:Set<string>):boolean=>{
+  if(!target||visited.has(target.id))return false;
+  visited.add(target.id);
+  if(target.customerId&&manageableIds.includes(target.customerId))return true;
+  if(meId&&target.ownerId===meId)return true;
+  if(inTeamViews('order',target.id))return true;
+  if(collabOpps.some(o=>o.orderIds?.includes(target.id)))return true;
+  if(isDevWritable(target.sourceDevId))return true;
+  if(isQuoteWritable(target.sourceQuotationId))return true;
+  if((state.orderLines??[]).some(rawLine=>{const l=rawLine as typeof rawLine&{sourceDevId?:string;sourceProductId?:string;sourceQuotationId?:string};return l.orderId===target.id&&((Boolean(l.sourceDevId)&&!l.sourceProductId&&isDevWritable(l.sourceDevId))||(Boolean(l.sourceQuotationId)&&isQuoteWritable(l.sourceQuotationId)));}))return true;
+  if((state.market?.quotations??[]).some(q=>q.convertedOrderId===target.id&&!isQuotationWriteOutOfScope(q,state,access,meId)))return true;
+  const srcOrderId=target.replacementSource?.sourceOrderId;
+  if(srcOrderId){
+   const srcOrder=state.orders?.find(o=>o.id===srcOrderId);
+   if(checkOrder(srcOrder,visited))return true;
+  }
+  return false;
+ };
+ return checkOrder(order,new Set<string>());
 }
 
 function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWrite:boolean;disabled:boolean}){
@@ -161,7 +186,7 @@ function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWr
   const liveNow=readApplyLiveRev();
   const rev=validRevision(pickedRevisionRef.current??liveNow);
   lockRef.current=token;setBusy(true);setError('');
-  void (rev!==undefined?w.run(command,{expectedRevision:rev}):w.run(command)).then(()=>{
+  void (rev!==undefined?wRef.current.run(command,{expectedRevision:rev}):wRef.current.run(command)).then(()=>{
    if(!isCurrent())return;
    pickedRevisionRef.current=undefined;toast('已写入报价单价');setPicked('');setNote('');setError('');
   }).catch(e=>{
@@ -319,10 +344,10 @@ export function PricingPage(){
   const token=Symbol('pricing'),bound=workspaceKey,savedSnap=inputSnapshot,rev=validRevision(draftRevisionRef.current??liveRevisionNow());
   const command={type:'platform.pricing.save' as const,payload:{...(input.source.startsWith('q:')?{quotationId:input.source.split(':')[1],lineId:input.source.split(':')[2]}:{orderId:input.orderId}),currency:input.currency,basis:input.basis,purchaseCostCny:Number(input.purchaseCostCny),refundRate:Number(input.refundRate),exchangeRate:Number(input.exchangeRate),profitMargin:Number(input.profitMargin),commissionRate:Number(input.commissionRate),...((below||maskedStandard)&&input.deviationReason.trim()?{deviationReason:input.deviationReason.trim()}:{}),...(input.fabricCostSnapshotId?{fabricCostSnapshotId:input.fabricCostSnapshotId}:{})}};
   lock.current=token;setBusy(true);setError('');calcUnsaved.release();
-  try{const receipt=await (rev!==undefined?w.run(command,{expectedRevision:rev}):w.run(command));if(!scope.isCurrent()||activeKey.current!==bound)return;if(typeof receipt.result.id!=='string'||!receipt.result.id)throw new Error('回执未包含准确记录编号，请核对原请求，不能报告保存成功');draftRevisionRef.current=undefined;setSavedInputSnapshot(savedSnap);toast('计算与依据已保存；原有记录未改写');}
+  try{const receipt=await (rev!==undefined?wRef.current.run(command,{expectedRevision:rev}):wRef.current.run(command));if(!scope.isCurrent()||activeKey.current!==bound)return;if(typeof receipt.result.id!=='string'||!receipt.result.id)throw new Error('回执未包含准确记录编号，请核对原请求，不能报告保存成功');draftRevisionRef.current=undefined;setSavedInputSnapshot(savedSnap);toast('计算与依据已保存；原有记录未改写');}
   catch(e){if(scope.isCurrent()&&activeKey.current===bound){const errObj=e as {status?:unknown;statusCode?:unknown;code?:unknown}|null;if(((errObj?.status===409||errObj?.statusCode===409)&&(!errObj?.code||errObj?.code==='REVISION_CONFLICT'))||errObj?.code==='REVISION_CONFLICT'){const refreshed=liveRevisionNow();if(refreshed!==undefined)draftRevisionRef.current=refreshed;}calcUnsaved.restore();setError(e instanceof Error?e.message:'保存失败');}}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}
  };
- const recover=async()=>{if(busy||w.loading||w.saving||lock.current)return;const token=Symbol('recover'),bound=workspaceKey;lock.current=token;setBusy(true);setError('');try{const recovered=await w.recover();if(!recovered)throw new Error('原请求仍待核对，请保留输入');if(scope.isCurrent()&&activeKey.current===bound)toast('原请求结果已核对');}catch(e){if(scope.isCurrent()&&activeKey.current===bound)setError(e instanceof Error?e.message:'原请求仍待核对');}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}};
+ const recover=async()=>{if(busy||wRef.current.loading||wRef.current.saving||lock.current)return;const token=Symbol('recover'),bound=workspaceKey;lock.current=token;setBusy(true);setError('');try{const recovered=await wRef.current.recover();if(!recovered)throw new Error('原请求仍待核对，请保留输入');if(scope.isCurrent()&&activeKey.current===bound)toast('原请求结果已核对');}catch(e){if(scope.isCurrent()&&activeKey.current===bound)setError(e instanceof Error?e.message:'原请求仍待核对');}finally{if(lock.current===token){lock.current=null;if(scope.isCurrent()&&activeKey.current===bound)setBusy(false);}}};
  const exportScope=current?[current]:shown;
  const exportRows=()=>downloadModuleCsv('定价参数快照.csv',['记录ID','来源订单 / 报价条目','记录时间','采购成本CNY','退税%','试算币种','汇率（CNY / 试算币种）','成本加成%','佣金%','净成本','加成金额','佣金金额','建议单价','依据','标准参数版本','标准加成%','标准佣金%','偏离理由'],exportScope.map(r=>{const masked=rowSensitiveMasked(r);return[r.id,origins.get(r.id)?.label||'来源不可见',r.createdAt,masked?uiText('已隐藏'):r.purchaseCostCny,(masked||r.refundRate===undefined)?uiText('已隐藏'):r.refundRate,r.currency||'USD',(masked||r.exchangeRate===undefined)?uiText('已隐藏'):r.exchangeRate,masked?uiText('已隐藏'):r.profitMargin,(masked||r.commissionRate===undefined)?uiText('已隐藏'):r.commissionRate,masked?uiText('已隐藏'):r.netUsdCost,masked?uiText('已隐藏'):r.profitAmount,(masked||r.commissionAmount===undefined)?uiText('已隐藏'):r.commissionAmount,r.finalUnitPrice,r.basis,r.params?'V'+r.params.version:'',masked||r.params?.profitMasked?uiText('已隐藏'):(r.params?.profitMargin??''),r.params?.commissionRate??'',masked?'':(r.deviationReason||'')];}));
  const ordersPurchases=tab==='orders'?w.state?.fulfillment.purchases:undefined;

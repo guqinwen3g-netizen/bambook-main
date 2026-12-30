@@ -216,11 +216,14 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const openDept = open?.kind === 'dept' ? departments.find(d => d.id === open.id) ?? null : null;
   const openTeam = open?.kind === 'team' ? data?.teams.find(t => t.id === open.id) ?? null : null;
   const teamScope = workspace.state?.teamScopes?.find(scope => scope.teamId === openTeam?.id);
+  const hasAccessHiddenMeta = Array.isArray(workspace.workspace?.access?.hidden);
+  const canReadCustomersInOrg = session.hasPermission('relations:read') || (!hasAccessHiddenMeta && session.hasPermission('hr:read'));
+  const canReadSuppliersInOrg = session.hasPermission('suppliers:read') || (!hasAccessHiddenMeta && session.hasPermission('hr:read'));
   const scopeConditions = (teamScope?.conditions ?? []).map(condition => [
-    condition.customerId ? workspace.state?.customers.find(customer => customer.id === condition.customerId)?.name ?? uiText('指定客户') : '',
+    condition.customerId ? (canReadCustomersInOrg ? (workspace.state?.customers.find(customer => customer.id === condition.customerId)?.name ?? uiText('指定客户')) : uiText('指定客户')) : '',
     condition.line === 'fabric' ? uiText('面料') : condition.line === 'garment' ? uiText('成衣') : '',
     condition.season ?? '',
-    condition.supplierId ? workspace.state?.market?.suppliers.find(supplier => supplier.id === condition.supplierId)?.name ?? uiText('指定供应商/工厂') : '',
+    condition.supplierId ? (canReadSuppliersInOrg ? (workspace.state?.market?.suppliers.find(supplier => supplier.id === condition.supplierId)?.name ?? uiText('指定供应商/工厂')) : uiText('指定供应商/工厂')) : '',
   ].filter(Boolean).join(' · '));
   const openPerson = open?.kind === 'person' ? person(open.id) ?? null : null;
   const employeeByUserId = React.useMemo(() => {

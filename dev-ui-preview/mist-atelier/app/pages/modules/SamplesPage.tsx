@@ -35,6 +35,8 @@ import { readSampleRequests } from '../../../../../server/src/shared/mistSampleR
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { safeBusinessDate } from '../../runtime/businessClock';
+import { isOrderWritableInScope } from './PricingPage';
+import { isQuotationWriteOutOfScope } from './QuotationsPage';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -113,7 +115,7 @@ const EMPTY_QC_TASKS: MistState['fulfillment']['qcTasks'] = [];
 const EMPTY_FACTS: SampleFacts = { movements: EMPTY_MOVEMENTS, openLoans: EMPTY_MOVEMENTS, lent: 0, overdue: EMPTY_MOVEMENTS, sent: false, last: undefined };
 const DEFAULT_ROW_STATUS: RowStatus = { key: 'all', label: '', tone: 'neutral' };
 
-function buildSampleIndex(state: MistState | null | undefined): SampleIndex {
+function buildSampleIndex(state: MistState | null | undefined, canReadCustomers = true, canReadSuppliers = true): SampleIndex {
   const sampleById = new Map<string, FulfillmentSample>();
   const devById = new Map<string, MistState['devs'][number]>();
   const versionById = new Map<string, MistState['versions'][number]>();
@@ -202,9 +204,9 @@ function buildSampleIndex(state: MistState | null | undefined): SampleIndex {
     const links = sample.manualLinks;
     const productId = links.archiveId ? sampleById.get(links.archiveId)?.manualLinks?.productId : links.productId;
     const product = productId ? productById.get(productId) : undefined;
-    const customer = links.customerId ? customerById.get(links.customerId) : undefined;
-    const supplier = links.supplierId ? supplierById.get(links.supplierId) : undefined;
-    return [product?.sku, product?.name, product?.supplierCode, customer?.name, supplier?.name];
+    const customer = canReadCustomers && links.customerId ? customerById.get(links.customerId) : undefined;
+    const supplier = canReadSuppliers && links.supplierId ? supplierById.get(links.supplierId) : undefined;
+    return [product?.sku, product?.name, canReadSuppliers ? product?.supplierCode : undefined, customer?.name, supplier?.name];
   };
 
   return {
@@ -327,8 +329,13 @@ export function SamplesPage() {
   const scopeEpochRef = React.useRef(0);
   const prevScopeRef = React.useRef({ sessionKey: curSessionKey, userId: curUserId, workspaceId: workspace?.id });
   const currentWorkspaceRef = React.useRef(workspace?.id);
-  const liveRevisionRef = React.useRef<number | undefined>(validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision));
-  liveRevisionRef.current = validRevision(getLiveRevision?.()) ?? validRevision(workspace?.revision);
+  const computeMaxLiveRevision = () => {
+    const g = validRevision(getLiveRevision?.());
+    const p = validRevision(workspace?.revision);
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
+  const liveRevisionRef = React.useRef<number | undefined>(computeMaxLiveRevision());
+  liveRevisionRef.current = computeMaxLiveRevision();
   React.useEffect(() => {
     liveRef.current = true;
     return () => {
@@ -384,8 +391,11 @@ export function SamplesPage() {
     }
   }, [saving, editor.spec, editor.open, dialog, can, canRoom, canOrdersWrite, setDialog]);
 
-  const sampleIndex = React.useMemo(() => buildSampleIndex(state), [
+  const canLinkCustomers = session.hasPermission('relations:read'), canLinkSuppliers = session.hasPermission('suppliers:read');
+  const sampleIndex = React.useMemo(() => buildSampleIndex(state, canLinkCustomers, canLinkSuppliers), [
     state,
+    canLinkCustomers,
+    canLinkSuppliers,
     state?.fulfillment.samples, state?.fulfillment.samples.length,
     state?.fulfillment.sampleMovements, state?.fulfillment.sampleMovements.length,
     state?.fulfillment.qcTasks, state?.fulfillment.qcTasks.length,
@@ -546,7 +556,7 @@ export function SamplesPage() {
     syncBusyRef.current = token;
     setSyncing(true);
     setSyncError('');
-    const expectedRevision = workspace?.revision;
+    const expectedRevision = computeMaxLiveRevision();
     try {
       const command = { type: 'fulfillment.samples.sync' as const, payload: {} };
       await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
@@ -563,7 +573,7 @@ export function SamplesPage() {
   const changeShelf = (next: Shelf) => { setShelf(next); setSort(null); if (next === 'fabric' || next === 'garment') rememberPreferredDomain(next, { userId: session.user?.id, workspaceId: workspace?.id }); setForm('all'); setStatusFilter('all'); setPicked(null); };
 
   const orderLineSourceOption = contextOrderLine ? { value: 'line:' + contextOrderLine.id, label: `${contextOrder?.code || '订单'} · ${contextOrderLine.style} · ${contextOrderLine.name}` } : null;
-  const branchLabel = (branch: MistState['productions'][number]) => state ? productionOptionLabel(state, branch) : `${branch.order} · ${branch.code} · ${branch.factory}`;
+  const branchLabel = (branch: MistState['productions'][number]) => state ? productionOptionLabel(state, branch, canLinkSuppliers) : [branch.order, branch.code, canLinkSuppliers && branch.factory && branch.factory !== '已隐藏' ? branch.factory : ''].filter(Boolean).join(' · ');
   const sourceMatchesShelf = (value: string) => {
     if (shelf === 'other') return true;
     if (value.startsWith('production:')) {
@@ -578,10 +588,33 @@ export function SamplesPage() {
     }
     return true;
   };
+  const sampleMeId = session.user?.id || '';
+  const sampleAccess = workspace?.access;
+  const hasSampleTeamViewsMeta = sampleAccess?.teamViews !== undefined;
+  const isSampleSourceWritable = (optValue: string): boolean => {
+    const manageable = sampleAccess?.manageableCustomerIds;
+    if (!state || !Array.isArray(manageable) || !hasSampleTeamViewsMeta) return true;
+    if (optValue.startsWith('production:')) {
+      const prod = state.productions.find(p => p.id === optValue.slice(11));
+      return Boolean(prod && isOrderWritableInScope(state.orders.find(o => o.id === prod.orderId), state, sampleAccess, sampleMeId));
+    }
+    if (optValue.startsWith('version:')) {
+      const ver = state.versions.find(v => v.id === optValue.slice(8));
+      const dev = ver ? state.devs.find(d => d.id === ver.devId) : undefined;
+      if (!dev) return false;
+      if (dev.customerId && manageable.includes(dev.customerId)) return true;
+      if (sampleMeId && dev.ownerId === sampleMeId) return true;
+      const inTeamViews = (k: string, recId?: string) =>
+        Boolean(recId && Object.values(sampleAccess.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
+      if (inTeamViews('development', dev.id)) return true;
+      return (state.crm?.opportunities ?? []).some(o => ((Boolean(sampleMeId) && o.ownerId === sampleMeId) || inTeamViews('opportunity', o.id)) && o.devIds?.includes(dev.id));
+    }
+    return true;
+  };
   const sampleSources = hasShipmentContext ? [emptyOption, ...shipmentProductions.map(branch => ({ value: 'production:' + branch.id, label: branchLabel(branch) }))]
     : hasProductionContext ? (contextProduction ? [{ value: 'production:' + contextProduction.id, label: branchLabel(contextProduction) }] : [emptyOption])
     : hasOrderLineContext && orderLineSourceOption ? [...orderLineProductions.map(branch => ({ value: 'production:' + branch.id, label: branchLabel(branch) })), orderLineSourceOption]
-    : [{ value: 'manual', label: '手工 / 无系统来源' }, ...sourceOptions(state, true).filter(option => option.value && !option.value.startsWith('line:')).sort((a, b) => Number(sourceMatchesShelf(b.value)) - Number(sourceMatchesShelf(a.value)))];
+    : [{ value: 'manual', label: '手工 / 无系统来源' }, ...sourceOptions(state, true, canLinkSuppliers).filter(option => option.value && !option.value.startsWith('line:') && isSampleSourceWritable(option.value)).sort((a, b) => Number(sourceMatchesShelf(b.value)) - Number(sourceMatchesShelf(a.value)))];
   const defaultOrderLineSource = hasOrderLineContext ? (orderLineProductions.length === 1 ? 'production:' + orderLineProductions[0].id : orderLineSourceOption ? orderLineSourceOption.value : 'manual') : 'manual';
   const contextRole = hasShipmentContext ? 'shipping' : route.productionId ? (state?.orders.find(order => order.id === state.productions.find(branch => branch.id === route.productionId)?.orderId)?.type === 'fabric' ? 'pioneer' : 'pp') : hasOrderLineContext && orderLineProductions.length === 1 ? (contextOrder?.type === 'fabric' ? 'pioneer' : 'pp') : '';
   const productionSources = sampleSources.filter(option => option.value.startsWith('production:')).map(option => option.value);
@@ -589,16 +622,16 @@ export function SamplesPage() {
   const shipmentOptions = hasShipmentContext ? (sourceShipment ? [{ value: sourceShipment.id, label: sourceShipment.code }] : [emptyOption]) : [emptyOption, ...(state?.fulfillment.shipments || []).filter(shipment => shipment.state !== 'cancelled'&&!shipmentHasDeparted(shipment)).map(shipment => ({ value: shipment.id, label: shipment.code }))];
   const defaultCategory = contextShelf ? (contextShelf === 'fabric' ? '面料' : '成衣') : shelf === 'garment' ? '成衣' : shelf === 'other' ? '其他' : '面料';
   const shippingGarment=hasShipmentContext&&sourceShipment?.domain==='garment';
-  const canLinkCustomers=session.hasPermission('relations:read'),canLinkSuppliers=session.hasPermission('suppliers:read');
   const manageableCustomerIds=workspace?.access?.manageableCustomerIds;
   const allowedCustomerIds=React.useMemo(()=>{
     if(!manageableCustomerIds)return undefined;
     const ids=new Set<string>(manageableCustomerIds);
-    for(const o of state?.orders||[])if((!o.governance||o.governance.status==='approved')&&o.customerId)ids.add(o.customerId);
-    for(const q of state?.market?.quotations||[])if(q.approval?.status==='approved'&&q.customerId)ids.add(q.customerId);
-    for(const op of state?.crm?.opportunities||[])if(op.customerId)ids.add(op.customerId);
+    const inTeamViews=(k:string,recId?:string)=>Boolean(recId&&Object.values(sampleAccess?.teamViews??{}).some(refs=>refs?.some(r=>r.kind===k&&r.id===recId)));
+    for(const o of state?.orders||[])if((!o.governance||o.governance.status==='approved')&&o.customerId&&(!hasSampleTeamViewsMeta||isOrderWritableInScope(o,state,sampleAccess,sampleMeId)))ids.add(o.customerId);
+    for(const q of state?.market?.quotations||[])if(q.approval?.status==='approved'&&q.customerId&&(!hasSampleTeamViewsMeta||!state||!isQuotationWriteOutOfScope(q,state,sampleAccess,sampleMeId)))ids.add(q.customerId);
+    for(const op of state?.crm?.opportunities||[])if(op.customerId&&(!hasSampleTeamViewsMeta||(Boolean(sampleMeId)&&op.ownerId===sampleMeId)||inTeamViews('opportunity',op.id)))ids.add(op.customerId);
     return [...ids];
-  },[manageableCustomerIds,state?.orders,state?.market?.quotations,state?.crm?.opportunities]);
+  },[manageableCustomerIds,hasSampleTeamViewsMeta,sampleAccess,sampleMeId,state]);
   const scopedRouteCustomerId=route.customerId&&(!allowedCustomerIds||allowedCustomerIds.includes(route.customerId))?route.customerId:undefined;
   const manualFields=manualLinkFields(state,canLinkCustomers,canLinkSuppliers,undefined,undefined,allowedCustomerIds);
   const formOptionsForShelf = defaultCategory === '面料' ? FABRIC_SAMPLE_FORMS : defaultCategory === '成衣' ? GARMENT_SAMPLE_FORMS : SAMPLE_FORMS;

@@ -18,6 +18,8 @@ import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec, type ModuleVa
 import { emptyOption, field, number, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
 import { isRevisionConflictError } from './useRevisionLock';
+import { isOrderWritableInScope } from './PricingPage';
+import { isQuotationWriteOutOfScope } from './QuotationsPage';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen } from './pageKit';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import type { MistCommand } from '../../../../../server/src/shared/mistWorkspace';
@@ -196,6 +198,42 @@ export function SampleRequests() {
   const pick = (r: MistSampleRequest) => { setDrawer(true); go('samples', r.id, { section: 'requests' }, { keepScroll: true }); };
 
   const isSampleOrderOpen = (o: MistState['orders'][number]) => !['cancelled', 'void'].includes(o.governance?.status || '') && o.governance?.cancellation?.status !== 'pending';
+  const meId = session.user?.id || '';
+  const access = workspace?.access;
+  const writableCustomerIdSet = React.useMemo(() => {
+    const manageable = access?.manageableCustomerIds;
+    if (!Array.isArray(manageable)) return null;
+    const ids = new Set<string>(manageable);
+    if (!state) return ids;
+    const hasTeamViewsMeta = access?.teamViews !== undefined;
+    const inTeamViews = (kind: string, id?: string) =>
+      Boolean(id && Object.values(access?.teamViews ?? {}).some(refs => refs?.some(ref => ref.kind === kind && ref.id === id)));
+    for (const op of state.crm?.opportunities || []) {
+      if (op.customerId && (!hasTeamViewsMeta || (Boolean(meId) && op.ownerId === meId) || inTeamViews('opportunity', op.id))) {
+        ids.add(op.customerId);
+      }
+    }
+    for (const o of state.orders || []) {
+      if ((!o.governance || o.governance.status === 'approved') && o.customerId && (!hasTeamViewsMeta || isOrderWritableInScope(o, state, access, meId))) {
+        ids.add(o.customerId);
+      }
+    }
+    for (const q of state.market?.quotations || []) {
+      if (q.approval?.status === 'approved' && q.customerId && (!hasTeamViewsMeta || !isQuotationWriteOutOfScope(q, state, access, meId))) {
+        ids.add(q.customerId);
+      }
+    }
+    return ids;
+  }, [access, state, meId]);
+  const isSampleRequestWritable = (req: MistSampleRequest | undefined): boolean => {
+    const manageable = access?.manageableCustomerIds;
+    if (!state || !Array.isArray(manageable)) return true;
+    if (!req) return false;
+    if (req.customerId && manageable.includes(req.customerId)) return true;
+    if (meId && req.requesterId === meId) return true;
+    if (req.orderId && (access?.teamViews === undefined || isOrderWritableInScope(state.orders.find(o => o.id === req.orderId), state, access, meId))) return true;
+    return false;
+  };
   const fulfillBlockerFor = (r: MistSampleRequest, s: MistState): string => {
     if ((s.market?.relations || []).some(rel => rel.customerId === r.customerId && rel.status === 'archived')) return '客户已停用，不能寄出索样';
     const held = relationHoldReason(s, { customerId: r.customerId });
@@ -212,13 +250,9 @@ export function SampleRequests() {
   const saveSpec = (r?: MistSampleRequest): ModuleEditorSpec => {
     const runLocked = captureRun();
     const sampleUnits = SAMPLE_UNIT_VALUES.map(u => ({ value: u, label: uiUnit(u) }));
-    const manageable = workspace?.access?.manageableCustomerIds;
-    const allowedCustomerIds = manageable ? new Set<string>([
-      ...manageable,
+    const allowedCustomerIds = writableCustomerIdSet ? new Set<string>([
+      ...writableCustomerIdSet,
       ...(r?.customerId ? [r.customerId] : []),
-      ...(state?.orders || []).filter(o => (!o.governance || o.governance.status === 'approved') && o.customerId).map(o => o.customerId),
-      ...(state?.market?.quotations || []).filter(q => q.approval?.status === 'approved' && q.customerId).map(q => q.customerId),
-      ...(state?.crm?.opportunities || []).filter(op => op.customerId).map(op => op.customerId),
     ]) : null;
     const customerOptions = activeCustomers(state, r?.customerId)
       .filter(c => (!allowedCustomerIds || allowedCustomerIds.has(c.id)) && ((r && c.id === r.customerId) || !state || !relationHoldReason(state, { customerId: c.id })))
@@ -227,7 +261,7 @@ export function SampleRequests() {
     const orderOptionsFor = (customerId: string) => {
       const eligible = (state?.orders || []).filter(o => {
         if (customerId && o.customerId !== customerId) return false;
-        return (r && o.id === r.orderId) || isSampleOrderOpen(o);
+        return (r && o.id === r.orderId) || (isSampleOrderOpen(o) && isOrderWritableInScope(o, state, access, meId));
       });
       return [emptyOption, ...eligible.map(o => ({ value: o.id, label: `${o.code} · ${o.customer}`, preserveLabel: true }))];
     };
@@ -328,14 +362,17 @@ export function SampleRequests() {
         ? <Pill tone="ok">{ui`样品费已开票 ${activeInvoice?.code || selected.fee.invoiceCode || ''}`}</Pill>
         : <><Pill tone="accent">{ui`收样品费 ${selected.fee.amount} ${selected.fee.currency}`}</Pill>{voidedInvoice && <Pill tone="neutral">{(voidedInvoice.code || selected.fee.invoiceCode) ? `${uiText('已作废')} · ${voidedInvoice.code || selected.fee.invoiceCode}` : uiText('已作废')}</Pill>}</>)}
     </div>
-    <ActionBar busy={locked} actions={[
-      { label: '据单寄出', icon: Send, primary: true, onClick: () => openDialog(fulfillSpec(selected, state), 'room'), reason: !room ? '需要样品间权限' : fulfillBlockerFor(selected, state) || false, hidden: selected.state !== 'open' },
-      { label: '按已寄出数量完成', icon: CheckCircle2, onClick: () => openDialog(completeSpec(selected), 'room'), reason: !room ? '需要样品间权限' : false, hidden: selected.state !== 'open' || !selected.shipments.length },
-      { label: '开具样品费', icon: Receipt, primary: true, onClick: () => openDialog(invoiceSpec(selected), 'can'), reason: can ? false : '需要样品办理权限', hidden: selected.state !== 'sent' || !selected.fee || hasActiveInvoice },
+    <ActionBar busy={locked} actions={(() => {
+      const selectedWritable = isSampleRequestWritable(selected);
+      return [
+      { label: '据单寄出', icon: Send, primary: true, onClick: () => openDialog(fulfillSpec(selected, state), 'room'), reason: !room ? '需要样品间权限' : fulfillBlockerFor(selected, state) || false, hidden: !selectedWritable || selected.state !== 'open' },
+      { label: '按已寄出数量完成', icon: CheckCircle2, onClick: () => openDialog(completeSpec(selected), 'room'), reason: !room ? '需要样品间权限' : false, hidden: !selectedWritable || selected.state !== 'open' || !selected.shipments.length },
+      { label: '开具样品费', icon: Receipt, primary: true, onClick: () => openDialog(invoiceSpec(selected), 'can'), reason: can ? false : '需要样品办理权限', hidden: !selectedWritable || selected.state !== 'sent' || !selected.fee || hasActiveInvoice },
       { label: '查看应收', icon: Receipt, onClick: () => invoice && go('invoices', invoice.id), hidden: !invoice || !session.hasPermission('invoices:read') || (!!session.canAccessView && !session.canAccessView(View.Invoices)) },
-      { label: '修改', icon: Pencil, onClick: () => editor.open(saveSpec(selected)), hidden: !can || selected.state !== 'open' || !!selected.shipments.length },
-      { label: '取消申请', icon: Ban, onClick: () => openDialog(cancelSpec(selected), 'can'), hidden: !can || selected.state !== 'open' || !!selected.shipments.length },
-    ]} />
+      { label: '修改', icon: Pencil, onClick: () => editor.open(saveSpec(selected)), hidden: !can || !selectedWritable || selected.state !== 'open' || !!selected.shipments.length },
+      { label: '取消申请', icon: Ban, onClick: () => openDialog(cancelSpec(selected), 'can'), hidden: !can || !selectedWritable || selected.state !== 'open' || !!selected.shipments.length },
+    ];
+    })()} />
     <Facts items={[
       { label: '样品要求', value: selected.description }, { label: '数量', value: `${sampleRequestSent(selected)} / ${selected.quantity}${uiUnit(selected.unit) ? ` ${uiUnit(selected.unit)}` : ''}` },
       { label: '收件人', value: selected.recipient }, { label: '寄送地址', value: selected.address }, { label: '需要日期', value: selected.neededBy },

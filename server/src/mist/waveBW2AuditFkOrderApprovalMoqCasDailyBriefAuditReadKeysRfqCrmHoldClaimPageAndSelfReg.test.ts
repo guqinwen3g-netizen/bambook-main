@@ -87,7 +87,7 @@ describe('Wave BW2 — Admin Audit FK & TOCTOU, OrderApproval decision/CAS, MOQ 
     expect(auditCreates[0].data.actorId).toBe(SYSTEM_AUDIT_ACTOR);
     expect(auditCreates[0].data.detail.unknownActorClaim).toBe('api');
 
-    const orderApprovalSvc = createOrderMainApprovalService({ prisma: {} as any });
+    const orderApprovalSvc = createOrderMainApprovalService({} as any);
     await expect(
       orderApprovalSvc.decide({
         approvalId: 'apr-1',

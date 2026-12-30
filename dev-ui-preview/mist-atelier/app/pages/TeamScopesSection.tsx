@@ -15,6 +15,8 @@ import { businessWhen } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { useStableKeys } from './modules/useStableKeys';
+import { isOrderWritableInScope } from './modules/PricingPage';
+import { isQuotationWriteOutOfScope } from './modules/QuotationsPage';
 
 type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
 const validRevision = (value: unknown): number | undefined =>
@@ -261,13 +263,20 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     };
   }, [load, workspace.workspace?.revision]);
   const team = rows?.find(row => row.id === teamId);
+  const access = workspace.workspace?.access;
+  const manageableCustomers = access?.manageableCustomerIds;
+  const isRestrictedScope = Array.isArray(manageableCustomers);
+  const isOwnRestrictedTeam = Boolean(
+    isRestrictedScope && team && Object.prototype.hasOwnProperty.call(access?.teamViews ?? {}, team.id),
+  );
+  const effectiveCanEdit = canEdit && !isOwnRestrictedTeam;
   const currentSnapshot = React.useMemo(
     () => (teamId ? draftSnapshot(conditions, picks, exclusions, note) : null),
     [teamId, conditions, picks, exclusions, note, draftSnapshot],
   );
   const dirty = Boolean(
     state &&
-    canEdit &&
+    effectiveCanEdit &&
     !workspace.pending &&
     !workspace.pendingCreate &&
     team &&
@@ -331,16 +340,25 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     }, 300);
     return () => { live = false; clearTimeout(timer); controller.abort(); };
   }, [id, input, workspace.workspace?.revision]);
-  const canEditRef = React.useRef(canEdit);
-  canEditRef.current = canEdit;
+  const canEditRef = React.useRef(effectiveCanEdit);
+  canEditRef.current = effectiveCanEdit;
   if (!state) return null;
-  const manageableCustomers = workspace.workspace?.access?.manageableCustomerIds;
-  const allScopeCustomerIds = Array.isArray(manageableCustomers)
+  const meId = session?.user?.id || '';
+  const canReadSuppliers = session ? session.hasPermission('suppliers:read') : true;
+  const canReadCustomers = session ? session.hasPermission('relations:read') : true;
+  const inTeamViews = (kind: string, recId?: string) =>
+    Boolean(recId && Object.values(access?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === recId)));
+  const collabOpps = (state.crm?.opportunities ?? []).filter(o => (Boolean(meId) && o.ownerId === meId) || inTeamViews('opportunity', o.id));
+  const isOpportunityWritable = (o: NonNullable<(typeof state)['crm']>['opportunities'][number]) =>
+    !isRestrictedScope || Boolean((o.customerId && manageableCustomers.includes(o.customerId)) || (meId && o.ownerId === meId) || inTeamViews('opportunity', o.id));
+  const isDevWritable = (d: (typeof state)['devs'][number]) =>
+    !isRestrictedScope || Boolean((d.customerId && manageableCustomers.includes(d.customerId)) || (meId && d.ownerId === meId) || inTeamViews('development', d.id) || collabOpps.some(o => o.devIds?.includes(d.id)));
+  const allScopeCustomerIds = isRestrictedScope
     ? (() => {
         const ids = new Set(manageableCustomers);
-        for (const o of state.crm?.opportunities ?? []) if (o.customerId) ids.add(o.customerId);
-        for (const o of state.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
-        for (const q of state.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
+        for (const o of state.crm?.opportunities ?? []) if (o.customerId && isOpportunityWritable(o)) ids.add(o.customerId);
+        for (const o of state.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId && isOrderWritableInScope(o, state, access, meId)) ids.add(o.customerId);
+        for (const q of state.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId && !isQuotationWriteOutOfScope(q, state, access, meId)) ids.add(q.customerId);
         return ids;
       })()
     : null;
@@ -351,37 +369,45 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
   );
   const baseCustomers = activeCustomers(state)
     .filter(c => writableScopeCustomerIds.has(c.id))
-    .map(c => ({ value: c.id, label: `${c.code ? c.code + ' · ' : ''}${c.name}`, preserveLabel: true }));
+    .map(c => ({ value: c.id, label: canReadCustomers ? `${c.code ? c.code + ' · ' : ''}${c.name}` : uiText('指定客户'), preserveLabel: canReadCustomers }));
+  const emptyCustomerOption = isRestrictedScope ? { value: '', label: '请选择客户' } : { value: '', label: '不限客户' };
   const customerOptionsFor = (selectedId: string) => {
     if (!selectedId || baseCustomers.some(opt => opt.value === selectedId)) {
-      return [{ value: '', label: '不限客户' }, ...baseCustomers];
+      return [emptyCustomerOption, ...baseCustomers];
     }
     const existing = state.customers.find(c => c.id === selectedId);
-    const preservedLabel = existing ? `${existing.code ? existing.code + ' · ' : ''}${existing.name}` : selectedId;
-    return [{ value: '', label: '不限客户' }, { value: selectedId, label: preservedLabel, preserveLabel: true }, ...baseCustomers];
+    const preservedLabel = canReadCustomers && existing ? `${existing.code ? existing.code + ' · ' : ''}${existing.name}` : uiText('指定客户');
+    return [emptyCustomerOption, { value: selectedId, label: preservedLabel, preserveLabel: canReadCustomers && !!existing }, ...baseCustomers];
   };
   const isOutOfScopeCustomer = (selectedId: string) =>
-    Boolean(selectedId && allScopeCustomerIds && !allScopeCustomerIds.has(selectedId));
-  const baseSuppliers = (state.market?.suppliers ?? []).map(s => ({ value: s.id, label: `${s.code} · ${s.name}`, preserveLabel: true }));
+    Boolean(allScopeCustomerIds && selectedId && !allScopeCustomerIds.has(selectedId));
+  const baseSuppliers = canReadSuppliers
+    ? (state.market?.suppliers ?? []).map(s => ({ value: s.id, label: `${s.code} · ${s.name}`, preserveLabel: true }))
+    : [];
   const supplierOptionsFor = (selectedId: string) => {
     if (!selectedId || baseSuppliers.some(opt => opt.value === selectedId)) {
       return [{ value: '', label: '不限供应商/工厂' }, ...baseSuppliers];
     }
-    return [{ value: '', label: '不限供应商/工厂' }, { value: selectedId, label: selectedId, preserveLabel: true }, ...baseSuppliers];
+    return [{ value: '', label: '不限供应商/工厂' }, { value: selectedId, label: canReadSuppliers ? selectedId : uiText('指定供应商/工厂'), preserveLabel: canReadSuppliers }, ...baseSuppliers];
   };
-  const records: Array<TeamScopeRef & { label: string }> = [
-    ...state.orders.map(o => ({ kind: 'order' as const, id: o.id, label: `${ui`订单 ${o.code}`} · ${o.customer}` })),
-    ...(state.market?.quotations ?? []).map(q => ({ kind: 'quotation' as const, id: q.id, label: ui`报价 ${q.code || q.id}` })),
-    ...(state.devs ?? []).map(d => ({ kind: 'development' as const, id: d.id, label: `${ui`开发 ${d.code}`} · ${d.name}` })),
-    ...(state.crm?.opportunities ?? []).map(o => ({ kind: 'opportunity' as const, id: o.id, label: `${uiText('商机')} ${o.title}` })),
+  const allRecords: Array<TeamScopeRef & { label: string; writable: boolean }> = [
+    ...state.orders.map(o => ({ kind: 'order' as const, id: o.id, label: `${ui`订单 ${o.code}`} · ${canReadCustomers ? o.customer : uiText('指定客户')}`, writable: isOrderWritableInScope(o, state, access, meId) })),
+    ...(state.market?.quotations ?? []).map(q => ({ kind: 'quotation' as const, id: q.id, label: ui`报价 ${q.code || q.id}`, writable: !isQuotationWriteOutOfScope(q, state, access, meId) })),
+    ...(state.devs ?? []).map(d => ({ kind: 'development' as const, id: d.id, label: `${ui`开发 ${d.code}`} · ${d.name}`, writable: isDevWritable(d) })),
+    ...(state.crm?.opportunities ?? []).map(o => ({ kind: 'opportunity' as const, id: o.id, label: `${uiText('商机')} ${o.title}`, writable: isOpportunityWritable(o) })),
   ];
+  const records = allRecords.filter(r => r.writable);
   const wsLocked = Boolean(workspace.saving || workspace.pending || workspace.pendingCreate);
-  const formLocked = !canEdit || busy || wsLocked || !!conflict;
-  const refKey = (r: TeamScopeRef) => `${r.kind}:${r.id}`, labelOf = (r: TeamScopeRef) => records.find(x => refKey(x) === refKey(r))?.label ?? `${uiText(KIND_LABEL[r.kind])} ${r.id}`;
+  const formLocked = !effectiveCanEdit || busy || wsLocked || !!conflict;
+  const refKey = (r: TeamScopeRef) => `${r.kind}:${r.id}`, labelOf = (r: TeamScopeRef) => allRecords.find(x => refKey(x) === refKey(r))?.label ?? `${uiText(KIND_LABEL[r.kind])} ${r.id}`;
   const refPicker = (label: string, list: TeamScopeRef[], set: (next: TeamScopeRef[]) => void) => <Field label={uiText(label)}>
     <div className="mist-col" style={{ gap: 6 }}>
-      {list.map(r => <span key={refKey(r)} className="mist-row"><span>{labelOf(r)}</span>{canEdit && <Button size="sm" variant="quiet" icon={Trash2} disabled={formLocked} aria-label={ui`移出 ${labelOf(r)}`} onClick={() => { ensureEditRevision(); set(list.filter(x => refKey(x) !== refKey(r))); }} />}</span>)}
-      {canEdit && <Select aria-label={ui`添加${uiText(label)}`} value="" disabled={formLocked} placeholder={ui`添加${uiText(label)}`} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label, preserveLabel: true }))}
+      {list.map(r => {
+        const entry = allRecords.find(x => refKey(x) === refKey(r));
+        const itemReadOnly = isRestrictedScope && (!entry || !entry.writable);
+        return <span key={refKey(r)} className="mist-row"><span>{labelOf(r)}</span>{effectiveCanEdit && <Button size="sm" variant="quiet" icon={Trash2} disabled={formLocked || itemReadOnly} aria-label={ui`移出 ${labelOf(r)}`} onClick={() => { ensureEditRevision(); set(list.filter(x => refKey(x) !== refKey(r))); }} />}</span>;
+      })}
+      {effectiveCanEdit && <Select aria-label={ui`添加${uiText(label)}`} value="" disabled={formLocked} placeholder={ui`添加${uiText(label)}`} options={records.filter(r => !list.some(x => refKey(x) === refKey(r))).map(r => ({ value: refKey(r), label: r.label, preserveLabel: true }))}
         onChange={event => { const r = records.find(x => refKey(x) === event.target.value); if (r) { ensureEditRevision(); set([...list, { kind: r.kind, id: r.id }]); } }} />}
     </div>
   </Field>;
@@ -389,6 +415,10 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
     if (!canEditRef.current || busy || savingRef.current || wsLocked || !id || !teamId) return;
     if (conflict) {
       setSaveError('');
+      return;
+    }
+    if (isRestrictedScope && conditions.some(c => !c.customerId.trim())) {
+      setSaveError('受限管辖账号设置小组范围条件时必须指定客户');
       return;
     }
     const token = editRevisionRef.current ?? captureRevision();
@@ -453,8 +483,11 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       {error && <FailureNotice title="小组范围读取失败" detail={error} retry={() => void load()} retryLabel="重新读取" />}
       {conflict && !team && <Banner tone="warn" title={uiText(conflict)} preserveTitle actions={<Button size="sm" variant="quiet" onClick={() => { setConflict(''); setSaveError(''); void load(); }}>{uiText('重新读取')}</Button>} />}
       {rows && !rows.length && !error && <p className="mist-note">{uiText('本公司还没有在用的小组。')}</p>}
-      {rows?.map(row => <SettingRow key={row.id} title={row.name} preserveTitle description={countText(row.counts)} preserveDescription
-        control={<Button size="sm" aria-pressed={row.id === teamId} disabled={busy} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => selectTeam(row)}>{uiText(canEdit ? '调整范围' : '查看范围')}</Button>} />)}
+      {rows?.map(row => {
+        const rowOwnRestricted = Boolean(isRestrictedScope && Object.prototype.hasOwnProperty.call(access?.teamViews ?? {}, row.id));
+        return <SettingRow key={row.id} title={row.name} preserveTitle description={countText(row.counts)} preserveDescription
+          control={<Button size="sm" aria-pressed={row.id === teamId} disabled={busy} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => selectTeam(row)}>{uiText(canEdit && !rowOwnRestricted ? '调整范围' : '查看范围')}</Button>} />;
+      })}
     </FormSection>
     {team && <FormSection title={`${team.name} · ${uiText('范围条件')}`}>
       <div className="mist-col" style={{gap:20}}>
@@ -467,11 +500,11 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
         <Field label={uiText('客户')}><Select aria-label={uiText(`条件 ${index + 1} 客户`)} value={c.customerId} disabled={rowLocked} options={customerOptionsFor(c.customerId)} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, customerId: event.target.value } : x)); }} /></Field>
         <Field label={uiText('业务线')}><Select aria-label={uiText(`条件 ${index + 1} 业务线`)} value={c.line} disabled={rowLocked} options={[{ value: '', label: '不限' }, { value: 'fabric', label: '面料' }, { value: 'garment', label: '成衣' }]} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, line: event.target.value } : x)); }} /></Field>
         <Field label={uiText('季节')}><TextInput aria-label={uiText(`条件 ${index + 1} 季节`)} value={c.season} placeholder="SS27" disabled={rowLocked} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, season: event.target.value } : x)); }} /></Field>
-        <Field label={uiText('供应商 / 工厂')}><Select aria-label={uiText(`条件 ${index + 1} 供应商`)} value={c.supplierId} disabled={rowLocked} options={supplierOptionsFor(c.supplierId)} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, supplierId: event.target.value } : x)); }} /></Field>
-        {canEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={rowLocked} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); conditionKeys.removeAt(index); setConditions(list => list.filter((_, i) => i !== index)); }}>{uiText('删除条件')}</Button></Field>}
+        {(canReadSuppliers || !!c.supplierId) && <Field label={uiText('供应商 / 工厂')}><Select aria-label={uiText(`条件 ${index + 1} 供应商`)} value={c.supplierId} disabled={rowLocked || !canReadSuppliers} options={supplierOptionsFor(c.supplierId)} onChange={event => { ensureEditRevision(); setConditions(list => list.map((x, i) => i === index ? { ...x, supplierId: event.target.value } : x)); }} /></Field>}
+        {effectiveCanEdit && <Field label={uiText('操作')}><Button size="sm" variant="quiet" icon={Trash2} disabled={rowLocked} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); conditionKeys.removeAt(index); setConditions(list => list.filter((_, i) => i !== index)); }}>{uiText('删除条件')}</Button></Field>}
       </FormGrid>;
       })}
-      {canEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} disabled={formLocked} data-ai-guide="team-scopes.add-condition" data-ai-guide-label={uiText('添加条件')} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); setConditions(list => [...list, blank()]); }}>{uiText('添加条件')}</Button>}
+      {effectiveCanEdit && <Button size="sm" style={{alignSelf:"flex-start"}} icon={Plus} disabled={formLocked} data-ai-guide="team-scopes.add-condition" data-ai-guide-label={uiText('添加条件')} data-ai-sensitive="false" onClick={() => { ensureEditRevision(); setConditions(list => [...list, { ...blank(), ...(isRestrictedScope && baseCustomers.length === 1 ? { customerId: baseCustomers[0].value } : {}) }]); }}>{uiText('添加条件')}</Button>}
       {refPicker('手选业务', picks, setPicks)}
       {refPicker('排除', exclusions, setExclusions)}
       </div></fieldset>
@@ -483,7 +516,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
           {!!preview.items?.length && <span className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{preview.items.slice(0, 30).map(item => <Pill key={item.kind + item.id} preserveLabel tone={item.access === 'readonly' ? 'neutral' : 'accent'}>{`${uiText(KIND_LABEL[item.kind])} ${item.code || item.name}`}</Pill>)}{preview.items.length > 30 && <small className="mist-muted">{uiText(`等 ${preview.items.length} 项`)}</small>}</span>}
         </> : <small className="mist-muted">{uiText(previewError || '正在匹配')}</small>}
       </div>
-      {canEdit && <fieldset className="mist-form-lock" disabled={formLocked}><div className="mist-row" style={{alignItems:'end'}}>
+      {effectiveCanEdit && <fieldset className="mist-form-lock" disabled={formLocked}><div className="mist-row" style={{alignItems:'end'}}>
         <Field label={uiText('调整说明')}><TextInput aria-label={uiText('调整说明')} value={note} disabled={formLocked} onChange={event => { ensureEditRevision(); setNote(event.target.value); }} /></Field>
         <Button variant="primary" loading={busy} disabled={formLocked} data-ai-sensitive="true" onClick={() => void save()}>{uiText('保存范围')}</Button>
       </div></fieldset>}

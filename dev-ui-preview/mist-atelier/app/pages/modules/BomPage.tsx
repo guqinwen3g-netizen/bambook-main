@@ -214,7 +214,8 @@ function ReferenceCostPage() {
   };
 
   const transition = async () => {
-    if (!confirm || busy || lock.current || w.saving || w.pending || w.pendingCreate || !w.isCurrent() || !w.session.hasPermission('bom:admin')) return;
+    const liveW = wRef.current;
+    if (!confirm || busy || lock.current || liveW.saving || liveW.pending || liveW.pendingCreate || !liveW.isCurrent() || !liveW.session.hasPermission('bom:admin')) return;
     if (!isLockCurrent(confirm.scope, confirm.epoch)) {
       setError(uiText('当前账号或公司已变化，请重新打开操作'));
       return;
@@ -226,13 +227,13 @@ function ReferenceCostPage() {
     try {
       const cmd: PlatformCommand = { type: 'platform.bom.transition', payload: { id: target.id, state: target.state } };
       const r = target.expectedRevision !== undefined
-        ? await w.command(cmd, { expectedRevision: target.expectedRevision })
-        : await w.command(cmd);
+        ? await wRef.current.command(cmd, { expectedRevision: target.expectedRevision })
+        : await wRef.current.command(cmd);
       recordReceipt(target.expectedRevision, r, target.scope, target.epoch);
       if (!r.result.id) throw Error(uiText('回执缺少准确参考记录，请核对原请求'));
-      if (w.isCurrent() && isLockCurrent(target.scope, target.epoch) && lockOwner.current === token) setConfirm(null);
+      if (wRef.current.isCurrent() && isLockCurrent(target.scope, target.epoch) && lockOwner.current === token) setConfirm(null);
     } catch (e) {
-      if (w.isCurrent() && isLockCurrent(target.scope, target.epoch) && lockOwner.current === token) {
+      if (wRef.current.isCurrent() && isLockCurrent(target.scope, target.epoch) && lockOwner.current === token) {
         const errObj = e as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
         if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
           consumedRevisionRef.current = undefined;
@@ -245,15 +246,15 @@ function ReferenceCostPage() {
       if (lockOwner.current === token) {
         lockOwner.current = null;
         lock.current = false;
-        if (w.isCurrent() && isLockCurrent(target.scope, target.epoch)) setBusy(false);
+        if (wRef.current.isCurrent() && isLockCurrent(target.scope, target.epoch)) setBusy(false);
       }
     }
   };
   const saveReference = async (c: PlatformCommand, openedRevision: number | undefined, boundScope: string, boundEpoch: number) => {
     if (!isLockCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前账号或公司已变化，请重新打开操作'));
     const result = openedRevision !== undefined
-      ? await w.command(c, { expectedRevision: openedRevision })
-      : await w.command(c);
+      ? await wRef.current.command(c, { expectedRevision: openedRevision })
+      : await wRef.current.command(c);
     recordReceipt(openedRevision, result, boundScope, boundEpoch);
     if (!result.result.id) throw Error(uiText('回执缺少准确参考记录，请核对原请求'));
     return result;
@@ -275,14 +276,8 @@ function ReferenceCostPage() {
     );
     return collabOpps.some(o => o.devIds?.includes(d.id));
   };
-  const isProductInWriteScope = (p: { id: string; customerId?: string; sourceDevId?: string } | undefined) => {
+  const isProductInWriteScope = (_p: { id: string; customerId?: string; sourceDevId?: string } | undefined) => {
     if (!w.state || !Array.isArray(access?.manageableCustomerIds)) return true;
-    if (!p) return false;
-    if (!p.customerId || access.manageableCustomerIds.includes(p.customerId)) return true;
-    if (p.sourceDevId) {
-      const dev = w.state.devs.find(d => d.id === p.sourceDevId);
-      if (dev && isDevInWriteScope(dev)) return true;
-    }
     return false;
   };
   const isBomRowWritable = (row: PlatformBom) => {

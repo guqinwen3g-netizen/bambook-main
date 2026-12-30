@@ -821,31 +821,41 @@ export function createTeamShareService(prisma: PrismaClient) {
     entityIds: string[],
   ): Promise<Map<string, TeamShareChip[]>> {
     const result = new Map<string, TeamShareChip[]>();
-    if (!userId || entityIds.length === 0) return result;
+    const effCompanyId = effectiveCompanyId();
+    if (!userId || entityIds.length === 0 || effCompanyId === null || effCompanyId === '') return result;
+    const uniqueEntityIds = [...new Set(entityIds.filter(id => typeof id === 'string' && id.length > 0))];
+    if (uniqueEntityIds.length === 0) return result;
     const { teamIds } = await getUserTeams(userId);
     if (teamIds.length === 0) return result;
-    const grants = await prisma.teamDataGrant.findMany({
-      where: {
-        entityType,
-        entityId: { in: entityIds },
-        teamId: { in: teamIds },
-        revokedAt: null,
-        team: { deletedAt: null, status: 'active' },
-      },
-      include: { team: { select: { id: true, name: true } } },
-      orderBy: { grantedAt: 'desc' },
-    });
-    for (const g of grants) {
-      const list = result.get(g.entityId) || [];
-      list.push({
-        grantId: g.id,
-        teamId: g.teamId,
-        teamName: (g as any).team?.name || g.teamId,
-        permission: g.permission as GrantPermission,
-        grantedBy: g.grantedBy,
-        grantedAt: g.grantedAt,
+    const teamScope = effCompanyId
+      ? { deletedAt: null, status: 'active', department: { companyId: effCompanyId } }
+      : { deletedAt: null, status: 'active' };
+    const CHUNK_SIZE = 2000;
+    for (let offset = 0; offset < uniqueEntityIds.length; offset += CHUNK_SIZE) {
+      const chunk = uniqueEntityIds.slice(offset, offset + CHUNK_SIZE);
+      const grants = await prisma.teamDataGrant.findMany({
+        where: {
+          entityType,
+          entityId: { in: chunk },
+          teamId: { in: teamIds },
+          revokedAt: null,
+          team: teamScope,
+        },
+        include: { team: { select: { id: true, name: true } } },
+        orderBy: { grantedAt: 'desc' },
       });
-      result.set(g.entityId, list);
+      for (const g of grants) {
+        const list = result.get(g.entityId) || [];
+        list.push({
+          grantId: g.id,
+          teamId: g.teamId,
+          teamName: (g as any).team?.name || g.teamId,
+          permission: g.permission as GrantPermission,
+          grantedBy: g.grantedBy,
+          grantedAt: g.grantedAt,
+        });
+        result.set(g.entityId, list);
+      }
     }
     return result;
   }
@@ -860,16 +870,21 @@ export function createTeamShareService(prisma: PrismaClient) {
     options: { fresh?: boolean; companyId?: string | null } = {},
   ): Promise<RelationAccessMode> {
     if (!actor) return 'none';
-    if (await hasRelationWriteAccess(actor, relationId)) return 'owner';
     const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
+    const effCompanyId = effectiveCompanyId(companyId);
+    if (effCompanyId === null || effCompanyId === '') return 'none';
+    if (await hasRelationWriteAccess(actor, relationId)) return 'owner';
     const teams = await getUserTeams(actor.userId, { ...options, companyId });
     if (!teams.grantedRelationIds.includes(relationId)) return 'none';
+    const teamScope = effCompanyId
+      ? { deletedAt: null, status: 'active', department: { companyId: effCompanyId } }
+      : { deletedAt: null, status: 'active' };
     const grants = await prisma.teamDataGrant.findMany({
       where: {
         entityId: relationId,
         entityType: 'relation',
         revokedAt: null,
-        team: { deletedAt: null, status: 'active' },
+        team: teamScope,
         teamId: { in: teams.teamIds },
       },
       select: { permission: true },
