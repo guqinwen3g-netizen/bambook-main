@@ -1571,6 +1571,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(dev.closure?.kind==='cancelled')throw new MistCommandError('PRECONDITION','开发案已取消');
       if(dev.billing?.request?.state==='pending')throw new MistCommandError('PRECONDITION','请先撤回原费用开票申请，按客户约定核对收费项');
       const customer=find(state.customers,dev.customerId||'','客户'),chargeIds=strings(p.chargeIds,'收费项');
+      if((state.market?.relations||[]).some(r=>r.customerId===customer.id&&r.status==='archived'))throw new MistCommandError('PRECONDITION','客户已停用，不能开具开发发票');
+      {const held=relationHoldReason(state,{customerId:customer.id});if(held)throw new MistCommandError('PRECONDITION',held);}
       if(!chargeIds.length||new Set(p.chargeIds).size!==p.chargeIds.length)throw new MistCommandError('VALIDATION','请选择不重复的收费项');
       const available=unbilledDevelopmentCharges(state,dev),lines=chargeIds.map(id=>available.find(charge=>charge.id===id)||null);
       if(lines.some(line=>!line))throw new MistCommandError('PRECONDITION','收费项不属于本案或已开票');

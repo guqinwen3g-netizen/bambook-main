@@ -2325,7 +2325,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       pendingAssistantPromptRef.current = null;
       if (Date.now() - pending.createdAt > PENDING_ASSISTANT_PROMPT_TTL_MS) return;
       openAIRef.current(pending.prompt, pending.options);
-    });
+    }).catch(() => undefined);
     return () => {
       controller.abort();
     };

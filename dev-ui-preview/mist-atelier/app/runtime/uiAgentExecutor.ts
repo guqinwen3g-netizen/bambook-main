@@ -2641,37 +2641,53 @@ export class UiAgentExecutor {
       i: number,
       navCheck?: { targetView: string; beforeViewParam: string },
     ): Promise<'discarded' | 'confirmed' | 'stayed' | 'cancelled'> => {
-      const discardBtn = findUnsavedDiscardButton(unsavedDialog);
-      const resolvedDiscardTarget = discardBtn
+      let activeUnsavedDialog = unsavedDialog;
+      let discardBtn = findUnsavedDiscardButton(activeUnsavedDialog);
+      let resolvedDiscardTarget = discardBtn
         ? (discardBtn.dataset.aiGuide || computeFieldGuideKey(discardBtn))
         : '';
       if (this.allowAutoDiscardUnsaved && discardBtn && !isControlUnavailable(discardBtn)) {
-        const discardStep: AiGuideStep = {
-          target: resolvedDiscardTarget || 'unsaved.discard',
-          title: uiText('放弃更改离开'),
-          tip: uiText('已按你的要求放弃未保存草稿并切换页面'),
-          action: 'click',
-          inModal: true,
-        };
-        this.emit({
-          status: 'running',
-          activeIndex: i,
-          currentStep: discardStep,
-          statusText: uiText('正在确认放弃草稿并离开…'),
-        });
-        discardBtn.focus?.();
-        if (this.options.stepDelayMs > 0) {
-          if (!(await this.delay(Math.min(this.options.stepDelayMs, 360), token))) return 'cancelled';
-          if (!(await this.waitIfPaused(token))) return 'cancelled';
+        const seenDialogs = new Set<HTMLElement>();
+        for (let chain = 0; chain < 3 && activeUnsavedDialog; chain++) {
+          if (seenDialogs.has(activeUnsavedDialog)) break;
+          seenDialogs.add(activeUnsavedDialog);
+          const chainBtn = chain === 0 ? discardBtn : findUnsavedDiscardButton(activeUnsavedDialog);
+          if (!chainBtn || isControlUnavailable(chainBtn)) break;
+          const chainTarget = chainBtn.dataset.aiGuide || computeFieldGuideKey(chainBtn);
+          const discardStep: AiGuideStep = {
+            target: chainTarget || 'unsaved.discard',
+            title: uiText('放弃更改离开'),
+            tip: uiText('已按你的要求放弃未保存草稿并切换页面'),
+            action: 'click',
+            inModal: true,
+          };
+          this.emit({
+            status: 'running',
+            activeIndex: i,
+            currentStep: discardStep,
+            statusText: uiText('正在确认放弃草稿并离开…'),
+          });
+          chainBtn.focus?.();
+          if (this.options.stepDelayMs > 0) {
+            if (!(await this.delay(Math.min(this.options.stepDelayMs, 360), token))) return 'cancelled';
+            if (!(await this.waitIfPaused(token))) return 'cancelled';
+          }
+          chainBtn.click();
+          if (this.options.stepDelayMs > 0) {
+            if (!(await this.delay(60, token))) return 'cancelled';
+          } else {
+            await Promise.resolve();
+            await Promise.resolve();
+            if (this.isCancelled(token)) return 'cancelled';
+          }
+          const nextDialog = this.findUnsavedGuardDialog();
+          if (!nextDialog) return 'discarded';
+          activeUnsavedDialog = nextDialog;
         }
-        discardBtn.click();
-        if (this.options.stepDelayMs > 0) {
-          if (!(await this.delay(60, token))) return 'cancelled';
-        } else {
-          await Promise.resolve();
-          if (this.isCancelled(token)) return 'cancelled';
-        }
-        return 'discarded';
+        discardBtn = findUnsavedDiscardButton(activeUnsavedDialog);
+        resolvedDiscardTarget = discardBtn
+          ? (discardBtn.dataset.aiGuide || computeFieldGuideKey(discardBtn))
+          : '';
       }
       const beforeRouteKey = getCurrentRouteKey();
       const spotlightStep: AiGuideStep = resolvedDiscardTarget
@@ -2690,7 +2706,7 @@ export class UiAgentExecutor {
         currentStep: spotlightStep,
         statusText: uiText('当前页面有未保存内容，请确认是否放弃并离开'),
       });
-      const decision = await this.waitForUnsavedDialogDecision(unsavedDialog, token, beforeRouteKey);
+      const decision = await this.waitForUnsavedDialogDecision(activeUnsavedDialog, token, beforeRouteKey);
       if (decision === 'cancelled') return 'cancelled';
       if (decision === 'stayed') {
         this.emit({
@@ -2723,8 +2739,16 @@ export class UiAgentExecutor {
           didNotLeavePage = true;
         }
       }
-      if (i === this.steps.length - 1 && didNotLeavePage) {
+      if (didNotLeavePage) {
         lastStepSafetyDowngraded = true;
+        this.emit({
+          status: 'taken_over',
+          activeIndex: i,
+          currentStep: null,
+          statusText: uiText('已留在当前页继续编辑'),
+          shouldContinueAfterMount: false,
+        });
+        return 'stayed';
       }
       return 'confirmed';
     };
@@ -2786,6 +2810,22 @@ export class UiAgentExecutor {
             statusText: uiText('页面未能自动切换，请确认后再继续'),
           });
           if (!(await this.waitForConfirmGate(token))) return 'cancelled';
+          const recheckViewParam = (new URLSearchParams(window.location.search).get('view') ?? '').trim().toLowerCase() || 'cockpit';
+          const normalizedRecheckPath = normalizeCompareViewPath(recheckViewParam);
+          if (
+            Boolean(this.findUnsavedGuardDialog())
+            || (normalizedRecheckPath === normalizedBeforePath && normalizedTargetPath !== normalizedBeforePath)
+          ) {
+            lastStepSafetyDowngraded = true;
+            this.emit({
+              status: 'taken_over',
+              activeIndex: i,
+              currentStep: null,
+              statusText: uiText('已留在当前页继续编辑'),
+              shouldContinueAfterMount: false,
+            });
+            return 'cancelled';
+          }
         }
       }
       return 'ok';

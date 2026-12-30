@@ -222,7 +222,7 @@ describe('★ 案件登记与处置追加', () => {
     prisma.claimCase.create.mockRejectedValueOnce(new Error('raw_pg_secret_leak'));
     const r = await createClaimCase(prisma, { problemDesc: '色差' }, 'u1');
     expect(r.ok).toBe(false);
-    expect(r.error?.code).toBe('VALIDATION_FAILED');
+    expect(r.error?.code).toBe('INTERNAL_ERROR');
     expect(r.error?.message).not.toContain('raw_pg_secret_leak');
   });
 

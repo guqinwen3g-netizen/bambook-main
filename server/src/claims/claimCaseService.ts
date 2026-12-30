@@ -17,6 +17,8 @@ import type { PrismaClient } from '@prisma/client';
 import { Prisma } from '@prisma/client';
 import { nextBusinessNumber } from '../shared/businessNumberService';
 import { localDateKey } from '../shared/localDate';
+import { isCalendarDay } from '../shared/mistBusinessClock';
+import { isBusinessError } from '../shared/errorCodes';
 import { parsePositiveDecimal } from '../shared/moneyInput';
 import { logger } from '../lib/logger';
 import { writeRouteAuditLog } from '../audit/routeAudit';
@@ -31,7 +33,7 @@ import {
 import type { TokenPayload } from '../auth/service';
 import { claimPage, ClaimVisibilityError, createClaimVisibility, validateClaimSourceFacts } from './claimVisibility';
 
-export type ClaimCode = 'VALIDATION_FAILED' | 'NOT_FOUND' | 'INVALID_STATE' | 'UNSUPPORTED_KIND';
+export type ClaimCode = 'VALIDATION_FAILED' | 'NOT_FOUND' | 'INVALID_STATE' | 'UNSUPPORTED_KIND' | 'INTERNAL_ERROR';
 export interface ClaimError { code: ClaimCode; message: string }
 export interface ClaimResult<T = unknown> { ok: boolean; data?: T; error?: ClaimError }
 
@@ -142,7 +144,20 @@ export async function createClaimCase(
   actorId: string,
   opts: { actor?: TokenPayload } = {},
 ): Promise<ClaimResult<{ claimCase: any }>> {
-  if (!input?.problemDesc?.trim()) return fail('VALIDATION_FAILED', 'problemDesc（问题描述）必填');
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return fail('VALIDATION_FAILED', '请求参数格式无效');
+  }
+  if (typeof input.problemDesc !== 'string' || !input.problemDesc.trim()) {
+    return fail('VALIDATION_FAILED', 'problemDesc（问题描述）必填');
+  }
+  let resolvedReportedAt: string | undefined;
+  if (input.reportedAt !== undefined && input.reportedAt !== null && String(input.reportedAt).trim() !== '') {
+    const candidate = typeof input.reportedAt === 'string' ? input.reportedAt.trim() : '';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(candidate) || !isCalendarDay(candidate)) {
+      return fail('VALIDATION_FAILED', 'reportedAt（登记日期）须为有效的 YYYY-MM-DD 日期');
+    }
+    resolvedReportedAt = candidate;
+  }
   if (opts.actor && opts.actor.userId !== actorId) throw new ClaimVisibilityError('FORBIDDEN', '登记主体与服务端身份不一致');
 
   try {
@@ -158,7 +173,7 @@ export async function createClaimCase(
           return dup != null;
         },
       });
-      return tx.claimCase.create({
+      const created = await tx.claimCase.create({
         data: {
           id: `CLMCASE_${randomUUID()}`,
           caseNumber,
@@ -170,18 +185,40 @@ export async function createClaimCase(
           category: input.category ?? null,
           problemDesc: input.problemDesc.trim(),
           attachments: (input.attachments ?? null) as any,
-          reportedAt: input.reportedAt ?? localDateKey(businessNowDate()),
+          reportedAt: resolvedReportedAt ?? localDateKey(businessNowDate()),
           reportedBy: actorId,
           createdAt: BigInt(Date.now()),
           updatedAt: BigInt(Date.now()),
         },
       });
+      await writeRouteAuditLog({
+        prisma: tx,
+        actorId,
+        source: 'claim',
+        operation: 'create-claim-case',
+        targetType: 'ClaimCase',
+        targetId: created.id,
+        operationType: 'create',
+        after: {
+          caseNumber: created.caseNumber,
+          status: 'Registered',
+          customerRelationId: created.customerRelationId,
+          sourceOrderId: created.sourceOrderId,
+          sourceInvoiceId: created.sourceInvoiceId,
+        },
+      });
+      return created;
     });
     return ok({ claimCase });
   } catch (e: any) {
     if (e instanceof ClaimVisibilityError) throw e;
-    logger.error('[ClaimCaseService] createClaimCase failed', { error: e?.message });
-    return fail('VALIDATION_FAILED', '案件登记失败，请核对信息后重试');
+    if (isBusinessError(e) && e.statusCode >= 400 && e.statusCode < 500) {
+      const msg = typeof e.message === 'string' && e.message.trim() ? e.message : '请求参数或状态不符合要求';
+      return fail('VALIDATION_FAILED', msg);
+    }
+    const rawErr = e instanceof Error ? e.message : String(e);
+    logger.error('[ClaimCaseService] createClaimCase failed', { error: rawErr });
+    return fail('INTERNAL_ERROR', '案件登记未能完成，本次未保存任何改动，请稍后重试');
   }
 }
 
@@ -201,8 +238,11 @@ export async function addDisposition(
   const amountValue = validated.data!.amount;
   const quantityValue = validated.data!.quantity;
   const runInTx = opts.tx ? (fn: (tx: any) => Promise<any>) => fn(opts.tx) : (fn: (tx: any) => Promise<any>) => prisma.$transaction(fn);
-  return runInTx(async (tx: any) => {
-  await tx.$queryRawUnsafe('SELECT id FROM "ClaimCase" WHERE id = $1 FOR UPDATE', caseId);
+  try {
+    return await runInTx(async (tx: any) => {
+  if (typeof tx.$queryRawUnsafe === 'function') {
+    await tx.$queryRawUnsafe('SELECT id FROM "ClaimCase" WHERE id = $1 FOR UPDATE', caseId);
+  }
   const claimCase = await tx.claimCase.findUnique({ where: { id: caseId } });
   if (!claimCase || claimCase.deletedAt) return fail('NOT_FOUND', `售后案件 ${caseId} 不存在`);
   if (claimCase.status === 'Cancelled') return fail('INVALID_STATE', '案件已撤销，不可再加处置');
@@ -230,10 +270,23 @@ export async function addDisposition(
 
   // 案件进入「处理中」（从 Registered 起算；已 Processing 保持）
   if (claimCase.status === 'Registered') {
-    await tx.claimCase.update({
-      where: { id: caseId },
-      data: { status: 'Processing', updatedAt: BigInt(Date.now()) },
-    });
+    if (typeof tx.claimCase?.updateMany === 'function') {
+      const cas = await tx.claimCase.updateMany({
+        where: { id: caseId, status: 'Registered', deletedAt: null },
+        data: { status: 'Processing', updatedAt: BigInt(Date.now()) },
+      });
+      if (cas.count !== 1) {
+        const latest = await tx.claimCase.findUnique({ where: { id: caseId } });
+        if (!latest || latest.deletedAt || latest.status === 'Cancelled' || latest.status === 'Closed') {
+          claimRefusal('案件状态已被并发变更为终态，不可再加处置');
+        }
+      }
+    } else {
+      await tx.claimCase.update({
+        where: { id: caseId },
+        data: { status: 'Processing', updatedAt: BigInt(Date.now()) },
+      });
+    }
   }
 
   await writeRouteAuditLog({
@@ -258,7 +311,11 @@ export async function addDisposition(
   });
 
   return ok({ disposition });
-  });
+    });
+  } catch (error) {
+    if (error instanceof ClaimTransactionError) return { ok: false, error: error.claimError };
+    throw error;
+  }
 }
 
 /**
@@ -312,82 +369,114 @@ export async function cancelClaimCase(
   reason: string,
   actorId: string,
 ): Promise<ClaimResult<{ claimCase: any; cancelledDispositions: number }>> {
-  if (!reason?.trim()) return fail('VALIDATION_FAILED', '撤销必须填写理由');
-  return prisma.$transaction(async (tx: any): Promise<ClaimResult<{ claimCase: any; cancelledDispositions: number }>> => {
-  // Same first lock as execution/approval, so cancellation cannot race their outputs.
-  await tx.$queryRawUnsafe('SELECT id FROM "ClaimCase" WHERE id = $1 FOR UPDATE', caseId);
-  const claimCase = await tx.claimCase.findUnique({ where: { id: caseId } });
-  if (!claimCase || claimCase.deletedAt) return fail('NOT_FOUND', `售后案件 ${caseId} 不存在`);
-  if (claimCase.status === 'Cancelled') return fail('INVALID_STATE', '案件已撤销');
-  if (claimCase.status === 'Closed') return fail('INVALID_STATE', '已结案案件不能撤销');
+  if (typeof reason !== 'string' || !reason.trim()) return fail('VALIDATION_FAILED', '撤销必须填写理由');
+  try {
+    return await prisma.$transaction(async (tx: any): Promise<ClaimResult<{ claimCase: any; cancelledDispositions: number }>> => {
+      // Same first lock as execution/approval, so cancellation cannot race their outputs.
+      if (typeof tx.$queryRawUnsafe === 'function') {
+        await tx.$queryRawUnsafe('SELECT id FROM "ClaimCase" WHERE id = $1 FOR UPDATE', caseId);
+      }
+      const claimCase = await tx.claimCase.findUnique({ where: { id: caseId } });
+      if (!claimCase || claimCase.deletedAt) return fail('NOT_FOUND', `售后案件 ${caseId} 不存在`);
+      if (claimCase.status === 'Cancelled') return fail('INVALID_STATE', '案件已撤销');
+      if (claimCase.status === 'Closed') return fail('INVALID_STATE', '已结案案件不能撤销');
 
-  const dispositions = await tx.claimDisposition.findMany({ where: { claimCaseId: caseId, deletedAt: null } });
-  const executed = dispositions.filter((d: any) => d.status === 'Executed');
-  if (executed.length > 0) {
-    return fail(
-      'INVALID_STATE',
-      `案件已有 ${executed.length} 条已执行处置，不能撤销。已产生的退款、退货与库存记录须保留，后续处理请从原处置继续。`,
-    );
-  }
+      const dispositions = await tx.claimDisposition.findMany({ where: { claimCaseId: caseId, deletedAt: null } });
+      const executed = dispositions.filter((d: any) => d.status === 'Executed');
+      if (executed.length > 0) {
+        return fail(
+          'INVALID_STATE',
+          `案件已有 ${executed.length} 条已执行处置，不能撤销。已产生的退款、退货与库存记录须保留，后续处理请从原处置继续。`,
+        );
+      }
 
-  const now = BigInt(Date.now());
-  const today = localDateKey(businessNowDate());
-  const pending = dispositions.filter((d: any) => d.status !== 'Cancelled');
-  const pendingIds = pending.map((d: any) => d.id);
-  for (const d of pending) {
-    await tx.claimDisposition.update({
-      where: { id: d.id },
-      data: { status: 'Cancelled', cancelledAt: today, cancelledBy: actorId, cancelReason: reason.trim(), updatedAt: now },
-    });
-  }
-  let cancelledApprovalIds: string[] = [];
-  let cancelledApprovals = 0;
-  if (pendingIds.length > 0) {
-    const pendingApprovals = await tx.approvalRequest.findMany({
-      where: {
-        targetType: CLAIM_APPROVAL_TARGET,
-        targetId: { in: pendingIds },
-        actionType: CLAIM_APPROVAL_ACTION,
-        status: 'pending',
-      },
-      select: { id: true },
-    });
-    const approvalIds = (pendingApprovals ?? []).map((a: any) => a.id);
-    if (approvalIds.length > 0) {
-      const cancelledRes = await tx.approvalRequest.updateMany({
-        where: { id: { in: approvalIds }, status: 'pending' },
-        data: { status: 'cancelled', decidedAt: new Date(), decisionNote: `案件撤销：${reason.trim()}` },
+      const now = BigInt(Date.now());
+      const today = localDateKey(businessNowDate());
+      const pending = dispositions.filter((d: any) => d.status !== 'Cancelled');
+      const pendingIds = pending.map((d: any) => d.id);
+      if (pendingIds.length > 0) {
+        if (typeof tx.claimDisposition?.updateMany === 'function') {
+          const dispCas = await tx.claimDisposition.updateMany({
+            where: { id: { in: pendingIds }, deletedAt: null, status: { notIn: ['Executed', 'Cancelled'] } },
+            data: { status: 'Cancelled', cancelledAt: today, cancelledBy: actorId, cancelReason: reason.trim(), updatedAt: now },
+          });
+          if (dispCas.count !== pendingIds.length) {
+            claimRefusal('案件下有处置已被并发执行或变更，请刷新后核对');
+          }
+        } else {
+          for (const d of pending) {
+            await tx.claimDisposition.update({
+              where: { id: d.id },
+              data: { status: 'Cancelled', cancelledAt: today, cancelledBy: actorId, cancelReason: reason.trim(), updatedAt: now },
+            });
+          }
+        }
+      }
+      let cancelledApprovalIds: string[] = [];
+      let cancelledApprovals = 0;
+      if (pendingIds.length > 0) {
+        const pendingApprovals = await tx.approvalRequest.findMany({
+          where: {
+            targetType: CLAIM_APPROVAL_TARGET,
+            targetId: { in: pendingIds },
+            actionType: CLAIM_APPROVAL_ACTION,
+            status: 'pending',
+          },
+          select: { id: true },
+        });
+        const approvalIds = (pendingApprovals ?? []).map((a: any) => a.id);
+        if (approvalIds.length > 0) {
+          const cancelledRes = await tx.approvalRequest.updateMany({
+            where: { id: { in: approvalIds }, status: 'pending' },
+            data: { status: 'cancelled', decidedAt: new Date(), decisionNote: `案件撤销：${reason.trim()}` },
+          });
+          cancelledApprovals = cancelledRes?.count ?? approvalIds.length;
+          cancelledApprovalIds = approvalIds;
+        }
+      }
+      const nextNotes = `${claimCase.notes ?? ''}\n[撤销] ${reason.trim()}`.trim();
+      let updated: any;
+      if (typeof tx.claimCase?.updateMany === 'function') {
+        const caseCas = await tx.claimCase.updateMany({
+          where: { id: caseId, deletedAt: null, status: claimCase.status },
+          data: { status: 'Cancelled', closedAt: today, notes: nextNotes, updatedAt: now },
+        });
+        if (caseCas.count !== 1) {
+          claimRefusal('案件已被其他请求并发更新，请刷新后核对');
+        }
+        updated = (await tx.claimCase.findUnique({ where: { id: caseId } })) ?? { ...claimCase, status: 'Cancelled', closedAt: today, notes: nextNotes, updatedAt: now };
+      } else {
+        updated = await tx.claimCase.update({
+          where: { id: caseId },
+          data: { status: 'Cancelled', closedAt: today, notes: nextNotes, updatedAt: now },
+        });
+      }
+      await writeRouteAuditLog({
+        prisma: tx,
+        actorId,
+        source: 'claim',
+        operation: 'cancel-claim-case',
+        targetType: 'ClaimCase',
+        targetId: caseId,
+        operationType: 'transition',
+        fieldPath: 'status',
+        before: { status: claimCase.status },
+        after: {
+          status: 'Cancelled',
+          reason: reason.trim(),
+          cancelledDispositions: pending.length,
+          cancelledDispositionIds: pendingIds,
+          cancelledApprovals,
+          cancelledApprovalIds,
+        },
       });
-      cancelledApprovals = cancelledRes?.count ?? approvalIds.length;
-      cancelledApprovalIds = approvalIds;
-    }
-  }
-  const updated = await tx.claimCase.update({
-    where: { id: caseId },
-    data: { status: 'Cancelled', closedAt: today, notes: `${claimCase.notes ?? ''}\n[撤销] ${reason.trim()}`.trim(), updatedAt: now },
-  });
-  await writeRouteAuditLog({
-    prisma: tx,
-    actorId,
-    source: 'claim',
-    operation: 'cancel-claim-case',
-    targetType: 'ClaimCase',
-    targetId: caseId,
-    operationType: 'transition',
-    fieldPath: 'status',
-    before: { status: claimCase.status },
-    after: {
-      status: 'Cancelled',
-      reason: reason.trim(),
-      cancelledDispositions: pending.length,
-      cancelledDispositionIds: pendingIds,
-      cancelledApprovals,
-      cancelledApprovalIds,
-    },
-  });
 
-  return ok({ claimCase: updated, cancelledDispositions: pending.length });
-  });
+      return ok({ claimCase: updated, cancelledDispositions: pending.length });
+    });
+  } catch (error) {
+    if (error instanceof ClaimTransactionError) return { ok: false, error: error.claimError };
+    throw error;
+  }
 }
 
 /** 案件详情（含处置明细） */

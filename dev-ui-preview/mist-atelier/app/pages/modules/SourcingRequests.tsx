@@ -28,6 +28,7 @@ import { downloadModuleXlsx, moduleFileIds, type ModuleEditorSpec } from './Modu
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { useMistSession, useOptionalMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
+import { isRevisionConflictError } from './useRevisionLock';
 import { useNav } from '../../nav';
 import { choiceField, emptyOption, Events, field, parseSource, sourceOptions, text, today, RecordFiles } from './fulfillmentKit';
 import { parsePurchaseContent, purchaseChoices, purchaseContent, sourceOrderBlocker } from './purchaseContent';
@@ -98,7 +99,10 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const computeLiveRevision = () => {
-    const fromWorkspace = workspaceRevisionRef.current;
+    const liveGetter = validRevision(ws?.getLiveRevision?.());
+    const fromWorkspace = workspaceRevisionRef.current !== undefined && liveGetter !== undefined
+      ? Math.max(workspaceRevisionRef.current, liveGetter)
+      : (liveGetter ?? workspaceRevisionRef.current);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
@@ -118,7 +122,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
     }
   };
   const captureRun = () => {
-    const capturedRevision = computeLiveRevision();
+    let baseRevision = computeLiveRevision();
     let selfUploadedSteps = 0;
     const capturedEpoch = scopeEpochRef.current;
     const capturedScope = activeScopeRef.current;
@@ -128,13 +132,25 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
     };
     const exec = async (command: MistCommand) => {
       if (!isCurrent()) throw new Error('页面上下文已变更，请重新打开操作');
-      const currentLive = computeLiveRevision();
-      const usedRevision = capturedRevision !== undefined && selfUploadedSteps > 0 && currentLive === capturedRevision + selfUploadedSteps
-        ? currentLive
-        : capturedRevision;
-      const result = await (usedRevision !== undefined ? run(command, { expectedRevision: usedRevision }) : run(command));
-      if (isCurrent()) noteReceiptRevision(result, usedRevision);
-      return result;
+      const currentLive = computeLiveRevision() ?? validRevision(ws?.getLiveRevision?.()) ?? workspaceRevisionRef.current;
+      if (baseRevision !== undefined && selfUploadedSteps > 0 && currentLive === baseRevision + selfUploadedSteps) {
+        baseRevision = currentLive;
+        selfUploadedSteps = 0;
+      }
+      const usedRevision = baseRevision;
+      try {
+        const result = await (usedRevision !== undefined ? run(command, { expectedRevision: usedRevision }) : run(command));
+        if (isCurrent()) noteReceiptRevision(result, usedRevision);
+        return result;
+      } catch (err) {
+        if (isCurrent() && isRevisionConflictError(err)) {
+          consumedRevisionRef.current = undefined;
+          selfUploadedSteps = 0;
+          const refreshed = computeLiveRevision();
+          if (refreshed !== undefined) baseRevision = refreshed;
+        }
+        throw err;
+      }
     };
     return Object.assign(exec, { isCurrent, noteSelfUpload });
   };

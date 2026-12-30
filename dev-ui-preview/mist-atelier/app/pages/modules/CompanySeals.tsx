@@ -14,6 +14,7 @@ import { workspaceMembers } from '../../runtime/members';
 import { FileName } from '../../runtime/files';
 import { businessWhen } from './pageKit';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { isRevisionConflictError } from './useRevisionLock';
 
 export type SealKind = 'company' | 'contract' | 'finance' | 'customs' | 'other';
 /** fileId 只下发给公司管理员和该章用印人；其他成员看到的行没有 fileId。 */
@@ -264,11 +265,12 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     if (!draft.userIds.length) return setFailure('请至少指定一名用印人');
     const baseToken = draftRevisionRef.current ?? captureRevision();
     const liveNow = captureRevision().expectedRevision;
-    const lockToken: RevisionToken = baseToken.expectedRevision !== undefined
-      && selfUploadStepsRef.current > 0
-      && liveNow === baseToken.expectedRevision + selfUploadStepsRef.current
-      ? { ...baseToken, expectedRevision: liveNow }
-      : baseToken;
+    let lockToken: RevisionToken = baseToken;
+    if (baseToken.expectedRevision !== undefined && selfUploadStepsRef.current > 0 && liveNow === baseToken.expectedRevision + selfUploadStepsRef.current) {
+      lockToken = { ...baseToken, expectedRevision: liveNow };
+      draftRevisionRef.current = lockToken;
+      selfUploadStepsRef.current = 0;
+    }
     const token = ++opEpochRef.current;
     busyRef.current = true;
     setFailure('');
@@ -278,12 +280,11 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     }
     catch (e) {
       if (isTokenCurrent(lockToken) && opEpochRef.current === token) {
-        const errObj = e as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
-        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+        if (isRevisionConflictError(e)) {
           selfUploadStepsRef.current = 0;
           consumedRevisionRef.current = undefined;
-          const liveNow = validRevision(workspace.getLiveRevision?.());
-          if (liveNow !== undefined) renderedRevisionRef.current = liveNow;
+          const liveRev = validRevision(workspace.getLiveRevision?.());
+          if (liveRev !== undefined) renderedRevisionRef.current = liveRev;
           draftRevisionRef.current = captureRevision();
         }
         unsavedRestoreRef.current();
@@ -305,11 +306,10 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     }
     catch (e) {
       if (isTokenCurrent(lockToken) && opEpochRef.current === token) {
-        const errObj = e as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
-        if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+        if (isRevisionConflictError(e)) {
           consumedRevisionRef.current = undefined;
-          const liveNow = validRevision(workspace.getLiveRevision?.());
-          if (liveNow !== undefined) renderedRevisionRef.current = liveNow;
+          const liveRev = validRevision(workspace.getLiveRevision?.());
+          if (liveRev !== undefined) renderedRevisionRef.current = liveRev;
           disableRevisionRef.current = captureRevision();
         }
         unsavedRestoreRef.current();

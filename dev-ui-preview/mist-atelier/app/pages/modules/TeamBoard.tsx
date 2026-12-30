@@ -18,6 +18,7 @@ import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatf
 import type { MistMemberOption } from '../../runtime/members';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { DetailBlock, businessWhen } from './pageKit';
+import { isRevisionConflictError } from './useRevisionLock';
 
 const money = (n: number) => Number.isFinite(n) ? n.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 const sums = (rows: Array<{ currency: string; amount: number }>) => rows.map(r => `${r.currency} ${money(r.amount)}`).join(' / ');
@@ -66,7 +67,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   useInterfaceLanguage();
   const isEn = interfaceLocale() === 'en-US';
   const session = useOptionalMistSession();
-  const { workspace } = useMistWorkspace();
+  const { workspace, getLiveRevision } = useMistWorkspace();
   const today = platformBusinessDate(businessNow());
   const group: Group = 'all', [mode, setMode] = React.useState<'now' | 'week'>(initialMode), [open, setOpen] = React.useState<string | null>(null), [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
   const [expanded, setExpanded] = React.useState<Record<string, boolean>>({});
@@ -126,7 +127,10 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
     }
   }, [scopeKey, renderedRevision, userKey, wsId]);
   const captureRevision = (): RevisionToken => {
-    const live = renderedRevisionRef.current;
+    const liveGetter = validRevision(getLiveRevision?.());
+    const live = renderedRevisionRef.current !== undefined && liveGetter !== undefined
+      ? Math.max(renderedRevisionRef.current, liveGetter)
+      : (liveGetter ?? renderedRevisionRef.current);
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;
@@ -147,9 +151,20 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
       token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
         ? token.expectedRevision
         : undefined;
-    const receipt = effectiveRevision !== undefined
-      ? await executor(command, { expectedRevision: effectiveRevision })
-      : await executor(command);
+    let receipt: unknown;
+    try {
+      receipt = effectiveRevision !== undefined
+        ? await executor(command, { expectedRevision: effectiveRevision })
+        : await executor(command);
+    } catch (err) {
+      if (isTokenCurrent(token) && isRevisionConflictError(err)) {
+        consumedRevisionRef.current = undefined;
+        const liveNow = validRevision(getLiveRevision?.());
+        if (liveNow !== undefined) renderedRevisionRef.current = liveNow;
+        token.expectedRevision = captureRevision().expectedRevision;
+      }
+      throw err;
+    }
     if (isTokenCurrent(token)) {
       const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
       const currentConsumed = consumedRevisionRef.current;
@@ -298,7 +313,7 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
 }) {
   useInterfaceLanguage();
   const session = useOptionalMistSession();
-  const { workspace } = useMistWorkspace();
+  const { workspace, getLiveRevision } = useMistWorkspace();
   const toast = useToast(), current = weekStartOf(today);
   const validInitialWeek = initialWeek && isCalendarDay(initialWeek) && weekStartOf(initialWeek) === initialWeek && initialWeek <= current ? initialWeek : current;
   const [week, setWeek] = React.useState(validInitialWeek);
@@ -354,7 +369,10 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
     }
   }, [scopeKey, renderedRevision, userKey, wsId]);
   const captureRevision = (): RevisionToken => {
-    const live = renderedRevisionRef.current;
+    const liveGetter = validRevision(getLiveRevision?.());
+    const live = renderedRevisionRef.current !== undefined && liveGetter !== undefined
+      ? Math.max(renderedRevisionRef.current, liveGetter)
+      : (liveGetter ?? renderedRevisionRef.current);
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;
@@ -375,9 +393,20 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
       token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
         ? token.expectedRevision
         : undefined;
-    const receipt = effectiveRevision !== undefined
-      ? await executor(command, { expectedRevision: effectiveRevision })
-      : await executor(command);
+    let receipt: unknown;
+    try {
+      receipt = effectiveRevision !== undefined
+        ? await executor(command, { expectedRevision: effectiveRevision })
+        : await executor(command);
+    } catch (err) {
+      if (isTokenCurrent(token) && isRevisionConflictError(err)) {
+        consumedRevisionRef.current = undefined;
+        const liveNow = validRevision(getLiveRevision?.());
+        if (liveNow !== undefined) renderedRevisionRef.current = liveNow;
+        token.expectedRevision = captureRevision().expectedRevision;
+      }
+      throw err;
+    }
     if (isTokenCurrent(token)) {
       const nextRev = validRevision((receipt as { revision?: unknown } | undefined)?.revision);
       const currentConsumed = consumedRevisionRef.current;

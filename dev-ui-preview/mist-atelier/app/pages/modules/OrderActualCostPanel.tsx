@@ -18,6 +18,7 @@ import { useOptionalMistSession } from '../../runtime/auth';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { exactSignedMinor } from '../FinanceWorkspace';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { isRevisionConflictError } from './useRevisionLock';
 
 const money = (v: number) => Number.isFinite(v) ? v.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 const cnyText = (v: number | null) => v === null || !Number.isFinite(v) ? '—' : money(v);
@@ -85,8 +86,14 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
       consumedRevisionRef.current = undefined;
     }
   };
+  const readLiveRevision = (): number | undefined => {
+    const liveGetter = validRevision(optionalWorkspace?.getLiveRevision?.());
+    return renderedRevisionRef.current !== undefined && liveGetter !== undefined
+      ? Math.max(renderedRevisionRef.current, liveGetter)
+      : (liveGetter ?? renderedRevisionRef.current);
+  };
   const captureRevision = (): number | undefined => {
-    const live = renderedRevisionRef.current;
+    const live = readLiveRevision();
     syncRevision(live);
     if (ackRevisionRef.current !== undefined) {
       return live !== undefined && live > ackRevisionRef.current ? live : ackRevisionRef.current;
@@ -340,6 +347,11 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
       toast('已转入应付待办，可按票申请付款');
     } catch (e) {
       if (!live.current || activeScopeRef.current !== boundScope || epoch !== epochRef.current) return;
+      if (isRevisionConflictError(e)) {
+        consumedRevisionRef.current = undefined;
+        const refreshed = captureRevision();
+        if (refreshed !== undefined) payingRevisionRef.current = refreshed;
+      }
       if (wasDirty) payUnsaved.restore();
       const message = e instanceof Error && e.message ? e.message : '操作失败，请重试';
       setPayError(message);
@@ -373,6 +385,11 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
       toast('费用已作废');
     } catch (e) {
       if (!live.current || activeScopeRef.current !== boundScope || epoch !== epochRef.current) return;
+      if (isRevisionConflictError(e)) {
+        consumedRevisionRef.current = undefined;
+        const refreshed = captureRevision();
+        if (refreshed !== undefined) voidingRevisionRef.current = refreshed;
+      }
       if (wasDirty) voidUnsaved.restore();
       const message = e instanceof Error && e.message ? e.message : '操作失败，请重试';
       setVoidError(message);
@@ -422,7 +439,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
         ]}/></CardBody></Card></>}
       </div>}
     </Drawer>
-    {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} canWrite={canWrite} busy={effectiveBusy} inFlight={closeBlocked} openedRevision={registerRevisionRef.current} resolveSubmitRevision={resolveSubmitRevision} run={run} onCommitted={(usedRevision, receipt) => { recordCommitted(usedRevision, receipt); }} onErrorPresented={onErrorPresented} onClose={closeRegister} onDone={() => { registerRevisionRef.current = undefined; setRegister(false); toast('费用已登记并分摊'); }} />}
+    {register && <RegisterExpense key={scopeKey} state={state} asOf={asOf} canWrite={canWrite} busy={effectiveBusy} inFlight={closeBlocked} openedRevision={registerRevisionRef.current} revisionBox={registerRevisionRef} onConflictRefresh={() => { consumedRevisionRef.current = undefined; const refreshed = captureRevision(); if (refreshed !== undefined) registerRevisionRef.current = refreshed; return refreshed; }} resolveSubmitRevision={resolveSubmitRevision} run={run} onCommitted={(usedRevision, receipt) => { recordCommitted(usedRevision, receipt); }} onErrorPresented={onErrorPresented} onClose={closeRegister} onDone={() => { registerRevisionRef.current = undefined; setRegister(false); toast('费用已登记并分摊'); }} />}
     <Dialog open={!!voiding} onClose={requestCloseVoid} tone="bad" title={ui`作废 ${voiding?.code ?? ''}`} preserveTitle description={uiText("作废后不再计入订单成本，原记录保留。")} footer={<><Button disabled={closeBlocked || voidBusy} onClick={requestCloseVoid}>{uiText("取消")}</Button><Button variant="danger" loading={voidBusy} disabled={effectiveBusy || voidBusy || !reason.trim()} onClick={() => void doVoid()}>{uiText("作废此条")}</Button></>}>
       {voidError && <Banner tone="bad" title={uiText(voidError)} preserveTitle />}
       <fieldset className="mist-form-lock" disabled={effectiveBusy || voidBusy}><Field label={uiText("作废原因")}><TextInput aria-label={uiText("作废原因")} disabled={effectiveBusy || voidBusy} value={reason} onChange={e => setReason(e.target.value)} /></Field></fieldset>
@@ -451,7 +468,7 @@ function CostBlock({ title, rows }: { title: string; rows: OrderCostLine[] }) {
   return <section className="mist-section"><Card><CardHeader title={uiText(title)} />{sources.length>0&&<CardBody><Facts items={sources.map(r=>({label:uiText("汇率依据"),value:r.currency+" · "+uiText(r.fx!.label.replace(/（暂估）$/,''))}))}/></CardBody>}<DataTable ariaLabel={uiText(title)} rows={rows} rowKey={r => r.key} columns={cols} empty={<EmptyState title={uiText("无")} compact />} /></Card></section>;
 }
 
-function RegisterExpense({ state, asOf, canWrite = true, busy, inFlight, openedRevision, resolveSubmitRevision, run, onCommitted, onErrorPresented, onClose, onDone }: { state: MistState; asOf: string; canWrite?: boolean; busy: boolean; inFlight?: boolean; openedRevision?: number; resolveSubmitRevision: (rev: number | undefined) => number | undefined; run: CostRun; onCommitted: (usedRevision: number | undefined, receipt: unknown) => void; onErrorPresented?:(message:string)=>void; onClose: () => void; onDone: () => void }) {
+function RegisterExpense({ state, asOf, canWrite = true, busy, inFlight, openedRevision, revisionBox, onConflictRefresh, resolveSubmitRevision, run, onCommitted, onErrorPresented, onClose, onDone }: { state: MistState; asOf: string; canWrite?: boolean; busy: boolean; inFlight?: boolean; openedRevision?: number; revisionBox?: React.MutableRefObject<number | undefined>; onConflictRefresh?: () => number | undefined; resolveSubmitRevision: (rev: number | undefined) => number | undefined; run: CostRun; onCommitted: (usedRevision: number | undefined, receipt: unknown) => void; onErrorPresented?:(message:string)=>void; onClose: () => void; onDone: () => void }) {
   const live = React.useRef(true);
   const submitLockRef = React.useRef<symbol | null>(null);
   const [submitting, setSubmitting] = React.useState(false);
@@ -494,7 +511,7 @@ function RegisterExpense({ state, asOf, canWrite = true, busy, inFlight, openedR
       return;
     }
     const token = Symbol('registerExpense');
-    const usedRevision = resolveSubmitRevision(openedRevision);
+    const usedRevision = resolveSubmitRevision(revisionBox ? revisionBox.current : openedRevision);
     const wasDirty = dirty;
     submitLockRef.current = token;
     if (wasDirty) regUnsaved.release();
@@ -508,7 +525,7 @@ function RegisterExpense({ state, asOf, canWrite = true, busy, inFlight, openedR
         onCommitted(usedRevision, receipt);
         onDone();
       }
-    } catch (e) { if(live.current){if (wasDirty) regUnsaved.restore(); const message=e instanceof Error?e.message:'登记失败';setError(message);onErrorPresented?.(message);} }
+    } catch (e) { if(live.current){ if (isRevisionConflictError(e)) onConflictRefresh?.(); if (wasDirty) regUnsaved.restore(); const message=e instanceof Error?e.message:'登记失败';setError(message);onErrorPresented?.(message);} }
     finally { if (submitLockRef.current === token) submitLockRef.current = null; if (live.current) setSubmitting(false); }
   };
   return <><Dialog open onClose={requestClose} title={uiText("登记费用")} width={640}

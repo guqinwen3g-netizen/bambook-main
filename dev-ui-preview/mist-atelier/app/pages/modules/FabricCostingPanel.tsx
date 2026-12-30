@@ -58,6 +58,7 @@ import {
 } from '../../runtime/fabricMaterialExcelImport';
 import { businessWhen } from './pageKit';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { isRevisionConflictError } from './useRevisionLock';
 
 const fmt2 = (n: number) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—');
 const fmt4 = (n: number) => (typeof n === 'number' && Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: 4, maximumFractionDigits: 4 }) : '—');
@@ -316,6 +317,15 @@ export function FabricCostCalculatorPanel({
   const workspaceKey = `${session.sessionKey || ''}:${session.user?.id || ''}:${w.workspace?.id || ''}`;
   const validRevision = (revision: unknown): number | undefined =>
     typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
+  const wRef = React.useRef(w);
+  wRef.current = w;
+  const readLiveRevision = () => {
+    const cur = wRef.current;
+    const fromGetter = validRevision(cur.getLiveRevision?.());
+    const fromProp = validRevision(cur.workspace?.revision);
+    if (fromGetter !== undefined && fromProp !== undefined) return Math.max(fromGetter, fromProp);
+    return fromGetter ?? fromProp;
+  };
   const aliveRef = React.useRef(true);
   const activeWorkspaceRef = React.useRef(workspaceKey);
   const busyRef = React.useRef<symbol | null>(null);
@@ -353,7 +363,7 @@ export function FabricCostCalculatorPanel({
 
   const dirtyReset = () => {
     if (calcRevisionRef.current === undefined) {
-      calcRevisionRef.current = validRevision(w.workspace?.revision);
+      calcRevisionRef.current = readLiveRevision();
     }
     setSavedSnapshot(null);
     setCalcDirty(true);
@@ -627,7 +637,7 @@ export function FabricCostCalculatorPanel({
     setError('');
     calcUnsaved.release();
     try {
-      const rev = validRevision(calcRevisionRef.current ?? w.workspace?.revision);
+      const rev = validRevision(calcRevisionRef.current ?? readLiveRevision());
       const command = {
         type: 'platform.fabricCost.snapshot.save' as const,
         payload: {
@@ -650,6 +660,10 @@ export function FabricCostCalculatorPanel({
       return saved;
     } catch (e) {
       if (aliveRef.current && activeWorkspaceRef.current === bound) {
+        if (isRevisionConflictError(e)) {
+          const refreshed = readLiveRevision();
+          if (refreshed !== undefined) calcRevisionRef.current = refreshed;
+        }
         calcUnsaved.restore();
         setError(e instanceof Error ? e.message : uiText('核价快照保存失败'));
       }
@@ -1663,7 +1677,16 @@ export function FabricCostStandardsPanel() {
 
   const validRevision = (revision: unknown): number | undefined =>
     typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
-  const renderedRevision = validRevision(w.workspace?.revision);
+  const wRef = React.useRef(w);
+  wRef.current = w;
+  const readLiveRevision = () => {
+    const cur = wRef.current;
+    const fromGetter = validRevision(cur.getLiveRevision?.());
+    const fromProp = validRevision(cur.workspace?.revision);
+    if (fromGetter !== undefined && fromProp !== undefined) return Math.max(fromGetter, fromProp);
+    return fromGetter ?? fromProp;
+  };
+  const renderedRevision = readLiveRevision();
   const matImportRevisionRef = React.useRef<number | undefined>(undefined);
   const matRevisionRef = React.useRef<number | undefined>(undefined);
   const matDeleteRevisionRef = React.useRef<number | undefined>(undefined);
@@ -1727,7 +1750,7 @@ export function FabricCostStandardsPanel() {
       setMatImportParsed(null);
       setMatImportReadError(next.fatalError);
     } else {
-      matImportRevisionRef.current = validRevision(w.workspace?.revision);
+      matImportRevisionRef.current = readLiveRevision();
       setMatImportReadError('');
       setMatImportParsed(next);
     }
@@ -1807,7 +1830,7 @@ export function FabricCostStandardsPanel() {
     setMatImporting(true);
     setMatImportResults(null);
     const out: NonNullable<typeof matImportResults> = [];
-    let expectedRevision = validRevision(matImportRevisionRef.current ?? w.workspace?.revision);
+    let expectedRevision = validRevision(matImportRevisionRef.current ?? readLiveRevision());
     try {
       for (let i = 0; i < queue.length; i++) {
         const row = queue[i];
@@ -1969,7 +1992,7 @@ export function FabricCostStandardsPanel() {
 
   const openNewMaterial = () => {
     setError('');
-    matRevisionRef.current = validRevision(w.workspace?.revision);
+    matRevisionRef.current = readLiveRevision();
     const next = { id: '', name: '', spec: '', fiberKey: '', isSpecialFiber: false, pricePerKg: '', note: '' };
     setMatDraft(next);
     setMatInitialSnapshot(JSON.stringify(next));
@@ -1979,7 +2002,7 @@ export function FabricCostStandardsPanel() {
 
   const openEditMaterial = (m: FabricCostMaterial) => {
     setError('');
-    matRevisionRef.current = validRevision(w.workspace?.revision);
+    matRevisionRef.current = readLiveRevision();
     const next = {
       id: m.id,
       name: m.name,
@@ -2018,7 +2041,7 @@ export function FabricCostStandardsPanel() {
     setError('');
     matUnsaved.release();
     try {
-      const rev = validRevision(matRevisionRef.current ?? w.workspace?.revision);
+      const rev = validRevision(matRevisionRef.current ?? readLiveRevision());
       const command = {
         type: 'platform.fabricCost.material.save' as const,
         payload: {
@@ -2039,6 +2062,10 @@ export function FabricCostStandardsPanel() {
       setMatOpen(false);
     } catch (e) {
       if (aliveRef.current && activeWorkspaceRef.current === bound) {
+        if (isRevisionConflictError(e)) {
+          const refreshed = readLiveRevision();
+          if (refreshed !== undefined) matRevisionRef.current = refreshed;
+        }
         matUnsaved.restore();
         setError(e instanceof Error ? e.message : uiText('原料参考单价保存失败'));
       }
@@ -2058,7 +2085,7 @@ export function FabricCostStandardsPanel() {
     setBusy(true);
     setError('');
     try {
-      const rev = validRevision(matDeleteRevisionRef.current ?? w.workspace?.revision);
+      const rev = validRevision(matDeleteRevisionRef.current ?? readLiveRevision());
       const command = { type: 'platform.fabricCost.material.delete' as const, payload: { id } };
       await (rev !== undefined ? w.run(command, { expectedRevision: rev }) : w.run(command));
       if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
@@ -2067,6 +2094,10 @@ export function FabricCostStandardsPanel() {
       setMatDeleteTarget(null);
     } catch (e) {
       if (aliveRef.current && activeWorkspaceRef.current === bound) {
+        if (isRevisionConflictError(e)) {
+          const refreshed = readLiveRevision();
+          if (refreshed !== undefined) matDeleteRevisionRef.current = refreshed;
+        }
         setError(e instanceof Error ? e.message : uiText('删除失败'));
       }
     } finally {
@@ -2079,7 +2110,7 @@ export function FabricCostStandardsPanel() {
 
   const openNewStandard = () => {
     setError('');
-    stdRevisionRef.current = validRevision(w.workspace?.revision);
+    stdRevisionRef.current = readLiveRevision();
     const next = blankStandardDraft(today);
     setStdDraft(next);
     setStdInitialSnapshot(JSON.stringify(next));
@@ -2089,7 +2120,7 @@ export function FabricCostStandardsPanel() {
 
   const openEditStandard = (std: FabricCostStandard, asNewVersion: boolean) => {
     setError('');
-    stdRevisionRef.current = validRevision(w.workspace?.revision);
+    stdRevisionRef.current = readLiveRevision();
     const next = standardToDraft(std, asNewVersion);
     setStdDraft(next);
     setStdInitialSnapshot(JSON.stringify(next));
@@ -2108,7 +2139,7 @@ export function FabricCostStandardsPanel() {
     stdUnsaved.release();
     try {
       const payload = draftToStandardPayload(stdDraft);
-      const rev = validRevision(stdRevisionRef.current ?? w.workspace?.revision);
+      const rev = validRevision(stdRevisionRef.current ?? readLiveRevision());
       const command = { type: 'platform.fabricCost.standard.save' as const, payload };
       await (rev !== undefined ? w.run(command, { expectedRevision: rev }) : w.run(command));
       if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
@@ -2118,6 +2149,10 @@ export function FabricCostStandardsPanel() {
       setStdOpen(false);
     } catch (e) {
       if (aliveRef.current && activeWorkspaceRef.current === bound) {
+        if (isRevisionConflictError(e)) {
+          const refreshed = readLiveRevision();
+          if (refreshed !== undefined) stdRevisionRef.current = refreshed;
+        }
         stdUnsaved.restore();
         setError(e instanceof Error ? e.message : uiText('核价标准保存失败'));
       }
@@ -2137,7 +2172,7 @@ export function FabricCostStandardsPanel() {
     setBusy(true);
     setError('');
     try {
-      const rev = validRevision(expectedRevision ?? w.workspace?.revision);
+      const rev = validRevision(expectedRevision ?? readLiveRevision());
       const command = { type: 'platform.fabricCost.standard.status' as const, payload: { id: std.id, active: !std.active } };
       await (rev !== undefined ? w.run(command, { expectedRevision: rev }) : w.run(command));
       if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;

@@ -247,10 +247,16 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
 }
 
 export function applyHandoverCommand(root: MistState, command: HandoverCommand, c: MistContext): { id: string } {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) {
+    throw new MistCommandError('VALIDATION', '请求参数格式无效');
+  }
   if (command.type === 'handover.account') return applyAccountHandover(root, command.payload, c);
   if (command.type !== 'handover.customer') return fail('未知交接操作');
   const p = command.payload || ({} as Extract<HandoverCommand, { type: 'handover.customer' }>['payload']);
   const customer = root.customers.find(x => x.id === p.customerId) || fail('客户不存在', 'NOT_FOUND');
+  if ((root.market?.relations || []).some(r => r.customerId === customer.id && r.status === 'archived')) {
+    fail('客户已停用，请先恢复关系档案后再办理交接', 'PRECONDITION');
+  }
   const to = resolveMember(c, p.toUserId, '新负责人');
   const reason = typeof p.reason === 'string' ? p.reason.trim() : '';
   if (!reason) fail('请填写交接原因');

@@ -23,6 +23,8 @@ import { downloadModuleCsv, ModuleEditorDialog, moduleSignature, signatureField,
 import { sanitizeExportFilename } from '../../runtime/exportRequests';
 import { ActionBar, RecordDisclosure, DetailBlock, todayIso,businessWhen } from './pageKit';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
+import { isRevisionConflictError } from './useRevisionLock';
+import { activeCustomers } from '../../runtime/activeCustomers';
 import { CustomerStatementCard } from './CustomerStatements';
 import { FileName } from '../../runtime/files';
 import { RecordFiles } from './fulfillmentKit';
@@ -134,7 +136,16 @@ export function InvoicePage() {
   const canConfirm = session.hasPermission('invoices:write' as any), canReconcile = session.hasPermission('invoices:reconcile' as any), canWriteoff = session.hasPermission('invoices:approve:writeoff' as any);
   const canOpenView = (view: View) => (session.canAccessView ? session.canAccessView(view) : true);
   const canVouchers = canOpenView(View.PaymentVouchers), canDev = canOpenView(View.Development), canSamples = canOpenView(View.Samples), canCrm = canOpenView(View.CRM), canOrders = canOpenView(View.Orders), canDocCenter = canOpenView(View.DocumentCenter), canShipments = canOpenView(View.Shipments), canClaims = canOpenView(View.Claims), canProcurement = canOpenView(View.Procurement);
-  const liveWorkspace=React.useRef({state:w.state,workspaceId:w.workspace?.id,revision:w.workspace?.revision});liveWorkspace.current={state:w.state,workspaceId:w.workspace?.id,revision:w.workspace?.revision};
+  const wRef = React.useRef(w);
+  wRef.current = w;
+  const readLiveRevision = () => {
+    const cur = wRef.current;
+    const fromGetter = validRevision(cur.getLiveRevision?.());
+    const fromProp = validRevision(cur.workspace?.revision);
+    if (fromGetter !== undefined && fromProp !== undefined) return Math.max(fromGetter, fromProp);
+    return fromGetter ?? fromProp;
+  };
+  const liveWorkspace=React.useRef({state:w.state,workspaceId:w.workspace?.id,revision:readLiveRevision()});liveWorkspace.current={state:w.state,workspaceId:w.workspace?.id,revision:readLiveRevision()};
   const locked = w.saving || !!w.pending || !!w.pendingCreate;
   const workspaceId=w.workspace?.id||'',activeWorkspace=React.useRef(workspaceId);activeWorkspace.current=workspaceId;
   React.useEffect(()=>{setFileError('');setQuery('');setCurrency('all');setAge('all');setStatus(route.section==='open'||route.section==='overdue'||route.section==='pending'?route.section:'all');},[workspaceId]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -182,6 +193,58 @@ export function InvoicePage() {
   const exportRows = () => downloadModuleCsv(sanitizeExportFilename(`${uiText('应收票据当前台账')}.csv`, '应收票据当前台账.csv'), ['票据', '对方', '来源订单', '来源类型', '票面金额', '币种', '到账核销', '贷项抵扣', '银行扣费', '核销调整', '未收余额', '待核对差额', '到期', '账龄', '状态', '账期依据', '客户验收日'].map(uiText), shown.map(r => { const f = invoiceFinancialFacts(w.state, r); return [r.draft ? uiText(r.code) : r.code, r.customer, r.order, uiText(invoiceSource(w.state, r).label), r.amount, r.currency, r.draft ? '' : f.cash, r.draft ? '' : f.credit, r.draft ? '' : f.charged, r.draft ? '' : (f.writtenOff ?? ''), r.draft ? '' : r.open, r.draft ? '' : (f.writtenOff === null ? uiText('数据待核对') : f.unexplained), r.due, r.state === 'open' ? uiText(ageLabels[invoiceAge(r.due, today).group]) : '', uiText(labels[r.state]), r.receivableDueCondition?.terms || '', r.dueConfirmation?.acceptanceDate || '']; }));
   const canInvoice = session.hasPermission('invoices:write' as any);
   const canCollect = session.hasPermission('relations:write' as any), customerId = current ? invoiceCustomerId(w.state, current) : undefined;
+  const manageableCustomerIds = w.workspace?.access?.manageableCustomerIds;
+  const teamViews = w.workspace?.access?.teamViews;
+  const meId = session.user?.id || '';
+  const allowedCustomerIds = React.useMemo(() => {
+    if (!Array.isArray(manageableCustomerIds)) return null;
+    const ids = new Set(manageableCustomerIds);
+    for (const o of w.state?.crm?.opportunities ?? []) if (o.customerId && (!meId || o.ownerId === meId || ids.has(o.customerId))) ids.add(o.customerId);
+    for (const o of w.state?.orders ?? []) if ((!o.governance || o.governance.status === 'approved') && o.customerId && (!meId || o.ownerId === meId || ids.has(o.customerId))) ids.add(o.customerId);
+    for (const q of w.state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId && ids.has(q.customerId)) ids.add(q.customerId);
+    return ids;
+  }, [manageableCustomerIds, meId, w.state?.crm?.opportunities, w.state?.orders, w.state?.market?.quotations]);
+  const collectionOutOfScope = React.useMemo(() => {
+    if (!current || !Array.isArray(manageableCustomerIds)) return false;
+    const isOwnedCustomer = Boolean(customerId && manageableCustomerIds.includes(customerId));
+    if (current.opening && !current.orderId && !current.devId && !current.sampleRequestId) {
+      return !isOwnedCustomer;
+    }
+    if (isOwnedCustomer) return false;
+    const inTeamViews = (kind: string, id?: string) =>
+      Boolean(id && Object.values(teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === id)));
+    const collabOpps = (w.state?.crm?.opportunities ?? []).filter(
+      o => (Boolean(meId) && o.ownerId === meId) || inTeamViews('opportunity', o.id),
+    );
+    const isCollabOrder = (orderId?: string) => {
+      if (!orderId) return false;
+      const ord = w.state?.orders?.find(o => o.id === orderId);
+      return Boolean(
+        (ord?.customerId && manageableCustomerIds.includes(ord.customerId))
+        || (meId && ord?.ownerId === meId)
+        || inTeamViews('order', orderId)
+        || collabOpps.some(o => o.orderIds?.includes(orderId)),
+      );
+    };
+    const isCollabDev = (devId?: string) => {
+      if (!devId) return false;
+      const dev = w.state?.devs?.find(d => d.id === devId);
+      return Boolean(
+        (dev?.customerId && manageableCustomerIds.includes(dev.customerId))
+        || (meId && dev?.ownerId === meId)
+        || inTeamViews('development', devId)
+        || collabOpps.some(o => o.devIds?.includes(devId)),
+      );
+    };
+    if (current.sampleRequestId) {
+      const sr = (w.state?.sampleRequests ?? []).find(r => r.id === current.sampleRequestId);
+      return !((meId && sr?.requesterId === meId) || (sr?.orderId && isCollabOrder(sr.orderId)));
+    }
+    if (current.devId) return !isCollabDev(current.devId);
+    if (current.orderId) return !isCollabOrder(current.orderId);
+    return !(customerId && allowedCustomerIds?.has(customerId));
+  }, [allowedCustomerIds, current, customerId, manageableCustomerIds, meId, teamViews, w.state]);
+  const customerArchived = Boolean(customerId && (w.state?.market?.relations || []).some(r => r.customerId === customerId && r.status === 'archived'));
   const isPermAllowed = React.useCallback((perm?: InvoiceEditorSpec['requiredPerm']) => {
     if (!perm) return true;
     return perm === 'invoice' ? canInvoice
@@ -197,10 +260,11 @@ export function InvoicePage() {
     prevInvoiceScopeRef.current = scopeKey;
     scopeEpochRef.current += 1;
   }
+  type RevisionBox = { current: number | undefined };
   const ownSubmitRef = React.useRef(false);
   const runWithOpenRevision = async (
     command: MistCommand,
-    openRevision: number | undefined,
+    openRevision: RevisionBox | number | undefined,
     perm?: InvoiceEditorSpec['requiredPerm'],
     boundScope = scopeKey,
     boundEpoch = scopeEpochRef.current,
@@ -211,31 +275,39 @@ export function InvoicePage() {
     if (perm && !permAllowedRef.current(perm)) {
       throw new Error('当前账号没有该票据操作权限');
     }
+    const box: RevisionBox | null = typeof openRevision === 'object' && openRevision !== null ? openRevision : null;
+    const rev = validRevision(box ? box.current : openRevision);
     ownSubmitRef.current = true;
     try {
-      return await (openRevision !== undefined ? w.run(command, { expectedRevision: openRevision }) : w.run(command));
+      return await (rev !== undefined ? w.run(command, { expectedRevision: rev }) : w.run(command));
+    } catch (err) {
+      if (box && isRevisionConflictError(err) && prevInvoiceScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch) {
+        const refreshed = readLiveRevision();
+        if (refreshed !== undefined) box.current = refreshed;
+      }
+      throw err;
     } finally {
       ownSubmitRef.current = false;
     }
   };
-  const voidOpeningSpec = (row: InvoiceLedgerRow): InvoiceEditorSpec => { const openRevision = validRevision(liveWorkspace.current.revision); const bScope = scopeKey, bEpoch = scopeEpochRef.current; return { requiredPerm: 'invoice', title: '作废期初应收', submitLabel: '作废此条', description: `${row.code} · ${row.customer} · ${money(row.amount, row.currency)}。作废后不再计入应收余额。`,
+  const voidOpeningSpec = (row: InvoiceLedgerRow): InvoiceEditorSpec => { const openRevision: RevisionBox = { current: readLiveRevision() }; const bScope = scopeKey, bEpoch = scopeEpochRef.current; return { requiredPerm: 'invoice', title: '作废期初应收', submitLabel: '作废此条', description: `${row.code} · ${row.customer} · ${money(row.amount, row.currency)}。作废后不再计入应收余额。`,
     fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
     submit: v => runWithOpenRevision({ type: 'opening.receivable.void', payload: { invoiceId: row.id, reason: String(v.reason ?? '').trim() } }, openRevision, 'invoice', bScope, bEpoch) }; };
-  const rejectSpec = (row: InvoiceLedgerRow): InvoiceEditorSpec => { const openRevision = validRevision(liveWorkspace.current.revision); const bScope = scopeKey, bEpoch = scopeEpochRef.current; return { requiredPerm: 'invoice', title: row.devId ? '驳回开发应收' : row.sampleRequestId ? '驳回样品费应收' : '驳回 CI 应收', submitLabel: '驳回并退回更正', description: `${row.code} · ${money(row.amount, row.currency)}`,
+  const rejectSpec = (row: InvoiceLedgerRow): InvoiceEditorSpec => { const openRevision: RevisionBox = { current: readLiveRevision() }; const bScope = scopeKey, bEpoch = scopeEpochRef.current; return { requiredPerm: 'invoice', title: row.devId ? '驳回开发应收' : row.sampleRequestId ? '驳回样品费应收' : '驳回 CI 应收', submitLabel: '驳回并退回更正', description: `${row.code} · ${money(row.amount, row.currency)}`,
     fields: [{ key: 'reason', label: '驳回原因', type: 'textarea', required: true }], initialValues: { reason: '' },
     submit: v => runWithOpenRevision({ type: 'finance.receivable.reject', payload: { invoiceId: row.id, reason: String(v.reason ?? '').trim() } }, openRevision, 'invoice', bScope, bEpoch) }; };
-  const confirmSpec=(row:InvoiceLedgerRow):InvoiceEditorSpec=>{const openRevision=validRevision(liveWorkspace.current.revision);const bScope=scopeKey,bEpoch=scopeEpochRef.current;return{requiredPerm:'invoice',title:`确认应收 · ${row.code}`,submitLabel:'确认应收',description:row.receivableDueCondition?`${money(row.amount,row.currency)} · ${row.receivableDueCondition.terms}，到期日另行核对。`:`${money(row.amount,row.currency)}，到期 ${row.due}。确认后计入应收余额、账龄和报表，并可核销。`,fields:[{key:'note',label:'确认备注 / 依据',type:'textarea',required:false}],initialValues:{note:''},submit:v=>{const note=String(v.note??'').trim();return runWithOpenRevision({type:'finance.receivable.confirm',payload:{invoiceId:row.id,...(note?{note}:{})}},openRevision,'invoice',bScope,bEpoch);}};};
+  const confirmSpec=(row:InvoiceLedgerRow):InvoiceEditorSpec=>{const openRevision:RevisionBox={current:readLiveRevision()};const bScope=scopeKey,bEpoch=scopeEpochRef.current;return{requiredPerm:'invoice',title:`确认应收 · ${row.code}`,submitLabel:'确认应收',description:row.receivableDueCondition?`${money(row.amount,row.currency)} · ${row.receivableDueCondition.terms}，到期日另行核对。`:`${money(row.amount,row.currency)}，到期 ${row.due}。确认后计入应收余额、账龄和报表，并可核销。`,fields:[{key:'note',label:'确认备注 / 依据',type:'textarea',required:false}],initialValues:{note:''},submit:v=>{const note=String(v.note??'').trim();return runWithOpenRevision({type:'finance.receivable.confirm',payload:{invoiceId:row.id,...(note?{note}:{})}},openRevision,'invoice',bScope,bEpoch);}};};
   const dueSpec=(row:InvoiceLedgerRow):InvoiceEditorSpec=>{
     const source=dueSourceBasis(w.state,row.id),sourceWorkspaceId=w.workspace?.id,correction=!!row.dueConfirmation;
     const bScope=scopeKey,bEpoch=scopeEpochRef.current;
     return {requiredPerm:'invoice',title:correction?ui`更正验收日 · ${row.code}`:ui`核对账期 · ${row.code}`,submitLabel:correction?'保存更正':'核对账期',description:`${row.receivableDueCondition!.terms} · 签收 ${invoiceWhen(dueDeliveryAt(w.state,row))}`,fields:[{key:'acceptanceDate',label:'客户验收日',type:'date',required:true},{key:'acceptanceBasis',label:'验收依据',type:'textarea',required:true},...(correction?[{key:'reason',label:'更正原因',type:'textarea' as const,required:true}]:[])],initialValues:{acceptanceDate:row.dueConfirmation?.acceptanceDate||'',acceptanceBasis:'',reason:''},submit:async v=>{
       if(prevInvoiceScopeRef.current!==bScope||scopeEpochRef.current!==bEpoch)throw new Error('当前上下文已切换，请重新打开后操作');
       if(!permAllowedRef.current('invoice'))throw new Error('当前账号没有该票据操作权限');
-      const checked=liveWorkspace.current;if(!checked.state||!checked.workspaceId||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('账期资料未读取，请重新打开后核对');
+      const checked=liveWorkspace.current,checkedRev=readLiveRevision()??checked.revision;if(!checked.state||!checked.workspaceId||typeof checkedRev!=='number'||!Number.isSafeInteger(checkedRev)||checkedRev<0)throw new Error('账期资料未读取，请重新打开后核对');
       if(checked.workspaceId!==sourceWorkspaceId||dueSourceBasis(checked.state,row.id)!==source)throw new Error('账期来源已更新，请重新打开后核对');
       ownSubmitRef.current=true;
       try {
-        return await w.run({type:'finance.receivable.due',payload:{invoiceId:row.id,acceptanceDate:String(v.acceptanceDate||''),acceptanceBasis:String(v.acceptanceBasis||'').trim(),...(correction?{reason:String(v.reason||'').trim()}:{})}},{expectedRevision:checked.revision});
+        return await w.run({type:'finance.receivable.due',payload:{invoiceId:row.id,acceptanceDate:String(v.acceptanceDate||''),acceptanceBasis:String(v.acceptanceBasis||'').trim(),...(correction?{reason:String(v.reason||'').trim()}:{})}},{expectedRevision:checkedRev});
       } finally {
         ownSubmitRef.current=false;
       }
@@ -249,7 +321,7 @@ export function InvoicePage() {
   const collectionRows: CrmFollowUp[] = current ? (w.state?.crm?.followUps || []).filter(f => f.link?.kind === 'invoice' && f.link.id === current.id).sort((a, b) => b.at.localeCompare(a.at)) : [];
   // 收汇银行扣费：客户汇款被中间行 / 收款行扣费造成的小额短收，须已把该笔到账核销到本票；单票累计不超过上限，更大的短收走贷项或索赔。
   const chargeSpec = (row: InvoiceLedgerRow, receipts: Array<{ id: string; label: string }>, left: number): InvoiceEditorSpec => {
-    const openRevision = validRevision(liveWorkspace.current.revision);
+    const openRevision: RevisionBox = { current: readLiveRevision() };
     const bScope = scopeKey, bEpoch = scopeEpochRef.current;
     return {
     requiredPerm: 'reconcile',
@@ -261,7 +333,7 @@ export function InvoicePage() {
     };
   };
   const reverseChargeSpec = (row: InvoiceLedgerRow, chargeId: string): InvoiceEditorSpec => {
-    const openRevision = validRevision(liveWorkspace.current.revision);
+    const openRevision: RevisionBox = { current: readLiveRevision() };
     const bScope = scopeKey, bEpoch = scopeEpochRef.current;
     return {
     requiredPerm: 'reconcile',
@@ -270,7 +342,7 @@ export function InvoicePage() {
     submit: v => runWithOpenRevision({ type: 'finance.receivable.bankCharge.reverse', payload: { invoiceId: row.id, chargeId, reason: String(v.reason ?? '') } }, openRevision, 'reconcile', bScope, bEpoch),
     };
   };
-  const collectSpec = (row: InvoiceLedgerRow): InvoiceEditorSpec => { const openRevision = validRevision(liveWorkspace.current.revision); const bScope = scopeKey, bEpoch = scopeEpochRef.current; const ageState=invoiceAge(row.due,today),days=ageState.days||0; return { requiredPerm: 'collect', title: `登记催收 · ${row.code}`, submitLabel: '保存催收', description: ui`${row.customer} · 未收 ${money(row.open, row.currency)}${ageState.group==='unknown'?` · ${uiText('待核对账期')}`:days ? ` · ${ui`已逾期 ${days} 天`}` : ` · ${uiText('未逾期')}`}`,
+  const collectSpec = (row: InvoiceLedgerRow): InvoiceEditorSpec => { const openRevision: RevisionBox = { current: readLiveRevision() }; const bScope = scopeKey, bEpoch = scopeEpochRef.current; const ageState=invoiceAge(row.due,today),days=ageState.days||0; return { requiredPerm: 'collect', title: `登记催收 · ${row.code}`, submitLabel: '保存催收', description: ui`${row.customer} · 未收 ${money(row.open, row.currency)}${ageState.group==='unknown'?` · ${uiText('待核对账期')}`:days ? ` · ${ui`已逾期 ${days} 天`}` : ` · ${uiText('未逾期')}`}`,
     fields: [{ key: 'level', label: '催收级别', type: 'select', required: true, options: ([1, 2, 3] as CrmCollectionLevel[]).map(l => ({ value: String(l), label: CRM_COLLECTION_LEVEL_LABEL[l] })) },
       { key: 'method', label: '方式', type: 'select', required: true, options: Object.entries(CRM_METHOD_LABEL).map(([value, label]) => ({ value, label })) },
       { key: 'at', label: '实际时间', type: 'datetime-local', required: true }, { key: 'content', label: '沟通内容', type: 'textarea', required: true },
@@ -289,13 +361,14 @@ export function InvoicePage() {
       throw new Error(neededPerm === 'reconcile' ? '当前账号没有核销权限' : '当前账号没有核销调整权限');
     }
     const latest = liveWorkspace.current;
-    if (!reviewedAdjustment || latest.workspaceId !== workspaceId || typeof latest.revision !== 'number' ||
-        !Number.isSafeInteger(latest.revision) || latest.revision < 0 || adjustmentSource(latest.state, command.payload.invoiceId) !== reviewedAdjustment) {
+    const latestRev = readLiveRevision() ?? latest.revision;
+    if (!reviewedAdjustment || latest.workspaceId !== workspaceId || typeof latestRev !== 'number' ||
+        !Number.isSafeInteger(latestRev) || latestRev < 0 || adjustmentSource(latest.state, command.payload.invoiceId) !== reviewedAdjustment) {
       throw new Error('应收资料已更新，请重新打开后核对');
     }
     ownSubmitRef.current = true;
     try {
-      return await w.run(command, { ...options, expectedRevision: latest.revision });
+      return await w.run(command, { ...options, expectedRevision: latestRev });
     } finally {
       ownSubmitRef.current = false;
     }
@@ -382,7 +455,7 @@ export function InvoicePage() {
           {f.voided && <span className="mist-note">{f.voided.reason}</span>}
           <span className="mist-note">{businessWhen(f.at)} · {f.actor}{f.collection ? ` ${ui`· 登记时未收 ${money(f.collection.openAtLog, f.collection.currency)}`}` : ''}</span>
         </div>) : <span className="mist-note">{uiText("暂无催收记录")}</span>}
-        {current.state === 'open' && <ActionBar busy={locked} actions={[{ label: '登记催收', guideKey: 'invoices.collect', sensitive: false, onClick: () => setDialog(collectSpec(current)), reason: !canCollect ? '需要客户关系登记权限（业务员）' : !customerId ? '未找到来源客户，不能登记催收' : false }]} />}
+        {current.state === 'open' && <ActionBar busy={locked} actions={[{ label: '登记催收', guideKey: 'invoices.collect', sensitive: false, onClick: () => setDialog(collectSpec(current)), reason: !canCollect ? '需要客户关系登记权限（业务员）' : !customerId ? '未找到来源客户，不能登记催收' : collectionOutOfScope ? '关联客户不在当前账号可维护范围内' : customerArchived ? '客户已停用，请先恢复客户档案' : false }]} />}
       </DetailBlock></div></Card> : null}
       {w.state && !current.draft && <Card><div className="mist-card-body mist-col"><LinkedEmailsBlock state={w.state} link={{ kind: 'invoice', id: current.id }} defaultTo={customerId ? ((w.state.contacts || []).find(c => c.customerId === customerId && c.email)?.email || '') : ''} defaultSubject={`${current.code} · ${current.customer}`} extraLinks={[...(customerId ? [{ kind: 'customer' as const, id: customerId }] : []), ...(current.orderId ? [{ kind: 'order' as const, id: current.orderId }] : [])]} /></div></Card>}
       <Card><div className="mist-card-body mist-col"><DetailBlock title={uiText("票据与来源操作记录")}>{events.length ? events.map(e => <div className="mist-col" key={e.id}><span>{uiText(e.text)}</span><span className="mist-note">{invoiceWhen(e.at)} · {e.actor}</span></div>) : <span className="mist-note">{uiText("暂无操作记录")}</span>}</DetailBlock></div></Card>

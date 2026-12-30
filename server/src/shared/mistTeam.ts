@@ -131,6 +131,9 @@ export function nudgeTarget(state: MistState, target: unknown): { target: MistTa
 }
 
 export function applyTeamCommand(root: MistState, command: TeamCommand, c: MistContext): { id: string } {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) {
+    throw new MistCommandError('VALIDATION', '请求参数格式无效');
+  }
   if (command.type === 'team.weekly.archive') return archiveWeekly(root, command.payload, c);
   if (command.type !== 'team.nudge') fail('未知操作');
   const p = (command.payload || {}) as Extract<TeamCommand, { type: 'team.nudge' }>['payload'];

@@ -148,6 +148,7 @@ export function internalDeliveryState(root:MistState,orderId:string):string|null
  return null;
 }
 export function applyInternalDeliveryCommand(root:MistState,command:InternalDeliveryCommand,ctx:MistContext):MistCommandResult{
+ if(!command||typeof command.type!=='string'||!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))throw new MistCommandError('VALIDATION','请求参数格式无效');
  if(!['order.internal.send','order.internal.receive','order.internal.reverseCheck','order.internal.returnRejected','order.internal.cancel'].includes(command.type))fail('未知内部交付操作','VALIDATION');
  const operator=resolveMember(ctx,ctx.actorId,'经办人');
  if(command.type==='order.internal.send'){

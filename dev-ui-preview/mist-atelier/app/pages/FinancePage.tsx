@@ -21,6 +21,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { useRouteDraft, useRouteScope } from './modules/useRouteDraft';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { isRevisionConflictError } from './modules/useRevisionLock';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { FinanceAccounts, FinanceEntrances, FinancePayables, FinanceRecords, exactSignedMinor, financeArea, factoryReceiptUses, type FinanceArea } from './FinanceWorkspace';
 import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
@@ -236,6 +237,8 @@ export function FinancePage() {
   const activeWorkspaceScopeRef=React.useRef(workspaceScopeKey);
   const scopeEpochRef=React.useRef(0);
   const workspaceRevisionRef=React.useRef<number|undefined>(workspaceRevision);
+  const getLiveRevisionRef=React.useRef(workspace.getLiveRevision);
+  getLiveRevisionRef.current=workspace.getLiveRevision;
   const lastReceiptRevisionRef=React.useRef<number|undefined>(undefined);
   const consumedRevisionRef=React.useRef<number|undefined>(undefined);
   const dialogRevisionsRef=React.useRef<Record<FinanceDialogLockKey,number|undefined>>(emptyDialogRevisionMap());
@@ -244,7 +247,8 @@ export function FinancePage() {
   const operation=React.useRef<object|null>(null),fileSequence=React.useRef(0),routed=React.useRef('');
   const alive=React.useRef(false);React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;operation.current=null;};},[]);
   const computeLiveRevision=React.useCallback(()=>{
-    const fromWorkspace=workspaceRevisionRef.current;
+    const liveGetter=validRevision(getLiveRevisionRef.current?.());
+    const fromWorkspace=workspaceRevisionRef.current!==undefined&&liveGetter!==undefined?Math.max(workspaceRevisionRef.current,liveGetter):(liveGetter??workspaceRevisionRef.current);
     const fromReceipt=lastReceiptRevisionRef.current;
     const candidate=fromWorkspace!==undefined&&fromReceipt!==undefined?Math.max(fromWorkspace,fromReceipt):(fromReceipt??fromWorkspace);
     const consumed=consumedRevisionRef.current;
@@ -664,6 +668,13 @@ export function FinancePage() {
       return true;
     } catch (problem) {
       if(scopeEpochRef.current!==boundEpoch||activeWorkspaceScopeRef.current!==boundWsScope)return false;
+      if (isRevisionConflictError(problem)) {
+        consumedRevisionRef.current = undefined;
+        const refreshed = computeLiveRevision() ?? validRevision(workspace.getLiveRevision?.());
+        if (dialogKey && dialogCapturedRef.current[dialogKey] && refreshed !== undefined) {
+          dialogRevisionsRef.current[dialogKey] = refreshed;
+        }
+      }
       if (wasDirty) guard!.restore();
       if(alive.current&&activeScope.current===bound&&routeScope.isCurrent()){if(problem instanceof Error)setServerFailure(problem.message);else setFailure('操作失败，请重试');}
       return false;

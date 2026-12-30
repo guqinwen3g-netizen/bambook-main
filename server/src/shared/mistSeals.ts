@@ -83,10 +83,12 @@ function referencedOutsideSeals(root: MistState, fileId: string): boolean {
 }
 
 export function applySealCommand(root: MistState, command: SealCommand, ctx: MistContext): { id: string } {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) {
+    throw new MistCommandError('VALIDATION', '请求参数格式无效');
+  }
   if (ctx.viaAgent) fail('Agent 不能管理印章', 'FORBIDDEN');
   if (!ctx.actorId) fail('缺少真实经办人');
   const seals = sealsOf(root), p = command.payload as Record<string, unknown>;
-  if (!p || typeof p !== 'object') fail('印章格式无效', 'VALIDATION');
   if (command.type === 'seal.save') {
     if (Object.keys(p).some(key => !['id', 'name', 'kind', 'fileId', 'userIds'].includes(key))) fail('印章字段无效', 'VALIDATION');
     const name = text(p.name, '印章名称', 60);

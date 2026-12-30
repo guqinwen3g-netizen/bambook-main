@@ -15,7 +15,9 @@ export type OpeningCommand =
   | { type: 'opening.receivable.void'; payload: { invoiceId: string; reason: string } }
   | { type: 'opening.payable.import'; payload: { rows: MistImportRow[] } };
 
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
+function fail(message: string, code = 'VALIDATION'): never {
+  throw new MistCommandError(code, message);
+}
 
 export function openingCommandPermission(command: OpeningCommand): string {
   if (command.type === 'opening.receivable.import' || command.type === 'opening.receivable.void' || command.type === 'opening.payable.import') return 'invoices:write';
@@ -66,6 +68,9 @@ function amountOf(value: string, label: string): number {
 }
 
 export function applyOpeningCommand(state: MistState, command: OpeningCommand, context: MistContext) {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) {
+    throw new MistCommandError('VALIDATION', '请求参数格式无效');
+  }
   const actorId: string = context.actorId?.trim() || fail('需要真实账号', 'FORBIDDEN');
   const today = platformBusinessDate(context.now);
   if (command.type === 'opening.receivable.import') {
@@ -77,22 +82,22 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
       const key = text(row, 'customer'), lower = key.toLowerCase();
       const byCode = state.customers.find(c => c.code.toLowerCase() === lower), byName = state.customers.filter(c => c.name === key);
       const customer = byCode || (byName.length === 1 ? byName[0] : undefined);
-      if (!customer) throw new Error(byName.length > 1 ? `客户“${key}”有重名，请改填客户编码` : `客户“${key}”未建档，请先导入客户`);
+      if (!customer) fail(byName.length > 1 ? `客户“${key}”有重名，请改填客户编码` : `客户“${key}”未建档，请先导入客户`);
       const reference = text(row, 'reference');
-      if (reference.length > 60) throw new Error('原发票号过长');
+      if (reference.length > 60) fail('原发票号过长');
       const same = state.invoices.find(i => i.code.toLowerCase() === reference.toLowerCase());
-      if (same) throw new Error(same.voidedAt ? `发票号 ${reference} 已存在（作废的登记保留原号留痕，重登请加后缀，如 ${reference}-R）` : `发票号 ${reference} 已存在`);
+      if (same) fail(same.voidedAt ? `发票号 ${reference} 已存在（作废的登记保留原号留痕，重登请加后缀，如 ${reference}-R）` : `发票号 ${reference} 已存在`);
       const issuedAt = mistImportDate(text(row, 'issuedAt'), '开票日期'), due = mistImportDate(text(row, 'due'), '到期日');
-      if (!isCalendarDay(issuedAt)) throw new Error('开票日期须为 YYYY-MM-DD');
-      if (!isCalendarDay(due)) throw new Error('到期日须为 YYYY-MM-DD');
-      if (issuedAt > today) throw new Error('开票日期不能晚于今天（期初只登记已开出的发票）');
-      if (due < issuedAt) throw new Error('到期日不能早于开票日期');
+      if (!isCalendarDay(issuedAt)) fail('开票日期须为 YYYY-MM-DD');
+      if (!isCalendarDay(due)) fail('到期日须为 YYYY-MM-DD');
+      if (issuedAt > today) fail('开票日期不能晚于今天（期初只登记已开出的发票）');
+      if (due < issuedAt) fail('到期日不能早于开票日期');
       const currency = text(row, 'currency').toUpperCase();
-      if (!/^[A-Z]{3}$/.test(currency)) throw new Error('币种须为三位字母');
+      if (!/^[A-Z]{3}$/.test(currency)) fail('币种须为三位字母');
       const amount = amountOf(text(row, 'amount'), '未收余额');
-      if (amount <= 0) throw new Error('未收余额须大于 0；已收清的发票不必登记');
+      if (amount <= 0) fail('未收余额须大于 0；已收清的发票不必登记');
       const originalAmount = text(row, 'originalAmount') ? amountOf(text(row, 'originalAmount'), '票面金额') : amount;
-      if (mistMoneyMinor(originalAmount) < mistMoneyMinor(amount)) throw new Error('未收余额不能大于票面金额');
+      if (mistMoneyMinor(originalAmount) < mistMoneyMinor(amount)) fail('未收余额不能大于票面金额');
       const note = text(row, 'note').slice(0, 500), id = context.id();
       const invoice: MistInvoice & { customerId: string; opening: MistOpeningInfo } = {
         id, code: reference, orderId: '', order: '期初', customer: customer.name, customerId: customer.id, due, amount, open: amount, currency, issuedAt, financeStatus: 'confirmed',
@@ -143,25 +148,25 @@ export function applyOpeningCommand(state: MistState, command: OpeningCommand, c
     const importPayableRow = (row: MistImportRow) => {
       const key = text(row, 'supplier'), lower = key.toLowerCase();
       const byName = suppliers.filter(s => s.name === key), supplier = suppliers.find(s => s.code.toLowerCase() === lower) || (byName.length === 1 ? byName[0] : undefined);
-      if (!supplier) throw new Error(byName.length > 1 ? `供应商“${key}”有重名，请改填供应商编码` : `供应商“${key}”未建档，请先导入供应商`);
+      if (!supplier) fail(byName.length > 1 ? `供应商“${key}”有重名，请改填供应商编码` : `供应商“${key}”未建档，请先导入供应商`);
       const invoiceNo = text(row, 'invoiceNo');
-      if (invoiceNo.length > 80) throw new Error('供应商发票号过长');
-      if (bills.some(b => b.state === 'open' && b.supplierId === supplier.id && b.invoiceNo.trim().toLowerCase() === invoiceNo.toLowerCase())) throw new Error(`该供应商的发票号 ${invoiceNo} 已登记过`);
+      if (invoiceNo.length > 80) fail('供应商发票号过长');
+      if (bills.some(b => b.state === 'open' && b.supplierId === supplier.id && b.invoiceNo.trim().toLowerCase() === invoiceNo.toLowerCase())) fail(`该供应商的发票号 ${invoiceNo} 已登记过`);
       const invoiceDate = mistImportDate(text(row, 'invoiceDate'), '发票日期'), due = mistImportDate(text(row, 'due'), '到期日');
-      if (!isCalendarDay(invoiceDate)) throw new Error('发票日期须为 YYYY-MM-DD');
-      if (!isCalendarDay(due)) throw new Error('到期日须为 YYYY-MM-DD');
-      if (invoiceDate > today) throw new Error('发票日期不能晚于今天（期初只登记已收到的发票）');
-      if (due < invoiceDate) throw new Error('到期日不能早于发票日期');
+      if (!isCalendarDay(invoiceDate)) fail('发票日期须为 YYYY-MM-DD');
+      if (!isCalendarDay(due)) fail('到期日须为 YYYY-MM-DD');
+      if (invoiceDate > today) fail('发票日期不能晚于今天（期初只登记已收到的发票）');
+      if (due < invoiceDate) fail('到期日不能早于发票日期');
       const currency = text(row, 'currency').toUpperCase();
-      if (!/^[A-Z]{3}$/.test(currency)) throw new Error('币种须为三位字母');
+      if (!/^[A-Z]{3}$/.test(currency)) fail('币种须为三位字母');
       const amount = amountOf(text(row, 'amount'), '未付余额');
-      if (amount <= 0) throw new Error('未付余额须大于 0；已付清的发票不必登记');
+      if (amount <= 0) fail('未付余额须大于 0；已付清的发票不必登记');
       const originalAmount = text(row, 'originalAmount') ? amountOf(text(row, 'originalAmount'), '价税合计') : amount;
-      if (mistMoneyMinor(originalAmount) < mistMoneyMinor(amount)) throw new Error('未付余额不能大于价税合计');
+      if (mistMoneyMinor(originalAmount) < mistMoneyMinor(amount)) fail('未付余额不能大于价税合计');
       const taxAmount = text(row, 'taxAmount') ? amountOf(text(row, 'taxAmount'), '税额') : 0;
-      if (currency !== 'CNY' && mistMoneyMinor(taxAmount) > 0) throw new Error('仅人民币期初应付可登记中国增值税税额，外币期初应付税额须为 0');
-      if (mistMoneyMinor(taxAmount) > mistMoneyMinor(originalAmount)) throw new Error('税额不能大于价税合计');
-      if (mistMoneyMinor(taxAmount) === mistMoneyMinor(originalAmount)) throw new Error('税额必须小于价税合计');
+      if (currency !== 'CNY' && mistMoneyMinor(taxAmount) > 0) fail('仅人民币期初应付可登记中国增值税税额，外币期初应付税额须为 0');
+      if (mistMoneyMinor(taxAmount) > mistMoneyMinor(originalAmount)) fail('税额不能大于价税合计');
+      if (mistMoneyMinor(taxAmount) === mistMoneyMinor(originalAmount)) fail('税额必须小于价税合计');
       const id = context.id(), note = text(row, 'note').slice(0, 500);
       const bill: SupplierBill = { id, code: nextPayableCode('AP', bills, context.now), supplierId: supplier.id, supplier: supplier.name, invoiceNo, invoiceDate, currency, amount, taxAmount, taxRate: '', lines: [], terms: [], due, dueBasis: '期初登记（启用前已收票）', fileIds: [], note: `期初未结应付${note ? '：' + note : ''}`, state: 'open', registeredAt: context.now, registeredBy: context.actorName, opening: { originalAmount } };
       if (bills.length >= 20000) fail('应付票据台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');

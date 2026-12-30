@@ -46,7 +46,7 @@ function makePrisma(overrides: Record<string, any> = {}) {
         ? vi.fn().mockRejectedValue(new Error('DB_BOOM'))
         : vi.fn().mockImplementation(async ({ data }: any) => ({ ...data, deletedAt: null })),
       update: vi.fn().mockImplementation(async ({ where, data }: any) => ({ id: where.id, ...data })),
-      updateMany: vi.fn().mockResolvedValue({ count: 0 }),
+      updateMany: vi.fn().mockImplementation(async ({ where }: any) => ({ count: typeof where?.id === 'string' ? 1 : 0 })),
       findFirst: contactFindFirst,
       // ★ v3.110（B216 补漏）：设主联系人时会先读"被顶掉的那几位"再逐条留痕
       findMany: overrides.contactDemoteFindMany ?? contactFindMany,
@@ -260,8 +260,8 @@ describe('CrmService', () => {
       const service = createCrmService(prisma);
       const updated = await service.updateContact('CTC_1', { name: '张三丰' }, 'user_1');
 
-      expect(prisma.contact.update).toHaveBeenCalledWith(
-        expect.objectContaining({ where: { id: 'CTC_1' } }),
+      expect(prisma.contact.updateMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { id: 'CTC_1', deletedAt: null } }),
       );
       expect(updated.name).toBe('张三丰');
     });
@@ -283,9 +283,9 @@ describe('CrmService', () => {
       const service = createCrmService(svcPrisma);
       await service.deleteContact('CTC_1', 'user_1');
 
-      expect(svcPrisma.contact.update).toHaveBeenCalledWith(
+      expect(svcPrisma.contact.updateMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { id: 'CTC_1' },
+          where: { id: 'CTC_1', deletedAt: null },
           data: expect.objectContaining({ isPrimary: false, deletedAt: expect.anything() }),
         }),
       );

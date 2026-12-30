@@ -34,7 +34,8 @@ function refOf(dev:MistDev,id:string){const ref=dev.sampleReferences?.find(r=>r.
 function sampleOf(state:MistState,id:string){return state.fulfillment.samples.find(s=>s.id===id)||fail('参考实物不可读取','NOT_FOUND',404);}
 function event(state:MistState,ctx:MistContext,dev:MistDev,message:string){state.events.unshift({id:ctx.id(),entityType:'development',entityId:dev.id,actor:ctx.actorName,at:ctx.auditNow??ctx.now,text:message,fileIds:[]});notifyMist(state,ctx,{title:message,detail:ctx.actorName,target:{view:'development/detail',id:dev.id,section:'references'},category:'general'},notificationOwners(state,'development',dev.id));}
 export function applyDevelopmentReferenceCommand(state:MistState,command:DevelopmentReferenceCommand,ctx:MistContext):MistCommandResult{
- const p=command.payload;if(!p||typeof p!=='object'||Array.isArray(p))fail('参考实物字段格式无效');const dev=state.devs.find(d=>d.id===p.devId);if(!dev)fail('开发案不可读取','NOT_FOUND',404);if(!ctx.actorId)fail('缺少真实办理账号');
+ if(!command||typeof command.type!=='string'||!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))throw new MistCommandError('VALIDATION','请求参数格式无效');
+ const p=command.payload;const dev=state.devs.find(d=>d.id===p.devId);if(!dev)fail('开发案不可读取','NOT_FOUND',404);if(!ctx.actorId)fail('缺少真实办理账号');
  if(['development.reference.add','development.reference.dispatch'].includes(command.type)&&dev!.closure)fail('开发案已结束，请先恢复后办理参考实物','PRECONDITION');
  if(command.type==='development.reference.add'){
   const p=command.payload;exact(p,['devId','sampleId','purpose','fileIds']);const sample=sampleOf(state,p.sampleId),purpose=text(p.purpose,'参考用途'),fileIds=p.fileIds===undefined?[]:p.fileIds;

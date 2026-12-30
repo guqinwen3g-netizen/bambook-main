@@ -100,6 +100,7 @@ export const DR010_GUARDED_STATUSES: ReadonlySet<string> = new Set([
 export const ORDER_LIFECYCLE_EXTENSION_ERRORS = {
   ORDER_LIFECYCLE_GUARDED: 'ORDER_LIFECYCLE_GUARDED',
   ORDER_ALREADY_CLOSED: 'ORDER_ALREADY_CLOSED',
+  INVALID_INPUT: 'INVALID_INPUT',
 } as const;
 
 export type OrderLifecycleExtensionErrorCode =
@@ -150,6 +151,7 @@ export const ORDER_LIFECYCLE_ERROR_HTTP_STATUS: Record<
   // DR-010 守卫态 / 已关闭终态 —— 都是「冲突」而非「服务器错误」，必须 409
   ORDER_LIFECYCLE_GUARDED: 409,
   ORDER_ALREADY_CLOSED: 409,
+  INVALID_INPUT: 400,
   ...CREDIT_EXCEPTION_CONSUMPTION_HTTP_STATUS,
 };
 
@@ -214,7 +216,11 @@ export interface DeleteOrderResult {
 }
 
 export async function deleteOrder(params: DeleteOrderParams): Promise<DeleteOrderResult> {
-  const { prisma, orderId, actorId } = params;
+  if (!params || typeof params !== 'object' || Array.isArray(params) || typeof params.orderId !== 'string' || !params.orderId.trim()) {
+    return { ok: false, error: { code: 'INVALID_INPUT' as any, message: 'orderId 必填' } };
+  }
+  const { prisma, actorId } = params;
+  const orderId = params.orderId.trim();
   const now = BigInt(Date.now());
 
   try {
@@ -295,11 +301,26 @@ export async function deleteOrder(params: DeleteOrderParams): Promise<DeleteOrde
         );
       }
 
-      const updated = await tx.order.update({
-        where: { id: orderId },
-        data: { deletedAt: now, updatedAt: now },
-        include: { lines: { orderBy: { lineNumber: 'asc' } } },
-      });
+      let updated: any;
+      if (typeof (tx.order as any)?.updateMany === 'function') {
+        const cas = await (tx.order as any).updateMany({
+          where: { id: orderId, deletedAt: null },
+          data: { deletedAt: now, updatedAt: now },
+        });
+        if (cas.count !== 1) {
+          throw Object.assign(new Error(`Order ${orderId} already deleted`), { code: 'ORDER_ALREADY_DELETED', statusCode: 409 });
+        }
+        updated = (await tx.order.findUnique({
+          where: { id: orderId },
+          include: { lines: { orderBy: { lineNumber: 'asc' } } },
+        })) ?? { ...existing, deletedAt: now, updatedAt: now };
+      } else {
+        updated = await tx.order.update({
+          where: { id: orderId },
+          data: { deletedAt: now, updatedAt: now },
+          include: { lines: { orderBy: { lineNumber: 'asc' } } },
+        });
+      }
 
       // EntityLink inactive（deactivate order 发出的所有 active link）
       await deactivateEntityLinks(tx, 'order', orderId, now);
@@ -777,7 +798,11 @@ export async function evaluateOrderRestoreGate(params: {
 }
 
 export async function transitionOrderStatus(params: TransitionOrderStatusParams): Promise<TransitionOrderStatusResult> {
-  const { prisma, orderId, toStatus, note, operator, lineId, actorId } = params;
+  if (!params || typeof params !== 'object' || Array.isArray(params) || typeof params.orderId !== 'string' || !params.orderId.trim()) {
+    return { ok: false, error: { code: 'INVALID_INPUT' as any, message: 'orderId 必填' } };
+  }
+  const { prisma, toStatus, note, operator, lineId, actorId } = params;
+  const orderId = params.orderId.trim();
   const now = BigInt(Date.now());
 
   // 枚举校验（6 状态，不新增 Cancelled）
@@ -867,11 +892,26 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
         creditExceptionPass = txGates.creditExceptionPass;
       }
 
-      const updated = await tx.order.update({
-        where: { id: orderId },
-        data: { status: toStatus, updatedAt: now },
-        include: { lines: { orderBy: { lineNumber: 'asc' } } },
-      });
+      let updated: any;
+      if (typeof tx.order?.updateMany === 'function') {
+        const cas = await tx.order.updateMany({
+          where: { id: orderId, deletedAt: null, status: fromStatus },
+          data: { status: toStatus, updatedAt: now },
+        });
+        if (cas.count !== 1) {
+          throw Object.assign(new Error('订单状态已变更或已删除，请刷新后重试'), { code: 'ORDER_LIFECYCLE_GUARDED', statusCode: 409 });
+        }
+        updated = (await tx.order.findUnique({
+          where: { id: orderId },
+          include: { lines: { orderBy: { lineNumber: 'asc' } } },
+        })) ?? { ...existing, status: toStatus, updatedAt: now };
+      } else {
+        updated = await tx.order.update({
+          where: { id: orderId },
+          data: { status: toStatus, updatedAt: now },
+          include: { lines: { orderBy: { lineNumber: 'asc' } } },
+        });
+      }
 
       // OrderStatusTransition.create（审计时间线）
       const transitionId = `OST_${randomUUID()}`;

@@ -257,9 +257,12 @@ export function createCrmService(prisma: PrismaClient) {
   }
 
   async function createContact(relationId: string, input: ContactInput, actorId: string): Promise<Contact> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new CrmValidationError('请求体格式无效');
+    }
     const tsNum = now();
     const ts = BigInt(tsNum);
-    if (!input?.name?.trim()) {
+    if (typeof input.name !== 'string' || !input.name.trim()) {
       throw new CrmValidationError('body.name 必填（联系人姓名）');
     }
 
@@ -354,6 +357,9 @@ export function createCrmService(prisma: PrismaClient) {
   }
 
   async function updateContact(id: string, input: Partial<ContactInput>, actorId: string): Promise<Contact> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new CrmValidationError('请求体格式无效');
+    }
     const ts = BigInt(now());
 
     const updated = await prisma.$transaction(async (tx) => {
@@ -382,27 +388,38 @@ export function createCrmService(prisma: PrismaClient) {
       // 离职/停用（status 变为非 Active）自动让出主联系人标记——在岗者才可担任 primary
       const losingPrimary = input.status !== undefined && input.status !== 'Active' && existing.isPrimary;
 
-      const row = await tx.contact.update({
-        where: { id },
-        data: {
-          ...(input.name !== undefined && { name: input.name }),
-          ...(input.title !== undefined && { title: input.title }),
-          ...(input.department !== undefined && { department: input.department }),
-          ...(input.email !== undefined && { email: input.email }),
-          ...(input.phone !== undefined && { phone: input.phone }),
-          ...(input.mobile !== undefined && { mobile: input.mobile }),
-          ...(input.wechat !== undefined && { wechat: input.wechat }),
-          ...(input.whatsapp !== undefined && { whatsapp: input.whatsapp }),
-          ...(input.isPrimary !== undefined && { isPrimary: input.isPrimary }),
-          ...(losingPrimary && { isPrimary: false }),
-          ...(input.isDecisionMaker !== undefined && { isDecisionMaker: input.isDecisionMaker }),
-          ...(input.birthday !== undefined && { birthday: input.birthday }),
-          ...(input.personalNote !== undefined && { personalNote: input.personalNote }),
-          ...(input.status !== undefined && { status: input.status }),
-          ...(input.tags !== undefined && { tags: input.tags }),
-          updatedAt: ts,
-        },
-      });
+      const patchData = {
+        ...(input.name !== undefined && { name: input.name }),
+        ...(input.title !== undefined && { title: input.title }),
+        ...(input.department !== undefined && { department: input.department }),
+        ...(input.email !== undefined && { email: input.email }),
+        ...(input.phone !== undefined && { phone: input.phone }),
+        ...(input.mobile !== undefined && { mobile: input.mobile }),
+        ...(input.wechat !== undefined && { wechat: input.wechat }),
+        ...(input.whatsapp !== undefined && { whatsapp: input.whatsapp }),
+        ...(input.isPrimary !== undefined && { isPrimary: input.isPrimary }),
+        ...(losingPrimary && { isPrimary: false }),
+        ...(input.isDecisionMaker !== undefined && { isDecisionMaker: input.isDecisionMaker }),
+        ...(input.birthday !== undefined && { birthday: input.birthday }),
+        ...(input.personalNote !== undefined && { personalNote: input.personalNote }),
+        ...(input.status !== undefined && { status: input.status }),
+        ...(input.tags !== undefined && { tags: input.tags }),
+        updatedAt: ts,
+      };
+      let row: any;
+      if (typeof (tx.contact as any)?.updateMany === 'function') {
+        const cas = await (tx.contact as any).updateMany({
+          where: { id, deletedAt: null },
+          data: patchData,
+        });
+        if (cas.count !== 1) throw new CrmValidationError(`联系人 ${id} 不存在`, 'NOT_FOUND', 404);
+        row = { ...existing, ...patchData };
+      } else {
+        row = await tx.contact.update({
+          where: { id },
+          data: patchData,
+        });
+      }
 
       // 联系人真源回写：主联系人变更/离职/资料修正后同事务刷新组织冗余字段
       await syncOrganizationPrimaryContact(tx, existing.relationId);
@@ -439,10 +456,18 @@ export function createCrmService(prisma: PrismaClient) {
     await prisma.$transaction(async (tx) => {
       const existing = await tx.contact.findFirst({ where: { id, deletedAt: null } });
       if (!existing) throw new CrmValidationError(`联系人 ${id} 不存在`, 'NOT_FOUND', 404);
-      await tx.contact.update({
-        where: { id },
-        data: { deletedAt: ts, updatedAt: ts, isPrimary: false },
-      });
+      if (typeof (tx.contact as any)?.updateMany === 'function') {
+        const cas = await (tx.contact as any).updateMany({
+          where: { id, deletedAt: null },
+          data: { deletedAt: ts, updatedAt: ts, isPrimary: false },
+        });
+        if (cas.count !== 1) throw new CrmValidationError(`联系人 ${id} 不存在`, 'NOT_FOUND', 404);
+      } else {
+        await tx.contact.update({
+          where: { id },
+          data: { deletedAt: ts, updatedAt: ts, isPrimary: false },
+        });
+      }
       // 联系人真源回写：删除后组织主联系人可能易主/清空，同事务刷新冗余字段
       await syncOrganizationPrimaryContact(tx, existing.relationId);
 

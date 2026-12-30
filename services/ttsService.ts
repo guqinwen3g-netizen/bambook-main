@@ -114,7 +114,13 @@ export const ttsService = {
 
 
     async speakBrowser(text: string): Promise<void> {
+        this.stop();
+        const epoch = this._playbackEpoch;
         return new Promise((resolve, reject) => {
+            if (typeof window === 'undefined' || !window.speechSynthesis) {
+                resolve();
+                return;
+            }
             window.speechSynthesis.cancel();
 
             // Ensure voices are loaded
@@ -127,6 +133,19 @@ export const ttsService = {
                         window.speechSynthesis.onvoiceschanged = null;
                     }
                 };
+                const cancelPendingBrowser = () => {
+                    if (settled) return;
+                    settled = true;
+                    if (fallbackTimer !== null) {
+                        clearTimeout(fallbackTimer);
+                        fallbackTimer = null;
+                    }
+                    clearVoicesChanged();
+                    if (this._browserCancel === cancelPendingBrowser) {
+                        this._browserCancel = null;
+                    }
+                    resolve();
+                };
                 const runOnce = () => {
                     if (settled) return;
                     settled = true;
@@ -135,20 +154,34 @@ export const ttsService = {
                         fallbackTimer = null;
                     }
                     clearVoicesChanged();
+                    if (this._browserCancel === cancelPendingBrowser) {
+                        this._browserCancel = null;
+                    }
+                    if (epoch !== this._playbackEpoch) {
+                        resolve();
+                        return;
+                    }
                     voices = window.speechSynthesis.getVoices();
                     this._doSpeakBrowser(text, voices, resolve, reject);
                 };
                 const onVoicesChanged = () => {
                     runOnce();
                 };
+                this._browserCancel = cancelPendingBrowser;
                 window.speechSynthesis.onvoiceschanged = onVoicesChanged;
                 // Timeout fallback
                 fallbackTimer = setTimeout(() => {
+                    if (settled || epoch !== this._playbackEpoch) {
+                        cancelPendingBrowser();
+                        return;
+                    }
                     if (window.speechSynthesis.speaking) {
-                        if (settled) return;
                         settled = true;
                         fallbackTimer = null;
                         clearVoicesChanged();
+                        if (this._browserCancel === cancelPendingBrowser) {
+                            this._browserCancel = null;
+                        }
                         resolve(); // Already started
                         return;
                     }
@@ -196,6 +229,8 @@ export const ttsService = {
     // [GAPLESS PLAYBACK] Web Audio API State
     _audioContext: null as AudioContext | null,
     _activeSources: [] as AudioBufferSourceNode[],
+    _sourceCleanups: new Map<AudioBufferSourceNode, () => void>(),
+    _browserCancel: null as (() => void) | null,
     _nextStartTime: 0,
     _streamingTextBuffer: '',
     _streamingQueue: Promise.resolve() as Promise<void>,
@@ -278,6 +313,11 @@ export const ttsService = {
         this._streamingAudioStartCallback = null;
         this._clearStreamingFlushTimer();
         this._streamingEnded = false;
+        if (this._browserCancel) {
+            const cancelBrowser = this._browserCancel;
+            this._browserCancel = null;
+            cancelBrowser();
+        }
         if (this._abortController) {
             this._abortController.abort();
             this._abortController = null;
@@ -289,8 +329,14 @@ export const ttsService = {
         prevSources.forEach(source => {
             source.onended = null;
             try { source.stop(); } catch (e) { }
-            try { source.disconnect(); } catch (e) { }
+            const cleanup = this._sourceCleanups.get(source);
+            if (cleanup) {
+                cleanup();
+            } else {
+                try { source.disconnect(); } catch (e) { }
+            }
         });
+        this._sourceCleanups.clear();
 
         // Cancel browser native TTS
         if (typeof window !== 'undefined') {
@@ -714,7 +760,21 @@ export const ttsService = {
                 const status = typeof error?.status === 'number' ? error.status : 0;
                 if (status >= 400 && status < 500 && status !== 408 && status !== 429) throw error;
                 if (attempt < this._streamingFetchRetryCount) {
-                    await new Promise(resolve => setTimeout(resolve, 120 * (attempt + 1)));
+                    await new Promise<void>((resolve, reject) => {
+                        if (signal.aborted) {
+                            reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+                            return;
+                        }
+                        const timer = setTimeout(() => {
+                            signal.removeEventListener('abort', onAbort);
+                            resolve();
+                        }, 120 * (attempt + 1));
+                        const onAbort = () => {
+                            clearTimeout(timer);
+                            reject(signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+                        };
+                        signal.addEventListener('abort', onAbort, { once: true });
+                    });
                 }
             }
         }
@@ -835,8 +895,9 @@ export const ttsService = {
         gain.gain.setValueAtTime(0.001, scheduleTime);
         gain.gain.exponentialRampToValueAtTime(1.0, scheduleTime + clickGuardSec);
         source.connect(gain);
+        let compressor: DynamicsCompressorNode | null = null;
         if (typeof ctx.createDynamicsCompressor === 'function') {
-            const compressor = ctx.createDynamicsCompressor();
+            compressor = ctx.createDynamicsCompressor();
             compressor.threshold.setValueAtTime(-26, ctx.currentTime);
             compressor.knee.setValueAtTime(24, ctx.currentTime);
             compressor.ratio.setValueAtTime(3, ctx.currentTime);
@@ -847,8 +908,16 @@ export const ttsService = {
         } else {
             gain.connect(ctx.destination);
         }
+        const cleanupGraph = () => {
+            this._sourceCleanups.delete(source);
+            try { source.disconnect(); } catch (e) { }
+            try { gain.disconnect(); } catch (e) { }
+            try { compressor?.disconnect(); } catch (e) { }
+        };
+        this._sourceCleanups.set(source, cleanupGraph);
         this._activeSources.push(source);
         source.onended = () => {
+            cleanupGraph();
             const index = this._activeSources.indexOf(source);
             if (index > -1) this._activeSources.splice(index, 1);
             if (epoch !== this._playbackEpoch) return;
@@ -962,31 +1031,39 @@ export const ttsService = {
         this.stop();
         const epoch = this._playbackEpoch;
         this._isPlaying = true;
+        this._abortController = new AbortController();
+        const signal = this._abortController.signal;
         const ctx = this._initAudioContext();
 
         try {
-            const response = await fetch(url);
-            if (epoch !== this._playbackEpoch) return;
+            const response = await fetch(url, { signal });
+            if (epoch !== this._playbackEpoch || signal.aborted) return;
             if (!response.ok) throw new Error("File not found");
             const arrayBuffer = await response.arrayBuffer();
-            if (epoch !== this._playbackEpoch) return;
+            if (epoch !== this._playbackEpoch || signal.aborted) return;
             const audioBuffer = await ctx.decodeAudioData(arrayBuffer);
-            if (epoch !== this._playbackEpoch) return;
+            if (epoch !== this._playbackEpoch || signal.aborted) return;
 
             const source = ctx.createBufferSource();
             source.buffer = audioBuffer;
             source.connect(ctx.destination);
 
+            const cleanupStatic = () => {
+                this._sourceCleanups.delete(source);
+                try { source.disconnect(); } catch (e) { }
+            };
+            this._sourceCleanups.set(source, cleanupStatic);
             this._activeSources.push(source);
             source.onended = () => {
+                cleanupStatic();
                 const index = this._activeSources.indexOf(source);
                 if (index > -1) this._activeSources.splice(index, 1);
                 if (epoch !== this._playbackEpoch) return;
                 this._isPlaying = false;
             };
             source.start(0);
-        } catch (e) {
-            if (epoch !== this._playbackEpoch) return;
+        } catch (e: any) {
+            if (epoch !== this._playbackEpoch || signal.aborted || e?.name === 'AbortError') return;
             console.error("Static Playback Failed", e);
             this._isPlaying = false;
             throw e;

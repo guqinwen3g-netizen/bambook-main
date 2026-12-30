@@ -109,8 +109,11 @@ function userTeamsCacheKey(userId: string, companyId: string | null | undefined 
 type DissolveAbortReason = 'TEAM_NOT_FOUND' | 'TEAM_VERSION_CONFLICT' | 'TEAM_DISSOLVED' | 'FORBIDDEN';
 
 class TeamAlreadyDissolvedError extends Error {
-  constructor(public readonly reason: DissolveAbortReason = 'TEAM_DISSOLVED') {
-    super(reason === 'FORBIDDEN' ? 'Forbidden' : reason === 'TEAM_NOT_FOUND' ? 'Team not found' : reason === 'TEAM_VERSION_CONFLICT' ? 'Team version conflict' : 'Team already dissolved');
+  constructor(
+    public readonly reason: DissolveAbortReason = 'TEAM_DISSOLVED',
+    public readonly forbiddenMessage?: string,
+  ) {
+    super(reason === 'FORBIDDEN' ? (forbiddenMessage || '无权解散非本人所属部门的小组。') : reason === 'TEAM_NOT_FOUND' ? 'Team not found' : reason === 'TEAM_VERSION_CONFLICT' ? 'Team version conflict' : 'Team already dissolved');
     this.name = 'TeamAlreadyDissolvedError';
   }
 }
@@ -395,6 +398,9 @@ export function createTeamShareService(prisma: PrismaClient) {
 
       // 校验 items
       for (const item of items) {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          return fail('INVALID_GRANT', '授权项格式无效');
+        }
         if (!GRANT_ENTITY_TYPES.includes(item?.entityType)) {
           return fail('INVALID_GRANT', `entityType 仅支持: ${GRANT_ENTITY_TYPES.join(', ')}`);
         }
@@ -556,7 +562,10 @@ export function createTeamShareService(prisma: PrismaClient) {
   ): Promise<TeamShareResult<{ revoked: boolean }>> {
     try {
       if (!actor) return fail('UNAUTHORIZED', '撤销共享需登录');
-      if (!reason?.trim()) return fail('INVALID_GRANT', 'reason 必填（审计留痕）');
+      if (typeof teamId !== 'string' || !teamId.trim() || !GRANT_ENTITY_TYPES.includes(entityType) || typeof entityId !== 'string' || !entityId.trim()) {
+        return fail('INVALID_GRANT', '撤销共享参数无效');
+      }
+      if (typeof reason !== 'string' || !reason.trim()) return fail('INVALID_GRANT', 'reason 必填（审计留痕）');
 
       if (!(await canManageTeam(actor, teamId))) {
         return fail('FORBIDDEN', '仅组长、销售主管或管理员可撤销该组的共享授权');
@@ -677,9 +686,7 @@ export function createTeamShareService(prisma: PrismaClient) {
         if (authorizeInTx) {
           const authz = await authorizeInTx(tx, teamId);
           if (!authz.ok) {
-            const denied = new TeamAlreadyDissolvedError('FORBIDDEN');
-            denied.message = authz.message;
-            throw denied;
+            throw new TeamAlreadyDissolvedError('FORBIDDEN', authz.message);
           }
           allowedDepartmentIds = authz.allowedDepartmentIds;
         }
@@ -701,9 +708,7 @@ export function createTeamShareService(prisma: PrismaClient) {
               : await tx.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true, departmentId: true } });
             if (!latest) throw new TeamAlreadyDissolvedError('TEAM_NOT_FOUND');
             if (allowedDepartmentIds && (!latest.departmentId || !allowedDepartmentIds.includes(latest.departmentId))) {
-              const denied = new TeamAlreadyDissolvedError('FORBIDDEN');
-              denied.message = '无权解散非本人所属部门的小组。';
-              throw denied;
+              throw new TeamAlreadyDissolvedError('FORBIDDEN', '无权解散非本人所属部门的小组。');
             }
             if (expectedDate && (latest.deletedAt === null || latest.deletedAt === undefined)) {
               throw new TeamAlreadyDissolvedError('TEAM_VERSION_CONFLICT');
@@ -746,7 +751,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       return ok({ dissolved: true, revokedGrants });
     } catch (e: any) {
       if (e instanceof TeamAlreadyDissolvedError) {
-        if (e.reason === 'FORBIDDEN') return fail('FORBIDDEN', e.message || '无权解散非本人所属部门的小组。');
+        if (e.reason === 'FORBIDDEN') return fail('FORBIDDEN', e.forbiddenMessage || '无权解散非本人所属部门的小组。');
         if (e.reason === 'TEAM_NOT_FOUND') return fail('TEAM_NOT_FOUND', '小组不存在');
         if (e.reason === 'TEAM_VERSION_CONFLICT') return fail('TEAM_VERSION_CONFLICT', '小组资料已更新，请重新打开后核对。');
         return fail('TEAM_DISSOLVED', '小组已解散（幂等保护，T-05）');
@@ -766,9 +771,10 @@ export function createTeamShareService(prisma: PrismaClient) {
     activeOnly = false,
     options: { companyId?: string | null; limit?: number } = {},
   ) {
-    const resolvedCompanyId = options.companyId !== undefined ? options.companyId : currentCompanyId();
+    const safeOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
+    const resolvedCompanyId = safeOptions.companyId !== undefined ? safeOptions.companyId : currentCompanyId();
     if (resolvedCompanyId === null || (typeof resolvedCompanyId === 'string' && !resolvedCompanyId.trim())) return [];
-    const rawLimit = options.limit ?? 100;
+    const rawLimit = safeOptions.limit ?? 100;
     const take = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 500)) : 100;
     return prisma.teamDataGrant.findMany({
       where: {

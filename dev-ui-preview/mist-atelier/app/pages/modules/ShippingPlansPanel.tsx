@@ -45,6 +45,7 @@ import { OptionInput } from '../OptionInput';
 import { DISCHARGE_AIRPORTS, DISCHARGE_PORTS } from '../../runtime/tradeOptions';
 import { emptyOption, today } from './fulfillmentKit';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { isRevisionConflictError } from './useRevisionLock';
 
 export type ShippingPlanConvertDraft = {
   shippingPlanId: string;
@@ -313,7 +314,7 @@ export function ShippingPlansPanel({
   isEnglishCatalogueLoaded();
   const canPlan = business || canLogistics;
   const canConvertToShipment = business;
-  const { state, workspace, run, saving, pending, pendingCreate } = useMistWorkspace();
+  const { state, workspace, run, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace();
   const session = useOptionalMistSession();
   const toast = useToast();
   const scopeKey = `${workspace?.id || ''}:${(workspace as { ownerId?: string } | null)?.ownerId || ''}:${session?.sessionKey || ''}:${session?.user?.id || ''}`;
@@ -364,7 +365,10 @@ export function ShippingPlansPanel({
     }
   }, [scopeKey, renderedRevision]);
   const computeLiveRevision = () => {
-    const fromWorkspace = renderedRevisionRef.current;
+    const liveGetter = validRevision(getLiveRevision?.());
+    const fromWorkspace = renderedRevisionRef.current !== undefined && liveGetter !== undefined
+      ? Math.max(renderedRevisionRef.current, liveGetter)
+      : (liveGetter ?? renderedRevisionRef.current);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined
       ? Math.max(fromWorkspace, fromReceipt)
@@ -723,6 +727,11 @@ export function ShippingPlansPanel({
       setCancelReason('');
     } catch (e) {
       if (!isCurrent()) return;
+      if (isRevisionConflictError(e)) {
+        consumedRevisionRef.current = undefined;
+        const refreshed = computeLiveRevision();
+        if (refreshed !== undefined) cancelRevisionRef.current = refreshed;
+      }
       cancelUnsaved.restore();
       setCancelError(e instanceof Error ? e.message : '取消失败');
     } finally {
@@ -1150,6 +1159,10 @@ export function ShippingPlansPanel({
           openedRevision={editorState.openedRevision}
           scopeKey={scopeKey}
           onReceiptRevision={noteReceiptRevision}
+          onConflictRefresh={() => {
+            consumedRevisionRef.current = undefined;
+            return computeLiveRevision();
+          }}
           defaultCustomerId={customerFilter !== 'all' ? customerFilter : undefined}
           onClose={() => setEditorState(null)}
           onSaved={() => {
@@ -1201,6 +1214,7 @@ function ShippingPlanEditorDialog({
   openedRevision,
   scopeKey = '',
   onReceiptRevision,
+  onConflictRefresh,
   defaultCustomerId,
   onClose,
   onSaved,
@@ -1214,13 +1228,14 @@ function ShippingPlanEditorDialog({
   openedRevision?: number;
   scopeKey?: string;
   onReceiptRevision?: (result: unknown, usedRevision: number | undefined) => void;
+  onConflictRefresh?: () => number | undefined;
   defaultCustomerId?: string;
   onClose: () => void;
   onSaved: () => void;
 }) {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
-  const { run, saving, pending, pendingCreate } = useMistWorkspace();
+  const { run, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace();
   const hasPending = Boolean(pending || pendingCreate);
   const [targetDate, setTargetDate] = React.useState(plan?.targetDate || today());
   const [consignee, setConsignee] = React.useState(plan?.consignee || '');
@@ -1532,6 +1547,10 @@ function ShippingPlanEditorDialog({
       onSaved();
     } catch (e) {
       if (!isCurrent()) return;
+      if (isRevisionConflictError(e)) {
+        const refreshed = onConflictRefresh?.() ?? validRevision(getLiveRevision?.());
+        if (refreshed !== undefined) capturedRevisionRef.current = refreshed;
+      }
       unsaved.restore();
       setFailure(e instanceof Error ? e.message : '出运计划未保存');
     } finally {

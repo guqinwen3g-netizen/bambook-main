@@ -23,6 +23,7 @@ import {AgentIdentities} from './AgentIdentities';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { businessEventText } from './businessNames';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { isRevisionConflictError } from './modules/useRevisionLock';
 import { useTablePagination } from './modules/pageKit';
 
 const PAGE_SIZE = 20;
@@ -63,11 +64,25 @@ export function SettingsPage() {
     if (section && ['appearance', 'account', 'security'].includes(section)) nav?.go('account', undefined, { section: section === 'account' ? 'profile' : section });
   }, [nav?.route?.section]);
   const scope = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`, activeScope = React.useRef(scope); activeScope.current = scope;
-  const currentRevision = validRevision(workspace.workspace?.revision) ? workspace.workspace.revision : undefined;
+  const workspaceRef = React.useRef(workspace);
+  workspaceRef.current = workspace;
+  const readLiveRevision = () => {
+    const ws = workspaceRef.current;
+    const rawGetter = ws.getLiveRevision?.();
+    const fromGetter = validRevision(rawGetter) ? rawGetter : undefined;
+    const rawProp = ws.workspace?.revision;
+    const fromProp = validRevision(rawProp) ? rawProp : undefined;
+    if (fromGetter !== undefined && fromProp !== undefined) return Math.max(fromGetter, fromProp);
+    return fromGetter ?? fromProp;
+  };
+  const currentRevision = readLiveRevision();
   const currentRevisionRef = React.useRef<number | undefined>(undefined);
   currentRevisionRef.current = currentRevision;
   const expectedRevisionRef = React.useRef<number | undefined>(undefined);
   const lastSeenRevisionRef = React.useRef<number | undefined>(undefined);
+  const baseWorkspaceNameRef = React.useRef<string | undefined>(state?.settings?.workspaceName);
+  const liveWorkspaceNameRef = React.useRef<string | undefined>(state?.settings?.workspaceName);
+  liveWorkspaceNameRef.current = state?.settings?.workspaceName;
   const [draft, setDraft] = React.useState<{ scope: string; values: TextValues } | null>(null);
   const dirty = React.useRef<Partial<Record<TextKey, boolean>>>({}), working = React.useRef(false);
   const hasDirtyText = () => Object.values(dirty.current).some(Boolean);
@@ -76,12 +91,16 @@ export function SettingsPage() {
     dirty.current = {}; working.current = false;
     expectedRevisionRef.current = undefined;
     lastSeenRevisionRef.current = undefined;
+    baseWorkspaceNameRef.current = state?.settings?.workspaceName;
     setError('');
     setNameError('');
     setDraft(state?.settings ? { scope, values: { workspaceName: state.settings.workspaceName } } : null);
   }, [scope]);
   React.useEffect(() => {
     if (!state?.settings) return;
+    if (!dirty.current.workspaceName) {
+      baseWorkspaceNameRef.current = state.settings.workspaceName;
+    }
     // 严格区分 clean sync 与 dirty pin：
     // - clean（无脏文本编辑且无进行中写入）时，随外部 currentRevision 变化（含 undefined）同步更新，避免永久 409 死循环；
     // - dirty 或保存中锁定打开/编辑时刻版本，不被后台推送覆盖。
@@ -105,9 +124,13 @@ export function SettingsPage() {
   const settingsLocked = busy || member;
   const edit = (key: TextKey, value: string) => {
     if (!values) return;
-    if (expectedRevisionRef.current === undefined && currentRevision !== undefined) {
-      expectedRevisionRef.current = currentRevision;
-      lastSeenRevisionRef.current = currentRevision;
+    if (key === 'workspaceName' && !dirty.current.workspaceName) {
+      baseWorkspaceNameRef.current = settings?.workspaceName;
+    }
+    const liveRev = readLiveRevision();
+    if (expectedRevisionRef.current === undefined && liveRev !== undefined) {
+      expectedRevisionRef.current = liveRev;
+      lastSeenRevisionRef.current = liveRev;
     }
     dirty.current[key] = true; setDraft({ scope, values: { ...values, [key]: value } });
     if (key === 'workspaceName' && nameError) setNameError(validateWorkspaceName(value));
@@ -158,11 +181,18 @@ export function SettingsPage() {
       return true;
     } catch (failure) {
       if (activeScope.current === current) {
+        const refreshed = readLiveRevision() ?? currentRevisionRef.current;
         // clean 态即时操作（notify / saveCurrency）失败时同步最新已知版本，避免飞行期间后台推进导致的 409 死锁；
-        // dirty 态草稿失败仍保留原 expectedRevision 供用户核对/重试。
+        // dirty 态若触发 409 但后台并未修改公司名称（仅其他业务切片推进），同步刷新锁版本允许一键重试；若公司名称已被他人修改则保持旧锁防静默覆盖。
         if (!hasDirtyText()) {
-          expectedRevisionRef.current = currentRevisionRef.current;
-          lastSeenRevisionRef.current = currentRevisionRef.current;
+          expectedRevisionRef.current = refreshed;
+          lastSeenRevisionRef.current = refreshed;
+        } else if (isRevisionConflictError(failure)) {
+          const latestWorkspaceName = workspaceRef.current.state?.settings?.workspaceName ?? liveWorkspaceNameRef.current;
+          if (refreshed !== undefined && latestWorkspaceName === baseWorkspaceNameRef.current) {
+            expectedRevisionRef.current = refreshed;
+            lastSeenRevisionRef.current = refreshed;
+          }
         }
         const message = failure instanceof Error ? failure.message : '设置保存失败'; setError(message); toast(message, 'bad');
       }
@@ -341,7 +371,7 @@ export function SettingsPage() {
   return (
     <MistPage>
       <PageHeader title={uiText("公司管理")} />
-      {displayError && <FailureNotice title="设置未完成" detail={displayError} retry={() => { setError(''); if (!hasDirtyText() && !working.current) { expectedRevisionRef.current = currentRevisionRef.current; lastSeenRevisionRef.current = currentRevisionRef.current; } void workspace.refresh(); }} retryLabel="重新读取" />}
+      {displayError && <FailureNotice title="设置未完成" detail={displayError} retry={() => { setError(''); if (!working.current && (!hasDirtyText() || liveWorkspaceNameRef.current === baseWorkspaceNameRef.current)) { const refreshed = readLiveRevision() ?? currentRevisionRef.current; expectedRevisionRef.current = refreshed; lastSeenRevisionRef.current = refreshed; } void workspace.refresh(); }} retryLabel="重新读取" />}
       {!sec ? <Banner variant="status" tone="neutral" title={uiText("当前账号没有公司管理权限")} /> : <PageNavigationGuardContext.Provider value={registerSectionGuard}><div className="mist-wizard">
         <VerticalSteps mode="page" ariaLabel="设置分区" current={sec} onSelect={id => selectSection(id as CompanySection)} steps={steps} />
         <div className="mist-col" style={{ minWidth: 0 }}>

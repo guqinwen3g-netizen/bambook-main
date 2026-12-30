@@ -17,6 +17,7 @@ const SAMPLE_UNIT_VALUES = [...new Set([...SAMPLE_MEASURED_UNITS, ...SAMPLE_COUN
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { emptyOption, field, number, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
+import { isRevisionConflictError } from './useRevisionLock';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen } from './pageKit';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import type { MistCommand } from '../../../../../server/src/shared/mistWorkspace';
@@ -50,7 +51,7 @@ function useTablePagination(rowCount: number, pageFilterKey: string) {
 
 export function SampleRequests() {
   useInterfaceLanguage();
-  const { state, loading, run, saving, pending, pendingCreate, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor();
+  const { state, loading, run, saving, pending, pendingCreate, workspace, getLiveRevision } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor();
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [query, setQuery] = React.useState(''), [filter, setFilter] = React.useState<Filter>('open'), [drawer, setDrawer] = React.useState(!!route.id);
   const [sort, setSort] = React.useState<DataTableSort | null>(null);
@@ -71,7 +72,10 @@ export function SampleRequests() {
   const lastReceiptRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const computeLiveRevision = () => {
-    const fromWorkspace = workspaceRevisionRef.current;
+    const liveGetter = validRevision(getLiveRevision?.());
+    const fromWorkspace = workspaceRevisionRef.current !== undefined && liveGetter !== undefined
+      ? Math.max(workspaceRevisionRef.current, liveGetter)
+      : (liveGetter ?? workspaceRevisionRef.current);
     const fromReceipt = lastReceiptRevisionRef.current;
     const candidate = fromWorkspace !== undefined && fromReceipt !== undefined ? Math.max(fromWorkspace, fromReceipt) : (fromReceipt ?? fromWorkspace);
     const consumed = consumedRevisionRef.current;
@@ -91,7 +95,7 @@ export function SampleRequests() {
     }
   };
   const captureRun = () => {
-    const initialRevision = computeLiveRevision();
+    let baseRevision = computeLiveRevision();
     let selfUploadedCount = 0;
     const capturedEpoch = scopeEpochRef.current;
     const capturedScope = activeScopeRef.current;
@@ -102,13 +106,25 @@ export function SampleRequests() {
     };
     const exec = async (command: MistCommand) => {
       if (!isCurrent()) throw new Error('页面上下文已变更，请重新打开操作');
-      const live = workspaceRevisionRef.current;
-      const usedRevision = initialRevision !== undefined && selfUploadedCount > 0 && live === initialRevision + selfUploadedCount
-        ? live
-        : initialRevision;
-      const result = await (usedRevision !== undefined ? run(command, { expectedRevision: usedRevision }) : run(command));
-      if (isCurrent()) noteReceiptRevision(result, usedRevision);
-      return result;
+      const live = computeLiveRevision() ?? validRevision(getLiveRevision?.()) ?? workspaceRevisionRef.current;
+      if (baseRevision !== undefined && selfUploadedCount > 0 && live === baseRevision + selfUploadedCount) {
+        baseRevision = live;
+        selfUploadedCount = 0;
+      }
+      const usedRevision = baseRevision;
+      try {
+        const result = await (usedRevision !== undefined ? run(command, { expectedRevision: usedRevision }) : run(command));
+        if (isCurrent()) noteReceiptRevision(result, usedRevision);
+        return result;
+      } catch (err) {
+        if (isCurrent() && isRevisionConflictError(err)) {
+          consumedRevisionRef.current = undefined;
+          selfUploadedCount = 0;
+          const refreshed = computeLiveRevision();
+          if (refreshed !== undefined) baseRevision = refreshed;
+        }
+        throw err;
+      }
     };
     return Object.assign(exec, { isCurrent, noteSelfUpload });
   };

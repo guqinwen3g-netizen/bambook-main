@@ -550,6 +550,9 @@ function bound(root: MistState, snapshot: GeneratedDocSnapshot, ctx: MistContext
 const event = (root: MistState, ctx: MistContext, entityType: string, entityId: string, text: string, fileIds: string[] = []) => root.events.unshift({ id: ctx.id(), entityType, entityId, actor: ctx.actorName, at: ctx.now, text, fileIds });
 
 export function applyDocumentGeneration(root: MistState, command: DocumentGenerationCommand, ctx: MistContext): { id: string; fileId?: string; documentId?: string } {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) {
+    throw new MistCommandError('VALIDATION', '请求参数格式无效');
+  }
   if (command.type === 'fulfillment.documents.generate') {
     const { snapshot, externalRef } = prepareShipmentDocumentSnapshot(root, command.payload, ctx), p = command.payload;
     const s = root.fulfillment.shipments.find(x => x.id === p.shipmentId)!, order = PER_ORDER_TYPES.includes(p.type) ? root.orders.find(o => o.id === p.orderId) : undefined;

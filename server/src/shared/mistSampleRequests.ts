@@ -165,6 +165,9 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       if (r.state !== 'sent') fail('样品寄出后才能开具样品费', 'PRECONDITION');
       if (!r.fee || !(r.fee.amount > 0)) fail('该申请不收样品费或样品费金额无效', 'PRECONDITION');
       if (r.fee!.invoiceId && root.invoices.some(i => i.id === r.fee!.invoiceId && !i.voidedAt)) fail('样品费已开票', 'CONFLICT');
+      if (customerArchived(root, r.customerId)) fail('客户已停用，不能开具样品费发票', 'PRECONDITION');
+      const held = relationHoldReason(root, { customerId: r.customerId });
+      if (held) fail(held, 'PRECONDITION');
       const number = text(p.number, '发票编号', true, 60), due = day(p.due, '到期日');
       const issuedAt = platformBusinessDate(c.now);
       if (due < issuedAt) fail('到期日不能早于开票日期');

@@ -239,6 +239,9 @@ export function normalizeTeamScopeInput(state: MistState, input: unknown, teams:
 export function teamScopeSummary(scope: Pick<MistTeamScope, 'conditions' | 'picks' | 'exclusions'>) { return `条件 ${scope.conditions.length} 条、手选 ${scope.picks.length} 笔、排除 ${scope.exclusions.length} 笔`; }
 
 export function applyTeamScopeCommand(state: MistState, command: TeamScopeCommand, context: MistContext & { teams?: TeamScopeTeam[] }) {
+  if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) {
+    throw new MistCommandError('VALIDATION', '请求参数格式无效');
+  }
   if (command.type !== 'teamScope.save') fail('未知的小组范围命令', 'INVALID_COMMAND');
   const { team, scope, note } = normalizeTeamScopeInput(state, command.payload, context.teams);
   for (const c of scope.conditions) c.id = context.id();

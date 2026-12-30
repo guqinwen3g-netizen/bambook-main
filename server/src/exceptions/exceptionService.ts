@@ -444,9 +444,25 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
   // ══════════════════════════════════════════════════════════════════
   // createExceptionRequest — 创建受控例外申请（scope 由 route 层守卫）
   // ══════════════════════════════════════════════════════════════════
+  function clampExceptionLimit(raw: unknown): number {
+    return typeof raw === 'number' && Number.isFinite(raw)
+      ? Math.min(Math.max(Math.trunc(raw), 1), 500)
+      : 100;
+  }
+
   async function createExceptionRequest(
     input: CreateExceptionRequestInput,
   ): Promise<ExceptionResult<{ exception: any; approvalRequestId: string }>> {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      return fail('INVALID_INPUT', '请求参数格式无效', 400);
+    }
+    if (
+      input.bypassedApprovalIds !== undefined &&
+      input.bypassedApprovalIds !== null &&
+      (!Array.isArray(input.bypassedApprovalIds) || input.bypassedApprovalIds.length > 50)
+    ) {
+      return fail('INVALID_INPUT', 'bypassedApprovalIds 须为不超过 50 项的审批单 ID 数组', 400);
+    }
     const {
       exceptionCategory, subCategory, exceptionReason, customerCommitment, riskMitigationPlan,
       targetType, targetId, action, validUntil, maxUses, responsibleOwnerId,
@@ -745,42 +761,43 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     limit?: number;
     companyId?: string | null;
   }): Promise<ExceptionResult<{ items: any[] }>> {
-    const companyId = filter.companyId !== undefined ? filter.companyId : currentCompanyId();
+    const safeFilter = filter && typeof filter === 'object' && !Array.isArray(filter) ? filter : {};
+    const companyId = safeFilter.companyId !== undefined ? safeFilter.companyId : currentCompanyId();
     const memberSet = await loadCompanyMemberSet(prisma, companyId);
     const where: any = { deletedAt: null };
-    if (filter.exceptionCategory) where.exceptionCategory = filter.exceptionCategory;
+    if (safeFilter.exceptionCategory) where.exceptionCategory = safeFilter.exceptionCategory;
     if (companyId && memberSet !== null) {
-      if (filter.requesterId) {
-        if (!memberSet.has(filter.requesterId)) return { ok: true, data: { items: [] } };
-        where.requesterId = filter.requesterId;
+      if (safeFilter.requesterId) {
+        if (!memberSet.has(safeFilter.requesterId)) return { ok: true, data: { items: [] } };
+        where.requesterId = safeFilter.requesterId;
       } else {
         where.requesterId = { in: [...memberSet] };
       }
-    } else if (filter.requesterId) {
-      where.requesterId = filter.requesterId;
+    } else if (safeFilter.requesterId) {
+      where.requesterId = safeFilter.requesterId;
     }
     // Select by the projected state before applying the list limit. Otherwise
     // undecided Pending rows can crowd out legitimately approved results.
-    if (filter.status) {
-      const approvalStatus = filter.status === EXCEPTION_STATUS.REVIEWER_APPROVED || filter.status === EXCEPTION_STATUS.BOSS_FINAL_BYPASS ? 'approved'
-        : filter.status === EXCEPTION_STATUS.REVIEWER_REJECTED ? 'rejected' : filter.status === EXCEPTION_STATUS.CANCELLED ? 'cancelled' : undefined;
-      if (filter.status === EXCEPTION_STATUS.PENDING) {
+    if (safeFilter.status) {
+      const approvalStatus = safeFilter.status === EXCEPTION_STATUS.REVIEWER_APPROVED || safeFilter.status === EXCEPTION_STATUS.BOSS_FINAL_BYPASS ? 'approved'
+        : safeFilter.status === EXCEPTION_STATUS.REVIEWER_REJECTED ? 'rejected' : safeFilter.status === EXCEPTION_STATUS.CANCELLED ? 'cancelled' : undefined;
+      if (safeFilter.status === EXCEPTION_STATUS.PENDING) {
         const decided = await prisma.approvalRequest.findMany({ where: { actionType: DR013_ACTION_TYPE, status: { in: ['approved', 'rejected', 'cancelled'] } }, select: { id: true }, take: 5000 });
         where.AND = [{ status: EXCEPTION_STATUS.PENDING }, { OR: [{ approvalRequestId: null }, { approvalRequestId: { notIn: decided.map(row => row.id) } }] }];
       } else if (approvalStatus) {
         const approvals = await prisma.approvalRequest.findMany({
-          where: { actionType: DR013_ACTION_TYPE, status: approvalStatus, ...(approvalStatus === 'approved' ? { bossFinalBypassBy: filter.status === EXCEPTION_STATUS.BOSS_FINAL_BYPASS ? { not: null } : null } : {}) }, select: { id: true }, take: 5000,
+          where: { actionType: DR013_ACTION_TYPE, status: approvalStatus, ...(approvalStatus === 'approved' ? { bossFinalBypassBy: safeFilter.status === EXCEPTION_STATUS.BOSS_FINAL_BYPASS ? { not: null } : null } : {}) }, select: { id: true }, take: 5000,
         });
-        where.OR = [{ status: filter.status }, { status: EXCEPTION_STATUS.PENDING, approvalRequestId: { in: approvals.map(row => row.id) } }];
-      } else where.status = filter.status;
+        where.OR = [{ status: safeFilter.status }, { status: EXCEPTION_STATUS.PENDING, approvalRequestId: { in: approvals.map(row => row.id) } }];
+      } else where.status = safeFilter.status;
     }
-    const rawRows = await prisma.dr013ExceptionRequest.findMany({ where, orderBy: { createdAt: 'desc' }, take: Math.min(filter.limit ?? 100, 500) });
+    const rawRows = await prisma.dr013ExceptionRequest.findMany({ where, orderBy: { createdAt: 'desc' }, take: clampExceptionLimit(safeFilter.limit) });
     const rows: any[] = [];
     for (const row of rawRows) {
       if (await belongsToCompany(prisma, row, companyId, memberSet)) rows.push(row);
     }
     const items = await Promise.all(rows.map(async row => toExceptionView(await projectReadonly(row))));
-    return { ok: true, data: { items: filter.status ? items.filter(row => row.status === filter.status) : items } };
+    return { ok: true, data: { items: safeFilter.status ? items.filter(row => row.status === safeFilter.status) : items } };
   }
 
   // ══════════════════════════════════════════════════════════════════
@@ -793,25 +810,26 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     limit?: number;
     companyId?: string | null;
   }): Promise<ExceptionResult<{ items: any[] }>> {
-    const companyId = filter.companyId !== undefined ? filter.companyId : currentCompanyId();
+    const safeFilter = filter && typeof filter === 'object' && !Array.isArray(filter) ? filter : {};
+    const companyId = safeFilter.companyId !== undefined ? safeFilter.companyId : currentCompanyId();
     const memberSet = await loadCompanyMemberSet(prisma, companyId);
     const where: any = { deletedAt: null };
-    if (filter.status) where.status = filter.status;
-    if (filter.exceptionCategory) where.exceptionCategory = filter.exceptionCategory;
+    if (safeFilter.status) where.status = safeFilter.status;
+    if (safeFilter.exceptionCategory) where.exceptionCategory = safeFilter.exceptionCategory;
     if (companyId && memberSet !== null) {
-      if (filter.requesterId) {
-        if (!memberSet.has(filter.requesterId)) return { ok: true, data: { items: [] } };
-        where.requesterId = filter.requesterId;
+      if (safeFilter.requesterId) {
+        if (!memberSet.has(safeFilter.requesterId)) return { ok: true, data: { items: [] } };
+        where.requesterId = safeFilter.requesterId;
       } else {
         where.requesterId = { in: [...memberSet] };
       }
-    } else if (filter.requesterId) {
-      where.requesterId = filter.requesterId;
+    } else if (safeFilter.requesterId) {
+      where.requesterId = safeFilter.requesterId;
     }
     const rows = await prisma.dr013ExceptionRequest.findMany({
       where,
       orderBy: { createdAt: 'desc' },
-      take: Math.min(filter.limit ?? 100, 500),
+      take: clampExceptionLimit(safeFilter.limit),
     });
     const reconciled = [] as any[];
     for (const row of rows) {

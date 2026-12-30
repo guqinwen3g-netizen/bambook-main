@@ -55,7 +55,7 @@ function makeFake(rowover: Record<string, unknown> = {}, opts: { actorExists?: b
     contact: {
       findFirst: vi.fn(async () => txSeen),
       update: vi.fn(async ({ data }: any) => ({ ...txSeen, ...data })),
-      updateMany: vi.fn(async () => ({ count: 0 })),
+      updateMany: vi.fn(async ({ where }: any) => ({ count: typeof where?.id === 'string' ? 1 : (opts.demotedPeers?.length ?? 0) })),
       // 设主联系人时被"顶掉"的那几位（⑥ 用 opts.demotedPeers 喂）
       findMany: vi.fn(async () => (opts.demotedPeers ?? []).map((id) => ({ id }))),
     },

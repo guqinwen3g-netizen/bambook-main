@@ -245,33 +245,43 @@ export function createDataDictionaryService(prisma: PrismaClient) {
     return snaps;
   }
 
+  function dictError(message: string, code: string, statusCode: number): Error {
+    const err = new Error(message) as Error & { code: string; statusCode: number };
+    err.code = code;
+    err.statusCode = statusCode;
+    return err;
+  }
+
   /**
    * Upsert 字典（幂等，用于 seed 或 OPS Panel 更新）
    *   · version 自增 + 写入 DataDictionaryHistory diff
    *   · 系统字典（isSystem=true）仅允许改 entries 的 label/color/order，不允许删 key（fail closed）
    */
   async function upsert(input: UpsertDictInput, db?: DbLike): Promise<{ dict: DictSnapshot; versionChanged: boolean; historyId?: string | null }> {
-    if (!input.code) throw new Error('DataDictionary.upsert: code 必填');
-    if (!input.name) throw new Error('DataDictionary.upsert: name 必填');
-    if (!Array.isArray(input.entries)) throw new Error('DataDictionary.upsert: entries 必须是数组');
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw dictError('DataDictionary.upsert: 请求参数格式无效', 'INVALID_INPUT', 400);
+    }
+    if (typeof input.code !== 'string' || !input.code.trim()) throw dictError('DataDictionary.upsert: code 必填', 'INVALID_INPUT', 400);
+    if (typeof input.name !== 'string' || !input.name.trim()) throw dictError('DataDictionary.upsert: name 必填', 'INVALID_INPUT', 400);
+    if (!Array.isArray(input.entries)) throw dictError('DataDictionary.upsert: entries 必须是数组', 'INVALID_INPUT', 400);
+    if (input.entries.length > 1000) throw dictError('DataDictionary.upsert: entries 不能超过 1000 项', 'INVALID_INPUT', 400);
     const d = pickDb(db);
     const scope = input.scope || 'global';
     const id = `DICT_${scope}_${input.code}`;
+    const seenKeys = new Set<string>();
     const entriesSorted = [...input.entries]
       .map((e, i) => {
         if (!e || typeof e !== 'object' || Array.isArray(e)) {
-          const badErr = new Error(`DataDictionary.upsert: entries[${i}] 必须是有效对象`) as Error & { code?: string; statusCode?: number };
-          badErr.code = 'INVALID_INPUT';
-          badErr.statusCode = 400;
-          throw badErr;
+          throw dictError(`DataDictionary.upsert: entries[${i}] 必须是有效对象`, 'INVALID_INPUT', 400);
         }
         const rawKey = typeof (e as any).key === 'string' ? (e as any).key.trim() : '';
         if (!rawKey) {
-          const keyErr = new Error(`DataDictionary.upsert: entries[${i}].key 必填`) as Error & { code?: string; statusCode?: number };
-          keyErr.code = 'INVALID_INPUT';
-          keyErr.statusCode = 400;
-          throw keyErr;
+          throw dictError(`DataDictionary.upsert: entries[${i}].key 必填`, 'INVALID_INPUT', 400);
         }
+        if (seenKeys.has(rawKey)) {
+          throw dictError(`DataDictionary.upsert: entries 中存在重复 key="${rawKey}"`, 'INVALID_INPUT', 400);
+        }
+        seenKeys.add(rawKey);
         const rawOrder = (e as any).order;
         const safeOrder = typeof rawOrder === 'number' && Number.isFinite(rawOrder) ? rawOrder : i;
         return {
@@ -288,10 +298,7 @@ export function createDataDictionaryService(prisma: PrismaClient) {
     if (!existing) {
       const crossScope = await d.dataDictionary.findFirst?.({ where: { code: input.code } });
       if (crossScope && crossScope.scope && crossScope.scope !== scope) {
-        const conflictErr = new Error(`DataDictionary[${input.code}] 已存在于 scope=${crossScope.scope}，全局唯一编码不可跨 scope 重复创建`) as Error & { code?: string; statusCode?: number };
-        conflictErr.code = 'CONFLICT';
-        conflictErr.statusCode = 409;
-        throw conflictErr;
+        throw dictError(`DataDictionary[${input.code}] 已存在于 scope=${crossScope.scope}，全局唯一编码不可跨 scope 重复创建`, 'CONFLICT', 409);
       }
     }
 
@@ -303,37 +310,53 @@ export function createDataDictionaryService(prisma: PrismaClient) {
     const isSystem = (existing?.isSystem) || (input.isSystem === true);
     const allowSystemKeyMutation = !!(input as any).allowSystemKeyMutation;
     if (isSystem && !allowSystemKeyMutation && deletedKeys.length > 0) {
-      throw new Error(`DataDictionary[${input.code}] 是系统字典，不允许删除 keys=${deletedKeys.join(',')}（老数据有引用风险）。如需强制请传 allowSystemKeyMutation=true`);
+      throw dictError(`DataDictionary[${input.code}] 是系统字典，不允许删除 keys=${deletedKeys.join(',')}（老数据有引用风险）。如需强制请传 allowSystemKeyMutation=true`, 'CONFLICT', 409);
     }
 
     const newVersion = (existing?.version ?? 0) + 1;
     const targetId = existing?.id ?? id;
-    const row = await d.dataDictionary.upsert({
-      where: { id: targetId },
-      create: {
-        id: targetId,
-        code: input.code,
-        name: input.name,
-        category: input.category,
-        scope,
-        isSystem: input.isSystem ?? false,
-        version: 1,
-        entries: entriesSorted as any,
-        labels: input.labels ?? null,
-        description: input.description ?? null,
-        updatedAt: BigInt(Date.now()),
-      },
-      update: {
-        name: input.name,
-        category: input.category,
-        isSystem: input.isSystem ?? existing?.isSystem ?? false,
-        version: newVersion,
-        entries: entriesSorted as any,
-        labels: input.labels !== undefined ? input.labels : undefined,
-        description: input.description !== undefined ? input.description : undefined,
-        updatedAt: BigInt(Date.now()),
-      },
-    });
+    const updatedAtTs = BigInt(Date.now());
+    const updateData = {
+      name: input.name,
+      category: input.category,
+      isSystem: input.isSystem ?? existing?.isSystem ?? false,
+      version: newVersion,
+      entries: entriesSorted as any,
+      labels: input.labels !== undefined ? input.labels : undefined,
+      description: input.description !== undefined ? input.description : undefined,
+      updatedAt: updatedAtTs,
+    };
+    let row: any;
+    if (existing && typeof (d.dataDictionary as any).updateMany === 'function') {
+      const casWhere: Record<string, unknown> = { id: targetId };
+      if (typeof existing.version === 'number') casWhere.version = existing.version;
+      const cas = await (d.dataDictionary as any).updateMany({
+        where: casWhere,
+        data: updateData,
+      });
+      if (cas.count === 0) {
+        throw dictError(`DataDictionary[${input.code}] 已被并发更新，请刷新后重试`, 'CONFLICT', 409);
+      }
+      row = (await d.dataDictionary.findUnique?.({ where: { id: targetId } })) ?? { ...existing, ...updateData };
+    } else {
+      row = await d.dataDictionary.upsert({
+        where: { id: targetId },
+        create: {
+          id: targetId,
+          code: input.code,
+          name: input.name,
+          category: input.category,
+          scope,
+          isSystem: input.isSystem ?? false,
+          version: 1,
+          entries: entriesSorted as any,
+          labels: input.labels ?? null,
+          description: input.description ?? null,
+          updatedAt: updatedAtTs,
+        },
+        update: updateData,
+      });
+    }
 
     const historyDb = pickDbHistory(db);
     let historyId: string | null = null;

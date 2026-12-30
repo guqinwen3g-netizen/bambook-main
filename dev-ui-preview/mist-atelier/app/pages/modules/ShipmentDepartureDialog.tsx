@@ -7,6 +7,7 @@ import { useOptionalMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { DraftFiles, localNow } from './fulfillmentKit';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { isRevisionConflictError } from './useRevisionLock';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -22,12 +23,21 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   const sourceWorkspace = React.useRef(workspace.workspace?.id);
   const liveWorkspaceIdRef = React.useRef(workspace.workspace?.id);
   liveWorkspaceIdRef.current = workspace.workspace?.id;
+  const workspaceRef = React.useRef(workspace);
+  workspaceRef.current = workspace;
+  const readLiveRevision = () => {
+    const ws = workspaceRef.current;
+    const fromGetter = validRevision(ws.getLiveRevision?.());
+    const fromProp = validRevision(ws.workspace?.revision);
+    if (fromGetter !== undefined && fromProp !== undefined) return Math.max(fromGetter, fromProp);
+    return fromGetter ?? fromProp;
+  };
   const sourceShipmentIdRef = React.useRef(shipment.id);
-  const openedRevisionRef = React.useRef<number | undefined>(validRevision(workspace.workspace?.revision));
+  const openedRevisionRef = React.useRef<number | undefined>(readLiveRevision());
   const selfUploadStepsRef = React.useRef(0);
   if (sourceShipmentIdRef.current !== shipment.id) {
     sourceShipmentIdRef.current = shipment.id;
-    openedRevisionRef.current = validRevision(workspace.workspace?.revision);
+    openedRevisionRef.current = readLiveRevision();
     selfUploadStepsRef.current = 0;
   }
   const current = workspace.state?.fulfillment.shipments.find(row => row.id === shipment.id);
@@ -74,10 +84,13 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
     }
     const boundWorkspaceId = sourceWorkspace.current;
     const baseRevision = validRevision(openedRevisionRef.current);
-    const liveRevision = validRevision(workspace.workspace?.revision);
-    const expectedRevision = baseRevision !== undefined && selfUploadStepsRef.current > 0 && liveRevision === baseRevision + selfUploadStepsRef.current
-      ? liveRevision
-      : baseRevision;
+    const liveRevision = readLiveRevision();
+    let expectedRevision = baseRevision;
+    if (baseRevision !== undefined && selfUploadStepsRef.current > 0 && liveRevision === baseRevision + selfUploadStepsRef.current) {
+      openedRevisionRef.current = liveRevision;
+      selfUploadStepsRef.current = 0;
+      expectedRevision = liveRevision;
+    }
     const command = { type: 'fulfillment.shipments.depart' as const, payload: { id: shipment.id, at: departureInstant, evidence: evidence.trim(), fileIds } };
     lock.current = true; setBusy(true); setFailure('');
     try {
@@ -87,7 +100,14 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
         onClose();
       }
     } catch (error) {
-      if (live.current && liveWorkspaceIdRef.current === boundWorkspaceId) setFailure(error instanceof Error ? error.message : (isDomestic ? '发货记录未保存' : '离港记录未保存'));
+      if (live.current && liveWorkspaceIdRef.current === boundWorkspaceId) {
+        if (isRevisionConflictError(error)) {
+          selfUploadStepsRef.current = 0;
+          const refreshed = readLiveRevision();
+          if (refreshed !== undefined) openedRevisionRef.current = refreshed;
+        }
+        setFailure(error instanceof Error ? error.message : (isDomestic ? '发货记录未保存' : '离港记录未保存'));
+      }
     }
     finally { lock.current = false; if (live.current) setBusy(false); }
   };

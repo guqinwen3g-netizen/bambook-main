@@ -168,12 +168,12 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
       return { id };
     }
     case 'crm.opportunity.save': {
-      const input = command.payload.input || ({} as CrmOpportunityInput), old = command.payload.id ? root.crm.opportunities.find(row => row.id === command.payload.id) || fail('商机不存在', 'NOT_FOUND') : undefined;
+      const rawInput = command.payload.input as unknown;
+      if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) fail('商机参数格式无效', 'VALIDATION');
+      const input = rawInput as CrmOpportunityInput, old = command.payload.id ? root.crm.opportunities.find(row => row.id === command.payload.id) || fail('商机不存在', 'NOT_FOUND') : undefined;
       const c = customer(root, input.customerId); if (old && old.customerId !== c.id) fail('商机不能改到其他客户');
-      if (!old) {
-        if (root.crm.opportunities.length >= MAX_CRM_OPPORTUNITIES) fail(`商机记录已达上限（${MAX_CRM_OPPORTUNITIES} 条），请联系管理员归档后再建`, 'LIMIT_EXCEEDED');
-        if ((root.market?.relations || []).some(r => r.customerId === c.id && r.status === 'archived')) fail('客户已停用，不能建立商机', 'PRECONDITION');
-      }
+      if (!old && root.crm.opportunities.length >= MAX_CRM_OPPORTUNITIES) fail(`商机记录已达上限（${MAX_CRM_OPPORTUNITIES} 条），请联系管理员归档后再建`, 'LIMIT_EXCEEDED');
+      if ((root.market?.relations || []).some(r => r.customerId === c.id && r.status === 'archived')) fail(old ? '客户已停用，请先恢复客户档案再编辑商机' : '客户已停用，不能建立商机', 'PRECONDITION');
       if (old && (old.stage === 'won' || old.stage === 'lost')) fail('已结束的商机不能修改', 'PRECONDITION');
       if (!['garment', 'fabric'].includes(input.domain)) fail('业务板块无效');
       const amount = text(input.amount, '预计金额', true, 20); if (!/^\d{1,12}(\.\d{1,2})?$/.test(amount)) fail('预计金额须为最多两位小数的非负数');
@@ -190,6 +190,9 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
       if (!CRM_STAGES.includes(stage)) fail('商机阶段无效');
       if (row.stage === 'won' || row.stage === 'lost') fail('商机已结束', 'PRECONDITION');
       if (row.stage === stage) return { id: row.id };
+      if (stage !== 'lost' && (root.market?.relations || []).some(r => r.customerId === row.customerId && r.status === 'archived')) {
+        fail('客户已停用，请先恢复客户档案再推进商机', 'PRECONDITION');
+      }
       if (stage === 'lost' && !note) fail('请填写流失原因');
       if (stage === 'won') {
         if (!row.orderIds.length) fail('请先关联实际订单，再标记为已下单', 'PRECONDITION');

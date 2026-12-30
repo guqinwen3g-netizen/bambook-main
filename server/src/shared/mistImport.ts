@@ -225,40 +225,43 @@ type Ctx = { members?: MistMemberDirectoryEntry[]; actorId?: string; can?: (perm
 type Market = { suppliers: Array<{ id: string; code: string; name: string }> };
 
 export const text = (row: MistImportRow, key: string) => String(row[key] ?? '').trim();
+function importFail(message: string): never {
+  throw new MistCommandError('VALIDATION', message);
+}
 function num(value: string, label: string, integer = false): number {
   if (!value) return 0;
   if (!/^(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(value)) {
-    throw new Error(`${label}须为${integer ? '非负整数' : '非负数字'}`);
+    importFail(`${label}须为${integer ? '非负整数' : '非负数字'}`);
   }
   const v = value.replace(/,/g, '');
-  if (integer && !/^\d+$/.test(v)) throw new Error(`${label}须为非负整数`);
+  if (integer && !/^\d+$/.test(v)) importFail(`${label}须为非负整数`);
   const n = Number(v);
   if (!Number.isFinite(n) || (integer && !Number.isSafeInteger(n))) {
-    throw new Error(`${label}须为${integer ? '非负整数' : '非负数字'}`);
+    importFail(`${label}须为${integer ? '非负整数' : '非负数字'}`);
   }
   return n;
 }
 export function mistImportDate(value: string, label: string): string {
   if (!value) return '';
   const v = value.replace(/[./]/g, '-').replace(/-(\d)(?=-|$)/g, '-0$1');
-  if (!isCalendarDay(v)) throw new Error(`${label}须为 YYYY-MM-DD`);
+  if (!isCalendarDay(v)) importFail(`${label}须为 YYYY-MM-DD`);
   return v;
 }
 function owner(ctx: Ctx, value: string): string {
-  if (!value) { if (!ctx.actorId) throw new Error('无法确定客户经理'); return ctx.actorId; }
+  if (!value) { if (!ctx.actorId) importFail('无法确定客户经理'); return ctx.actorId; }
   const members = ctx.members || [];
   const byId = members.find(m => m.id === value);
   if (byId) return byId.id;
   const named = members.filter(m => m.name === value);
   if (named.length === 1) return named[0].id;
-  if (named.length > 1) throw new Error(`客户经理“${value}”有重名成员，请改填账号`);
-  throw new Error(`客户经理“${value}”不是本公司成员`);
+  if (named.length > 1) importFail(`客户经理“${value}”有重名成员，请改填账号`);
+  importFail(`客户经理“${value}”不是本公司成员`);
 }
 const CATEGORY: Record<string, 'garment' | 'fabric' | 'trimming'> = { 成衣: 'garment', 服装: 'garment', garment: 'garment', 面料: 'fabric', fabric: 'fabric', 辅料: 'trimming', trimming: 'trimming', trim: 'trimming' };
 
 function contact(kind: 'customer' | 'supplier', row: MistImportRow): Omit<Command['payload'], 'parentId'> | null {
   const name = text(row, 'contactName'), email = text(row, 'contactEmail'), phone = text(row, 'contactPhone'), role = text(row, 'contactRole');
-  if (!name) { if (email || phone || role) throw new Error('填写了联系方式但缺少联系人姓名'); return null; }
+  if (!name) { if (email || phone || role) importFail('填写了联系方式但缺少联系人姓名'); return null; }
   return { kind, name, role, email, phone, primary: true };
 }
 
@@ -285,7 +288,7 @@ export function mistImportRowCommand(kind: MistImportKind, row: MistImportRow, c
   const categoryText = text(row, 'category');
   const lowerCategory = categoryText.toLowerCase();
   const category = hasOwn(CATEGORY, lowerCategory) ? CATEGORY[lowerCategory] : hasOwn(CATEGORY, categoryText) ? CATEGORY[categoryText] : undefined;
-  if (!category) throw new Error('类别须为 成衣 / 面料 / 辅料');
+  if (!category) importFail('类别须为 成衣 / 面料 / 辅料');
   const supplierText = text(row, 'supplier');
   let supplierId = '';
   if (supplierText) {
@@ -296,10 +299,10 @@ export function mistImportRowCommand(kind: MistImportKind, row: MistImportRow, c
     let hit = market.suppliers.find(s => s.code.toLowerCase() === lower);
     if (!hit) {
       const named = market.suppliers.filter(s => s.name === supplierText);
-      if (named.length > 1) throw new Error(`供应商“${supplierText}”有重名记录，请改填供应商编码`);
+      if (named.length > 1) importFail(`供应商“${supplierText}”有重名记录，请改填供应商编码`);
       hit = named[0];
     }
-    if (!hit) throw new Error(`供应商“${supplierText}”不存在，请先导入供应商`);
+    if (!hit) importFail(`供应商“${supplierText}”不存在，请先导入供应商`);
     supplierId = hit.id;
   }
   const cost = text(row, 'cost').replace(/,/g, '') || '0', refPrice = text(row, 'refPrice').replace(/,/g, '');
@@ -325,31 +328,40 @@ export function mistImportEach(kind: MistImportKind, rows: unknown, handle: (row
   if ((rows as unknown[]).length > MIST_IMPORT_MAX_ROWS) fail(`一次最多导入 ${MIST_IMPORT_MAX_ROWS} 行，请分批`);
   const problems: string[] = [];
   let imported = 0;
+  function rowFail(msg: string): never {
+    throw new MistCommandError('VALIDATION', msg);
+  }
   (rows as unknown[]).forEach((raw, index) => {
     const declared = raw && typeof raw === 'object' ? Number((raw as Record<string, unknown>).__row) : NaN;
     const line = Number.isInteger(declared) && declared > 1 ? declared : index + 2;
     try {
-      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('行格式无效');
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) rowFail('行格式无效');
       const row = Object.fromEntries(Object.entries(raw as Record<string, unknown>).map(([k, v]) => {
         if (v == null) return [k, ''] as const;
         if (typeof v === 'string') return [k, v] as const;
         if (typeof v === 'number') {
-          if (!Number.isFinite(v)) throw new Error(`列“${k}”值格式无效`);
+          if (!Number.isFinite(v)) return rowFail(`列“${k}”值格式无效`);
           return [k, String(v)] as const;
         }
         if (typeof v === 'boolean') return [k, String(v)] as const;
-        throw new Error(`列“${k}”值格式无效`);
+        return rowFail(`列“${k}”值格式无效`);
       }));
       const missing = MIST_IMPORT_FIELDS[kind].filter(f => f.required && !(kind==='supplier' && isServiceSupplier({type:text(row,'type')}) && ['capacity','capacityUnit','leadDays'].includes(f.key)) && !text(row, f.key)).map(f => f.label);
-      if (missing.length) throw new Error(missing.join('、') + '未填写');
+      if (missing.length) rowFail(missing.join('、') + '未填写');
       handle(row);
       imported++;
     } catch (error) {
-      if (error instanceof MistCommandError && (error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED' || error.code === 'LIMIT_EXCEEDED')) {
-        const msg = error.message.startsWith(`第 ${line} 行`) ? error.message : `第 ${line} 行：${error.message}`;
-        throw new MistCommandError(error.code, msg, error.status);
+      if (error instanceof MistCommandError) {
+        const detail = error.message;
+        const linePrefix = `第 ${line} 行`;
+        const formatted = detail.startsWith(linePrefix) ? detail : `${linePrefix}：${detail}`;
+        if (error.code === 'FORBIDDEN' || error.code === 'UNAUTHORIZED' || error.code === 'LIMIT_EXCEEDED') {
+          throw new MistCommandError(error.code, formatted, error.status);
+        }
+        problems.push(formatted);
+      } else {
+        problems.push(`第 ${line} 行：导入数据格式异常，请核对该行内容后重试`);
       }
-      problems.push(`第 ${line} 行：${error instanceof Error ? error.message : String(error)}`);
     }
   });
   if (problems.length) fail(`导入未执行，共 ${problems.length} 行不通过（行号按表格计，第 1 行为表头）：\n${problems.slice(0, 30).join('\n')}${problems.length > 30 ? `\n……另有 ${problems.length - 30} 行` : ''}`);
