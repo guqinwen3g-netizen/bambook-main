@@ -114,14 +114,40 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
 
 /** Exact optimistic-read basis. Return balances use the original loan, not comparison text or attachment metadata. */
 export function developmentReferenceReadKeys(state:MistState,command:DevelopmentReferenceCommand):string[][]{
- const p=command.payload,dev=state.devs.find(d=>d.id===p.devId),base=[['k:devs','i:'+p.devId,'k:closure']];
- const refKey=(id:string)=>['k:devs','i:'+p.devId,'k:sampleReferences','i:'+id];
- if(command.type==='development.reference.add'){const existing=dev?.sampleReferences?.find(r=>r.sampleId===command.payload.sampleId);return[...base,['k:devs','i:'+p.devId,'k:sampleReferences'],['k:fulfillment','k:samples','i:'+command.payload.sampleId],...(existing&&existing.snapshots.length>=100?[['k:fulfillment','k:sampleMovements']]:[]),...(command.payload.fileIds||[]).map(id=>['k:files','i:'+id])];}
+ const rawPayload=(command as {payload?:unknown}).payload;
+ if(!rawPayload||typeof rawPayload!=='object'||Array.isArray(rawPayload))return[['k:devs']];
+ const p=rawPayload as Record<string,unknown>;
+ const devId=typeof p.devId==='string'&&p.devId?p.devId:'';
+ if(!devId)return[['k:devs']];
+ const dev=state.devs.find(d=>d.id===devId),base=[['k:devs','i:'+devId,'k:closure']];
+ const refKey=(id:string)=>['k:devs','i:'+devId,'k:sampleReferences','i:'+id];
+ if(command.type==='development.reference.add'){
+  const sampleId=typeof p.sampleId==='string'&&p.sampleId?p.sampleId:'';
+  const existing=sampleId?dev?.sampleReferences?.find(r=>r.sampleId===sampleId):undefined;
+  const fids=Array.isArray(p.fileIds)?p.fileIds.filter((id):id is string=>typeof id==='string'&&Boolean(id)):[];
+  return[...base,['k:devs','i:'+devId,'k:sampleReferences'],...(sampleId?[['k:fulfillment','k:samples','i:'+sampleId]]:[['k:fulfillment','k:samples']]),...(existing&&existing.snapshots.length>=100?[['k:fulfillment','k:sampleMovements']]:[]),...fids.map(id=>['k:files','i:'+id])];
+ }
  if(command.type==='development.reference.remove'){
-  const id=command.payload.referenceId;return[...base,refKey(id),...developmentReferenceLoans(state,p.devId,id).flatMap(loan=>[['k:fulfillment','k:sampleMovements','i:'+loan.id],['k:fulfillment','k:samples','i:'+loan.sampleId,'k:available']])];
+  const id=typeof p.referenceId==='string'&&p.referenceId?p.referenceId:'';
+  if(!id)return[...base,['k:devs','i:'+devId,'k:sampleReferences']];
+  return[...base,refKey(id),...developmentReferenceLoans(state,devId,id).flatMap(loan=>[['k:fulfillment','k:sampleMovements','i:'+loan.id],['k:fulfillment','k:samples','i:'+loan.sampleId,'k:available']])];
  }
  if(command.type==='development.reference.dispatch'){
-  const task=state.versions.find(v=>v.id===command.payload.taskVersionId);return[...base,['k:versions','i:'+command.payload.taskVersionId],['k:market','k:relations'],...(task?[['k:market','k:suppliers','i:'+task.factoryId]]:[]),...command.payload.items.flatMap(item=>{const ref=dev?.sampleReferences?.find(r=>r.id===item.referenceId);return[refKey(item.referenceId),...(ref?[['k:fulfillment','k:samples','i:'+ref.sampleId]]:[])];})];
+  const taskVersionId=typeof p.taskVersionId==='string'&&p.taskVersionId?p.taskVersionId:'';
+  const task=taskVersionId?state.versions.find(v=>v.id===taskVersionId):undefined;
+  const items=Array.isArray(p.items)?p.items.filter((x):x is {referenceId:string}=>Boolean(x&&typeof x==='object'&&typeof (x as {referenceId?:unknown}).referenceId==='string'&&Boolean((x as {referenceId:string}).referenceId))):[];
+  return[
+   ...base,
+   ['k:devs','i:'+devId,'k:versionIds'],
+   ['k:devs','i:'+devId,'k:billing'],
+   ...(taskVersionId?[['k:versions','i:'+taskVersionId]]:[['k:versions']]),
+   ...(task?.roundId?[['k:rounds','i:'+task.roundId]]:[['k:rounds']]),
+   ['k:market','k:relations'],
+   ...(task?.factoryId?[['k:market','k:suppliers','i:'+task.factoryId]]:[]),
+   ['k:fulfillment','k:sampleMovements'],
+   ...items.flatMap(item=>{const ref=dev?.sampleReferences?.find(r=>r.id===item.referenceId);return[refKey(item.referenceId),...(ref?[['k:fulfillment','k:samples','i:'+ref.sampleId]]:[])];}),
+  ];
  }
- return[...base,...command.payload.items.flatMap(item=>{const loan=state.fulfillment.sampleMovements.find(m=>m.id===item.loanId);return[['k:fulfillment','k:sampleMovements','i:'+item.loanId],...(loan?['source','quantity','available','positions','unit'].map(field=>['k:fulfillment','k:samples','i:'+loan.sampleId,'k:'+field]):[])];})];
+ const items=Array.isArray(p.items)?p.items.filter((x):x is {loanId:string}=>Boolean(x&&typeof x==='object'&&typeof (x as {loanId?:unknown}).loanId==='string'&&Boolean((x as {loanId:string}).loanId))):[];
+ return[...base,...(items.length?items.flatMap(item=>{const loan=state.fulfillment.sampleMovements.find(m=>m.id===item.loanId);return[['k:fulfillment','k:sampleMovements','i:'+item.loanId],...(loan?['source','quantity','available','positions','unit'].map(field=>['k:fulfillment','k:samples','i:'+loan.sampleId,'k:'+field]):[])];}):[['k:fulfillment','k:sampleMovements'],['k:fulfillment','k:samples']])];
 }

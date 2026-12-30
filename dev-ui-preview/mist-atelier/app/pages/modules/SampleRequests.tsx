@@ -196,9 +196,18 @@ export function SampleRequests() {
   const saveSpec = (r?: MistSampleRequest): ModuleEditorSpec => {
     const runLocked = captureRun();
     const sampleUnits = SAMPLE_UNIT_VALUES.map(u => ({ value: u, label: uiUnit(u) }));
+    const manageable = workspace?.access?.manageableCustomerIds;
+    const allowedCustomerIds = manageable ? new Set<string>([
+      ...manageable,
+      ...(r?.customerId ? [r.customerId] : []),
+      ...(state?.orders || []).filter(o => (!o.governance || o.governance.status === 'approved') && o.customerId).map(o => o.customerId),
+      ...(state?.market?.quotations || []).filter(q => q.approval?.status === 'approved' && q.customerId).map(q => q.customerId),
+      ...(state?.crm?.opportunities || []).filter(op => op.customerId).map(op => op.customerId),
+    ]) : null;
     const customerOptions = activeCustomers(state, r?.customerId)
-      .filter(c => (r && c.id === r.customerId) || !state || !relationHoldReason(state, { customerId: c.id }))
+      .filter(c => (!allowedCustomerIds || allowedCustomerIds.has(c.id)) && ((r && c.id === r.customerId) || !state || !relationHoldReason(state, { customerId: c.id })))
       .map(c => ({ value: c.id, label: c.name, preserveLabel: true }));
+    const presetCustomerId = !r && route.customerId && customerOptions.some(o => o.value === route.customerId) ? route.customerId : '';
     const orderOptionsFor = (customerId: string) => {
       const eligible = (state?.orders || []).filter(o => {
         if (customerId && o.customerId !== customerId) return false;
@@ -227,12 +236,12 @@ export function SampleRequests() {
     return { title: r ? `修改索样 ${r.code}` : '新建索样申请', submitLabel: r ? '保存' : '提交',
     sections: [{ id: 'sample', label: '样品', fields: ['customerId', 'orderId', 'description', 'quantity', 'unit', 'neededBy'] }, { id: 'ship', label: '寄送与收费', fields: ['recipient', 'address', 'feeAmount', 'feeCurrency', 'note'] }],
     fields: [field('customerId', '客户', 'select', true, [emptyOption, ...customerOptions]),
-      { ...field('orderId', '关联订单', 'select', false, orderOptionsFor(r?.customerId || route.customerId || '')), optionsOf: v => orderOptionsFor(text(v, 'customerId')) },
+      { ...field('orderId', '关联订单', 'select', false, orderOptionsFor(r?.customerId || presetCustomerId)), optionsOf: v => orderOptionsFor(text(v, 'customerId')) },
       field('description', '样品要求', 'textarea'), { ...field('quantity', '数量', 'number'), min: 0.0001 }, field('unit', '单位', 'select', true, sampleUnits),
       field('recipient', '收件人'), field('address', '寄送地址', 'textarea'), field('neededBy', '需要日期', 'date'),
       { ...field('feeAmount', '样品费', 'number', false), min: 0 }, field('feeCurrency', '样品费币种', 'select', false, CURRENCIES.map(c => ({ value: c.value, label: c.label }))), field('note', '备注', 'textarea', false)],
     initialValues: r ? { customerId: r.customerId, orderId: r.orderId || '', description: r.description, quantity: r.quantity, unit: r.unit, recipient: r.recipient, address: r.address, neededBy: r.neededBy, feeAmount: r.fee?.amount ?? '', feeCurrency: r.fee?.currency || 'USD', note: r.note }
-      : { customerId: route.customerId || '', orderId: '', description: '', quantity: 1, unit: '份', recipient: '', address: '', neededBy: today(), feeAmount: '', feeCurrency: 'USD', note: '' },
+      : { customerId: presetCustomerId, orderId: '', description: '', quantity: 1, unit: '份', recipient: '', address: '', neededBy: today(), feeAmount: '', feeCurrency: 'USD', note: '' },
     derive: (key, value, values) => {
       if (key !== 'customerId') return {};
       const nextCid = String(value || '');

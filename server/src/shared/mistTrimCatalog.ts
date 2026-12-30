@@ -13,6 +13,11 @@ export function saveTrimProfile(root:MistState,ctx:MistContext,product:MarketPro
   if(!TRIMMING_CATEGORIES.some(c=>c.value===input.category))throw new MistCommandError('VALIDATION','请选择辅料分类');
   const result=validateTrimmingCategoryParameters(input.category,input.parameters);
   if(!result.ok)throw new MistCommandError('VALIDATION',result.message);
+  const canReadSuppliers=typeof ctx.can!=='function'||ctx.can('suppliers:read');
+  if(!canReadSuppliers&&result.value.supplierInformation)throw new MistCommandError('FORBIDDEN','没有供应信息维护权限',403);
+  const parameters=!canReadSuppliers&&input.category==='other'&&product.trimProfile?.category==='other'&&product.trimProfile.parameters?.supplierInformation
+    ?{...result.value,supplierInformation:product.trimProfile.parameters.supplierInformation}
+    :result.value;
   let manufacturerRelationId=product.trimProfile?.manufacturerRelationId;
   if(input.manufacturerRelationId!==undefined){
     if(!ctx.can?.('relations:read'))throw new MistCommandError('FORBIDDEN','没有生产厂家资料读取权限',403);
@@ -20,11 +25,11 @@ export function saveTrimProfile(root:MistState,ctx:MistContext,product:MarketPro
     else{
       const relation=root.market.relations.find(r=>r.id===input.manufacturerRelationId);
       const isSupplierRelation=Boolean(relation&&(relation.supplierId||relation.category==='Supplier'));
-      if(!relation||relation.status!=='active'||(isSupplierRelation&&typeof ctx.can==='function'&&!ctx.can('suppliers:read')))throw new MistCommandError('PRECONDITION','所选生产厂家资料不可用');
+      if(!relation||relation.status!=='active'||(isSupplierRelation&&!canReadSuppliers))throw new MistCommandError('PRECONDITION','所选生产厂家资料不可用');
       manufacturerRelationId=relation.id;
     }
   }
-  product.trimProfile={category:input.category,parameters:result.value,...(manufacturerRelationId?{manufacturerRelationId}:{})};
+  product.trimProfile={category:input.category,parameters,...(manufacturerRelationId?{manufacturerRelationId}:{})};
   product.updatedAt=ctx.now;
 }
 
@@ -46,18 +51,24 @@ export function trimQuoteTerms(root:MistState,input:TrimQuoteTerms,hasMinimum:bo
 export const sourcePriceLabel=(source:ProductSource)=>source.price+' '+source.currency+(source.quoteTerms?' / '+source.quoteTerms.unit:'');
 
 /** Keep referenced company-directory and supplier documents within the viewer's projection. */
-export function projectTrimCatalog(state:MistState,options?:{hideSupplierTerms?:boolean}):void{
+export function projectTrimCatalog(state:MistState,options?:{hideSupplierTerms?:boolean;hideSupplierIdentity?:boolean}):void{
   if(!state.market?.products?.some(p=>p.trimProfile||p.sources?.some(s=>s.quoteTerms)||p.priceHistory?.some(h=>h.previousTerms||h.newTerms)))return;
   const relations=new Set((state.market.relations||[]).map(r=>r.id)),suppliers=new Set((state.market.suppliers||[]).map(s=>s.id));
   const hideAllSupplierTerms=options?.hideSupplierTerms===true;
+  const hideSupplierIdentity=options?.hideSupplierIdentity===true;
   const products=state.market.products.map(product=>{
     const profile=product.trimProfile;
-    const hideMaker=profile?.manufacturerRelationId&&!relations.has(profile.manufacturerRelationId);
+    const hideMaker=Boolean(profile?.manufacturerRelationId&&!relations.has(profile.manufacturerRelationId));
+    const hideSupplierInfo=Boolean(hideSupplierIdentity&&profile?.parameters?.supplierInformation);
     const hideTerms=product.sources?.some(s=>s.quoteTerms&&(hideAllSupplierTerms||!suppliers.has(s.supplierId)));
     const hideHistory=product.priceHistory?.some(v=>(v.previousTerms||v.newTerms)&&(hideAllSupplierTerms||!suppliers.has(v.supplierId)));
-    if(!hideMaker&&!hideTerms&&!hideHistory)return product;
+    if(!hideMaker&&!hideSupplierInfo&&!hideTerms&&!hideHistory)return product;
     const p={...product};
-    if(hideMaker&&profile){p.trimProfile={...profile};delete p.trimProfile.manufacturerRelationId;}
+    if((hideMaker||hideSupplierInfo)&&profile){
+      p.trimProfile={...profile,...(hideSupplierInfo?{parameters:{...profile.parameters}}:{})};
+      if(hideMaker)delete p.trimProfile.manufacturerRelationId;
+      if(hideSupplierInfo)delete p.trimProfile.parameters.supplierInformation;
+    }
     if(hideTerms)p.sources=product.sources?.map(source=>{if(!hideAllSupplierTerms&&suppliers.has(source.supplierId))return source;const row={...source};delete row.quoteTerms;return row;});
     if(hideHistory)p.priceHistory=product.priceHistory?.map(h=>{if(!hideAllSupplierTerms&&suppliers.has(h.supplierId))return h;const row={...h};delete row.previousTerms;delete row.newTerms;return row;});
     return p;

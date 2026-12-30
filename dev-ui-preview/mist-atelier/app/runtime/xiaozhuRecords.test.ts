@@ -25,7 +25,7 @@ it('avoids catastrophic backtracking on repeated open brackets and stops bare UR
 it('Track C P1-5: indexes products, productions, stock, shippingPlans, payables, boms, sampleRequests, and opportunities', () => {
   const fullState: any = {
     ...state,
-    crm: { opportunities: [{ id: 'opp-1', code: 'OPP-2026-01', title: '欧洲秋冬女装商机' }] },
+    crm: { opportunities: [{ id: 'opp-1', customerId: 'c1', code: 'OPP-2026-01', title: '欧洲秋冬女装商机' }] },
     market: { ...state.market, products: [{ id: 'prd-1', sku: 'SKU-WOOL-450' }] },
     productions: [{ id: 'prod-1', code: 'PRD-2026-01' }],
     fulfillment: {
@@ -52,8 +52,8 @@ it('Track C P1-5: indexes products, productions, stock, shippingPlans, payables,
   expect(byText('PM-2026-01')).toEqual({ text: 'PM-2026-01', view: 'procurement', id: 'po-9' });
   expect(byText('BOM-2026-01')).toEqual({ text: 'BOM-2026-01', view: 'bom', id: 'bom-1' });
   expect(byText('SR-2026-01')).toEqual({ text: 'SR-2026-01', view: 'samples', id: 'sr-1', section: 'requests' });
-  expect(byText('OPP-2026-01')).toEqual({ text: 'OPP-2026-01', view: 'crm', id: 'opp-1' });
-  expect(byText('欧洲秋冬女装商机')).toEqual({ text: '欧洲秋冬女装商机', view: 'crm', id: 'opp-1' });
+  expect(byText('OPP-2026-01')).toEqual({ text: 'OPP-2026-01', view: 'crm', id: 'c1', section: 'opportunities' });
+  expect(byText('欧洲秋冬女装商机')).toEqual({ text: '欧洲秋冬女装商机', view: 'crm', id: 'c1', section: 'opportunities' });
 
   const linked = linkRecords('核对 SKU-WOOL-450、PRD-2026-01、LOT-2026-A1、SHP-PLAN-01、PR-2026-01、BOM-2026-01 和 SR-2026-01', idx);
   for (const token of ['SKU-WOOL-450', 'PRD-2026-01', 'LOT-2026-A1', 'SHP-PLAN-01', 'PR-2026-01', 'BOM-2026-01', 'SR-2026-01']) {

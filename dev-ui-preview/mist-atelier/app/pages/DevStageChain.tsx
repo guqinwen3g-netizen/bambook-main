@@ -6,6 +6,7 @@ import { Button, ChoiceCards, Field, FormGrid, Pill, Select, TextArea, TextInput
 import type { MistState, MistVersion } from '../../../../server/src/shared/mistWorkspace';
 import { DEV_STAGE_PROCESSES, defaultStageProcess, devStageChainText, devStageHandoverBlocker, devStagePendingHandovers, devStagePlanError, type DevStagePlan } from '../../../../server/src/shared/mistDevelopmentStages';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 export type DevSampleMode = 'parallel' | 'staged';
 type FactoryOption = { id: string; name: string; unavailable: boolean };
@@ -71,7 +72,7 @@ export const emptyStagePlan = (): DevStagePlan[] => [{ factoryId: '', process: '
 /** Version detail: the chain, each upstream handover, and the action to record the next one. */
 export function DevStageChainCard({ version, today, canWrite, busy, onHandover, onHandoverOpen, onHandoverClose }: { version: MistVersion; today: string; canWrite: boolean; busy: boolean; onHandover: (input: { stageIndex: number; quantity: number; unit: string; date: string; note: string }) => Promise<void>; onHandoverOpen?: () => void; onHandoverClose?: () => void }) {
   const stages = version.stages || [], pending = devStagePendingHandovers(version), next = pending[0];
-  const [form, setForm] = React.useState<{ quantity: string; unit: string; date: string; note: string } | null>(null), [error, setError] = React.useState(''), [saving, setSaving] = React.useState(false);
+  const [form, setForm] = React.useState<{ stageIndex: number; quantity: string; unit: string; date: string; note: string } | null>(null), [error, setError] = React.useState(''), [saving, setSaving] = React.useState(false);
   const onCloseRef = React.useRef(onHandoverClose);
   const mountedRef = React.useRef(true);
   const busyRef = React.useRef(false);
@@ -96,11 +97,31 @@ export function DevStageChainCard({ version, today, canWrite, busy, onHandover, 
     };
   }, []);
   React.useEffect(() => { setForm(null); setError(''); onCloseRef.current?.(); }, [version.id]);
+  const locked = busy || saving;
+  const dirty = Boolean(form && next !== undefined && form.stageIndex === next && (form.quantity.trim() || form.note.trim())) && !locked;
+  const unsaved = useUnsavedGuard({ dirty });
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  const unsavedRestoreRef = React.useRef(unsaved.restore);
+  unsavedReleaseRef.current = unsaved.release;
+  unsavedRestoreRef.current = unsaved.restore;
+  React.useEffect(() => {
+    if (form && !saving && (!canWrite || next === undefined || form.stageIndex !== next)) {
+      unsavedReleaseRef.current();
+      setForm(null);
+      setError('');
+      onCloseRef.current?.();
+    }
+  }, [canWrite, saving, form, next]);
   if (!stages.length) return null;
   const blocker = next === undefined ? null : devStageHandoverBlocker(version, next);
-  const locked = busy || saving;
+  const closeFormImmediate = () => {
+    unsavedReleaseRef.current();
+    onCloseRef.current?.();
+    setForm(null);
+    setError('');
+  };
   const save = async () => {
-    if (!form || next === undefined || busy || busyRef.current) return;
+    if (!canWrite || !form || next === undefined || busy || busyRef.current) return;
     const quantity = Number(form.quantity);
     if (!Number.isFinite(quantity) || !(quantity > 0) || !form.unit.trim() || !form.date || !form.note.trim()) {
       setError('请填写交接数量、单位、日期和依据');
@@ -112,6 +133,7 @@ export function DevStageChainCard({ version, today, canWrite, busy, onHandover, 
     busyRef.current = true;
     setSaving(true);
     setError('');
+    unsavedReleaseRef.current();
     try {
       await onHandover({ stageIndex: next, quantity, unit: form.unit.trim(), date: form.date, note: form.note.trim() });
       if (!isCurrent()) return;
@@ -119,6 +141,7 @@ export function DevStageChainCard({ version, today, canWrite, busy, onHandover, 
       setForm(null);
     } catch (cause) {
       if (!isCurrent()) return;
+      unsavedRestoreRef.current();
       setError(cause instanceof Error ? cause.message : '交接尚未保存');
     } finally {
       if (epochRef.current === capturedEpoch) {
@@ -132,16 +155,17 @@ export function DevStageChainCard({ version, today, canWrite, busy, onHandover, 
     <ol className="mist-list" style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12.5 }}>{stages.slice(0, -1).map((stage, index) => { const row = version.stageHandovers?.find(item => item.stageIndex === index); return <li key={`${stage.factoryId || stage.factory}-${stage.process}-${index}`} data-handover={index}>
       {stage.factory} → {stages[index + 1].factory}：{row ? <>{row.quantity} {uiText(row.unit)} · {row.date} · {row.note} <span className="mist-muted">（{row.actor}）</span></> : <Pill tone="warn">{uiText('待交接')}</Pill>}
     </li>; })}</ol>
-    {canWrite && next !== undefined && !form && <div className="mist-row" style={{ marginTop: 6 }}><Button size="sm" disabled={locked || !!blocker} title={uiText(blocker || undefined)} onClick={() => { onHandoverOpen?.(); setForm({ quantity: '', unit: version.task?.sampleUnit || '米', date: today, note: '' }); }}>{ui`登记 ${stages[next].factory} 交接`}</Button></div>}
-    {form && next !== undefined && <div className="mist-col" style={{ marginTop: 8 }}>
+    {canWrite && next !== undefined && !form && <div className="mist-row" style={{ marginTop: 6 }}><Button size="sm" disabled={locked || !!blocker} title={uiText(blocker || undefined)} onClick={() => { onHandoverOpen?.(); setForm({ stageIndex: next, quantity: '', unit: version.task?.sampleUnit || '米', date: today, note: '' }); }}>{ui`登记 ${stages[next].factory} 交接`}</Button></div>}
+    {form && next !== undefined && form.stageIndex === next && <div className="mist-col" style={{ marginTop: 8 }}>
       {error && <FailureNotice title={'交接尚未保存'} detail={error} />}
       <FormGrid>
-        <Field label={uiText('交接数量')} required><TextInput aria-label={uiText('交接数量')} type="number" min={0} step="0.01" value={form.quantity} onChange={event => setForm({ ...form, quantity: event.target.value })} /></Field>
-        <Field label={uiText('单位')} required><TextInput aria-label={uiText('交接单位')} value={form.unit} onChange={event => setForm({ ...form, unit: event.target.value })} /></Field>
-        <Field label={uiText('交接日期')} required><TextInput aria-label={uiText('交接日期')} type="date" value={form.date} onChange={event => setForm({ ...form, date: event.target.value })} /></Field>
-        <Field label={uiText('交接依据')} required full><TextArea aria-label={uiText('交接依据')} value={form.note} onChange={event => setForm({ ...form, note: event.target.value })} /></Field>
+        <Field label={uiText('交接数量')} required><TextInput aria-label={uiText('交接数量')} disabled={locked || !canWrite} type="number" min={0} step="0.01" value={form.quantity} onChange={event => setForm({ ...form, quantity: event.target.value })} /></Field>
+        <Field label={uiText('单位')} required><TextInput aria-label={uiText('交接单位')} disabled={locked || !canWrite} value={form.unit} onChange={event => setForm({ ...form, unit: event.target.value })} /></Field>
+        <Field label={uiText('交接日期')} required><TextInput aria-label={uiText('交接日期')} disabled={locked || !canWrite} type="date" value={form.date} onChange={event => setForm({ ...form, date: event.target.value })} /></Field>
+        <Field label={uiText('交接依据')} required full><TextArea aria-label={uiText('交接依据')} disabled={locked || !canWrite} value={form.note} onChange={event => setForm({ ...form, note: event.target.value })} /></Field>
       </FormGrid>
-      <div className="mist-row"><span className="mist-spacer" /><Button variant="quiet" disabled={locked} onClick={() => { onCloseRef.current?.(); setForm(null); setError(''); }}>{uiText('取消')}</Button><Button variant="primary" loading={locked} onClick={() => void save()}>{uiText('保存交接')}</Button></div>
+      <div className="mist-row"><span className="mist-spacer" /><Button variant="quiet" disabled={locked} onClick={closeFormImmediate}>{uiText('取消')}</Button><Button variant="primary" loading={locked} disabled={locked || !canWrite} onClick={() => void save()}>{uiText('保存交接')}</Button></div>
     </div>}
+    {unsaved.dialog}
   </section>;
 }

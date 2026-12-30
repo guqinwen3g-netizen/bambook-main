@@ -1411,9 +1411,20 @@ export const reservationOpen = (r: StockReservation) => isSampleLoanHold(r)?samp
 export const stockReservedQuantity = (stock: Pick<FulfillmentStock, 'reservations'>) => sum((stock.reservations || []).filter(r=>!isSampleLoanHold(r)).map(reservationOpen));
 /** Issue for an order line draws on that line's own reservations first, so reserved goods can still go to their purpose. */
 export function consumeReservations(stock: FulfillmentStock, quantity: number, line?: { orderId: string; lineId: string }) {
+    const initialFree = freeQuantity(stock);
     let left = quantity;
-    if (line) for (const r of stock.reservations || []) { if (left <= 0) break; if (r.shipmentId || isSampleLoanHold(r) || r.orderId !== line.orderId || r.lineId !== line.lineId) continue; const take = Math.min(left, reservationOpen(r)); if (take > 0) { r.issued = sum([r.issued || 0, take]); left = sum([left, -take]); } }
-    if (left > freeQuantity(stock)) fail(`可用量不足：已预留 ${stockReservedQuantity(stock)} ${stock.unit}`);
+    const plan: Array<{ r: StockReservation; nextIssued: number }> = [];
+    if (line) for (const r of stock.reservations || []) {
+        if (left <= 0) break;
+        if (r.shipmentId || isSampleLoanHold(r) || r.orderId !== line.orderId || r.lineId !== line.lineId) continue;
+        const take = Math.min(left, reservationOpen(r));
+        if (take > 0) {
+            plan.push({ r, nextIssued: sum([r.issued || 0, take]) });
+            left = sum([left, -take]);
+        }
+    }
+    if (left > initialFree) fail(`可用量不足：已预留 ${stockReservedQuantity(stock)} ${stock.unit}`);
+    for (const step of plan) step.r.issued = step.nextIssued;
 }
 export const freeQuantity = (stock: FulfillmentStock) => sum([stock.available, -stockReservedQuantity(stock)]);
 export function stockIssueRemaining(root: MistState, id: string) {
@@ -2515,7 +2526,10 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (t.kind === 'incoming' && t.incoming?.releasedAt) fail('来料已处置，请按新的收货或库存复检流程办理', 'PRECONDITION');
             if (t.domain !== p.domain)
                 fail('QC业务域不一致');
-            if (t.source.kind === 'orderLine') assertMistOrderOpen(root, t.source.orderId);
+            if (t.source.kind === 'orderLine') {
+                assertMistOrderOpen(root, t.source.orderId);
+                if (t.source.productionId) liveBranch(root, t.source.productionId);
+            }
             const sourceBlocker = fulfillmentQcSourceBlocker(root, t.source); if (sourceBlocker) fail(sourceBlocker);
             if (!ctx.actorId || t.assigneeId !== ctx.actorId)
                 fail('请先由当前QC认领任务');
@@ -2627,7 +2641,10 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const t = get(f.qcTasks, p.id, 'QC任务');
             if (t.kind !== 'sample' || t.source.kind !== 'orderLine' || t.state !== 'reported')
                 fail('当前样品尚不能由需求方确认');
-            if (t.source.kind === 'orderLine') assertMistOrderOpen(root, t.source.orderId);
+            if (t.source.kind === 'orderLine') {
+                assertMistOrderOpen(root, t.source.orderId);
+                if (t.source.productionId) liveBranch(root, t.source.productionId);
+            }
             if (t.sampleId) {
                 const sample = f.samples.find(item => item.id === t.sampleId);
                 if (sample?.role === 'shipping' && (sample.shippingQuantityBasis?.consumption || (sample.shipmentId && shipmentHasDeparted(f.shipments.find(row => row.id === sample.shipmentId)))))
@@ -2652,6 +2669,10 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const latest = get(f.qcReports, t.reportIds.at(-1) || '', '当前报告');
             if (latest.result === 'reject' || latest.scopeRevision !== scopeRevision(root, t)) fail('当前实物需要有效复验报告');
             const note = text(p.note, '恢复依据');
+            if (t.source.kind === 'orderLine') {
+                assertMistOrderOpen(root, t.source.orderId);
+                if (t.source.productionId) liveBranch(root, t.source.productionId);
+            }
             if(t.businessContinued)archiveQcBusiness(root,t,ctx,'continuation_changed');
             t.state = 'reported';
             t.businessContinued = { reportId: latest.id, actor: ctx.actorName,...(ctx.actorId?{actorId:ctx.actorId}:{}), at: ctx.now, note };
@@ -3369,8 +3390,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const stockName = p.destination === 'warehouse' && quantity > 0
                 ? (purchase.kind === 'processing' && !intermediate ? get(root.orderLines, purchase.lineId, '订单条目').name : purchase.description)
                 : '';
-            if (f.receipts.length >= 30000) fail('收货交付记录已达上限（最多 30000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
-            if (p.destination === 'warehouse' && quantity > 0) {
+            const isFinalFullReceipt = purchase.quantity > 0 && quantity > 0 && sum([purchase.received, quantity]) >= purchase.quantity;
+            if (!isFinalFullReceipt && f.receipts.length >= 30000) fail('收货交付记录已达上限（最多 30000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+            if (p.destination === 'warehouse' && quantity > 0 && !isFinalFullReceipt) {
                 assertStockMovementCapacity(root);
                 if (f.stock.length >= 20000) fail('库存批次台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
                 if (purchase.kind === 'material' && purchase.iqcRequired === true && f.qcTasks.length >= 20000) fail('质检任务台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
@@ -3450,7 +3472,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (quantity > freeQuantity(stock)) fail(`本次收货的未预留可用库存不足（可转拒收 ${Math.max(0, freeQuantity(stock))} ${stock.unit}，已预留 ${stockReservedQuantity(stock)} ${stock.unit}）`, 'PRECONDITION');
             const directBlocker = directFabricShipmentBlocker(root, purchase, quantity);
             if (directBlocker) fail(directBlocker, 'PRECONDITION');
-            assertStockMovementCapacity(root);
+            // 收货后转拒收属质量纠偏 / 退出可用库存路径，豁免库存流水容量上限以防死锁。
             const sourceLocation = removeAtPosition(stock, quantity, p.sourceLocation);
             if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, -quantity]);
             const id = ctx.id(), stockMovementId = ctx.id();
@@ -3584,6 +3606,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 }
                 if (p.kind === 'move' && !quantity) quantity = position.available;
                 if (p.kind === 'move' && position.location === location) fail('移入位置与原位置相同');
+                if (quantity > position.available) fail('所选位置的可用数量不足');
                 if (p.kind === 'issue') consumeReservations(stock, quantity, materialDelivery ? { orderId: materialDelivery.orderId, lineId: materialDelivery.lineId } : undefined);
                 sourceLocation = removeAtPosition(stock, quantity, position.location);
                 if (p.kind === 'move') addAtPosition(stock, quantity, location);

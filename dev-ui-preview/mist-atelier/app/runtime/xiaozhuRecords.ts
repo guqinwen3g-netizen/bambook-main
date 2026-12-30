@@ -9,7 +9,7 @@ export function recordIndex(state: MistState | null | undefined): RecordRef[] {
   for (const o of s.orders ?? []) add(o.code, 'orders/detail', o.id);
   for (const d of s.devs ?? []) add(d.code, 'development/detail', d.id);
   for (const c of s.customers ?? []) { add(c.code, 'crm', c.id); add(c.name, 'crm', c.id); }
-  for (const op of s.crm?.opportunities ?? []) { add(op.code, 'crm', op.id); add(op.title, 'crm', op.id); }
+  for (const op of s.crm?.opportunities ?? []) if (op.customerId) { add(op.code, 'crm', op.customerId, 'opportunities'); add(op.title, 'crm', op.customerId, 'opportunities'); }
   for (const pr of s.market?.products ?? []) add(pr.sku, 'products', pr.id);
   for (const pd of s.productions ?? []) add(pd.code, 'production-board', pd.id);
   for (const p of s.fulfillment?.purchases ?? []) add(p.code, 'procurement', p.id);

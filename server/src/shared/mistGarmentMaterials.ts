@@ -114,12 +114,19 @@ export function projectGarmentMaterials(state:MistState,options?:{hideSupplierOf
   const hideAllOffers=options?.hideSupplierOffers===true,hideSupplierIdentity=options?.hideSupplierIdentity===true;
   const project=(use:GarmentMaterialUse)=>{
     const maker=use.catalog.profile?.manufacturerRelationId;
-    const hideMaker=!!maker&&!visibleMakers.has(maker),hideOffer=!!use.offer&&(hideAllOffers||!visibleSuppliers.has(use.offer.supplierId)),hideSupplierCode=hideSupplierIdentity&&Boolean(use.catalog.supplierCode);
-    if(!hideMaker&&!hideOffer&&!hideSupplierCode)return use;
+    const hideMaker=!!maker&&!visibleMakers.has(maker);
+    const hideOffer=!!use.offer&&(hideAllOffers||!visibleSuppliers.has(use.offer.supplierId));
+    const hideSupplierCode=hideSupplierIdentity&&Boolean(use.catalog.supplierCode);
+    const hideSupplierInfo=hideSupplierIdentity&&Boolean(use.catalog.profile?.parameters?.supplierInformation);
+    if(!hideMaker&&!hideOffer&&!hideSupplierCode&&!hideSupplierInfo)return use;
     const out={...use};
-    if(hideMaker||hideSupplierCode){
-      out.catalog={...use.catalog,...(hideMaker?{profile:{...use.catalog.profile!}}:{}),...(hideSupplierCode?{supplierCode:''}:{})};
+    if(hideMaker||hideSupplierCode||hideSupplierInfo){
+      const nextProfile=(hideMaker||hideSupplierInfo)&&use.catalog.profile
+        ?{...use.catalog.profile,...(hideSupplierInfo?{parameters:{...use.catalog.profile.parameters}}:{})}
+        :use.catalog.profile;
+      out.catalog={...use.catalog,...(nextProfile?{profile:nextProfile}:{}),...(hideSupplierCode?{supplierCode:''}:{})};
       if(hideMaker){delete out.catalog.profile!.manufacturerRelationId;delete out.catalog.manufacturerName;}
+      if(hideSupplierInfo&&out.catalog.profile?.parameters)delete out.catalog.profile.parameters.supplierInformation;
     }
     if(hideOffer)delete out.offer;
     return out;

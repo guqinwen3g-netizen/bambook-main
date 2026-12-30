@@ -192,14 +192,13 @@ export function createDataDictionaryService(prisma: PrismaClient) {
       if (hit && hit.expiresAt > Date.now()) return hit.snapshot;
     }
     const d = pickDb(db);
-    const row = await d.dataDictionary.findUnique?.({
-      where: { code: opts?.scope && opts.scope !== 'global' ? undefined : code }, // 非 global scope 先查精确 code，再 scope filter
-      // scope 过滤通过下面 findMany 做
-    });
-    let target = row;
+    const asGlobalFallback = (row: any) => (row && (!row.scope || row.scope === 'global') ? row : null);
+    let target: any;
     if (opts?.scope && opts.scope !== 'global') {
       const rows = await d.dataDictionary.findMany({ where: { code, scope: opts.scope }, take: 1 });
-      target = rows?.[0] || row;
+      target = rows?.[0] ?? asGlobalFallback(await d.dataDictionary.findUnique?.({ where: { code } }));
+    } else {
+      target = asGlobalFallback(await d.dataDictionary.findUnique?.({ where: { code } }));
     }
     if (!target) return null;
     const snap = snapshotFromRow(target);

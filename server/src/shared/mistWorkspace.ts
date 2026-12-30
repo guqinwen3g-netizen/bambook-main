@@ -1848,57 +1848,75 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         }
       }
       let applied=0;
-      for(const pair of resolvedPairs){
-        const r=find(state.receipts,pair.receiptId,'到账流水'),i=pair.invoice;
-        if(rebateReceiptUsedMinor(state,r.id)>0){
-          if(command.type==='finance.acceptSuggestions')continue;
-          if(!context.can?.('sensitive:tax_base'))throw new MistCommandError('PRECONDITION','该到账不能用于应收核销');
+      const prevAllocations=structuredClone(state.allocations);
+      const prevInvoices=structuredClone(state.invoices);
+      const prevReceipts=structuredClone(state.receipts);
+      const prevOrders=structuredClone(state.orders);
+      const prevEvents=structuredClone(state.events);
+      const prevNotifications=state.notifications!==undefined?structuredClone(state.notifications):undefined;
+      try {
+        for(const pair of resolvedPairs){
+          const r=find(state.receipts,pair.receiptId,'到账流水'),i=pair.invoice;
+          if(rebateReceiptUsedMinor(state,r.id)>0){
+            if(command.type==='finance.acceptSuggestions')continue;
+            if(!context.can?.('sensitive:tax_base'))throw new MistCommandError('PRECONDITION','该到账不能用于应收核销');
+          }
+          if(command.type==='finance.acceptSuggestions'&&(!i||!isRecognizedMistInvoice(i)||(r.confidence||0)<80||r.remaining<=0||i.open<=0||i.currency!==r.currency))continue;
+          if(!i)throw new MistCommandError('VALIDATION','请选择发票');
+          if(!isActiveMistInvoice(i))throw new MistCommandError('PRECONDITION','已作废发票不能核销');
+          if(isPendingFinanceMistInvoice(i))throw new MistCommandError('PRECONDITION','应收待财务确认，确认前不能登记收款核销');
+          const lcCustomerProblem=lcReceiptReconciliationProblem(state,r.id,i);
+          if(lcCustomerProblem){
+            if(command.type==='finance.acceptSuggestions')continue;
+            throw new MistCommandError('PRECONDITION',lcCustomerProblem);
+          }
+          // Cross-currency: the agreed conversion turns receipt money into invoice money; the receipt is reduced by its own currency.
+          const cross=i.currency!==r.currency;
+          let rate:string|undefined,rateBasis='';
+          if(cross){
+            const given=typeof pair.rate==='string'?pair.rate.trim():'';rate=given;
+            if(!/^\d{1,6}(\.\d{1,6})?$/.test(given)||!(Number(given)>0))throw new MistCommandError('VALIDATION',`到账为 ${r.currency}、发票为 ${i.currency}，请填写核销汇率（1 ${r.currency} = ? ${i.currency}，最多六位小数）`);
+            rateBasis=text(p.rateBasis,'核销汇率依据（银行水单或客户确认）',true,500);
+          }
+          const samePayer=mistPayerMatchesInvoice(state,i,r.payer);
+          if(command.type==='finance.acceptSuggestions'&&!samePayer)continue;
+          if(!samePayer&&(typeof pair.payerBasis!=='string'||!pair.payerBasis.trim()))throw new MistCommandError('VALIDATION',`到账付款方「${r.payer}」与发票客户「${i.customer||'客户'}」不一致，请填写付款方关系依据（如代付说明、母子公司关系）`);
+          const payerBasis=samePayer?(pair.payerBasis?text(pair.payerBasis,'付款方关系依据',true,2000):''):text(pair.payerBasis,'付款方关系依据',true,2000);
+          // Receipt side in receipt currency: invoice amount ÷ rate, rounded to cents (exact BigInt scaling).
+          const rateScaled = cross ? parseFxRateScaled(rate!) : FX_RATE_SCALE;
+          const toReceipt = (invoiceMinor: number): number => {
+            if (!cross) return invoiceMinor;
+            const out = (BigInt(invoiceMinor) * FX_RATE_SCALE * BigInt(2) + rateScaled) / (rateScaled * BigInt(2));
+            if (out > BigInt(Number.MAX_SAFE_INTEGER)) throw new MistCommandError('VALIDATION', '金额超出支持范围');
+            return Number(out);
+          };
+          const toInvoiceBig = (receiptMinor: number): bigint => cross ? (BigInt(receiptMinor) * rateScaled) / FX_RATE_SCALE : BigInt(receiptMinor);
+          const openMinor = mistMoneyMinor(i.open), remainMinor = mistMoneyMinor(r.remaining);
+          const autoMinor = (() => { const maxInv = toInvoiceBig(remainMinor), openBig = BigInt(openMinor); return Number(maxInv < openBig ? maxInv : openBig); })();
+          const amount=pair.amount===undefined?major(autoMinor):positive(pair.amount,'核销金额');
+          const cents=mistMoneyMinor(amount),receiptCents=toReceipt(cents);
+          if(cents<=0||cents>openMinor||receiptCents<=0||receiptCents>remainMinor)throw new MistCommandError('VALIDATION',`${i.code} 核销金额超出可分配余额`);
+          const lcQuotaProblem=lcReceiptReconciliationProblem(state,r.id,i,receiptCents);
+          if(lcQuotaProblem){
+            if(command.type==='finance.acceptSuggestions')continue;
+            throw new MistCommandError('PRECONDITION',lcQuotaProblem);
+          }
+          const isFinalClear=cents===openMinor||receiptCents===remainMinor;
+          if(!isFinalClear&&state.allocations.length>=50000)throw new MistCommandError('LIMIT_EXCEEDED','应收核销台账已达上限（最多 50000 条），请联系管理员归档后再建');
+          state.allocations.push({id:context.id(),receiptId:r.id,invoiceId:i.id,amount,currency:i.currency,createdAt:context.now,actor:context.actorName,...(payerBasis?{payerBasis}:{}),...(cross?{receiptAmount:major(receiptCents),receiptCurrency:r.currency,rate,rateBasis}:{})});applied++;recalculate(state);
+          event(state,context,'invoice',i.id,'核销 '+r.code+' → '+i.code+(cross?`（${major(receiptCents)} ${r.currency} @${rate} = ${amount} ${i.currency}）`:''),{view:'payment-vouchers',id:i.id},'general',notificationOwners(state,'invoice',i.id));
         }
-        if(command.type==='finance.acceptSuggestions'&&(!i||!isRecognizedMistInvoice(i)||(r.confidence||0)<80||r.remaining<=0||i.open<=0||i.currency!==r.currency))continue;
-        if(!i)throw new MistCommandError('VALIDATION','请选择发票');
-        if(!isActiveMistInvoice(i))throw new MistCommandError('PRECONDITION','已作废发票不能核销');
-        if(isPendingFinanceMistInvoice(i))throw new MistCommandError('PRECONDITION','应收待财务确认，确认前不能登记收款核销');
-        const lcCustomerProblem=lcReceiptReconciliationProblem(state,r.id,i);
-        if(lcCustomerProblem){
-          if(command.type==='finance.acceptSuggestions')continue;
-          throw new MistCommandError('PRECONDITION',lcCustomerProblem);
-        }
-        // Cross-currency: the agreed conversion turns receipt money into invoice money; the receipt is reduced by its own currency.
-        const cross=i.currency!==r.currency;
-        let rate:string|undefined,rateBasis='';
-        if(cross){
-          const given=typeof pair.rate==='string'?pair.rate.trim():'';rate=given;
-          if(!/^\d{1,6}(\.\d{1,6})?$/.test(given)||!(Number(given)>0))throw new MistCommandError('VALIDATION',`到账为 ${r.currency}、发票为 ${i.currency}，请填写核销汇率（1 ${r.currency} = ? ${i.currency}，最多六位小数）`);
-          rateBasis=text(p.rateBasis,'核销汇率依据（银行水单或客户确认）',true,500);
-        }
-        const samePayer=mistPayerMatchesInvoice(state,i,r.payer);
-        if(command.type==='finance.acceptSuggestions'&&!samePayer)continue;
-        if(!samePayer&&(typeof pair.payerBasis!=='string'||!pair.payerBasis.trim()))throw new MistCommandError('VALIDATION',`到账付款方「${r.payer}」与发票客户「${i.customer||'客户'}」不一致，请填写付款方关系依据（如代付说明、母子公司关系）`);
-        const payerBasis=samePayer?(pair.payerBasis?text(pair.payerBasis,'付款方关系依据',true,2000):''):text(pair.payerBasis,'付款方关系依据',true,2000);
-        // Receipt side in receipt currency: invoice amount ÷ rate, rounded to cents (exact BigInt scaling).
-        const rateScaled = cross ? parseFxRateScaled(rate!) : FX_RATE_SCALE;
-        const toReceipt = (invoiceMinor: number): number => {
-          if (!cross) return invoiceMinor;
-          const out = (BigInt(invoiceMinor) * FX_RATE_SCALE * BigInt(2) + rateScaled) / (rateScaled * BigInt(2));
-          if (out > BigInt(Number.MAX_SAFE_INTEGER)) throw new MistCommandError('VALIDATION', '金额超出支持范围');
-          return Number(out);
-        };
-        const toInvoiceBig = (receiptMinor: number): bigint => cross ? (BigInt(receiptMinor) * rateScaled) / FX_RATE_SCALE : BigInt(receiptMinor);
-        const openMinor = mistMoneyMinor(i.open), remainMinor = mistMoneyMinor(r.remaining);
-        const autoMinor = (() => { const maxInv = toInvoiceBig(remainMinor), openBig = BigInt(openMinor); return Number(maxInv < openBig ? maxInv : openBig); })();
-        const amount=pair.amount===undefined?major(autoMinor):positive(pair.amount,'核销金额');
-        const cents=mistMoneyMinor(amount),receiptCents=toReceipt(cents);
-        if(cents<=0||cents>openMinor||receiptCents<=0||receiptCents>remainMinor)throw new MistCommandError('VALIDATION',`${i.code} 核销金额超出可分配余额`);
-        const lcQuotaProblem=lcReceiptReconciliationProblem(state,r.id,i,receiptCents);
-        if(lcQuotaProblem){
-          if(command.type==='finance.acceptSuggestions')continue;
-          throw new MistCommandError('PRECONDITION',lcQuotaProblem);
-        }
-        if(state.allocations.length>=50000)throw new MistCommandError('LIMIT_EXCEEDED','应收核销台账已达上限（最多 50000 条），请联系管理员归档后再建');
-        state.allocations.push({id:context.id(),receiptId:r.id,invoiceId:i.id,amount,currency:i.currency,createdAt:context.now,actor:context.actorName,...(payerBasis?{payerBasis}:{}),...(cross?{receiptAmount:major(receiptCents),receiptCurrency:r.currency,rate,rateBasis}:{})});applied++;recalculate(state);
-        event(state,context,'invoice',i.id,'核销 '+r.code+' → '+i.code+(cross?`（${major(receiptCents)} ${r.currency} @${rate} = ${amount} ${i.currency}）`:''),{view:'payment-vouchers',id:i.id},'general',notificationOwners(state,'invoice',i.id));
+        assertOrderFundingIntegrity(state);
+      } catch (err) {
+        state.allocations=prevAllocations;
+        state.invoices=prevInvoices;
+        state.receipts=prevReceipts;
+        state.orders=prevOrders;
+        state.events=prevEvents;
+        if(prevNotifications!==undefined)state.notifications=prevNotifications;else delete (state as Partial<MistState>).notifications;
+        throw err;
       }
-      assertOrderFundingIntegrity(state);result={applied};break;
+      result={applied};break;
     }
     case 'finance.payment.save': {
       const amount=positive(p.amount,'付款金额');mistMoneyMinor(amount);const id=context.id();
@@ -1949,16 +1967,36 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(left<=0)throw new MistCommandError('PRECONDITION','该预收到账已无可用余额，请先核对到账核销记录');
       const invoices=state.invoices.filter(i=>i.orderId===balance.orderId&&isRecognizedMistInvoice(i)&&i.open>0&&i.currency===receipt.currency).sort((a,b)=>(a.due||'9999').localeCompare(b.due||'9999')||a.code.localeCompare(b.code));
       if(!invoices.length)throw new MistCommandError('PRECONDITION','该订单没有已确认的同币种未收发票');
-      for(const i of invoices){
-        if(left<=0)break;const take=Math.min(left,mistMoneyMinor(i.open));
-        const lcProblem=lcReceiptReconciliationProblem(state,receipt.id,i,take);
-        if(lcProblem)throw new MistCommandError('PRECONDITION',lcProblem);
-        if(state.allocations.length>=50000)throw new MistCommandError('LIMIT_EXCEEDED','应收核销台账已达上限（最多 50000 条），请联系管理员归档后再建');
-        state.allocations.push({id:context.id(),receiptId:receipt.id,invoiceId:i.id,amount:major(take),currency:i.currency,createdAt:context.now,actor:context.actorName});
-        left-=take;applied++;recalculate(state);
-        event(state,context,'invoice',i.id,`预收冲抵 ${receipt.code} → ${i.code}（${major(take)} ${i.currency}）`,{view:'payment-vouchers',id:i.id},'general',notificationOwners(state,'invoice',i.id));
+      const prevAllocations=structuredClone(state.allocations);
+      const prevInvoices=structuredClone(state.invoices);
+      const prevReceipts=structuredClone(state.receipts);
+      const prevOrders=structuredClone(state.orders);
+      const prevEvents=structuredClone(state.events);
+      const prevNotifications=state.notifications!==undefined?structuredClone(state.notifications):undefined;
+      try {
+        for(const i of invoices){
+          if(left<=0)break;
+          const openMinor=mistMoneyMinor(i.open);
+          const take=Math.min(left,openMinor);
+          const lcProblem=lcReceiptReconciliationProblem(state,receipt.id,i,take);
+          if(lcProblem)throw new MistCommandError('PRECONDITION',lcProblem);
+          const isFinalClear=take===openMinor||take===left;
+          if(!isFinalClear&&state.allocations.length>=50000)throw new MistCommandError('LIMIT_EXCEEDED','应收核销台账已达上限（最多 50000 条），请联系管理员归档后再建');
+          state.allocations.push({id:context.id(),receiptId:receipt.id,invoiceId:i.id,amount:major(take),currency:i.currency,createdAt:context.now,actor:context.actorName});
+          left-=take;applied++;recalculate(state);
+          event(state,context,'invoice',i.id,`预收冲抵 ${receipt.code} → ${i.code}（${major(take)} ${i.currency}）`,{view:'payment-vouchers',id:i.id},'general',notificationOwners(state,'invoice',i.id));
+        }
+        assertOrderFundingIntegrity(state);
+      } catch (err) {
+        state.allocations=prevAllocations;
+        state.invoices=prevInvoices;
+        state.receipts=prevReceipts;
+        state.orders=prevOrders;
+        state.events=prevEvents;
+        if(prevNotifications!==undefined)state.notifications=prevNotifications;else delete (state as Partial<MistState>).notifications;
+        throw err;
       }
-      assertOrderFundingIntegrity(state);result={applied};break;
+      result={applied};break;
     }
     case 'finance.receivable.writeoff': {
       // 尾差 (small rounding / unexplained difference) and 坏账 (uncollectible) close an invoice's open balance without cash.

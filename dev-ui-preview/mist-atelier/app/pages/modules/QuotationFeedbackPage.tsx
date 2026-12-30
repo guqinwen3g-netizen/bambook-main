@@ -301,15 +301,18 @@ export function QuotationFeedbackPage() {
       setInitialSnapshot(currentSnapshot);
     }
   }, [isEditing, initialSnapshot, currentSnapshot, setInitialSnapshot]);
-  const dirty = isEditing && !w.pending && !w.pendingCreate && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
-  const dirtyRef = React.useRef(dirty);
+  const draftDirty = isEditing && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
+  const dirty = !w.pending && !w.pendingCreate && draftDirty;
+  const dirtyRef = React.useRef(draftDirty);
+  const selfUploadStepsRef = React.useRef(0);
+  const preUploadRevisionRef = React.useRef<number | undefined>(undefined);
   const unsaved = useUnsavedGuard({ dirty });
   React.useLayoutEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
   React.useLayoutEffect(() => {
-    dirtyRef.current = dirty;
+    dirtyRef.current = draftDirty;
     if (prevKeyRef.current !== key) {
       prevKeyRef.current = key;
       activeKey.current = key;
@@ -318,8 +321,10 @@ export function QuotationFeedbackPage() {
       ackRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
       renderedRevisionRef.current = renderedRevision;
-      lockedRevisionRef.current = dirty ? renderedRevision : undefined;
-      wasDirtyRef.current = dirty;
+      lockedRevisionRef.current = draftDirty ? renderedRevision : undefined;
+      selfUploadStepsRef.current = 0;
+      preUploadRevisionRef.current = undefined;
+      wasDirtyRef.current = draftDirty;
       lock.current = false;
       lockOwner.current = null;
       setBusy(false);
@@ -333,8 +338,10 @@ export function QuotationFeedbackPage() {
       if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
         consumedRevisionRef.current = undefined;
       }
-      lockedRevisionRef.current = dirty ? resolveRevision(renderedRevision) : undefined;
-      wasDirtyRef.current = dirty;
+      lockedRevisionRef.current = draftDirty ? resolveRevision(renderedRevision) : undefined;
+      selfUploadStepsRef.current = 0;
+      preUploadRevisionRef.current = undefined;
+      wasDirtyRef.current = draftDirty;
       lock.current = false;
       lockOwner.current = null;
       setBusy(false);
@@ -345,13 +352,16 @@ export function QuotationFeedbackPage() {
     if (consumedRevisionRef.current !== undefined && renderedRevision !== undefined && renderedRevision > consumedRevisionRef.current) {
       consumedRevisionRef.current = undefined;
     }
-    if (dirty && !wasDirtyRef.current) {
+    if (draftDirty && !wasDirtyRef.current) {
       lockedRevisionRef.current = resolveRevision(renderedRevision);
-    } else if (!dirty && wasDirtyRef.current) {
+      selfUploadStepsRef.current = 0;
+    } else if (!draftDirty && wasDirtyRef.current) {
       lockedRevisionRef.current = undefined;
+      selfUploadStepsRef.current = 0;
+      preUploadRevisionRef.current = undefined;
     }
-    wasDirtyRef.current = dirty;
-  }, [key, renderedRevision, dirty, scope.version, unsaved.restore]);
+    wasDirtyRef.current = draftDirty;
+  }, [key, renderedRevision, draftDirty, scope.version, unsaved.restore]);
   const patch = <K extends keyof QuoteFeedbackInput>(
     field: K,
     value: QuoteFeedbackInput[K],
@@ -383,7 +393,11 @@ export function QuotationFeedbackPage() {
       lock.current = true;
       setBusy(true);
       setFailure("");
-      const expectedRevision = dirtyRef.current ? lockedRevisionRef.current : resolveRevision(renderedRevisionRef.current);
+      const liveRev = resolveRevision(renderedRevisionRef.current);
+      const baseLocked = lockedRevisionRef.current;
+      const expectedRevision = dirtyRef.current
+        ? (baseLocked !== undefined && selfUploadStepsRef.current > 0 && liveRev === baseLocked + selfUploadStepsRef.current ? liveRev : baseLocked)
+        : liveRev;
       if (dirtyRef.current) {
         released = true;
         unsaved.release();
@@ -404,6 +418,7 @@ export function QuotationFeedbackPage() {
         throw Error("回执缺少准确反馈记录，请核对原请求");
       if (isActive()) {
         lockedRevisionRef.current = undefined;
+        selfUploadStepsRef.current = 0;
         wasDirtyRef.current = false;
         setInitialSnapshot(null);
         history();
@@ -449,6 +464,7 @@ export function QuotationFeedbackPage() {
         throw Error("原请求仍待核对或回执不属于当前报价");
       if (isActive()) {
         lockedRevisionRef.current = undefined;
+        selfUploadStepsRef.current = 0;
         wasDirtyRef.current = false;
         setInitialSnapshot(null);
         history();
@@ -668,7 +684,24 @@ export function QuotationFeedbackPage() {
                     <DraftFiles
                       ids={input.fileIds}
                       disabled={busy || w.saving || w.loading || !!w.pending || !!w.pendingCreate || !can || frozen}
-                      onBusyChange={setUploading}
+                      onFilesUploaded={count => {
+                        if (mountedRef.current && activeKey.current === key && count > 0) {
+                          if (!wasDirtyRef.current) {
+                            wasDirtyRef.current = true;
+                            const liveAfter = resolveRevision(renderedRevisionRef.current);
+                            lockedRevisionRef.current = preUploadRevisionRef.current
+                              ?? (liveAfter !== undefined && liveAfter >= count ? liveAfter - count : liveAfter);
+                          }
+                          preUploadRevisionRef.current = undefined;
+                          selfUploadStepsRef.current += count;
+                        }
+                      }}
+                      onBusyChange={nextBusy => {
+                        if (nextBusy && !wasDirtyRef.current && lockedRevisionRef.current === undefined) {
+                          preUploadRevisionRef.current = resolveRevision(renderedRevisionRef.current);
+                        }
+                        setUploading(nextBusy);
+                      }}
                       hint={uiText("上传客户反馈的原始凭据")}
                       onChange={(ids) => patch("fileIds", ids)}
                     />

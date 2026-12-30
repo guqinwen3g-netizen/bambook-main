@@ -657,22 +657,31 @@ describe('Wave AW2 backend 0-DDL pricing side-channel, handover scope, fx reval,
     expect(rev2).toEqual({ ok: true, data: { revoked: false } });
   });
 
-  it('AW2-15: blocks procurement.rejectReceived at MAX_STOCK_MOVEMENTS while exempting terminal inventory.quarantine.dispose (Wave BN2-05)', () => {
+  it('AW2-15: exempts quality-correction procurement.rejectReceived and terminal inventory.quarantine.dispose at MAX_STOCK_MOVEMENTS (Wave BN2-05 & BO2-05)', () => {
     const state = createMistState(baseCtx(), 'empty');
     state.orders.push({ id: 'ord-1', code: 'SO-1', customerId: 'c-1', customer: 'Buyer', type: 'fabric', currency: 'USD', amount: 1000, createdAt: NOW, due: '2026-12-01', progress: 0, state: '执行中', tone: 'accent', owner: 'Owner', ownerId: 'u-owner' } as any);
     state.fulfillment.purchases.push({ id: 'po-1', code: 'PO-1', orderId: 'ord-1', lineId: 'ol-1', supplierId: 'sup-1', supplier: 'Mill', kind: 'material', currency: 'CNY', quantity: 100, received: 50, rejected: 0, price: 10, unit: '米', terms: 'TT', due: '2026-11-20', state: 'approved' } as any);
     state.fulfillment.receipts.push({ id: 'rc-1', purchaseId: 'po-1', quantity: 50, rejected: 0, destination: 'warehouse', location: 'A1', at: NOW, actor: 'Owner' } as any);
-    state.fulfillment.stock.push({ id: 'st-1', receiptId: 'rc-1', purchaseId: 'po-1', orderId: 'ord-1', lineId: 'ol-1', name: 'Cloth', unit: '米', available: 50, onHand: 50, locked: 10, positions: [{ location: 'A1', quantity: 50 }] } as any);
+    state.fulfillment.stock.push({ id: 'st-1', receiptId: 'rc-1', purchaseId: 'po-1', orderId: 'ord-1', lineId: 'ol-1', name: 'Cloth', unit: '米', available: 50, onHand: 50, locked: 10, positions: [{ location: 'A1', available: 50 }] } as any);
     // Fill movements to MAX_STOCK_MOVEMENTS with one quarantine return entry at index 0
     const returnMv = { id: 'mv-ret-1', stockId: 'st-1', kind: 'return', quantity: 10, quarantinedQuantity: 10, quarantineTaskId: 'qc-q1', location: 'A1', person: 'Owner', note: '退回隔离', at: NOW, actor: 'Owner' };
     state.fulfillment.stockMovements = [returnMv as any, ...Array.from({ length: MAX_STOCK_MOVEMENTS - 1 }, (_, i) => ({ id: `mv-${i}`, stockId: 'st-1', kind: 'in', quantity: 1, location: 'A1', person: 'Owner', note: '', at: NOW, actor: 'Owner' } as any))];
     state.fulfillment.qcTasks.push({ id: 'qc-q1', code: 'QC-Q1', source: { kind: 'orderLine', orderId: 'ord-1', lineId: 'ol-1' }, domain: 'fabric', kind: 'quarantine', quarantine: { returnId: 'mv-ret-1', stockId: 'st-1', quantity: 10, unit: '米', name: 'Cloth' }, state: 'blocked', reportIds: ['qr-1'] } as any);
     state.fulfillment.qcReports.push({ id: 'qr-1', taskId: 'qc-q1', result: 'reject', at: NOW, actor: 'QC' } as any);
 
+    // Wave BO2-05: 收货后转拒收属质量纠偏 / 退出可用库存路径，豁免库存流水容量上限以防死锁
+    const rej = applyFulfillmentCommand(state, {
+      type: 'fulfillment.procurement.rejectReceived',
+      payload: { receiptId: 'rc-1', quantity: 5, location: '隔离区', evidence: '复检不合格' },
+    }, baseCtx());
+    expect(rej.purchaseId).toBe('po-1');
+    expect(state.fulfillment.stock[0].available).toBe(45);
+
+    // 普通出库仍受库存流水容量上限保护
     expect(() =>
       applyFulfillmentCommand(state, {
-        type: 'fulfillment.procurement.rejectReceived',
-        payload: { receiptId: 'rc-1', quantity: 5, location: '隔离区', evidence: '复检不合格' },
+        type: 'fulfillment.inventory.move',
+        payload: { id: 'st-1', kind: 'issue', quantity: 1, location: '车间', person: '领料员', note: '领料' },
       }, baseCtx()),
     ).toThrow(/库存流水数量已达上限/);
 

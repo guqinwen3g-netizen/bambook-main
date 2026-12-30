@@ -1133,10 +1133,44 @@ function resolveReviewTargetMeta(
       if (orderId && (rawState.orders || []).some(o => o.id === orderId)) {
         resolvedKind = 'order';
         resolvedEntityId = orderId;
+      } else {
+        const roundOrder = (rawState.orders || []).find(
+          o => (o.governance?.rounds || []).some(r => r?.id === bareId) || (o.governance as any)?.cancellation?.id === bareId,
+        );
+        const lineOrder = !roundOrder
+          ? (rawState.orderLines || []).find(
+              l => (l as any)?.closure?.id === bareId
+                || ((l as any)?.closureHistory || []).some((c: any) => c?.id === bareId)
+                || ((l as any)?.overShips || []).some((os: any) => os?.id === bareId),
+            )
+          : undefined;
+        const resolvedOid = roundOrder?.id || lineOrder?.orderId;
+        if (resolvedOid) {
+          resolvedKind = 'order';
+          resolvedEntityId = resolvedOid;
+        }
       }
     }
-  } else if (resolvedKind === 'order' && resolvedEntityId && resolvedEntityId.includes('#')) {
-    resolvedEntityId = resolvedEntityId.split('#')[0];
+  } else if (resolvedKind === 'order' && resolvedEntityId) {
+    if (resolvedEntityId.includes('#')) {
+      resolvedEntityId = resolvedEntityId.split('#')[0];
+    }
+    if (!(rawState.orders || []).some(o => o.id === resolvedEntityId)) {
+      const subId = resolvedEntityId;
+      const roundOrder = (rawState.orders || []).find(
+        o => (o.governance?.rounds || []).some(r => r?.id === subId) || (o.governance as any)?.cancellation?.id === subId,
+      );
+      const lineOrder = !roundOrder
+        ? (rawState.orderLines || []).find(
+            l => (l as any)?.closure?.id === subId
+              || ((l as any)?.closureHistory || []).some((c: any) => c?.id === subId)
+              || ((l as any)?.overShips || []).some((os: any) => os?.id === subId),
+          )
+        : undefined;
+      if (roundOrder?.id || lineOrder?.orderId) {
+        resolvedEntityId = roundOrder?.id || lineOrder?.orderId;
+      }
+    }
   }
   const names = new Set<string>();
   const addName = (value: unknown) => {
@@ -1146,6 +1180,31 @@ function resolveReviewTargetMeta(
     if (!purchase) return;
     addName(purchase.supplier);
     for (const rev of purchase.revisionHistory || []) addName(rev?.snapshot?.supplier);
+  };
+  const collectOrderSuppliers = (oid: string) => {
+    if (!oid) return;
+    const suppliersById = new Map((rawState.market?.suppliers || []).map(s => [s.id, s.name]));
+    for (const prod of rawState.productions || []) {
+      if (prod.orderId === oid) addName(prod.factory);
+    }
+    const orderPoIds = new Set<string>();
+    for (const po of rawState.fulfillment?.purchases || []) {
+      if (po.orderId === oid) {
+        orderPoIds.add(po.id);
+        addPurchaseSuppliers(po);
+      }
+    }
+    for (const qt of rawState.fulfillment?.qcTasks || []) {
+      if (qt.source?.kind === 'orderLine' && qt.source.orderId === oid) addName(qt.factory);
+    }
+    for (const rfq of rawState.rfqs || []) {
+      if (rfq.orderId !== oid) continue;
+      for (const sid of rfq.supplierIds || []) addName(suppliersById.get(sid));
+      for (const q of rfq.quotes || []) addName((q as any)?.supplierName || (q as any)?.supplier);
+    }
+    for (const req of rawState.payables?.requests || []) {
+      if ((req as any)?.orderId === oid || (req.purchaseId && orderPoIds.has(req.purchaseId))) addName(req.supplier);
+    }
   };
   if (resolvedKind === 'payment' && resolvedEntityId) {
     const req = rawState.payables?.requests?.find(r => r.id === resolvedEntityId);
@@ -1172,6 +1231,41 @@ function resolveReviewTargetMeta(
         addName(round?.scope?.factory);
         break;
       }
+    }
+  } else if (resolvedKind === 'order' && resolvedEntityId) {
+    collectOrderSuppliers(resolvedEntityId);
+  } else if (resolvedKind === 'risk') {
+    const risk = (rawState.platform?.risks || []).find(
+      r => r.id === resolvedEntityId || (r.escalations || []).some(e => e?.id === resolvedEntityId || 'risk:' + e?.id === reviewId),
+    );
+    if (risk) {
+      if (risk.source?.kind === 'supplier') {
+        addName(risk.source.label);
+        const sup = (rawState.market?.suppliers || []).find(s => s.id === risk.source!.id);
+        addName(sup?.name);
+        for (const po of rawState.fulfillment?.purchases || []) {
+          if (po.supplierId === risk.source.id) addPurchaseSuppliers(po);
+        }
+      } else if (risk.source?.kind === 'relation') {
+        const rel = (rawState.market?.relations || []).find(r => r.id === risk.source!.id);
+        if (rel && (rel.supplierId || rel.category === 'Supplier')) {
+          addName(rel.name);
+          for (const alias of rel.aliases || []) addName(alias);
+          if (rel.supplierId) {
+            const sup = (rawState.market?.suppliers || []).find(s => s.id === rel.supplierId);
+            addName(sup?.name);
+          }
+        }
+      } else if (risk.source?.kind === 'production') {
+        const prod = (rawState.productions || []).find(p => p.id === risk.source!.id);
+        addName(prod?.factory);
+        if (prod?.orderId) collectOrderSuppliers(prod.orderId);
+      } else if (risk.source?.kind === 'invoice') {
+        const inv = (rawState.invoices || []).find(i => i.id === risk.source!.id);
+        if (inv?.orderId) collectOrderSuppliers(inv.orderId);
+      }
+      const riskOrderId = risk.orderId || (risk.source?.kind === 'order' ? risk.source.id : '');
+      if (riskOrderId) collectOrderSuppliers(riskOrderId);
     }
   }
   return {
@@ -1311,6 +1405,42 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
         return d;
       });
     }
+    if (!hasScope(actor, 'suppliers:read')) {
+      const resolvedMeta = resolveReviewTargetMeta(rawState, task.id, task.kind, task.entityId);
+      const supplierNames = [
+        ...new Set(
+          [
+            ...resolvedMeta.supplierNames,
+            ...details.filter(d => (d.label === '供应商' || d.label === '工厂') && typeof d.value === 'string').map(d => d.value),
+          ]
+            .map(v => (typeof v === 'string' ? v.trim() : ''))
+            .filter(Boolean),
+        ),
+      ].sort((a, b) => b.length - a.length);
+      title = replaceKnownSupplierNames(title, supplierNames);
+      details = details.map(d => {
+        if (d.label === '供应商' || d.label === '工厂') return { ...d, value: PROCUREMENT_PRICE_MASKED_TEXT };
+        if (typeof d.value !== 'string') return d;
+        return { ...d, value: replaceKnownSupplierNames(d.value, supplierNames) };
+      });
+      if (decision?.note) decision.note = replaceKnownSupplierNames(decision.note, supplierNames);
+    }
+    if (!canReadProcurementPrice(actor)) {
+      title = maskExplicitProcurementPriceText(title);
+      details = details.map(d => (typeof d.value === 'string' ? { ...d, value: maskExplicitProcurementPriceText(d.value) } : d));
+      if (decision?.note) decision.note = maskExplicitProcurementPriceText(decision.note);
+    }
+    if (!canReadQuotationCost(actor)) {
+      title = maskExplicitQuotationCostText(title);
+      details = details.map(d => (typeof d.value === 'string' ? { ...d, value: maskExplicitQuotationCostText(d.value) } : d));
+      if (decision?.note) decision.note = maskExplicitQuotationCostText(decision.note);
+    }
+    if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
+      const maskOrderProfit = (s: string) => maskInternalSupplyMarkupText(maskQuotationProfitText(s));
+      title = maskOrderProfit(title);
+      details = details.filter(d => !isSensitiveMarginApprovalDetail(d)).map(d => (typeof d.value === 'string' ? { ...d, value: maskOrderProfit(d.value) } : d));
+      if (decision?.note) decision.note = maskOrderProfit(decision.note);
+    }
   } else if (task.kind === 'procurement' || task.kind === 'procurementAmendment') {
     if (task.kind === 'procurement') {
       const primary = rawState.fulfillment?.purchases?.find(p => p.id === task.entityId);
@@ -1382,8 +1512,66 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
       if (decision?.note) decision.note = replaceKnownSupplierNames(decision.note, factoryNames);
     }
     if (!canReadProcurementPrice(actor)) {
+      title = maskExplicitProcurementPriceText(title);
       details = details.map(d => (typeof d.value === 'string' ? { ...d, value: maskExplicitProcurementPriceText(d.value) } : d));
       if (decision?.note) decision.note = maskExplicitProcurementPriceText(decision.note);
+    }
+    if (!canReadQuotationCost(actor)) {
+      title = maskExplicitQuotationCostText(title);
+      details = details.map(d => (typeof d.value === 'string' ? { ...d, value: maskExplicitQuotationCostText(d.value) } : d));
+      if (decision?.note) decision.note = maskExplicitQuotationCostText(decision.note);
+    }
+    if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
+      const maskOrderProfit = (s: string) => maskInternalSupplyMarkupText(maskQuotationProfitText(s));
+      title = maskOrderProfit(title);
+      details = details.filter(d => !isSensitiveMarginApprovalDetail(d)).map(d => (typeof d.value === 'string' ? { ...d, value: maskOrderProfit(d.value) } : d));
+      if (decision?.note) decision.note = maskOrderProfit(decision.note);
+    }
+  } else if (task.kind === 'risk') {
+    const risk = (rawState.platform?.risks || []).find(
+      r => r.id === task.target?.id || (r.escalations || []).some(e => e?.id === task.entityId || 'risk:' + e?.id === task.id),
+    );
+    const isSupplierSource = risk?.source?.kind === 'supplier' || (
+      risk?.source?.kind === 'relation' && Boolean((rawState.market?.relations || []).find(rel => rel.id === risk.source!.id && (rel.supplierId || rel.category === 'Supplier')))
+    );
+    if (!hasScope(actor, 'suppliers:read')) {
+      const resolvedMeta = resolveReviewTargetMeta(rawState, task.id, task.kind, task.entityId);
+      const supplierNames = [
+        ...new Set(
+          [
+            ...resolvedMeta.supplierNames,
+            ...details.filter(d => (d.label === '供应商' || d.label === '工厂' || (isSupplierSource && d.label === '来源')) && typeof d.value === 'string').map(d => d.value),
+          ]
+            .map(v => (typeof v === 'string' ? v.trim() : ''))
+            .filter(Boolean),
+        ),
+      ].sort((a, b) => b.length - a.length);
+      title = replaceKnownSupplierNames(title, supplierNames);
+      details = details.map(d => {
+        if (d.label === '供应商' || d.label === '工厂' || (isSupplierSource && d.label === '来源')) {
+          return { ...d, value: PROCUREMENT_PRICE_MASKED_TEXT };
+        }
+        if (typeof d.value !== 'string') return d;
+        return { ...d, value: replaceKnownSupplierNames(d.value, supplierNames) };
+      });
+      if (decision?.note) decision.note = replaceKnownSupplierNames(decision.note, supplierNames);
+    }
+    if (!canReadProcurementPrice(actor)) {
+      const maskRiskProcPrice = (s: string) =>
+        maskProcurementPriceText(s).replace(/建议扣款\s*(?:[A-Z]{3}\s*)?-?\d[\d,]*(?:\.\d+)?(?:\s*[A-Z]{3})?/g, `建议扣款 ${PROCUREMENT_PRICE_MASKED_TEXT}`);
+      title = maskRiskProcPrice(title);
+      details = details.map(d => (typeof d.value === 'string' ? { ...d, value: maskRiskProcPrice(d.value) } : d));
+      if (decision?.note) decision.note = maskRiskProcPrice(decision.note);
+    }
+    if (!canReadQuotationCost(actor)) {
+      title = maskQuotationCostText(title);
+      details = details.map(d => (typeof d.value === 'string' ? { ...d, value: maskQuotationCostText(d.value) } : d));
+      if (decision?.note) decision.note = maskQuotationCostText(decision.note);
+    }
+    if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
+      title = maskQuotationProfitText(title);
+      details = details.filter(d => !isSensitiveMarginApprovalDetail(d)).map(d => (typeof d.value === 'string' ? { ...d, value: maskQuotationProfitText(d.value) } : d));
+      if (decision?.note) decision.note = maskQuotationProfitText(decision.note);
     }
   }
   return {
@@ -1415,12 +1603,16 @@ function maskReviewTextForActor(
     out = maskSupplierBankSummary(out, rawPayee?.accountNo, rawPayee?.swift);
   }
   if (!canReadProcurementPrice(actor)) {
-    out = inferredKind === 'procurement' || inferredKind === 'procurementAmendment'
-      ? maskProcurementPriceText(out)
-      : maskExplicitProcurementPriceText(out);
+    const maskRiskProcPrice = (s: string) =>
+      maskProcurementPriceText(s).replace(/建议扣款\s*(?:[A-Z]{3}\s*)?-?\d[\d,]*(?:\.\d+)?(?:\s*[A-Z]{3})?/g, `建议扣款 ${PROCUREMENT_PRICE_MASKED_TEXT}`);
+    out = inferredKind === 'risk'
+      ? maskRiskProcPrice(out)
+      : inferredKind === 'procurement' || inferredKind === 'procurementAmendment'
+        ? maskProcurementPriceText(out)
+        : maskExplicitProcurementPriceText(out);
   }
   if (!canReadQuotationCost(actor)) {
-    out = inferredKind === 'quotation'
+    out = inferredKind === 'quotation' || inferredKind === 'risk'
       ? maskQuotationCostText(out)
       : maskExplicitQuotationCostText(out);
   }
@@ -4517,7 +4709,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   const restrictedFiles = new Set(scopedHiddenFiles(next));
   // 印章图片只给公司管理员（本机空间为所有者）与该章用印人，Agent 一律不给；用印与签字记录按所涉业务记录裁剪（见 mistSeals）。
   const maintainer = fileMaintainer(actor, ownerId);
-  projectTrimCatalog(next, { hideSupplierTerms: !productSourcePriceVisible });
+  projectTrimCatalog(next, { hideSupplierTerms: !productSourcePriceVisible, hideSupplierIdentity: !hasScope(actor, 'suppliers:read') });
   projectGarmentMaterials(next, { hideSupplierOffers: !productSourcePriceVisible, hideSupplierIdentity: !hasScope(actor, 'suppliers:read') });
   for (const id of projectSeals(state, next, actor.userId, maintainer, (actor as { actorKind?: unknown }).actorKind === 'agent')) restrictedFiles.add(id);
   // Re-uploading identical bytes does not remove an existing source restriction.

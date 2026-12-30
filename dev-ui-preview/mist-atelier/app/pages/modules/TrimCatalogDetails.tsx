@@ -17,6 +17,8 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
   const runRef=React.useRef(workspace.run);
   React.useLayoutEffect(()=>{runRef.current=workspace.run;},[workspace.run]);
   const relations=workspace.state?.market?.relations||[],canSeeMaker=session.hasPermission('relations:read');
+  const canSeeSuppliers=session.hasPermission('suppliers:read');
+  const manageableCustomers=workspace.workspace?.access?.manageableCustomerIds;
   const canEdit=session.hasPermission('products:write')&&product.status==='active';
   const locked=workspace.saving||!!workspace.pending||!!workspace.pendingCreate;
   const canEditRef=React.useRef(canEdit);
@@ -32,8 +34,8 @@ export function TrimCatalogDetails({product}:{product:MarketProduct}){
         ...Object.fromEntries(Object.entries(profile?.parameters||{}).map(([k,v])=>[profile!.category+'_'+k,v]))},
       fields:[
         {key:'category',label:'辅料分类',type:'select',required:true,options:[...TRIMMING_CATEGORIES]},
-        ...(canSeeMaker?[{key:'manufacturer',label:'生产厂家',type:'select' as const,options:[{value:'',label:'未关联'},...relations.filter(r=>r.status==='active'||r.id===maker?.id).map(r=>({value:r.id,label:r.name,preserveLabel:true}))]}]:[]),
-        ...TRIMMING_CATEGORIES.flatMap(c=>trimmingParameterFields(c.value).map(f=>({key:c.value+'_'+f.key,label:f.label,when:{key:'category',values:[c.value]}}))),
+        ...(canSeeMaker?[{key:'manufacturer',label:'生产厂家',type:'select' as const,options:[{value:'',label:'未关联'},...relations.filter(r=>r.id===maker?.id||(r.status==='active'&&(!r.customerId||!manageableCustomers||manageableCustomers.includes(r.customerId))&&(canSeeSuppliers||(!r.supplierId&&r.category!=='Supplier')))).map(r=>({value:r.id,label:r.name,preserveLabel:true}))]}]:[]),
+        ...TRIMMING_CATEGORIES.flatMap(c=>trimmingParameterFields(c.value).filter(f=>canSeeSuppliers||f.key!=='supplierInformation').map(f=>({key:c.value+'_'+f.key,label:f.label,when:{key:'category',values:[c.value]}}))),
       ],
       submit:async values=>{
         if(!canEditRef.current)throw new Error(uiText('当前无权编辑辅料资料'));

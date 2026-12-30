@@ -714,9 +714,20 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    if(other){r.mergedRelationIds=[...new Set([...(r.mergedRelationIds||[]),other.id,...(other.mergedRelationIds||[])])].filter(id=>id!==r.id);m.relations.splice(m.relations.indexOf(other),1);}history(root,ctx,'relation',r.id,'关联供应商身份 '+supplier.code+' '+supplier.name);result={id:r.id};break;}
   // mar32：从供应商一侧关联客户身份——并入该客户的关系档案（同一合并规则）；撤销关联把供应商拆回独立关系档案。
   case 'market.relation.linkCustomer':{if(typeof ctx.can==='function'&&!ctx.can('suppliers:write'))throw new MistCommandError('FORBIDDEN','关联供应商与客户身份需要供应商编辑权限',403);const r=find(m.relations,command.payload.id,'关系档案');if(r.customerId)fail('该组织已关联客户身份');if(!r.supplierId)fail('只有供应商关系档案可以关联客户身份');
-   const target=customerRelation(root,m,command.payload.customerId,ctx);if(target.supplierId)fail('该客户已关联其它供应商');
-   result=execute(root,{type:'market.relation.linkSupplier',payload:{id:target.id,supplierId:r.supplierId}},ctx);break;}
-  case 'market.relation.unlinkSupplier':{if(typeof ctx.can==='function'&&!ctx.can('suppliers:write'))throw new MistCommandError('FORBIDDEN','撤销关联供应商身份需要供应商编辑权限',403);const r=find(m.relations,command.payload.id,'关系档案');if(!r.customerId||!r.supplierId)fail('该组织没有同时关联客户与供应商身份');if(r.hold)fail('关系档案已冻结，请先解冻');
+   if(r.status==='archived')fail('该供应商的关系档案已归档，请先恢复后再关联','PRECONDITION');
+   if(r.hold)fail('该供应商的关系档案已冻结，请先解冻','PRECONDITION');
+   const prevRelations=structuredClone(m.relations);
+   const prevEvents=structuredClone(root.events);
+   try {
+    const target=customerRelation(root,m,command.payload.customerId,ctx);if(target.supplierId)fail('该客户已关联其它供应商');
+    result=execute(root,{type:'market.relation.linkSupplier',payload:{id:target.id,supplierId:r.supplierId}},ctx);
+   } catch (err) {
+    m.relations=prevRelations;
+    root.events=prevEvents;
+    throw err;
+   }
+   break;}
+  case 'market.relation.unlinkSupplier':{if(typeof ctx.can==='function'&&!ctx.can('suppliers:write'))throw new MistCommandError('FORBIDDEN','撤销关联供应商身份需要供应商编辑权限',403);const r=find(m.relations,command.payload.id,'关系档案');if(!r.customerId||!r.supplierId)fail('该组织没有同时关联客户与供应商身份');if(r.status==='archived')fail('关系档案已归档，请先恢复后再撤销关联','PRECONDITION');if(r.hold)fail('关系档案已冻结，请先解冻');
    const reason=str(command.payload.reason,'撤销原因');const supplier=find(m.suppliers,r.supplierId,'供应商'),origin=r.supplierRelationSource;
    if((origin&&origin.supplierId!==supplier.id)||(!origin&&r.mergedRelationIds?.length))fail('关联前资料不完整，请先核对原供应商资料','PRECONDITION');
    const source=origin?.relation,supplierFiles=(source?.fileIds||[]).filter(id=>r.fileIds.includes(id)),supplierAliases=(source?.aliases||[]).filter(alias=>r.aliases.includes(alias)),supplierScreenings=(r.screenings||[]).filter(row=>source?.screenings?.some(s=>s.id===row.id));

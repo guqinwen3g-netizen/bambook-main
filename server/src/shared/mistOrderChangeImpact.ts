@@ -76,6 +76,9 @@ export function assertOrderChangeAllowed(root:MistState,order:Pick<MistOrder,'id
    const priorLine=root.orderLines.find(l=>l.id===line.lineId&&l.orderId===order.id) as (MistState['orderLines'][number]&{overShips?:Array<{status?:string}>})|undefined;
    const activeOverShips=(priorLine?.overShips||[]).filter(o=>o.status==='pending'||o.status==='approved');
    const activeInternal=(root.internalFabricAllocations||[]).filter(a=>a.status==='active'&&(a.lineId===line.lineId||a.fabricLineId===line.lineId));
+   const activeRfqs=(root.rfqs||[]).filter(r=>r.lineId===line.lineId&&r.state!=='cancelled');
+   const activeDeliveries=(root.internalDeliveries||[]).filter(d=>d.lineId===line.lineId&&!d.cancelled);
+   const activeBoms=(root.platform?.boms||[]).filter(b=>b.lineId===line.lineId&&b.state!=='Archived');
    const facts=[
     line.purchases.length&&'采购 '+line.purchases.map(p=>p.code).join('、'),
     line.productions.length&&'生产 '+line.productions.map(p=>p.code).join('、'),
@@ -87,6 +90,9 @@ export function assertOrderChangeAllowed(root:MistState,order:Pick<MistOrder,'id
     stock.length&&`库存 / 预留（${stock.length} 项）`,
     activeOverShips.length&&`超装审批（${activeOverShips.length} 项）`,
     activeInternal.length&&`内部面料分配（${activeInternal.length} 项）`,
+    activeRfqs.length&&`询价（${activeRfqs.length} 项）`,
+    activeDeliveries.length&&`内部交付（${activeDeliveries.length} 项）`,
+    activeBoms.length&&`物料清单（${activeBoms.length} 项）`,
    ].filter(Boolean);
    if(facts.length){
     const onlyShippingPlans=line.shippingPlans.length&&facts.length===1;
