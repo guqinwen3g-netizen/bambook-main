@@ -240,7 +240,10 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     },
   ) {
     const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, input.actorId);
-    const effectiveCompanyId = (typeof input.companyId === 'string' ? input.companyId.trim() : input.companyId) || currentCompanyId() || null;
+    const rawCtx = currentCompanyId();
+    const normInput = typeof input.companyId === 'string' ? input.companyId.trim() : input.companyId;
+    const normCtx = typeof rawCtx === 'string' ? rawCtx.trim() : rawCtx;
+    const effectiveCompanyId = normInput || normCtx || null;
     await tx.auditLog.create({
       data: {
         id: auditId(),
@@ -407,6 +410,27 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
   const scopeMatches = (scope: ExceptionScope, match: ExceptionScopeMatch) =>
     scope.targetType === match.targetType && scope.targetId === match.targetId && scope.action === match.action;
 
+  // ── 内部：公司上下文解析（显式传入与 ALS 须一致，空白串 fail-closed 403） ──
+  function resolveExceptionCompanyId(
+    explicit: string | null | undefined,
+  ): { ok: true; companyId: string | null | undefined } | { ok: false; result: ExceptionResult<never> } {
+    const rawCtx = currentCompanyId();
+    if (
+      rawCtx === null
+      || explicit === null
+      || (typeof rawCtx === 'string' && !rawCtx.trim())
+      || (typeof explicit === 'string' && !explicit.trim())
+    ) {
+      return { ok: false, result: fail('FORBIDDEN', '当前会话未绑定公司或公司上下文无效，无法访问例外申请', 403) };
+    }
+    const normCtx = typeof rawCtx === 'string' ? rawCtx.trim() : rawCtx;
+    const normExp = typeof explicit === 'string' ? explicit.trim() : explicit;
+    if (normCtx !== undefined && normExp !== undefined && normCtx !== normExp) {
+      return { ok: false, result: fail('FORBIDDEN', '跨公司上下文禁止访问或操作例外申请', 403) };
+    }
+    return { ok: true, companyId: normExp !== undefined ? normExp : normCtx };
+  }
+
   // ── 内部：多租户公司归属门禁（优先校验 attachments._scopeCompanyId 戳记防跨租户共有账号串单；无戳记存量记录回退查 companyMember 且不限制 active 以保留离职员工历史已批例外） ──
   async function loadCompanyMemberSet(client: any, companyId: string | null | undefined): Promise<Set<string> | null> {
     if (!companyId) return null;
@@ -473,7 +497,9 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       targetType, targetId, action, validUntil, maxUses, responsibleOwnerId,
       requesterId, notes, attachments, clientSuppliedReviewerId,
     } = input;
-    const companyId = input.companyId !== undefined ? input.companyId : currentCompanyId();
+    const resolvedCompany = resolveExceptionCompanyId(input.companyId);
+    if (!resolvedCompany.ok) return resolvedCompany.result;
+    const companyId = resolvedCompany.companyId;
     const bypassedApprovalIds = [...new Set((input.bypassedApprovalIds ?? []).map((s) => String(s).trim()).filter(Boolean))];
 
     // 1. 类别枚举校验
@@ -739,7 +765,9 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     exceptionId: string,
     opts?: { companyId?: string | null },
   ): Promise<ExceptionResult<{ exception: any }>> {
-    const companyId = opts?.companyId !== undefined ? opts.companyId : currentCompanyId();
+    const resolvedCompany = resolveExceptionCompanyId(opts?.companyId);
+    if (!resolvedCompany.ok) return resolvedCompany.result;
+    const companyId = resolvedCompany.companyId;
     const raw = await prisma.dr013ExceptionRequest.findUnique({ where: { id: exceptionId } });
     if (!raw || raw.deletedAt || !(await belongsToCompany(prisma, raw, companyId))) {
       return fail(EXCEPTION_ERRORS.EXCEPTION_NOT_FOUND, `例外申请 ${exceptionId} 不存在`, 404);
@@ -752,7 +780,9 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     exceptionId: string,
     opts?: { companyId?: string | null },
   ): Promise<ExceptionResult<{ exception: any }>> {
-    const companyId = opts?.companyId !== undefined ? opts.companyId : currentCompanyId();
+    const resolvedCompany = resolveExceptionCompanyId(opts?.companyId);
+    if (!resolvedCompany.ok) return resolvedCompany.result;
+    const companyId = resolvedCompany.companyId;
     const raw = await prisma.dr013ExceptionRequest.findUnique({ where: { id: exceptionId } });
     if (!raw || raw.deletedAt || !(await belongsToCompany(prisma, raw, companyId))) {
       return fail(EXCEPTION_ERRORS.EXCEPTION_NOT_FOUND, `例外申请 ${exceptionId} 不存在`, 404);
@@ -768,7 +798,9 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     companyId?: string | null;
   }): Promise<ExceptionResult<{ items: any[] }>> {
     const safeFilter = filter && typeof filter === 'object' && !Array.isArray(filter) ? filter : {};
-    const companyId = safeFilter.companyId !== undefined ? safeFilter.companyId : currentCompanyId();
+    const resolvedCompany = resolveExceptionCompanyId(safeFilter.companyId);
+    if (!resolvedCompany.ok) return resolvedCompany.result;
+    const companyId = resolvedCompany.companyId;
     const memberSet = await loadCompanyMemberSet(prisma, companyId);
     const where: any = { deletedAt: null };
     if (safeFilter.exceptionCategory) where.exceptionCategory = safeFilter.exceptionCategory;
@@ -817,7 +849,9 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     companyId?: string | null;
   }): Promise<ExceptionResult<{ items: any[] }>> {
     const safeFilter = filter && typeof filter === 'object' && !Array.isArray(filter) ? filter : {};
-    const companyId = safeFilter.companyId !== undefined ? safeFilter.companyId : currentCompanyId();
+    const resolvedCompany = resolveExceptionCompanyId(safeFilter.companyId);
+    if (!resolvedCompany.ok) return resolvedCompany.result;
+    const companyId = resolvedCompany.companyId;
     const memberSet = await loadCompanyMemberSet(prisma, companyId);
     const where: any = { deletedAt: null };
     if (safeFilter.status) where.status = safeFilter.status;
@@ -854,7 +888,9 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     if (!match.targetType || !match.targetId || !match.action || !Number.isFinite(at.getTime())) {
       return { active: false, reason: 'NO_ACTIVE_EXCEPTION' };
     }
-    const companyId = match.companyId !== undefined ? match.companyId : currentCompanyId();
+    const resolvedCompany = resolveExceptionCompanyId(match.companyId);
+    if (!resolvedCompany.ok) return { active: false, reason: 'NO_ACTIVE_EXCEPTION' };
+    const companyId = resolvedCompany.companyId;
     const memberSet = await loadCompanyMemberSet(prisma, companyId);
     // 候选取全量未删记录（含 Consumed/Expired/Rejected，用于返回精确失效原因；
     // 例外单为低频数据，内存过滤量级可控）；精确匹配在内存完成（scope 为 JSON 扩展字段）
@@ -946,7 +982,9 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     const at = input.at ?? businessNowDate();
     if (!Number.isFinite(at.getTime())) return fail(EXCEPTION_ERRORS.INVALID_VALID_UNTIL, '核销判定时点无效', 400);
     if (!input.consumedBy?.trim()) return fail('EXCEPTION_CONSUMER_REQUIRED', '核销必须记录实际操作人', 400);
-    const companyId = input.companyId !== undefined ? input.companyId : currentCompanyId();
+    const resolvedCompany = resolveExceptionCompanyId(input.companyId);
+    if (!resolvedCompany.ok) return resolvedCompany.result;
+    const companyId = resolvedCompany.companyId;
     const raw = await (input.tx ?? prisma).dr013ExceptionRequest.findUnique({ where: { id: input.exceptionId } });
     if (!raw || raw.deletedAt || !(await belongsToCompany(input.tx ?? prisma, raw, companyId))) {
       return fail(EXCEPTION_ERRORS.EXCEPTION_NOT_FOUND, `例外申请 ${input.exceptionId} 不存在`, 404);
@@ -1032,7 +1070,9 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     companyId?: string | null;
   }): Promise<ExceptionResult<{ exception: any }>> {
     const { exceptionId, actorId } = params;
-    const companyId = params.companyId !== undefined ? params.companyId : currentCompanyId();
+    const resolvedCompany = resolveExceptionCompanyId(params.companyId);
+    if (!resolvedCompany.ok) return resolvedCompany.result;
+    const companyId = resolvedCompany.companyId;
     try {
       const updated = await prisma.$transaction(async (tx: any) => {
         if (typeof tx.$queryRaw === 'function') {
@@ -1169,7 +1209,9 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     if (!bossId?.trim()) {
       return fail('BOSS_BYPASS_FORBIDDEN', '仅本公司老板（owner）可执行 BOSS 兜底特批', 403);
     }
-    const companyId = params.companyId !== undefined ? params.companyId : currentCompanyId();
+    const resolvedCompany = resolveExceptionCompanyId(params.companyId);
+    if (!resolvedCompany.ok) return resolvedCompany.result;
+    const companyId = resolvedCompany.companyId;
     if (!companyId) {
       return fail('BOSS_BYPASS_FORBIDDEN', '缺少公司上下文，无法校验老板（owner）特批权限', 403);
     }

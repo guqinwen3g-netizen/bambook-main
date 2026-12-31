@@ -278,7 +278,12 @@ export function XiaozhuProposalList({
         {proposals.map(p => {
           const risk = agentProposalRisk(p, state);
           const canBatch = eligibleIds.has(p.id);
-          const display = formatProposalDisplay(p, state);
+          const hasPerm = typeof session?.hasPermission === 'function' ? (perm: string) => session.hasPermission(perm) : null;
+          const display = formatProposalDisplay(p, state, {
+            canReadCustomers: hasPerm ? hasPerm('relations:read') : true,
+            canReadSuppliers: hasPerm ? hasPerm('suppliers:read') : true,
+            canReadProcurementPrice: hasPerm ? (hasPerm('procurement:write') || hasPerm('reports:admin')) : true,
+          });
           const sourceLabel = sourceLabelOf(p);
           const itemButton = (
             <button type="button" key={!batchEnabled ? p.id : undefined} className="mist-xz-item" style={batchEnabled ? { flex: 1 } : undefined} onClick={() => onOpen(p.id)}>

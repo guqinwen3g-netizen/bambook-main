@@ -17,6 +17,7 @@ import { fmt } from '../data';
 import { PAYER_RELATIONS } from '../runtime/tradeOptions';
 import { OptionInput } from './OptionInput';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { useOptionalMistSession } from '../runtime/auth';
 
 type Line = { invoiceId: string; amount: string; rate: string };
 type DraftAllocation = { invoice: MistInvoice; amountMinor: number; receiptMinor: number; rate?: string };
@@ -34,6 +35,9 @@ const multiAllocateSnapshot = (lines: Record<string, Line>, rateBasis: string, p
 
 export function FinanceMultiAllocate({ receipt, invoices, state, busy, inFlight, canFund = true, failure, onClearFailure, onClose, onSubmit }: { receipt: MistReceipt; invoices: MistInvoice[]; state?: MistState; busy: boolean; inFlight?: boolean; canFund?: boolean; failure?: string; onClearFailure?: () => void; onClose: () => void; onSubmit: (command: MistCommand) => void | Promise<unknown> }) {
   useInterfaceLanguage();
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const effectiveInFlight = inFlight ?? busy;
   const [query, setQuery] = React.useState(''), [scope, setScope] = React.useState<'prefer' | 'only'>('prefer');
   const [lines, setLines] = React.useState<Record<string, Line>>({}), [rateBasis, setRateBasis] = React.useState(''), [payerBasis, setPayerBasis] = React.useState(''), [error, setError] = React.useState('');
@@ -157,7 +161,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, inFlight,
     .sort((a, b) => (isMatched(a) ? 0 : 1) - (isMatched(b) ? 0 : 1) || (a.currency === receipt.currency ? 0 : 1) - (b.currency === receipt.currency ? 0 : 1) || (a.due || '9999-99-99').localeCompare(b.due || '9999-99-99') || a.code.localeCompare(b.code));
   const matchedCount = open.filter(isMatched).length;
   const needle = query.trim().toLocaleLowerCase();
-  const visibleOpen = open.filter(i => (scope !== 'only' || isMatched(i)) && (!needle || `${i.code} ${i.customer} ${i.order}`.toLocaleLowerCase().includes(needle)));
+  const visibleOpen = open.filter(i => (scope !== 'only' || isMatched(i)) && (!needle || `${i.code} ${canReadCustomers ? i.customer : ''} ${i.order}`.toLocaleLowerCase().includes(needle)));
   const set = (id: string, patch: Partial<Line>) => {
     restoreAfterEdit();
     setLines(all => ({ ...all, [id]: { invoiceId: id, amount: all[id]?.amount ?? '', rate: all[id]?.rate ?? '', ...patch } }));
@@ -386,7 +390,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, inFlight,
     }
   };
   const columns: Column<MistInvoice>[] = [
-    { key: 'code', header: '发票', render: i => <div className="mist-col" style={{ gap: 2 }}><span className="mist-row" style={{ gap: 6 }}><b>{i.code}</b>{isMatched(i) && <Pill tone="accent" plain>{uiText('同客户')}</Pill>}</span><small className="mist-muted">{i.customer}{i.order ? ` · ${i.order}` : ''} · {i.due}</small></div> },
+    { key: 'code', header: '发票', render: i => <div className="mist-col" style={{ gap: 2 }}><span className="mist-row" style={{ gap: 6 }}><b>{i.code}</b>{isMatched(i) && <Pill tone="accent" plain>{uiText('同客户')}</Pill>}</span><small className="mist-muted">{displayCustomer(i.customer)}{i.order ? ` · ${i.order}` : ''} · {i.due}</small></div> },
     { key: 'open', header: '未收', align: 'right', render: i => `${fmt(i.open, 2)} ${i.currency}` },
     { key: 'amount', header: uiText('本次核销'), align: 'right', render: i => {
       const fillMinor = rowFillMinor(i);

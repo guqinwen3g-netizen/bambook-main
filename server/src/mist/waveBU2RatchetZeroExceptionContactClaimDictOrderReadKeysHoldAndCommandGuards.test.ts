@@ -51,7 +51,7 @@ describe('Wave BU2 — B30/B33 ratchet zero, exception/contact/claim/dictionary/
     };
     const svc = createTeamShareService(mockTeamPrisma);
     const actor: any = { userId: 'u-1', roles: ['manager'], companyId: 'comp-1' };
-    const denied = await runWithCompanyContext({ companyId: 'comp-1' }, () =>
+    const denied = await runWithCompanyContext('comp-1', () =>
       svc.dissolveTeam(actor, 't-1', null, undefined, async () => ({
         ok: false,
         code: 'FORBIDDEN',

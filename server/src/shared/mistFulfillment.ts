@@ -2352,20 +2352,26 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             if (Object.prototype.hasOwnProperty.call(p, 'registeredById')) fail('样品登记人由系统记录');
             const s = get(f.samples, p.id, '样品');
             if(s.sizeQuantities&&p.size!==undefined&&p.size!==s.size)fail('船样实际尺码件数已登记，实物变更请重新登记本批船样');
-            if(p.manualLinks!==undefined){
-                const links=normalizeManualSampleLinks(root,ctx,s,p.manualLinks);
-                if(links)s.manualLinks=links;else delete s.manualLinks;
-            }
+            const nextManualLinks = p.manualLinks !== undefined ? normalizeManualSampleLinks(root, ctx, s, p.manualLinks) : undefined;
             const changedPhysical = ['form', 'size', 'color'].some(key => p[key] !== undefined && p[key] !== (s as any)[key]);
             if(changedPhysical&&commercialSampleHasLoan(root as MistState,s.id))fail('商业借样未归还，实物组合不能改写');
             if(changedPhysical&&s.shippingQuantityBasis?.consumption)fail('已随本批出运的实物规格已锁定');
             if (text(p.location, '位置', false) !== s.location) fail('请通过移位操作登记位置变化');
-            if (p.name !== undefined) s.name = text(p.name, '样品名称');
-            if (p.form !== undefined) s.form = text(p.form, '样品形态');
-            if (p.size !== undefined) s.size = text(p.size, '尺码', false);
-            if (p.color !== undefined) s.color = text(p.color, '颜色', false);
-            s.note = text(p.note, '备注', false);
-            s.fileIds = files(root, p.fileIds);
+            const nextName = p.name !== undefined ? text(p.name, '样品名称') : undefined;
+            const nextForm = p.form !== undefined ? text(p.form, '样品形态') : undefined;
+            const nextSize = p.size !== undefined ? text(p.size, '尺码', false) : undefined;
+            const nextColor = p.color !== undefined ? text(p.color, '颜色', false) : undefined;
+            const nextNote = text(p.note, '备注', false);
+            const nextFileIds = files(root, p.fileIds);
+            if (p.manualLinks !== undefined) {
+                if (nextManualLinks) s.manualLinks = nextManualLinks; else delete s.manualLinks;
+            }
+            if (nextName !== undefined) s.name = nextName;
+            if (nextForm !== undefined) s.form = nextForm;
+            if (nextSize !== undefined) s.size = nextSize;
+            if (nextColor !== undefined) s.color = nextColor;
+            s.note = nextNote;
+            s.fileIds = nextFileIds;
             if (changedPhysical) {
                 s.qualityRevision = (s.qualityRevision || 1) + 1;
                 for (const task of f.qcTasks.filter(task => task.sampleId === s.id)) { archiveQcBusiness(root,task,ctx,'sample_changed'); task.state = task.assigneeId ? 'working' : 'pending'; delete task.businessConfirmation; delete task.businessContinued; }

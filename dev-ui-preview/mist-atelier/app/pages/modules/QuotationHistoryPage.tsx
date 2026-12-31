@@ -86,13 +86,16 @@ export function QuotationHistoryPage() {
     session.hasPermission("reports:admin") ||
     session.hasPermission("quotations:approve") ||
     session.hasPermission("sensitive:cost");
+  const canReadCustomers = session.hasPermission("relations:read");
   const rows =
       allowed && w.state && q && line
-        ? quotationHistoryRows(w.state, q, line, filter)
+        ? quotationHistoryRows(w.state, q, line, filter, canReadCustomers)
         : [],
     current = rows.find((x) => x.key === picked);
   const name = (id: string) =>
-    w.state?.customers.find((x) => x.id === id)?.name || uiText("客户身份不可见");
+    canReadCustomers
+      ? (w.state?.customers.find((x) => x.id === id)?.name || uiText("客户身份不可见"))
+      : uiText("已隐藏");
   const back = () => {
     if (scope.isCurrent()) go("quotations", q?.id || route.id, { detail: "full" });
   };

@@ -201,6 +201,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     }
   }, [route.id, abortPendingPrints]);
   const day = marketBusinessDate(businessNow());
+  const canReadCustomers = session.hasPermission('relations:read');
   const all = state?.market.quotations || [];
   const quoteIndex = React.useMemo(() => {
     const quotations = state?.market.quotations || [];
@@ -241,12 +242,12 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       if (d === 'fabric') fabricCount++; else garmentCount++;
       stageById.set(q.id, quotationStage(q));
       flagsById.set(q.id, quotationFlagsWithNext(q, day, nextVersionById.get(q.id)));
-      const cname = customerNameById.get(q.customerId) || '未知客户';
+      const cname = canReadCustomers ? (customerNameById.get(q.customerId) || '未知客户') : '';
       searchTextById.set(q.id, `${q.code} ${cname} ${q.season} ${q.deliveryTerms} ${q.lines.map(l => l.name + ' ' + l.style).join(' ')}`.toLowerCase());
     }
     return { customerNameById, nextVersionById, domainById, stageById, flagsById, searchTextById, quotationById, garmentCount, fabricCount };
-  }, [state?.market.quotations, state?.customers, state?.market.products, state?.devs, day]);
-  const customerName = (id: string) => quoteIndex.customerNameById.get(id) || '未知客户';
+  }, [state?.market.quotations, state?.customers, state?.market.products, state?.devs, day, canReadCustomers]);
+  const customerName = (id: string) => canReadCustomers ? (quoteIndex.customerNameById.get(id) || '未知客户') : uiText('已隐藏');
   const routed = route.id ? quoteIndex.quotationById.get(route.id) : undefined;
   const domainOf = (q: MarketQuotation) => quoteIndex.domainById.get(q.id) ?? quotationDomain(state, q);
   const domain: QuoteDomain = domainChoice || (routed ? domainOf(routed) : undefined) || preferredDomain({ userId: session.user?.id, workspaceId: activeWorkspace?.id, state }) || (quoteIndex.garmentCount > 0 || quoteIndex.fabricCount === 0 ? 'garment' : 'fabric');
@@ -968,7 +969,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       { label: '提交业务审批', icon: Send, onClick: onSubmit, primary: needsApproval && !approved, reason: writeReason || customerBlockedReason, hidden: stage !== 'draft' || approved, guideKey: 'quotations.submit-approval', guideLabel: '提交业务审批' },
       { label: '批准', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, reason: approveReason, hidden: stage !== 'pending', guideKey: 'quotations.approve', guideLabel: '批准' },
       { label: '退回修改', icon: Undo2, danger: true, onClick: () => onDecide('rejected'), reason: decideReason, hidden: stage !== 'pending', guideKey: 'quotations.return', guideLabel: '退回修改' },
-      { label: '用邮箱发送', icon: Send, onClick: () => { if (!canOpenEmails) return; const formal = documents.filter(d => !d.draft).at(-1), contact = state.contacts.find(c => c.customerId === q.customerId && c.email); setComposeIntent({ to: contact?.email || '', subject: `Quotation ${q.code}${customer ? ' · ' + customer : ''}`, fileIds: formal ? [formal.fileId] : [], links: [{ kind: 'quotation', id: q.id }, ...(q.customerId ? [{ kind: 'customer' as const, id: q.customerId }] : [])] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }, primary: stage === 'draft' && (!needsApproval || approved), reason: sendReason || (!session.hasPermission('emails:write') || !canOpenEmails ? '需要邮件权限' : !documents.some(d => !d.draft) ? '请先生成正式报价单' : false), hidden: stage !== 'draft' && stage !== 'sent' },
+      { label: '用邮箱发送', icon: Send, onClick: () => { if (!canOpenEmails) return; const canReadEmailCustomer = session.hasPermission('relations:read'), formal = documents.filter(d => !d.draft).at(-1), contact = canReadEmailCustomer ? state.contacts.find(c => c.customerId === q.customerId && c.email) : undefined; setComposeIntent({ to: contact?.email || '', subject: `Quotation ${q.code}${canReadEmailCustomer && customer ? ' · ' + customer : ''}`, fileIds: formal ? [formal.fileId] : [], links: [{ kind: 'quotation', id: q.id }, ...(q.customerId ? [{ kind: 'customer' as const, id: q.customerId }] : [])] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }, primary: stage === 'draft' && (!needsApproval || approved), reason: sendReason || (!session.hasPermission('emails:write') || !canOpenEmails ? '需要邮件权限' : !documents.some(d => !d.draft) ? '请先生成正式报价单' : false), hidden: stage !== 'draft' && stage !== 'sent' },
       { label: '登记已发送', icon: Send, onClick: () => onStatus('Sent'), reason: sendReason, hidden: stage !== 'draft' },
       { label: '客户接受', icon: ThumbsUp, onClick: () => onStatus('Accepted'), primary: true, reason: writeReason || (customerArchived ? '客户已停用，请先恢复客户档案' : false) || (next ? `已有新版本 ${next.code}，请基于最新版本确认接受` : expired ? '报价已过有效期，请新建版本后重新确认' : false), hidden: stage !== 'sent' },
       { label: '客户未接受', icon: ThumbsDown, onClick: () => onStatus('Rejected'), reason: writeReason, hidden: stage !== 'sent' },
@@ -1049,7 +1050,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       </div>) : <span className="mist-muted">{uiText("尚未生成报价单。")}</span>}</div>
     </DetailBlock>
     <DetailBlock title={uiText("附件")}>{attachments}</DetailBlock>
-    <LinkedEmailsBlock state={state} link={{ kind: 'quotation', id: q.id }} defaultTo={(state.contacts || []).find(c => c.customerId === q.customerId && c.email)?.email || ''} defaultSubject={`${q.code}${customer ? ' · ' + customer : ''}`} extraLinks={q.customerId ? [{ kind: 'customer', id: q.customerId }] : []} />
+    <LinkedEmailsBlock state={state} link={{ kind: 'quotation', id: q.id }} defaultTo={session.hasPermission('relations:read') ? ((state.contacts || []).find(c => c.customerId === q.customerId && c.email)?.email || '') : ''} defaultSubject={`${q.code}${session.hasPermission('relations:read') && customer ? ' · ' + customer : ''}`} extraLinks={q.customerId ? [{ kind: 'customer', id: q.customerId }] : []} />
     <DetailBlock title={uiText("处理记录")}>{history}</DetailBlock>
   </DetailBody>;
 }

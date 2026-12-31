@@ -379,7 +379,7 @@ describe('Wave AH1 frontend guards', () => {
       customer: 'Nordic Buyer', due: '2026-12-30', amount: 800, open: 800, currency: 'USD',
       financeStatus: 'pending', issuedAt: '2026-12-01',
     } as any);
-    env.permissions = new Set(['reports:admin']);
+    env.permissions = new Set(['reports:admin', 'relations:read']);
     env.deniedViews = new Set([View.CRM, View.Orders, View.Invoices]);
 
     await act(async () => {

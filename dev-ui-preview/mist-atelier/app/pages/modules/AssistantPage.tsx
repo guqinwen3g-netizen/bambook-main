@@ -770,6 +770,7 @@ export function AssistantPage() {
     return ids;
   }, [manageableCustomerIds, w.state?.crm?.opportunities, w.state?.orders, w.state?.market?.quotations]);
   const canReadSuppliers = typeof w.session?.hasPermission === 'function' ? w.session.hasPermission('suppliers:read') : true;
+  const canReadCustomers = typeof w.session?.hasPermission === 'function' ? w.session.hasPermission('relations:read') : true;
   const data = (
     kind === 'customers' ? (w.state?.customers ?? []).filter(c => !allowedCustomerIds || allowedCustomerIds.has(c.id)).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), view: 'crm' }))
       : kind === 'suppliers' ? (w.state?.market.suppliers ?? []).map(s => ({ id: 'suppliers:' + s.id, entityId: s.id, label: s.name, detail: [s.code, uiText(s.type), s.country].filter(Boolean).join(' · '), view: 'suppliers' }))
@@ -784,12 +785,12 @@ export function AssistantPage() {
       : kind === 'productions' ? (w.state?.productions ?? []).filter(p => !p.closed).map(p => ({ id: 'productions:' + p.id, entityId: p.id, label: p.code + ' · ' + p.name, detail: canReadSuppliers && p.factory && p.factory !== '已隐藏' ? `${p.factory} · ${p.pct}%` : `${p.pct}%`, view: 'production-board' }))
       : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => ({ id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [canReadSuppliers && t.factory && t.factory !== '已隐藏' ? t.factory : '', uiText(QC_STATE_LABEL[t.state] ?? t.state), t.due].filter(Boolean).join(' · '), view: 'qc-workbench' }))
       : kind === 'stock' ? (w.state?.fulfillment.stock ?? []).map(st => ({ id: 'stock:' + st.id, entityId: st.id, label: st.batchNumber ? `${st.batchNumber} · ${st.name}` : st.name, detail: `${st.available}/${st.quantity} ${uiUnit(st.unit)} · ${st.location}`, view: 'inventory' }))
-      : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => ({ id: 'shipments:' + x.id, entityId: x.id, label: x.code + ' · ' + x.customer, detail: uiText(fulfillmentStatus[x.state] ?? x.state), view: 'shipments' }))
-      : kind === 'shippingPlans' ? (w.state?.fulfillment.shippingPlans ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'shippingPlans:' + p.id, entityId: p.id, label: p.code + ' · ' + p.customer, detail: [p.targetDate, uiText(PLAN_STATE_LABEL[p.state] ?? p.state)].filter(Boolean).join(' · '), view: 'shipments' }))
+      : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => ({ id: 'shipments:' + x.id, entityId: x.id, label: canReadCustomers && x.customer ? x.code + ' · ' + x.customer : x.code, detail: uiText(fulfillmentStatus[x.state] ?? x.state), view: 'shipments' }))
+      : kind === 'shippingPlans' ? (w.state?.fulfillment.shippingPlans ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'shippingPlans:' + p.id, entityId: p.id, label: canReadCustomers && p.customer ? p.code + ' · ' + p.customer : p.code, detail: [p.targetDate, uiText(PLAN_STATE_LABEL[p.state] ?? p.state)].filter(Boolean).join(' · '), view: 'shipments' }))
       : kind === 'developments' ? (w.state?.devs ?? []).map(d => ({ id: 'developments:' + d.id, entityId: d.id, label: d.code + ' · ' + d.name, detail: uiText(d.state), view: 'development/detail' }))
       : kind === 'fabricCostStandards' ? (w.state?.platform?.fabricCostStandards ?? []).map(std => ({ id: 'fabricCostStandards:' + std.id, entityId: std.id, label: `${canReadSuppliers && std.supplierName ? std.supplierName : uiText('已隐藏')} v${std.version}`, detail: [std.effectiveFrom, std.active ? uiText('已启用') : uiText('已停用')].filter(Boolean).join(' · '), view: 'pricing' }))
-      : kind === 'orders' ? (w.state?.orders ?? []).map(o => ({ id: 'orders:' + o.id, entityId: o.id, label: o.code + ' · ' + o.customer, detail: uiText(o.state) + ' · ' + platformMoney(o.amount) + ' ' + o.currency, view: 'orders/detail' }))
-      : kind === 'invoices' ? (w.state?.invoices ?? []).map(i => ({ id: 'invoices:' + i.id, entityId: i.id, label: i.code + ' · ' + i.customer, detail: uiText('未收') + ' ' + platformMoney(i.open) + ' ' + i.currency, view: 'invoices' }))
+      : kind === 'orders' ? (w.state?.orders ?? []).map(o => ({ id: 'orders:' + o.id, entityId: o.id, label: canReadCustomers && o.customer ? o.code + ' · ' + o.customer : o.code, detail: uiText(o.state) + ' · ' + platformMoney(o.amount) + ' ' + o.currency, view: 'orders/detail' }))
+      : kind === 'invoices' ? (w.state?.invoices ?? []).map(i => ({ id: 'invoices:' + i.id, entityId: i.id, label: canReadCustomers && i.customer ? i.code + ' · ' + i.customer : i.code, detail: uiText('未收') + ' ' + platformMoney(i.open) + ' ' + i.currency, view: 'invoices' }))
       : (w.platform?.risks ?? []).map(r => ({ id: 'risks:' + r.id, entityId: r.id, label: r.title, detail: uiText(platformLabel[r.state] ?? r.state), view: 'risks' }))
   ).filter(r => canReadSource && (!query || (r.label + ' ' + r.detail).toLowerCase().includes(query.toLowerCase())));
   const toggle = (r: { id: string; label: string }) => setSelected(list => list.some(s => s.id === r.id) ? list.filter(s => s.id !== r.id) : list.length >= 12 ? list : [...list, { id: r.id, label: r.label }]);
@@ -1156,7 +1157,7 @@ export function AssistantPage() {
     const boundWsScope = activeWorkspaceScopeRef.current;
     const boundEpoch = scopeEpochRef.current;
     draftDialogRevisionRef.current = openRevision;
-    const writableOrderOptions = platformOrderOptions(w.state).filter(opt =>
+    const writableOrderOptions = platformOrderOptions(w.state, w.session.hasPermission('relations:read')).filter(opt =>
       !w.state || isOrderWritableInScope(w.state.orders.find(o => o.id === opt.value), w.state, w.workspace?.access, w.session.user?.id || ''),
     );
     setEditor({

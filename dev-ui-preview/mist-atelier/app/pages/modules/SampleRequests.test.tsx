@@ -6,7 +6,7 @@ import {fireEvent,getAllByRole,getByRole,queryByRole} from '@testing-library/dom
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({permissions:['products:read','products:write','sample:room:write','invoices:read'],state:null as MistState|null,workspace:{id:'workspace',revision:1} as {id:string;revision?:number},loading:false,saving:false,pending:null,run:vi.fn()}));
+const store=vi.hoisted(()=>({permissions:['products:read','products:write','sample:room:write','invoices:read','relations:read'],state:null as MistState|null,workspace:{id:'workspace',revision:1} as {id:string;revision?:number},loading:false,saving:false,pending:null,run:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({user:{id:'sales',displayName:'业务员'},sessionKey:'s',hasPermission:(p:string)=>store.permissions.includes(p)});return{useMistSession,useOptionalMistSession:useMistSession};});
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';

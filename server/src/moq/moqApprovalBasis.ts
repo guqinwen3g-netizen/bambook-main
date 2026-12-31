@@ -55,9 +55,13 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
   try {
   if (check.lines.some((line: any) => line.unresolvedReason)) return null;
   const { currentCompanyId } = await import('../auth/requestCompanyContext');
-  const rawCompanyId = options?.companyId !== undefined ? options.companyId : currentCompanyId();
-  if (rawCompanyId === null || (typeof rawCompanyId === 'string' && !rawCompanyId.trim())) return null;
-  const companyId = typeof rawCompanyId === 'string' ? rawCompanyId.trim() : undefined;
+  const rawCtx = currentCompanyId();
+  const rawOpt = options?.companyId;
+  if (rawCtx === null || (typeof rawCtx === 'string' && !rawCtx.trim()) || rawOpt === null || (typeof rawOpt === 'string' && !rawOpt.trim())) return null;
+  const normCtx = typeof rawCtx === 'string' ? rawCtx.trim() : undefined;
+  const normOpt = typeof rawOpt === 'string' ? rawOpt.trim() : undefined;
+  if (normCtx !== undefined && normOpt !== undefined && normCtx !== normOpt) return null;
+  const companyId = normOpt !== undefined ? normOpt : normCtx;
   if (!companyId && typeof db.company?.count === 'function' && await db.company.count() > 0) return null;
   const approvals = await db.approvalRequest.findMany({
     where: { targetType, targetId, actionType: targetType === 'Order' ? 'order:moq-exemption' : 'quotation:moq-exemption', status: 'approved' },
@@ -69,7 +73,8 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
       || hashMoqBasis(payload.moqBasis) !== payload.moqBasisHash) continue;
     // Preserve approval ownership policy; active stored assignee is the fact,
     // never a fresh actor supplied by the caller or an invented writing scope.
-    const actorId = approval.bossFinalBypassBy ?? approval.reviewerId;
+    const rawActorId = approval.bossFinalBypassBy ?? approval.reviewerId;
+    const actorId = typeof rawActorId === 'string' ? rawActorId.trim() : '';
     const {moqApprovalFingerprint}=await import('../orderChanges/quantityPlanMoqGate');
     const fingerprint=moqApprovalFingerprint(payload);
     if (!actorId || !approval.decidedAt || payload.contentFingerprint !== fingerprint) continue;
@@ -81,7 +86,7 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
       if(options?.plannedReference){if(cr.status!=='Approved'||canonicalClaimJson(ref)!==canonicalClaimJson(options.plannedReference))continue;}else if(cr.status!=='Applied')continue;
     }
     const audits = await db.auditLog.findMany({ where: { targetType: 'ApprovalRequest', targetId: approval.id } });
-    const decisions = audits.filter((audit: any) => { const fact = audit.detail?.approvalDecisionFact; const actorMatches = audit.actorId === actorId || (audit.actorId === SYSTEM_AUDIT_ACTOR && audit.detail?.unknownActorClaim === actorId); return actorMatches && fact?.schemaVersion === 1 && fact.decisionActorId === actorId && fact.status === 'approved' && fact.actionType === approval.actionType && fact.targetType === targetType && fact.targetId === targetId && fact.decidedAt === approval.decidedAt.toISOString() && fact.contentFingerprint === fingerprint; });
+    const decisions = audits.filter((audit: any) => { const fact = audit.detail?.approvalDecisionFact; const auditActor = typeof audit.actorId === 'string' ? audit.actorId.trim() : ''; const claimActor = typeof audit.detail?.unknownActorClaim === 'string' ? audit.detail.unknownActorClaim.trim() : ''; const factActor = typeof fact?.decisionActorId === 'string' ? fact.decisionActorId.trim() : ''; const actorMatches = auditActor === actorId || (auditActor === SYSTEM_AUDIT_ACTOR && claimActor === actorId); return actorMatches && fact?.schemaVersion === 1 && factActor === actorId && fact.status === 'approved' && fact.actionType === approval.actionType && fact.targetType === targetType && fact.targetId === targetId && fact.decidedAt === approval.decidedAt.toISOString() && fact.contentFingerprint === fingerprint; });
     if (decisions.length !== 1) continue;
     if (approval.bossFinalBypassBy) {
       const { legacyAgentRoleForId } = await import('../auth/permissionService');

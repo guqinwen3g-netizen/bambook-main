@@ -391,9 +391,11 @@ export function DomesticInvoiceDialog({
                   { value: '', label: '请选择纯内销人民币订单' },
                   ...orders.map(o => {
                     const rem = orderRemainingMinor(state, o);
+                    const canReadCustomers = !session || session.hasPermission('relations:read');
+                    const customerText = canReadCustomers ? o.customer : (o.customer ? uiText('已隐藏') : '');
                     return {
                       value: o.id,
-                      label: rem === null ? `${o.code} · ${o.customer} · —` : `${o.code} · ${o.customer}${ui` · 余 `}${fmt(rem / 100, 2)} CNY`,
+                      label: rem === null ? `${o.code} · ${customerText} · —` : `${o.code} · ${customerText}${ui` · 余 `}${fmt(rem / 100, 2)} CNY`,
                       preserveLabel: true,
                     };
                   }),

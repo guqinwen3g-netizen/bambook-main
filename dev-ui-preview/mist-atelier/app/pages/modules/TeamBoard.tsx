@@ -67,6 +67,8 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   useInterfaceLanguage();
   const isEn = interfaceLocale() === 'en-US';
   const session = useOptionalMistSession();
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const { workspace, getLiveRevision } = useMistWorkspace();
   const today = platformBusinessDate(businessNow());
   const group: Group = 'all', [mode, setMode] = React.useState<'now' | 'week'>(initialMode), [open, setOpen] = React.useState<string | null>(null), [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
@@ -158,9 +160,9 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
     return { scope: scopeRef.current, epoch: scopeEpochRef.current, expectedRevision };
   };
   const isTokenCurrent = (token: RevisionToken) =>
-    mountedRef.current && scopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
+    mountedRef.current && scopeRef.current === token.scope && latestScopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
   const runWithLock = async (executor: RunCommand, command: MistCommand, token: RevisionToken) => {
-    const consumed = consumedRevisionRef.current;
+    const consumed = scopeRef.current === latestScopeRef.current ? consumedRevisionRef.current : undefined;
     const effectiveRevision =
       token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
         ? token.expectedRevision
@@ -281,7 +283,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         {!can && !row.former && !row.self && <span className="mist-note">{uiText("督办需要客户管理主管权限。")}</span>}
         <DetailBlock title={ui`在手订单 · ${row.orders.length}`} aside={row.openAmount.length ? <span className="mist-muted">{sums(row.openAmount)}</span> : undefined}>
           {row.orders.length ? <DataTable ariaLabel={ui`${row.name} 在手订单`} minWidth={660} rows={row.orders} rowKey={o => o.id} onRowClick={canOpenOrders ? o => go('orders/detail', o.id) : undefined} columns={[
-            { key: 'code', header: '订单', render: o => <div className="mist-col" style={{ gap: 2 }}><b>{o.code}</b><small className="mist-muted">{o.customer}</small></div> },
+            { key: 'code', header: '订单', render: o => <div className="mist-col" style={{ gap: 2 }}><b>{o.code}</b><small className="mist-muted">{displayCustomer(o.customer)}</small></div> },
             { key: 'due', header: '交期', width: '150px', render: o => <div className="mist-col" style={{ gap: 2 }}><span>{o.due || '—'}</span><Pill tone={ORDER_STATUS[o.status].tone}>{o.status === 'overdue' ? ui`逾期 ${o.lateDays} 天` : uiText(ORDER_STATUS[o.status].label)}</Pill></div> },
             { key: 'progress', header: '进度', width: '80px', align: 'right', render: o => `${o.progress}%` },
             { key: 'amount', header: '金额', width: '130px', align: 'right', render: o => `${o.currency} ${money(o.amount)}` },
@@ -290,7 +292,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         </DetailBlock>
         {row.receivables.length > 0 && <DetailBlock title={ui`逾期应收 · ${row.receivables.length}`} aside={<span className="mist-muted">{sums(row.overdueReceivable)}</span>}>
           <DataTable ariaLabel={ui`${row.name} 逾期应收`} minWidth={560} rows={row.receivables} rowKey={i => i.id} onRowClick={canOpenInvoices ? i => go('invoices', i.id) : undefined} columns={[
-            { key: 'code', header: '发票', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.code}</b><small className="mist-muted">{i.customer}</small></div> },
+            { key: 'code', header: '发票', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.code}</b><small className="mist-muted">{displayCustomer(i.customer)}</small></div> },
             { key: 'due', header: '到期', width: '140px', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{i.due}</span><Pill tone={i.days > 30 ? 'bad' : 'warn'}>{ui`逾期 ${i.days} 天`}</Pill></div> },
             { key: 'open', header: '未收', width: '130px', align: 'right', render: i => `${i.currency} ${money(i.open)}` },
             { key: 'act', header: '', width: '96px', align: 'right', render: i => nudgeButton(row, { target: { view: 'invoices', id: i.id }, label: ui`发票 ${i.code}`, title: clampNudgeTitle(isEn ? `Invoice ${i.code}: follow up payment date` : ui`催收 ${i.code}，登记客户承诺付款日`) }) },
@@ -310,7 +312,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
             {renderOverflow('fabrics', row.fabrics.length, '面料寻样')}
           </div>
         </DetailBlock>}
-        {row.dormant.length > 0 && <DetailBlock title={ui`久未跟进客户 · ${row.dormant.length}`}>
+        {canReadCustomers && row.dormant.length > 0 && <DetailBlock title={ui`久未跟进客户 · ${row.dormant.length}`}>
           <div className="mist-col">{sliceList('dormant', row.dormant).map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}>{canOpenCrm ? <TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink> : <span>{c.code} · {c.name}</span>}<span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${safeBusinessDate(c.lastAt)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id, customerId: c.id }, label: ui`客户 ${c.name}`, title: clampNudgeTitle(isEn ? `Client ${c.name}: follow up & log notes` : ui`跟进客户 ${c.name}，登记跟进记录`) })}</span></div>)}{renderOverflow('dormant', row.dormant.length)}</div>
         </DetailBlock>}
         {row.opportunities.length > 0 && <DetailBlock title={ui`进行中商机 · ${row.opportunities.length}`}>
@@ -418,9 +420,9 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
     return { scope: activeScopeRef.current, epoch: scopeEpochRef.current, expectedRevision };
   };
   const isTokenCurrent = (token: RevisionToken) =>
-    aliveRef.current && activeScopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
+    aliveRef.current && activeScopeRef.current === token.scope && latestScopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
   const runWithLock = async (executor: RunCommand, command: MistCommand, token: RevisionToken) => {
-    const consumed = consumedRevisionRef.current;
+    const consumed = activeScopeRef.current === latestScopeRef.current ? consumedRevisionRef.current : undefined;
     const effectiveRevision =
       token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
         ? token.expectedRevision

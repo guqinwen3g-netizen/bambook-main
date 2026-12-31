@@ -286,7 +286,27 @@ export async function decideLcGate(params: {
     return { allowed: true, via: elig.lc ? 'gate' : 'not-applicable', reasons: [], notices: elig.notices ?? [] };
   }
   try {
-    const scopedCompanyId = params.companyId !== undefined ? params.companyId : currentCompanyId();
+    const rawCtx = currentCompanyId();
+    if (rawCtx === null || (typeof rawCtx === 'string' && !rawCtx.trim())) {
+      return { allowed: false, reasons: elig.blockingReasons ?? [], lcLabel: elig.lc?.lcNumber ?? null, code: 'LC_GATE_BLOCKED' };
+    }
+    let scopedCompanyId: string | null | undefined;
+    if (typeof params.companyId === 'string') {
+      const trimmed = params.companyId.trim();
+      if (!trimmed) {
+        return { allowed: false, reasons: elig.blockingReasons ?? [], lcLabel: elig.lc?.lcNumber ?? null, code: 'LC_GATE_BLOCKED' };
+      }
+      scopedCompanyId = trimmed;
+    } else if (params.companyId === null) {
+      if (rawCtx !== undefined) {
+        return { allowed: false, reasons: elig.blockingReasons ?? [], lcLabel: elig.lc?.lcNumber ?? null, code: 'LC_GATE_BLOCKED' };
+      }
+      scopedCompanyId = null;
+    } else if (typeof rawCtx === 'string') {
+      scopedCompanyId = rawCtx.trim();
+    } else {
+      scopedCompanyId = undefined;
+    }
     const excSvc = createExceptionService({
       prisma,
       approvalCreateService: createApprovalCreateService({

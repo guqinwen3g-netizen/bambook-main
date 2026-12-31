@@ -7,10 +7,11 @@ import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 const INACTIVE_EMPLOYMENT_STATUSES = new Set(['Suspended', 'Resigned', 'Terminated']);
 
 async function activeTeam(db: any, teamId: string) {
-  const companyId = currentCompanyId();
-  if (companyId === null || (typeof companyId === 'string' && !companyId.trim())) {
+  const rawCompanyId = currentCompanyId();
+  if (rawCompanyId === null || (typeof rawCompanyId === 'string' && !rawCompanyId.trim())) {
     throw new OrganizationError('当前会话未绑定公司，无法访问小组数据。', 403);
   }
+  const companyId = typeof rawCompanyId === 'string' ? rawCompanyId.trim() : undefined;
   const team = await db.team.findUnique({ where: { id: teamId }, include: { department: true } });
   if (!team || team.deletedAt != null || team.status !== 'active' || !team.department?.parentId || team.department.status !== 'active')
     throw new OrganizationError('请选择有效部门下的小组。');
@@ -23,7 +24,8 @@ function realAccount(user: any) {
 }
 export async function listTeamMemberCandidates(prisma: PrismaClient, teamId: string) {
   const team = await activeTeam(prisma, teamId);
-  const companyId = currentCompanyId();
+  const rawCompanyId = currentCompanyId();
+  const companyId = typeof rawCompanyId === 'string' ? rawCompanyId.trim() : undefined;
   const [users, assigned, profiles] = await Promise.all([
     prisma.userAccount.findMany({
       where: { ...(companyId ? { companyMembers: { some: { companyId, status: 'active' } } } : { primaryDeptId: team.departmentId }), status: 'active', deletedAt: null },
@@ -63,10 +65,11 @@ export async function addExistingTeamMember(prisma: PrismaClient, teamId: string
   audit?: (tx: Prisma.TransactionClient, member: any) => Promise<void>,
   authorizeTeam?: (tx: Prisma.TransactionClient, team: { id: string; departmentId: string | null }) => Promise<void>) {
   if (typeof userId !== 'string' || !userId) throw new OrganizationError('请选择已有用户。');
-  const companyId = currentCompanyId();
-  if (companyId === null || (typeof companyId === 'string' && !companyId.trim())) {
+  const rawCompanyId = currentCompanyId();
+  if (rawCompanyId === null || (typeof rawCompanyId === 'string' && !rawCompanyId.trim())) {
     throw new OrganizationError('当前会话未绑定公司，无法访问小组数据。', 403);
   }
+  const companyId = typeof rawCompanyId === 'string' ? rawCompanyId.trim() : undefined;
   const { member, changed } = await prisma.$transaction(async tx => {
     // 固定全局锁序：Company -> Team -> UserAccount，与企业用工/组织调整对齐，防并发解散与重复入组及 AB-BA 死锁。
     if (typeof (tx as any).$queryRaw === 'function') {

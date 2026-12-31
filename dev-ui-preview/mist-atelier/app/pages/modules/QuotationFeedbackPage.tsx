@@ -55,12 +55,14 @@ function Record({
   r,
   corrected,
   canCorrect,
+  canReadCustomers = true,
   onCorrect,
   onRevise,
 }: {
   r: QuoteFeedbackRecord;
   corrected: boolean;
   canCorrect: boolean;
+  canReadCustomers?: boolean;
   onCorrect: () => void;
   /** ord21：客户还价且报价可出新版本时，按还价单价 / 数量预填新版本。 */
   onRevise?: () => void;
@@ -97,7 +99,7 @@ function Record({
               label: "准确报价版本",
               value: r.target.code + " · V" + r.target.revision,
             },
-            { label: "冻结客户", value: r.target.customerName },
+            { label: "冻结客户", value: canReadCustomers ? r.target.customerName : (r.target.customerName ? uiText("已隐藏") : "") },
             { label: "反馈渠道", value: r.input.channel },
             { label: "原因来源", value: uiText(origins[r.input.reasonOrigin]) },
             {
@@ -985,6 +987,7 @@ export function QuotationFeedbackPage() {
               r={r}
               corrected={records.some((x) => x.input.correctionOfId === r.id)}
               canCorrect={can && !frozen && !w.pending && !w.pendingCreate && !w.saving}
+              canReadCustomers={session.hasPermission("relations:read")}
               onCorrect={() =>
                 go("quotations", q.id, { section: "feedback-correct:" + r.id })
               }

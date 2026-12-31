@@ -63,6 +63,7 @@ export function quotationHistoryRows(
   q: MarketQuotation,
   line: MarketQuoteLine,
   filter: HistoryFilter,
+  canReadCustomers = true,
 ): HistoryRow[] {
   const needle = filter.query.trim().toLowerCase();
   return state.market.quotations
@@ -86,8 +87,9 @@ export function quotationHistoryRows(
         (!needle ||
           [
             r.quote.code,
-            state.customers.find((x) => x.id === r.quote.customerId)?.name ||
-              "",
+            canReadCustomers
+              ? (state.customers.find((x) => x.id === r.quote.customerId)?.name || "")
+              : "",
             r.line.name,
             r.line.style,
             r.line.specification,

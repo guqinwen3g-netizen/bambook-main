@@ -28,16 +28,13 @@ type RevisionBox = { current: number | undefined };
 function useLcRevisionLock(scopeKey: string, rawRevision: unknown, onScopeReset?: () => void, getLiveRevision?: () => number | undefined) {
   const renderedRevision = validRevision(rawRevision);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  renderedRevisionRef.current = renderedRevision;
+  const latestRenderedRef = React.useRef<number | undefined>(renderedRevision);
+  latestRenderedRef.current = renderedRevision;
   const getLiveRevisionRef = React.useRef(getLiveRevision);
   getLiveRevisionRef.current = getLiveRevision;
-  const readLiveRevision = () => {
-    const g = validRevision(getLiveRevisionRef.current?.());
-    const p = renderedRevisionRef.current;
-    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
-  };
   const activeScopeRef = React.useRef(scopeKey);
-  activeScopeRef.current = scopeKey;
+  const latestScopeRef = React.useRef(scopeKey);
+  latestScopeRef.current = scopeKey;
   const prevScopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
@@ -45,6 +42,16 @@ function useLcRevisionLock(scopeKey: string, rawRevision: unknown, onScopeReset?
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const onScopeResetRef = React.useRef(onScopeReset);
   onScopeResetRef.current = onScopeReset;
+
+  const readLiveRevision = () => {
+    const g = validRevision(getLiveRevisionRef.current?.());
+    const p = activeScopeRef.current === latestScopeRef.current
+      ? (renderedRevisionRef.current !== undefined && latestRenderedRef.current !== undefined
+        ? Math.max(renderedRevisionRef.current, latestRenderedRef.current)
+        : (latestRenderedRef.current ?? renderedRevisionRef.current))
+      : latestRenderedRef.current;
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
 
   const syncRevision = (rev: number | undefined) => {
     if (ackRevisionRef.current !== undefined && rev !== undefined && rev >= ackRevisionRef.current) {
@@ -63,20 +70,25 @@ function useLcRevisionLock(scopeKey: string, rawRevision: unknown, onScopeReset?
     };
   }, []);
 
-  React.useEffect(() => {
-    if (prevScopeRef.current === scopeKey) return;
-    prevScopeRef.current = scopeKey;
-    scopeEpochRef.current += 1;
-    ackRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-    onScopeResetRef.current?.();
-  }, [scopeKey]);
-
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
+    activeScopeRef.current = scopeKey;
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      renderedRevisionRef.current = renderedRevision;
+      onScopeResetRef.current?.();
+      return;
+    }
+    renderedRevisionRef.current = renderedRevision;
     syncRevision(renderedRevision);
-  }, [renderedRevision]);
+  }, [scopeKey, renderedRevision]);
 
   const captureRevision = (): number | undefined => {
+    if (activeScopeRef.current !== latestScopeRef.current) {
+      return validRevision(getLiveRevisionRef.current?.()) ?? latestRenderedRef.current;
+    }
     const live = readLiveRevision();
     syncRevision(live);
     if (ackRevisionRef.current !== undefined) {
@@ -91,6 +103,7 @@ function useLcRevisionLock(scopeKey: string, rawRevision: unknown, onScopeReset?
 
   const resolveSubmitRevision = (openedRevision: number | undefined): number | undefined => {
     if (openedRevision === undefined) return undefined;
+    if (activeScopeRef.current !== latestScopeRef.current) return openedRevision;
     if (consumedRevisionRef.current !== undefined && openedRevision <= consumedRevisionRef.current) {
       return undefined;
     }
@@ -123,23 +136,27 @@ function useLcRevisionLock(scopeKey: string, rawRevision: unknown, onScopeReset?
   };
 
   const runLocked = async (run: RecordAttachmentRun, command: MistCommand, openedRevision: number | undefined | RevisionBox) => {
-    const boundScope = activeScopeRef.current;
-    const boundEpoch = scopeEpochRef.current;
+    const boundScope = latestScopeRef.current;
+    const boundEpoch = activeScopeRef.current === latestScopeRef.current ? scopeEpochRef.current : scopeEpochRef.current + 1;
     const box: RevisionBox | null = typeof openedRevision === 'object' && openedRevision !== null ? openedRevision : null;
     const usedRevision = resolveSubmitRevision(box ? box.current : (typeof openedRevision === 'number' ? openedRevision : undefined));
     try {
       const receipt = usedRevision === undefined
         ? await run(command)
         : await run(command, { expectedRevision: usedRevision });
-      if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch) {
+      if (mountedRef.current && activeScopeRef.current === boundScope && latestScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch) {
         recordCommitted(usedRevision, receipt);
       }
       return receipt;
     } catch (err) {
-      if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && isRevisionConflictError(err)) {
+      if (mountedRef.current && activeScopeRef.current === boundScope && latestScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && isRevisionConflictError(err)) {
         consumedRevisionRef.current = undefined;
         const refreshed = readLiveRevision();
-        if (box && refreshed !== undefined) box.current = refreshed;
+        if (refreshed !== undefined) {
+          renderedRevisionRef.current = renderedRevisionRef.current === undefined ? refreshed : Math.max(renderedRevisionRef.current, refreshed);
+          syncRevision(refreshed);
+          if (box) box.current = refreshed;
+        }
       }
       throw err;
     }
@@ -209,6 +226,9 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   const ws = useMistWorkspace();
   const workspaceId = ws.workspace?.id ?? '';
   const canLinkReceipt = session ? session.hasPermission('invoices:reconcile') : can;
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const [picked, setPicked] = React.useState<string | null>(null), [drawer, setDrawer] = React.useState(false), day = today();
   const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}\0${domain}`;
   const revLock = useLcRevisionLock(scopeKey, ws.workspace?.revision, () => {
@@ -216,7 +236,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     setDrawer(false);
   }, ws.getLiveRevision);
   const all = state ? readLetterOfCredits(state).filter(lc => lcOrderDomain(state, lc) === domain) : [];
-  const rows = all.filter(lc => !needle || `${lc.code} ${lc.lcNo} ${lc.customer} ${lc.issuingBank} ${lc.advisingBank}`.toLowerCase().includes(needle))
+  const rows = all.filter(lc => !needle || `${lc.code} ${lc.lcNo} ${canReadCustomers ? lc.customer : ''} ${lc.issuingBank} ${lc.advisingBank}`.toLowerCase().includes(needle))
     .sort((a, b) => Number(safeLcStatus(a, day) !== 'active') - Number(safeLcStatus(b, day) !== 'active') || safeLcAlerts(b, day).length - safeLcAlerts(a, day).length || a.expiryDate.localeCompare(b.expiryDate));
   const selected = rows.find(lc => lc.id === picked) || all.find(lc => lc.id === picked);
   const lcOrders = (state?.orders || []).filter(o =>
@@ -242,7 +262,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     fields: [
       field('lcNo', '信用证号'), field('issuingBank', '开证行'), field('advisingBank', '通知行', 'choice', false, BANKS), field('confirmed', '保兑信用证', 'checkbox', false),
       field('availableBy', '付款期限', 'select', true, [{ value: 'sight', label: '即期' }, { value: 'usance', label: '远期' }]), { ...field('usanceDays', '远期天数', 'number'), min:1, when:{key:'availableBy',values:['usance']} },
-      ...lcOrders.map(o => field(`order:${o.id}`, `${o.code} · ${o.customer} · ${o.currency}`, 'checkbox', false)),
+      ...lcOrders.map(o => field(`order:${o.id}`, `${o.code}${o.customer ? ` · ${displayCustomer(o.customer)}` : ''} · ${o.currency}`, 'checkbox', false)),
       choiceField('currency', '币种', CURRENCIES, true, true), field('amount', '信用证金额', 'number'), field('tolerancePct', '金额容差 %', 'number', false),
       field('issueDate', '开证日', 'date'), field('latestShipmentDate', '最晚装运日', 'date'), field('expiryDate', '有效期', 'date'), field('expiryPlace', '到期地点', 'choice', false, LC_EXPIRY_PLACES),
       { ...field('presentationDays', '交单期（装运后天数）', 'number', false),min:1 },
@@ -381,7 +401,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
 
   const columns: Column<MistLetterOfCredit>[] = [
     { key: 'lc', header: '信用证', width: 'minmax(160px,1.4fr)', render: lc => <div className="mist-col" style={{ gap: 2 }}><Mono>{lc.lcNo}</Mono><small className="mist-muted">{lc.code} · {lc.issuingBank}</small></div> },
-    { key: 'customer', header: '客户 / 订单', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: lc => <div className="mist-col" style={{ gap: 2 }}><span>{lc.customer}</span><small className="mist-muted">{lc.orderIds.map(id => state?.orders.find(o => o.id === id)?.code || uiText('订单不可用')).join(locale === 'en-US' ? ', ' : '、')}</small></div> },
+    { key: 'customer', header: '客户 / 订单', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: lc => <div className="mist-col" style={{ gap: 2 }}><span>{displayCustomer(lc.customer)}</span><small className="mist-muted">{lc.orderIds.map(id => state?.orders.find(o => o.id === id)?.code || uiText('订单不可用')).join(locale === 'en-US' ? ', ' : '、')}</small></div> },
     { key: 'amount', header: '金额 / 可用', width: 'minmax(140px,1.2fr)', align: 'right', render: lc => { const availMinor = safeLcAvailableMinor(lc); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(lc.amount, lc.currency)}{lc.tolerancePct ? ` ±${lc.tolerancePct}%` : ''}</span><small className="mist-muted">{uiText("可用 ")}{availMinor === null ? '—' : money(availMinor / 100, lc.currency)}</small></div>; } },
     { key: 'dates', header: '最晚装运 / 有效期', width: '140px', hideOnMobile: true, render: lc => <div className="mist-col" style={{ gap: 2 }}><span>{lc.latestShipmentDate}</span><small className="mist-muted">{uiText("有效至 ")}{lc.expiryDate}</small></div> },
     { key: 'status', header: '状态', width: 'minmax(130px,1.2fr)', render: lc => { const st = safeLcStatus(lc, day); const alerts = safeLcAlerts(lc, day); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st ? STATUS_TONE[st] : 'bad'}>{st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常')}</Pill>{alerts.map(a => <small key={a} className="mist-tone-bad">{uiText(a)}</small>)}</div>; } },
@@ -400,18 +420,18 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   });
   const openReceiptLink = openLink ?? open;
   const actionSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 不符点处理`, submitLabel: '登记', fields: [field('kind', '处理方式', 'select', true, [{ value: 'waiverRequested', label: '请申请人接受不符点' }, { value: 'corrected', label: '更正单据重新交单' }, { value: 'collection', label: '改为托收' }]), field('date', '处理日', 'date'), field('note', '处理说明', 'textarea')], initialValues: { kind: p.discrepancyAction?.kind || 'waiverRequested', date: day, note: '' }, submit: v => revLock.runLocked(run, { type: 'lc.discrepancy.action', payload: { id: lc.id, presentationId: p.id, kind: text(v, 'kind') as 'waiverRequested' | 'corrected' | 'collection', date: text(v, 'date'), note: text(v, 'note') } }, openedRevision) });
-  const linkSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [field('receiptId', '到账流水', 'select', true, [emptyOption, ...linkableReceipts(lc, p).map(r => ({ value: r.id, label: `${r.code} · ${r.payer} · ${r.amount} ${r.currency} · ${r.date}`, preserveLabel: true }))])], initialValues: { receiptId: '' }, submit: v => revLock.runLocked(run, { type: 'lc.receipt.link', payload: { id: lc.id, presentationId: p.id, receiptId: text(v, 'receiptId') } }, openedRevision) });
+  const linkSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [field('receiptId', '到账流水', 'select', true, [emptyOption, ...linkableReceipts(lc, p).map(r => ({ value: r.id, label: `${r.code} · ${(canReadCustomers && canReadSuppliers) ? r.payer : uiText('已隐藏')} · ${r.amount} ${r.currency} · ${r.date}`, preserveLabel: true }))])], initialValues: { receiptId: '' }, submit: v => revLock.runLocked(run, { type: 'lc.receipt.link', payload: { id: lc.id, presentationId: p.id, receiptId: text(v, 'receiptId') } }, openedRevision) });
   const selectedLcWritable = selected ? isLcWritable(selected) : false;
-  const detail = selected && state ? <LcDetail lc={selected} state={state} day={day} can={can && selectedLcWritable} canLinkReceipt={canLinkReceipt && selectedLcWritable} locked={locked} run={run} onShipment={onShipment}
+  const detail = selected && state ? <LcDetail lc={selected} state={state} day={day} can={can && selectedLcWritable} canLinkReceipt={canLinkReceipt && selectedLcWritable} canReadCustomers={canReadCustomers} locked={locked} run={run} onShipment={onShipment}
       onAmend={() => open(amendSpec(selected, revLock.captureBox()))} onPresent={() => open(presentSpec(selected, revLock.captureBox()))} onResult={p => open(resultSpec(selected, p, revLock.captureBox()))} onCancel={() => open(cancelSpec(selected, revLock.captureBox()))} onAction={p => open(actionSpec(selected, p, revLock.captureBox()))} onLink={p => openReceiptLink(linkSpec(selected, p, revLock.captureBox()))} presentable={presentable(selected).length} />
     : <EmptyState icon={Landmark} title={uiText("选择信用证")} compact />;
-  const partials = (state?.partialLettersOfCredit ?? []).filter(lc => lc.orderIds.some(id => state?.orders.some(order => order.id === id && order.type === domain)) && (!needle || `${lc.code} ${lc.lcNo} ${lc.customer}`.toLowerCase().includes(needle)));
+  const partials = (state?.partialLettersOfCredit ?? []).filter(lc => lc.orderIds.some(id => state?.orders.some(order => order.id === id && order.type === domain)) && (!needle || `${lc.code} ${lc.lcNo} ${canReadCustomers ? lc.customer : ''}`.toLowerCase().includes(needle)));
   const covered = (o: MistOrder) => [...all, ...partials].filter(lc => !lc.cancelled && lc.orderIds.includes(o.id));
   const missing = lcOrders.filter(o => !covered(o).length && o.governance?.status === 'approved');
 
   return <>
     {missing.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`未登记来证 · ${missing.length}`} preserveTitle preserveText>{missing.map(o => o.code).join(locale === 'en-US' ? ', ' : '、')}</Banner></div>}
-    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.lcNo} · ${selected.customer}` : uiText('信用证详情')} preserveDrawerTitle={!!selected} drawerSub={selected ? (() => { const st = safeLcStatus(selected, day); return st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常'); })() : undefined} preserveDrawerSub={!!selected}
+    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.lcNo}${selected.customer ? ` · ${displayCustomer(selected.customer)}` : ''}` : uiText('信用证详情')} preserveDrawerTitle={!!selected} drawerSub={selected ? (() => { const st = safeLcStatus(selected, day); return st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常'); })() : undefined} preserveDrawerSub={!!selected}
       list={<Card>
         <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant={selected ? undefined : 'primary'} icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '当前无合同约定以信用证付款的订单')} data-ai-guide="customs.lc-create" data-ai-guide-label={uiText("登记信用证")} data-ai-sensitive="false" onClick={() => open(createSpec(revLock.captureBox()))}>{uiText("登记信用证")}</Button> : undefined} />
         <DataTable ariaLabel={uiText("信用证台账")} loading={loading} rows={rows.slice(ledgerPagination.start, ledgerPagination.end)} rowKey={lc => lc.id} selectedKey={selected?.id} density="comfy" onRowClick={lc => { setPicked(lc.id); setDrawer(true); }} columns={columns}
@@ -419,19 +439,19 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
           footer={ledgerPagination.pages > 1 ? <Pagination page={ledgerPagination.currentPage} pages={ledgerPagination.pages} onChange={ledgerPagination.setPage} /> : undefined} />
       </Card>}
       detail={detail} />
-    {partials.length > 0 && <div className="mist-section"><Card><CardHeader title={uiText('部分可见信用证')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见信用证')}>{partials.map(lc=><div className="mist-row" data-wrap="" role="listitem" key={lc.id}><Mono preserve>{lc.lcNo}</Mono><span>{lc.customer}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>)}</div></Card></div>}
-    <ExportedOrders orders={lcOrders} scopeKey={scopeKey} covered={covered} onOrder={onOrder} />
+    {partials.length > 0 && <div className="mist-section"><Card><CardHeader title={uiText('部分可见信用证')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见信用证')}>{partials.map(lc=><div className="mist-row" data-wrap="" role="listitem" key={lc.id}><Mono preserve>{lc.lcNo}</Mono><span>{displayCustomer(lc.customer)}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>)}</div></Card></div>}
+    <ExportedOrders orders={lcOrders} scopeKey={scopeKey} covered={covered} onOrder={onOrder} canReadCustomers={canReadCustomers} />
   </>;
 }
 
-function ExportedOrders({ orders, scopeKey = '', covered, onOrder }: { orders: MistOrder[]; scopeKey?: string; covered: (o: MistOrder) => Array<{lcNo:string}>; onOrder?: (o: MistOrder) => void }) {
+function ExportedOrders({ orders, scopeKey = '', covered, onOrder, canReadCustomers = true }: { orders: MistOrder[]; scopeKey?: string; covered: (o: MistOrder) => Array<{lcNo:string}>; onOrder?: (o: MistOrder) => void; canReadCustomers?: boolean }) {
   const locale = useInterfaceLanguage();
   const pagination = useTablePagination(orders.length, scopeKey);
   if (!orders.length) return null;
   return <div className="mist-section"><Card>
     <CardHeader title={uiText("信用证付款订单")} />
     <DataTable ariaLabel={uiText("信用证付款订单")} rows={orders.slice(pagination.start, pagination.end)} rowKey={o => o.id} onRowClick={onOrder} columns={[
-      { key: 'order', header: '订单', width: 'minmax(150px,1.2fr)', render: o => <div className="mist-col" style={{ gap: 2 }}><Mono preserve>{o.code}</Mono><small className="mist-muted">{o.customer}</small></div> },
+      { key: 'order', header: '订单', width: 'minmax(150px,1.2fr)', render: o => <div className="mist-col" style={{ gap: 2 }}><Mono preserve>{o.code}</Mono><small className="mist-muted">{canReadCustomers ? o.customer : (o.customer ? uiText('已隐藏') : '')}</small></div> },
       { key: 'note', header: '合同付款约定', width: 'minmax(160px,1.6fr)', hideOnMobile: true, render: o => o.governance?.contract.paymentNote ? <span>{o.governance.contract.paymentNote}</span> : <span className="mist-muted">{uiText("合同未写明信用证条款")}</span> },
       { key: 'due', header: '订单交期', width: '110px', hideOnMobile: true, render: o => o.due || uiText('未定') },
       { key: 'lc', header: '来证', width: 'minmax(140px,1.2fr)', render: o => { const list = covered(o); return list.length ? <span>{list.map(lc => lc.lcNo).join(locale === 'en-US' ? ', ' : '、')}</span> : <span className="mist-tone-bad">{uiText("未登记来证")}</span>; } },
@@ -439,8 +459,8 @@ function ExportedOrders({ orders, scopeKey = '', covered, onOrder }: { orders: M
   </Card></div>;
 }
 
-function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentable, onShipment, onAmend, onPresent, onResult, onCancel, onAction, onLink }: {
-  lc: MistLetterOfCredit; state: MistState; day: string; can: boolean; canLinkReceipt: boolean; locked: boolean; run: RecordAttachmentRun; presentable: number;
+function LcDetail({ lc, state, day, can, canLinkReceipt, canReadCustomers = true, locked, run, presentable, onShipment, onAmend, onPresent, onResult, onCancel, onAction, onLink }: {
+  lc: MistLetterOfCredit; state: MistState; day: string; can: boolean; canLinkReceipt: boolean; canReadCustomers?: boolean; locked: boolean; run: RecordAttachmentRun; presentable: number;
   onShipment?: (id: string) => void; onAmend: () => void; onPresent: () => void; onResult: (p: MistLcPresentation) => void; onCancel: () => void; onAction: (p: MistLcPresentation) => void; onLink: (p: MistLcPresentation) => void;
 }) {
   const locale = useInterfaceLanguage();
@@ -457,7 +477,7 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
       { label: '注销信用证', icon: Ban, danger: true, sensitive: false, onClick: onCancel, reason: cancelled ? '信用证已注销' : openPresentations ? '还有未承付或未拒付的交单' : false, hidden: cancelled },
     ] as ReasonedAction[]} />}
     <Facts items={[
-      { label: '客户', value: lc.customer },
+      { label: '客户', value: canReadCustomers ? lc.customer : (lc.customer ? uiText('已隐藏') : '') },
       { label: '对应订单', value: lc.orderIds.map(id => state.orders.find(o => o.id === id)?.code || uiText('订单不可用')).join(locale === 'en-US' ? ', ' : '、') },
       { label: '开证行', value: lc.issuingBank },
       { label: '通知行', value: lc.advisingBank || uiText('未填写') },

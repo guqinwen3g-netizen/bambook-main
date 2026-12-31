@@ -288,12 +288,41 @@ const QUERY_RESULT_MAX = 20_000; // 留出公司等字段的空间，低于本�
 
 function deny(code: string, message: string, status = 400): never { throw new MistApiError(code, message, status); }
 
+function collectKnownSupplierNames(state: MistState): string[] {
+  const activeCustomerNames = new Set(
+    (state.customers || []).map(c => (typeof c?.name === 'string' ? c.name.trim() : '')).filter(Boolean),
+  );
+  const names = new Set<string>();
+  const add = (raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const t = raw.trim();
+    if (t.length >= 2 && !activeCustomerNames.has(t)) names.add(t);
+  };
+  for (const s of state.market?.suppliers || []) add(s?.name);
+  for (const r of state.market?.relations || []) {
+    if (r && (r.supplierId || r.category === 'Supplier') && !r.customerId) {
+      add(r.name);
+      for (const a of r.aliases || []) add(a);
+    }
+  }
+  return [...names].sort((a, b) => b.length - a.length);
+}
+
+function redactSupplierTokens(text: string, supplierNames: readonly string[]): string {
+  let out = text;
+  for (const name of supplierNames) {
+    if (name && out.includes(name)) out = out.split(name).join('已隐藏');
+  }
+  return out;
+}
+
 function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
   const hasConfiguredEmailAccounts = (state.email?.accounts?.length ?? 0) > 0;
   const emailScope = actor && hasConfiguredEmailAccounts ? emailVisibleScope(state.email, actor.userId) : null;
+  const hiddenSupplierNames = actor && !hasScope(actor, 'suppliers:read') ? collectKnownSupplierNames(state) : undefined;
   const isEmailTargetVisible = (target?: { view?: string; id?: string }): boolean =>
     !(target?.view === 'emails' && target.id && emailScope && !emailScope.entityIds.has(target.id));
-  if (type.flatten) return type.flatten(state, actor).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor));
+  if (type.flatten) return type.flatten(state, actor).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames));
   if (type.type === 'workspace_member') {
     const rawMembers = Array.isArray(state.members) ? state.members : [];
     const groupMap = new Map<string, string[]>();
@@ -395,7 +424,7 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
       && (!hiddenRebateReceipts || !hiddenRebateReceipts.has(r.id))
       && (!hidePureSupplierRelations || !(r.category === 'Supplier' || (Boolean(r.supplierId) && !r.customerId)))
       && (!pureSupplierRiskRelationIds || !isPureSupplierRisk(r, pureSupplierRiskRelationIds)))
-    .map(row => mailReadRecord(type.type, row, actor));
+    .map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames));
 }
 /** Only public mail facts are model-visible; request keys and the record-level transport response stay internal. */
 const DOCUMENT_CONTENT_LIMIT = 2_000;
@@ -1136,7 +1165,7 @@ function maskMaterialUsesForActor(uses: unknown, canSuppliers: boolean, canCost:
     };
   });
 }
-function mailReadRecord(type:string,row:any,actor?:TokenPayload){
+function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNames?:readonly string[]){
   if(type==='relation'&&actor&&!hasScope(actor,'suppliers:read')){
     const {supplierRelationSource:_srs,...rest}=row;
     return{...rest,supplierId:'',...(row.supplierId?{supplierMasked:true}:{})};
@@ -1149,19 +1178,49 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
         values:{
           ...vals,
           ...(Array.isArray(vals.factories)?{factories:[]}:{}),
+          ...('factoryId' in vals?{factoryId:''}:{}),
+          ...('supplierId' in vals?{supplierId:''}:{}),
           ...(typeof vals.factory==='string'&&vals.factory?{factory:'已隐藏'}:{}),
+          ...(typeof vals.supplier==='string'&&vals.supplier?{supplier:'已隐藏'}:{}),
+          ...(typeof vals.supplierName==='string'&&vals.supplierName?{supplierName:'已隐藏'}:{}),
           ...(Array.isArray(vals.stages)
-            ? {stages:vals.stages.map((st:any)=>!st||typeof st!=='object'?st:{...st,factoryId:'',...(typeof st.factory==='string'&&st.factory?{factory:'已隐藏'}:{})})}
+            ? {stages:vals.stages.map((st:any)=>!st||typeof st!=='object'?st:{
+                ...st,
+                factoryId:'',
+                ...('supplierId' in st?{supplierId:''}:{}),
+                ...(typeof st.factory==='string'&&st.factory?{factory:'已隐藏'}:{}),
+                ...(typeof st.supplier==='string'&&st.supplier?{supplier:'已隐藏'}:{}),
+                ...(typeof st.supplierName==='string'&&st.supplierName?{supplierName:'已隐藏'}:{}),
+              })}
             : {}),
         },
       };
     }
+  }
+  if(type==='order_expense'&&actor&&!hasScope(actor,'suppliers:read')){
+    const redact=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
+    return{
+      ...row,
+      ...(typeof row.vendor==='string'&&row.vendor?{vendor:'已隐藏',supplierMasked:true}:{}),
+      ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
+      ...(row.voided&&typeof row.voided==='object'&&typeof row.voided.reason==='string'&&row.voided.reason
+        ? {voided:{...row.voided,reason:redact(row.voided.reason)}}
+        : {}),
+    };
   }
   if(type==='sample'&&actor){
     const canSup=hasScope(actor,'suppliers:read');
     const canCust=hasScope(actor,'relations:read');
     if(!canSup||!canCust){
       const next={...row};
+      if(!canSup){
+        if('supplierId' in next)next.supplierId='';
+        if('factoryId' in next)next.factoryId='';
+        if(typeof next.supplierName==='string'&&next.supplierName)next.supplierName='已隐藏';
+        if(typeof next.factoryName==='string'&&next.factoryName)next.factoryName='已隐藏';
+        if(typeof next.supplier==='string'&&next.supplier)next.supplier='已隐藏';
+        if(typeof next.factory==='string'&&next.factory)next.factory='已隐藏';
+      }
       if(row.manualLinks&&typeof row.manualLinks==='object'){
         next.manualLinks={
           ...row.manualLinks,
@@ -1176,6 +1235,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
         if(maskIncoming){
           next.incoming={
             ...row.incoming,
+            ...('providerId' in row.incoming?{providerId:''}:{}),
             providerName:row.incoming.providerName?'已隐藏':'',
             contact:'',
           };
@@ -1188,12 +1248,14 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload){
           const copy:Record<string,any>={};
           for(const [k,v] of Object.entries(node)){
             if(k==='supplierId'||k==='factoryId')copy[k]='';
-            else if((k==='supplier'||k==='factory')&&typeof v==='string'&&v)copy[k]='已隐藏';
+            else if((k==='supplier'||k==='factory'||k==='supplierName'||k==='factoryName')&&typeof v==='string'&&v)copy[k]='已隐藏';
             else copy[k]=cleanPlanNode(v);
           }
           return copy;
         };
         if(Array.isArray(row.materialPlan)){
+          next.materialPlan=cleanPlanNode(row.materialPlan);
+        }else if(typeof row.materialPlan==='object'){
           next.materialPlan=cleanPlanNode(row.materialPlan);
         }else if(typeof row.materialPlan==='string'){
           try{

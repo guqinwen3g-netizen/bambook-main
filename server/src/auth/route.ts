@@ -488,6 +488,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
 
       const issued = await verification.issueCode(normalizedEmail, finalPurpose);
       if (issued.ok === false) {
+        if (typeof issued.retryAfterMs === 'number' && Number.isFinite(issued.retryAfterMs)) {
+          res.set('Retry-After', String(Math.max(1, Math.ceil(issued.retryAfterMs / 1000))));
+        }
         return res.status(429).json({ ok: false, error: issued.error, message: issued.message, retryAfterMs: issued.retryAfterMs });
       }
 

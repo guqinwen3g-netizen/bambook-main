@@ -3538,12 +3538,18 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     || command.type === 'market.supplier.bank.disable'
   ) {
     const sid = typeof p.supplierId === 'string' && p.supplierId ? p.supplierId : (typeof p.id === 'string' ? p.id : '');
-    const keys: string[][] = sid ? [['k:market', 'k:suppliers', 'i:' + sid]] : [];
-    if (sid) {
-      for (const r of state.market?.relations || []) if (r.supplierId === sid) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
-      for (const po of state.fulfillment?.purchases || []) if (po.supplierId === sid) keys.push(['k:fulfillment', 'k:purchases', 'i:' + po.id]);
-      for (const req of state.payables?.requests || []) if (req.supplierId === sid) keys.push(['k:payables', 'k:requests', 'i:' + req.id]);
+    if (!sid) return [['k:market', 'k:suppliers'], ['k:market', 'k:relations']];
+    const keys: string[][] = [['k:market', 'k:suppliers', 'i:' + sid]];
+    let foundRel = false;
+    for (const r of state.market?.relations || []) {
+      if (r.supplierId === sid) {
+        keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+        foundRel = true;
+      }
     }
+    if (!foundRel) keys.push(['k:market', 'k:relations']);
+    for (const po of state.fulfillment?.purchases || []) if (po.supplierId === sid) keys.push(['k:fulfillment', 'k:purchases', 'i:' + po.id]);
+    for (const req of state.payables?.requests || []) if (req.supplierId === sid) keys.push(['k:payables', 'k:requests', 'i:' + req.id]);
     return keys;
   }
   if (
@@ -3750,12 +3756,15 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     const oid = typeof p.orderId === 'string' && p.orderId ? p.orderId : bom?.orderId;
     const lid = typeof p.lineId === 'string' && p.lineId ? p.lineId : bom?.lineId;
     const pid = typeof p.productId === 'string' && p.productId ? p.productId : bom?.productId;
-    const did = typeof p.devId === 'string' && p.devId ? p.devId : bom?.devId;
     const vid = typeof p.versionId === 'string' && p.versionId ? p.versionId : bom?.versionId;
+    const ver = vid ? (state.versions || []).find(v => v.id === vid) : undefined;
+    const devIds = new Set<string>(
+      [typeof p.devId === 'string' ? p.devId : '', bom?.devId || '', ver?.devId || ''].filter(Boolean),
+    );
     if (oid) keys.push(['k:orders', 'i:' + oid]);
     if (lid) keys.push(['k:orderLines', 'i:' + lid]);
     if (pid) keys.push(['k:market', 'k:products', 'i:' + pid]);
-    if (did) keys.push(['k:devs', 'i:' + did]);
+    for (const did of devIds) keys.push(['k:devs', 'i:' + did]);
     if (vid) keys.push(['k:versions', 'i:' + vid]);
     return keys;
   }
@@ -4689,17 +4698,31 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
   if (command.type === 'market.supplier.save') {
     const inp = (p.input && typeof p.input === 'object') ? p.input : {};
     const keys: string[][] = [];
+    const hasExplicitCode = typeof inp.code === 'string' && Boolean(inp.code.trim());
+    if (hasExplicitCode || (state.market?.suppliers?.length ?? 0) >= 9990) {
+      keys.push(['k:market', 'k:suppliers']);
+    }
+    let foundRel = false;
     if (typeof p.id === 'string' && p.id) {
       const old = (state.market?.suppliers || []).find(s => s.id === p.id);
       keys.push(['k:market', 'k:suppliers', 'i:' + p.id]);
-      for (const r of state.market?.relations || []) if (r.supplierId === p.id) keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+      for (const r of state.market?.relations || []) {
+        if (r.supplierId === p.id) {
+          keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+          foundRel = true;
+        }
+      }
+      if (!foundRel) keys.push(['k:market', 'k:relations']);
       if (old?.name && typeof inp.name === 'string' && inp.name.trim() && inp.name.trim() !== old.name) {
         keys.push(['k:devs'], ['k:versions']);
       }
       if (Array.isArray((old as any)?.fileIds)) {
         for (const fid of (old as any).fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
       }
+    } else if ((state.market?.relations?.length ?? 0) >= 19990) {
+      keys.push(['k:market', 'k:relations']);
     }
+    if (inp.handlerIds !== undefined) keys.push(['k:members']);
     if (Array.isArray(inp.fileIds) && inp.fileIds.length > 0) {
       for (const fid of inp.fileIds) if (typeof fid === 'string' && fid) keys.push(['k:files', 'i:' + fid]);
     }
@@ -4849,6 +4872,16 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
       const rel = (state.market?.relations || []).find(r => r.id === targetId);
       if (rel?.customerId) keys.push(['k:customers', 'i:' + rel.customerId]);
       if (rel?.supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + rel.supplierId]);
+    }
+    if (kind === 'supplier' && targetId) {
+      let foundRel = false;
+      for (const rel of state.market?.relations || []) {
+        if (rel.supplierId === targetId) {
+          keys.push(['k:market', 'k:relations', 'i:' + rel.id]);
+          foundRel = true;
+        }
+      }
+      if (!foundRel) keys.push(['k:market', 'k:relations']);
     }
     const fids = new Set<string>([
       ...(Array.isArray(p.fileIds) ? p.fileIds : []),

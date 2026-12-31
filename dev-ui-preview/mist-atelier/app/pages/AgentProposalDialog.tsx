@@ -271,7 +271,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
         text = uiText('已隐藏');
       } else if (!canReadSuppliers && (['supplier', 'supplierName', 'factory', 'factoryName', 'vendor'].includes(key) || (key === 'contact' && (command.type.startsWith('fulfillment.qc.') || isSupCmd)) || (key === 'name' && isSupCmd))) {
         text = uiText('已隐藏');
-      } else if (!canReadCustomers && (['customer', 'customerName', 'payer'].includes(key) || (key === 'name' && isCustCmd))) {
+      } else if (!canReadCustomers && (['customer', 'customerName', 'payer', 'consignee', 'recipient', 'address'].includes(key) || (key === 'name' && isCustCmd))) {
         text = uiText('已隐藏');
       } else if (typeof value === 'boolean') {
         text = uiText(value ? '是' : '否');
@@ -620,7 +620,16 @@ export function AgentProposalDialog(props: {
       {(sourceReview?.reason||sourceChanged)&&<Banner tone="warn" title={uiText(sourceReview?.reason||'办理资料已变化，请重新提出提议')}/>}
       {reopening?.reason&&<Banner tone="warn" title={uiText(reopening.reason)} />}
       {proposal.taskBlocked && <Banner tone="warn" title={uiText(proposal.taskBlocked)} />}
-      <div className="mist-col" data-agent-proposal-summary>{(incoming?[incoming.title]:sourceReview?[sourceReview.title]:reopening?['恢复开发案']:dedupeProposalSummary(proposal.summary)).map((line, i) => <span key={i}>{incoming||sourceReview||reopening?uiText(line):line}</span>)}</div>
+      <div className="mist-col" data-agent-proposal-summary>{(() => {
+        if (incoming) return [incoming.title].map((line, i) => <span key={i}>{uiText(line)}</span>);
+        if (sourceReview) return [sourceReview.title].map((line, i) => <span key={i}>{uiText(line)}</span>);
+        if (reopening) return ['恢复开发案'].map((line, i) => <span key={i}>{uiText(line)}</span>);
+        if (!canReadCustomers || !canReadSuppliers || !canReadProcurementPrice) {
+          const display = formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice });
+          return [display.title, ...display.subtitleLines].map((line, i) => <span key={i}>{line}</span>);
+        }
+        return dedupeProposalSummary(proposal.summary).map((line, i) => <span key={i}>{line}</span>);
+      })()}</div>
       <KeyValue items={[{ label: uiText('提出'), value: `${proposal.agentIdentity?.name || 'Agent'} · ${safeBusinessDate(proposal.createdAt)}` }, { label: uiText('执行身份'), value: proposal.owner }]} />
       <div className="mist-row" data-agent-proposal-risk={risk} data-ai-guide="agent-proposal.risk" data-ai-guide-label={uiText('风险等级')}><Pill tone={risk === 'high' ? 'bad' : risk === 'medium' ? 'warn' : 'neutral'}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></div>
       {account && <div className="mist-col" data-agent-proposal-account><span className="mist-cell-strong">{uiText('收款账户')}</span>
@@ -850,6 +859,12 @@ export function BatchProposalConfirmDialog({
 }) {
   const ws = useProposalWorkspaceHook();
   const session = useProposalSessionHook();
+  const hasPerm = typeof session?.hasPermission === 'function' ? (perm: string) => session.hasPermission(perm) : null;
+  const proposalVisibility = {
+    canReadCustomers: hasPerm ? hasPerm('relations:read') : true,
+    canReadSuppliers: hasPerm ? hasPerm('suppliers:read') : true,
+    canReadProcurementPrice: hasPerm ? (hasPerm('procurement:write') || hasPerm('reports:admin')) : true,
+  };
   const effectiveScopeKey = JSON.stringify([scopeKey, session?.sessionKey ?? '', session?.user?.id ?? '', ws?.workspace?.id ?? '']);
   const [running, setRunning] = React.useState(false);
   const [recovering, setRecovering] = React.useState(false);
@@ -1151,7 +1166,7 @@ export function BatchProposalConfirmDialog({
           data-batch-proposal-items
         >
           {displayProposals.map((proposal, index) => {
-            const display = formatProposalDisplay(proposal, state);
+            const display = formatProposalDisplay(proposal, state, proposalVisibility);
             const isConfirmed = confirmedSet.has(proposal.id);
             const staleReason = staleReasonById.get(proposal.id);
             const isSkipped = !isConfirmed && !!staleReason;

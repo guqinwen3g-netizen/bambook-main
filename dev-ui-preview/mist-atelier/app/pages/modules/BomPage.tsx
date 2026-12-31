@@ -293,6 +293,7 @@ function ReferenceCostPage() {
   const rows = (w.platform?.boms ?? []).filter(r => !w.route.customerId || w.state?.orders.some(o => o.id === r.orderId && o.customerId === w.route.customerId));
   const encodeAnchor = (kind: 'o' | 'p', a: string) => `${kind}:${encodeURIComponent(a)}`;
   const encodePairAnchor = (kind: 'l' | 'v', a: string, b: string) => `${kind}:${encodeURIComponent(a)}:${encodeURIComponent(b)}`;
+  const canReadCustomers = w.session.hasPermission('relations:read');
   const anchorEntriesFor = (r?: PlatformBom) => [
     ...(w.state?.orders ?? [])
       .filter(o => (!w.route.customerId || o.customerId === w.route.customerId) && (!isBomOrderTerminated(o) || o.id === r?.orderId) && (isOrderInWriteScope(o) || o.id === r?.orderId))
@@ -300,7 +301,7 @@ function ReferenceCostPage() {
         const terminated = isBomOrderTerminated(o);
         const tag = terminated ? uiText(o.governance?.status === 'void' || o.state === '已作废' ? '（已作废）' : '（已取消）') : '';
         return [
-          { value: encodeAnchor('o', o.id), label: `${uiText('订单')} ${o.code} · ${o.customer}${tag}`, payload: { orderId: o.id } },
+          { value: encodeAnchor('o', o.id), label: `${uiText('订单')} ${o.code}${canReadCustomers && o.customer ? ` · ${o.customer}` : ''}${tag}`, payload: { orderId: o.id } },
           ...(w.state?.orderLines ?? [])
             .filter(l => l.orderId === o.id && (!terminated || l.id === r?.lineId))
             .map(l => ({ value: encodePairAnchor('l', o.id, l.id), label: `${uiText('订单')} ${o.code} · ${l.style || l.name}${tag}`, payload: { orderId: o.id, lineId: l.id } })),

@@ -34,16 +34,17 @@ type ScheduleEditorSpec = ModuleEditorSpec & { restricted?: boolean | 'margin' }
 const validRevision = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 /** 与页面导出相同的列；毛利按原币口径（含成本，只给报表管理者）；资金月报遵循退税权限，避免将裁剪后的 0 退税误发。 */
-export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: string, hidden?: ReadonlyArray<{ key: string }>, canReadTaxBase?: boolean): { name: string; headers: string[]; rows: unknown[][] } {
-  if (kind === 'sales') return { name: uiText('客户销售额'), headers: ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '非现金冲减', '未收'].map(h => uiText(h)), rows: buildCustomerSales(state).map(r => [r.customer, r.currency, r.orders, r.amount, r.invoiced, r.received, r.adjusted, r.open]) };
-  if (kind === 'aging') return { name: uiText('应收账龄'), headers: ['客户', '币种', ...AGING_BUCKETS.map(b => b.label), '未收合计'].map(h => uiText(h)), rows: buildReceivableAging(state, asOf).map(r => [r.customer, r.currency, ...AGING_BUCKETS.map(b => (r as Record<string, unknown>)[b.key]), r.total]) };
-  if (kind === 'orders') return { name: uiText('订单进度'), headers: ['订单', '客户', '交期', '进度%', '交期状态', '逾期天数', '当前环节'].map(h => uiText(h)), rows: buildOrderProgress(state, asOf).map(r => [r.code, r.customer, r.due, r.progress, uiText(PROGRESS_STATUS[r.status].label), r.lateDays, uiText(r.state)]) };
+export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: string, hidden?: ReadonlyArray<{ key: string }>, canReadTaxBase?: boolean, canReadCustomers = true): { name: string; headers: string[]; rows: unknown[][] } {
+  const maskCust = (raw: string) => (canReadCustomers ? raw : (raw ? uiText('已隐藏') : ''));
+  if (kind === 'sales') return { name: uiText('客户销售额'), headers: ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '非现金冲减', '未收'].map(h => uiText(h)), rows: buildCustomerSales(state).map(r => [maskCust(r.customer), r.currency, r.orders, r.amount, r.invoiced, r.received, r.adjusted, r.open]) };
+  if (kind === 'aging') return { name: uiText('应收账龄'), headers: ['客户', '币种', ...AGING_BUCKETS.map(b => b.label), '未收合计'].map(h => uiText(h)), rows: buildReceivableAging(state, asOf).map(r => [maskCust(r.customer), r.currency, ...AGING_BUCKETS.map(b => (r as Record<string, unknown>)[b.key]), r.total]) };
+  if (kind === 'orders') return { name: uiText('订单进度'), headers: ['订单', '客户', '交期', '进度%', '交期状态', '逾期天数', '当前环节'].map(h => uiText(h)), rows: buildOrderProgress(state, asOf).map(r => [r.code, maskCust(r.customer), r.due, r.progress, uiText(PROGRESS_STATUS[r.status].label), r.lateDays, uiText(r.state)]) };
   if (kind === 'cash') {
     const access = rebateAccess(state, hidden, canReadTaxBase);
     const rebateFallback = access === 'full' ? null : uiText(REBATE_ACCESS_TEXT[access]);
     return { name: uiText('资金月报'), headers: ['月份', '币种', '收款', '付款', '净流入', '结汇转入', '结汇转出', '退税到账', '汇兑损益', '费用'].map(h => uiText(h)), rows: monthlyFinanceSummary(state, '', '').map(r => [r.month, r.currency, r.cashIn, r.cashOut, r.net, r.fxTransferIn ?? 0, r.fxTransferOut ?? 0, rebateFallback ?? r.rebate, r.fx, r.expense]) };
   }
-  return { name: uiText('订单毛利'), headers: ['订单', '客户', '币种', '销售收入', '采购成本', '毛利', '毛利率%'].map(h => uiText(h)), rows: buildOrderMargin(state).map(r => [r.code, r.customer, r.currency, r.revenue, r.status === 'masked' ? uiText('已隐藏') : (r.purchases && r.status !== 'dataerror' ? r.cost : ''), r.status === 'masked' ? uiText('已隐藏') : (r.margin ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.rate === null ? '' : Math.round(r.rate * 1000) / 10)]) };
+  return { name: uiText('订单毛利'), headers: ['订单', '客户', '币种', '销售收入', '采购成本', '毛利', '毛利率%'].map(h => uiText(h)), rows: buildOrderMargin(state).map(r => [r.code, maskCust(r.customer), r.currency, r.revenue, r.status === 'masked' ? uiText('已隐藏') : (r.purchases && r.status !== 'dataerror' ? r.cost : ''), r.status === 'masked' ? uiText('已隐藏') : (r.margin ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.rate === null ? '' : Math.round(r.rate * 1000) / 10)]) };
 }
 
 export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; canAdmin: boolean; asOf: string }) {
@@ -65,11 +66,15 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   const scopeKey = `${authKey}\0${workspaceId}`;
   const renderedRevision = validRevision(workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
+  const latestScopeRef = React.useRef(scopeKey);
+  latestScopeRef.current = scopeKey;
   const authRef = React.useRef(authKey);
   const workspaceIdRef = React.useRef(workspaceId);
   const scopeEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  const latestRenderedRef = React.useRef<number | undefined>(renderedRevision);
+  latestRenderedRef.current = renderedRevision;
   const ackRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
   const runSeqRef = React.useRef(0);
@@ -108,10 +113,25 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       consumedRevisionRef.current = undefined;
     }
   }, [scopeKey, renderedRevision]);
-  const captureRevision = (): RevisionToken => {
+  const readLiveRevision = () => {
     const fromGetter = validRevision(getLiveRevisionRef.current?.());
-    const fromProp = renderedRevisionRef.current;
-    const live = fromGetter !== undefined && fromProp !== undefined ? Math.max(fromGetter, fromProp) : (fromGetter ?? fromProp);
+    const fromProp = scopeRef.current === latestScopeRef.current
+      ? (renderedRevisionRef.current !== undefined && latestRenderedRef.current !== undefined
+        ? Math.max(renderedRevisionRef.current, latestRenderedRef.current)
+        : (latestRenderedRef.current ?? renderedRevisionRef.current))
+      : latestRenderedRef.current;
+    return fromGetter !== undefined && fromProp !== undefined ? Math.max(fromGetter, fromProp) : (fromGetter ?? fromProp);
+  };
+  const captureRevision = (): RevisionToken => {
+    if (scopeRef.current !== latestScopeRef.current) {
+      const isColdHydrate = authRef.current === authKey && workspaceIdRef.current === '' && workspaceId !== '';
+      return {
+        scope: latestScopeRef.current,
+        epoch: isColdHydrate ? scopeEpochRef.current : scopeEpochRef.current + 1,
+        expectedRevision: validRevision(getLiveRevisionRef.current?.()) ?? latestRenderedRef.current,
+      };
+    }
+    const live = readLiveRevision();
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;
@@ -125,9 +145,9 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     return { scope: scopeRef.current, epoch: scopeEpochRef.current, expectedRevision };
   };
   const isTokenCurrent = (token: RevisionToken) =>
-    mountedRef.current && scopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
+    mountedRef.current && scopeRef.current === token.scope && latestScopeRef.current === token.scope && scopeEpochRef.current === token.epoch;
   const runWithLock = async (command: Parameters<typeof run>[0], token: RevisionToken) => {
-    const consumed = consumedRevisionRef.current;
+    const consumed = scopeRef.current === latestScopeRef.current ? consumedRevisionRef.current : undefined;
     const effectiveRevision =
       token.expectedRevision !== undefined && (consumed === undefined || token.expectedRevision > consumed)
         ? token.expectedRevision
@@ -140,8 +160,15 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     } catch (err) {
       if (isTokenCurrent(token) && isRevisionConflictError(err)) {
         consumedRevisionRef.current = undefined;
-        const refreshed = captureRevision().expectedRevision;
-        if (refreshed !== undefined) token.expectedRevision = refreshed;
+        const live = readLiveRevision();
+        if (live !== undefined) {
+          renderedRevisionRef.current = renderedRevisionRef.current === undefined ? live : Math.max(renderedRevisionRef.current, live);
+          if (ackRevisionRef.current !== undefined && live >= ackRevisionRef.current) ackRevisionRef.current = undefined;
+          token.expectedRevision = live;
+        } else {
+          const refreshed = captureRevision().expectedRevision;
+          if (refreshed !== undefined) token.expectedRevision = refreshed;
+        }
       }
       throw err;
     }
@@ -216,7 +243,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     const targetScope = `${session.user?.id || ''}:${workspace?.id || ''}`;
     setBusy(s.id); setError('');
     try {
-      const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf, workspace?.access?.hidden, session.hasPermission('sensitive:tax_base'));
+      const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf, workspace?.access?.hidden, session.hasPermission('sensitive:tax_base'), session.hasPermission('relations:read'));
       const xlsx = await buildModuleXlsxFile(`${sheet.name}-${period}.xlsx`, [sheet]);
       if (!mountedRef.current || scopeRef.current !== boundScope || scopeEpochRef.current !== boundEpoch || runSeqRef.current !== seq) return;
       const file = await uploadFile(xlsx);

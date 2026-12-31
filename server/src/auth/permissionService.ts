@@ -203,10 +203,8 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   // ══════════════════════════════════════════════════════════════════
   // 0. 内部辅助：递归取 dept 子树（BFS 迭代，避免 PG 递归 CTE 复杂度）
   // ══════════════════════════════════════════════════════════════════
-  async function collectSubtreeDeptIds(rootIds: string[], companyIdInput: string | null | undefined = currentCompanyId()): Promise<string[]> {
-    const companyId = companyIdInput === undefined
-      ? resolveScopedCompanyId()
-      : (typeof companyIdInput === 'string' ? (companyIdInput.trim() || null) : companyIdInput);
+  async function collectSubtreeDeptIds(rootIds: string[], companyIdInput?: string | null): Promise<string[]> {
+    const companyId = resolveScopedCompanyId(companyIdInput);
     if (rootIds.length === 0 || companyId === null) return [];
     const seen = new Set<string>(rootIds);
     let frontier = Array.from(rootIds);

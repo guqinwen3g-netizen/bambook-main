@@ -1189,7 +1189,7 @@ function ComposePane({ state, initial, can = true, locked, hasPending = false, s
       ? state.market.suppliers.flatMap(sup => sup.contacts.filter(c => c.email).map(c => ({ email: c.email, label: `${c.name} · ${sup.name}` })))
       : []),
   ].filter((c, i, all) => all.findIndex(x => x.email.toLowerCase() === c.email.toLowerCase()) === i);
-  const templates = [...(state.email.templates || []).filter(t => !t.archived).map(t => ({ value: 'c:' + t.id, label: t.name, custom: true, subject: fillEmailTemplate(state, t.subject, v.links), body: fillEmailTemplate(state, t.body, v.links) })), ...EMAIL_TEMPLATES.map(t => ({ ...t, custom: false }))];
+  const templates = [...(state.email.templates || []).filter(t => !t.archived).map(t => ({ value: 'c:' + t.id, label: t.name, custom: true, subject: fillEmailTemplate(state, t.subject, v.links, { canReadCustomers: canReadCustContacts }), body: fillEmailTemplate(state, t.body, v.links, { canReadCustomers: canReadCustContacts }) })), ...EMAIL_TEMPLATES.map(t => ({ ...t, custom: false }))];
   const { uploadFile } = useMistWorkspace(), [uploading, setUploading] = React.useState(''), uploadingRef = React.useRef(false), uploadRef = React.useRef<HTMLInputElement>(null);
   const isUploading = uploading === '…';
   React.useEffect(() => {

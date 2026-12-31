@@ -28,6 +28,7 @@ import {
   quotationHistoryFacts,
 } from "./QuotationHistory";
 import { useNav } from "../../nav";
+import { useOptionalMistSession } from "../../runtime/auth";
 export function FrozenHistoryEvidence({
   evidence,
   preview = false,
@@ -38,6 +39,8 @@ export function FrozenHistoryEvidence({
   costHidden?: boolean;
 }) {
   const { go } = useNav(),
+    session = useOptionalMistSession(),
+    canReadCustomers = !session || session.hasPermission("relations:read"),
     s = evidence.source;
   return (
     <div className="mist-col">
@@ -61,7 +64,14 @@ export function FrozenHistoryEvidence({
           { label: "准确来源", value: s.quotationId + " / " + s.lineId },
           {
             label: "客户 / 当时主线状态",
-            value: s.customerNameAtCapture + " / " + s.status,
+            value:
+              (canReadCustomers
+                ? s.customerNameAtCapture
+                : s.customerNameAtCapture
+                  ? uiText("已隐藏")
+                  : "") +
+              " / " +
+              s.status,
           },
           {
             label: "历史原价 / 数量",
@@ -183,6 +193,8 @@ export function QuotationHistoryEvidencePicker({
   disabled: boolean;
   costHidden?: boolean;
 }) {
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || session.hasPermission("relations:read");
   const rows = quotationHistoryRows(state, quote, line, {
     source: "all",
     customer: "all",
@@ -217,8 +229,10 @@ export function QuotationHistoryEvidencePicker({
               label:
                 r.quote.code +
                 " · " +
-                (state.customers.find((c) => c.id === r.quote.customerId)
-                  ?.name || "未记录客户") +
+                (canReadCustomers
+                  ? (state.customers.find((c) => c.id === r.quote.customerId)
+                      ?.name || "未记录客户")
+                  : uiText("已隐藏")) +
                 " · " +
                 r.line.style +
                 " · " +

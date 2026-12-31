@@ -51,6 +51,7 @@ export const CREDIT_ERRORS = {
   CREDIT_NOT_FROZEN: 'CREDIT_NOT_FROZEN',
   INVALID_AMOUNT: 'INVALID_AMOUNT',
   CREDIT_WRITE_FAILED: 'CREDIT_WRITE_FAILED',
+  FORBIDDEN: 'FORBIDDEN',
 } as const;
 
 export type CreditErrorCode = (typeof CREDIT_ERRORS)[keyof typeof CREDIT_ERRORS];
@@ -424,7 +425,30 @@ export function createCreditService(opts: CreditServiceOptions) {
     const now = epochNow();
     const nowDate = new Date();
     const expectedStatus = targetStatus === 'Frozen' ? 'Active' : 'Frozen';
-    const companyId = meta.companyId !== undefined ? meta.companyId : currentCompanyId();
+    const resolveCreditCompanyId = (
+      explicit: string | null | undefined,
+    ): { ok: true; companyId: string | undefined } | { ok: false; result: CreditResult<never> } => {
+      const rawCtxCompanyId = currentCompanyId();
+      if (
+        rawCtxCompanyId === null
+        || explicit === null
+        || (typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim())
+        || (typeof explicit === 'string' && !explicit.trim())
+      ) {
+        return { ok: false, result: fail('FORBIDDEN', '当前会话未绑定公司或信用公司上下文无效', 403) };
+      }
+      const normCtxCompanyId = typeof rawCtxCompanyId === 'string' ? rawCtxCompanyId.trim() : undefined;
+      const normExpCompanyId = typeof explicit === 'string' ? explicit.trim() : undefined;
+      if (normCtxCompanyId !== undefined && normExpCompanyId !== undefined && normCtxCompanyId !== normExpCompanyId) {
+        return { ok: false, result: fail('FORBIDDEN', '当前会话与信用公司上下文不一致', 403) };
+      }
+      return { ok: true, companyId: normExpCompanyId !== undefined ? normExpCompanyId : normCtxCompanyId };
+    };
+    const resolvedScope = resolveCreditCompanyId(meta.companyId);
+    if (!resolvedScope.ok) {
+      throw Object.assign(new Error('当前会话与信用公司上下文无效或不一致'), { code: 'FORBIDDEN', statusCode: 403 });
+    }
+    const companyId = resolvedScope.companyId;
     const transitioned: string[] = [];
     for (const cl of limits) {
       const used = new Prisma.Decimal(cl.usedAmount).toNumber();
@@ -485,6 +509,20 @@ export function createCreditService(opts: CreditServiceOptions) {
     if (!relationId) return fail(CREDIT_ERRORS.RELATION_REQUIRED, 'relationId 必填', 400);
     const reason = (input.reason ?? '').trim();
     if (!reason) return fail(CREDIT_ERRORS.CREDIT_REASON_REQUIRED, '人工冻结必须填写冻结理由（审计强制）', 400);
+    const rawCtxFreeze = currentCompanyId();
+    if (
+      rawCtxFreeze === null
+      || input.companyId === null
+      || (typeof rawCtxFreeze === 'string' && !rawCtxFreeze.trim())
+      || (typeof input.companyId === 'string' && !input.companyId.trim())
+    ) {
+      return fail('FORBIDDEN', '当前会话未绑定公司或信用公司上下文无效', 403);
+    }
+    const normCtxFreeze = typeof rawCtxFreeze === 'string' ? rawCtxFreeze.trim() : undefined;
+    const normInputFreeze = typeof input.companyId === 'string' ? input.companyId.trim() : undefined;
+    if (normCtxFreeze !== undefined && normInputFreeze !== undefined && normCtxFreeze !== normInputFreeze) {
+      return fail('FORBIDDEN', '当前会话与信用公司上下文不一致', 403);
+    }
 
     const activeLimits = await prisma.creditLimit.findMany({
       where: { relationId, status: 'Active', deletedAt: null },
@@ -529,6 +567,9 @@ export function createCreditService(opts: CreditServiceOptions) {
       logger.info('[Credit] 人工冻结完成', { relationId, frozen, actorId: input.actorId });
       return { ok: true, data: { frozen } };
     } catch (e: any) {
+      if (e?.code === 'FORBIDDEN' && e?.statusCode === 403) {
+        return fail('FORBIDDEN', '当前会话与信用公司上下文无效或不一致', 403);
+      }
       logger.error('[Credit] 人工冻结事务失败', { relationId, error: e?.message });
       // ★ 收口点错位修复：路由 :132 把 `result.error.message` **原样**转发给客户端 ⇒ 原文拼在这里
       // 就等于直接上屏（且 B22/B30/B33/B36/B37 五条判据一条都认不到：B30 的 WRAP_RE 要求
@@ -546,6 +587,20 @@ export function createCreditService(opts: CreditServiceOptions) {
     if (!relationId) return fail(CREDIT_ERRORS.RELATION_REQUIRED, 'relationId 必填', 400);
     const reason = (input.reason ?? '').trim();
     if (!reason) return fail(CREDIT_ERRORS.CREDIT_REASON_REQUIRED, '手动解冻必须填写解冻理由（记录 thawedReason，审计强制）', 400);
+    const rawCtxThaw = currentCompanyId();
+    if (
+      rawCtxThaw === null
+      || input.companyId === null
+      || (typeof rawCtxThaw === 'string' && !rawCtxThaw.trim())
+      || (typeof input.companyId === 'string' && !input.companyId.trim())
+    ) {
+      return fail('FORBIDDEN', '当前会话未绑定公司或信用公司上下文无效', 403);
+    }
+    const normCtxThaw = typeof rawCtxThaw === 'string' ? rawCtxThaw.trim() : undefined;
+    const normInputThaw = typeof input.companyId === 'string' ? input.companyId.trim() : undefined;
+    if (normCtxThaw !== undefined && normInputThaw !== undefined && normCtxThaw !== normInputThaw) {
+      return fail('FORBIDDEN', '当前会话与信用公司上下文不一致', 403);
+    }
 
     const frozenLimits = await prisma.creditLimit.findMany({
       where: { relationId, status: 'Frozen', deletedAt: null },
@@ -578,6 +633,9 @@ export function createCreditService(opts: CreditServiceOptions) {
       logger.info('[Credit] 手动解冻完成', { relationId, thawed, actorId: input.actorId });
       return { ok: true, data: { thawed } };
     } catch (e: any) {
+      if (e?.code === 'FORBIDDEN' && e?.statusCode === 403) {
+        return fail('FORBIDDEN', '当前会话与信用公司上下文无效或不一致', 403);
+      }
       logger.error('[Credit] 手动解冻事务失败', { relationId, error: e?.message });
       // 同 freezeCredit：路由 :157 原样转发 result.error.message ⇒ 原文只进日志。
       return fail(CREDIT_ERRORS.CREDIT_WRITE_FAILED, '客户信用额度解冻未能完成，本次改动未生效，请稍后重试；持续失败请联系管理员核对信用额度与解冻记录。', 500);

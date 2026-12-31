@@ -55,7 +55,8 @@ async function checkedHead(
   headId: unknown,
   options?: { skipLock?: boolean },
 ){
-  const company=currentCompanyId();
+  const rawCompany=currentCompanyId();
+  const company=typeof rawCompany==='string'?rawCompany.trim():'';
   if(!company||companyId!==company)throw new OrganizationError('请选择本公司部门。',404);
   const id=headReference(headId);if(!id)return null;
   if(!options?.skipLock && typeof (tx as any).$queryRaw==='function'){
@@ -77,8 +78,8 @@ function requireHeadAuthority(input:DepartmentInput,authority:DepartmentWriteOpt
 function requireCompanyContext(): string | undefined {
   const companyId = currentCompanyId();
   if (companyId === undefined) return undefined;
-  if (!companyId) throw new OrganizationError('请选择本公司部门。', 404);
-  return companyId;
+  if (typeof companyId !== 'string' || !companyId.trim()) throw new OrganizationError('请选择本公司部门。', 404);
+  return companyId.trim();
 }
 function assertSameCompany(recordCompanyId: string | null | undefined, companyId: string | undefined) {
   if (companyId !== undefined && recordCompanyId !== companyId) {
@@ -152,7 +153,8 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
       if(input.expectedHeadId===undefined)throw new OrganizationError('请重新打开部门后设置负责人。',409);
       const expected=headReference(input.expectedHeadId);
       if((current.headId??null)!==expected)throw new OrganizationError('部门负责人已更新，请重新打开后核对。',409);
-      const company=currentCompanyId();
+      const rawCompany=currentCompanyId();
+      const company=typeof rawCompany==='string'?rawCompany.trim():'';
       if(!company||current.companyId!==company)throw new OrganizationError('请选择本公司部门。',404);
       requestedHeadId = headReference(input.headId);
     }

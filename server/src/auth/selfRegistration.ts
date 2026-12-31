@@ -74,10 +74,11 @@ export function selfRegistrationRouter(options: Options) {
     maxFailures: SEARCH_MAX,
     maxKeys: 5000,
   });
-  const searchAllowed = (key: string) => {
-    if (searchLimiter.check(key).blocked) return false;
+  const checkSearchLimit = (key: string): { allowed: true } | { allowed: false; retryAfterMs: number } => {
+    const verdict = searchLimiter.check(key);
+    if (verdict.blocked) return { allowed: false, retryAfterMs: verdict.retryAfterMs };
     searchLimiter.recordFailure(key);
-    return true;
+    return { allowed: true };
   };
 
   const envRegWindowMs = Number(process.env.BAMBOOK_REGISTER_RATE_LIMIT_WINDOW_MS);
@@ -110,7 +111,16 @@ export function selfRegistrationRouter(options: Options) {
   router.get('/register/companies', async (req: Request, res: Response) => {
     const q = text(req.query.q);
     if (!validCompanyLookupQuery(q)) return res.json({ ok: true, companies: [] });
-    if (!searchAllowed(req.ip || 'unknown')) return fail(res, 429, 'TOO_MANY_REQUESTS', '搜索太频繁，请稍后再试。');
+    const limit = checkSearchLimit(req.ip || 'unknown');
+    if (!limit.allowed) {
+      res.set('Retry-After', String(Math.max(1, Math.ceil(limit.retryAfterMs / 1000))));
+      return res.status(429).json({
+        ok: false,
+        error: 'RATE_LIMITED',
+        message: '搜索太频繁，请稍后再试。',
+        retryAfterMs: limit.retryAfterMs,
+      });
+    }
     try {
       const select = { id: true, name: true, settings: true } as const;
       const exact = await options.prisma.company.findMany({ where: { status: 'active', name: { equals: q, mode: 'insensitive' } }, select, take: 2 });

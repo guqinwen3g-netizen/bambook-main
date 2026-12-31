@@ -14,7 +14,7 @@ import { developmentDomain } from '../../../../server/src/shared/mistDevelopment
 
 const bridge = vi.hoisted(() => ({
   current: null as any,
-  perms: new Set<string>(['products:write', 'quotations:write', 'quotations:convert', 'orders:write', 'crm:write', 'relations:write', 'emails:write', 'emails:read', 'shipping:read', 'invoices:read', 'suppliers:read', 'suppliers:write']),
+  perms: new Set<string>(['products:write', 'quotations:write', 'quotations:convert', 'orders:write', 'crm:write', 'relations:read', 'relations:write', 'emails:write', 'emails:read', 'shipping:read', 'invoices:read', 'suppliers:read', 'suppliers:write']),
 }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current, useOptionalMistWorkspace: () => bridge.current }));
 vi.mock('../runtime/auth', () => {
@@ -35,7 +35,7 @@ const go = vi.fn();
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   go.mockReset();
-  bridge.perms = new Set(['products:write', 'quotations:write', 'quotations:convert', 'orders:write', 'crm:write', 'relations:write', 'emails:write', 'emails:read', 'shipping:read', 'invoices:read', 'suppliers:read', 'suppliers:write']);
+  bridge.perms = new Set(['products:write', 'quotations:write', 'quotations:convert', 'orders:write', 'crm:write', 'relations:read', 'relations:write', 'emails:write', 'emails:read', 'shipping:read', 'invoices:read', 'suppliers:read', 'suppliers:write']);
   let n = 0;
   const ctx: MistContext = { id: () => `td-${++n}`, now: '2026-10-16T08:00:00.000Z', actorName: '顾言', actorId: 'demo-sales' };
   state = createMistState(ctx, 'demo');

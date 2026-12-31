@@ -512,6 +512,8 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     });
     const blocked = !state || busy || saving || hasPending || invalidSource;
     const canRequestOverShip = session.hasPermission('orders:write');
+    const canReadCustomers = session.hasPermission('relations:read');
+    const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
     // 新建出运时按所选来源订单（或冷加载后的订单上下文）统一拆分合同贸易术语与港口。
     const contractOrderId = !shipment ? (first?.orderId || (hasOrderContext ? sourceOrder?.id : '') || '') : '';
     const derivedContract = React.useRef<string | null>(initialDraft || (hasOrderContext && sourceOrder) ? contractOrderId : null);
@@ -656,7 +658,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     };
     return <MistPage>
       <BackLink onClick={() => { if (!busy && !busyRef.current) unsaved.guard(onClose); }}>{uiText("返回货运管理")}</BackLink>
-      <PageHeader description={invalidSource ? uiText('订单来源不匹配') : sourceOrder ? <span>{sourceOrder.code} · {sourceOrder.customer}</span> : undefined} title={uiText(shipment ? '编辑出运请求' : '创建出运请求')}/>
+      <PageHeader description={invalidSource ? uiText('订单来源不匹配') : sourceOrder ? <span>{sourceOrder.code}{sourceOrder.customer ? ` · ${displayCustomer(sourceOrder.customer)}` : ''}</span> : undefined} title={uiText(shipment ? '编辑出运请求' : '创建出运请求')}/>
       {shipment?.accepted && <Banner variant="status" tone="warn" title={uiText('保存后将重置后勤接手状态')} />}
       {failure && <FailureNotice title={failureTitle === 'validate' ? '操作未完成' : '出运请求未保存'} detail={failure} />}
       <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText(stepName)} tabIndex={-1}>
@@ -700,18 +702,27 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             {toleranceNotices}
             {missingTermsOrder
               ? <Banner tone="warn" title={uiText("来源订单尚未核对合同收货条款")} actions={onCheckTerms ? <Button size="sm" icon={ScrollText} disabled={blocked} data-ai-guide="shipments.check-terms" data-ai-guide-label={uiText("核对合同收货条款")} onClick={() => onCheckTerms(missingTermsOrder,{step,...(shippingPlanId?{shippingPlanId}:{}),lines:lines.map(row => ({...row})),form:{...form}})}>{uiText("核对合同收货条款")}</Button> : undefined}/>
-              : terms ? <KeyValue items={[{ label:'合同收货方', value:terms.consigneePerShipment ? ui`${terms.consignee}（允许每票单独指定）` : terms.consignee }, { label:domesticAnchor ? '国内交付方式' : '运输方式', value:uiText(domesticAnchor ? (terms.mode === 'land' ? '汽运 / 陆运' : terms.mode === 'air' ? '国内空运' : terms.mode === 'sea' ? '国内水运' : '国内物流直发') : (terms.mode === 'sea' ? '海运' : '空运')) }, { label:'分批条款', value:uiText(terms.partialAllowed ? '允许分批' : terms.partialScope === 'order' ? '整个订单须一票发齐' : '同一条目须一票发齐') }, { label:domesticAnchor ? '合同 / 订单依据' : '合同依据', value:terms.evidence }]}/>
+              : terms ? <KeyValue items={[{ label:'合同收货方', value:terms.consigneePerShipment ? ui`${displayCustomer(terms.consignee)}（允许每票单独指定）` : displayCustomer(terms.consignee) }, { label:domesticAnchor ? '国内交付方式' : '运输方式', value:uiText(domesticAnchor ? (terms.mode === 'land' ? '汽运 / 陆运' : terms.mode === 'air' ? '国内空运' : terms.mode === 'sea' ? '国内水运' : '国内物流直发') : (terms.mode === 'sea' ? '海运' : '空运')) }, { label:'分批条款', value:uiText(terms.partialAllowed ? '允许分批' : terms.partialScope === 'order' ? '整个订单须一票发齐' : '同一条目须一票发齐') }, { label:domesticAnchor ? '合同 / 订单依据' : '合同依据', value:terms.evidence }]}/>
                 : <Banner tone="neutral" title={uiText("选择已核对合同条款的来源")}/>}
           </FormSection> : step === 1 ? <FormSection title={uiText(isDomesticOrder(sourceAnchor) ? "国内发货与物流要求" : "运输与后勤要求")}>
             <FormGrid>
               {allowCustomConsignee && (
                 <Field label={uiText('收货方（Consignee）')} required>
-                  <TextInput
-                    aria-label={uiText('收货方（Consignee）')}
-                    value={form.consignee ?? terms?.consignee ?? ''}
-                    placeholder={terms?.consignee || ''}
-                    onChange={event => setForm(current => ({ ...current, consignee: event.target.value }))}
-                  />
+                  {canReadCustomers ? (
+                    <TextInput
+                      aria-label={uiText('收货方（Consignee）')}
+                      value={form.consignee ?? (terms?.consignee ?? '')}
+                      placeholder={terms?.consignee || ''}
+                      onChange={event => setForm(current => ({ ...current, consignee: event.target.value }))}
+                    />
+                  ) : (
+                    <TextInput
+                      aria-label={uiText('收货方（Consignee）')}
+                      value={effectiveConsignee ? uiText('已隐藏') : ''}
+                      readOnly
+                      disabled
+                    />
+                  )}
                 </Field>
               )}
               {!isDomesticOrder(sourceAnchor) && (
@@ -1143,6 +1154,8 @@ export function ShipmentsPage() {
     if (route.customerId && !route.section?.startsWith('order:')) setCustomerFilter(route.customerId);
   }, [route.customerId, route.section]);
   const day = today(), locked = saving || !!pending || !!pendingCreate;
+  const canReadCustomers = session.hasPermission('relations:read');
+  const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const shipmentIndex = React.useMemo(() => {
     const orderById = new Map<string, MistState['orders'][number]>();
     const orderLineById = new Map<string, MistState['orderLines'][number]>();
@@ -1291,7 +1304,7 @@ export function ShipmentsPage() {
       const factories = [...factorySet];
       const orderIds = [...orderIdSet];
       const orderCodes = orderIds.map(id => orderById.get(id)?.code || '订单不可用');
-      const searchText = `${s.code} ${s.customer} ${s.consignee} ${s.portOfLoading} ${s.portOfDischarge} ${s.booking} ${s.requestedBy} ${factories.join(' ')} ${sourceLabels.join(' ')}`.toLowerCase();
+      const searchText = `${s.code} ${canReadCustomers ? `${s.customer} ${s.consignee}` : ''} ${s.portOfLoading} ${s.portOfDischarge} ${s.booking} ${s.requestedBy} ${factories.join(' ')} ${sourceLabels.join(' ')}`.toLowerCase();
       shipmentDerivedById.set(s.id, {
         stage,
         domestic,
@@ -1315,7 +1328,7 @@ export function ShipmentsPage() {
       orderById, orderLineById, customerById, productionById,
       activeProductionsByLineId, shipmentById, shipmentDerivedById, domainPlansCount,
     };
-  }, [state, day, canReadSuppliers]);
+  }, [state, day, canReadSuppliers, canReadCustomers]);
   const hasOrderContext = route.section?.startsWith('order:') === true, sourceOrderId = hasOrderContext ? route.section!.slice(6) : undefined;
   const incomingOrder = sourceOrderId ? shipmentIndex.orderById.get(sourceOrderId) : undefined;
   const sourceOrder = incomingOrder && (!route.customerId || incomingOrder.customerId === route.customerId) ? incomingOrder : undefined;
@@ -1387,6 +1400,7 @@ export function ShipmentsPage() {
   }, [scopedData.scoped, hasOrderContext, domain]);
   const domainRows = domainData.domainRows;
   const customerOptions = React.useMemo(() => {
+    if (!canReadCustomers) return [{ value: 'all', label: '全部客户' }];
     const map = new Map<string, string>();
     for (const s of domainRows) if (s.customerId) map.set(s.customerId, s.customer);
     if (customerFilter !== 'all' && !map.has(customerFilter)) {
@@ -1394,7 +1408,7 @@ export function ShipmentsPage() {
       if (c) map.set(c.id, c.name);
     }
     return [{ value: 'all', label: '全部客户' }, ...[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label, preserveLabel: true }))];
-  }, [domainRows, customerFilter, shipmentIndex.customerById]);
+  }, [domainRows, customerFilter, shipmentIndex.customerById, canReadCustomers]);
   const factoryOptions = React.useMemo(() => {
     const names = new Set<string>();
     for (const s of domainRows) {
@@ -1633,14 +1647,14 @@ export function ShipmentsPage() {
     const domesticModeOptions = [{ value: 'domestic', label: '国内物流直发' }, { value: 'land', label: '汽运 / 陆运' }, { value: 'air', label: '国内空运' }, { value: 'sea', label: '国内水运' }];
     return {
     title: initialDomestic ? '核对国内合同收货与分批条款' : '核对来源合同收货与分批条款',
-    sections:[{id:'terms',label:'合同收货与分批条款',fields:['orderId','consignee','consigneePerShipment','partialRule','mode','confirmedAt','evidence']}],
+    sections:[{id:'terms',label:'合同收货与分批条款',fields:['orderId',...(canReadCustomers?['consignee']:[]),'consigneePerShipment','partialRule','mode','confirmedAt','evidence']}],
     fields:[
       field('orderId','来源订单','select',true,[emptyOption,...(state?.orders || [])
         .filter(order => (order.id === orderId || (!!state && isOrderWritableInScope(order, state, workspace?.access, me))) && (hasOrderContext
           ? order.id === sourceOrder?.id || order.id === orderId
           : order.id === orderId || !['履约完成','已取消','已作废'].includes(order.state)))
         .map(order => ({value:order.id,label:order.code}))]),
-      field('consignee','合同收货方'),
+      ...(canReadCustomers ? [field('consignee','合同收货方')] : []),
       field('consigneePerShipment','允许每票出运单独指定收货方（如指定成衣厂）','checkbox',false),
       field('partialRule','分批条款','select',true,[
         emptyOption,
@@ -1672,7 +1686,7 @@ export function ShipmentsPage() {
       const saved = state?.fulfillment.shippingTerms.find(row => row.orderId === id);
       return {
         orderId:id,
-        consignee:saved?.consignee || (contract?.kind === 'internal' ? contract.receiver || '' : order?.customer || ''),
+        consignee: saved?.consignee ? (canReadCustomers ? saved.consignee : '') : (contract?.kind === 'internal' ? contract.receiver || '' : (canReadCustomers ? order?.customer || '' : '')),
         consigneePerShipment:!!saved?.consigneePerShipment,
         partialRule:!saved ? '' : saved.partialAllowed ? 'allowed' : saved.partialScope || 'line',
         mode:saved?.mode || (initialDomestic ? 'domestic' : (presetMode && ['sea','air'].includes(presetMode) ? presetMode : 'sea')),
@@ -1688,8 +1702,14 @@ export function ShipmentsPage() {
       if (checked.workspaceId !== sourceWorkspaceId || checked.scopeKey !== sourceScopeKey || scopeEpochRef.current !== sourceEpoch || shippingContractBasis(checked.state,orderId) !== shippingContractBasis(state,orderId)) throw new Error('合同来源已更新，请重新打开后核对');
       const partialRule = text(values,'partialRule');
       const chosenMode = text(values,'mode') as FulfillmentShipment['mode'];
+      const savedTerms = checked.state.fulfillment.shippingTerms.find(row => row.orderId === orderId);
+      const targetOrder = checked.state.orders.find(row => row.id === orderId);
+      const resolvedConsignee = canReadCustomers
+        ? text(values, 'consignee')
+        : (savedTerms?.consignee || (targetOrder?.governance?.contract?.kind === 'internal' ? targetOrder.governance.contract.receiver || '' : ''));
+      if (!resolvedConsignee) throw new Error('维护合同收货方需要客户查看权限');
       const res = await run({type:'fulfillment.shipments.sourceTerms',payload:{
-        orderId,consignee:text(values,'consignee'),
+        orderId,consignee:resolvedConsignee,
         ...(values.consigneePerShipment ? {consigneePerShipment:true} : {}),
         partialAllowed:partialRule === 'allowed',
         ...(partialRule === 'line' || partialRule === 'order' ? {partialScope:partialRule} : {}),
@@ -1968,7 +1988,7 @@ export function ShipmentsPage() {
   };
   const cancelledCount = stageCounts.cancelled;
   const columns: Column<FulfillmentShipment>[] = [
-    { key: 'code', header: '出运', width: 'minmax(170px,1.6fr)', render: s => <div className="mist-col" style={{ gap: 2 }}><Mono>{s.code}</Mono><small className="mist-muted">{s.customer}</small></div> },
+    { key: 'code', header: '出运', width: 'minmax(170px,1.6fr)', render: s => <div className="mist-col" style={{ gap: 2 }}><Mono>{s.code}</Mono><small className="mist-muted">{displayCustomer(s.customer)}</small></div> },
     { key: 'mode', header: '运输', width: 'minmax(140px,1.2fr)', hideOnMobile: true, render: s => {
       const dom = shipmentIndex.shipmentDerivedById.get(s.id)?.domestic ?? false;
       if (dom) {
@@ -2081,10 +2101,10 @@ export function ShipmentsPage() {
   const summary = selected && state && selectedDerived ? (() => {
     const dom = selectedDerived.domestic, stage = selectedDerived.stage, flags = selectedDerived.flags, orders = selectedDerived.orderIds.length;
     const carrier = [selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ');
-    return <PreviewSummary openLabel="打开出运详情" onOpen={() => full.open(selected.id)} data={{ code: selected.code, status: <Pill tone={selected.hiddenCount ? 'neutral' : STAGE_TONE[stage]}>{selected.hiddenCount ? uiText('部分可见') : uiText(shipmentStageLabel(selected, stage, dom))}</Pill>, title: selected.customer,
+    return <PreviewSummary openLabel="打开出运详情" onOpen={() => full.open(selected.id)} data={{ code: selected.code, status: <Pill tone={selected.hiddenCount ? 'neutral' : STAGE_TONE[stage]}>{selected.hiddenCount ? uiText('部分可见') : uiText(shipmentStageLabel(selected, stage, dom))}</Pill>, title: displayCustomer(selected.customer),
       description: dom ? (carrier ? `${uiText('国内物流')} · ${carrier}` : uiText('国内物流')) : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`,
       facts: [
-        { label: '收货方', value: selected.consignee || uiText('未填') },
+        { label: '收货方', value: displayCustomer(selected.consignee) || uiText('未填') },
         ...(dom
           ? [{ label: '国内物流方式', value: carrier || uiText('国内物流') }, { label: '快递 / 车牌单号', value: selected.booking || uiText('待登记') }]
           : [{ label: '贸易术语', value: selected.incoterm || uiText('未填') }, { label: '订舱号', value: selected.booking || uiText('未订舱') }]),
@@ -2098,7 +2118,7 @@ export function ShipmentsPage() {
 
   const plansSourceOrder = sectionTab === 'plans' ? routedLineOrder : undefined;
   return <MistPage width="wide">
-    <PageHeader description={invalidSource ? uiText('订单来源不匹配') : sourceOrder ? <span>{sourceOrder.code} · {sourceOrder.customer}</span> : undefined} eyebrow={uiText("订单履约 · 出运")} title={uiText("货运管理")}
+    <PageHeader description={invalidSource ? uiText('订单来源不匹配') : sourceOrder ? <span>{sourceOrder.code}{sourceOrder.customer ? ` · ${displayCustomer(sourceOrder.customer)}` : ''}</span> : undefined} eyebrow={uiText("订单履约 · 出运")} title={uiText("货运管理")}
       actions={<>
         {canReadOrders && (sourceOrder || plansSourceOrder) && (() => {
           const origin = sourceOrder || plansSourceOrder!;
@@ -2110,10 +2130,10 @@ export function ShipmentsPage() {
           const allDom = rows.length > 0 && rows.every(s => shipmentIndex.shipmentDerivedById.get(s.id)?.domestic);
           const hasDom = rows.some(s => shipmentIndex.shipmentDerivedById.get(s.id)?.domestic);
           if (allDom) {
-            exportRecords('出运台账', ['编号', '客户', '收货方', '运输', '目的地', '计划发货日', '阶段', '实际发货'], rows.map(s => { const derived = shipmentIndex.shipmentDerivedById.get(s.id); const stg = derived?.stage ?? shipmentStage(state!, s); return [s.code, s.customer, s.consignee, '国内物流', s.portOfDischarge, s.plannedDate, s.hiddenCount ? '部分可见' : shipmentStageLabel(s, stg, true), s.departedAt || '']; }));
+            exportRecords('出运台账', ['编号', '客户', '收货方', '运输', '目的地', '计划发货日', '阶段', '实际发货'], rows.map(s => { const derived = shipmentIndex.shipmentDerivedById.get(s.id); const stg = derived?.stage ?? shipmentStage(state!, s); return [s.code, displayCustomer(s.customer), displayCustomer(s.consignee), '国内物流', s.portOfDischarge, s.plannedDate, s.hiddenCount ? '部分可见' : shipmentStageLabel(s, stg, true), s.departedAt || '']; }));
             return;
           }
-          exportRecords('出运台账', ['编号', '客户', '收货方', '运输', '起运港', hasDom ? '目的港 / 目的地' : '目的港', '计划日', '阶段', hasDom ? '实际离港 / 发货' : '实际离港'], rows.map(s => { const derived = shipmentIndex.shipmentDerivedById.get(s.id); const dom = derived?.domestic ?? false; const stg = derived?.stage ?? shipmentStage(state!, s); return [s.code, s.customer, s.consignee, dom ? '国内物流' : MODE_LABEL[s.mode], dom ? '' : s.portOfLoading, s.portOfDischarge, s.plannedDate, s.hiddenCount ? '部分可见' : shipmentStageLabel(s, stg, dom), s.departedAt || '']; }));
+          exportRecords('出运台账', ['编号', '客户', '收货方', '运输', '起运港', hasDom ? '目的港 / 目的地' : '目的港', '计划日', '阶段', hasDom ? '实际离港 / 发货' : '实际离港'], rows.map(s => { const derived = shipmentIndex.shipmentDerivedById.get(s.id); const dom = derived?.domestic ?? false; const stg = derived?.stage ?? shipmentStage(state!, s); return [s.code, displayCustomer(s.customer), displayCustomer(s.consignee), dom ? '国内物流' : MODE_LABEL[s.mode], dom ? '' : s.portOfLoading, s.portOfDischarge, s.plannedDate, s.hiddenCount ? '部分可见' : shipmentStageLabel(s, stg, dom), s.departedAt || '']; }));
         }}>{uiText("导出")}</Button>
         {business && <Button icon={ScrollText} disabled={!state || hasOrderContext && !sourceOrder} data-ai-guide="shipments.check-terms" data-ai-guide-label={uiText("核对合同收货条款")} onClick={() => editor.open(termsSpec())}>{uiText("核对合同收货条款")}</Button>}
         {canCreate}
@@ -2181,11 +2201,11 @@ export function ShipmentsPage() {
     </div>
     <Toolbar>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索出运号、客户、单号或订单")} />
-      {!hasOrderContext && <Dropdown<string> label={uiText("客户")} value={customerFilter} onChange={setCustomerFilter} options={customerOptions} />}
+      {!hasOrderContext && canReadCustomers && <Dropdown<string> label={uiText("客户")} value={customerFilter} onChange={setCustomerFilter} options={customerOptions} />}
       {!hasOrderContext && canReadSuppliers && <Dropdown<string> label={uiText("工厂")} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />}
       <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'mine', label: '我发起的' }, { value: 'overdue', label: '计划出运日已过' }, { value: 'packing', label: '装箱与计划不符' }]} />
     </Toolbar>
-    <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.customer}` : '出运详情'} preserveDrawerTitle={!!selected} drawerSub={selected ? (selectedDerived?.domestic ? [uiText('国内物流'), selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ') : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`) : undefined} preserveDrawerSub={!!selected}
+    <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code}${selected.customer ? ` · ${displayCustomer(selected.customer)}` : ''}` : '出运详情'} preserveDrawerTitle={!!selected} drawerSub={selected ? (selectedDerived?.domestic ? [uiText('国内物流'), selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ') : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`) : undefined} preserveDrawerSub={!!selected}
       list={<Card><DataTable ariaLabel={uiText("出运列表")} loading={loading} rows={pagedRows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} summary={summary} /></>}</>}
     <ModuleEditorDialog spec={dialog} onClose={closeDialog} />
@@ -2203,7 +2223,9 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
   const { go } = useNav();
   const session = useMistSession();
   const locale = useInterfaceLanguage();
-  if (s.hiddenCount) return <DetailBody data-shipment-detail={s.id} heading={<div><span className="mist-mono mist-muted">{s.code}</span><div className="mist-h2">{s.customer}</div></div>}>
+  const canReadCustomers = session.hasPermission('relations:read');
+  const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
+  if (s.hiddenCount) return <DetailBody data-shipment-detail={s.id} heading={<div><span className="mist-mono mist-muted">{s.code}</span><div className="mist-h2">{displayCustomer(s.customer)}</div></div>}>
     <Pill>{uiText('部分可见')}</Pill><DetailBlock title={uiText('来源范围')} aside={<span>{uiText('另含其他范围业务')}</span>}>
       <DataTable ariaLabel={ui`${s.code} 来源范围`} rows={s.lines} rowKey={line => line.lineId + ':' + (line.productionId || '')} columns={[
         { key: 'source', header: '准确条目', render: line => <SourceLink source={{ kind: 'orderLine', orderId: line.orderId, lineId: line.lineId, productionId: line.productionId }} /> },
@@ -2261,7 +2283,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       { label: '发货准备完毕', done: s.state === 'ready' || s.state === 'departed', note: s.state === 'ready' || s.state === 'departed' ? '已就绪' : '未完成' },
     ]),
     { label: domestic ? '实际发货' : s.mode === 'air' ? '实际起飞' : '实际离港', done: !!s.departedAt, note: s.departedAt ? `${domestic ? '' : 'ATD '}${shortWhen(s.departedAt)}` : '未登记' },
-    ...(s.state === 'departed' ? [{ label: domestic ? '到达目的地' : '到港', done: !!s.arrival, note: s.arrival ? `${domestic ? '' : 'ATA '}${shortWhen(s.arrival.at)}` : s.transport?.eta ? `ETA ${s.transport.eta}` : '未登记' }, { label: '客户签收', done: !!s.delivered, note: s.delivered ? `${shortWhen(s.delivered.at)} · ${s.delivered.receiver}` : '未登记' }] : []),
+    ...(s.state === 'departed' ? [{ label: domestic ? '到达目的地' : '到港', done: !!s.arrival, note: s.arrival ? `${domestic ? '' : 'ATA '}${shortWhen(s.arrival.at)}` : s.transport?.eta ? `ETA ${s.transport.eta}` : '未登记' }, { label: '客户签收', done: !!s.delivered, note: s.delivered ? `${shortWhen(s.delivered.at)} · ${displayCustomer(s.delivered.receiver)}` : '未登记' }] : []),
   ];
   const shipmentOrderIds = [...new Set(s.lines.map(line => line.orderId))];
   const invoiceableOrderIds = domestic ? shipmentOrderIds.filter(orderId => {
@@ -2280,7 +2302,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
   const activeDomesticInvoices = domesticInvoices.filter(inv => !inv.voidedAt && inv.financeStatus !== 'rejected');
   return <DetailBody data-shipment-detail={s.id} heading={<div>
       <span className="mist-mono mist-muted">{s.code}</span>
-      <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{s.customer}</div>
+      <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{displayCustomer(s.customer)}</div>
     </div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STAGE_TONE[stage]}>{uiText(shipmentStageLabel(s, stage, domestic))}</Pill>{domestic && <Pill tone="accent">{uiText('纯内销')}</Pill>}<Pill>{uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>{!domestic && <Pill>{uiText(MODE_LABEL[s.mode])}</Pill>}{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div>
     {s.returned && <Banner tone="warn" title={uiText("后勤已退回本票")}>{s.returned.reason}<span className="mist-row" style={{ gap: 16, marginTop: 4, flexWrap: 'wrap' }}><span>{s.returned.actor}</span><time>{shortWhen(s.returned.at)}</time>{!business && <Pill tone="neutral">{uiText('待业务员重提')}</Pill>}</span></Banner>}
@@ -2406,7 +2428,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       ] as ReasonedAction[] : []),
     ]} />}
     <Facts items={[
-      { label: '收货方', value: s.consignee },
+      { label: '收货方', value: displayCustomer(s.consignee) },
       ...(domestic
         ? [
             { label: '国内物流方式', value: [s.transport?.forwarder, s.transport?.vessel].filter(Boolean).join(' · ') || uiText('国内物流') },
@@ -2609,7 +2631,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
         {shippingChecks.map((check, idx) => <div key={idx} className="mist-row"><Pill tone={check.ok ? 'ok' : 'warn'}>{uiText(check.ok ? '船样已确认' : '待确认')}</Pill><span className="mist-note">{uiText(check.label ? `${check.label} · ${check.reason}` : check.reason)}</span></div>)}
       </DetailBlock>;
     })()}
-    {!!s.documentDispatches?.length && <DetailBlock title={uiText("对客发送记录")}><Timeline events={s.documentDispatches.map(dispatch => { const extra = [dispatch.channel, dispatch.recipient, dispatch.evidence].filter(Boolean).join(' · '); const sep = locale === 'en-US' ? ', ' : '、'; const colon = locale === 'en-US' ? ': ' : '：'; return { who: dispatch.actor, when: businessWhen(dispatch.at), text: `${uiText('已登记发送')}${colon}${dispatch.documentIds.map(id => f.documents.find(row => row.id === id)?.number || uiText('历史单据')).join(sep)}${extra ? ` · ${extra}` : ''}` }; })} /></DetailBlock>}
+    {!!s.documentDispatches?.length && <DetailBlock title={uiText("对客发送记录")}><Timeline events={s.documentDispatches.map(dispatch => { const extra = [dispatch.channel, displayCustomer(dispatch.recipient), dispatch.evidence].filter(Boolean).join(' · '); const sep = locale === 'en-US' ? ', ' : '、'; const colon = locale === 'en-US' ? ': ' : '：'; return { who: dispatch.actor, when: businessWhen(dispatch.at), text: `${uiText('已登记发送')}${colon}${dispatch.documentIds.map(id => f.documents.find(row => row.id === id)?.number || uiText('历史单据')).join(sep)}${extra ? ` · ${extra}` : ''}` }; })} /></DetailBlock>}
     {s.departureEvidence&&<RecordDisclosure title={domestic ? '发货依据' : s.mode === 'air' ? '起飞依据' : '离港依据'}>{s.departureEvidence}</RecordDisclosure>}<DetailBlock title={uiText("附件")}><RecordFiles key={s.id} ids={s.fileIds} /></DetailBlock>
     <RecordDisclosure title="处理记录"><Events entity="shipment" id={s.id} /></RecordDisclosure>
   </DetailBody>;

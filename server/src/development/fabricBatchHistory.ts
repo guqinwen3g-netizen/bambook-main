@@ -74,19 +74,41 @@ export async function assertFabricBatchEvidence(db: any, batch: any, requireAsse
   const approval = [...events].reverse().find(event => event.kind === 'approve');
   const conversion = requireAsset ? [...events].reverse().find(event => event.kind === 'convert') : undefined;
   for (const event of [approval, conversion].filter(Boolean) as FabricHistoryEvent[]) {
-    const expectedActor = typeof event.actorId === 'string' && event.actorId.trim() ? event.actorId.trim() : '';
+    const expectedActor = typeof event.actorId === 'string' ? event.actorId.trim() : '';
     const baseWhere = {
       id: event.auditId,
       targetType: event.kind === 'convert' ? 'ProductAsset' : 'SampleBatch',
       targetId: event.kind === 'convert' ? event.after.convertedProductAssetId : batch.id,
     };
-    let audit = expectedActor ? await db.auditLog.findFirst({ where: { ...baseWhere, actorId: expectedActor } }) : null;
+    const trimStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
+    const isValidEventAudit = (row: any, mode: 'direct' | 'system'): boolean => {
+      if (!expectedActor) return false;
+      const actorOk = mode === 'direct'
+        ? (row?.actorId === undefined || trimStr(row.actorId) === expectedActor)
+        : ((row?.actorId === undefined || trimStr(row.actorId) === SYSTEM_AUDIT_ACTOR) && trimStr(row?.detail?.unknownActorClaim) === expectedActor);
+      const fact = row?.detail?.after?.roundFact;
+      return actorOk && fact?.kind === event.kind && sameFact(fact.before, event.before) && sameFact(fact.after, event.after);
+    };
+    const findAudit = async (where: any, mode: 'direct' | 'system'): Promise<any> => {
+      if (typeof db.auditLog?.findMany === 'function') {
+        const rows = await db.auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+        if (Array.isArray(rows)) {
+          const matched = rows.find((r: any) => isValidEventAudit(r, mode));
+          if (matched) return matched;
+          if (rows.length > 0) return null;
+        }
+      }
+      if (typeof db.auditLog?.findFirst === 'function') {
+        const row = await db.auditLog.findFirst({ where });
+        return row && isValidEventAudit(row, mode) ? row : null;
+      }
+      return null;
+    };
+    let audit = expectedActor ? await findAudit({ ...baseWhere, actorId: expectedActor }, 'direct') : null;
     if (!audit && expectedActor) {
-      const sysAudit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR } });
-      if (sysAudit?.detail?.unknownActorClaim === expectedActor) audit = sysAudit;
+      audit = await findAudit({ ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR }, 'system');
     }
-    const fact = audit?.detail?.after?.roundFact;
-    if (fact?.kind !== event.kind || !sameFact(fact.before, event.before) || !sameFact(fact.after, event.after)) {
+    if (!audit) {
       rejected('DEVELOPMENT_SOURCE_CHANGED', '本轮认可或转档审计依据缺失，请核对原样品记录');
     }
   }

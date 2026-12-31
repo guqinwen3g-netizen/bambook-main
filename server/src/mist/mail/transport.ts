@@ -53,11 +53,43 @@ export type MailComposeInput = {
   inReplyTo?: string; references?: string[]; attachments: Array<{ filename: string; contentType: string; content: Buffer }>;
 };
 const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
+const HEADER_INJECTION_RE = /[\u0000-\u001f\u007f\u2028\u2029]/;
+const HEADER_ADDR_FORBIDDEN_RE = /[\s,;<>"]/;
 const MIME_TYPE_RE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
 const RFC5322_MSG_ID_RE = /^<[^\s<>\u0000-\u001f\u007f]+>$/;
 const MAIL_HEADER_ID_MAX = 300;
 const MAIL_MIME_TYPE_MAX = 160;
+const MAIL_ADDRESS_MAX = 320;
 const stripHeaderControlChars = (value: unknown) => String(value ?? '').replace(CONTROL_CHARS_RE, ' ').trim();
+const assertSafeMailHeaderAddress = (value: unknown, field: string): string => {
+  if (typeof value !== 'string' || HEADER_INJECTION_RE.test(value)) {
+    throw new MailTransportError('MAIL_INVALID_HEADER', `Invalid ${field} address`);
+  }
+  const trimmed = value.trim();
+  const at = trimmed.indexOf('@');
+  if (
+    !trimmed
+    || trimmed.length > MAIL_ADDRESS_MAX
+    || HEADER_ADDR_FORBIDDEN_RE.test(trimmed)
+    || at <= 0
+    || at !== trimmed.lastIndexOf('@')
+    || at >= trimmed.length - 1
+  ) {
+    throw new MailTransportError('MAIL_INVALID_HEADER', `Invalid ${field} address`);
+  }
+  return trimmed;
+};
+const sanitizeComposeFilename = (value: unknown): string => {
+  const cleaned = stripHeaderControlChars(value).replace(/[\\/:"*?<>|;]+/g, '_').replace(/^\.+/, '').trim();
+  if (!cleaned) return 'attachment';
+  if (cleaned.length <= 180) return cleaned;
+  const dot = cleaned.lastIndexOf('.');
+  if (dot > 0 && cleaned.length - dot <= 20) {
+    const ext = cleaned.slice(dot);
+    return `${cleaned.slice(0, 180 - ext.length)}${ext}`;
+  }
+  return cleaned.slice(0, 180);
+};
 const sanitizeMessageIdToken = (value: unknown): string | undefined => {
   if (typeof value !== 'string') return undefined;
   const trimmed = value.trim();
@@ -93,16 +125,20 @@ export class MailTransportError extends Error {
 export async function composeMail(input: MailComposeInput): Promise<Buffer> {
   const messageId = sanitizeMessageIdToken(input.messageId);
   if (!messageId) throw new MailTransportError('MAIL_INVALID_HEADER', 'Invalid Message-ID header');
+  const fromAddress = assertSafeMailHeaderAddress(input.from?.address, 'From');
+  const to = (Array.isArray(input.to) ? input.to : []).map(addr => assertSafeMailHeaderAddress(addr, 'To'));
+  const cc = (Array.isArray(input.cc) ? input.cc : []).map(addr => assertSafeMailHeaderAddress(addr, 'Cc'));
   const inReplyTo = sanitizeMessageIdToken(input.inReplyTo);
   const references = input.references?.map(sanitizeMessageIdToken).filter((item): item is string => Boolean(item));
   const attachments = input.attachments.map(att => ({
     ...att,
+    filename: sanitizeComposeFilename(att.filename),
     contentType: sanitizeMailMimeType(att.contentType),
   }));
   const composer = new MailComposer({
-    from: { name: stripHeaderControlChars(input.from.name), address: input.from.address },
-    to: input.to,
-    cc: input.cc.length ? input.cc : undefined,
+    from: { name: stripHeaderControlChars(input.from.name), address: fromAddress },
+    to,
+    cc: cc.length ? cc : undefined,
     subject: stripHeaderControlChars(input.subject),
     text: input.text,
     messageId,
@@ -415,7 +451,18 @@ export const mailTls = (servername: string, insecureTls: boolean) => ({ serverna
 type Stage = 'connect' | 'login' | 'send';
 function smtpSession(config: MailConnectTarget, secret: MistMailSecret, insecureTls: boolean, deliver?: { envelope: { from: string; to: string[] }; raw: Buffer }, signal?: AbortSignal): Promise<MailSendResult> {
   if (signal?.aborted) return Promise.reject(new MailTransportError('ETIMEDOUT', 'SMTP operation timed out', { mailStage: 'connect', mailReplied: false }));
-  try { assertSafeMailCredentials(secret); } catch (error) { return Promise.reject(Object.assign(error as Error, { mailStage: 'login', mailReplied: false })); }
+  try {
+    assertSafeMailCredentials(secret);
+    if (deliver) {
+      assertSafeMailHeaderAddress(deliver.envelope.from, 'From');
+      for (const recipient of Array.isArray(deliver.envelope.to) ? deliver.envelope.to : []) {
+        assertSafeMailHeaderAddress(recipient, 'To');
+      }
+    }
+  } catch (error) {
+    const mailStage: Stage = (error as { code?: string })?.code === 'MAIL_INVALID_HEADER' ? 'connect' : 'login';
+    return Promise.reject(Object.assign(error as Error, { mailStage, mailReplied: false }));
+  }
   const connection = new SMTPConnection({ host: config.smtpHost, port: config.smtpPort, secure: config.smtpSecure, requireTLS: !config.smtpSecure, ...(config.smtpServername && !isIP(config.smtpServername) ? { servername: config.smtpServername } : {}), tls: mailTls(config.smtpServername || config.smtpHost, insecureTls), connectionTimeout: 15000, greetingTimeout: 15000, socketTimeout: 60000, logger: false, debug: false } as any);
   let stage: Stage = 'connect', settled = false;
   return new Promise((resolve, reject) => {

@@ -822,7 +822,7 @@ describe('Wave BP1: self-upload revision locks across seals, claim replacement, 
     mocks.state!.crm.opportunities = [];
     mocks.state!.market.quotations = [];
     mocks.workspace.access.manageableCustomerIds = ['cus-own'];
-    mocks.perms = new Set(['risk:read', 'risk:write', 'relations:write']);
+    mocks.perms = new Set(['risk:read', 'risk:write', 'relations:read', 'relations:write']);
 
     await renderUi(() => <RisksPage />);
     await act(async () => {

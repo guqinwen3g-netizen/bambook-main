@@ -434,7 +434,11 @@ export function ApprovalsPage() {
             const risk = agentProposalRisk(proposal, state);
             const eligible = batchEligibleIds.has(proposal.id);
             const riskTone: Tone = risk === 'high' ? 'bad' : risk === 'medium' ? 'warn' : 'neutral';
-            const display = formatProposalDisplay(proposal, state);
+            const display = formatProposalDisplay(proposal, state, {
+              canReadCustomers: session.hasPermission('relations:read'),
+              canReadSuppliers: session.hasPermission('suppliers:read'),
+              canReadProcurementPrice: session.hasPermission('procurement:write') || session.hasPermission('reports:admin'),
+            });
             return (
               <div key={proposal.id} className="mist-row" style={{ gap: 8, alignItems: 'center', minWidth: 0 }} data-proposal-row={proposal.id}>
                 {batchEnabled && (

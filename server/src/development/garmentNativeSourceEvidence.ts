@@ -20,9 +20,14 @@ export function garmentCaseContent(development: any) {
     sizeSpec: development.sizeSpec ?? null, fabricSpec: development.fabricSpec ?? null, processSpec: development.processSpec ?? null });
 }
 
-const matchesAuditActor = (row: any, expectedActorId: unknown): boolean =>
-  typeof expectedActorId === 'string' && expectedActorId.length > 0
-  && (row?.actorId === expectedActorId || (row?.actorId === SYSTEM_AUDIT_ACTOR && row?.detail?.unknownActorClaim === expectedActorId));
+const trimNonEmpty = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
+const matchesAuditActor = (row: any, expectedActorId: unknown): boolean => {
+  const expected = trimNonEmpty(expectedActorId);
+  if (!expected) return false;
+  const rowActor = trimNonEmpty(row?.actorId);
+  if (rowActor === expected) return true;
+  return rowActor === SYSTEM_AUDIT_ACTOR && trimNonEmpty(row?.detail?.unknownActorClaim) === expected;
+};
 const pickNewerAudit = (a: any, b: any): any => {
   if (!a) return b;
   if (!b) return a;
@@ -31,6 +36,21 @@ const pickNewerAudit = (a: any, b: any): any => {
   if (tb !== ta) return tb > ta ? b : a;
   return String(b.id ?? '') > String(a.id ?? '') ? b : a;
 };
+async function findNewestMatchingAudit(auditLog: any, where: any, predicate: (row: any) => boolean): Promise<any> {
+  if (typeof auditLog?.findMany === 'function') {
+    const rows = await auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+    if (Array.isArray(rows)) {
+      const matched = rows.find(predicate);
+      if (matched) return matched;
+      if (rows.length > 0) return null;
+    }
+  }
+  if (typeof auditLog?.findFirst === 'function') {
+    const row = await auditLog.findFirst({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+    return row && predicate(row) ? row : null;
+  }
+  return null;
+}
 
 /** Native garment evidence, not fabric confirmStatus and not a label-only approval. */
 export async function assertNativeGarmentRound(tx: any, round: any, sealed = false) {
@@ -47,7 +67,7 @@ export async function assertNativeGarmentRound(tx: any, round: any, sealed = fal
       const frozen = a.sealedDevelopmentVersionProof;
       if (!equal(frozen.sourceSnapshot, current.exactDevelopmentVersionProof.sourceSnapshot))
         reject('DEVELOPMENT_SOURCE_CHANGED', '封样后的准确规格已变化，请保留原封样并另建准确修订');
-      const expectedSealedBy = typeof a.sealedBy === 'string' && a.sealedBy.trim() ? a.sealedBy : '';
+      const expectedSealedBy = trimNonEmpty(a.sealedBy);
       const sealWhere = {
         action: 'seal_garment_preproduction_sample',
         targetType: 'DevelopmentCase',
@@ -55,27 +75,24 @@ export async function assertNativeGarmentRound(tx: any, round: any, sealed = fal
         detail: { path: ['source'], equals: 'route:samples:garment-gate' },
         AND: [{ detail: { path: ['after', 'roundId'], equals: round.id } }, { detail: { path: ['after', 'sealedVersionId'], equals: selectedVersionId } }],
       };
+      const isValidSealAudit = (row: any): boolean =>
+        matchesAuditActor(row, expectedSealedBy) && equal(row?.detail?.after?.exactDevelopmentVersionProof, frozen);
       const directSeal = expectedSealedBy
-        ? await tx.auditLog.findFirst({
-            where: { ...sealWhere, actorId: expectedSealedBy },
-            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          })
+        ? await findNewestMatchingAudit(tx.auditLog, { ...sealWhere, actorId: expectedSealedBy }, isValidSealAudit)
         : null;
-      const rawSysSeal = expectedSealedBy
-        ? await tx.auditLog.findFirst({
-            where: {
+      const sysSeal = expectedSealedBy
+        ? await findNewestMatchingAudit(
+            tx.auditLog,
+            {
               ...sealWhere,
               actorId: SYSTEM_AUDIT_ACTOR,
               AND: [...sealWhere.AND, { detail: { path: ['unknownActorClaim'], equals: expectedSealedBy } }],
             },
-            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          })
+            isValidSealAudit,
+          )
         : null;
-      const audit = pickNewerAudit(
-        matchesAuditActor(directSeal, expectedSealedBy) ? directSeal : null,
-        matchesAuditActor(rawSysSeal, expectedSealedBy) ? rawSysSeal : null,
-      );
-      if (!audit || !matchesAuditActor(audit, expectedSealedBy) || !equal(audit.detail?.after?.exactDevelopmentVersionProof, frozen))
+      const audit = pickNewerAudit(directSeal, sysSeal);
+      if (!audit)
         reject('DEVELOPMENT_SOURCE_CHANGED', '准确封样缺少原生规格及双门禁冻结审计');
     }
     return current;

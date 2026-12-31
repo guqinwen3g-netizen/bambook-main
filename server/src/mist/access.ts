@@ -4159,6 +4159,25 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           : {}),
       };
     }
+    if (Array.isArray(next.partialPayableBills) && next.partialPayableBills.length > 0) {
+      next.partialPayableBills = next.partialPayableBills.map(b => ({
+        ...b,
+        supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+      }));
+    }
+    if (next.orderCosts?.expenses?.length) {
+      next.orderCosts = {
+        ...next.orderCosts,
+        expenses: next.orderCosts.expenses.map(exp => ({
+          ...exp,
+          ...(typeof exp.vendor === 'string' && exp.vendor ? { vendor: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+          ...(typeof exp.note === 'string' ? { note: redactSupStr(exp.note)! } : {}),
+          ...(exp.voided && typeof exp.voided.reason === 'string'
+            ? { voided: { ...exp.voided, reason: redactSupStr(exp.voided.reason)! } }
+            : {}),
+        })),
+      };
+    }
     if (Array.isArray((next as any).payments) && ((next as any).payments as Array<Record<string, any>>).length > 0) {
       (next as any).payments = ((next as any).payments as Array<Record<string, any>>).map(p => ({
         ...p,
@@ -4351,7 +4370,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       next.fulfillment = nextFulfillment;
     }
     if (allSupplierNames.length > 0) {
-      const claimRebateInvEntityTypes = new Set(['claim', 'claimGoods', 'inventory', 'stock', 'rebate', 'procurement', 'rfq', 'production', 'qc', 'payable', 'development']);
+      const claimRebateInvEntityTypes = new Set(['claim', 'claimGoods', 'inventory', 'stock', 'rebate', 'procurement', 'rfq', 'production', 'qc', 'payable', 'development', 'sample', 'cost']);
       if (next.events?.some(e => claimRebateInvEntityTypes.has(e.entityType) && typeof e.text === 'string' && Boolean(e.text))) {
         next.events = next.events.map(e => (
           claimRebateInvEntityTypes.has(e.entityType) && typeof e.text === 'string' && e.text
@@ -4359,7 +4378,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             : e
         ));
       }
-      const claimRebateInvViews = new Set(['claims', 'inventory', 'rebates', 'procurement', 'production-board', 'qc-workbench', 'payment-vouchers', 'development', 'development/detail']);
+      const claimRebateInvViews = new Set(['claims', 'inventory', 'rebates', 'procurement', 'production-board', 'qc-workbench', 'payment-vouchers', 'development', 'development/detail', 'samples', 'costs']);
       if (next.notifications?.some(n => claimRebateInvViews.has(String((n.target as { view?: string } | undefined)?.view || '')))) {
         next.notifications = next.notifications.map(n => {
           const view = String((n.target as { view?: string } | undefined)?.view || '');
@@ -4371,7 +4390,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           };
         });
       }
-      const claimInvTaskViews = new Set(['claims', 'inventory', 'procurement', 'production-board', 'qc-workbench', 'payment-vouchers', 'development', 'development/detail']);
+      const claimInvTaskViews = new Set(['claims', 'inventory', 'procurement', 'production-board', 'qc-workbench', 'payment-vouchers', 'development', 'development/detail', 'samples', 'costs']);
       if (next.tasks?.some(t => claimInvTaskViews.has(String((t.target as { view?: string } | undefined)?.view || '')))) {
         next.tasks = next.tasks.map(t => (
           claimInvTaskViews.has(String((t.target as { view?: string } | undefined)?.view || ''))

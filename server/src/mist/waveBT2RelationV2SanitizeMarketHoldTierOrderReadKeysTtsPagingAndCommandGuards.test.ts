@@ -175,7 +175,7 @@ describe('Wave BT2 — RelationV2 error sanitization & CAS, Market customer hold
     const svc = createRelationServiceV2(mockPrisma);
     const admin = makeAdminToken();
 
-    await runWithCompanyContext({ companyId: 'comp-sim' }, async () => {
+    await runWithCompanyContext('comp-sim', async () => {
       // Plain-object input guards on createRelation(actor, input) & updateRelation(actor, id, input)
       const badCreate = await svc.createRelation(admin, null as any);
       expect(badCreate.ok).toBe(false);

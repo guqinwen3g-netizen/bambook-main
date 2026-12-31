@@ -488,10 +488,11 @@ export function ClaimsPage() {
       else invoicesByOrder.set(invoice.orderId, [invoice]);
     }
     const orders = (w.state?.orders ?? []).filter(o => invoicesByOrder.has(o.id) && (w.state ? isOrderWritableInScope(o, w.state, claimAccess, meUserId) : true));
+    const canReadCustomers = w.session.hasPermission('relations:read');
     return {
       title: '登记客诉案件',
       fields: [
-        platformField('orderId', '来源订单', 'select', { options: [{ value: '', label: '请选择' }, ...orders.map(o => ({ value: o.id, label: o.code + ' · ' + o.customer }))] }),
+        platformField('orderId', '来源订单', 'select', { options: [{ value: '', label: '请选择' }, ...orders.map(o => ({ value: o.id, label: canReadCustomers && o.customer ? o.code + ' · ' + o.customer : o.code }))] }),
         ...orders.map(o => platformField('invoice:' + o.id, '来源发票', 'select', { options: [{ value: '', label: '请选择' }, ...invoicesByOrder.get(o.id)!.slice().sort((a, b) => a.code.localeCompare(b.code)).map(i => ({ value: i.id, label: i.code }))], when: { key: 'orderId', values: [o.id] } })),
         platformField('problem', '客诉问题', 'textarea'), evidence,
       ],

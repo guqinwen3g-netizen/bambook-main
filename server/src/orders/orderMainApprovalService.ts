@@ -388,30 +388,49 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       if (!order || !approval || approval.targetId !== order.id) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       if (approval.requesterId !== actor.userId && !(await resolveEligibleReviewerIds(tx, orderApprovalBusinessLine(order), actor?.companyId ?? input.actor.companyId)).includes(actor.userId))
         throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '只有原提交人或当前同域审批负责人可撤回。');
-      const matchesWithdrawActor = (row: any) =>
-        typeof actor.userId === 'string' && actor.userId.length > 0
-        && (row?.actorId === actor.userId || (row?.actorId === SYSTEM_AUDIT_ACTOR && row?.detail?.unknownActorClaim === actor.userId));
-      const directOriginal = await tx.auditLog.findFirst({
-        where: {
-          actorId: actor.userId,
-          action: 'withdraw_order_main_approval',
-          ...(withdrawCompanyId ? { companyId: withdrawCompanyId } : {}),
-          detail: { path: ['after', 'requestKey'], equals: input.requestKey },
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      });
-      const rawSysOriginal = await tx.auditLog.findFirst({
-        where: {
-          actorId: SYSTEM_AUDIT_ACTOR,
-          action: 'withdraw_order_main_approval',
-          ...(withdrawCompanyId ? { companyId: withdrawCompanyId } : {}),
-          AND: [
-            { detail: { path: ['after', 'requestKey'], equals: input.requestKey } },
-            { detail: { path: ['unknownActorClaim'], equals: actor.userId } },
-          ],
-        },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      });
+      const expectedWithdrawActor = typeof actor.userId === 'string' ? actor.userId.trim() : '';
+      const matchesWithdrawActor = (row: any) => {
+        if (!expectedWithdrawActor) return false;
+        const rowActor = typeof row?.actorId === 'string' ? row.actorId.trim() : '';
+        if (rowActor === expectedWithdrawActor) return true;
+        return rowActor === SYSTEM_AUDIT_ACTOR && typeof row?.detail?.unknownActorClaim === 'string' && row.detail.unknownActorClaim.trim() === expectedWithdrawActor;
+      };
+      const isMatchingWithdrawAudit = (row: any) =>
+        matchesWithdrawActor(row) && row?.detail?.after?.requestKey === input.requestKey;
+      const findNewestWithdrawAudit = async (where: any) => {
+        if (typeof tx.auditLog?.findMany === 'function') {
+          const rows = await tx.auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+          if (Array.isArray(rows)) {
+            const matched = rows.find(isMatchingWithdrawAudit);
+            if (matched) return matched;
+            if (rows.length > 0) return null;
+          }
+        }
+        if (typeof tx.auditLog?.findFirst === 'function') {
+          const row = await tx.auditLog.findFirst({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+          return row && isMatchingWithdrawAudit(row) ? row : null;
+        }
+        return null;
+      };
+      const directOriginal = expectedWithdrawActor
+        ? await findNewestWithdrawAudit({
+            actorId: expectedWithdrawActor,
+            action: 'withdraw_order_main_approval',
+            ...(withdrawCompanyId ? { companyId: withdrawCompanyId } : {}),
+            detail: { path: ['after', 'requestKey'], equals: input.requestKey },
+          })
+        : null;
+      const sysOriginal = expectedWithdrawActor
+        ? await findNewestWithdrawAudit({
+            actorId: SYSTEM_AUDIT_ACTOR,
+            action: 'withdraw_order_main_approval',
+            ...(withdrawCompanyId ? { companyId: withdrawCompanyId } : {}),
+            AND: [
+              { detail: { path: ['after', 'requestKey'], equals: input.requestKey } },
+              { detail: { path: ['unknownActorClaim'], equals: expectedWithdrawActor } },
+            ],
+          })
+        : null;
       const pickNewest = (a: any, b: any) => {
         if (!a) return b;
         if (!b) return a;
@@ -420,10 +439,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         if (tb !== ta) return tb > ta ? b : a;
         return String(b.id ?? '') > String(a.id ?? '') ? b : a;
       };
-      const original = pickNewest(
-        matchesWithdrawActor(directOriginal) ? directOriginal : null,
-        matchesWithdrawActor(rawSysOriginal) ? rawSysOriginal : null,
-      );
+      const original = pickNewest(directOriginal, sysOriginal);
       if (original) {
         if (original.targetId !== approval.id || original.detail?.after?.commandHash !== commandHash)
           throw new OrderMainApprovalError('ORDER_APPROVAL_CONFLICT', 409, '该请求键已经用于不同的撤回内容。');

@@ -65,9 +65,15 @@ export async function assertDevelopmentVersionQualityPass(tx: any, caseId: strin
   return review;
 }
 
+function trimNonEmpty(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
 function matchesAuditActor(row: any, expectedActorId: unknown): boolean {
-  return typeof expectedActorId === 'string' && expectedActorId.length > 0
-    && (row?.actorId === expectedActorId || (row?.actorId === SYSTEM_AUDIT_ACTOR && row?.detail?.unknownActorClaim === expectedActorId));
+  const expected = trimNonEmpty(expectedActorId);
+  if (!expected) return false;
+  const rowActor = trimNonEmpty(row?.actorId);
+  if (rowActor === expected) return true;
+  return rowActor === SYSTEM_AUDIT_ACTOR && trimNonEmpty(row?.detail?.unknownActorClaim) === expected;
 }
 function pickNewerAudit(a: any, b: any): any {
   if (!a) return b;
@@ -77,39 +83,56 @@ function pickNewerAudit(a: any, b: any): any {
   if (tb !== ta) return tb > ta ? b : a;
   return String(b.id ?? '') > String(a.id ?? '') ? b : a;
 }
+async function findNewestMatchingAudit(auditLog: any, where: any, predicate: (row: any) => boolean): Promise<any> {
+  if (typeof auditLog?.findMany === 'function') {
+    const rows = await auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+    if (Array.isArray(rows)) {
+      const matched = rows.find(predicate);
+      if (matched) return matched;
+      if (rows.length > 0) return null;
+    }
+  }
+  if (typeof auditLog?.findFirst === 'function') {
+    const row = await auditLog.findFirst({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+    return row && predicate(row) ? row : null;
+  }
+  return null;
+}
 
 /** A report has many request/start/read audits. Only its completion is QC evidence. */
 export async function assertDevelopmentQualityCompletionAudit(tx: any, review: any) {
-  const expectedActor = typeof review?.reviewedBy === 'string' && review.reviewedBy.trim() ? review.reviewedBy : '';
+  const expectedActor = trimNonEmpty(review?.reviewedBy);
   const baseWhere = {
     action: 'complete_development_sample_qc',
     targetType: 'DevelopmentSampleQualityReview',
     targetId: review.id,
     detail: { path: ['source'], equals: 'route:qc:development-sample' },
   };
+  const isValidCompletionAudit = (row: any): boolean => {
+    const fact = row?.detail?.after;
+    return matchesAuditActor(row, expectedActor)
+      && fact?.reportId === review.id
+      && fact?.result === review.result
+      && (review.result !== 'conditional_pass' || fact?.opinion === review.opinion)
+      && String(fact?.reviewedAt) === String(review.reviewedAt)
+      && (!review.sampleVersionId || (fact?.sampleVersionId === review.sampleVersionId && fact?.sourceFingerprint === review.sourceFingerprint));
+  };
   const directAudit = expectedActor
-    ? await tx.auditLog.findFirst({
-        where: { ...baseWhere, actorId: expectedActor },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      })
+    ? await findNewestMatchingAudit(tx.auditLog, { ...baseWhere, actorId: expectedActor }, isValidCompletionAudit)
     : null;
-  const rawSysAudit = expectedActor
-    ? await tx.auditLog.findFirst({
-        where: {
+  const sysAudit = expectedActor
+    ? await findNewestMatchingAudit(
+        tx.auditLog,
+        {
           ...baseWhere,
           actorId: SYSTEM_AUDIT_ACTOR,
           AND: [{ detail: { path: ['unknownActorClaim'], equals: expectedActor } }],
         },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      })
+        isValidCompletionAudit,
+      )
     : null;
-  const sysAudit = matchesAuditActor(rawSysAudit, expectedActor) ? rawSysAudit : null;
-  const audit = pickNewerAudit(matchesAuditActor(directAudit, expectedActor) ? directAudit : null, sysAudit);
-  const fact = audit?.detail?.after;
-  if (!audit || !matchesAuditActor(audit, expectedActor) || fact?.reportId !== review.id || fact?.result !== review.result
-    || (review.result === 'conditional_pass' && fact?.opinion !== review.opinion)
-    || String(fact?.reviewedAt) !== String(review.reviewedAt)
-    || review.sampleVersionId && (fact?.sampleVersionId !== review.sampleVersionId || fact?.sourceFingerprint !== review.sourceFingerprint)) {
+  const audit = pickNewerAudit(directAudit, sysAudit);
+  if (!audit) {
     throw new DevelopmentDomainError('DEVELOPMENT_SOURCE_CHANGED', '正式 QC 报告缺少一致的完成审计记录，请核对该准确版本的报告');
   }
   return audit;
@@ -288,7 +311,7 @@ export async function assertDevelopmentVersionReadyForConsumption(tx: any, caseI
   if (!physicalItems.length || !sameFact(currentConfirmationSource, confirmation.sourceSnapshot)
     || createHash('sha256').update(JSON.stringify(currentConfirmationSource)).digest('hex') !== confirmation.sourceFingerprint)
     throw new DevelopmentDomainError('DEVELOPMENT_SOURCE_CHANGED', '准确版本或实物已变化，原需求方确认不能自动延用');
-  const expectedRecordedBy = typeof confirmation.recordedBy === 'string' && confirmation.recordedBy.trim() ? confirmation.recordedBy : '';
+  const expectedRecordedBy = trimNonEmpty(confirmation.recordedBy);
   const confirmationWhere = {
     action: 'record_development_version_confirmation',
     targetType: 'DevelopmentSampleVersion',
@@ -296,27 +319,24 @@ export async function assertDevelopmentVersionReadyForConsumption(tx: any, caseI
     detail: { path: ['source'], equals: 'route:dev:version-confirmation' },
     AND: [{ detail: { path: ['after', 'id'], equals: confirmation.id } }],
   };
+  const isValidConfirmationAudit = (row: any): boolean =>
+    matchesAuditActor(row, expectedRecordedBy) && sameFact(row?.detail?.after, confirmation);
   const directConfAudit = expectedRecordedBy
-    ? await tx.auditLog.findFirst({
-        where: { ...confirmationWhere, actorId: expectedRecordedBy },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      })
+    ? await findNewestMatchingAudit(tx.auditLog, { ...confirmationWhere, actorId: expectedRecordedBy }, isValidConfirmationAudit)
     : null;
-  const rawSysConfAudit = expectedRecordedBy
-    ? await tx.auditLog.findFirst({
-        where: {
+  const sysConfAudit = expectedRecordedBy
+    ? await findNewestMatchingAudit(
+        tx.auditLog,
+        {
           ...confirmationWhere,
           actorId: SYSTEM_AUDIT_ACTOR,
           AND: [...confirmationWhere.AND, { detail: { path: ['unknownActorClaim'], equals: expectedRecordedBy } }],
         },
-        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      })
+        isValidConfirmationAudit,
+      )
     : null;
-  const confirmationAudit = pickNewerAudit(
-    matchesAuditActor(directConfAudit, expectedRecordedBy) ? directConfAudit : null,
-    matchesAuditActor(rawSysConfAudit, expectedRecordedBy) ? rawSysConfAudit : null,
-  );
-  if (!confirmationAudit || !matchesAuditActor(confirmationAudit, expectedRecordedBy) || !sameFact(confirmationAudit.detail?.after, confirmation))
+  const confirmationAudit = pickNewerAudit(directConfAudit, sysConfAudit);
+  if (!confirmationAudit)
     throw new DevelopmentDomainError('DEVELOPMENT_SOURCE_CHANGED', '需求方实际确认缺少一致的原生录入审计，不能使用旧标量代替');
   const qcAudit = await assertDevelopmentQualityCompletionAudit(tx, review);
   const exactDevelopmentVersionProof: ExactDevelopmentVersionProof = jsonFact({ schemaVersion: 1, caseId, sampleVersionId,

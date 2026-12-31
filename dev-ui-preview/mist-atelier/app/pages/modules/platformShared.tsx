@@ -34,7 +34,7 @@ export const platformField = (key: string, label: string, type: ModuleField['typ
 export const platformNum = (v: ModuleValues, k: string) => Number(v[k]);
 export const platformStr = (v: ModuleValues, k: string) => String(v[k] ?? '');
 export const platformToday = () => platformBusinessDate(businessNow());
-export const platformOrderOptions = (state: ReturnType<typeof useMistWorkspace>['state']) => (state?.orders ?? []).map(o => ({ value: o.id, label: o.code + ' · ' + o.customer }));
+export const platformOrderOptions = (state: ReturnType<typeof useMistWorkspace>['state'], canReadCustomers = true) => (state?.orders ?? []).map(o => ({ value: o.id, label: canReadCustomers ? (o.code + ' · ' + o.customer) : o.code }));
 
 export function usePlatform() {
   const workspace = useMistWorkspace(), session = useMistSession(), nav = useNav(), scope = useRouteScope();

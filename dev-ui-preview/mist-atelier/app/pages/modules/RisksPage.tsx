@@ -264,14 +264,16 @@ export function RisksPage() {
     }
     return riskHandleBlocker(state, r, meId, { all: canAll, orders: canOrders, customers: canCustomers });
   };
+  const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
   const ownOrders = (state?.orders || []).filter(o => (!isRowScoped || !state || isOrderWritableInScope(o, state, riskAccess, meId)) && (canAll || (canOrders && !!meId && o.ownerId === meId)));
-  const ownCustomers = (state?.customers || []).filter(c => (!allowedCustomerIds || allowedCustomerIds.has(c.id)) && (canAll || (canCustomers && !!meId && c.ownerId === meId)));
-  const ownSuppliers = canAll && !isRowScoped ? (state?.market?.suppliers || []) : [];
+  const ownCustomers = canReadCustomers ? (state?.customers || []).filter(c => (!allowedCustomerIds || allowedCustomerIds.has(c.id)) && (canAll || (canCustomers && !!meId && c.ownerId === meId))) : [];
+  const ownSuppliers = canAll && canReadSuppliers && !isRowScoped ? (state?.market?.suppliers || []) : [];
   const hasManualSource = ownOrders.length > 0 || ownCustomers.length > 0 || ownSuppliers.length > 0;
   const manualKindOptions = [
     ...(canAll || canOrders ? [{ value: 'order', label: '订单' }] : []),
-    ...(canAll || canCustomers ? [{ value: 'customer', label: '客户' }] : []),
-    ...(canAll && !isRowScoped ? [{ value: 'supplier', label: '供应商' }] : []),
+    ...((canAll || canCustomers) && canReadCustomers ? [{ value: 'customer', label: '客户' }] : []),
+    ...(canAll && canReadSuppliers && !isRowScoped ? [{ value: 'supplier', label: '供应商' }] : []),
   ];
   const isGuardAllowed = (g: RiskDialogGuard): boolean => {
     if (g.kind === 'manual') return can && (!state || hasManualSource);
@@ -314,7 +316,7 @@ export function RisksPage() {
     initialValues: s ? { title: s.title, level: s.level, owner: me, basis: s.basis } : { sourceKind: defaultManualKind, orderId: ownOrders[0]?.id || '', customerId: ownCustomers[0]?.id || '', supplierId: ownSuppliers[0]?.id || '', type: 'delivery', title: '', level: 'warning', owner: me, basis: '' },
     // fin39：手工登记可挂订单、客户或供应商。
     fields: [...(s ? [] : [{ key: 'sourceKind', label: '来源类型', type: 'select' as const, required: true, options: manualKindOptions },
-      { key: 'orderId', label: '来源订单', type: 'select' as const, required: true, when: { key: 'sourceKind', values: ['order'] }, hint: canAll ? undefined : '只能选择你负责的订单', options: ownOrders.map(o => ({ value: o.id, label: `${o.code} · ${o.customer}`, preserveLabel: true })) },
+      { key: 'orderId', label: '来源订单', type: 'select' as const, required: true, when: { key: 'sourceKind', values: ['order'] }, hint: canAll ? undefined : '只能选择你负责的订单', options: ownOrders.map(o => ({ value: o.id, label: canReadCustomers && o.customer ? `${o.code} · ${o.customer}` : o.code, preserveLabel: true })) },
       { key: 'customerId', label: '来源客户', type: 'select' as const, required: true, when: { key: 'sourceKind', values: ['customer'] }, options: ownCustomers.map(c => ({ value: c.id, label: c.name, preserveLabel: true })) },
       { key: 'supplierId', label: '来源供应商', type: 'select' as const, required: true, when: { key: 'sourceKind', values: ['supplier'] }, options: ownSuppliers.map(x => ({ value: x.id, label: x.name, preserveLabel: true })) }, { key: 'type', label: '风险类型', type: 'select' as const, options: (Object.keys(RISK_TYPE_LABEL) as RiskType[]).map(t => ({ value: t, label: RISK_TYPE_LABEL[t] })) }]),
       { key: 'title', label: '风险标题', required: true }, { key: 'level', label: '风险等级', type: 'select', hint: s ? '不能低于预警等级；严重为高风险，关闭须经部门主管审批' : '严重为高风险，关闭须经部门主管审批', options: (['critical', 'warning', 'info'] as const).filter(l => !s || levelRank[l] <= levelRank[s.level]).map(l => ({ value: l, label: LEVEL[l].label })) },

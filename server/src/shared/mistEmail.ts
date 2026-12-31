@@ -249,13 +249,14 @@ const imapSourceKey = (address: string, t: EmailTransport | undefined) => t ? [a
 /** 个人邮箱由本人以邮件编辑权限接入；共享邮箱涉及他人可见范围，需要邮件账户管理权限（emails:admin）。 */
 export function emailCommandPermission(command: EmailCommand) { return command.type === 'email.account.save' && (command.payload as { input?: { kind?: string } })?.input?.kind === 'shared' || command.type === 'email.template.save' ? 'emails:admin' : 'emails:write'; }
 /** Fill {placeholders} from the draft's linked records; unknown placeholders stay for the user to replace. */
-export function fillEmailTemplate(root: MistState, value: string, links: EmailLink[]): string {
+export function fillEmailTemplate(root: MistState, value: string, links: EmailLink[], visibility?: Pick<EmailLinkTargetVisibility, 'canReadCustomers'>): string {
+  const canCustomer = visibility?.canReadCustomers !== false;
   const order = root.orders.find(o => links.some(l => l.kind === 'order' && l.id === o.id)) || root.orders.find(o => links.some(l => l.kind === 'invoice' && root.invoices.find(i => i.id === l.id)?.orderId === o.id));
   const quote = root.market.quotations.find(q => links.some(l => l.kind === 'quotation' && l.id === q.id));
   const customerId = links.find(l => l.kind === 'customer')?.id || order?.customerId || quote?.customerId;
   const customer = root.customers.find(c => c.id === customerId), line = order ? root.orderLines.find(l => l.orderId === order.id) : undefined;
   const shipment = order ? root.fulfillment.shipments.filter(sh => sh.lines.some(l => l.orderId === order.id) && sh.state !== 'cancelled').at(-1) : undefined;
-  const values: Record<string, string | undefined> = { 客户: customer?.name, 订单号: order?.code, 款号: line?.style, 交期: order?.due, 报价号: quote?.code, 出运号: shipment?.code };
+  const values: Record<string, string | undefined> = { 客户: canCustomer ? customer?.name : undefined, 订单号: order?.code, 款号: line?.style, 交期: order?.due, 报价号: quote?.code, 出运号: shipment?.code };
   return value.replace(/\{(客户|订单号|款号|交期|报价号|出运号)\}/g, (all, key) => values[key] || all);
 }
 

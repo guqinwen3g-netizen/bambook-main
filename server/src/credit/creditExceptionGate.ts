@@ -34,7 +34,28 @@ const CREDIT_EXCEPTION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 构造例外服务（审批人 DR-007 服务端解析；与 exceptionRoute 同一组装方式） */
 export function createCreditExceptionService(prisma: PrismaClient, companyId?: string | null): ExceptionService {
-  const scopedCompanyId = companyId !== undefined ? companyId : currentCompanyId();
+  const rawCtx = currentCompanyId();
+  if (rawCtx === null) {
+    throw Object.assign(new Error('当前会话未绑定公司，无法创建信用例外服务'), { code: 'FORBIDDEN', statusCode: 403 });
+  }
+  if (typeof rawCtx === 'string' && !rawCtx.trim()) {
+    throw Object.assign(new Error('当前会话公司上下文无效'), { code: 'FORBIDDEN', statusCode: 403 });
+  }
+  let scopedCompanyId: string | null | undefined;
+  if (typeof companyId === 'string') {
+    const trimmed = companyId.trim();
+    if (!trimmed) throw Object.assign(new Error('信用例外公司上下文无效'), { code: 'FORBIDDEN', statusCode: 403 });
+    scopedCompanyId = trimmed;
+  } else if (companyId === null) {
+    if (rawCtx !== undefined) {
+      throw Object.assign(new Error('当前会话与信用例外公司上下文不一致'), { code: 'FORBIDDEN', statusCode: 403 });
+    }
+    scopedCompanyId = null;
+  } else if (typeof rawCtx === 'string') {
+    scopedCompanyId = rawCtx.trim();
+  } else {
+    scopedCompanyId = undefined;
+  }
   return createExceptionService({
     prisma,
     approvalCreateService: createApprovalCreateService({

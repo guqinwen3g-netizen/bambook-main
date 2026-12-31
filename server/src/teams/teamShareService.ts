@@ -98,8 +98,16 @@ function setUserTeamsCache(cacheKey: string, entry: UserTeamsCacheEntry, now: nu
 }
 
 function effectiveCompanyId(explicitCompanyId?: string | null): string | null | undefined {
-  const ctxCompanyId = currentCompanyId();
-  return ctxCompanyId !== undefined ? ctxCompanyId : explicitCompanyId;
+  const rawCtx = currentCompanyId();
+  if ((typeof rawCtx === 'string' && !rawCtx.trim()) || (typeof explicitCompanyId === 'string' && !explicitCompanyId.trim())) {
+    return null;
+  }
+  const normCtx = typeof rawCtx === 'string' ? rawCtx.trim() : rawCtx;
+  const normExp = typeof explicitCompanyId === 'string' ? explicitCompanyId.trim() : explicitCompanyId;
+  if (normCtx !== undefined && normExp !== undefined && normCtx !== normExp) {
+    return null;
+  }
+  return normCtx !== undefined ? normCtx : normExp;
 }
 
 function userTeamsCacheKey(userId: string, companyId: string | null | undefined = currentCompanyId()): string {
@@ -795,8 +803,8 @@ export function createTeamShareService(prisma: PrismaClient) {
     options: { companyId?: string | null; limit?: number } = {},
   ) {
     const safeOptions = options && typeof options === 'object' && !Array.isArray(options) ? options : {};
-    const resolvedCompanyId = safeOptions.companyId !== undefined ? safeOptions.companyId : currentCompanyId();
-    if (resolvedCompanyId === null || (typeof resolvedCompanyId === 'string' && !resolvedCompanyId.trim())) return [];
+    const resolvedCompanyId = effectiveCompanyId(safeOptions.companyId);
+    if (resolvedCompanyId === null) return [];
     const rawLimit = safeOptions.limit ?? 100;
     const take = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 500)) : 100;
     return prisma.teamDataGrant.findMany({

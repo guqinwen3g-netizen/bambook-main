@@ -99,18 +99,46 @@ export function summarizeProposalGroups(proposals: readonly Pick<AgentProposal, 
   return [...counts.values()];
 }
 
+export type ProposalDisplayVisibility = {
+  canReadCustomers?: boolean;
+  canReadSuppliers?: boolean;
+  canReadProcurementPrice?: boolean;
+};
+
 /** 为提议列表卡片与批量确认二次弹窗生成可区分的业务标题与去重副信息。 */
-export function formatProposalDisplay(proposal: AgentProposal, state?: MistState | null): ProposalDisplay {
+export function formatProposalDisplay(
+  proposal: AgentProposal,
+  state?: MistState | null,
+  visibility?: ProposalDisplayVisibility,
+): ProposalDisplay {
+  const canReadCustomers = visibility?.canReadCustomers !== false;
+  const canReadSuppliers = visibility?.canReadSuppliers !== false;
+  const canReadProcurementPrice = visibility?.canReadProcurementPrice !== false;
   const summaryLines = dedupeProposalSummary(proposal.summary);
-  const fallbackTitle = summaryLines[0] ?? proposal.command.type;
   const { type, payload } = proposal.command;
   const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
+  const maskedLabel = uiText('已隐藏');
+  const hiddenLiterals: string[] = [];
+  const trackHidden = (raw: string) => {
+    const clean = raw.trim();
+    if (clean) hiddenLiterals.push(clean);
+  };
+  const redactLine = (line: string): string => {
+    let out = line;
+    for (const token of hiddenLiterals) {
+      if (token && out.includes(token)) out = out.split(token).join(maskedLabel);
+    }
+    return out;
+  };
 
   let derivedTitle = '';
+  let suppressSummarySubtitles = false;
 
   if (type === 'order.create') {
     const customerId = str(p.customerId);
-    const customerName = customerId ? state?.customers?.find(c => c.id === customerId)?.name || '' : '';
+    const rawCustomerName = customerId ? state?.customers?.find(c => c.id === customerId)?.name || '' : '';
+    if (!canReadCustomers && rawCustomerName) trackHidden(rawCustomerName);
+    const customerName = canReadCustomers ? rawCustomerName : '';
     const governance = (p.governance && typeof p.governance === 'object' ? p.governance : {}) as Record<string, unknown>;
     const poNumber = str(governance.poNumber) || str(p.poNumber);
     const lines = Array.isArray(p.lines) ? p.lines : [];
@@ -126,6 +154,7 @@ export function formatProposalDisplay(proposal: AgentProposal, state?: MistState
       : '';
     const countSuffix = lines.length > 0 ? ui`（${lines.length} 项）` : '';
     const amountAndCount = amountText ? `${amountText}${countSuffix}` : (lines.length > 0 ? ui`${lines.length} 项` : '');
+    if (!canReadCustomers) suppressSummarySubtitles = true;
     const details = [
       customerName,
       poNumber ? `PO#${poNumber}` : '',
@@ -133,10 +162,14 @@ export function formatProposalDisplay(proposal: AgentProposal, state?: MistState
     ].filter(Boolean);
     if (details.length) {
       derivedTitle = [uiText('创建订单草稿'), ...details].join(' · ');
+    } else if (!canReadCustomers) {
+      derivedTitle = uiText('创建订单草稿');
     }
   } else if (type === 'fulfillment.procurement.save') {
     const supplierId = str(p.supplierId);
-    const supplier = str(p.supplier) || (supplierId ? state?.market?.suppliers?.find(s => s.id === supplierId)?.name || '' : '');
+    const rawSupplier = str(p.supplier) || (supplierId ? state?.market?.suppliers?.find(s => s.id === supplierId)?.name || '' : '');
+    if (!canReadSuppliers && rawSupplier) trackHidden(rawSupplier);
+    const supplier = canReadSuppliers ? rawSupplier : '';
     const description = str(p.description);
     const quantity = num(p.quantity);
     const unit = str(p.unit);
@@ -145,62 +178,85 @@ export function formatProposalDisplay(proposal: AgentProposal, state?: MistState
     const qtyText = quantity !== null && quantity > 0
       ? `${formatQty(quantity)}${unit ? ` ${uiUnit(unit)}` : ''}`
       : '';
-    const amountText = quantity !== null && quantity > 0 && price !== null && price > 0
+    const amountText = canReadProcurementPrice && quantity !== null && quantity > 0 && price !== null && price > 0
       ? `${formatAmount(quantity * price)}${currency ? ` ${currency}` : ''}`
       : '';
+    if (!canReadProcurementPrice || !canReadSuppliers) suppressSummarySubtitles = true;
     const details = [supplier, description, qtyText, amountText].filter(Boolean);
     if (details.length) {
       derivedTitle = [uiText('保存采购草稿'), ...details].join(' · ');
+    } else if (!canReadSuppliers || !canReadProcurementPrice) {
+      derivedTitle = uiText('保存采购草稿');
     }
   } else if (type === 'fulfillment.procurement.saveBatch') {
     const supplierId = str(p.supplierId);
-    const supplier = str(p.supplier) || (supplierId ? state?.market?.suppliers?.find(s => s.id === supplierId)?.name || '' : '');
+    const rawSupplier = str(p.supplier) || (supplierId ? state?.market?.suppliers?.find(s => s.id === supplierId)?.name || '' : '');
+    if (!canReadSuppliers && rawSupplier) trackHidden(rawSupplier);
+    const supplier = canReadSuppliers ? rawSupplier : '';
     const items = Array.isArray(p.items) ? p.items : Array.isArray(p.lines) ? p.lines : [];
     const currency = str(p.currency).toUpperCase();
     let total = 0;
     let hasValidAmount = false;
-    for (const raw of items) {
-      const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-      const q = num(item.quantity);
-      const pr = num(item.price);
-      if (q !== null && q > 0 && pr !== null && pr > 0) {
-        total += q * pr;
-        hasValidAmount = true;
+    if (canReadProcurementPrice) {
+      for (const raw of items) {
+        const item = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+        const q = num(item.quantity);
+        const pr = num(item.price);
+        if (q !== null && q > 0 && pr !== null && pr > 0) {
+          total += q * pr;
+          hasValidAmount = true;
+        }
       }
     }
+    if (!canReadProcurementPrice || !canReadSuppliers) suppressSummarySubtitles = true;
     const groupCodeMatch = summaryLines.map(line => line.match(/\bCG-[A-Za-z0-9-]+/)?.[0]).find(Boolean);
     const heading = groupCodeMatch ? `${uiText('创建合并采购草稿')} ${groupCodeMatch}` : uiText('创建合并采购草稿');
     const countText = items.length > 0 ? ui`共 ${items.length} 项` : '';
-    const amountText = hasValidAmount ? `${formatAmount(total)}${currency ? ` ${currency}` : ''}` : '';
+    const amountText = canReadProcurementPrice && hasValidAmount ? `${formatAmount(total)}${currency ? ` ${currency}` : ''}` : '';
     const details = [supplier, countText, amountText].filter(Boolean);
     if (details.length) {
       derivedTitle = [heading, ...details].join(' · ');
+    } else if (!canReadSuppliers || !canReadProcurementPrice) {
+      derivedTitle = heading;
     }
   } else if (type === 'fulfillment.shippingPlans.save') {
     const targetDate = str(p.targetDate);
     const mode = p.mode === 'sea' ? uiText('海运') : p.mode === 'air' ? uiText('空运') : '';
-    const consignee = str(p.consignee);
+    const rawConsignee = str(p.consignee);
+    if (!canReadCustomers && rawConsignee) trackHidden(rawConsignee);
+    if (!canReadCustomers) suppressSummarySubtitles = true;
+    const consignee = canReadCustomers ? rawConsignee : '';
     const portOfDischarge = str(p.portOfDischarge);
     const lines = Array.isArray(p.lines) ? p.lines : [];
     const countSuffix = lines.length > 0 ? ui`（${lines.length} 项）` : '';
     const details = [consignee, portOfDischarge, mode, targetDate ? `${targetDate}${countSuffix}` : (lines.length > 0 ? ui`${lines.length} 项` : '')].filter(Boolean);
     if (details.length) {
       derivedTitle = [uiText('保存出运计划'), ...details].join(' · ');
+    } else if (!canReadCustomers) {
+      derivedTitle = uiText('保存出运计划');
     }
   } else if (type === 'market.supplier.save') {
     const input = (p.input && typeof p.input === 'object' ? p.input : p) as Record<string, unknown>;
-    const name = str(input.name);
+    const rawName = str(input.name);
+    if (!canReadSuppliers && rawName) trackHidden(rawName);
+    const name = canReadSuppliers ? rawName : '';
     const supplierType = str(input.type);
     const country = str(input.country);
     const defaultCurrency = str(input.defaultCurrency).toUpperCase();
     const details = [name, supplierType ? uiText(supplierType) : '', country, defaultCurrency].filter(Boolean);
-    if (name && details.length) {
+    if (!canReadSuppliers) {
+      suppressSummarySubtitles = true;
+      derivedTitle = [uiText('保存供应商档案'), supplierType ? uiText(supplierType) : ''].filter(Boolean).join(' · ');
+    } else if (name && details.length) {
       derivedTitle = [uiText('保存供应商档案'), ...details].join(' · ');
     }
   } else if (type === 'market.quotation.save') {
     const input = (p.input && typeof p.input === 'object' ? p.input : p) as Record<string, unknown>;
     const customerId = str(input.customerId);
-    const customerName = customerId ? state?.customers?.find(c => c.id === customerId)?.name || '' : '';
+    const rawCustomerName = customerId ? state?.customers?.find(c => c.id === customerId)?.name || '' : '';
+    if (!canReadCustomers && rawCustomerName) trackHidden(rawCustomerName);
+    if (!canReadCustomers) suppressSummarySubtitles = true;
+    const customerName = canReadCustomers ? rawCustomerName : '';
     const season = str(input.season);
     const currency = str(input.currency).toUpperCase();
     const lines = Array.isArray(input.lines) ? input.lines : [];
@@ -208,25 +264,78 @@ export function formatProposalDisplay(proposal: AgentProposal, state?: MistState
     const details = [customerName, season, currency ? `${currency}${countText}` : countText.replace(/^（|）$/g, '')].filter(Boolean);
     if (details.length) {
       derivedTitle = [uiText('保存报价草稿'), ...details].join(' · ');
+    } else if (!canReadCustomers) {
+      derivedTitle = uiText('保存报价草稿');
     }
   } else if (type === 'development.saveDraft') {
     const values = (p.values && typeof p.values === 'object' ? p.values : p) as Record<string, unknown>;
     const name = str(values.name);
     const style = str(values.style);
-    const customer = str(values.customer);
+    const rawCustomer = str(values.customer);
+    if (!canReadCustomers && rawCustomer) trackHidden(rawCustomer);
+    if (!canReadSuppliers) {
+      const rawFactory = str(values.factory);
+      if (rawFactory) trackHidden(rawFactory);
+      if (Array.isArray(values.factories)) {
+        for (const f of values.factories) {
+          if (typeof f === 'string') trackHidden(f);
+          else if (f && typeof f === 'object') {
+            trackHidden(str((f as Record<string, unknown>).name));
+            trackHidden(str((f as Record<string, unknown>).factory));
+          }
+        }
+      }
+      if (Array.isArray(values.stages)) {
+        for (const st of values.stages) {
+          if (st && typeof st === 'object') trackHidden(str((st as Record<string, unknown>).factory));
+        }
+      }
+    }
+    if (!canReadCustomers || !canReadSuppliers) suppressSummarySubtitles = true;
+    const customer = canReadCustomers ? rawCustomer : '';
     const season = str(values.season);
     const details = [name, style, customer, season].filter(Boolean);
     if (details.length) {
       derivedTitle = [uiText('保存开发草稿'), ...details].join(' · ');
+    } else if (!canReadCustomers || !canReadSuppliers) {
+      derivedTitle = uiText('保存开发草稿');
     }
+  } else if ((type.startsWith('customer.') || type.startsWith('market.customer.')) && !canReadCustomers) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('维护客户档案');
+  } else if (type.startsWith('fulfillment.shipments.') && !canReadCustomers) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('办理出运业务');
+  } else if (type.startsWith('sample.request.') && !canReadCustomers) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('办理索样申请');
+  } else if (type.startsWith('market.supplier.') && !canReadSuppliers) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('维护供应商档案');
+  } else if (type.startsWith('rfq.') && (!canReadSuppliers || !canReadProcurementPrice)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('办理采购询价');
+  } else if (type.startsWith('payable.') && (!canReadSuppliers || !canReadProcurementPrice)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('办理供应商应付');
+  } else if (type.startsWith('fulfillment.procurement.') && (!canReadSuppliers || !canReadProcurementPrice)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('办理采购业务');
+  } else if (type.startsWith('market.relation.') && (!canReadCustomers || !canReadSuppliers)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('维护往来关系档案');
   }
 
+  const sanitizedSummaryLines = summaryLines.map(redactLine);
+  const fallbackTitle = sanitizedSummaryLines[0] ?? proposal.command.type;
   const title = derivedTitle || fallbackTitle;
   const redundantPattern = /^(创建订单|创建合并采购草稿|保存采购草稿|保存出运计划|保存供应商|保存报价草稿|保存开发草稿)/;
-  const subtitleSource = derivedTitle
-    ? summaryLines.filter(line => line !== title && !GENERIC_SUMMARY_TITLES.has(line) && !redundantPattern.test(line))
-    : summaryLines.slice(1);
+  const subtitleSource = suppressSummarySubtitles
+    ? []
+    : derivedTitle
+      ? sanitizedSummaryLines.filter(line => line !== title && !GENERIC_SUMMARY_TITLES.has(line) && !redundantPattern.test(line))
+      : sanitizedSummaryLines.slice(1);
   const subtitleLines = subtitleSource.filter(line => line !== title).slice(0, 2);
 
-  return { title, subtitleLines, summaryLines };
+  return { title, subtitleLines, summaryLines: suppressSummarySubtitles ? [] : sanitizedSummaryLines };
 }

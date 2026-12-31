@@ -75,7 +75,27 @@ export interface ApprovalRoutingServiceOptions {
 
 export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions) {
   const { prisma } = opts;
-  const companyId = opts.companyId !== undefined ? opts.companyId : currentCompanyId();
+  const resolveRoutingCompanyId = (explicit?: string | null): { ok: true; companyId: string | null | undefined } | { ok: false; reason: string } => {
+    const rawCtx = currentCompanyId();
+    if (rawCtx === null) return { ok: false, reason: '当前会话未绑定公司，无法解析审批人' };
+    if (typeof rawCtx === 'string' && !rawCtx.trim()) return { ok: false, reason: '请求公司上下文标识无效' };
+    if (typeof explicit === 'string') {
+      const trimmed = explicit.trim();
+      if (!trimmed) return { ok: false, reason: '审批公司上下文标识无效' };
+      return { ok: true, companyId: trimmed };
+    }
+    if (explicit === null) {
+      if (typeof rawCtx === 'string') {
+        return { ok: false, reason: '不能在公司会话中清除审批公司上下文' };
+      }
+      return { ok: true, companyId: null };
+    }
+    if (typeof rawCtx === 'string') {
+      return { ok: true, companyId: rawCtx.trim() };
+    }
+    return { ok: true, companyId: null };
+  };
+  const companyId = typeof opts.companyId === 'string' ? (opts.companyId.trim() || null) : (opts.companyId ?? null);
   const eligibleReviewerIds = opts.eligibleReviewerIds;
   const eligible = (id: string) => eligibleReviewerIds === undefined || eligibleReviewerIds.includes(id);
   const activeUserWhere = () => ({ status: 'active', deletedAt: null,
@@ -247,7 +267,9 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
   // 主入口：resolveReviewerByDepartment(requesterId)
   // ══════════════════════════════════════════════════════════════════
   async function resolveReviewerByDepartment(requesterId: string, client?: any): Promise<ReviewerResolution> {
-    const requestCompany = opts.companyId !== undefined ? opts.companyId : currentCompanyId();
+    const resolved = resolveRoutingCompanyId(opts.companyId);
+    if (!resolved.ok) throw noReviewerError(requesterId, DEPT_NONE, resolved.reason);
+    const requestCompany = resolved.companyId;
     if (client && client !== prisma || requestCompany !== companyId) return createApprovalRoutingService({ prisma: client ?? prisma, companyId: requestCompany, eligibleReviewerIds }).resolveReviewerByDepartment(requesterId);
     const source = await requesterSource(requesterId);
     return resolvePrimaryFromSource(requesterId, source);
@@ -259,7 +281,9 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
    * 若全系统仅剩申请人本人为管理员（adminFallback 例外契约），保留 reviewerIds[0] 供 decide 403 自审守卫兜底。
    */
   async function resolveReviewerChainByDepartment(requesterId: string, client?: any): Promise<ReviewerChainResolution> {
-    const requestCompany = opts.companyId !== undefined ? opts.companyId : currentCompanyId();
+    const resolved = resolveRoutingCompanyId(opts.companyId);
+    if (!resolved.ok) throw noReviewerError(requesterId, DEPT_NONE, resolved.reason);
+    const requestCompany = resolved.companyId;
     if (client && client !== prisma || requestCompany !== companyId) return createApprovalRoutingService({ prisma: client ?? prisma, companyId: requestCompany, eligibleReviewerIds }).resolveReviewerChainByDepartment(requesterId);
     const source = await requesterSource(requesterId);
     const primary = await resolvePrimaryFromSource(requesterId, source);
@@ -286,21 +310,27 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
 
   /** Main contracts use the same organization authority, with D10's qualified self/backup policy. */
   async function resolveOrderMainReviewers(requesterId: string, client?: any): Promise<OrderMainReviewerResolution> {
-    const requestCompany = opts.companyId !== undefined ? opts.companyId : currentCompanyId();
+    const resolved = resolveRoutingCompanyId(opts.companyId);
+    if (!resolved.ok) throw noReviewerError(requesterId, DEPT_NONE, resolved.reason);
+    const requestCompany = resolved.companyId;
     if (client && client !== prisma || requestCompany !== companyId) return createApprovalRoutingService({ prisma: client ?? prisma, companyId: requestCompany, eligibleReviewerIds }).resolveOrderMainReviewers(requesterId);
     if (!companyId) throw noReviewerError(requesterId, DEPT_NONE, '主单组织审批须绑定当前公司');
     const { dept, departmentSnapshotId } = await requesterSource(requesterId);
     return mainDepartmentReviewers(dept,departmentSnapshotId,requesterId);
   }
   async function resolveRequesterDepartmentSnapshot(requesterId:string,client?:any):Promise<{departmentSnapshotId:string}>{
-    const requestCompany=opts.companyId!==undefined?opts.companyId:currentCompanyId();
+    const resolved=resolveRoutingCompanyId(opts.companyId);
+    if(!resolved.ok)throw noReviewerError(requesterId,DEPT_NONE,resolved.reason);
+    const requestCompany=resolved.companyId;
     if(client&&client!==prisma||requestCompany!==companyId)return createApprovalRoutingService({prisma:client??prisma,companyId:requestCompany,eligibleReviewerIds}).resolveRequesterDepartmentSnapshot(requesterId);
     if(!companyId)throw noReviewerError(requesterId,DEPT_NONE,'主单归属须绑定当前公司');
     return{departmentSnapshotId:(await requesterSource(requesterId)).departmentSnapshotId};
   }
   /** Only a server-validated submitted source may call this; an ended requester is not re-routed. */
   async function resolveSubmittedOrderMainReviewers(departmentSnapshotId:string,client?:any):Promise<OrderMainReviewerResolution>{
-    const requestCompany=opts.companyId!==undefined?opts.companyId:currentCompanyId();
+    const resolved=resolveRoutingCompanyId(opts.companyId);
+    if(!resolved.ok)throw noReviewerError('submitted-order',departmentSnapshotId,resolved.reason);
+    const requestCompany=resolved.companyId;
     if(client&&client!==prisma||requestCompany!==companyId)return createApprovalRoutingService({prisma:client??prisma,companyId:requestCompany,eligibleReviewerIds}).resolveSubmittedOrderMainReviewers(departmentSnapshotId);
     if(!companyId)throw noReviewerError('submitted-order',departmentSnapshotId,'主单归属须绑定当前公司');
     const dept=departmentSnapshotId===DEPT_NONE?null:await readDepartment(departmentSnapshotId);
@@ -334,7 +364,9 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
 
   /** A7: an ordinary department manager or a delegated reviewer is not the general leader. */
   async function resolveClaimLeader(requesterId: string, client?: any): Promise<ReviewerResolution> {
-    const requestCompany = opts.companyId !== undefined ? opts.companyId : currentCompanyId();
+    const resolved = resolveRoutingCompanyId(opts.companyId);
+    if (!resolved.ok) throw noReviewerError(requesterId, DEPT_NONE, resolved.reason);
+    const requestCompany = resolved.companyId;
     if (client && client !== prisma || requestCompany !== companyId) return createApprovalRoutingService({ prisma: client ?? prisma, companyId: requestCompany, eligibleReviewerIds }).resolveClaimLeader(requesterId);
     const { dept, departmentSnapshotId } = await requesterSource(requesterId);
     if (dept?.status === 'active' && dept.headId && dept.headId !== requesterId && eligible(dept.headId)) {

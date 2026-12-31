@@ -48,7 +48,7 @@ it('keeps the active risk editor above the detail surface when the viewport narr
  try{const record=orderRisk({id:'risk-layer',state:'Open'});await mount(record.id,'ledger','list');await click([...host.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='手工登记'));const editor=document.querySelector('[role="dialog"]');expect(editor).toBeTruthy();expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);await act(async()=>{media.matches=true;listeners.forEach(fn=>fn());});expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);expect(document.querySelector('[role="dialog"]')).toBe(editor);expect(bridge.current.run).not.toHaveBeenCalled();}finally{Object.defineProperty(window,'matchMedia',{configurable:true,writable:true,value:original});}
 });
 it.each([false,true])('uses bound customer account IDs in the manual source picker while preserving unrestricted risk handlers (risk write %s)',async unrestricted=>{
- bridge.perms=unrestricted?['risk:read','risk:write']:['risk:read','orders:write','relations:write'];state.orders[0].ownerId=bridge.user.id;state.orders[0].owner=bridge.user.displayName;
+ bridge.perms=unrestricted?['risk:read','risk:write','relations:read']:['risk:read','orders:write','relations:read','relations:write'];state.orders[0].ownerId=bridge.user.id;state.orders[0].owner=bridge.user.displayName;
  state.customers=[{id:'my-customer',name:'本人客户',ownerId:bridge.user.id,owner:bridge.user.displayName},{id:'same-name-other-owner',name:'同名另一账号客户',ownerId:'different-account',owner:bridge.user.displayName},{id:'display-as-id',name:'姓名碰撞的另一账号客户',ownerId:bridge.user.displayName,owner:'其他人'},{id:'unbound-owner',name:'未绑定客户',owner:bridge.user.displayName}]as any;
  await mount(undefined,'signals','list');await click([...host.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent==='手工登记'));const kind=document.body.querySelector('select[aria-label="来源类型"]')as HTMLSelectElement;expect(kind).toBeTruthy();await act(async()=>{kind.value='customer';kind.dispatchEvent(new Event('change',{bubbles:true}));});const customers=document.body.querySelector('select[aria-label="来源客户"]')as HTMLSelectElement;expect(customers).toBeTruthy();const ids=[...customers.options].map(o=>o.value).filter(Boolean).sort();expect(ids).toEqual(unrestricted?['display-as-id','my-customer','same-name-other-owner','unbound-owner']:['my-customer']);expect(bridge.current.run).not.toHaveBeenCalled();
 });
@@ -147,7 +147,7 @@ describe('风险管理与合规', () => {
     };
     state.platform!.risks.unshift(handoverRisk);
 
-    bridge.perms = ['risk:read', 'relations:write'];
+    bridge.perms = ['risk:read', 'relations:read', 'relations:write'];
     bridge.user = { id: 'cust-new', displayName: '新客户负责' };
     await mount(handoverRisk.id);
     expect(button('撤回申请', detail(handoverRisk.id))).toBeTruthy();
@@ -299,7 +299,7 @@ describe('风险审批与操作记录的日期口径', () => {
 
     // 0 订单新公司 + 仅持客户写权限也可手工登记客户风险
     await act(async () => root!.unmount()); host.remove();
-    bridge.perms = ['risk:read', 'relations:write'];
+    bridge.perms = ['risk:read', 'relations:read', 'relations:write'];
     state.orders = [];
     state.customers = [{ id: 'cust-mine', name: '本人客户', ownerId: bridge.user.id, owner: bridge.user.displayName } as any];
     await mount(undefined, 'signals', 'list');
