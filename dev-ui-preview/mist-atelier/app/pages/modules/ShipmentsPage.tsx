@@ -510,7 +510,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             value:[contract.paymentNote,contract.preShipmentPercent == null ? '' : ui`出运前累计收款 ${contract.preShipmentPercent}%`].filter(Boolean).join(' · ') || uiText('未记录'),
         }] : [];
     });
-    const blocked = !state || busy || saving || hasPending || invalidSource;
+    const blocked = !state || !canWriteOrders || busy || saving || hasPending || invalidSource;
     const canRequestOverShip = session.hasPermission('orders:write');
     const canReadCustomers = session.hasPermission('relations:read');
     const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
@@ -752,7 +752,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             )}
           </FormSection> : <>
             <FormSection title={uiText("核对本次请求")}>
-              <KeyValue items={[{ label:'收货方', value:effectiveConsignee }, ...(isDomesticOrder(sourceAnchor) ? [{ label:'贸易类型', value:uiText('国内贸易（内销）') }, ...(form.booking ? [{ label:'国内物流单号', value:form.booking }] : [])] : [{ label:'运输方式', value:uiText(MODE_LABEL[effectiveMode]) }, { label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }]), { label:isDomesticOrder(sourceAnchor)?'计划发货日':'计划出运日', value:form.plannedDate || uiText('未记录') }, { label:'后勤要求', value:form.note || uiText('未记录') }]}/>
+              <KeyValue items={[{ label:'收货方', value:displayCustomer(effectiveConsignee) }, ...(isDomesticOrder(sourceAnchor) ? [{ label:'贸易类型', value:uiText('国内贸易（内销）') }, ...(form.booking ? [{ label:'国内物流单号', value:form.booking }] : [])] : [{ label:'运输方式', value:uiText(MODE_LABEL[effectiveMode]) }, { label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }]), { label:isDomesticOrder(sourceAnchor)?'计划发货日':'计划出运日', value:form.plannedDate || uiText('未记录') }, { label:'后勤要求', value:form.note || uiText('未记录') }]}/>
               {lines.map((line,index) => <p key={index}>
                 {editorIndex.sourceOptionLabelByValue.get(line.source)} · {line.quantity}
                 {explicit ? <> · {dispatchOptions(line).find(option => option.value === line.dispatchSource)?.label}</> : null}
@@ -1419,10 +1419,16 @@ export function ShipmentsPage() {
   }, [domainRows, shipmentIndex.shipmentDerivedById]);
   const domainPlansCount = shipmentIndex.domainPlansCount[domain];
   const needle = query.trim().toLowerCase();
+  React.useEffect(() => {
+    if (!canReadCustomers && customerFilter !== 'all') setCustomerFilter('all');
+  }, [canReadCustomers, customerFilter]);
+  React.useEffect(() => {
+    if (!canReadSuppliers && factoryFilter !== 'all') setFactoryFilter('all');
+  }, [canReadSuppliers, factoryFilter]);
   const searched = React.useMemo(() => {
     if (!state) return [] as FulfillmentShipment[];
     return domainRows.filter(s => {
-      if (!hasOrderContext && customerFilter !== 'all' && s.customerId !== customerFilter) return false;
+      if (!hasOrderContext && canReadCustomers && customerFilter !== 'all' && s.customerId !== customerFilter) return false;
       const derived = shipmentIndex.shipmentDerivedById.get(s.id);
       if (!derived) return false;
       if (!hasOrderContext && canReadSuppliers && factoryFilter !== 'all' && !derived.factorySet.has(factoryFilter)) return false;
@@ -1438,7 +1444,7 @@ export function ShipmentsPage() {
       }
       return true;
     });
-  }, [state, domainRows, hasOrderContext, customerFilter, factoryFilter, needle, flagFilter, me, shipmentIndex.shipmentDerivedById]);
+  }, [state, domainRows, hasOrderContext, canReadCustomers, canReadSuppliers, customerFilter, factoryFilter, needle, flagFilter, me, shipmentIndex.shipmentDerivedById]);
   const stageCounts = React.useMemo(() => {
     const counts: Record<StageFilter, number> = {
       all: 0, intake: 0, returned: 0, logistics: 0, business: 0, departure: 0, departed: 0, cancelled: 0,
@@ -1726,7 +1732,7 @@ export function ShipmentsPage() {
   if (editing) return <ShipmentEditor key={`${scopeKey}:${editing === 'new' ? 'new' : editing.id}`} shipment={editing === 'new' ? undefined : editing} initialDraft={editing === 'new' ? resumeDraft??undefined : undefined} onCheckTerms={editing === 'new' && business ? (orderId, draft) => { setResumeDraft(draft); editor.open(termsSpec(orderId, draft.form.mode)); } : undefined} onClose={() => { setResumeDraft(null); setEditing(null); }} />;
   if (packing) return <PackingEditor key={`${scopeKey}:${packing.id}`} shipment={packing} onClose={() => setPacking(null)} />;
   // sup41/42/43/mar34：运输与集装箱、唛头、改订舱费用；货代可从关系智库的代理选。
-  const forwarders = (state?.market.relations || []).filter(r => r.category === 'Agent' && r.status === 'active').map(r => ({ value: r.id, label: r.name }));
+  const forwarders = !canReadCustomers ? [] : (state?.market.relations || []).filter(r => r.category === 'Agent' && r.status === 'active').map(r => ({ value: r.id, label: r.name }));
   const containersText = (s: FulfillmentShipment) => (s.transport?.containers || []).map(c => [c.type, c.number, c.seal].join(' ')).join('\n');
   const parseContainers = (v: string) => v.split(/\n+/).map(l => l.trim()).filter(Boolean).map(l => { const [type = '', number = '', seal = ''] = l.split(/\s+/); return { type, number, seal }; });
   const transportSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const baseline=transportFingerprint(s),sourceWorkspaceId=workspace?.id,sourceScopeKey=liveSource.current.scopeKey,sourceEpoch=scopeEpochRef.current,revSnap=revLock.capture(),dom=!!state&&isDomesticShipment(state,s),sea=s.mode==='sea';return { title: dom ? '更新国内物流安排' : '更新运输安排',
@@ -1738,7 +1744,13 @@ export function ShipmentsPage() {
       : [field('booking', '订舱号', 'text', false), field('plannedDate', '计划出运日', 'date', false), { ...field('note', '运输安排说明', 'textarea', false), hint: s.booking ? '更换已登记的订舱号时须写明原因。' : undefined },
       ...(s.booking ? [{ ...field('changeFee', sea?'改船费用':'改订费用', 'number', false), min: 0 }, field('changeFeeCurrency', sea?'改船费用币种':'改订费用币种', 'select', false, ['USD', 'CNY', 'EUR'].map(c => ({ value: c, label: c })))] : []),
       field('vessel', sea?'船名':'航班号', 'text', false), ...(sea||s.transport?.voyage?[field('voyage',sea?'航次':'航次（已有记录）','text',false)]:[]), field('etd', 'ETD', 'date', false), field('eta', 'ETA', 'date', false), field('cutoff', sea?'截关 / 截港时间':'截货时间', 'text', false),
-      field('forwarderRelationId', '货代（关系智库）', 'select', false, [{ value: '', label: '手填' }, ...forwarders]), { ...field('forwarder', '货代', 'text', false), when: { key: 'forwarderRelationId', values: [''] } },
+      field('forwarderRelationId', '货代（关系智库）', 'select', false, [
+        { value: '', label: '手填' },
+        ...(s.transport?.forwarderRelationId && !forwarders.some(f => f.value === s.transport?.forwarderRelationId)
+          ? [{ value: s.transport.forwarderRelationId, label: canReadCustomers ? (state?.market.relations.find(r => r.id === s.transport?.forwarderRelationId)?.name || uiText('已隐藏')) : uiText('已隐藏'), preserveLabel: true }]
+          : []),
+        ...forwarders,
+      ]), { ...field('forwarder', '货代', 'text', false), when: { key: 'forwarderRelationId', values: [''] } },
       // Existing records remain editable even when the current mode does not normally need them.
       ...(sea||s.transport?.containers?.length?[field('containers',sea?'柜型 柜号 封条号（每柜一行）':'容器资料（已有记录，每柜一行）','textarea',false)]:[]), field('mainMark', '正唛', 'textarea', false), field('sideMark', '侧唛', 'textarea', false)],
     initialValues: { booking: s.booking, plannedDate: s.plannedDate, note: s.note, changeFee: '', changeFeeCurrency: 'USD', vessel: s.transport?.vessel || '', voyage: s.transport?.voyage || '', etd: s.transport?.etd || '', eta: s.transport?.eta || '', cutoff: s.transport?.cutoff || '', forwarderRelationId: s.transport?.forwarderRelationId || '', forwarder: s.transport?.forwarder || '', containers: containersText(s), mainMark: s.transport?.mainMark || '', sideMark: s.transport?.sideMark || '' },

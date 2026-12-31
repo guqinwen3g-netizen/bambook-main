@@ -106,7 +106,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       const rawSnapshot = { order: { ...order, lines: order.lines }, businessLine };
       const snapshot = JSON.parse(JSON.stringify(rawSnapshot, (_key, value) => typeof value === 'bigint' ? value.toString() : value));
       const contentFingerprint = orderMainSnapshotFingerprint(rawSnapshot);
-      const previous = await tx.approvalRequest.findMany({ where: { actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId }, select: { payload: true } });
+      const previous = await tx.approvalRequest.findMany({ where: { actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId }, select: { payload: true }, orderBy: { createdAt: 'desc' }, take: 200 });
       const round = previous.reduce((max: number, row: any) => {
         const value = Number(row.payload?.round);
         return Number.isSafeInteger(value) && value > max ? value : max;
@@ -139,9 +139,9 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
   async function listAuthorityConfig(companyIdInput?: string | null) {
     const companyId = orderApprovalCompanyScope(companyIdInput);
     const [assignments, users] = await Promise.all([
-      prisma.orderApprovalAuthority.findMany({ where: { active: true, companyId }, include: { user: { select: { id: true, displayName: true, email: true, status: true } } }, orderBy: [{ businessLine: 'asc' }, { userId: 'asc' }] }),
+      prisma.orderApprovalAuthority.findMany({ where: { active: true, companyId }, include: { user: { select: { id: true, displayName: true, email: true, status: true } } }, orderBy: [{ businessLine: 'asc' }, { userId: 'asc' }], take: 500 }),
       prisma.userAccount.findMany({ where: companyId ? activeCompanyUser(companyId) : { status: 'active', deletedAt: null }, select: { id: true, displayName: true, email: true,
-        roles: { select: { roleId: true, role: { select: { companyId: true, code: true } } } } }, orderBy: { displayName: 'asc' } }),
+        roles: { select: { roleId: true, role: { select: { companyId: true, code: true } } } } }, orderBy: { displayName: 'asc' }, take: 1000 }),
     ]);
     const owner = (role: any) => companyId ? role.role?.companyId === companyId && role.role?.code === SYSTEM_ROLE_IDS.SUPER_ADMIN : OWNER_ROLE_IDS.has(role.roleId);
     const eligible = new Set<string>();
@@ -157,7 +157,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
     if (!visible) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不存在或不在当前可读范围。');
     const items = await prisma.approvalRequest.findMany({ where: { actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId },
       include: { requester: { select: { id: true, displayName: true } }, reviewer: { select: { id: true, displayName: true } } },
-      orderBy: { createdAt: 'desc' } });
+      orderBy: { createdAt: 'desc' }, take: 200 });
     return Promise.all(items.map(async row => ({ ...row, ...await readOrderMainRejection(prisma, row), ...await readOrderMainWithdrawal(prisma, row) })));
   }
 
@@ -390,7 +390,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '只有原提交人或当前同域审批负责人可撤回。');
       const expectedWithdrawActor = typeof actor.userId === 'string' ? actor.userId.trim() : '';
       const matchesWithdrawActor = (row: any) => {
-        if (!expectedWithdrawActor) return false;
+        if (!expectedWithdrawActor || expectedWithdrawActor === SYSTEM_AUDIT_ACTOR) return false;
         const rowActor = typeof row?.actorId === 'string' ? row.actorId.trim() : '';
         if (rowActor === expectedWithdrawActor) return true;
         return rowActor === SYSTEM_AUDIT_ACTOR && typeof row?.detail?.unknownActorClaim === 'string' && row.detail.unknownActorClaim.trim() === expectedWithdrawActor;

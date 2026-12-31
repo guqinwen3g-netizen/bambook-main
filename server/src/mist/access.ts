@@ -4257,6 +4257,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                       ...n,
                       supplierId: '',
                       supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+                      ...(Array.isArray((n as { fileIds?: unknown }).fileIds) ? { fileIds: [] } : {}),
                       ...(typeof n.factoryChannel === 'string' && n.factoryChannel ? { factoryChannel: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
                       ...(typeof n.note === 'string' ? { note: redactSupStr(n.note)! } : {}),
                       ...(typeof n.factoryNote === 'string' ? { factoryNote: redactSupStr(n.factoryNote) } : {}),
@@ -4272,6 +4273,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                       ...r,
                       supplierId: '',
                       supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+                      ...(Array.isArray((r as { fileIds?: unknown }).fileIds) ? { fileIds: [] } : {}),
                       ...(typeof r.basis === 'string' ? { basis: redactSupStr(r.basis)! } : {}),
                       ...(typeof r.agreedNote === 'string' ? { agreedNote: redactSupStr(r.agreedNote) } : {}),
                       ...(typeof r.waiveReason === 'string' ? { waiveReason: redactSupStr(r.waiveReason) } : {}),
@@ -4280,6 +4282,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                         ? {
                             settlements: r.settlements.map(st => ({
                               ...st,
+                              ...(Array.isArray((st as { fileIds?: unknown }).fileIds) ? { fileIds: [] } : {}),
                               ...(typeof st.payerBasis === 'string' ? { payerBasis: redactSupStr(st.payerBasis) } : {}),
                               ...(typeof st.reference === 'string' ? { reference: redactSupStr(st.reference) } : {}),
                               ...(st.reversed && typeof st.reversed.reason === 'string'
@@ -4312,17 +4315,25 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                     ...d,
                     supplierId: '',
                     supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+                    ...(Array.isArray(d.fileIds) ? { fileIds: [] } : {}),
                     ...(typeof d.warehouseName === 'string' ? { warehouseName: redactSupStr(d.warehouseName)! } : {}),
+                    ...(typeof (d as { originWarehouseName?: unknown }).originWarehouseName === 'string' ? { originWarehouseName: redactSupStr((d as { originWarehouseName: string }).originWarehouseName)! } : {}),
+                    ...(typeof (d as { originLocation?: unknown }).originLocation === 'string' ? { originLocation: redactSupStr((d as { originLocation: string }).originLocation)! } : {}),
                     ...(typeof d.address === 'string' ? { address: redactSupStr(d.address)! } : {}),
                     ...(typeof d.recipient === 'string' ? { recipient: redactSupStr(d.recipient)! } : {}),
                     ...(typeof d.basis === 'string' ? { basis: redactSupStr(d.basis)! } : {}),
+                    ...(typeof (d as { location?: unknown }).location === 'string' ? { location: redactSupStr((d as { location: string }).location)! } : {}),
+                    ...(typeof (d as { reference?: unknown }).reference === 'string' ? { reference: redactSupStr((d as { reference: string }).reference)! } : {}),
                     ...(d.returned
                       ? {
                           returned: {
                             ...d.returned,
+                            ...(Array.isArray(d.returned.fileIds) ? { fileIds: [] } : {}),
                             ...(typeof d.returned.warehouseName === 'string' ? { warehouseName: redactSupStr(d.returned.warehouseName)! } : {}),
                             ...(typeof d.returned.recipient === 'string' ? { recipient: redactSupStr(d.returned.recipient)! } : {}),
                             ...(typeof d.returned.basis === 'string' ? { basis: redactSupStr(d.returned.basis)! } : {}),
+                            ...(typeof (d.returned as { location?: unknown }).location === 'string' ? { location: redactSupStr((d.returned as { location: string }).location)! } : {}),
+                            ...(typeof (d.returned as { reference?: unknown }).reference === 'string' ? { reference: redactSupStr((d.returned as { reference: string }).reference)! } : {}),
                           },
                         }
                       : {}),
@@ -4335,10 +4346,18 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                     ...r,
                     supplierId: '',
                     supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+                    ...(Array.isArray(r.fileIds) ? { fileIds: [] } : {}),
                     ...(typeof r.place === 'string' ? { place: redactSupStr(r.place)! } : {}),
                     ...(typeof r.technician === 'string' ? { technician: redactSupStr(r.technician)! } : {}),
                     ...(typeof r.basis === 'string' ? { basis: redactSupStr(r.basis)! } : {}),
-                    ...(r.qc && typeof r.qc.basis === 'string' ? { qc: { ...r.qc, basis: redactSupStr(r.qc.basis)! } } : {}),
+                    ...(r.qc
+                      ? {
+                          qc: {
+                            ...r.qc,
+                            ...(typeof r.qc.basis === 'string' ? { basis: redactSupStr(r.qc.basis)! } : {}),
+                          },
+                        }
+                      : {}),
                   })),
                 }
               : {}),

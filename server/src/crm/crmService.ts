@@ -353,6 +353,7 @@ export function createCrmService(prisma: PrismaClient) {
     const rows = await prisma.contact.findMany({
       where: { relationId, deletedAt: null },
       orderBy: [{ isPrimary: 'desc' }, { name: 'asc' }],
+      take: 500,
     });
     return rows.map(serializeContactRow);
   }
@@ -654,6 +655,7 @@ export function createCrmService(prisma: PrismaClient) {
     return prisma.creditLimit.findMany({
       where: { relationId, deletedAt: null },
       orderBy: { createdAt: 'desc' },
+      take: 200,
     });
   }
 
@@ -837,7 +839,7 @@ export function createCrmService(prisma: PrismaClient) {
         select: { id: true, name: true, title: true },
       }),
       prisma.relation.findMany({
-        where: { id: { in: contactIds }, isOrganization: false },
+        where: { id: { in: contactIds }, isOrganization: false, deletedAt: null },
         select: { id: true, name: true, role: true },
       }),
     ]);
@@ -1116,6 +1118,7 @@ export function createCrmService(prisma: PrismaClient) {
       where: where as any,
       orderBy: [{ expectedCloseDate: 'asc' }, { createdAt: 'desc' }],
       include: { relation: { select: { name: true, category: true } } },
+      take: 500,
     });
   }
 
@@ -1379,7 +1382,7 @@ export function createCrmService(prisma: PrismaClient) {
   async function getOpportunityPipelineSummary(opts: { salesRepId?: string } = {}): Promise<Record<string, { count: number; totalAmount: number }>> {
     const where: Record<string, unknown> = { deletedAt: null };
     if (opts.salesRepId) where.salesRepId = opts.salesRepId;
-    const opportunities = await prisma.opportunity.findMany({ where: where as any, select: { stage: true, amount: true } });
+    const opportunities = await prisma.opportunity.findMany({ where: where as any, select: { stage: true, amount: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 5000 });
     const summary: Record<string, { count: number; totalAmount: number }> = {};
     for (const opp of opportunities) {
       if (!summary[opp.stage]) summary[opp.stage] = { count: 0, totalAmount: 0 };
@@ -1547,6 +1550,7 @@ export function createCrmService(prisma: PrismaClient) {
     return prisma.customerTier.findMany({
       where: { relationId, deletedAt: null },
       orderBy: [{ evaluatedAt: 'desc' }, { createdAt: 'desc' }],
+      take: 200,
     });
   }
 

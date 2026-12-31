@@ -284,7 +284,11 @@ describe('Wave CC2 — Supplier/Order/Claim ALS isolation, Dev close-plan & agen
     const riskQuery = agentQuery(state, restricted, { type: 'risk' });
     expect(riskQuery.results.map(r => r.id)).toEqual(['rk-cust']);
 
-    const brief = buildDailyBriefFacts({ id: 'ws-1', state, revision: 1, access: { role: 'member', canManageMembers: false, canManageCompany: false, hidden: [] } } as any, restricted, '2026-12-31', 'zh-CN');
+    const briefNoRel = buildDailyBriefFacts({ id: 'ws-1', state, revision: 1, access: { role: 'member', canManageMembers: false, canManageCompany: false, hidden: [] } } as any, restricted, '2026-12-31', 'zh-CN');
+    expect(briefNoRel.facts.find(f => f.category === 'risks')).toBeUndefined();
+
+    const withRelationsNoSup = actorWith(['products:read', 'risk:read', 'relations:read']);
+    const brief = buildDailyBriefFacts({ id: 'ws-1', state, revision: 1, access: { role: 'member', canManageMembers: false, canManageCompany: false, hidden: [] } } as any, withRelationsNoSup, '2026-12-31', 'zh-CN');
     const riskFact = brief.facts.find(f => f.category === 'risks');
     expect(riskFact?.title).toContain('1 项风险');
     expect(riskFact?.detail).not.toContain('海川示范染厂');

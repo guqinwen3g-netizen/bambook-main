@@ -2246,7 +2246,13 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.get('/knowledge-acl', withRouteErrorGuard(async (_req: Request, res: Response) => {
     const [acls, documents, roles, departments] = await Promise.all([
       options.prisma.knowledgeAcl.findMany({
-        include: { role: true, department: true, document: true },
+        where: { document: { deletedAt: null } },
+        include: {
+          role: { select: { name: true } },
+          department: { select: { name: true } },
+          document: { select: { title: true } },
+        },
+        orderBy: { id: 'asc' },
         take: 200,
       }),
       options.prisma.knowledgeDocument.findMany({ where: { deletedAt: null }, select: { id: true, title: true }, orderBy: { createdAt: 'desc' }, take: ADMIN_KNOWLEDGE_DOC_TAKE_LIMIT }),

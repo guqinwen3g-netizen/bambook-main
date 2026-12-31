@@ -174,6 +174,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   const [editing, setEditing] = React.useState(false);
   const [editingSnap, setEditingSnap] = React.useState<LockSnapshot | null>(null);
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadCustomers = session.hasPermission('relations:read');
   const scopeKey = `${w.workspace?.id ?? ''}\0${session.sessionKey || ''}\0${session.user?.id || ''}`;
   const readLiveProductRevision = React.useCallback(() => {
     const g = validRevision(w.getLiveRevision?.());
@@ -213,8 +214,8 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
     {product.category==='garment'&&!!product.materialUses?.length&&<section className="mist-product-section"><CardHeader title={uiText('归档用料')}/><GarmentMaterialRows rows={product.materialUses}/></section>}
     {product.category==='trimming'&&<TrimCatalogDetails key={`trim:${product.id}`} product={product}/>}
     <section className="mist-product-section" aria-label={uiText("客户编码表")}>
-      <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" disabled={writeLocked || !session.hasPermission('relations:read')} onClick={() => { if (!session.hasPermission('relations:read')) return; setEditingSnap(revLock.capture()); setEditing(true); }}>{uiText("编辑")}</Button> : undefined} />
-      {product.customerCodes?.length ? <KeyValue items={product.customerCodes.map(c => ({ label: !session.hasPermission('relations:read') ? uiText('已隐藏') : (w.state?.customers.find(x => x.id === c.customerId)?.name || uiText('客户已不存在')), value: c.code, mono: true }))} /> : <EmptyState compact title={uiText("未登记客户编码")} />}
+      <CardHeader title={uiText("客户编码表")} tools={canWrite ? <Button size="sm" disabled={writeLocked || !canReadCustomers} onClick={() => { if (!canReadCustomers) return; setEditingSnap(revLock.capture()); setEditing(true); }}>{uiText("编辑")}</Button> : undefined} />
+      {product.customerCodes?.length ? <KeyValue items={product.customerCodes.map(c => ({ label: !canReadCustomers ? uiText('已隐藏') : (w.state?.customers.find(x => x.id === c.customerId)?.name || uiText('客户已不存在')), value: !canReadCustomers ? uiText('已隐藏') : c.code, mono: canReadCustomers }))} /> : <EmptyState compact title={uiText("未登记客户编码")} />}
     </section>
     <ProductSources key={`sources:${product.id}`} product={product} canWrite={canWrite} revLock={revLock} scopeKey={scopeKey} />
     <section className="mist-product-section" aria-label={uiText("来源链")}>
@@ -238,18 +239,21 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
       </>}
       {(() => {
         const activeCustomerSet = new Set(activeCustomers(w.state).map(c => c.id));
+        const isCustomerActive = (cid: string) => canReadCustomers
+          ? activeCustomerSet.has(cid)
+          : !Boolean(w.state?.market?.relations?.some(rel => rel.customerId === cid && rel.status === 'archived'));
         const manageableSet = buildWritableProductCustomerSet(w.state, w.workspace?.access, session.user?.id || '', { forCustomerCodes: false });
         const canManageCust = (cid?: string) => !cid || !manageableSet || manageableSet.has(cid);
         const boundCustomerId = dev && developmentInitiator(dev.values) === 'customer' ? (dev.customerId || '') : '';
         const boundBlockedReason = boundCustomerId
-          ? (!activeCustomerSet.has(boundCustomerId)
+          ? (!isCustomerActive(boundCustomerId)
               ? '关联客户已停用，请先在关系档案恢复后再发起交易'
               : (!canManageCust(boundCustomerId)
                   ? '关联客户不在当前账号可维护范围内'
-                  : (w.state ? relationHoldReason(w.state, { customerId: boundCustomerId }) : '')))
+                  : (w.state ? relationHoldReason(w.state, { customerId: boundCustomerId }, !canReadCustomers) : '')))
           : '';
-        const eligibleCodes = (product.customerCodes ?? []).filter(item => activeCustomerSet.has(item.customerId) && canManageCust(item.customerId));
-        const tradeEligibleCodes = eligibleCodes.filter(item => !(w.state && relationHoldReason(w.state, { customerId: item.customerId })));
+        const eligibleCodes = (product.customerCodes ?? []).filter(item => isCustomerActive(item.customerId) && canManageCust(item.customerId));
+        const tradeEligibleCodes = eligibleCodes.filter(item => !(w.state && relationHoldReason(w.state, { customerId: item.customerId }, !canReadCustomers)));
         const autoOrderCustomerId = boundCustomerId || (tradeEligibleCodes.length === 1 ? tradeEligibleCodes[0].customerId : undefined);
         return <>
           {product.category !== 'trimming' && <>
@@ -400,6 +404,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
   const canQuoteRef = React.useRef(canQuote);
   canQuoteRef.current = canQuote;
   React.useEffect(()=>{if(!canQuote&&!w.saving)setEditing(null);},[canQuote,w.saving]);
+  React.useEffect(()=>{if(!canSeeSourcePrice||!canReadSuppliers)setViewingTerms(null);},[canSeeSourcePrice,canReadSuppliers]);
   const writeLocked = w.saving || !!w.pending || !!w.pendingCreate;
   const canSeePurchasePrice=session.hasPermission('procurement:write')||session.hasPermission('reports:admin');
   const canOpenProcurement=!session.canAccessView||session.canAccessView('procurement' as Parameters<NonNullable<typeof session.canAccessView>>[0]);

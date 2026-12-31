@@ -72,10 +72,10 @@ export async function currentOrderLineWriteActor(tx: any, prior: TokenPayload | 
     }
     const rawContextCompanyId = currentCompanyId();
     const rawPriorCompanyId = prior!.companyId;
-    if (typeof rawContextCompanyId === 'string' && !rawContextCompanyId.trim()) {
+    if (rawContextCompanyId === null || (typeof rawContextCompanyId === 'string' && !rawContextCompanyId.trim())) {
       throw new OrderLineWriteError('FORBIDDEN', '当前公司上下文标识无效。');
     }
-    if (typeof rawPriorCompanyId === 'string' && !rawPriorCompanyId.trim()) {
+    if (rawPriorCompanyId === null || (typeof rawPriorCompanyId === 'string' && !rawPriorCompanyId.trim())) {
       throw new OrderLineWriteError('FORBIDDEN', '当前会话缺少有效公司标识。');
     }
     const contextCompanyId = normalizeOptCompanyId(rawContextCompanyId);

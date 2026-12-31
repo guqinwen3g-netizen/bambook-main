@@ -2443,15 +2443,17 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
         case 'fulfillment.qc.patrol': {
             // A QC-initiated in-line or final inspection on a released branch; it reports like a production check but never replaces one.
             const branch = liveBranch(root, p.productionId), order = get(root.orders, branch.orderId, '订单');
+            assertMistOrderOpen(root, order.id);
             if (typeof ctx.can === 'function' && !ctx.can(`qc:${order.type}_chain:write`)) {
                 throw new MistCommandError('FORBIDDEN', `发起${order.type === 'fabric' ? '面料' : '成衣'}巡检需要对应板块 QC 办理权限`, 403);
             }
             if (!fulfillmentProductionFact(root, branch.id)?.release) fail('生产分支尚未放行，不能安排巡检', 'PRECONDITION');
             if (!ctx.actorId) fail('需要真实账号');
             if (f.qcTasks.length >= 20000) fail('QC 任务台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+            const location = text(p.location, '检查地点'), contact = text(p.contact, '联系人', false), due = day(p.due, '预计检查日'), purpose = text(p.purpose, '巡检目的', true, 500);
             const id = ctx.id();
-            f.qcTasks.push({ id, code: code('QC', f.qcTasks, ctx), source: { kind: 'orderLine', orderId: branch.orderId, lineId: branch.lineId, productionId: branch.id }, domain: order.type, kind: 'patrol', factory: branch.factory, location: text(p.location, '检查地点'), contact: text(p.contact, '联系人', false), due: day(p.due, '预计检查日'), requestedBy: ctx.actorName, requesterId: ctx.actorId, assignee: ctx.actorName, assigneeId: ctx.actorId, state: 'working', reportIds: [], createdAt: ctx.now });
-            audit(root, ctx, 'qc', id, `QC 自建巡检：${text(p.purpose, '巡检目的', true, 500)}`, { view: 'qc-workbench', id });
+            f.qcTasks.push({ id, code: code('QC', f.qcTasks, ctx), source: { kind: 'orderLine', orderId: branch.orderId, lineId: branch.lineId, productionId: branch.id }, domain: order.type, kind: 'patrol', factory: branch.factory, location, contact, due, requestedBy: ctx.actorName, requesterId: ctx.actorId, assignee: ctx.actorName, assigneeId: ctx.actorId, state: 'working', reportIds: [], createdAt: ctx.now });
+            audit(root, ctx, 'qc', id, `QC 自建巡检：${purpose}`, { view: 'qc-workbench', id });
             return { id };
         }
         case 'fulfillment.qc.incoming.close': {
@@ -2603,7 +2605,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             let sizeChecks: NonNullable<FulfillmentQcReport['sizeChecks']> = [];
             const shippingSet=t.sampleId?f.samples.find(sample=>sample.id===t.sampleId)?.sizeQuantities:undefined;
             if ((t.kind === 'production'||shippingSet) && t.source.kind === 'orderLine') {
-                const fact = productionFact(root, t.source.productionId!), sizes = shippingSet||(fact.completion?.sizeQuantities.length ? fact.completion.sizeQuantities : fact.sizes);
+                const fact = fulfillmentProductionFact(root, t.source.productionId!), sizes = shippingSet||(fact?.completion?.sizeQuantities.length ? fact.completion.sizeQuantities : fact?.sizes || []);
                 if (t.domain === 'garment' && !sizes.length) fail('生产QC须先有准确生产尺码');
                 if (t.domain === 'garment' && (!Array.isArray(p.sizeChecks) || !p.sizeChecks.length)) fail('请记录本次实际检查尺码');
                 if (p.sizeChecks !== undefined && !Array.isArray(p.sizeChecks)) fail('尺码检查明细格式无效');
@@ -2774,6 +2776,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             requireProductionRelease(root, branch, ctx);
             const fact = fulfillmentProductionFact(root, branch.id) || fail('生产分支尚未放行开产', 'PRECONDITION');
             if (fact.completion) fail('最终完工事实已登记，不得覆盖');
+            if ((fact.reversedCompletions?.length ?? 0) >= 100) fail('该生产分支完工撤回重登记录已达上限（最多 100 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             const quantity = qty(p.quantity, '最终完工数量'), date = day(p.date, '实际完工日');
             if (date > platformBusinessDate(ctx.now)) fail('完工日期不得在未来');
             const basis=productionQuantityBasis(root,branch.orderId)??fail('请先核对并批准订单数量口径','PRECONDITION');
@@ -3514,6 +3517,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             const problem = garmentDeliveryQuantityProblem(get(root.orders,purchase.orderId,'订单'),purchase.kind,quantity,'转拒收数量');
             if (problem) fail(problem);
             if (quantity > receipt.quantity) fail('转拒收数量超过本次合格实收数量');
+            if (quantity < receipt.quantity && (receipt.postReceiptRejections?.length ?? 0) >= 200) fail('单笔收货分批转拒收记录已达上限（最多 200 条），请一次性转拒收或联系管理员', 'LIMIT_EXCEEDED');
             const stock = f.stock.find(row => row.receiptId === receipt.id && row.purchaseId === purchase.id)!;
             const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
             if (quantity > stock.available) fail('本次收货的可用库存不足');
@@ -3555,6 +3559,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             if (date < receipt.date) fail('退换日期不能早于收货日期');
             const left = sum([receipt.rejected, -receiptReturnedQuantity(receipt)]);
             if (quantity > left) fail(`该次收货拒收 ${receipt.rejected} ${purchase.unit}，尚可登记退换 ${left} ${purchase.unit}`);
+            if (quantity < left && (receipt.returns?.length ?? 0) >= 200) fail('单笔收货分批退换记录已达上限（最多 200 条），请一次性退清或联系管理员', 'LIMIT_EXCEEDED');
             const optMoney = (v: unknown, label: string) => {
                 if (v === undefined || v === null || v === '' || v === 0) return undefined;
                 if (typeof v !== 'number' || !Number.isFinite(v) || v < 0 || v > 1e9) return fail(`${label}须为不小于零的金额，最多两位小数`);
@@ -3668,6 +3673,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
         case 'fulfillment.inventory.shipment.link': {
             const issue = get(f.stockMovements, p.issueId, '出库记录');
             if (issue.shipmentLink) fail('请选择尚未关联出运的普通出库');
+            if (!issue.shipmentCorrectionHold && (issue.shipmentLinkHistory?.length ?? 0) >= 100) fail('单条出库记录出运关联历史已达上限（最多 100 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             const { stock, branch, shipment } = shipmentForIssue(root, issue, p.shipmentId, !!issue.shipmentCorrectionHold);
             issue.shipmentLink = { shipmentId: shipment.id, productionId: branch.id, evidence: text(p.evidence, '核对依据'), actor: ctx.actorName, at: ctx.now };
             // Preserve the first version's pending-correction evidence before clearing its hold.
@@ -3748,6 +3754,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             const row=get(f.stockMovements,p.returnId,'隔离退回'),d=row.quarantineDisposition;
             if(!d||d.decision==='release')fail('仅已退供或报废批次可决定追偿');
             if(d!.recoveryDecision||d!.noRecoveryDecision)fail('该批次已有追偿或不追偿决定');
+            if((d!.recoveryHistory?.length??0)>=100)fail('该隔离批次追偿决定变更历史已达上限（最多 100 条），请联系管理员处理','LIMIT_EXCEEDED');
             if(!ctx.actorId)fail('缺少负责人');
             const stock=get(f.stock,row.stockId,'库存'),purchase=get(f.purchases,stock.purchaseId||'','来源采购');
             if(typeof p.amount!=='number'||!Number.isFinite(p.amount))fail('追偿金额必须是数字');
@@ -3762,7 +3769,8 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             if(!d||!decision)fail('没有有效的追偿决定');
             if((root.payables?.settlements||[]).some(s=>(s.state==='pending'||s.state==='confirmed')&&s.disputes.some(x=>x.quarantineRecoveryId===decision!.id)))fail('追偿已带入结算，请先撤回或退回结算');
             if(d!.financeReviews?.some(r=>!r.reversed))fail('请先撤回对应财务核对');
-            (d!.recoveryHistory ||= []).push({...decision!,revokedAt:ctx.now,revokedBy:ctx.actorName,revokeReason:text(p.reason,'撤回原因')});
+            const reason=text(p.reason,'撤回原因');
+            (d!.recoveryHistory ||= []).push({...decision!,revokedAt:ctx.now,revokedBy:ctx.actorName,revokeReason:reason});
             delete d!.recoveryDecision;audit(root,ctx,'inventory',row.stockId,'撤回隔离料追偿决定');return {id:row.id};
         }
         case 'fulfillment.inventory.quarantine.noRecovery': {
@@ -3770,6 +3778,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             if(!d||d.decision==='release')fail('仅已退供或报废批次可决定不追偿');
             if(d!.recoveryDecision)fail('该批次已有追偿决定');
             if(d!.noRecoveryDecision)fail('该批次已有不追偿决定');
+            if((d!.noRecoveryHistory?.length??0)>=100)fail('该隔离批次不追偿决定变更历史已达上限（最多 100 条），请联系管理员处理','LIMIT_EXCEEDED');
             if(!ctx.actorId)fail('缺少负责人');
             d!.noRecoveryDecision={actorId:ctx.actorId!,actor:ctx.actorName,at:ctx.now,evidence:text(p.evidence,'不追偿决定依据')};
             audit(root,ctx,'inventory',row.stockId,'负责人确认隔离料不追偿');return {id:row.id};
@@ -3778,11 +3787,13 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             const row=get(f.stockMovements,p.returnId,'隔离退回'),d=row.quarantineDisposition,decision=d?.noRecoveryDecision;
             if(!d||!decision)fail('没有有效的不追偿决定');
             if(d!.financeReviews?.some(r=>!r.reversed))fail('请先撤回对应财务核对');
-            (d!.noRecoveryHistory ||= []).push({...decision!,revokedAt:ctx.now,revokedBy:ctx.actorName,reason:text(p.reason,'撤回原因')});
+            const reason=text(p.reason,'撤回原因');
+            (d!.noRecoveryHistory ||= []).push({...decision!,revokedAt:ctx.now,revokedBy:ctx.actorName,reason});
             delete d!.noRecoveryDecision;audit(root,ctx,'inventory',row.stockId,'撤回不追偿决定');return {id:row.id};
         }
         case 'fulfillment.shipments.sourceTerms': {
             const order = get(root.orders, p.orderId, '订单');
+            assertMistOrderOpen(root, order.id);
             const domesticOrder = isDomesticOrder(order);
             if (f.shipments.some(s => s.lines.some(l => l.orderId === order.id) && s.state !== 'cancelled'))
                 fail('已有有效出运，合同收货条款不能覆盖');
@@ -3935,6 +3946,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             const handoff: ShipmentHandoff | undefined = explicitHandoff ? { at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}), scope: true, terms: true, payment: true } : undefined;
             const row: FulfillmentShipment = { ...(old?.packingDetailVersion===2||p.packingDetailVersion===2?{packingDetailVersion:2 as const}:{}), ...(old?.packingColorVersion===1||p.packingColorVersion===1?{packingColorVersion:1 as const}:{}), ...(handoff ? { handoff } : {}), ...(domestic ? { tradeScope: 'domestic' as const } : {}), ...(linkedPlan ? { shippingPlanId: linkedPlan.id } : old?.shippingPlanId ? { shippingPlanId: old.shippingPlanId } : {}), id, code: old?.code || code('SHP', f.shipments, ctx), customerId: first.customerId, customer: first.customer, domain: first.type, consignee: shipmentConsignee, mode: resolvedMode, portOfLoading: text(p.portOfLoading, '起运港', !domestic), portOfDischarge: text(p.portOfDischarge, '目的港', !domestic), incoterm: text(p.incoterm, '贸易术语', !domestic), plannedDate: day(p.plannedDate, '计划出运日', false), booking: text(p.booking, '订舱号', false), lines, note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'preparing', requestedBy: old?.requestedBy || ctx.actorName, requesterId: old?.requesterId || ctx.actorId || '', createdAt: old?.createdAt || ctx.now };
             if (old) {
+                if (old.returned && (old.returnHistory?.length ?? 0) >= 100) fail('本票出运退回重提记录已达上限（最多 100 条），请联系管理员处理', 'LIMIT_EXCEEDED');
                 if (old.factoryHandover || old.warehouseIssues?.some(issue => !issue.reversed)) fail('已有工厂交运或仓库出库记录，请先撤回后再修改出运');
                 if (f.stockMovements.some(m => m.shipmentLink?.shipmentId === id && stockIssueRemaining(root, m.id) > 0)) fail('已有库存出库关联，请先解除关联再修改出运');
                 if (hasActiveDomesticShipmentInvoice(root, id)) fail('已关联有效国内含税发票，请先驳回或作废关联发票后再修改出运');
@@ -4018,6 +4030,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             if (!s.handoff) fail('仅按票交接的出运支持登记工厂交运', 'PRECONDITION');
             if (!s.accepted) fail('请先由后勤接手本票', 'PRECONDITION');
             if (s.factoryHandover) fail('本票已登记工厂交运', 'CONFLICT');
+            if ((s.factoryHandoverHistory?.length ?? 0) >= 100) fail('本票工厂交运更正记录已达上限（最多 100 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             const factoryLines = s.lines.filter(line => line.sources?.some(src => src.kind === 'factory'));
             if (!factoryLines.length) fail('本票没有工厂直发来源', 'PRECONDITION');
             const factoryBlocker = factoryHandoverCoverageBlocker(root, s);

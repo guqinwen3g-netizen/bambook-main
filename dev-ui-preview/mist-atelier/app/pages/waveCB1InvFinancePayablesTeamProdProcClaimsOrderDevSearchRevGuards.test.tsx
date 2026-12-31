@@ -157,7 +157,9 @@ describe('Wave CB1 — Inventory/Finance/Payables/TeamScopes/Products/Procuremen
 
     expect(readRuntime('search.ts')).toContain("r.category!=='Supplier'");
     expect(readPage('FinancePage.tsx')).toContain('paymentPayeeText');
-    expect(readPage('modules/CostPage.tsx')).toContain('evidenceVisibility={canReadSuppliers,canReadCustomers,claimsHidden,payablesHidden}');
+    const costPageSrc = readPage('modules/CostPage.tsx');
+    expect(costPageSrc).toContain('evidenceVisibility={canReadSuppliers,canReadCustomers,');
+    expect(costPageSrc).toContain('claimsHidden,payablesHidden');
     expect(readPage('modules/CostPage.tsx')).toContain('costEvidenceRows(w.state,evidenceVisibility)');
     expect(readPage('modules/CostPage.tsx')).toContain('costOrderEvidence(w.state,evidenceVisibility)');
   });

@@ -36,6 +36,126 @@ const levelRank = { critical: 0, warning: 1, info: 2 } as const;
 const DECISION_LABEL: Record<RiskEscalation['decision'], string> = { pending: '待审批', approved: '已批准', rejected: '已驳回', withdrawn: '已撤回' };
 const EMPTY_RISKS: RiskRecord[] = [];
 const RISK_SOURCE_VIEW: Record<RiskSourceKind, View> = { order: View.Orders, invoice: View.Invoices, customer: View.CRM, supplier: View.Suppliers, relation: View.Relations, production: View.ProductionBoard };
+
+export type RiskDisplayVisibility = {
+  canReadCustomers: boolean;
+  canReadSuppliers: boolean;
+};
+
+export function collectHiddenRiskNames(state: MistState | null, vis: RiskDisplayVisibility): string[] {
+  if (!state || (vis.canReadCustomers && vis.canReadSuppliers)) return [];
+  const names: string[] = [];
+  if (!vis.canReadCustomers) {
+    for (const c of state.customers || []) if (c?.name) names.push(c.name.trim());
+    for (const o of state.orders || []) if (o?.customer) names.push(o.customer.trim());
+    for (const inv of state.invoices || []) if (inv?.customer) names.push(inv.customer.trim());
+    for (const rel of state.market?.relations || []) if (rel?.customerId && rel.name) names.push(rel.name.trim());
+  }
+  if (!vis.canReadSuppliers) {
+    for (const s of state.market?.suppliers || []) if (s?.name) names.push(s.name.trim());
+    for (const p of state.fulfillment?.purchases || []) if (p?.supplier) names.push(p.supplier.trim());
+    for (const rel of state.market?.relations || []) if ((rel?.supplierId || rel?.category === 'Supplier') && rel.name) names.push(rel.name.trim());
+  }
+  return [...new Set(names.filter(n => n.length >= 2))].sort((a, b) => b.length - a.length);
+}
+
+const replaceHiddenRiskNames = (raw: string, names: readonly string[], hidden: string): string => {
+  if (!raw || !names.length) return raw;
+  let out = raw;
+  for (const name of names) {
+    if (name && out.includes(name)) out = out.split(name).join(hidden);
+  }
+  return out;
+};
+
+export function maskRiskSourceView(
+  src: { kind: RiskSourceKind; id: string; label: string } | null | undefined,
+  state: MistState | null,
+  vis: RiskDisplayVisibility,
+  hiddenNames: readonly string[],
+): { kind: RiskSourceKind; id: string; label: string } | null {
+  if (!src) return null;
+  if (vis.canReadCustomers && vis.canReadSuppliers) return src;
+  const hidden = uiText('已隐藏');
+  if (src.kind === 'customer' && !vis.canReadCustomers) return { ...src, label: hidden };
+  if (src.kind === 'supplier' && !vis.canReadSuppliers) return { ...src, label: hidden };
+  if (src.kind === 'relation') {
+    const rel = state?.market?.relations?.find(x => x.id === src.id);
+    if ((!vis.canReadCustomers && (!rel || Boolean(rel.customerId))) || (!vis.canReadSuppliers && (!rel || Boolean(rel.supplierId) || rel.category === 'Supplier'))) {
+      return { ...src, label: hidden };
+    }
+  }
+  if ((src.kind === 'order' || src.kind === 'invoice') && !vis.canReadCustomers) {
+    const sepIdx = src.label.indexOf(' · ');
+    const base = sepIdx >= 0 ? `${src.label.slice(0, sepIdx)} · ${hidden}` : replaceHiddenRiskNames(src.label, hiddenNames, hidden);
+    return { ...src, label: replaceHiddenRiskNames(base, hiddenNames, hidden) };
+  }
+  return { ...src, label: replaceHiddenRiskNames(src.label, hiddenNames, hidden) };
+}
+
+export function sanitizeRiskSignalForDisplay(
+  s: RiskSignal,
+  state: MistState | null,
+  vis: RiskDisplayVisibility,
+  hiddenNames: readonly string[] = collectHiddenRiskNames(state, vis),
+): RiskSignal {
+  if (vis.canReadCustomers && vis.canReadSuppliers) return s;
+  const hidden = uiText('已隐藏');
+  const maskedSource = maskRiskSourceView(s.source, state, vis, hiddenNames) ?? s.source;
+  const maskLead = (text: string) => {
+    let out = replaceHiddenRiskNames(text, hiddenNames, hidden);
+    if (((s.source.kind === 'customer' || s.source.kind === 'relation') && !vis.canReadCustomers) || (s.source.kind === 'supplier' && !vis.canReadSuppliers)) {
+      if (s.source.label && s.source.label !== hidden && out.includes(s.source.label)) {
+        out = out.split(s.source.label).join(hidden);
+      }
+    }
+    return out;
+  };
+  return {
+    ...s,
+    title: maskLead(s.title),
+    basis: maskLead(s.basis),
+    source: maskedSource,
+  };
+}
+
+export function sanitizeRiskRecordForDisplay(
+  r: RiskRecord,
+  state: MistState | null,
+  vis: RiskDisplayVisibility,
+  hiddenNames: readonly string[] = collectHiddenRiskNames(state, vis),
+): RiskRecord {
+  if (vis.canReadCustomers && vis.canReadSuppliers) return r;
+  const hidden = uiText('已隐藏');
+  const rawSrc = riskSource(state, r);
+  const srcHiddenLabel = rawSrc && (((rawSrc.kind === 'customer' || rawSrc.kind === 'relation') && !vis.canReadCustomers) || (rawSrc.kind === 'supplier' && !vis.canReadSuppliers))
+    ? rawSrc.label
+    : '';
+  const maskStr = (raw: string) => {
+    let out = replaceHiddenRiskNames(raw, hiddenNames, hidden);
+    if (srcHiddenLabel && srcHiddenLabel !== hidden && out.includes(srcHiddenLabel)) {
+      out = out.split(srcHiddenLabel).join(hidden);
+    }
+    return out;
+  };
+  return {
+    ...r,
+    title: maskStr(r.title),
+    basis: maskStr(r.basis),
+    ...(r.plan ? { plan: maskStr(r.plan) } : {}),
+    ...(r.resolution ? { resolution: maskStr(r.resolution) } : {}),
+    ...(r.release ? { release: { ...r.release, note: maskStr(r.release.note) } } : {}),
+    ...(r.escalations?.length
+      ? {
+          escalations: r.escalations.map(e => ({
+            ...e,
+            reason: maskStr(e.reason),
+            ...(e.decisionNote ? { decisionNote: maskStr(e.decisionNote) } : {}),
+          })),
+        }
+      : {}),
+  };
+}
 type RiskDialogGuard =
   | { kind: 'manual' }
   | { kind: 'signal'; sourceKind: RiskSourceKind; sourceId: string }
@@ -266,6 +386,26 @@ export function RisksPage() {
   };
   const canReadCustomers = session.hasPermission('relations:read');
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const riskDisplayVis = React.useMemo<RiskDisplayVisibility>(
+    () => ({ canReadCustomers, canReadSuppliers }),
+    [canReadCustomers, canReadSuppliers],
+  );
+  const hiddenRiskNames = React.useMemo(
+    () => collectHiddenRiskNames(state, riskDisplayVis),
+    [state, riskDisplayVis],
+  );
+  const displayRiskSource = React.useCallback(
+    (r: RiskRecord) => maskRiskSourceView(riskSource(state, r), state, riskDisplayVis, hiddenRiskNames),
+    [state, riskDisplayVis, hiddenRiskNames],
+  );
+  const displayRisks = React.useMemo(
+    () => risks.map(r => sanitizeRiskRecordForDisplay(r, state, riskDisplayVis, hiddenRiskNames)),
+    [risks, state, riskDisplayVis, hiddenRiskNames],
+  );
+  const displaySignals = React.useMemo(
+    () => signals.map(s => sanitizeRiskSignalForDisplay(s, state, riskDisplayVis, hiddenRiskNames)),
+    [signals, state, riskDisplayVis, hiddenRiskNames],
+  );
   const ownOrders = (state?.orders || []).filter(o => (!isRowScoped || !state || isOrderWritableInScope(o, state, riskAccess, meId)) && (canAll || (canOrders && !!meId && o.ownerId === meId)));
   const ownCustomers = canReadCustomers ? (state?.customers || []).filter(c => (!allowedCustomerIds || allowedCustomerIds.has(c.id)) && (canAll || (canCustomers && !!meId && c.ownerId === meId))) : [];
   const ownSuppliers = canAll && canReadSuppliers && !isRowScoped ? (state?.market?.suppliers || []) : [];
@@ -275,6 +415,18 @@ export function RisksPage() {
     ...((canAll || canCustomers) && canReadCustomers ? [{ value: 'customer', label: '客户' }] : []),
     ...(canAll && canReadSuppliers && !isRowScoped ? [{ value: 'supplier', label: '供应商' }] : []),
   ];
+  const manualOptionsRef = React.useRef({
+    manualKindOptions,
+    orderOptions: [] as Array<{ value: string; label: string; preserveLabel: boolean }>,
+    customerOptions: [] as Array<{ value: string; label: string; preserveLabel: boolean }>,
+    supplierOptions: [] as Array<{ value: string; label: string; preserveLabel: boolean }>,
+  });
+  manualOptionsRef.current = {
+    manualKindOptions,
+    orderOptions: ownOrders.map(o => ({ value: o.id, label: canReadCustomers && o.customer ? `${o.code} · ${o.customer}` : o.code, preserveLabel: true })),
+    customerOptions: ownCustomers.map(c => ({ value: c.id, label: c.name, preserveLabel: true })),
+    supplierOptions: ownSuppliers.map(x => ({ value: x.id, label: x.name, preserveLabel: true })),
+  };
   const isGuardAllowed = (g: RiskDialogGuard): boolean => {
     if (g.kind === 'manual') return can && (!state || hasManualSource);
     if (g.kind === 'signal') return !handleReason(g.sourceKind, g.sourceId);
@@ -293,32 +445,41 @@ export function RisksPage() {
     if (!dialog?.guard || dialogSubmittingRef.current) return;
     if (!isGuardAllowed(dialog.guard)) setDialog(null);
   }, [dialog, saving, can, hasManualSource, canAll, canOrders, canCustomers, meId, me, risks, state, allowedCustomerIds, setDialog]);
+  const prevRiskReadRef = React.useRef({ canReadCustomers, canReadSuppliers });
+  React.useEffect(() => {
+    if (saving || dialogSubmittingRef.current) return;
+    const prev = prevRiskReadRef.current;
+    prevRiskReadRef.current = { canReadCustomers, canReadSuppliers };
+    if (dialog && ((prev.canReadCustomers && !canReadCustomers) || (prev.canReadSuppliers && !canReadSuppliers))) {
+      setDialog(null);
+    }
+  }, [saving, dialog, canReadCustomers, canReadSuppliers, setDialog]);
   const defaultManualKind = ownOrders.length ? 'order' : ownCustomers.length ? 'customer' : ownSuppliers.length ? 'supplier' : (manualKindOptions[0]?.value || 'order');
   const switchTab = (t: Tab) => { setTab(t); setPicked(null); setDrawer(false); go('risks', undefined, { section: t }); };
   const openRisk = (id: string) => { setTab('ledger'); if (risks.find(r => r.id === id)?.state === 'Resolved') setLedgerFilter('all'); setPicked(id); setDrawer(true); go('risks', id, { section: 'ledger' }); };
   const pick = (id: string) => { setPicked(id); setDrawer(true); go('risks', id, { section: tab }, { keepScroll: true }); };
 
-  const unregistered = signals.filter(s => !openByKey.has(s.key));
-  const open = risks.filter(r => r.state !== 'Resolved'), escalated = risks.filter(r => pendingEscalation(r));
+  const unregistered = displaySignals.filter(s => !openByKey.has(s.key));
+  const open = displayRisks.filter(r => r.state !== 'Resolved'), escalated = displayRisks.filter(r => pendingEscalation(r));
   // 关闭时间是 UTC 时间戳，按上海业务日归月（与 day 同口径），不能直接截取 UTC 字符串。
-  const monthClosed = risks.filter(r => r.state === 'Resolved' && !!r.closedAt && businessDay(r.closedAt).slice(0, 7) === day.slice(0, 7));
-  const signalRows = signals.filter(s => typeFilter === 'all' || s.type === typeFilter);
-  const ledgerRows = risks.filter(r => (typeFilter === 'all' || riskType(r) === typeFilter) && (ledgerFilter === 'all' || (ledgerFilter === 'open' ? r.state !== 'Resolved' : ledgerFilter === 'closed' ? r.state === 'Resolved' : !!pendingEscalation(r))))
+  const monthClosed = displayRisks.filter(r => r.state === 'Resolved' && !!r.closedAt && businessDay(r.closedAt).slice(0, 7) === day.slice(0, 7));
+  const signalRows = displaySignals.filter(s => typeFilter === 'all' || s.type === typeFilter);
+  const ledgerRows = displayRisks.filter(r => (typeFilter === 'all' || riskType(r) === typeFilter) && (ledgerFilter === 'all' || (ledgerFilter === 'open' ? r.state !== 'Resolved' : ledgerFilter === 'closed' ? r.state === 'Resolved' : !!pendingEscalation(r))))
     .sort((a, b) => Number(a.state === 'Resolved') - Number(b.state === 'Resolved') || Number(!pendingEscalation(a)) - Number(!pendingEscalation(b)) || levelRank[a.level] - levelRank[b.level] || (b.updatedAt || b.createdAt).localeCompare(a.updatedAt || a.createdAt));
   const typeCounts = (list: Array<{ type: RiskType }>) => (['credit', 'compliance', 'quality', 'delivery'] as RiskType[]).map(t => ({ value: t, label: `${uiText(RISK_TYPE_LABEL[t])} ${list.filter(x => x.type === t).length}` }));
 
-  const registerSpec = (s: RiskSignal | undefined, snap: LockSnapshot): RiskEditorSpec => {
+  const registerSpec = (s: RiskSignal | undefined, snap: LockSnapshot, maskedSource = false): RiskEditorSpec => {
     const guard: RiskDialogGuard = s ? { kind: 'signal', sourceKind: s.source.kind, sourceId: s.source.id } : { kind: 'manual' };
     return ({
     guard,
     title: s ? '登记风险' : '手工登记风险', submitLabel: '登记',
     description: s ? `来源：${SOURCE_LABEL[s.source.kind]} ${s.source.label}。登记后由负责人接手推进；预警本身不会冻结付款、删单或修改原记录。` : undefined,
-    initialValues: s ? { title: s.title, level: s.level, owner: me, basis: s.basis } : { sourceKind: defaultManualKind, orderId: ownOrders[0]?.id || '', customerId: ownCustomers[0]?.id || '', supplierId: ownSuppliers[0]?.id || '', type: 'delivery', title: '', level: 'warning', owner: me, basis: '' },
+    initialValues: s ? { title: maskedSource ? '' : s.title, level: s.level, owner: me, basis: maskedSource ? '' : s.basis } : { sourceKind: defaultManualKind, orderId: ownOrders[0]?.id || '', customerId: ownCustomers[0]?.id || '', supplierId: ownSuppliers[0]?.id || '', type: 'delivery', title: '', level: 'warning', owner: me, basis: '' },
     // fin39：手工登记可挂订单、客户或供应商。
-    fields: [...(s ? [] : [{ key: 'sourceKind', label: '来源类型', type: 'select' as const, required: true, options: manualKindOptions },
-      { key: 'orderId', label: '来源订单', type: 'select' as const, required: true, when: { key: 'sourceKind', values: ['order'] }, hint: canAll ? undefined : '只能选择你负责的订单', options: ownOrders.map(o => ({ value: o.id, label: canReadCustomers && o.customer ? `${o.code} · ${o.customer}` : o.code, preserveLabel: true })) },
-      { key: 'customerId', label: '来源客户', type: 'select' as const, required: true, when: { key: 'sourceKind', values: ['customer'] }, options: ownCustomers.map(c => ({ value: c.id, label: c.name, preserveLabel: true })) },
-      { key: 'supplierId', label: '来源供应商', type: 'select' as const, required: true, when: { key: 'sourceKind', values: ['supplier'] }, options: ownSuppliers.map(x => ({ value: x.id, label: x.name, preserveLabel: true })) }, { key: 'type', label: '风险类型', type: 'select' as const, options: (Object.keys(RISK_TYPE_LABEL) as RiskType[]).map(t => ({ value: t, label: RISK_TYPE_LABEL[t] })) }]),
+    fields: [...(s ? [] : [{ key: 'sourceKind', label: '来源类型', type: 'select' as const, required: true, options: manualKindOptions, optionsOf: () => manualOptionsRef.current.manualKindOptions },
+      { key: 'orderId', label: '来源订单', type: 'select' as const, required: true, when: { key: 'sourceKind', values: ['order'] }, hint: canAll ? undefined : '只能选择你负责的订单', options: manualOptionsRef.current.orderOptions, optionsOf: () => manualOptionsRef.current.orderOptions },
+      { key: 'customerId', label: '来源客户', type: 'select' as const, required: true, when: { key: 'sourceKind', values: ['customer'] }, options: manualOptionsRef.current.customerOptions, optionsOf: () => manualOptionsRef.current.customerOptions },
+      { key: 'supplierId', label: '来源供应商', type: 'select' as const, required: true, when: { key: 'sourceKind', values: ['supplier'] }, options: manualOptionsRef.current.supplierOptions, optionsOf: () => manualOptionsRef.current.supplierOptions }, { key: 'type', label: '风险类型', type: 'select' as const, options: (Object.keys(RISK_TYPE_LABEL) as RiskType[]).map(t => ({ value: t, label: RISK_TYPE_LABEL[t] })) }]),
       { key: 'title', label: '风险标题', required: true }, { key: 'level', label: '风险等级', type: 'select', hint: s ? '不能低于预警等级；严重为高风险，关闭须经部门主管审批' : '严重为高风险，关闭须经部门主管审批', options: (['critical', 'warning', 'info'] as const).filter(l => !s || levelRank[l] <= levelRank[s.level]).map(l => ({ value: l, label: LEVEL[l].label })) },
       { key: 'owner', label: '负责人', required: true, readonly: !canAll, hint: canAll ? '单一主负责人，统筹各岗位处理' : '登记本人客户或订单的风险，负责人为本人；需转交请联系主管' }, { key: 'basis', label: '事实与依据', type: 'textarea', required: true }],
     submit: async v => {
@@ -336,7 +497,7 @@ export function RisksPage() {
     },
   }); };
   const ackSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return { guard, title: '接手风险', submitLabel: '确认接手', description: r.owner === me ? r.title : `${r.title} · ${r.owner} → ${me}`, preserveDescription: true, initialValues: { note: '' }, fields: [{ key: 'note', label: '接手说明', type: 'textarea' }], submit: v => runWithLock({ type: 'platform.risk.transition', payload: { id: r.id, state: 'Acknowledged', resolution: String(v.note ?? '') } }, snap, guard) }; };
-  const planSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return { guard, title: r.plan ? '更新处置方案' : '制定处置方案', submitLabel: '保存', description: r.title, preserveDescription: true, initialValues: { plan: r.plan || '', planDue: r.planDue || '' }, fields: [{ key: 'plan', label: '处置方案', type: 'textarea', required: true }, { key: 'planDue', label: '计划完成日', type: 'date' }], submit: v => runWithLock({ type: 'platform.risk.plan', payload: { id: r.id, plan: String(v.plan ?? ''), planDue: String(v.planDue ?? '') } }, snap, guard) }; };
+  const planSpec = (r: RiskRecord, snap: LockSnapshot, maskedPlan = false): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return { guard, title: r.plan ? '更新处置方案' : '制定处置方案', submitLabel: '保存', description: r.title, preserveDescription: true, initialValues: { plan: maskedPlan ? '' : (r.plan || ''), planDue: r.planDue || '' }, fields: [{ key: 'plan', label: '处置方案', type: 'textarea', required: true }, { key: 'planDue', label: '计划完成日', type: 'date' }], submit: v => runWithLock({ type: 'platform.risk.plan', payload: { id: r.id, plan: String(v.plan ?? ''), planDue: String(v.planDue ?? '') } }, snap, guard) }; };
   const escalateSpec = (r: RiskRecord, action: RiskRequestAction = 'waive', snap: LockSnapshot): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return ({
     guard,
     title: action === 'close' ? '申请关闭风险' : '申请审批', submitLabel: '提交审批',
@@ -357,23 +518,26 @@ export function RisksPage() {
     { key: 'risk', header: '处理', width: 'minmax(96px,0.7fr)', hideOnMobile: true, render: s => { const r = openByKey.get(s.key); return r ? <span className="mist-col" style={{ gap: 2 }}><span>{r.owner}</span><small className="mist-muted">{uiText(RISK_STATE_LABEL[r.state])}</small></span> : <span className="mist-tone-warn">{uiText("未登记")}</span>; } },
   ];
   const ledgerCols: Column<RiskRecord>[] = [
-    { key: 'title', header: '风险', width: 'minmax(220px,1.6fr)', render: r => { const src = riskSource(state, r); return <ObjectCell name={r.title} meta={src ? `${uiText(SOURCE_LABEL[src.kind])} · ${src.label}` : uiText('来源未记录')} />; } },
+    { key: 'title', header: '风险', width: 'minmax(220px,1.6fr)', render: r => { const src = displayRiskSource(r); return <ObjectCell name={r.title} meta={src ? `${uiText(SOURCE_LABEL[src.kind])} · ${src.label}` : uiText('来源未记录')} />; } },
     { key: 'type', header: '类型', width: '64px', render: r => <Pill>{uiText(RISK_TYPE_LABEL[riskType(r)])}</Pill> },
     { key: 'owner', header: '负责人', width: '84px', hideOnMobile: true, render: r => <span>{r.owner}</span> },
     { key: 'state', header: '状态', width: 'minmax(96px,0.7fr)', render: r => { const late = r.state !== 'Resolved' && r.planDue && r.planDue < day, lv = riskEffectiveLevel(state, r, day), lm = levelMeta(lv); return <span className="mist-col" style={{ gap: 4 }}><span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{uiText(r.disposition === 'waived' ? '已豁免' : RISK_STATE_LABEL[r.state])}</Pill><Pill tone={lm.tone}>{uiText(lm.label)}</Pill></span>{late && <small className="mist-tone-warn">{uiText("方案逾期 · ")}<span className="mist-num">{r.planDue}</span></small>}</span>; } },
   ];
 
-  const selSignal = tab === 'signals' ? signals.find(s => s.key === picked) : undefined, selRisk = tab === 'ledger' ? risks.find(r => r.id === picked) : undefined;
+  const selSignal = tab === 'signals' ? displaySignals.find(s => s.key === picked) : undefined, selRisk = tab === 'ledger' ? displayRisks.find(r => r.id === picked) : undefined;
+  const rawSelSignal = tab === 'signals' ? signals.find(s => s.key === picked) : undefined, rawSelRisk = tab === 'ledger' ? risks.find(r => r.id === picked) : undefined;
+  const selSignalMasked = Boolean(rawSelSignal && selSignal && (rawSelSignal.title !== selSignal.title || rawSelSignal.basis !== selSignal.basis || rawSelSignal.source.label !== selSignal.source.label));
+  const selRiskPlanMasked = Boolean(rawSelRisk && selRisk && (rawSelRisk.plan || '') !== (selRisk.plan || ''));
   const canOpenView = (view: View) => (session.canAccessView ? session.canAccessView(view) : true);
   const canOpenSource = (kind: RiskSourceKind) => canOpenView(RISK_SOURCE_VIEW[kind]);
   const canShipments = canOpenView(View.Shipments);
-  const detail = selSignal ? <SignalDetail s={selSignal} risk={openByKey.get(selSignal.key)} registerReason={handleReason(selSignal.source.kind, selSignal.source.id)} locked={locked} onRegister={() => setDialog(registerSpec(selSignal, lock.capture()))} onOpenRisk={openRisk} onSource={canOpenSource(selSignal.source.kind) ? () => openRiskSource(go, selSignal.source.kind, selSignal.source.id) : undefined} />
-    : selRisk ? <RiskDetail r={selRisk} state={state} day={day} me={me} meId={meId} locked={locked} writeReason={riskReason(selRisk)}
-      onAck={() => setDialog(ackSpec(selRisk, lock.capture()))} onPlan={() => setDialog(planSpec(selRisk, lock.capture()))} onEscalate={a => setDialog(escalateSpec(selRisk, a, lock.capture()))} onWithdraw={() => setDialog(withdrawSpec(selRisk, lock.capture()))} onClose={() => setDialog(closeSpec(selRisk, lock.capture()))} onSource={(k, id) => openRiskSource(go, k, id)} canSource={canOpenSource} onApprovals={canOpenMistView('approvals', { canAccessView: session.canAccessView ?? (() => true), platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission }, false) ? () => go('approvals') : undefined} onShipment={canShipments ? (id => go('shipments', id || undefined)) : undefined} /> : null;
+  const detail = selSignal ? <SignalDetail s={selSignal} risk={openByKey.get(selSignal.key)} registerReason={handleReason(selSignal.source.kind, selSignal.source.id)} locked={locked} onRegister={() => setDialog(registerSpec(selSignal, lock.capture(), selSignalMasked))} onOpenRisk={openRisk} onSource={canOpenSource(selSignal.source.kind) ? () => openRiskSource(go, selSignal.source.kind, selSignal.source.id) : undefined} />
+    : selRisk ? <RiskDetail r={selRisk} state={state} day={day} me={me} meId={meId} locked={locked} writeReason={riskReason(selRisk)} displaySource={displayRiskSource(selRisk)} hiddenNames={hiddenRiskNames}
+      onAck={() => setDialog(ackSpec(selRisk, lock.capture()))} onPlan={() => setDialog(planSpec(selRisk, lock.capture(), selRiskPlanMasked))} onEscalate={a => setDialog(escalateSpec(selRisk, a, lock.capture()))} onWithdraw={() => setDialog(withdrawSpec(selRisk, lock.capture()))} onClose={() => setDialog(closeSpec(selRisk, lock.capture()))} onSource={(k, id) => openRiskSource(go, k, id)} canSource={canOpenSource} onApprovals={canOpenMistView('approvals', { canAccessView: session.canAccessView ?? (() => true), platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission }, false) ? () => go('approvals') : undefined} onShipment={canShipments ? (id => go('shipments', id || undefined)) : undefined} /> : null;
   const placeholder = <EmptyState icon={tab === 'signals' ? ShieldAlert : ShieldCheck} title={uiText(tab === 'signals' ? '预警详情' : '风险详情')} description={uiText(tab === 'signals' ? '选择一条预警，查看依据与原记录；需要统筹处理时登记为风险。' : '选择一条风险，查看处置进度、升级审批与关闭依据。')} />;
   const exportRows = () => tab === 'signals'
     ? downloadModuleCsv('风险预警.csv', ['预警', '类型', '等级', '来源', '依据', '登记状态'], signalRows.map(s => [s.title, RISK_TYPE_LABEL[s.type], levelMeta(s.level).label, `${SOURCE_LABEL[s.source.kind]} ${s.source.label}`, s.basis, openByKey.get(s.key) ? RISK_STATE_LABEL[openByKey.get(s.key)!.state] : '未登记']))
-    : downloadModuleCsv('风险台账.csv', ['风险', '类型', '等级', '来源', '负责人', '状态', '依据', '处置方案', '计划完成日', '审批申请', '关闭依据', '登记时间', '关闭时间'], ledgerRows.map(r => { const src = riskSource(state, r); return [r.title, RISK_TYPE_LABEL[riskType(r)], levelMeta(r.level).label, src ? `${SOURCE_LABEL[src.kind]} ${src.label}` : '', r.owner, RISK_STATE_LABEL[r.state], r.basis, r.plan || '', r.planDue || '', (r.escalations || []).map(e => `${RISK_ACTION_LABEL[e.action || 'authorize']}:${e.decidedBy || e.approver}:${DECISION_LABEL[e.decision]}`).join('; '), r.resolution, r.createdAt, r.closedAt || '']; }));
+    : downloadModuleCsv('风险台账.csv', ['风险', '类型', '等级', '来源', '负责人', '状态', '依据', '处置方案', '计划完成日', '审批申请', '关闭依据', '登记时间', '关闭时间'], ledgerRows.map(r => { const src = displayRiskSource(r); return [r.title, RISK_TYPE_LABEL[riskType(r)], levelMeta(r.level).label, src ? `${SOURCE_LABEL[src.kind]} ${src.label}` : '', r.owner, RISK_STATE_LABEL[r.state], r.basis, r.plan || '', r.planDue || '', (r.escalations || []).map(e => `${RISK_ACTION_LABEL[e.action || 'authorize']}:${e.decidedBy || e.approver}:${DECISION_LABEL[e.decision]}`).join('; '), r.resolution, r.createdAt, r.closedAt || '']; }));
 
   const summary = selSignal ? <PreviewSummary openLabel="打开预警详情" onOpen={() => full.open(selSignal.key)} data={{
       status: <Pill tone={levelMeta(selSignal.level).tone}>{uiText(levelMeta(selSignal.level).label)}</Pill>, title: selSignal.title, description: selSignal.basis,
@@ -381,7 +545,7 @@ export function RisksPage() {
         { label: '类型', value: uiText(RISK_TYPE_LABEL[selSignal.type]) }, { label: '来源', value: `${uiText(SOURCE_LABEL[selSignal.source.kind])} · ${selSignal.source.label}` },
         { label: '登记状态', value: openByKey.get(selSignal.key) ? `${uiText(RISK_STATE_LABEL[openByKey.get(selSignal.key)!.state])} · ${openByKey.get(selSignal.key)!.owner}` : uiText('未登记') },
       ] }} />
-    : selRisk ? (() => { const src = riskSource(state, selRisk), lv = riskEffectiveLevel(state, selRisk, day), lm = levelMeta(lv), e = pendingEscalation(selRisk), late = selRisk.state !== 'Resolved' && selRisk.planDue && selRisk.planDue < day;
+    : selRisk ? (() => { const src = displayRiskSource(selRisk), lv = riskEffectiveLevel(state, selRisk, day), lm = levelMeta(lv), e = pendingEscalation(selRisk), late = selRisk.state !== 'Resolved' && selRisk.planDue && selRisk.planDue < day;
       return <PreviewSummary openLabel="打开风险详情" onOpen={() => full.open(selRisk.id)} data={{
         status: <Pill tone={selRisk.state === 'Resolved' ? 'ok' : lm.tone}>{uiText(RISK_STATE_LABEL[selRisk.state])}</Pill>, title: selRisk.title, description: selRisk.basis,
         facts: [
@@ -434,11 +598,15 @@ function SignalDetail({ s, risk, registerReason, locked, onRegister, onOpenRisk,
   </DetailBody>;
 }
 
-function RiskDetail({ r, state, day, me, meId, locked, writeReason, onAck, onPlan, onEscalate, onWithdraw, onClose, onSource, canSource, onApprovals, onShipment }: { r: RiskRecord; state: MistState | null; day: string; me: string; meId: string; locked: boolean; writeReason: string | false; onAck: () => void; onPlan: () => void; onEscalate: (action?: RiskRequestAction) => void; onWithdraw: () => void; onClose: () => void; onSource: (k: RiskSourceKind, id: string) => void; canSource?: (k: RiskSourceKind) => boolean; onApprovals?: () => void; onShipment?: (shipmentId?: string) => void }) {
-  const src = riskSource(state, r), esc = pendingEscalation(r), done = r.state === 'Resolved';
+function RiskDetail({ r, state, day, me, meId, locked, writeReason, displaySource, hiddenNames = [], onAck, onPlan, onEscalate, onWithdraw, onClose, onSource, canSource, onApprovals, onShipment }: { r: RiskRecord; state: MistState | null; day: string; me: string; meId: string; locked: boolean; writeReason: string | false; displaySource?: { kind: RiskSourceKind; id: string; label: string } | null; hiddenNames?: readonly string[]; onAck: () => void; onPlan: () => void; onEscalate: (action?: RiskRequestAction) => void; onWithdraw: () => void; onClose: () => void; onSource: (k: RiskSourceKind, id: string) => void; canSource?: (k: RiskSourceKind) => boolean; onApprovals?: () => void; onShipment?: (shipmentId?: string) => void }) {
+  const rawSrc = riskSource(state, r);
+  const src = displaySource !== undefined ? displaySource : rawSrc, esc = pendingEscalation(r), done = r.state === 'Resolved';
   const level = riskEffectiveLevel(state, r, day), high = isHighRisk(level), raised = level !== r.level;
   const decided = (r.escalations || []).filter(e => e.decision !== 'pending');
-  const events = (state?.events || []).filter(e => e.entityId === r.id);
+  const eventHiddenNames = rawSrc?.label && src && rawSrc.label !== src.label
+    ? [...new Set([...hiddenNames, rawSrc.label])].sort((a, b) => b.length - a.length)
+    : hiddenNames;
+  const events = (state?.events || []).filter(e => e.entityId === r.id).map(e => eventHiddenNames.length ? { ...e, text: replaceHiddenRiskNames(e.text, eventHiddenNames, uiText('已隐藏')) } : e);
   const isRequester = !!esc && (esc.requesterId ? esc.requesterId === meId : esc.requestedBy === me);
   const isCurrentOwner = Boolean(r.ownerId && meId && r.ownerId === meId);
   const canWithdraw = isRequester || isCurrentOwner;

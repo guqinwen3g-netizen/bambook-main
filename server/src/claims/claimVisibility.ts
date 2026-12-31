@@ -104,11 +104,11 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
   async function context() {
     if (!contextPromise) contextPromise = checked(async () => {
       // Re-read identity, role tree and personal grants. Keep credential ceilings.
-      if (typeof inputActor.companyId === 'string' && !inputActor.companyId.trim()) {
+      if (inputActor.companyId === null || (typeof inputActor.companyId === 'string' && !inputActor.companyId.trim())) {
         throw new ClaimVisibilityError('FORBIDDEN', '公司上下文无效，拒绝访问售后案件');
       }
       const rawCtxCompanyId = currentCompanyId();
-      if (typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim()) {
+      if (rawCtxCompanyId === null || (typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim())) {
         throw new ClaimVisibilityError('FORBIDDEN', '请求公司上下文无效，拒绝访问售后案件');
       }
       const ctxCompanyId = rawCtxCompanyId === undefined ? undefined : (typeof rawCtxCompanyId === 'string' ? rawCtxCompanyId.trim() : rawCtxCompanyId);

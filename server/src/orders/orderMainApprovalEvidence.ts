@@ -57,7 +57,7 @@ function pickNewerAuditRow(a: any, b: any): any {
 export async function readOrderMainRejection(tx: any, approval: any) {
   if (approval.status !== 'rejected') return { rejectionReason: null, requestedChanges: null };
   const expectedReviewer = typeof approval.reviewerId === 'string' && approval.reviewerId.trim() ? approval.reviewerId.trim() : '';
-  if (!expectedReviewer) return { rejectionReason: null, requestedChanges: null };
+  if (!expectedReviewer || expectedReviewer === SYSTEM_AUDIT_ACTOR) return { rejectionReason: null, requestedChanges: null };
   const baseWhere = { targetType: 'ApprovalRequest', targetId: approval.id, action: 'reject_order_main_approval' };
   const orderBy = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
   let audit: any = null;
@@ -107,7 +107,7 @@ export async function readOrderMainWithdrawal(tx: any, approval: any) {
     const rawEffective = trimmedRowActor === SYSTEM_AUDIT_ACTOR
       ? (typeof row?.detail?.unknownActorClaim === 'string' ? row.detail.unknownActorClaim.trim() : '')
       : trimmedRowActor;
-    if (!after || !rawEffective || after.withdrawnBy !== rawEffective || after.commandAck?.approvalId !== approval.id
+    if (!after || !rawEffective || rawEffective === SYSTEM_AUDIT_ACTOR || after.withdrawnBy !== rawEffective || after.commandAck?.approvalId !== approval.id
       || after.commandAck?.actorId !== rawEffective || after.commandAck?.status !== 'cancelled') return null;
     return { row, effectiveActorId: rawEffective, after };
   };

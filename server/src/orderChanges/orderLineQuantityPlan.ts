@@ -87,7 +87,7 @@ export async function lockAndValidateQuantityPlan(tx:any,orderId:string,raw:unkn
  if(!prior?.userId)throw businessError('UNAUTHORIZED','数量计划需要有效用户登录主体');
  const rawContextCompanyId=currentCompanyId();
  const rawPriorCompanyId=prior.companyId;
- if((typeof rawContextCompanyId==='string'&&!rawContextCompanyId.trim())||(typeof rawPriorCompanyId==='string'&&!rawPriorCompanyId.trim()))throw businessError('FORBIDDEN','当前会话或公司上下文标识无效');
+ if(rawContextCompanyId===null||rawPriorCompanyId===null||(typeof rawContextCompanyId==='string'&&!rawContextCompanyId.trim())||(typeof rawPriorCompanyId==='string'&&!rawPriorCompanyId.trim()))throw businessError('FORBIDDEN','当前会话或公司上下文标识无效');
  const contextCompanyId=normalizeOptCompanyId(rawContextCompanyId);
  const priorCompanyId=normalizeOptCompanyId(rawPriorCompanyId);
  if(contextCompanyId!==undefined&&priorCompanyId!==undefined&&contextCompanyId!==priorCompanyId)throw businessError('FORBIDDEN','跨公司会话不能执行数量计划操作');

@@ -149,7 +149,8 @@ describe('Wave CC1 — maxValidRevision across 14 pages, row-scope fail-closed w
     expect(trimSrc).toContain("f.key==='supplierInformation'&&!canSeeSuppliers?uiText('已隐藏'):profile.parameters[f.key]");
 
     const partsSrc = readPage('modules/ProductParts.tsx');
-    expect(partsSrc).toContain("!session.hasPermission('relations:read') ? uiText('已隐藏') : (w.state?.customers.find(x => x.id === c.customerId)?.name || uiText('客户已不存在'))");
+    expect(partsSrc).toContain("const canReadCustomers = session.hasPermission('relations:read');");
+    expect(partsSrc).toContain("!canReadCustomers ? uiText('已隐藏') : (w.state?.customers.find(x => x.id === c.customerId)?.name || uiText('客户已不存在'))");
   });
 
   it('CC1-09: developmentTaskProposalDetails, proposalFieldChanges, and proposalAccountRows mask factory/supplier/customer/RFQ prices when unauthorized', () => {
@@ -273,7 +274,7 @@ describe('Wave CC1 — maxValidRevision across 14 pages, row-scope fail-closed w
     expect(trimSrc).toContain("(!canSeeMaker||makerHiddenBySupplier)?uiText('已隐藏'):maker.name");
 
     const partsSrc = readPage('modules/ProductParts.tsx');
-    expect(partsSrc).toContain("disabled={writeLocked || !session.hasPermission('relations:read')}");
+    expect(partsSrc).toContain("disabled={writeLocked || !canReadCustomers}");
     expect(partsSrc).toContain("const canWrite = session.hasPermission('products:write') && canReadCustomers;");
   });
 });

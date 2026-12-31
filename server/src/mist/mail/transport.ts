@@ -52,9 +52,9 @@ export type MailComposeInput = {
   from: { name: string; address: string }; to: string[]; cc: string[]; subject: string; text: string; messageId: string; date: Date;
   inReplyTo?: string; references?: string[]; attachments: Array<{ filename: string; contentType: string; content: Buffer }>;
 };
-const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f]+/g;
+const CONTROL_CHARS_RE = /[\u0000-\u001f\u007f\u2028\u2029]+/g;
 const HEADER_INJECTION_RE = /[\u0000-\u001f\u007f\u2028\u2029]/;
-const HEADER_ADDR_FORBIDDEN_RE = /[\s,;<>"]/;
+const HEADER_ADDR_FORBIDDEN_RE = /[\s,;<>":\\()]/;
 const MIME_TYPE_RE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
 const RFC5322_MSG_ID_RE = /^<[^\s<>\u0000-\u001f\u007f]+>$/;
 const MAIL_HEADER_ID_MAX = 300;

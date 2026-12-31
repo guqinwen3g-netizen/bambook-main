@@ -129,6 +129,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       const rolls = p.rolls === undefined ? undefined : (Array.isArray(p.rolls) && p.rolls.length && p.rolls.length <= 1000 ? (p.rolls as any[]).map((r, i) => ({ roll: text(r?.roll, `第 ${i + 1} 卷卷号`, 60), quantity: qty(r?.quantity, `第 ${i + 1} 卷数量`), ...(r?.weightKg !== undefined && r.weightKg !== null && r.weightKg !== '' ? { weightKg: qty(r.weightKg, `第 ${i + 1} 卷重量`) } : {}) })) : fail('码单格式无效'));
       if (rolls && new Set(rolls.map(r => r.roll)).size !== rolls.length) fail('码单卷号不能重复');
       if (rolls && sumScale4Big(rolls.map(r => r.quantity)) !== signedDecimalToScale4(quantity)) fail('码单合计与入库数量不一致');
+      if (f.stock.length >= 20000) fail('库存批次台账已达上限（最多 20000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
       const id = ctx.id();
       f.stock.push({ id, sourceKind: 'other', otherReceipt: { reason: p.reason, source: text(p.source, '来源单位 / 单号', 200), evidence: text(p.evidence, '入库依据'), ...(unitCost !== undefined ? { unitCost, currency } : {}) },

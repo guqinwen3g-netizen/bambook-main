@@ -354,6 +354,7 @@ export function buildDailyBriefFacts(
   actor: TokenPayload,
   today: string,
   locale: DailyBriefLocale,
+  options?: { extraHiddenNames?: readonly string[] },
 ): DailyBriefFacts {
   const state: MistState = workspace.state;
   const dueSoonLimit = shiftCalendarDay(today, 3);
@@ -427,7 +428,8 @@ export function buildDailyBriefFacts(
     ...new Set([
       ...(!canReadRelations ? (state.customers ?? []).map(c => c?.name) : []),
       ...(!canReadSuppliers ? (state.market?.suppliers ?? []).map(s => s?.name) : []),
-    ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(Boolean)),
+      ...(options?.extraHiddenNames ?? []),
+    ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 2)),
   ].sort((a, b) => b.length - a.length);
   const redactBriefText = (raw: string): string => {
     if (!raw || !hiddenBriefNames.length) return raw;
@@ -489,7 +491,7 @@ export function buildDailyBriefFacts(
     const parentOrder = orderById.get(line.orderId);
     if (parentOrder && (parentOrder.governance?.status === 'cancelled' || parentOrder.governance?.status === 'void' || parentOrder.state === '已取消' || parentOrder.state === '已作废')) continue;
     const orderPrefix = parentOrder?.code ? `${parentOrder.code} ` : '';
-    const lineTitle = line.style || line.name || '';
+    const lineTitle = redactBriefText(line.style || line.name || '');
     if (line.closure?.status === 'pending') {
       pendingApprovalLabels.push(cleanText(`${orderPrefix}结案${lineTitle ? ` · ${lineTitle}` : ''}`, 60));
       if (isActionableApproval(line.closure.requesterId, line.closure.reviewerIds, canApproveOrders)) {
@@ -599,7 +601,7 @@ export function buildDailyBriefFacts(
       'production_overdue',
       'high',
       locale === 'en-US' ? `${overdueProductions.length} production item${overdueProductions.length > 1 ? 's' : ''} overdue` : `${overdueProductions.length} 项生产已过交期`,
-      `${cleanText(sample.code || sample.name, 40)} · ${canReadSuppliers ? cleanText(sample.factory || '', 30) : ''} (${safeDay(sample.due)})`.replace(/\s+·\s+\(/, ' ('),
+      `${cleanText(redactBriefText(sample.code || sample.name), 40)} · ${canReadSuppliers ? cleanText(redactBriefText(sample.factory || ''), 30) : ''} (${safeDay(sample.due)})`.replace(/\s+·\s+\(/, ' ('),
       { view: 'production-board', id: sample.id },
     );
   } else if (dueSoonProductions.length > 0) {
@@ -608,7 +610,7 @@ export function buildDailyBriefFacts(
       'production_due_soon',
       'normal',
       locale === 'en-US' ? `${dueSoonProductions.length} production item${dueSoonProductions.length > 1 ? 's' : ''} due within 3 days` : `${dueSoonProductions.length} 项生产 3 天内到期`,
-      `${cleanText(sample.code || sample.name, 40)} (${safeDay(sample.due)})`,
+      `${cleanText(redactBriefText(sample.code || sample.name), 40)} (${safeDay(sample.due)})`,
       { view: 'production-board', id: sample.id },
     );
   }
@@ -670,8 +672,8 @@ export function buildDailyBriefFacts(
       'normal',
       locale === 'en-US' ? `${qcPending} QC review${qcPending > 1 ? 's' : ''} pending` : `${qcPending} 项 QC 待检验/评审`,
       firstTask
-        ? `${cleanText(firstTask.code, 30)}${canReadSuppliers && firstTask.factory ? ` · ${cleanText(firstTask.factory, 36)}` : ''}`
-        : cleanText(qcVersions[0]?.label || '', 40),
+        ? `${cleanText(firstTask.code, 30)}${canReadSuppliers && firstTask.factory ? ` · ${cleanText(redactBriefText(firstTask.factory), 36)}` : ''}`
+        : cleanText(redactBriefText(qcVersions[0]?.label || ''), 40),
       firstTask
         ? { view: 'qc-workbench', id: firstTask.id }
         : { view: 'development/detail', id: qcVersions[0]?.devId },
@@ -692,13 +694,21 @@ export function buildDailyBriefFacts(
   }
 
   const pureSupplierRelationIds = canReadSuppliers ? null : collectPureSupplierRelationIds(state);
+  const relationByIdForRisk = canReadRelations ? null : new Map((state.market?.relations ?? []).map(rel => [rel.id, rel]));
   const highRisks = canReadRisk
-    ? (state.platform?.risks ?? []).filter(r =>
-        r.state !== 'Resolved'
-        && (r.level === 'warning' || r.level === 'critical')
-        && (canReadSuppliers || !isPureSupplierRisk(r, pureSupplierRelationIds))
-        && (canReadRelations || !['crm', 'relations'].includes((r.source as { view?: string } | undefined)?.view || '')),
-      )
+    ? (state.platform?.risks ?? []).filter(r => {
+        if (r.state === 'Resolved' || (r.level !== 'warning' && r.level !== 'critical')) return false;
+        if (!canReadSuppliers && isPureSupplierRisk(r, pureSupplierRelationIds)) return false;
+        if (!canReadRelations) {
+          const srcKind = r.source?.kind;
+          if (srcKind === 'customer') return false;
+          if (srcKind === 'relation') {
+            const rel = r.source?.id ? relationByIdForRisk?.get(r.source.id) : undefined;
+            if (!rel || Boolean(rel.customerId)) return false;
+          }
+        }
+        return true;
+      })
     : [];
   if (highRisks.length > 0) {
     const first = highRisks[0];
@@ -806,7 +816,7 @@ export function buildDailyBriefFacts(
       'emails',
       'info',
       locale === 'en-US' ? `${unreadEmails.length} unread customer/factory email${unreadEmails.length > 1 ? 's' : ''}` : `${unreadEmails.length} 封未读业务邮件`,
-      cleanText(first.subject || first.from?.name || first.from?.address || '', 64),
+      cleanText(redactBriefText(first.subject || first.from?.name || first.from?.address || ''), 64),
       { view: 'emails', id: first.id },
     );
   }
@@ -842,7 +852,7 @@ export function buildDailyBriefFacts(
       'tasks_overdue',
       'high',
       locale === 'en-US' ? `${overdueTasks.length} overdue to-do${overdueTasks.length > 1 ? 's' : ''}` : `${overdueTasks.length} 项待办已逾期`,
-      cleanText(first.title, 64),
+      cleanText(redactBriefText(first.title), 64),
       { view: first.target?.view || 'cockpit', id: first.target?.id },
     );
   }
@@ -855,7 +865,7 @@ export function buildDailyBriefFacts(
       'development',
       'info',
       locale === 'en-US' ? `${activeDevs.length} active development${activeDevs.length > 1 ? 's' : ''}` : `${activeDevs.length} 个开发案推进中`,
-      `${cleanText(first.code, 28)} · ${cleanText(first.name, 40)}`,
+      `${cleanText(first.code, 28)} · ${cleanText(redactBriefText(first.name), 40)}`,
       { view: 'development/detail', id: first.id },
     );
   }

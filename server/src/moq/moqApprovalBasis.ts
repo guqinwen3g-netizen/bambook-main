@@ -66,6 +66,7 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
   const approvals = await db.approvalRequest.findMany({
     where: { targetType, targetId, actionType: targetType === 'Order' ? 'order:moq-exemption' : 'quotation:moq-exemption', status: 'approved' },
     orderBy: { createdAt: 'desc' },
+    take: 200,
   });
   for (const approval of approvals) {
     const payload = approval.payload;

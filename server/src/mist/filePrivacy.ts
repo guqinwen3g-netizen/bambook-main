@@ -186,6 +186,45 @@ export function supplierArchiveFileIds(state: MistState): Set<string> {
   }
   return ids;
 }
+export function claimSupplierFileIds(state: MistState): Set<string> {
+  const nonSupplierClaimFiles = new Set<string>();
+  for (const claim of state.platform?.claims || []) {
+    for (const fid of claim.fileIds || []) if (fid) nonSupplierClaimFiles.add(fid);
+    for (const disp of claim.dispositions || []) {
+      for (const fid of disp.fileIds || []) if (fid) nonSupplierClaimFiles.add(fid);
+    }
+  }
+  for (const g of state.platform?.claimGoods || []) {
+    for (const ev of g.events || []) {
+      for (const fid of ev.fileIds || []) if (fid) nonSupplierClaimFiles.add(fid);
+    }
+  }
+  const ids = new Set<string>();
+  const addSupFile = (fid: unknown) => {
+    if (typeof fid === 'string' && fid && !nonSupplierClaimFiles.has(fid)) ids.add(fid);
+  };
+  for (const claim of state.platform?.claims || []) {
+    for (const notice of claim.coordination?.notices || []) {
+      for (const fid of ((notice as { fileIds?: string[] }).fileIds || [])) addSupFile(fid);
+    }
+    for (const rec of claim.coordination?.recoveries || []) {
+      for (const fid of ((rec as { fileIds?: string[] }).fileIds || [])) addSupFile(fid);
+      for (const st of rec.settlements || []) {
+        for (const fid of ((st as { fileIds?: string[] }).fileIds || [])) addSupFile(fid);
+      }
+    }
+  }
+  for (const g of state.platform?.claimGoods || []) {
+    for (const d of g.repairDispatches || []) {
+      for (const fid of d.fileIds || []) addSupFile(fid);
+      for (const fid of d.returned?.fileIds || []) addSupFile(fid);
+    }
+    for (const r of g.repairs || []) {
+      for (const fid of r.fileIds || []) addSupFile(fid);
+    }
+  }
+  return ids;
+}
 export function supplierBankPaymentFileIds(state: MistState): Set<string> {
   return new Set(
     (state.payables?.payments || []).flatMap(p => p.fileIds || []).filter(Boolean),
@@ -283,6 +322,7 @@ export function sensitiveOriginalFileIds(state: MistState): Set<string> {
     ...garmentTrimNoticeFileIds(state),
     ...developmentNoticeFileIds(state),
     ...supplierArchiveFileIds(state),
+    ...claimSupplierFileIds(state),
     ...companyBankArchivePdfFileIds(state),
     ...sharedMailAllSensitiveAttachmentFileIds(state),
     ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : []),
@@ -393,6 +433,7 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
     for (const fileId of garmentTrimNoticeFileIds(state)) denied.add(fileId);
     for (const fileId of developmentNoticeFileIds(state)) denied.add(fileId);
     for (const fileId of supplierArchiveFileIds(state)) denied.add(fileId);
+    for (const fileId of claimSupplierFileIds(state)) denied.add(fileId);
   }
   for (const fileId of sharedMailSensitiveAttachmentFileIds(state, actor)) denied.add(fileId);
   const maintainer = fileMaintainer(actor, ownerId);

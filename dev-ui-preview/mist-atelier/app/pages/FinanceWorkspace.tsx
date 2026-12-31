@@ -116,51 +116,72 @@ const PAGE_SIZE = 20;
 type FinanceRecordFilter = 'all' | 'receipt' | 'payment' | 'unassigned';
 const recordFilter = (section?: string): FinanceRecordFilter => { const value=section?.split(':')[1]; return value==='receipt'||value==='payment'||value==='unassigned'?value:'all'; };
 const recordSection = (filter: FinanceRecordFilter) => filter==='all'?'records':`records:${filter}`;
-type FinanceRecord = { id: string; code: string; date: string; party: string; amount: number; currency: string; ref: string; direction: 'receipt' | 'payment'; receipt?: MistReceipt; payment?: MistPayment };
-export function financeRecords(state: MistState | null, canReadSuppliers = true, canReadCustomers = true): FinanceRecord[] {
-  let supplierPaymentIds: Set<string> | null = null;
-  let supplierPaymentCodes: Set<string> | null = null;
-  const failClosedAllPayments = !canReadSuppliers && !state?.payables;
-  const failClosedCustomerPayments = !canReadCustomers && !state?.platform;
-  const failClosedSupplierReceipts = !canReadSuppliers && !state?.platform;
-  const factoryRecoveryReceiptIds = !canReadSuppliers && state?.platform?.claims
-    ? new Set(
-        state.platform.claims.flatMap(claim =>
-          (claim.coordination?.recoveries || []).flatMap(rec =>
-            (rec.settlements || []).filter(entry => entry.kind === 'receipt' && entry.receiptId).map(entry => entry.receiptId as string),
-          ),
-        ),
-      )
-    : null;
-  if (!canReadSuppliers && state?.payables) {
-    supplierPaymentIds = new Set<string>();
-    supplierPaymentCodes = new Set<string>();
-    for (const sp of state.payables.payments || []) {
-      if (sp.paymentId) supplierPaymentIds.add(sp.paymentId);
-      if (sp.code) supplierPaymentCodes.add(sp.code);
-    }
-    for (const mv of state.payables.prepaymentMoves || []) {
-      if (mv.paymentId) supplierPaymentIds.add(mv.paymentId);
+type FinanceRecord = { id: string; code: string; date: string; party: string; partyMasked?: boolean; amount: number; currency: string; ref: string; direction: 'receipt' | 'payment'; receipt?: MistReceipt; payment?: MistPayment };
+export type FinanceRecordsVisibility = {
+  canReadSuppliers?: boolean;
+  canReadCustomers?: boolean;
+  claimsHidden?: boolean;
+  payablesHidden?: boolean;
+};
+export function financeRecords(
+  state: MistState | null,
+  canReadSuppliersOrVis: boolean | FinanceRecordsVisibility = true,
+  canReadCustomersArg = true,
+): FinanceRecord[] {
+  const canReadSuppliers = typeof canReadSuppliersOrVis === 'boolean' ? canReadSuppliersOrVis : (canReadSuppliersOrVis?.canReadSuppliers ?? true);
+  const canReadCustomers = typeof canReadSuppliersOrVis === 'boolean' ? canReadCustomersArg : (canReadSuppliersOrVis?.canReadCustomers ?? true);
+  const claimsHidden = typeof canReadSuppliersOrVis === 'boolean' ? false : (canReadSuppliersOrVis?.claimsHidden ?? false);
+  const payablesHidden = typeof canReadSuppliersOrVis === 'boolean' ? false : (canReadSuppliersOrVis?.payablesHidden ?? false);
+  const supplierPaymentIds = new Set<string>();
+  const supplierPaymentCodes = new Set<string>();
+  const customerLinkedReceiptIds = new Set<string>();
+  for (const a of state?.allocations || []) {
+    if (a.receiptId) customerLinkedReceiptIds.add(a.receiptId);
+  }
+  for (const a of state?.orderFunding?.assignments || []) {
+    if (a.state === 'active' && a.receiptId) customerLinkedReceiptIds.add(a.receiptId);
+  }
+  const factoryRecoveryReceiptIds = new Set<string>();
+  for (const claim of state?.platform?.claims || []) {
+    for (const rec of claim.coordination?.recoveries || []) {
+      for (const entry of rec.settlements || []) {
+        if (entry.kind === 'receipt' && entry.receiptId) factoryRecoveryReceiptIds.add(entry.receiptId);
+      }
     }
   }
-  const customerRefundPaymentIds = !canReadCustomers
-    ? new Set((state?.platform?.creditApplications || []).map(a => a.paymentId).filter(Boolean) as string[])
-    : null;
+  for (const sp of state?.payables?.payments || []) {
+    if (sp.paymentId) supplierPaymentIds.add(sp.paymentId);
+    if (sp.code) supplierPaymentCodes.add(sp.code);
+  }
+  for (const mv of state?.payables?.prepaymentMoves || []) {
+    if (mv.paymentId) supplierPaymentIds.add(mv.paymentId);
+  }
+  const customerRefundPaymentIds = new Set<string>();
+  for (const app of state?.platform?.creditApplications || []) {
+    if (app.paymentId) customerRefundPaymentIds.add(app.paymentId);
+  }
   return [
     ...(state?.receipts || []).map(r => {
-      const hidePayer = !canReadCustomers || failClosedSupplierReceipts || Boolean(factoryRecoveryReceiptIds?.has(r.id));
-      return { id: r.id, code: r.code, date: r.date, party: hidePayer ? (r.payer ? uiText('已隐藏') : '') : r.payer, amount: r.amount, currency: r.currency, ref: r.ref, direction: 'receipt' as const, receipt: r };
+      const isFactoryRecovery = factoryRecoveryReceiptIds.has(r.id);
+      const isCustomerLinked = customerLinkedReceiptIds.has(r.id);
+      const hidePayer = !canReadCustomers
+        || (isFactoryRecovery && (!canReadSuppliers || claimsHidden || !state?.platform))
+        || (!isCustomerLinked && (!canReadSuppliers || claimsHidden || !state?.platform));
+      return { id: r.id, code: r.code, date: r.date, party: hidePayer ? (r.payer ? uiText('已隐藏') : '') : r.payer, ...(hidePayer && r.payer ? { partyMasked: true } : {}), amount: r.amount, currency: r.currency, ref: r.ref, direction: 'receipt' as const, receipt: r };
     }),
     ...(state?.payments || []).map(p => {
-      const revHit = supplierPaymentCodes ? /^冲回 (\S+)/.exec(p.ref || '') : null;
-      const hidePayee = failClosedAllPayments || failClosedCustomerPayments || Boolean(
-        supplierPaymentIds && (
-          supplierPaymentIds.has(p.id)
-          || (p.reversalOf && supplierPaymentIds.has(p.reversalOf))
-          || (revHit && supplierPaymentCodes?.has(revHit[1]))
-        ),
-      ) || Boolean(customerRefundPaymentIds && (customerRefundPaymentIds.has(p.id) || (p.reversalOf && customerRefundPaymentIds.has(p.reversalOf))));
-      return { id: p.id, code: p.code, date: p.date, party: hidePayee ? uiText('已隐藏') : p.payee, amount: p.amount, currency: p.currency, ref: p.ref, direction: 'payment' as const, payment: p };
+      const revHit = /^冲回 (\S+)/.exec(p.ref || '');
+      const isSupplierLinked = supplierPaymentIds.has(p.id)
+        || Boolean(p.reversalOf && supplierPaymentIds.has(p.reversalOf))
+        || Boolean(revHit && supplierPaymentCodes.has(revHit[1]));
+      const isCustomerRefund = customerRefundPaymentIds.has(p.id)
+        || Boolean(p.reversalOf && customerRefundPaymentIds.has(p.reversalOf));
+      const hidePayee = isSupplierLinked
+        ? (!canReadSuppliers || payablesHidden)
+        : isCustomerRefund
+          ? (!canReadCustomers || claimsHidden)
+          : (payablesHidden || claimsHidden || (!state?.payables && !canReadSuppliers) || (!state?.platform && !canReadCustomers));
+      return { id: p.id, code: p.code, date: p.date, party: hidePayee ? (p.payee ? uiText('已隐藏') : '') : p.payee, ...(hidePayee && p.payee ? { partyMasked: true } : {}), amount: p.amount, currency: p.currency, ref: p.ref, direction: 'payment' as const, payment: p };
     }),
   ].sort((a, b) => b.date.localeCompare(a.date) || a.code.localeCompare(b.code));
 }
@@ -170,6 +191,8 @@ export function factoryReceiptUses(state:MistState|null,receiptId:string){
 export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void }) {
   useInterfaceLanguage();
   const workspace = useMistWorkspace(), { state, loading } = workspace, { route, go } = useNav(), session=useMistSession(),canReconcile=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canReadSuppliers=session.hasPermission('suppliers:read'),canReadCustomers=session.hasPermission('relations:read'),canOpenClaims=session.canAccessView?session.canAccessView(View.Claims):true,accountsVisible=session.hasPermission(MIST_FINANCE_SCOPES.voucher)&&!workspace.workspace?.access?.hidden.some(section=>section.key==='bankAccounts');
+  const claimsHidden = !session.hasPermission('aftersales:read' as never) || Boolean(workspace.workspace?.access?.hidden?.some(section => section.key === 'claims'));
+  const payablesHidden = (!session.hasPermission('vouchers:read') && !session.hasPermission('invoices:read')) || Boolean(workspace.workspace?.access?.hidden?.some(section => section.key === 'payables'));
   const [query, setQuery] = React.useState(''), [direction, setDirection] = React.useState<FinanceRecordFilter>(()=>recordFilter(route.section)), [currency, setCurrency] = React.useState('all');
   const [selected, setSelected] = React.useState(route.id || ''), [drawer, setDrawer] = React.useState(!!route.id), full = useListDetailRoute();
   React.useEffect(() => { setSelected(route.id || ''); setDrawer(!!route.id); }, [route.id]);
@@ -185,11 +208,11 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
       ),
     );
   }, [canReadSuppliers, state?.platform?.claims]);
-  const canShowPartialPayer = (receiptId: string) => canReadCustomers && (canReadSuppliers || (Boolean(state?.platform) && !factoryRecoveryReceiptIds?.has(receiptId)));
-  const rows = financeRecords(state, canReadSuppliers, canReadCustomers), partials = (state?.partialReceipts ?? []).filter(r => (direction === 'all' || direction === 'receipt') && (currency === 'all' || currency === r.currency) && (!query.trim() || `${r.code} ${canShowPartialPayer(r.id) ? r.payer : ''} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase()))), currencies = [...new Set([...rows.map(r => r.currency), ...(state?.partialReceipts ?? []).map(r => r.currency)])].sort();
+  const canShowPartialPayer = (receiptId: string) => canReadCustomers && (canReadSuppliers || (!claimsHidden && Boolean(state?.platform) && !factoryRecoveryReceiptIds?.has(receiptId)));
+  const rows = financeRecords(state, { canReadSuppliers, canReadCustomers, claimsHidden, payablesHidden }), partials = (state?.partialReceipts ?? []).filter(r => (direction === 'all' || direction === 'receipt') && (currency === 'all' || currency === r.currency) && (!query.trim() || `${r.code} ${canShowPartialPayer(r.id) ? r.payer : ''} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase()))), currencies = [...new Set([...rows.map(r => r.currency), ...(state?.partialReceipts ?? []).map(r => r.currency)])].sort();
   const knownAccounts=new Set((state?.bankAccounts||[]).map(a=>a.id));
   const isUnassigned=(r:FinanceRecord)=>!knownAccounts.has((r.receipt||r.payment)?.accountId||'');
-  const shown = rows.filter(r => (direction === 'all' || (direction==='unassigned'?accountsVisible&&isUnassigned(r):r.direction === direction)) && (currency === 'all' || r.currency === currency) && (!query.trim() || `${r.code} ${r.party} ${r.ref} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase())));
+  const shown = rows.filter(r => (direction === 'all' || (direction==='unassigned'?accountsVisible&&isUnassigned(r):r.direction === direction)) && (currency === 'all' || r.currency === currency) && (!query.trim() || `${r.code} ${r.partyMasked ? '' : r.party} ${r.ref} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase())));
   const [page, setPage] = React.useState(1);
   const pageFilterKey = `${session.sessionKey}\0${workspace.workspace?.id ?? ''}\0${direction}\0${currency}\0${query}`;
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
@@ -203,9 +226,9 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     }
   }, [pageFilterKey, page, pages]);
   const [assigning, setAssigning] = React.useState(false), { canWrite } = useBankAccountCommand();
-  const current = rows.find(r => r.id === selected), currentRow = current?.receipt || current?.payment, account = (state?.bankAccounts || []).find(a => a.id === currentRow?.accountId), supplierPayment = (state?.payables?.payments || []).find(p => p.paymentId === current?.id), allocations = (state?.allocations || []).filter(a => a.receiptId === current?.id);
-  const refundCredit=current?.payment?state?.platform?.credits.find(note=>state.platform?.creditApplications.some(row=>row.creditId===note.id&&row.paymentId===current.id)):undefined;
-  const refundClaim=state?.platform?.claims.find(claim=>claim.id===refundCredit?.claimId),factoryUses=current?.receipt?factoryReceiptUses(state,current.id):[];
+  const current = rows.find(r => r.id === selected), currentRow = current?.receipt || current?.payment, account = (state?.bankAccounts || []).find(a => a.id === currentRow?.accountId), supplierPayment = (!payablesHidden && canReadSuppliers) ? (state?.payables?.payments || []).find(p => p.paymentId === current?.id) : undefined, allocations = (state?.allocations || []).filter(a => a.receiptId === current?.id);
+  const refundCredit=(!claimsHidden && canReadCustomers && current?.payment)?state?.platform?.credits.find(note=>state.platform?.creditApplications.some(row=>row.creditId===note.id&&row.paymentId===current.id)):undefined;
+  const refundClaim=(!claimsHidden && refundCredit)?state?.platform?.claims.find(claim=>claim.id===refundCredit.claimId):undefined,factoryUses=(!claimsHidden && canReadSuppliers && current?.receipt)?factoryReceiptUses(state,current.id):[];
   const paymentPurpose=refundCredit?ui`客户退款 · ${refundCredit.code}`:uiText(supplierPayment?'供应商付款':'一般付款');
   const columns: Column<FinanceRecord>[] = [
     { key: 'code', header: '流水 / 对方', width: 'minmax(170px,1.5fr)', render: r => <ObjectCell name={<Mono preserve>{r.code}</Mono>} meta={r.party} /> },

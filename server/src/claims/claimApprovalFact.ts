@@ -186,7 +186,7 @@ export async function readClaimApprovedFact(tx: any, disposition: any, claimCase
   if (companyScope.mode === 'missing_fail_closed') claimRefusal('当前会话未绑定有效公司，无法核验索赔批准事实');
   const companyId = companyScope.companyId;
   await tx.$queryRawUnsafe('SELECT id FROM "ApprovalRequest" WHERE "actionType" = $1 AND "targetType" = $2 AND "targetId" = $3 FOR UPDATE', CLAIM_APPROVAL_ACTION, CLAIM_APPROVAL_TARGET, disposition.id);
-  const rows = await tx.approvalRequest.findMany({ where: { actionType: CLAIM_APPROVAL_ACTION, targetType: CLAIM_APPROVAL_TARGET, targetId: disposition.id } });
+  const rows = await tx.approvalRequest.findMany({ where: { actionType: CLAIM_APPROVAL_ACTION, targetType: CLAIM_APPROVAL_TARGET, targetId: disposition.id }, orderBy: { createdAt: 'desc' }, take: 200 });
   const matching = rows.filter((row: any) => {
     if (row.status !== 'approved') return false;
     try { assertClaimSnapshot(row, disposition, claimCase); return true; } catch (error) { if (error instanceof ClaimTransactionError) return false; throw error; }

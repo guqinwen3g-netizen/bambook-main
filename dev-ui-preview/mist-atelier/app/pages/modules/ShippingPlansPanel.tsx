@@ -440,6 +440,9 @@ export function ShippingPlansPanel({
   React.useEffect(() => {
     if (!canReadCustomers && customerFilter !== 'all') setCustomerFilter('all');
   }, [canReadCustomers, customerFilter]);
+  React.useEffect(() => {
+    if (!canReadSuppliers && factoryFilter !== 'all') setFactoryFilter('all');
+  }, [canReadSuppliers, factoryFilter]);
 
   React.useEffect(() => {
     setSelectedLineIds([]);
@@ -1263,10 +1266,10 @@ function ShippingPlanEditorDialog({
   React.useEffect(() => {
     const prev = prevCanReadCustomersRef.current;
     prevCanReadCustomersRef.current = canReadCustomers;
-    if (!canReadCustomers) {
+    if (prev && !canReadCustomers) {
       if (consignee !== '') setConsignee('');
       if (consigneeTouched) setConsigneeTouched(false);
-    } else if (!prev && !consigneeTouched) {
+    } else if (!prev && canReadCustomers && !consigneeTouched) {
       setConsignee(initialConsignee);
     }
   }, [canReadCustomers, consigneeTouched, consignee, initialConsignee]);

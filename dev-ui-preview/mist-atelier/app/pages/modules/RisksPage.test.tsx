@@ -243,7 +243,10 @@ describe('风险管理与合规', () => {
     state.orders[0].owner = '顾言'; state.orders[0].ownerId = 'demo-sales'; await mount(mine.id);
     expect(button('接手', detail(mine.id))).toBeUndefined();
     const cert = state.platform!.risks.find(r => r.source?.kind === 'supplier')!; await act(async () => root!.unmount()); host.remove(); await mount(cert.id);
-    expect(detail(cert.id).textContent).toContain(cert.title);expect(button('接手',detail(cert.id))).toBeUndefined();
+    // 无 suppliers:read 时供应商名称已隐藏，只读预警正文仍可见且不能接手
+    expect(detail(cert.id).textContent).toContain('BSCI 社会责任审核 已过期');
+    expect(detail(cert.id).textContent).not.toContain('江南成衣');
+    expect(button('接手',detail(cert.id))).toBeUndefined();
   });
   it('无处理权限时保留只读事实，隐藏写操作和权限教学', async () => {
     bridge.perms = ['risk:read']; const r = risk('Open'); await mount(r.id);

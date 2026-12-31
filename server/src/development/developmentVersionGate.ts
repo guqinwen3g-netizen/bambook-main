@@ -70,7 +70,7 @@ function trimNonEmpty(value: unknown): string {
 }
 function matchesAuditActor(row: any, expectedActorId: unknown): boolean {
   const expected = trimNonEmpty(expectedActorId);
-  if (!expected) return false;
+  if (!expected || expected === SYSTEM_AUDIT_ACTOR) return false;
   const rowActor = trimNonEmpty(row?.actorId);
   if (rowActor === expected) return true;
   return rowActor === SYSTEM_AUDIT_ACTOR && trimNonEmpty(row?.detail?.unknownActorClaim) === expected;

@@ -436,6 +436,8 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
           status: 'pending',
         },
         select: { id: true, payload: true },
+        orderBy: { createdAt: 'desc' },
+        take: 200,
       });
       const ids = (pendings ?? [])
         .filter((p: any) => p?.payload && (p.payload as any).reason === 'qty_change_below_moq')

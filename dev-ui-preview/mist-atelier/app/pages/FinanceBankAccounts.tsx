@@ -756,12 +756,37 @@ export function FxPeriodRatesCard() {
 
 const cny = (v: number) => Number.isFinite(v) ? (v < 0 ? '−' : '') + '¥' + Math.abs(v).toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 const gain = (v: number) => !Number.isFinite(v) ? <span className="mist-num">—</span> : <span className="mist-num" style={{ color: v > 0 ? 'var(--mist-ok-ink)' : v < 0 ? 'var(--mist-bad)' : undefined }}>{v > 0 ? `${uiText('收益')} ` : v < 0 ? `${uiText('损失')} ` : ''}{cny(Math.abs(v))}</span>;
-function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目', scopeKey = '', filterKey = '' }: { lines: FxRevalLine[]; label: string; emptyTitle?: string; scopeKey?: string; filterKey?: string }) {
+export type RevalLineVisibility = {
+  canReadCustomers?: boolean;
+  canReadSuppliers?: boolean;
+  claimsHidden?: boolean;
+  payablesHidden?: boolean;
+};
+export function maskRevalLineRef(
+  line: Pick<FxRevalLine, 'kind' | 'ref'>,
+  vis: RevalLineVisibility = {},
+): string {
+  const canReadCustomers = vis.canReadCustomers !== false;
+  const canReadSuppliers = vis.canReadSuppliers !== false;
+  const claimsHidden = vis.claimsHidden === true;
+  const payablesHidden = vis.payablesHidden === true;
+  const shouldMask = line.kind === 'receivable'
+    ? !canReadCustomers
+    : (line.kind === 'payable' || line.kind === 'supplierUnapplied')
+      ? (!canReadSuppliers || payablesHidden)
+      : line.kind === 'unapplied'
+        ? (!canReadCustomers || !canReadSuppliers || claimsHidden)
+        : false;
+  if (!shouldMask || !line.ref) return line.ref;
+  const sepIdx = line.ref.indexOf(' · ');
+  return sepIdx >= 0 ? `${line.ref.slice(0, sepIdx)} · ${uiText('已隐藏')}` : uiText('已隐藏');
+}
+function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目', scopeKey = '', filterKey = '', visibility }: { lines: FxRevalLine[]; label: string; emptyTitle?: string; scopeKey?: string; filterKey?: string; visibility?: RevalLineVisibility }) {
   const { page, pages, setPage, start, end } = useTablePagination(lines.length, JSON.stringify([scopeKey, filterKey]));
   const pagedLines = lines.slice(start, end);
   return <div data-report-results><DataTable ariaLabel={uiText(label)} rows={pagedLines} rowKey={l => l.kind + l.refId} minWidth={1088} columns={[
     { key: 'kind', header: '项目', width: '110px', render: l => uiText(FX_REVAL_KIND_LABEL[l.kind]) },
-    { key: 'ref', header: '对象', width: 'minmax(160px,2fr)', preserveCell: true, render: l => l.ref },
+    { key: 'ref', header: '对象', width: 'minmax(160px,2fr)', preserveCell: true, render: l => maskRevalLineRef(l, visibility) },
     { key: 'amount', header: '外币余额', width: '130px', align: 'right', render: l => <span className="mist-num">{l.currency} {Number.isFinite(l.amount) ? l.amount.toLocaleString('en-US', { minimumFractionDigits: 2 }) : '—'}</span> },
     { key: 'rate', header: '记账 → 月末', width: '150px', align: 'right', render: l => <span className="mist-num" title={uiText(l.kind === 'settlement' ? '结汇按记账汇率转出，与实际成交汇率之差为已实现损益' : '月初汇率入账，按月末汇率重估')}>{l.bookRate} → {l.closingRate}{uiText(l.kind === 'settlement' ? '（成交）' : '')}</span> },
     { key: 'book', header: '账面人民币', width: '130px', align: 'right', render: l => <span className="mist-num">{cny(l.bookCny)}</span> },
@@ -805,6 +830,12 @@ export function FxRevaluationCard() {
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
   const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
   const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher) && !isRowScoped, busy = loading || saving || !!pending || !!pendingCreate;
+  const revalVisibility: RevalLineVisibility = {
+    canReadCustomers: session.hasPermission('relations:read'),
+    canReadSuppliers: session.hasPermission('suppliers:read'),
+    claimsHidden: !session.hasPermission('aftersales:read' as never) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'claims')),
+    payablesHidden: (!session.hasPermission('vouchers:read') && !session.hasPermission('invoices:read')) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables')),
+  };
   const today = platformBusinessDate(businessNow()), curMonth = today.slice(0, 7), last = fxPrevMonth(curMonth);
   const [month, setMonth] = React.useState(last);
   const manualMonth = React.useRef(false);
@@ -846,7 +877,7 @@ export function FxRevaluationCard() {
       {previewError && <Banner variant="notice" tone="bad" title={uiText("数据待核对")}>{uiText(previewError)}</Banner>}
       {blockerText && <Banner variant="notice" tone="warn" title={uiText("暂不能登记")}>{blockerText}</Banner>}
       {view && view.currencies.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 16 }}>{view.currencies.map(c => <span key={c.currency} className="mist-col" style={{ gap: 2 }}><b>{c.currency} · {c.bookRate} → {c.closingRate || uiText('缺月末汇率')}</b><small className="mist-muted">{uiText("未实现 ")}{cny(c.unrealized)}{uiText(" · 结汇 ")}{cny(c.realized)}{uiText(" · 合计 ")}{cny(c.total)}</small></span>)}</div>}
-      {view && <RevalLinesTable lines={view.lines} label={ui`${month} 期末调汇预览`} scopeKey={scopeKey} filterKey={month} emptyTitle={view.blockers.some(b => b.includes('缺少汇率')) ? '缺少汇率，暂无法试算外币项目' : '没有外币项目'} />}
+      {view && <RevalLinesTable lines={view.lines} label={ui`${month} 期末调汇预览`} scopeKey={scopeKey} filterKey={month} visibility={revalVisibility} emptyTitle={view.blockers.some(b => b.includes('缺少汇率')) ? '缺少汇率，暂无法试算外币项目' : '没有外币项目'} />}
       <span className="mist-note">{uiText("余额按月末截止：银行按流水日期，应收按开票日期、核销按到账日期计入；外币应付按发票日期、付款按付款日计入，合同预付款不重估。须按月连续登记。")}</span>
     </div>
     <DataTable ariaLabel={uiText("已登记期末调汇")} rows={history.slice(historyPagination.start, historyPagination.end)} rowKey={r => r.id} loading={loading} onRowClick={r => setDetail(r)} columns={[
@@ -857,7 +888,7 @@ export function FxRevaluationCard() {
       { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={e => { e.stopPropagation(); setSpec(voidSpec(r, { current: revLock.captureRevision() })); }}>{uiText("作废此条")}</Button> : null },
     ]} empty={<EmptyState title={uiText("还没有登记期末调汇")} compact />} footer={historyPagination.pages > 1 ? <Pagination page={historyPagination.page} pages={historyPagination.pages} onChange={historyPagination.setPage} /> : undefined} />
     {detail && <Dialog open onClose={() => setDetail(null)} width={1180} title={ui`${detail.code} · ${detail.month} 期末调汇明细`} preserveTitle description={ui`截至 ${detail.monthEnd}；登记时冻结，之后的流水变动不影响本记录。合计 ${cny(detail.total)}。`} preserveDescription>
-      <RevalLinesTable lines={detail.lines} label={uiText("期末调汇明细")} scopeKey={scopeKey} filterKey={detail.id} />
+      <RevalLinesTable lines={detail.lines} label={uiText("期末调汇明细")} scopeKey={scopeKey} filterKey={detail.id} visibility={revalVisibility} />
     </Dialog>}
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
   </Card>;

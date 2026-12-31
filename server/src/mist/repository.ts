@@ -1752,7 +1752,10 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     const iid = typeof p.invoiceId === 'string' ? p.invoiceId : '';
     const inv = iid ? (state.invoices || []).find(v => v.id === iid) : undefined;
     const keys: string[][] = [['k:periodCloses'], ['k:fxRevaluations'], ...(iid ? [['k:invoices', 'i:' + iid]] : [])];
-    if (inv?.orderId) keys.push(['k:orders', 'i:' + inv.orderId]);
+    if (inv?.orderId) {
+      keys.push(['k:orders', 'i:' + inv.orderId]);
+      for (const asg of state.orderFunding?.assignments || []) if (asg.orderId === inv.orderId) keys.push(['k:orderFunding', 'k:assignments', 'i:' + asg.id]);
+    }
     if (iid) {
       for (const a of state.allocations || []) if (a.invoiceId === iid) keys.push(['k:allocations', 'i:' + a.id]);
       for (const app of state.platform?.creditApplications || []) if (app.invoiceId === iid) keys.push(['k:platform', 'k:creditApplications', 'i:' + app.id]);
@@ -1760,6 +1763,7 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
         const srcInv = cr.sourceInvoiceId || (state.platform?.claims || []).find(c => c.id === cr.claimId)?.invoiceId;
         if (srcInv === iid) keys.push(['k:platform', 'k:credits', 'i:' + cr.id]);
       }
+      for (const c of state.platform?.claims || []) if (c.invoiceId === iid) keys.push(['k:platform', 'k:claims', 'i:' + c.id]);
       for (const f of state.crm?.followUps || []) if (f.link?.kind === 'invoice' && f.link.id === iid) keys.push(['k:crm', 'k:followUps', 'i:' + f.id]);
     }
     return keys;
@@ -1770,6 +1774,11 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     if (!claim) return [];
     const disp = (claim.dispositions || []).find(d => d.id === dispId);
     const keys: string[][] = [['k:platform', 'k:claims', 'i:' + claim.id]];
+    for (const other of state.platform?.claims || []) {
+      if (other.id !== claim.id && ((claim.orderId && other.orderId === claim.orderId) || (claim.invoiceId && other.invoiceId === claim.invoiceId))) {
+        keys.push(['k:platform', 'k:claims', 'i:' + other.id]);
+      }
+    }
     if (claim.orderId) keys.push(['k:orders', 'i:' + claim.orderId]);
     if (claim.invoiceId) {
       keys.push(['k:invoices', 'i:' + claim.invoiceId]);
@@ -1779,7 +1788,7 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
       }
     }
     if (command.type === 'platform.claim.execute') {
-      keys.push(['k:fulfillment', 'k:warehouses'], ['k:fulfillment', 'k:returnReceipts']);
+      keys.push(['k:fulfillment', 'k:warehouses'], ['k:fulfillment', 'k:returnReceipts'], ['k:platform', 'k:credits']);
       if (claim.orderId) {
         for (const sh of state.fulfillment?.shipments || []) {
           if (sh.lines.some(l => l.orderId === claim.orderId)) keys.push(['k:fulfillment', 'k:shipments', 'i:' + sh.id]);
@@ -2230,6 +2239,11 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     if (branch) {
       if (branch.orderId) keys.push(['k:orders', 'i:' + branch.orderId]);
       if (branch.lineId) keys.push(['k:orderLines', 'i:' + branch.lineId]);
+      for (const t of state.fulfillment?.qcTasks || []) {
+        if (t.kind === 'production' && t.source.kind === 'orderLine' && t.source.productionId === branch.id) {
+          keys.push(['k:fulfillment', 'k:qcTasks', 'i:' + t.id]);
+        }
+      }
       if (branch.sourcePurchaseId) {
         keys.push(['k:fulfillment', 'k:purchases', 'i:' + branch.sourcePurchaseId]);
         for (const r of state.fulfillment?.receipts || []) if (r.purchaseId === branch.sourcePurchaseId) keys.push(['k:fulfillment', 'k:receipts', 'i:' + r.id]);
@@ -5324,7 +5338,7 @@ export function shipmentReadKeys(state:MistState,command:MistCommand|undefined):
   if(!command||typeof command.type!=='string'||!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))return[];
   if(command.type==='fulfillment.shipments.sourceTerms'){
     const oid=typeof command.payload.orderId==='string'&&command.payload.orderId?command.payload.orderId:'';
-    return oid?[['k:orders','i:'+oid],['k:fulfillment','k:shippingTerms','i:'+oid]]:[['k:orders'],['k:fulfillment','k:shippingTerms']];
+    return oid?[['k:orders','i:'+oid],['k:fulfillment','k:shippingTerms','i:'+oid],['k:fulfillment','k:shipments']]:[['k:orders'],['k:fulfillment','k:shippingTerms'],['k:fulfillment','k:shipments']];
   }
   if(command.type==='fulfillment.procurement.sendWarehouse'){
     const pid=typeof command.payload.id==='string'&&command.payload.id?command.payload.id:'';
@@ -7509,16 +7523,70 @@ export class MistRepository {
       if (hasOwnPendingProposals) {
         await this.prepareTaskProposalAccess(db, row, actor);
       }
+      const canReadRelBrief = hasScope(actor, 'relations:read');
+      const canReadSupBrief = hasScope(actor, 'suppliers:read');
+      const visibleCustomerNamesBrief = canReadRelBrief && !canReadSupBrief
+        ? new Set([
+            ...(row.state.customers ?? []).map(c => c?.name),
+            ...(row.state.market?.relations ?? [])
+              .filter(r => r && (Boolean(r.customerId) || r.category === 'Customer'))
+              .flatMap(r => [r.name, ...(Array.isArray(r.aliases) ? r.aliases : [])]),
+          ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(Boolean))
+        : null;
+      const supplierRawNamesBrief = !canReadSupBrief
+        ? [
+            ...(row.state.market?.suppliers ?? []).map(s => s?.name),
+            ...(row.state.market?.relations ?? [])
+              .filter(r => r && (Boolean(r.supplierId) || r.category === 'Supplier'))
+              .flatMap(r => [r.name, ...(Array.isArray(r.aliases) ? r.aliases : [])]),
+            ...(row.state.fulfillment?.purchases ?? []).map(po => po?.supplier),
+            ...(row.state.productions ?? []).map(p => p?.factory),
+            ...(row.state.fulfillment?.qcTasks ?? []).map(t => t?.factory),
+            ...(row.state.versions ?? []).flatMap(v => [v?.factory, ...(Array.isArray(v?.stages) ? v.stages.map(st => st?.factory) : [])]),
+            ...(row.state.devs ?? []).map(d => d?.factory),
+            ...(row.state.platform?.claims ?? []).flatMap(c => [
+              ...(c?.coordination?.notices ?? []).flatMap(n => [n?.supplierName, n?.factoryChannel]),
+              ...(c?.coordination?.recoveries ?? []).map(r => r?.supplierName),
+            ]),
+            ...(row.state.platform?.claimGoods ?? []).flatMap(g => [
+              ...(g?.repairDispatches ?? []).map(d => d?.supplierName),
+              ...(g?.repairs ?? []).map(r => r?.supplierName),
+            ]),
+            ...((row.state.platform as { claimWarehouses?: Array<{ custodian?: string; name?: string }> } | undefined)?.claimWarehouses ?? [])
+              .filter(w => w?.custodian === 'supplier')
+              .map(w => w?.name),
+            ...(row.state.payables?.bills ?? []).map(b => (b as { supplierName?: string; supplier?: string })?.supplierName ?? (b as { supplier?: string })?.supplier),
+            ...(row.state.payables?.payments ?? []).map(p => (p as { supplierName?: string; supplier?: string })?.supplierName ?? (p as { supplier?: string })?.supplier),
+            ...(row.state.payables?.requests ?? []).map(r => (r as { supplierName?: string; supplier?: string })?.supplierName ?? (r as { supplier?: string })?.supplier),
+          ]
+            .map(v => (typeof v === 'string' ? v.trim() : ''))
+            .filter(v => v.length >= 2 && (!visibleCustomerNamesBrief || !visibleCustomerNamesBrief.has(v)))
+        : [];
+      const extraHiddenNames = [
+        ...new Set([
+          ...(!canReadRelBrief ? [
+            ...(row.state.customers ?? []).map(c => c?.name),
+            ...(row.state.market?.relations ?? [])
+              .filter(r => r && (Boolean(r.customerId) || r.category === 'Customer'))
+              .flatMap(r => [r.name, ...(Array.isArray(r.aliases) ? r.aliases : [])]),
+            ...(row.state.orders ?? []).map(o => o?.customer),
+            ...(row.state.invoices ?? []).map(inv => inv?.customer),
+            ...(row.state.fulfillment?.shipments ?? []).map(sh => sh?.customer),
+            ...(row.state.receipts ?? []).map(rc => rc?.payer),
+          ] : []),
+          ...supplierRawNamesBrief,
+        ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 2)),
+      ];
       const workspace = this.aiReadView(row, actor, {
         includeAgentReadContext: false,
         includePendingProposals: hasOwnPendingProposals,
       });
       const scope = scopeOf(row);
       const stored = await readStoredDailyBrief(db, row.id, actor.userId, today, locale);
-      return { workspace, actor, scope, today, stored: stored.record };
+      return { workspace, actor, scope, today, stored: stored.record, extraHiddenNames };
     });
 
-    const { workspace, actor, scope, today, stored } = snapshot;
+    const { workspace, actor, scope, today, stored, extraHiddenNames } = snapshot;
     const scopeHash = computeDailyBriefScopeHash(actor, locale, scope);
     const suggestionsEnabled = workspace.state.settings?.notifications?.suggestions !== false;
     const canAi = hasScope(actor, 'ai:chat');
@@ -7534,7 +7602,7 @@ export class MistRepository {
     );
     const onCooldown = cooldownEnd > now;
 
-    const facts = buildDailyBriefFacts(workspace, actor, today, locale);
+    const facts = buildDailyBriefFacts(workspace, actor, today, locale, { extraHiddenNames });
     const factsHash = computeDailyBriefFactsHash(facts);
     const storedScopeMatch = Boolean(stored && stored.scopeHash === scopeHash && stored.brief.source === 'ai');
     const factsFresh = Boolean(storedScopeMatch && stored?.factsHash && stored.factsHash === factsHash);

@@ -224,11 +224,14 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
     (dev: NonNullable<typeof state>['devs'][number] | undefined) => {
       if (!dev) return false;
       if (!dev.customerId) return true;
-      if (!activeCustomerSet.has(dev.customerId)) return false;
+      const customerActive = canReadCustomers
+        ? activeCustomerSet.has(dev.customerId)
+        : !Boolean(state?.market?.relations?.some(rel => rel.customerId === dev.customerId && rel.status === 'archived'));
+      if (!customerActive) return false;
       if (!collabScope) return true;
       return collabScope.customerIds.has(dev.customerId) || collabScope.devIds.has(dev.id);
     },
-    [activeCustomerSet, collabScope],
+    [canReadCustomers, activeCustomerSet, state, collabScope],
   );
   const quotes = convertibleQuotations(state, type).filter(quote => (!customerId || quote.customerId === customerId) && (canManageCustomer(quote.customerId) || (!!state && !isQuotationWriteOutOfScope(quote, state as MistState, access, userId))));
   const versions = (state?.versions || []).filter(version => !version.archivedAt && version.confirmations.at(-1)?.result === 'approved').map(version => ({ version, dev: state!.devs.find(dev => dev.id === version.devId) })).filter(row => row.dev && (developmentDomain(row.dev.values) === 'fabric' ? 'fabric' : 'garment') === type && (!customerId || row.dev.customerId === customerId) && isDevWritable(row.dev));
@@ -255,9 +258,9 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const chosen = lineIds.filter(id => selectable.some(line => line.id === id));
   const blockReason = allBlocked ? `${quotationConversionBlockerText(blockers[0])}${blockers.length > 1 ? `，另有 ${blockers.length - 1} 个条目同样未认可` : ''}，不能转订单` : '';
   const customerName = (id: string) => {
+    if (!canReadCustomers) return id ? uiText('已隐藏') : uiText('客户不可用');
     const found = state?.customers.find(row => row.id === id);
-    if (!found) return '客户不可用';
-    return canReadCustomers ? found.name : uiText('已隐藏');
+    return found ? found.name : uiText('客户不可用');
   };
   const match = (text: string) => !q || text.toLowerCase().includes(q.toLowerCase());
   const options: Array<{ kind: Kind; title: string; detail: string; count?: number }> = [

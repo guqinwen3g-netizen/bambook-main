@@ -82,7 +82,7 @@ export async function assertFabricBatchEvidence(db: any, batch: any, requireAsse
     };
     const trimStr = (v: unknown): string => (typeof v === 'string' ? v.trim() : '');
     const isValidEventAudit = (row: any, mode: 'direct' | 'system'): boolean => {
-      if (!expectedActor) return false;
+      if (!expectedActor || expectedActor === SYSTEM_AUDIT_ACTOR) return false;
       const actorOk = mode === 'direct'
         ? (row?.actorId === undefined || trimStr(row.actorId) === expectedActor)
         : ((row?.actorId === undefined || trimStr(row.actorId) === SYSTEM_AUDIT_ACTOR) && trimStr(row?.detail?.unknownActorClaim) === expectedActor);
@@ -118,7 +118,7 @@ export async function assertFabricCurrentWrite(tx: any, caseId: string, actorId:
   if (!trustedActor?.userId || trustedActor.userId !== actorId) return rejected('FORBIDDEN', '请使用当前登录身份处理样品');
   const rawCtxCompanyId = currentCompanyId();
   const rawActorCompanyId = trustedActor.companyId;
-  if ((typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim()) || (typeof rawActorCompanyId === 'string' && !rawActorCompanyId.trim())) {
+  if (rawCtxCompanyId === null || rawActorCompanyId === null || (typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim()) || (typeof rawActorCompanyId === 'string' && !rawActorCompanyId.trim())) {
     return rejected('FORBIDDEN', '无效公司上下文不能处理开发样品');
   }
   const normOpt = (v: unknown): string | null | undefined => v === undefined ? undefined : (typeof v === 'string' && v.trim() ? v.trim() : null);
@@ -231,7 +231,7 @@ export async function assertFabricSealEligible(db: any, seal: any) {
       const auditId = typeof event.auditId === 'string' && event.auditId.trim() ? event.auditId.trim() : '';
       const baseWhere = { id: auditId, action: 'seal_sample_confirm', targetType: 'SealSample', targetId: seal.id };
       const isValidSealAudit = (row: any, mode: 'direct' | 'system'): boolean => {
-        if (!row || !expectedActor) return false;
+        if (!row || !expectedActor || expectedActor === SYSTEM_AUDIT_ACTOR) return false;
         const rowActor = typeof row.actorId === 'string' ? row.actorId.trim() : '';
         if (mode === 'direct') {
           if (expectedActor === SYSTEM_AUDIT_ACTOR) return false;
