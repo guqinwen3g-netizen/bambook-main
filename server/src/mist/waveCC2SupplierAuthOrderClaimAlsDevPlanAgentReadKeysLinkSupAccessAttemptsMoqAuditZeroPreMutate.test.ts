@@ -281,13 +281,15 @@ describe('Wave CC2 — Supplier/Order/Claim ALS isolation, Dev close-plan & agen
     expect(String((sampleStrRes.data as any).materialPlan)).not.toContain('sup-1');
     expect(String((sampleStrRes.data as any).materialPlan)).toContain('已隐藏');
 
-    const riskQuery = agentQuery(state, restricted, { type: 'risk' });
-    expect(riskQuery.results.map(r => r.id)).toEqual(['rk-cust']);
+    const riskQueryNoRel = agentQuery(state, restricted, { type: 'risk' });
+    expect(riskQueryNoRel.results.map(r => r.id)).toEqual([]);
 
     const briefNoRel = buildDailyBriefFacts({ id: 'ws-1', state, revision: 1, access: { role: 'member', canManageMembers: false, canManageCompany: false, hidden: [] } } as any, restricted, '2026-12-31', 'zh-CN');
     expect(briefNoRel.facts.find(f => f.category === 'risks')).toBeUndefined();
 
     const withRelationsNoSup = actorWith(['products:read', 'risk:read', 'relations:read']);
+    const riskQuery = agentQuery(state, withRelationsNoSup, { type: 'risk' });
+    expect(riskQuery.results.map(r => r.id)).toEqual(['rk-cust']);
     const brief = buildDailyBriefFacts({ id: 'ws-1', state, revision: 1, access: { role: 'member', canManageMembers: false, canManageCompany: false, hidden: [] } } as any, withRelationsNoSup, '2026-12-31', 'zh-CN');
     const riskFact = brief.facts.find(f => f.category === 'risks');
     expect(riskFact?.title).toContain('1 项风险');

@@ -930,7 +930,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const approveReason = decideReason || customerBlockedReason;
   const canOpenView = (v: View) => session.canAccessView ? session.canAccessView(v) : true;
   const canOpenEmails = canOpenView(View.Emails), canOpenOrders = canOpenView(View.Orders), canOpenProducts = canOpenView(View.Products), canOpenDevelopment = canOpenView(View.Development), canOpenSettings = canOpenView(View.Settings);
-  const docBase = writeReason || quotationDocumentBlocker({ issuer: state.settings.companyProfile, customerFound: state.customers.some(c => c.id === q.customerId), lineCount: q.lines.length }) || false;
+  const docBase = writeReason || quotationDocumentBlocker({ issuer: state.settings.companyProfile, customerFound: canReadCustomers ? state.customers.some(c => c.id === q.customerId) : Boolean(q.customerId && !customerArchived), lineCount: q.lines.length }) || false;
   /** 缺公司抬头时给出维护入口：所有者直达设置，成员说明由所有者维护；不改变生成门禁。 */
   const missingIssuer = !state.settings.companyProfile?.legalName;
   const formalDocReason = docBase || quotationFormalDocumentBlocker(q, needsApproval) || false;

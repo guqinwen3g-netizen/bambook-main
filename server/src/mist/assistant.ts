@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadTarget, calendarVisibleTo, collectPureSupplierRelationIds, isPureSupplierRisk, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadTarget, calendarVisibleTo, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
@@ -2003,11 +2003,17 @@ function collectScopedPendingReviews(state: MistState, actor: TokenPayload): Sco
 function buildSummary(state: MistWorkspaceEnvelope['state'], actor: TokenPayload): Record<string, number> {
   const summary: Record<string, number> = {};
   const canReadSuppliers = hasScope(actor, 'suppliers:read');
+  const canReadCustomers = hasScope(actor, 'relations:read');
   const pureSupRelIds = canReadSuppliers ? null : collectPureSupplierRelationIds(state);
+  const pureCustRelIds = canReadCustomers ? null : collectPureCustomerRelationIds(state);
   if (hasScope(actor, 'orders:read') && Array.isArray(state?.orders)) summary.orders = state.orders.length;
   if (hasScope(actor, 'invoices:read') && Array.isArray(state?.invoices)) summary.invoices = state.invoices.length;
   if (hasScope(actor, 'risk:read') && Array.isArray(state?.platform?.risks)) {
-    summary.unresolvedRisks = state.platform!.risks.filter(r => r.state !== 'Resolved' && (canReadSuppliers || !isPureSupplierRisk(r, pureSupRelIds))).length;
+    summary.unresolvedRisks = state.platform!.risks.filter(
+      r => r.state !== 'Resolved'
+        && (canReadSuppliers || !isPureSupplierRisk(r, pureSupRelIds))
+        && (canReadCustomers || !isPureCustomerRisk(r, pureCustRelIds)),
+    ).length;
   }
   if (hasScope(actor, 'quotations:read') && Array.isArray(state?.market?.quotations) && state.market!.quotations.length > 0) summary.quotations = state.market!.quotations.length;
   if (hasScope(actor, 'production:read') && Array.isArray(state?.productions)) {
@@ -2154,7 +2160,9 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     return tail && tail.length >= 3 ? tail : undefined;
   };
   const canViewProfit = hasScope(actor, 'sensitive:profit');
+  const canReadRiskCustomers = hasScope(actor, 'relations:read');
   const pureSupplierRiskRelationIds = canReadSuppliers ? null : collectPureSupplierRelationIds(state);
+  const pureCustomerRiskRelationIds = canReadRiskCustomers ? null : collectPureCustomerRelationIds(state);
   const buildOrderFact = (r: MistWorkspaceEnvelope['state']['orders'][number]): Fact => {
     const contract = (r as any).governance?.contract;
     const internalSupply = contract?.internalSupply
@@ -2792,7 +2800,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         }
         case 'risks': {
           const r = (state.platform?.risks ?? []).find(item => item.id === entityId);
-          if (!r || (!canReadSuppliers && isPureSupplierRisk(r, pureSupplierRiskRelationIds))) return undefined;
+          if (!r || (!canReadSuppliers && isPureSupplierRisk(r, pureSupplierRiskRelationIds)) || (!canReadRiskCustomers && isPureCustomerRisk(r, pureCustomerRiskRelationIds))) return undefined;
           return buildRiskFact(r);
         }
         case 'claims': {
@@ -3138,7 +3146,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     }
     if (want('risks') && hasScope(actor, 'risk:read')) {
       for (const r of state.platform?.risks ?? []) {
-        if (!canReadSuppliers && isPureSupplierRisk(r, pureSupplierRiskRelationIds)) continue;
+        if ((!canReadSuppliers && isPureSupplierRisk(r, pureSupplierRiskRelationIds)) || (!canReadRiskCustomers && isPureCustomerRisk(r, pureCustomerRiskRelationIds))) continue;
         entries.push({
           id: 'risks:' + r.id,
           view: 'risks',

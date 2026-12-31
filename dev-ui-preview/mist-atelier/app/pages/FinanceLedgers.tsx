@@ -14,6 +14,7 @@ import { downloadModuleXlsx } from './modules/ModuleWorkbench';
 import { useTablePagination } from './modules/pageKit';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
 import { exactSignedMinor } from './FinanceWorkspace';
+import { maskRevalLineRef } from './FinanceBankAccounts';
 import { fmt } from '../data';
 
 export function supplierStatementFilename(supplierName: string | undefined, currency: string, from: string, to: string, businessDate: string): string {
@@ -119,9 +120,13 @@ function VoucherPreviewSection({ lines, error, taxMaskedBlocked = false, month, 
 export function FinanceLedgers() {
   const { state, workspace } = useMistWorkspace(), session = useMistSession(), { route } = useNav();
   const canReadSuppliers = session.hasPermission('suppliers:read' as never);
+  const canReadCustomers = session.hasPermission('relations:read' as never);
+  const claimsHidden = !session.hasPermission('aftersales:read' as never) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'claims'));
+  const payablesHidden = Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables'));
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
-  const today = platformBusinessDate(businessNow()), [tab, setTab] = React.useState<Tab>(() => route.id === 'vouchers' ? 'vouchers' : 'outlook');
-  React.useEffect(() => { if (route.id === 'vouchers') setTab('vouchers'); }, [route.id]);
+  const today = platformBusinessDate(businessNow()), [tab, setTab] = React.useState<Tab>(() => (route.id === 'vouchers' || payablesHidden) ? 'vouchers' : 'outlook');
+  const activeTab: Tab = payablesHidden ? 'vouchers' : tab;
+  React.useEffect(() => { if (route.id === 'vouchers' || (payablesHidden && tab !== 'vouchers')) setTab('vouchers'); }, [route.id, payablesHidden, tab]);
   const supplierMap = new Map<string, string>();
   for (const b of state?.payables?.bills || []) {
     if (b.supplierId) supplierMap.set(b.supplierId, b.supplier || supplierMap.get(b.supplierId) || '');
@@ -151,32 +156,29 @@ export function FinanceLedgers() {
   const invalidDateRange = Boolean(from && to && from > to);
   const effectiveSupplierId = prevScopeRef.current === scopeKey ? supplierId : '';
   const outlookView = React.useMemo<{ rows: ReturnType<typeof paymentOutlook>; error: string }>(() => {
-    if (!state || tab !== 'outlook') return { rows: [], error: '' };
+    if (!state || payablesHidden || tab !== 'outlook') return { rows: [], error: '' };
     try {
       return { rows: paymentOutlook(state, today), error: '' };
     } catch (err) {
       return { rows: [], error: err instanceof Error ? err.message : '付款计划数据暂不可汇总，请检查应付单据' };
     }
-  }, [state, tab, today]);
+  }, [state, payablesHidden, tab, today]);
   const agingView = React.useMemo<{ rows: ReturnType<typeof payablesAging>; error: string }>(() => {
-    if (!state || tab !== 'aging') return { rows: [], error: '' };
+    if (!state || payablesHidden || tab !== 'aging') return { rows: [], error: '' };
     try {
       return { rows: payablesAging(state, today), error: '' };
     } catch (err) {
       return { rows: [], error: err instanceof Error ? err.message : '应付账龄数据暂不可汇总，请检查应付单据' };
     }
-  }, [state, tab, today]);
+  }, [state, payablesHidden, tab, today]);
   const statementView = React.useMemo<{ sections: ReturnType<typeof supplierStatement>; error: string }>(() => {
-    if (!state || tab !== 'statement' || !effectiveSupplierId || invalidDateRange) return { sections: [], error: '' };
+    if (!state || payablesHidden || tab !== 'statement' || !effectiveSupplierId || invalidDateRange) return { sections: [], error: '' };
     try {
       return { sections: supplierStatement(state, effectiveSupplierId, from, to), error: '' };
     } catch (err) {
       return { sections: [], error: err instanceof Error ? err.message : '供应商对账单暂不可生成，请检查往来单据' };
     }
-  }, [state, tab, effectiveSupplierId, invalidDateRange, from, to]);
-  const canReadCustomers = session.hasPermission('relations:read' as never);
-  const claimsHidden = !session.hasPermission('aftersales:read' as never) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'claims'));
-  const payablesHidden = Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables'));
+  }, [state, payablesHidden, tab, effectiveSupplierId, invalidDateRange, from, to]);
   const voucherPreview = React.useMemo<{ lines: ReturnType<typeof monthlyVouchers>; error: string }>(() => {
     if (!state || tab !== 'vouchers') return { lines: [], error: '' };
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return { lines: [], error: '请选择有效月份（YYYY-MM）' };
@@ -265,6 +267,17 @@ export function FinanceLedgers() {
                     },
                   }
                 : {}),
+              ...(state.fxRevaluations?.length
+                ? {
+                    fxRevaluations: state.fxRevaluations.map(rv => ({
+                      ...rv,
+                      lines: (rv.lines || []).map(l => ({
+                        ...l,
+                        ref: maskRevalLineRef(l, { canReadCustomers, canReadSuppliers, claimsHidden, payablesHidden }),
+                      })),
+                    })),
+                  }
+                : {}),
             };
           })();
       return { lines: monthlyVouchers(voucherState, month), error: '' };
@@ -285,23 +298,26 @@ export function FinanceLedgers() {
   return <Card>
     <CardHeader title={uiText('应付与账务')} />
     <div className="mist-card-body mist-col">
-      <Tabs<Tab> value={tab} onChange={setTab} options={[{ value: 'outlook', label: '付款计划总览' }, { value: 'aging', label: '应付账龄' }, { value: 'statement', label: '供应商对账单' }, { value: 'vouchers', label: '凭证导出' }]} />
-      {tab === 'outlook' && (outlookView.error ? <Banner tone="warn" title={uiText('付款计划总览暂不可汇总')}>{uiText(outlookView.error)}</Banner> : <DataTable ariaLabel={uiText('付款计划总览')} rows={outlook} rowKey={w => w.start} density="comfy" columns={[
+      <Tabs<Tab> value={activeTab} onChange={setTab} options={[
+        ...(payablesHidden ? [] : [{ value: 'outlook' as const, label: '付款计划总览' }, { value: 'aging' as const, label: '应付账龄' }, { value: 'statement' as const, label: '供应商对账单' }]),
+        { value: 'vouchers', label: '凭证导出' },
+      ]} />
+      {activeTab === 'outlook' && (outlookView.error ? <Banner tone="warn" title={uiText('付款计划总览暂不可汇总')}>{uiText(outlookView.error)}</Banner> : <DataTable ariaLabel={uiText('付款计划总览')} rows={outlook} rowKey={w => w.start} density="comfy" columns={[
         { key: 'w', header: '周（起）', render: w => w.start },
         { key: 'n', header: '笔数', align: 'right', render: w => w.items.length },
         { key: 't', header: '应付', align: 'right', render: w => totals(w.items) },
         { key: 'o', header: '', render: w => w.items.some(i => i.overdue) ? <Pill tone="bad">{uiText('含逾期')}</Pill> : null },
         { key: 'd', header: '明细', render: w => <small className="mist-muted">{w.items.slice(0, 4).map(i => `${canReadSuppliers ? i.supplier : uiText('已隐藏')} ${fmt(i.amount, 2)} ${i.currency}`).join('；')}{w.items.length > 4 ? ' …' : ''}</small> },
       ]} />)}
-      {tab === 'aging' && (agingView.error ? <Banner tone="warn" title={uiText('应付账龄暂不可汇总')}>{uiText(agingView.error)}</Banner> : <AgingTableSection aging={aging} scopeKey={scopeKey} canReadSuppliers={canReadSuppliers} />)}
-      {tab === 'statement' && <>
+      {activeTab === 'aging' && (agingView.error ? <Banner tone="warn" title={uiText('应付账龄暂不可汇总')}>{uiText(agingView.error)}</Banner> : <AgingTableSection aging={aging} scopeKey={scopeKey} canReadSuppliers={canReadSuppliers} />)}
+      {activeTab === 'statement' && <>
         <FormGrid><Field label={uiText('供应商')}><Select aria-label={uiText('对账供应商')} value={effectiveSupplierId} onChange={e => setSupplierId(e.target.value)} options={[{ value: '', label: '请选择' }, ...suppliers.map(([id, name]) => ({ value: id, label: name, preserveLabel: true }))]} /></Field><Field label={uiText('起')}><TextInput aria-label={uiText('对账起始日')} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText('止')}><TextInput aria-label={uiText('对账截止日')} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field></FormGrid>
         {invalidDateRange && <Banner tone="warn" title={uiText('对账起始日不能晚于截止日')} />}
         {statementView.error && <Banner tone="warn" title={uiText('供应商对账单暂不可生成')}>{uiText(statementView.error)}</Banner>}
         {!statementView.error && statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={canReadSuppliers ? suppliers.find(([id]) => id === effectiveSupplierId)?.[1] : undefined} from={from} to={to} today={today} scopeKey={`${scopeKey}\0${effectiveSupplierId}`} />)}
         {effectiveSupplierId && !invalidDateRange && !statementView.error && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
-      {tab === 'vouchers' && <VoucherPreviewSection lines={voucherPreview.lines} error={voucherPreview.error} taxMaskedBlocked={taxMaskedBlocked} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
+      {activeTab === 'vouchers' && <VoucherPreviewSection lines={voucherPreview.lines} error={voucherPreview.error} taxMaskedBlocked={taxMaskedBlocked} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
     </div>
   </Card>;
 }

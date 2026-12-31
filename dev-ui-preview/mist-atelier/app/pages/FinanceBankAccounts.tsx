@@ -834,7 +834,7 @@ export function FxRevaluationCard() {
     canReadCustomers: session.hasPermission('relations:read'),
     canReadSuppliers: session.hasPermission('suppliers:read'),
     claimsHidden: !session.hasPermission('aftersales:read' as never) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'claims')),
-    payablesHidden: (!session.hasPermission('vouchers:read') && !session.hasPermission('invoices:read')) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables')),
+    payablesHidden: (!session.hasPermission('vouchers:read') && !session.hasPermission('vouchers:write')) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables')),
   };
   const today = platformBusinessDate(businessNow()), curMonth = today.slice(0, 7), last = fxPrevMonth(curMonth);
   const [month, setMonth] = React.useState(last);

@@ -18,6 +18,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { reviewSignatureImage, useMistReviews, type MistReview } from '../runtime/reviews';
 import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches } from './AgentProposalDialog';
 import { formatProposalDisplay } from '../runtime/agentProposalDisplay';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, formatDisplayAmount, useCompactLayout } from './modules/pageKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FailureNotice } from '../runtime/FailureNotice';
@@ -60,14 +61,6 @@ export type LocalReviewVisibility = {
   canReadEmails: boolean;
 };
 
-const replaceKnownNames = (raw: string, names: readonly string[], replacement: string): string => {
-  let out = raw;
-  for (const name of names) {
-    if (name && out.includes(name)) out = out.split(name).join(replacement);
-  }
-  return out;
-};
-
 export function sanitizeLocalReviewTask(
   task: MistReviewTask,
   vis: LocalReviewVisibility,
@@ -81,19 +74,29 @@ export function sanitizeLocalReviewTask(
     return task;
   }
   const hidden = uiText('已隐藏');
-  const supplierNames = !vis.canReadSuppliers && state
-    ? [...new Set([
-        ...(state.market?.suppliers || []).map(s => (s.name || '').trim()),
-        ...(state.fulfillment?.purchases || []).map(p => (p.supplier || '').trim()),
-        ...(state.payables?.requests || []).map(r => (r.supplier || '').trim()),
-      ].filter(n => n.length >= 2))].sort((a, b) => b.length - a.length)
-    : [];
-  const customerNames = !vis.canReadCustomers && state
-    ? [...new Set([
-        ...(state.customers || []).map(c => (c.name || '').trim()),
-        ...(state.orders || []).map(o => (o.customer || '').trim()),
-      ].filter(n => n.length >= 2))].sort((a, b) => b.length - a.length)
-    : [];
+  const hiddenPartyNames = collectHiddenCounterpartyNames(state, {
+    canReadCustomers: vis.canReadCustomers,
+    canReadSuppliers: vis.canReadSuppliers,
+  });
+
+  const isCommercialReview = task.kind === 'quotation' || task.kind === 'order' || task.kind === 'risk' || task.kind === 'claim' || String(task.kind) === 'orderChange';
+  const sanitizeFreeText = (raw: string): string => {
+    let out = raw;
+    if (!vis.canReadProcurementPrice && (task.kind === 'procurement' || task.kind === 'procurementAmendment')) {
+      out = out.replace(/单价\s*[^；，。\n]+/g, `单价 ${hidden}`);
+      out = out.replace(/\s*×\s*-?\d[\d,]*(?:\.\d+)?\s*=\s*-?\d[\d,]*(?:\.\d+)?(?:\s*[A-Z]{3})?/g, ` · ${hidden}`);
+    }
+    if (isCommercialReview) {
+      if (!vis.canReadCost) {
+        out = out.replace(/(?:净成本|成本价|参考成本|成本加成|核算依据|费用分摊|成本)\s*[^；，。\n]*/g, hidden);
+      }
+      if (!vis.canReadProfit) {
+        out = out.replace(/(?:最低毛利率|毛利率|毛利|利润率|利润|内部加价(?:比例)?|成本加成|加成(?:比例|率)?|底价(?:线)?|加价(?:比例)?|佣金(?:率)?)\s*[^；，。\n]*/g, hidden);
+      }
+    }
+    out = replaceHiddenCounterpartyNames(out, hiddenPartyNames, hidden);
+    return out;
+  };
 
   let title = task.title;
   if (!vis.canReadSuppliers) {
@@ -105,30 +108,8 @@ export function sanitizeLocalReviewTask(
     } else if (task.kind === 'procurement') {
       title = title.replace(/^([^·]+·\s*)(.+?)((?:（合并\s*\d+\s*项）|\s+(?:合并)?采购审批)?)$/, `$1${hidden}$3`);
     }
-    title = replaceKnownNames(title, supplierNames, hidden);
   }
-  if (!vis.canReadCustomers) {
-    title = replaceKnownNames(title, customerNames, hidden);
-  }
-
-  const sanitizeFreeText = (raw: string): string => {
-    let out = raw;
-    if (!vis.canReadProcurementPrice && (task.kind === 'procurement' || task.kind === 'procurementAmendment')) {
-      out = out.replace(/单价\s*[^；，。\n]+/g, `单价 ${hidden}`);
-      out = out.replace(/\s*×\s*-?\d[\d,]*(?:\.\d+)?\s*=\s*-?\d[\d,]*(?:\.\d+)?(?:\s*[A-Z]{3})?/g, ` · ${hidden}`);
-    }
-    if (task.kind === 'quotation' || task.kind === 'order') {
-      if (!vis.canReadCost) {
-        out = out.replace(/(?:净成本|成本价|参考成本|成本加成|成本)\s*[^；，。\n]*/g, hidden);
-      }
-      if (!vis.canReadProfit) {
-        out = out.replace(/(?:最低毛利率|毛利率|毛利|利润率|利润|内部加价(?:比例)?|成本加成|加价(?:比例)?|佣金)\s*[^；，。\n]*/g, hidden);
-      }
-    }
-    if (!vis.canReadSuppliers) out = replaceKnownNames(out, supplierNames, hidden);
-    if (!vis.canReadCustomers) out = replaceKnownNames(out, customerNames, hidden);
-    return out;
-  };
+  title = sanitizeFreeText(title);
 
   const details = task.details.map(d => {
     const label = d.label;
@@ -156,21 +137,20 @@ export function sanitizeLocalReviewTask(
         value = value.replace(/\s*×\s*-?\d[\d,]*(?:\.\d+)?\s*=\s*-?\d[\d,]*(?:\.\d+)?(?:\s*[A-Z]{3})?/g, ` · ${hidden}`);
       }
     }
-    if (task.kind === 'quotation' || task.kind === 'order') {
+    if (isCommercialReview) {
       if ((!vis.canReadCost || !vis.canReadProfit) && label.startsWith('定价试算')) {
         return { ...d, value: hidden };
       }
-      if (!vis.canReadCost && label.includes('成本')) return { ...d, value: hidden };
-      if (!vis.canReadProfit && (label.includes('毛利') || label.includes('利润') || label.includes('加价'))) return { ...d, value: hidden };
+      if (!vis.canReadCost && /成本|核算依据|费用分摊/.test(label)) return { ...d, value: hidden };
+      if (!vis.canReadProfit && /毛利|利润|加价|加成|底价|佣金/.test(label)) return { ...d, value: hidden };
       if (!vis.canReadCost) {
-        value = value.replace(/(?:净成本|成本价|参考成本|成本加成|成本)\s*[^；，。]*/g, hidden);
+        value = value.replace(/(?:净成本|成本价|参考成本|成本加成|核算依据|费用分摊|成本)\s*[^；，。\n]*/g, hidden);
       }
       if (!vis.canReadProfit) {
-        value = value.replace(/(?:最低毛利率|毛利率|毛利|利润率|利润|内部加价(?:比例)?|成本加成|加价(?:比例)?|佣金)\s*[^；，。]*/g, hidden);
+        value = value.replace(/(?:最低毛利率|毛利率|毛利|利润率|利润|内部加价(?:比例)?|成本加成|加成(?:比例|率)?|底价(?:线)?|加价(?:比例)?|佣金(?:率)?)\s*[^；，。\n]*/g, hidden);
       }
     }
-    if (!vis.canReadSuppliers) value = replaceKnownNames(value, supplierNames, hidden);
-    if (!vis.canReadCustomers) value = replaceKnownNames(value, customerNames, hidden);
+    value = replaceHiddenCounterpartyNames(value, hiddenPartyNames, hidden);
     return { ...d, value };
   });
 
@@ -288,8 +268,8 @@ export function ApprovalsPage() {
   const canReadSuppliers = hasPerm('suppliers:read');
   const canReadSupplierBank = hasPerm('invoices:write') || hasPerm('vouchers:read') || hasPerm('vouchers:write');
   const canReadProcurementPrice = hasPerm('procurement:write') || hasPerm('reports:admin');
-  const canReadProfit = hasPerm('sensitive:profit') || hasPerm('pricing:admin');
-  const canReadCost = hasPerm('sensitive:cost') || hasPerm('pricing:admin');
+  const canReadProfit = hasPerm('sensitive:profit');
+  const canReadCost = hasPerm('sensitive:cost') || hasPerm('pricing:read') || hasPerm('reports:admin') || hasPerm('quotations:approve');
   const canReadEmails = hasPerm('emails:read');
   /** 服务端只返回我是所有者或审批人的空间；我在本公司提交、但不是审批人的事项从本公司状态补齐（只读）。 */
   const all = React.useMemo<Row[]>(() => {

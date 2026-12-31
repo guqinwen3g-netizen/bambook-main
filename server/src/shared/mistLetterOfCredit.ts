@@ -398,6 +398,8 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       const addingMinor = receiptNetLcMinor(receipt.id);
       if (addingMinor <= BigInt(0)) fail('该到账已用于非本信用证业务，剩余金额不足以覆盖信用证承付额度', 'PRECONDITION');
       if (!(existingLinkedMinor + addingMinor <= BigInt(honouredMinor))) fail(`关联到账累计金额超过承付金额 ${fmt(honouredMinor / 100)} ${lc.currency}`);
+      const settlesHonoured = existingLinkedMinor + addingMinor === BigInt(honouredMinor);
+      if (!settlesHonoured && (row.receiptIds?.length || 0) >= 200) fail('单次交单关联到账记录已达上限（最多 200 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       const candidateReceiptIds = [...(row.receiptIds || []), receipt.id];
       const beforeBudget = lcPresentationNonLcBudget(root, lc, row);
       const afterBudget = lcPresentationNonLcBudget(root, lc, { ...row, receiptIds: candidateReceiptIds });

@@ -334,15 +334,26 @@ export function createTeamShareService(prisma: PrismaClient) {
   // ══════════════════════════════════════════════════════════════
 
   function hasManagerRole(actor: TokenPayload): boolean {
-    const legacy = (actor.roles || []).some(r => MANAGER_LEGACY_ROLES.has(r as string));
-    const rbac = (actor.roleIds || []).some(rid => MANAGER_ROLE_IDS.has(systemRoleCode(rid)));
-    if (legacy || rbac) return true;
+    if (!actor || (actor as { platformOnly?: boolean }).platformOnly === true) return false;
+    const companyId = effectiveCompanyId(actor.companyId);
+    if (isUnboundCompanyId(companyId)) return false;
     // 自定义管理员/销售主管角色（无内置 roleId 编码）须显式持有管理类权限（admin:users:write 或 relations:admin），
-    // 不扩大到普通 hr:write 薪酬/人事专员（DR-042 §6.1）。
+    // 不扩大到普通 hr:write 薪酬/人事专员（DR-042 §6.1）；受 permissionCeiling 与 authorizationLoaded 约束。
     const perms = Array.isArray(actor.permissions) ? actor.permissions : [];
     const ceiling = Array.isArray(actor.permissionCeiling) ? actor.permissionCeiling : null;
-    const allows = (scope: string) => (perms.includes(scope) || perms.includes('*')) && (!ceiling || ceiling.includes(scope) || ceiling.includes('*'));
-    return allows('admin:users:write') || allows('relations:admin');
+    const ceilingAllows = (scope: string) => !ceiling || ceiling.includes(scope) || ceiling.includes('*');
+    const allows = (scope: string) => (perms.includes(scope) || perms.includes('*')) && ceilingAllows(scope);
+    if (allows('admin:users:write') || allows('relations:admin')) return true;
+    if (actor.authorizationLoaded === true || perms.length > 0) return false;
+    if (!ceilingAllows('admin:users:write') && !ceilingAllows('relations:admin')) return false;
+    const legacy = (actor.roles || []).some(r => MANAGER_LEGACY_ROLES.has(r as string));
+    const rbac = (actor.roleIds || []).some(rid => {
+      if (typeof rid !== 'string' || !rid) return false;
+      const at = rid.indexOf('@');
+      if (at > 0 && companyId && rid.slice(at + 1) !== companyId) return false;
+      return MANAGER_ROLE_IDS.has(systemRoleCode(rid));
+    });
+    return legacy || rbac;
   }
 
   const MAX_TEAM_GRANT_ITEMS = 200;
@@ -376,8 +387,12 @@ export function createTeamShareService(prisma: PrismaClient) {
 
   /** §6.1 组管理资格：组长（本组）/ 销售主管 / admin / 超管 */
   async function canManageTeam(actor: TokenPayload, teamId: string, db: any = prisma): Promise<boolean> {
-    if (!actor) return false;
+    if (!actor || (actor as { platformOnly?: boolean }).platformOnly === true) return false;
     if (hasManagerRole(actor)) return true;
+    const ceiling = Array.isArray(actor.permissionCeiling) ? actor.permissionCeiling : null;
+    if (ceiling && !ceiling.includes('*') && !ceiling.includes('relations:write') && !ceiling.includes('relations:admin') && !ceiling.includes('admin:users:write')) {
+      return false;
+    }
     return isTeamLeader(actor, teamId, db);
   }
 

@@ -430,7 +430,38 @@ export function replaceWarehouseShipmentReservations(root: MistState, shipment: 
   });
   const current = shipmentStockHolds(root, shipment.id);
   if (desired.length === current.length && desired.every(row => current.some(existing => row.stock.id === existing.stock.id && row.quantity === existing.hold.quantity && row.line.orderId === existing.hold.orderId && row.line.lineId === existing.hold.lineId))) return;
-  if (desired.length > 0) assertStockMovementCapacity(root, current.length + desired.length);
+  if (desired.length > 0) {
+    const currentByStock = new Map<string, number>();
+    for (const existing of current) {
+      const prior = currentByStock.has(existing.stock.id) ? currentByStock.get(existing.stock.id)! : 0;
+      currentByStock.set(existing.stock.id, sum([prior, existing.hold.quantity]));
+    }
+    const desiredAggByStock = new Map<string, { stock: FulfillmentStock; qty: number; count: number }>();
+    for (const row of desired) {
+      const agg = desiredAggByStock.get(row.stock.id);
+      if (agg) {
+        agg.qty = sum([agg.qty, row.quantity]);
+        agg.count += 1;
+      } else {
+        desiredAggByStock.set(row.stock.id, { stock: row.stock, qty: row.quantity, count: 1 });
+      }
+    }
+    const isPureShrinkOrSame = [...desiredAggByStock.entries()].every(([stockId, agg]) => {
+      const prevQty = currentByStock.has(stockId) ? currentByStock.get(stockId)! : 0;
+      return prevQty > 0 && agg.qty <= prevQty;
+    });
+    if (!isPureShrinkOrSame) {
+      assertStockMovementCapacity(root, current.length + desired.length);
+      for (const [stockId, agg] of desiredAggByStock) {
+        const prevQty = currentByStock.has(stockId) ? currentByStock.get(stockId)! : 0;
+        const stockShrinkOrSame = prevQty > 0 && agg.qty <= prevQty;
+        const existingReservationCount = Array.isArray(agg.stock.reservations) ? agg.stock.reservations.length : 0;
+        if (!stockShrinkOrSame && (existingReservationCount + agg.count) > 500) {
+          fail('单个库存批次预留记录已达上限（最多 500 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+        }
+      }
+    }
+  }
   releaseWarehouseShipmentReservations(root, shipment, ctx);
   for (const { line, stock, quantity } of desired) {
     (stock.reservations ??= []).push({ id: ctx.id(), shipmentId: shipment.id, orderId: line.orderId, lineId: line.lineId,
@@ -466,6 +497,13 @@ export function issueWarehouseShipment(root: MistState, shipment: FulfillmentShi
   if (!hold || reservationOpen(hold) !== quantity || quantity > available)
     return fail('本票库存预留已变化或货物尚未归还，请核对', 'PRECONDITION');
   const basis = text(evidence, '交运依据');
+  const remainingUnissuedAllocations = warehouseAllocations(shipment).filter(row => {
+    const issues = warehouseShipmentIssues(root, shipment.id, row.stockId).filter(issue => issue.shipmentLink?.productionId === (row.line.productionId ?? ''));
+    return sum(issues.map(issue => stockIssueRemaining(root, issue.id))) !== row.quantity;
+  });
+  const isTerminalWarehouseIssue = remainingUnissuedAllocations.length === 1 && remainingUnissuedAllocations[0].stockId === stockId;
+  const existingIssueCount = Array.isArray(shipment.warehouseIssues) ? shipment.warehouseIssues.length : 0;
+  if (!isTerminalWarehouseIssue && existingIssueCount >= 100) fail('单票出运仓库交运记录已达上限（最多 100 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
   const positions = fulfillmentPositions(stock);
   if (sum(positions.map(position => position.available)) !== stock.available) fail('位置与库存余额不一致，请先核对', 'PRECONDITION');
   let plannedMoves = 0;

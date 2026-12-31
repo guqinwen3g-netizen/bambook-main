@@ -142,17 +142,18 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       const quantity = positive(p.quantity, '寄出数量');
       if (!sampleUnitAllowsDecimal(r.unit) && !Number.isInteger(quantity)) fail(`按${r.unit}计的样品须为整数`);
       const alreadySentScaled = r.shipments.reduce((n, s) => n + qtyScaled(s.quantity), 0);
-      if (alreadySentScaled + qtyScaled(quantity) > qtyScaled(r.quantity)) {
+      const sentScaled = alreadySentScaled + qtyScaled(quantity);
+      if (sentScaled > qtyScaled(r.quantity)) {
         const remaining = (qtyScaled(r.quantity) - alreadySentScaled) / QTY_SCALE;
         fail(`累计寄出数量不能超过申请数量（剩余待寄 ${Math.max(0, remaining)} ${r.unit}）`);
       }
-      if (r.shipments.length >= 200) fail('单张索样申请寄出记录已达上限（最多 200 条）', 'LIMIT_EXCEEDED');
+      const completesRequest = p.complete === true || sentScaled >= qtyScaled(r.quantity);
+      if (!completesRequest && r.shipments.length >= 200) fail('单张索样申请寄出记录已达上限（最多 200 条）', 'LIMIT_EXCEEDED');
       const before = root.fulfillment.sampleMovements.length;
       applyFulfillmentSampleMove(root, { id: sample.id, kind: 'send', sendPurpose: 'other', quantity, person: r.recipient, location: '', destination: r.address, carrier: text(p.carrier, '快递公司', false, 120), trackingNo: text(p.trackingNo, '运单号', false, 120), note: `索样 ${r.code} · ${r.customer}`, ...(typeof p.sourceLocation === 'string' ? { sourceLocation: p.sourceLocation } : {}) }, c);
       const movement = root.fulfillment.sampleMovements.slice(before).find(m => m.sampleId === sample.id && m.kind === 'send') || fail('寄出未登记');
       r.shipments.push({ sampleId: sample.id, sampleCode: sample.code, movementId: movement.id, quantity, unit: sample.unit, carrier: movement.carrier || '', trackingNo: movement.trackingNo || '', at: c.now, actor: c.actorName });
-      const sentScaled = alreadySentScaled + qtyScaled(quantity);
-      if (p.complete === true || sentScaled >= qtyScaled(r.quantity)) r.state = 'sent';
+      if (completesRequest) r.state = 'sent';
       if (r.state === 'sent') for (const t of root.tasks) if (t.kind === `sample-request:${r.id}` && !t.done) { t.done = true; t.doneAt = c.now; t.doneBy = c.actorName; }
       root.events.unshift({ id: c.id(), entityType: 'sampleRequest', entityId: r.id, actor: c.actorName, at: c.now, text: `索样 ${r.code} 寄出 ${sample.code} ${quantity} ${sample.unit}${movement.trackingNo ? ' · 运单 ' + movement.trackingNo : ''}${r.state === 'sent' ? '，申请完成' : ''}`, fileIds: [] });
       if (r.state === 'sent' && r.fee && !r.fee.invoiceId && r.requesterId) root.tasks.unshift({ id: c.id(), title: `索样 ${r.code} 已寄出，开具样品费 ${r.fee.amount} ${r.fee.currency}`, due: platformBusinessDate(c.now), done: false, kind: `sample-request-fee:${r.id}`, target: { view: 'samples', section: 'requests', id: r.id }, assigneeIds: [r.requesterId] });

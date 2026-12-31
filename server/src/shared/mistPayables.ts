@@ -1600,7 +1600,8 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const plan = s.plans.find(x => x.id === text(p.id, '付款计划')) || fail('付款计划不存在', 'NOT_FOUND');
       if (plan.state !== 'active') fail('该计划已取消', 'PRECONDITION');
       if (planRequestedMinor(root, plan.id) > 0) fail('该计划已有付款申请或已付款，请先撤回申请或冲回付款', 'PRECONDITION');
-      plan.state = 'cancelled'; plan.cancelled = { at: c.now, actor: c.actorName, reason: text(p.reason, '取消原因', true, 500) };
+      const reason = text(p.reason, '取消原因', true, 500);
+      plan.state = 'cancelled'; plan.cancelled = { at: c.now, actor: c.actorName, reason };
       event(root, c, plan.id, `取消${PLAN_STAGE_LABEL[planStage(plan)]}计划 ${plan.code}`);
       return { id: plan.id };
     }
@@ -1741,7 +1742,8 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const request = s.requests.find(r => r.id === text(p.id, '付款申请')) || fail('付款申请不存在', 'NOT_FOUND');
       if (!c.actorId?.trim() || request.requesterId !== c.actorId) throw new MistCommandError('FORBIDDEN', '仅申请人可撤回付款申请', 403);
       if (request.state !== 'pending' && request.state !== 'approved') fail(request.state === 'paid' ? '已付款的申请不能撤回；如登记有误请冲回付款' : '该申请已结束', 'PRECONDITION');
-      request.state = 'cancelled'; request.cancelled = { at: c.now, actor: c.actorName, reason: text(p.reason, '撤回原因', true, 500) };
+      const reason = text(p.reason, '撤回原因', true, 500);
+      request.state = 'cancelled'; request.cancelled = { at: c.now, actor: c.actorName, reason };
       event(root, c, request.id, `撤回付款申请 ${request.code}`);
       return { id: request.id };
     }
@@ -1766,10 +1768,16 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const affectedSettlementIds = connectedSettlementIds(root, directSettlementIds);
       const closedSnapshots = snapshotClosedSiblings(root, affectedBillIds, affectedSettlementIds);
       const openAdvanceSnapshots = snapshotOpenAdvanceSiblings(root, affectedBillIds, affectedSettlementIds);
+      const prevReversalsLen = s.reversals.length;
       for (const a of paymentAllocs) s.reversals.push({ id: c.id(), kind: 'allocation', targetId: a.id, parentId: rid, amount: a.amount, currency: a.currency, reason, at: c.now, actor: c.actorName });
       s.reversals.push({ id: rid, kind: 'payment', targetId: payment.id, amount: payment.amount, currency: payment.currency, reason, at: c.now, actor: c.actorName });
-      assertClosedSiblingsUnchanged(root, closedSnapshots, `冲回付款 ${payment.code}`);
-      assertOpenAdvanceSiblingsNotStolen(root, openAdvanceSnapshots, `冲回付款 ${payment.code}`);
+      try {
+        assertClosedSiblingsUnchanged(root, closedSnapshots, `冲回付款 ${payment.code}`);
+        assertOpenAdvanceSiblingsNotStolen(root, openAdvanceSnapshots, `冲回付款 ${payment.code}`);
+      } catch (err) {
+        s.reversals.length = prevReversalsLen;
+        throw err;
+      }
       root.payments.push({ id: c.id(), code: nextCode('PAY', root.payments, c.now), date: today, payee: payment.supplier, amount: -payment.amount, currency: payment.currency, ref: `冲回 ${payment.code} · ${reason}`, ...(voucherAccount ? { accountId: voucherAccount } : {}), ...(payment.paymentId ? { reversalOf: payment.paymentId } : {}) } as MistPayment);
       const request = s.requests.find(r => r.id === payment.requestId && r.supplierPaymentId === payment.id);
       let requestCancelled = false;
@@ -1847,9 +1855,15 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const excludeIds = bill ? new Set([bill.id]) : new Set<string>();
       const closedSnapshots = snapshotClosedSiblings(root, excludeIds, affectedSettlementIds);
       const openAdvanceSnapshots = snapshotOpenAdvanceSiblings(root, excludeIds, affectedSettlementIds);
+      const prevReversalsLen = s.reversals.length;
       s.reversals.push({ id: rid, kind: 'allocation', targetId: a.id, amount: a.amount, currency: a.currency, reason, at: c.now, actor: c.actorName });
-      assertClosedSiblingsUnchanged(root, closedSnapshots, `冲回分配 ${payment?.code || ''} → ${bill?.code || ''}`);
-      assertOpenAdvanceSiblingsNotStolen(root, openAdvanceSnapshots, `冲回分配 ${payment?.code || ''} → ${bill?.code || ''}`);
+      try {
+        assertClosedSiblingsUnchanged(root, closedSnapshots, `冲回分配 ${payment?.code || ''} → ${bill?.code || ''}`);
+        assertOpenAdvanceSiblingsNotStolen(root, openAdvanceSnapshots, `冲回分配 ${payment?.code || ''} → ${bill?.code || ''}`);
+      } catch (err) {
+        s.reversals.length = prevReversalsLen;
+        throw err;
+      }
       event(root, c, a.supplierPaymentId, `冲回分配 ${payment?.code || ''} → ${bill?.code || ''}：${reason}；金额回到未分配`);
       return { id: rid };
     }
@@ -1918,7 +1932,8 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const st = s.settlements.find(x => x.id === text(p.id, '结算')) || fail('结算不存在', 'NOT_FOUND');
       if (st.state !== 'pending') fail('只有待复核的结算可以撤回', 'PRECONDITION');
       if (!c.actorId?.trim() || st.submitterId !== c.actorId) fail('只有提交人可以撤回结算', 'FORBIDDEN');
-      st.state = 'cancelled'; st.cancelled = { at: c.now, actor: c.actorName, reason: text(p.reason, '撤回原因', true, 500) };
+      const reason = text(p.reason, '撤回原因', true, 500);
+      st.state = 'cancelled'; st.cancelled = { at: c.now, actor: c.actorName, reason };
       event(root, c, st.id, `撤回结算 ${st.code}`);
       return { id: st.id };
     }
@@ -1926,7 +1941,8 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const st = s.settlements.find(x => x.id === text(p.id, '结算')) || fail('结算不存在', 'NOT_FOUND');
       if (st.state !== 'pending') fail('结算已处理或已撤回', 'CONFLICT');
       if (!c.actorId?.trim() || st.submitterId === c.actorId) fail('不能复核本人提交的结算', 'FORBIDDEN');
-      st.state = 'returned'; st.returned = { at: c.now, actor: c.actorName, reason: text(p.reason, '退回原因', true, 500) };
+      const reason = text(p.reason, '退回原因', true, 500);
+      st.state = 'returned'; st.returned = { at: c.now, actor: c.actorName, reason };
       event(root,c,st.id,`退回结算 ${st.code}：${st.returned.reason}`,[st.submitterId,...notificationOwners(root,'procurement',st.purchaseId)]);
       return { id: st.id };
     }
@@ -2006,7 +2022,8 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
           fail(`${st.purchaseCode} 冲回后合同开票上限低于已开票金额，请先核对或作废关联票据`, 'PRECONDITION');
         }
       }
-      st.state = 'reversed'; st.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason: text(p.reason, '冲回原因', true, 500) };
+      const reason = text(p.reason, '冲回原因', true, 500);
+      st.state = 'reversed'; st.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason };
       event(root, c, st.id, `冲回结算 ${st.code}：${st.reversed.reason}；收货记录与预付抵扣释放`);
       return { id: st.id };
     }
@@ -2098,10 +2115,11 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const room = billOpenMinor(root, bill) - billRequestedUnpaidMinor(root, bill.id);
       if (amount > room) fail(`${bill.code} 可扣金额 ${fx(major(Math.max(0, room)))} ${bill.currency}（未付扣除待付申请），本次扣款超出`);
       const id = c.id(), code = nextCode('DD', s.deductions, c.now), reference = text(p.reference, '扣款依据（扣款通知 / 对账单）', true, 200);
-      if (s.deductions.length >= 10000) fail('供应商扣款台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
+      const done = amount === left;
+      const isTerminalDeduction = done || amount === billOpenMinor(root, bill);
+      if (!isTerminalDeduction && s.deductions.length >= 10000) fail('供应商扣款台账已达上限（最多 10000 条），请联系管理员归档后再建', 'LIMIT_EXCEEDED');
       s.deductions.push({ id, code, supplierId: bill.supplierId, supplier: bill.supplier, currency: bill.currency, amount: major(amount), claimId: claim.id, claimCode: claim.code, recoveryId: recovery.id, billId: bill.id, billCode: bill.code, reference, note: text(p.note, '备注', false, 500), at: c.now, actor: c.actorName, actorId: c.actorId });
       recovery.settled = major(recoveryDeductedMinor(root, recovery.id) + recoveryOtherFulfilledMinor(recovery));
-      const done = amount === left;
       if (done) {
         const codes = s.deductions.filter(d => !d.reversed && d.recoveryId === recovery!.id).map(d => d.code);
         const receiptRefs = (recovery.settlements || []).filter(x => !x.reversed).map(x => (x.reference || '').trim()).filter(Boolean);
@@ -2155,8 +2173,13 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const closedSnapshots = snapshotClosedSiblings(root, excludeIds, affectedSettlementIds);
       const openAdvanceSnapshots = snapshotOpenAdvanceSiblings(root, excludeIds, affectedSettlementIds);
       d.reversed = { at: c.now, actor: c.actorName, actorId: c.actorId, reason };
-      assertClosedSiblingsUnchanged(root, closedSnapshots, `冲回索赔扣款 ${d.code}`);
-      assertOpenAdvanceSiblingsNotStolen(root, openAdvanceSnapshots, `冲回索赔扣款 ${d.code}`);
+      try {
+        assertClosedSiblingsUnchanged(root, closedSnapshots, `冲回索赔扣款 ${d.code}`);
+        assertOpenAdvanceSiblingsNotStolen(root, openAdvanceSnapshots, `冲回索赔扣款 ${d.code}`);
+      } catch (err) {
+        delete d.reversed;
+        throw err;
+      }
       if (recovery) {
         recovery.state = 'Agreed';
         const remaining = recoveryDeductedMinor(root, recovery.id) + recoveryOtherFulfilledMinor(recovery);
@@ -2288,10 +2311,20 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const fileIds = files(root, p.fileIds);
       const note = text(p.note, '补登说明', false, 1000);
       const id = c.id(), paymentId = c.id(), code = nextCode('PAY', root.payments, c.now);
-      root.payments.push({ id: paymentId, code, date, payee: plan.supplier, amount: major(amount), currency: plan.currency, ref: reference, ...account } as MistPayment);
       const payment: SupplierPayment = { id, paymentId, code, supplierId: plan.supplierId, supplier: plan.supplier, date, amount: major(amount), currency: plan.currency, reference, fileIds, note, createdAt: c.now, actor: c.actorName, actorId: c.actorId, purpose: stage === 'prepayment' ? 'prepayment' : 'bill', planId: plan.id, backfill: true, ...(stage === 'prepayment' ? { purchaseId: po.id } : {}) };
-      s.payments.push(payment);
-      if (bill) allocate(root, c, payment, [{ billId: bill.id, amount: major(amount) }]);
+      const prevRootPaymentsLen = root.payments.length;
+      const prevPayablesPaymentsLen = s.payments.length;
+      const prevAllocationsLen = s.allocations.length;
+      try {
+        root.payments.push({ id: paymentId, code, date, payee: plan.supplier, amount: major(amount), currency: plan.currency, ref: reference, ...account } as MistPayment);
+        s.payments.push(payment);
+        if (bill) allocate(root, c, payment, [{ billId: bill.id, amount: major(amount) }]);
+      } catch (err) {
+        root.payments.length = prevRootPaymentsLen;
+        s.payments.length = prevPayablesPaymentsLen;
+        s.allocations.length = prevAllocationsLen;
+        throw err;
+      }
       const held = relationHoldReason(root, { supplierId: plan.supplierId });
       event(root, c, id, `历史补登付款 ${code}：${plan.code} ${PLAN_STAGE_LABEL[stage]} · ${fx(major(amount))} ${plan.currency} · 凭证 ${reference} · 付款日 ${date}（系统上线前已付，未走付款申请）${held ? `；登记时：${held}` : ''}`);
       return { id };

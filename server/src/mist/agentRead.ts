@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadTarget, collectPureSupplierRelationIds, isPureSupplierRisk, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadTarget, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { billHasHistoricalVatSpecial, hasTaxAmount } from './filePrivacy';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
@@ -416,14 +416,20 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
     ? rebateReceiptIds(state)
     : null;
   const hidePureSupplierRelations = type.type === 'relation' && actor && !hasScope(actor, 'suppliers:read');
+  const hidePureCustomerRelations = type.type === 'relation' && actor && !hasScope(actor, 'relations:read');
   const pureSupplierRiskRelationIds = type.type === 'risk' && actor && !hasScope(actor, 'suppliers:read')
     ? collectPureSupplierRelationIds(state)
+    : null;
+  const pureCustomerRiskRelationIds = type.type === 'risk' && actor && !hasScope(actor, 'relations:read')
+    ? collectPureCustomerRelationIds(state)
     : null;
   return value
     .filter(r => r && typeof r === 'object' && typeof r.id === 'string'
       && (!hiddenRebateReceipts || !hiddenRebateReceipts.has(r.id))
       && (!hidePureSupplierRelations || !(r.category === 'Supplier' || (Boolean(r.supplierId) && !r.customerId)))
-      && (!pureSupplierRiskRelationIds || !isPureSupplierRisk(r, pureSupplierRiskRelationIds)))
+      && (!hidePureCustomerRelations || !(r.category === 'Customer' || (Boolean(r.customerId) && !r.supplierId)))
+      && (!pureSupplierRiskRelationIds || !isPureSupplierRisk(r, pureSupplierRiskRelationIds))
+      && (!pureCustomerRiskRelationIds || !isPureCustomerRisk(r, pureCustomerRiskRelationIds)))
     .map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames));
 }
 /** Only public mail facts are model-visible; request keys and the record-level transport response stay internal. */
@@ -1658,7 +1664,13 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     };
   }
   if(type==='warehouse'&&actor&&!hasScope(actor,'suppliers:read')&&(row.custodian==='supplier'||Boolean(row.supplierId))){
-    return{...row,supplierId:'',supplierMasked:true};
+    return{
+      ...row,
+      supplierId:'',
+      ...(typeof row.name==='string'&&row.name?{name:'已隐藏'}:{}),
+      ...(typeof row.address==='string'&&row.address?{address:'已隐藏'}:{}),
+      supplierMasked:true,
+    };
   }
   if(type==='dev_version'&&actor){
     const canSuppliers=hasScope(actor,'suppliers:read');

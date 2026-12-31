@@ -233,7 +233,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     const shares = e.shares || [];
     return shares.length > 0 && shares.every(sh => Boolean(sh.orderId) && isExpenseOrderWritable(sh.orderId));
   };
-  const payingWritable = !paying || isExpenseWritable(paying);
+  const payingWritable = !paying || (canReadSuppliers && isExpenseWritable(paying));
   const voidingWritable = !voiding || isExpenseWritable(voiding);
   const closeBlocked = inFlight ?? busy;
   React.useEffect(() => {
@@ -257,6 +257,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
       payUnsaved.release();
       payingRevisionRef.current = undefined;
       setPaying(null);
+      setPayForm({ supplierId: '', invoiceNo: '', due: '', taxAmount: '' });
       setPayInitialSnapshot(null);
       setPayError('');
     }
@@ -272,7 +273,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   }, [voidingWritable, voiding, closeBlocked, voidBusy, voidUnsaved.release]);
   if(materialCostBasis===null)return <div className="mist-col"><Banner tone="warn" title={uiText(state.partialExpenses !== undefined ? '当前范围无法核对完整成本' : '内部供料成本依据未读取')}/>{(state.partialExpenses?.length ?? 0)>0 && <Card><CardHeader title={uiText('部分可见费用')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见费用')}>{state.partialExpenses!.map(expense=><div className="mist-col" role="listitem" key={expense.id}><div className="mist-row"><span>{expense.code} · {uiText(EXPENSE_CATEGORIES[expense.category])}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>{expense.shares.map(share=><div className="mist-row" key={share.orderId}><span>{share.orderCode}</span><span className="mist-spacer"/><span>{money(share.amount)} {expense.currency}</span></div>)}</div>)}</div></Card>}</div>;
   if(claimCostBasis===null)return <Banner tone="warn" title={uiText('售后核算依据未读取')}/>;
-  const eligibleSuppliers = (state.market?.suppliers || []).filter(x => !supplierUnavailableReason(x, asOf) && !relationHoldReason(state, { supplierId: x.id }));
+  const eligibleSuppliers = canReadSuppliers ? (state.market?.suppliers || []).filter(x => !supplierUnavailableReason(x, asOf) && !relationHoldReason(state, { supplierId: x.id })) : [];
   const purchaseSupplierById = new Map((state.fulfillment?.purchases || []).map(p => [p.id, p.supplier]));
   const sanitizePurchaseCostLine = (line: OrderCostLine): OrderCostLine => {
     if (canReadSuppliers) return line;
@@ -359,7 +360,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     { key: 'vendor', header: '收款方 / 单据', width: 'minmax(110px, 1.1fr)', preserveCell: true, render: e => [canReadSuppliers ? e.vendor : (e.vendor ? uiText('已隐藏') : ''), e.ref].filter(Boolean).join(' · ') || '—' },
     { key: 'amount', header: '金额', width: 'minmax(102px, 0.95fr)', align: 'right', render: e => `${e.currency} ${money(e.amount)}` },
     { key: 'scope', header: '分摊', width: 'minmax(140px, 1.4fr)', render: e => <div className="mist-col" style={{ gap: 2 }}><span>{e.scope === 'shipment' ? ui`出运 ${e.shipmentCode}` : uiText('指定订单')} · {uiText(ALLOCATION_BASES[e.basis])}</span><small className="mist-muted">{e.shares.map(s => `${s.orderCode} ${money(s.amount)}`).join(semiSep)}</small></div> },
-    { key: 'payable', header: '应付', width: 'minmax(118px, 1.15fr)', render: e => { const bill = expensePayableBill(state, e); const writable = isExpenseWritable(e); const pBlocker = bill || e.voided ? '' : payableBlockerFor(e); return bill ? <Pill tone="ok">{bill.code}</Pill> : e.voided ? null : canWrite && writable ? <Button size="sm" variant="quiet" disabled={effectiveBusy || payableBusy || !!pBlocker} title={pBlocker ? uiText(pBlocker) : undefined} aria-label={ui`转应付 ${e.code}`} data-ai-sensitive="false" onClick={() => { const nextPayForm = { supplierId: canReadSuppliers ? (eligibleSuppliers.find(x => x.name === e.vendor)?.id || '') : '', invoiceNo: e.ref, due: '', taxAmount: '' }; payingRevisionRef.current = captureRevision(); payUnsaved.restore(); setPayError(''); setPayInitialSnapshot(JSON.stringify(nextPayForm)); setPayForm(nextPayForm); setPaying(e); }}>{uiText("转应付")}</Button> : <span className="mist-note">{uiText("未转")}</span>; } },
+    { key: 'payable', header: '应付', width: 'minmax(118px, 1.15fr)', render: e => { const bill = expensePayableBill(state, e); const writable = isExpenseWritable(e); const pBlocker = bill || e.voided ? '' : payableBlockerFor(e); return bill ? <Pill tone="ok">{bill.code}</Pill> : e.voided ? null : canWrite && canReadSuppliers && writable ? <Button size="sm" variant="quiet" disabled={effectiveBusy || payableBusy || !!pBlocker} title={pBlocker ? uiText(pBlocker) : undefined} aria-label={ui`转应付 ${e.code}`} data-ai-sensitive="false" onClick={() => { const nextPayForm = { supplierId: canReadSuppliers ? (eligibleSuppliers.find(x => x.name === e.vendor)?.id || '') : '', invoiceNo: e.ref, due: '', taxAmount: '' }; payingRevisionRef.current = captureRevision(); payUnsaved.restore(); setPayError(''); setPayInitialSnapshot(JSON.stringify(nextPayForm)); setPayForm(nextPayForm); setPaying(e); }}>{uiText("转应付")}</Button> : <span className="mist-note">{uiText("未转")}</span>; } },
     { key: 'state', header: '', width: 'minmax(84px, 0.8fr)', render: e => e.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite && isExpenseWritable(e) && !expensePayableBill(state, e) ? <Button size="sm" variant="quiet" disabled={effectiveBusy || voidBusy} aria-label={ui`作废此条 ${e.code}`} data-ai-sensitive="false" onClick={() => { voidingRevisionRef.current = captureRevision(); voidUnsaved.restore(); setVoidError(''); setReason(''); setVoiding(e); }}>{uiText("作废此条")}</Button> : null },
   ];
   const sortedRows = sortTableRows(rows, columns, costSort);
@@ -371,7 +372,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const requestClosePaying = () => { if (closeBlocked || payableBusy || payableLockRef.current) return; payUnsaved.guard(closePaying); };
   const closeRegister = () => { registerRevisionRef.current = undefined; setRegister(false); };
   const doPayable = async () => {
-    if (!canWrite || !paying || !isExpenseWritable(paying) || effectiveBusy || payableBusy || payableLockRef.current) return;
+    if (!canWrite || !canReadSuppliers || !paying || !isExpenseWritable(paying) || effectiveBusy || payableBusy || payableLockRef.current) return;
     if (payDueError) { setPayError(payDueError); return; }
     const token = Symbol('doPayable');
     const boundScope = activeScopeRef.current;
@@ -492,7 +493,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
       {voidError && <Banner tone="bad" title={uiText(voidError)} preserveTitle />}
       <fieldset className="mist-form-lock" disabled={effectiveBusy || voidBusy}><Field label={uiText("作废原因")}><TextInput aria-label={uiText("作废原因")} disabled={effectiveBusy || voidBusy} value={reason} onChange={e => setReason(e.target.value)} /></Field></fieldset>
     </Dialog>
-    <Dialog open={!!paying} onClose={requestClosePaying} title={ui`转应付 ${paying?.code ?? ''}`} preserveTitle description={paying ? ui`${uiText(EXPENSE_CATEGORIES[paying.category])} · ${paying.amount} ${paying.currency}。生成应付票据后在「财务管理 › 应付待办」按票申请付款；成本仍按费用台账计，不重复计入。` : undefined} preserveDescription footer={<><Button disabled={closeBlocked || payableBusy} onClick={requestClosePaying}>{uiText("取消")}</Button><Button variant="primary" loading={payableBusy} disabled={effectiveBusy || payableBusy || !payForm.supplierId || !payForm.invoiceNo.trim() || !payForm.due || !!payDueError} onClick={() => void doPayable()}>{uiText("转应付")}</Button></>}>
+    <Dialog open={!!paying && canReadSuppliers} onClose={requestClosePaying} title={ui`转应付 ${paying?.code ?? ''}`} preserveTitle description={paying ? ui`${uiText(EXPENSE_CATEGORIES[paying.category])} · ${paying.amount} ${paying.currency}。生成应付票据后在「财务管理 › 应付待办」按票申请付款；成本仍按费用台账计，不重复计入。` : undefined} preserveDescription footer={<><Button disabled={closeBlocked || payableBusy} onClick={requestClosePaying}>{uiText("取消")}</Button><Button variant="primary" loading={payableBusy} disabled={effectiveBusy || payableBusy || !payForm.supplierId || !payForm.invoiceNo.trim() || !payForm.due || !!payDueError} onClick={() => void doPayable()}>{uiText("转应付")}</Button></>}>
       {payError && <Banner tone="bad" title={uiText(payError)} preserveTitle />}
       <fieldset className="mist-form-lock" disabled={effectiveBusy || payableBusy}><FormGrid>
         <Field label={uiText("收款供应商")} required hint={uiText("货代、报关行等须先在供应商管理建档")}><Select aria-label={uiText("收款供应商")} disabled={effectiveBusy || payableBusy} value={payForm.supplierId} onChange={e => setPayForm({ ...payForm, supplierId: e.target.value })} options={[{ value: '', label: '选择供应商' }, ...eligibleSuppliers.map(x => ({ value: x.id, label: `${x.code} · ${canReadSuppliers ? x.name : uiText('已隐藏')}`, preserveLabel: true }))]} /></Field>

@@ -196,7 +196,7 @@ describe('Wave CA1 — QC/Customs/Finance/Ledgers/Pricing/Suppliers/Import/Email
     const lcSrc = readPage('modules/LetterOfCredits.tsx');
     const rebateSrc = readPage('modules/RebatePanel.tsx');
     expect(lcSrc).toContain('const isRowScoped = Array.isArray(ws.workspace?.access?.manageableCustomerIds);');
-    expect(lcSrc).toContain('r.remaining > 0 || partialReceiptIds.has(r.id)');
+    expect(lcSrc).toContain('r.remaining > 0 || live.partialReceiptIds.has(r.id)');
     expect(rebateSrc).toContain('const effectiveClaimReconcile = canReconcile && claimBillsWritable && !isRowScoped;');
     expect(rebateSrc).toContain('const effectiveClaimReverseReceipt = canReconcile && claimBillsWritable;');
   });

@@ -57,8 +57,9 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const today = platformBusinessDate(businessNow()), customers = canReadCustomers ? statementCustomers(state, today, manageableCustomerIds) : [];
   const [picked, setPicked] = React.useState(customerId || ''), [busy, setBusy] = React.useState(false);
   const [visibleCount, setVisibleCount] = React.useState(8);
-  const statementScopeKey = `${session.sessionKey}:${w.workspace?.id || ''}`;
-  const lockScopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${w.workspace?.id ?? ''}\0${customerId ?? ''}`;
+  const statementScopeKey = `${session.sessionKey}:${w.workspace?.id || ''}:${canReadCustomers ? '1' : '0'}`;
+  const lockScopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${w.workspace?.id ?? ''}\0${customerId ?? ''}\0${canReadCustomers ? '1' : '0'}`;
+  const canReadCustomersRef = React.useRef(canReadCustomers);
   const statementScopeRef = React.useRef(statementScopeKey);
   const liveWorkRef = React.useRef(w);
   const liveRef = React.useRef(true);
@@ -72,9 +73,10 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
     openingFilesRef.current.clear();
   }, []);
   React.useLayoutEffect(() => {
+    canReadCustomersRef.current = canReadCustomers;
     statementScopeRef.current = statementScopeKey;
     liveWorkRef.current = w;
-  }, [statementScopeKey, w]);
+  }, [canReadCustomers, statementScopeKey, w]);
   React.useEffect(() => { liveRef.current = true; return () => { liveRef.current = false; opEpochRef.current++; generatingRef.current = false; abortPendingOpens(); }; }, [abortPendingOpens]);
   const lock = useRevisionLock(lockScopeKey, validRevision(w.workspace?.revision), () => {
     opEpochRef.current += 1;
@@ -83,6 +85,7 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
     setBusy(false);
   }, w.getLiveRevision);
   const pdfPreview = usePdfPreviewPrint(statementScopeKey);
+  React.useEffect(() => { if (!canReadCustomers) abortPendingOpens(); }, [canReadCustomers, abortPendingOpens]);
   React.useEffect(() => { if (customerId) setPicked(customerId); }, [customerId]);
   React.useEffect(() => { setVisibleCount(8); }, [customerId, w.workspace?.id, session.user?.id]);
   const target = !canReadCustomers ? '' : (customerId || (picked && customers.some(c => c.id === picked) ? picked : customers[0]?.id || ''));
@@ -112,7 +115,7 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
         : await runFn(cmd);
       if (lock.isCurrent(snap.scope, snap.epoch) && opEpochRef.current === token) {
         lock.recordReceipt(snap.expectedRevision, receipt, snap.scope, snap.epoch);
-        toast(ui`${targetName} 对账单已生成`);
+        toast(canReadCustomersRef.current ? ui`${targetName} 对账单已生成` : uiText('对账单已生成'));
       }
     } catch (cause) {
       if (lock.isCurrent(snap.scope, snap.epoch) && opEpochRef.current === token) {
@@ -126,9 +129,10 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
       }
     }
   };
-  const download = (fileId: string) => { const f = fileOf(fileId); if (!f) { toast(uiText('对账单文件不可用或无权读取')); return; } void w.downloadFile(f).catch(cause => toast(uiText(cause instanceof Error ? cause.message : '对账单下载失败'))); };
+  const download = (fileId: string) => { if (!canReadCustomers) return; const f = fileOf(fileId); if (!f) { toast(uiText('对账单文件不可用或无权读取')); return; } void w.downloadFile(f).catch(cause => toast(uiText(cause instanceof Error ? cause.message : '对账单下载失败'))); };
   /** 打开归档原件：新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
   const open = (fileId: string) => {
+    if (!canReadCustomers) return;
     const f = fileOf(fileId); if (!f) { toast(uiText('对账单文件不可用或无权读取')); return; }
     if (openingFilesRef.current.has(fileId)) return;
     const boundScope = statementScopeRef.current;

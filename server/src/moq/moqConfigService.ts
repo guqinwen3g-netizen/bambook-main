@@ -111,12 +111,13 @@ export function moqActorHasScope(actor: MoqActor, scope: typeof MOQ_CONFIG_WRITE
     return false;
   }
   const reqCompany = typeof rawReqCompany === 'string' ? rawReqCompany.trim() : undefined;
+  if (actor.companyId === null) return false;
   if (typeof actor.companyId === 'string' && !actor.companyId.trim()) return false;
   const actorCompany = typeof actor.companyId === 'string' ? actor.companyId.trim() : (actor.companyId ?? undefined);
   if (reqCompany && actorCompany !== reqCompany) return false;
   const effectiveCompany = actorCompany ?? reqCompany ?? null;
   if (actor.authorizationLoaded === true || (actor.permissions?.length ?? 0) > 0) {
-    return actor.permissions?.includes(scope) ?? false;
+    return Boolean(actor.permissions?.includes(scope) || actor.permissions?.includes('*'));
   }
   const roleIds: string[] = [];
   for (const r of actor.roleIds ?? []) {

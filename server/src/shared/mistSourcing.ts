@@ -220,6 +220,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
     }
     case 'rfq.award': {
       const r = find(root, p.id); open(r); assertRfqSourceOpen(root, r);
+      if ((r.changes || []).filter(ch => ch.kind === 'unaward').length >= 100) fail('单张询价单撤销定标循环次数已达上限（最多 100 次），请新建询价单后再定标', 'LIMIT_EXCEEDED');
       const q = rfqCurrentQuotes(r).find(x => x.id === p.quoteId) || fail('报价不存在或已被更新', 'NOT_FOUND');
       if (q.declined) fail('供应商已谢绝，不能定标');
       if (q.validUntil < today) fail('报价已过有效期，请供应商重新报价');

@@ -149,6 +149,10 @@ export function CustomsPage() {
     if (routeTab) setTab(routeTab);
     else if (route.id) setTab(prev => (prev === 'lc' || prev === 'hs') ? 'declarations' : prev);
   }, [routeTab, route.id]);
+  React.useEffect(() => {
+    const effectiveTab = routeTab || tabChoice;
+    if (effectiveTab !== 'lc' && !saving && lcLinkDialog) setLcLinkDialog(null);
+  }, [routeTab, tabChoice, saving, lcLinkDialog, setLcLinkDialog]);
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id), [allPending, setAllPending] = React.useState(false);
   const prevRouteIdRef = React.useRef(route.id);

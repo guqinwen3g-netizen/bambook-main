@@ -197,6 +197,8 @@ export function collectPureSupplierRelationIds(state: { market?: { relations?: R
       .map(rel => rel.id),
   );
 }
+const SUPPLIER_RISK_SIGNAL_RE = /^(?:cert-expired:|cert-expiring:|cert-missing:|over-loss:|supplier-paused:|supplier-blocked:|supplier-)/;
+const CUSTOMER_RISK_SIGNAL_RE = /^(?:customer-|credit-over:|credit-overlimit:|credit-overdue:|customer-frozen:|customer-paused:)/;
 export function isPureSupplierRisk(
   risk: { source?: { kind?: string; id?: string; label?: string }; signalKey?: string } | null | undefined,
   pureSupplierRelationIds?: ReadonlySet<string> | null,
@@ -204,7 +206,30 @@ export function isPureSupplierRisk(
   if (!risk) return false;
   return risk.source?.kind === 'supplier'
     || (risk.source?.kind === 'relation' && (!risk.source.id ? risk.source.label === '已隐藏' : Boolean(pureSupplierRelationIds?.has(risk.source.id))))
-    || (typeof risk.signalKey === 'string' && /^(?:cert-expired:|supplier-paused:|supplier-blocked:|supplier-)/.test(risk.signalKey));
+    || (typeof risk.signalKey === 'string' && (
+      SUPPLIER_RISK_SIGNAL_RE.test(risk.signalKey)
+      || Boolean(pureSupplierRelationIds?.has(risk.signalKey.split(':')[1] || ''))
+    ));
+}
+
+export function collectPureCustomerRelationIds(state: { market?: { relations?: ReadonlyArray<{ id: string; customerId?: string | null; supplierId?: string | null; category?: string | null }> } } | null | undefined): Set<string> {
+  return new Set(
+    (state?.market?.relations ?? [])
+      .filter(rel => !rel.supplierId && (Boolean(rel.customerId) || rel.category === 'Customer'))
+      .map(rel => rel.id),
+  );
+}
+export function isPureCustomerRisk(
+  risk: { source?: { kind?: string; id?: string; label?: string }; signalKey?: string } | null | undefined,
+  pureCustomerRelationIds?: ReadonlySet<string> | null,
+): boolean {
+  if (!risk) return false;
+  return risk.source?.kind === 'customer'
+    || (risk.source?.kind === 'relation' && (!risk.source.id ? risk.source.label === '已隐藏' : Boolean(pureCustomerRelationIds?.has(risk.source.id))))
+    || (typeof risk.signalKey === 'string' && (
+      CUSTOMER_RISK_SIGNAL_RE.test(risk.signalKey)
+      || Boolean(pureCustomerRelationIds?.has(risk.signalKey.split(':')[1] || ''))
+    ));
 }
 
 export const MAX_PROPOSAL_UNWRAP_DEPTH = 8;
@@ -1078,17 +1103,20 @@ const sanitizePricingTrialFabricDetail = (value: string): string => {
 const REGEX_META_RE = /[.*+?^${}()|[\]\\]/g;
 const ASCII_TOKEN_NAME_RE = /^[A-Za-z0-9_-]+$/;
 
-function replaceKnownSupplierNames(value: string, names: readonly string[]): string {
+function replaceKnownPartyNames(value: string, names: readonly string[]): string {
   if (typeof value !== 'string' || !value) return value;
-  let out = maskSupplierPrivacyText(value);
   const unique = [...new Set(names.map(n => (typeof n === 'string' ? n.trim() : '')).filter(Boolean))]
     .sort((a, b) => b.length - a.length);
-  if (!unique.length) return out;
+  if (!unique.length) return value;
   const patterns = unique.map(name => {
     const escaped = name.replace(REGEX_META_RE, '\\$&');
     return ASCII_TOKEN_NAME_RE.test(name) ? `(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])` : escaped;
   });
-  return out.replace(new RegExp(patterns.join('|'), 'g'), PROCUREMENT_PRICE_MASKED_TEXT);
+  return value.replace(new RegExp(patterns.join('|'), 'g'), PROCUREMENT_PRICE_MASKED_TEXT);
+}
+function replaceKnownSupplierNames(value: string, names: readonly string[]): string {
+  if (typeof value !== 'string' || !value) return value;
+  return replaceKnownPartyNames(maskSupplierPrivacyText(value), names);
 }
 
 const KNOWN_REVIEW_PREFIXES: ReadonlyArray<readonly [string, MistReviewTask['kind']]> = [
@@ -1554,6 +1582,9 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
     const isSupplierSource = risk?.source?.kind === 'supplier' || (
       risk?.source?.kind === 'relation' && Boolean((rawState.market?.relations || []).find(rel => rel.id === risk.source!.id && !rel.customerId && (rel.supplierId || rel.category === 'Supplier')))
     );
+    const isCustomerSource = risk?.source?.kind === 'customer' || (
+      risk?.source?.kind === 'relation' && Boolean((rawState.market?.relations || []).find(rel => rel.id === risk.source!.id && !rel.supplierId && (rel.customerId || rel.category === 'Customer')))
+    );
     if (!hasScope(actor, 'suppliers:read')) {
       const resolvedMeta = resolveReviewTargetMeta(rawState, task.id, task.kind, task.entityId);
       const supplierNames = [
@@ -1575,6 +1606,43 @@ export function projectReviewTask(rawState: MistState, task: MistReviewTask, act
         return { ...d, value: replaceKnownSupplierNames(d.value, supplierNames) };
       });
       if (decision?.note) decision.note = replaceKnownSupplierNames(decision.note, supplierNames);
+    }
+    if (!hasScope(actor, 'relations:read')) {
+      const activeSupNames = hasScope(actor, 'suppliers:read')
+        ? new Set(
+            [
+              ...(rawState.market?.suppliers || []).map(s => s?.name),
+              ...(rawState.market?.relations || []).filter(rel => Boolean(rel.supplierId) || rel.category === 'Supplier').flatMap(rel => [rel.name, ...(rel.aliases || [])]),
+            ]
+              .map(v => (typeof v === 'string' ? v.trim() : ''))
+              .filter(Boolean),
+          )
+        : new Set<string>();
+      const customerNames = [
+        ...new Set(
+          [
+            ...(rawState.customers || []).map(c => c?.name),
+            ...(rawState.market?.relations || [])
+              .filter(rel => Boolean(rel.customerId) || rel.category === 'Customer')
+              .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? rel.supplierRelationSource.customerAliases : (rel.aliases || []))]),
+            ...(rawState.orders || []).map(o => o?.customer),
+            ...(rawState.invoices || []).map(i => i?.customer),
+            ...(isCustomerSource && typeof risk?.source?.label === 'string' ? [risk.source.label] : []),
+            ...details.filter(d => (d.label === '客户' || d.label === '客户名称' || (isCustomerSource && d.label === '来源')) && typeof d.value === 'string').map(d => d.value),
+          ]
+            .map(v => (typeof v === 'string' ? v.trim() : ''))
+            .filter(v => Boolean(v) && !activeSupNames.has(v)),
+        ),
+      ].sort((a, b) => b.length - a.length);
+      title = replaceKnownPartyNames(title, customerNames);
+      details = details.map(d => {
+        if (d.label === '客户' || d.label === '客户名称' || (isCustomerSource && d.label === '来源')) {
+          return { ...d, value: PROCUREMENT_PRICE_MASKED_TEXT };
+        }
+        if (typeof d.value !== 'string') return d;
+        return { ...d, value: replaceKnownPartyNames(d.value, customerNames) };
+      });
+      if (decision?.note) decision.note = replaceKnownPartyNames(decision.note, customerNames);
     }
     if (!canReadProcurementPrice(actor)) {
       const maskRiskProcPrice = (s: string) =>
@@ -1759,7 +1827,7 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
       if (dropBomCost && (isUnknownType ? k === 'unitCost' || k === 'labor' || k === 'overhead' : BOM_COST_DROP_KEYS.has(k))) continue;
       if (dropProductCost && PRODUCT_COST_DROP_KEYS.has(k)) continue;
       if (dropProductSource && PRODUCT_SOURCE_PRICE_DROP_KEYS.has(k)) continue;
-      if (dropSupplierPrivacy && (SUPPLIER_PRIVACY_DROP_KEYS.has(k) || (k === 'person' && commandType === 'sample.move' && node.kind === 'returnFactory'))) continue;
+      if (dropSupplierPrivacy && (SUPPLIER_PRIVACY_DROP_KEYS.has(k) || (k === 'person' && (commandType === 'sample.move' || commandType === 'fulfillment.samples.move' || isProposalWrapper || isUnknownType) && node.kind === 'returnFactory'))) continue;
       if (dropTaxBase && RECEIPT_TAX_BASE_DROP_KEYS.has(k)) continue;
       if (maskBank) {
         const norm = normalizeSupplierBankKey(k);
@@ -2322,6 +2390,7 @@ const SUPPLIER_PRIVACY_DROP_KEYS = new Set([
   'factory', 'factoryId', 'factories', 'vendor',
   'deliverToSupplierId', 'deliverToSupplier',
   'factoryChannel', 'factoryResponse', 'payee',
+  'offerSupplierId', 'manufacturerName', 'manufacturerRelationId',
 ]);
 const SUPPLIER_PRIVACY_RETURN_FACTORY_DROP_KEYS = new Set([...SUPPLIER_PRIVACY_DROP_KEYS, 'person']);
 const isSupplierPrivacyCommand = (type?: string): boolean => Boolean(
@@ -2332,12 +2401,25 @@ const isSupplierPrivacyCommand = (type?: string): boolean => Boolean(
     || type.startsWith('rfq.')
     || type === 'sourcing.purchase.transfer'
     || type.startsWith('development.trimTask.')
+    || type.startsWith('development.material.')
     || type === 'development.create'
+    || type === 'development.submit'
+    || type === 'development.update'
+    || type === 'development.notice.generate'
+    || type === 'development.stage.handover'
+    || type === 'development.task.end'
+    || type === 'development.task.reopen'
+    || type === 'development.recordSample'
+    || type === 'development.close'
+    || type === 'development.revise'
     || type === 'development.draft.save'
     || type === 'development.saveDraft'
     || type === 'development.round.create'
+    || type === 'development.incoming.receive'
     || type === 'development.incoming.dispatch'
+    || type === 'development.incoming.return'
     || type === 'development.reference.dispatch'
+    || type === 'development.reference.return'
     || type.startsWith('market.product.source.')
     || type === 'platform.claim.notify'
     || type === 'platform.claim.verify'
@@ -2356,6 +2438,7 @@ const isSupplierPrivacyCommand = (type?: string): boolean => Boolean(
     || type === 'market.relation.linkCustomer'
     || type === 'market.relation.unlinkSupplier'
     || type === 'sample.move'
+    || type === 'fulfillment.samples.move'
   ),
 );
 function maskSupplierPrivacyText(text: string): string {
@@ -2371,8 +2454,12 @@ function maskSupplierPrivacyInput(type: string, payload: Record<string, unknown>
     payload,
     isSupplierPrivacyCommand,
     (targetType, value, failClosed, seen, budget) => {
-      const isReturnFactoryMove = targetType === 'sample.move'
-        && Boolean(value && typeof value === 'object' && !Array.isArray(value) && (value as Record<string, unknown>).kind === 'returnFactory');
+      const valueObj = value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+      const inputObj = valueObj?.input && typeof valueObj.input === 'object' && !Array.isArray(valueObj.input)
+        ? (valueObj.input as Record<string, unknown>)
+        : null;
+      const isReturnFactoryMove = (targetType === 'sample.move' || targetType === 'fulfillment.samples.move')
+        && Boolean(valueObj?.kind === 'returnFactory' || inputObj?.kind === 'returnFactory');
       const keys = isReturnFactoryMove ? SUPPLIER_PRIVACY_RETURN_FACTORY_DROP_KEYS : SUPPLIER_PRIVACY_DROP_KEYS;
       return stripKeysAndMaskText(value, keys, maskSupplierPrivacyText, {
         preserveCommandType: true,
@@ -3618,7 +3705,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...(state.exportRebate?.claims || []).flatMap(c => (c.lines || []).map(l => l?.supplier)),
           ...(state.fulfillment?.warehouses || [])
             .filter(w => w.custodian === 'supplier' || Boolean(w.supplierId))
-            .map(w => w?.name),
+            .flatMap(w => [w?.name, w?.address]),
           ...(state.versions || []).flatMap(v => [
             v?.factory,
             ...(v?.stages || []).map(st => st?.factory),
@@ -4390,8 +4477,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             ? {
                 ...w,
                 supplierId: '',
-                ...(typeof w.name === 'string' ? { name: redactSupStr(w.name)! } : {}),
-                ...(typeof w.address === 'string' ? { address: redactSupStr(w.address)! } : {}),
+                ...(typeof w.name === 'string' && w.name.trim() ? { name: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                ...(typeof w.address === 'string' && w.address.trim() ? { address: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
               }
             : w
         )),
@@ -5809,29 +5896,41 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         : e
     ));
   }
-  // BP2-01：风险台账（platform.risks）、风险事件（entityType === 'risk'）与风险通知（target.view === 'risks'）读侧投影脱敏，与 projectReviewTask('risk') 保持完全同口径。
+  // BP2-01 / CI2-04：风险台账（platform.risks）、风险事件（entityType === 'risk'）与风险通知（target.view === 'risks'）读侧投影脱敏，与 projectReviewTask('risk') 保持完全同口径。
   const hideRiskSuppliers = !hasScope(actor, 'suppliers:read');
+  const hideRiskCustomers = !hasScope(actor, 'relations:read');
   const hideRiskProcPrice = !canReadProcurementPrice(actor);
   const hideRiskQuoteCost = !canReadQuotationCost(actor);
   const hideRiskProfit = !hasScope(actor, 'sensitive:profit' as PermissionScope);
   const hideRiskTaxBase = !hasScope(actor, 'sensitive:tax_base' as PermissionScope);
   const hideRiskFabricCost = !canReadFabricCost(actor);
-  if (hideRiskSuppliers || hideRiskProcPrice || hideRiskQuoteCost || hideRiskProfit || hideRiskTaxBase || hideRiskFabricCost) {
-    const activeCustomerNames = new Set(
-      [
-        ...(state.customers || []).map(c => c?.name),
-        ...(state.market?.relations || [])
-          .filter(rel => Boolean(rel.customerId))
-          .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? rel.supplierRelationSource.customerAliases : (rel.aliases || []))]),
-      ]
-        .map(v => (typeof v === 'string' ? v.trim() : ''))
-        .filter(Boolean),
-    );
-    const pureSupplierRelationIds = new Set(
-      (state.market?.relations || [])
-        .filter(rel => !rel.customerId && (rel.supplierId || rel.category === 'Supplier'))
-        .map(rel => rel.id),
-    );
+  if (hideRiskSuppliers || hideRiskCustomers || hideRiskProcPrice || hideRiskQuoteCost || hideRiskProfit || hideRiskTaxBase || hideRiskFabricCost) {
+    const activeCustomerNames = !hideRiskCustomers
+      ? new Set(
+          [
+            ...(state.customers || []).map(c => c?.name),
+            ...(state.market?.relations || [])
+              .filter(rel => Boolean(rel.customerId))
+              .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? rel.supplierRelationSource.customerAliases : (rel.aliases || []))]),
+          ]
+            .map(v => (typeof v === 'string' ? v.trim() : ''))
+            .filter(Boolean),
+        )
+      : new Set<string>();
+    const activeSupplierNames = !hideRiskSuppliers
+      ? new Set(
+          [
+            ...(state.market?.suppliers || []).map(s => s?.name),
+            ...(state.market?.relations || [])
+              .filter(rel => Boolean(rel.supplierId) || rel.category === 'Supplier')
+              .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
+          ]
+            .map(v => (typeof v === 'string' ? v.trim() : ''))
+            .filter(Boolean),
+        )
+      : new Set<string>();
+    const pureSupplierRelationIds = collectPureSupplierRelationIds(state);
+    const pureCustomerRelationIds = collectPureCustomerRelationIds(state);
     const pureSupplierNames = hideRiskSuppliers
       ? [
           ...new Set(
@@ -5849,7 +5948,31 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ),
         ].sort((a, b) => b.length - a.length)
       : [];
-    const maskRiskText = (riskId: string, text: string, extraSupplierNames: readonly string[] = []): string => {
+    const pureCustomerNames = hideRiskCustomers
+      ? [
+          ...new Set(
+            [
+              ...(state.customers || []).map(c => c?.name),
+              ...(state.market?.relations || [])
+                .filter(rel => !rel.supplierId && (rel.customerId || rel.category === 'Customer'))
+                .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
+              ...(state.market?.relations || [])
+                .filter(rel => Boolean(rel.customerId && rel.supplierId))
+                .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? rel.supplierRelationSource.customerAliases : (rel.aliases || []))]),
+              ...(state.orders || []).map(o => o?.customer),
+              ...(state.invoices || []).map(i => i?.customer),
+            ]
+              .map(v => (typeof v === 'string' ? v.trim() : ''))
+              .filter(v => Boolean(v) && !activeSupplierNames.has(v)),
+          ),
+        ].sort((a, b) => b.length - a.length)
+      : [];
+    const maskRiskText = (
+      riskId: string,
+      text: string,
+      extraSupplierNames: readonly string[] = [],
+      extraCustomerNames: readonly string[] = [],
+    ): string => {
       if (typeof text !== 'string' || !text) return text;
       let out = maskReviewTextForActor(state, riskId, 'risk', riskId || undefined, text, actor);
       if (hideRiskSuppliers && (extraSupplierNames.length > 0 || pureSupplierNames.length > 0)) {
@@ -5857,6 +5980,12 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ? [...new Set([...extraSupplierNames, ...pureSupplierNames])].sort((a, b) => b.length - a.length)
           : pureSupplierNames;
         out = replaceKnownSupplierNames(out, merged);
+      }
+      if (hideRiskCustomers && (extraCustomerNames.length > 0 || pureCustomerNames.length > 0)) {
+        const merged = extraCustomerNames.length > 0
+          ? [...new Set([...extraCustomerNames, ...pureCustomerNames])].sort((a, b) => b.length - a.length)
+          : pureCustomerNames;
+        out = replaceKnownPartyNames(out, merged);
       }
       return out;
     };
@@ -5868,7 +5997,9 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             ? (state.market?.relations || []).find(rel => rel.id === r.source!.id)
             : undefined;
           const isPureSupplierRelation = Boolean(rawRel && !rawRel.customerId && (rawRel.supplierId || rawRel.category === 'Supplier'));
+          const isPureCustomerRelation = Boolean(rawRel && !rawRel.supplierId && (rawRel.customerId || rawRel.category === 'Customer'));
           const isSupplierSource = Boolean(r.source?.kind === 'supplier' || isPureSupplierRelation);
+          const isCustomerSource = Boolean(r.source?.kind === 'customer' || isPureCustomerRelation);
           const snapshotSupplierNames = hideRiskSuppliers
             ? [
                 ...new Set(
@@ -5889,20 +6020,45 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                 ),
               ].sort((a, b) => b.length - a.length)
             : [];
-          const redact = (val: string) => maskRiskText(r.id, val, snapshotSupplierNames);
+          const snapshotCustomerNames = hideRiskCustomers
+            ? [
+                ...new Set(
+                  [
+                    ...(r.source?.kind === 'customer' && typeof r.source.label === 'string' ? [r.source.label] : []),
+                    ...(isPureCustomerRelation && typeof r.source?.label === 'string' ? [r.source.label] : []),
+                    ...(r.escalations || []).flatMap(esc =>
+                      (esc.snapshot || [])
+                        .filter(d => (d.label === '客户' || d.label === '客户名称' || (isCustomerSource && d.label === '来源')) && typeof d.value === 'string')
+                        .map(d => d.value),
+                    ),
+                  ]
+                    .map(v => (typeof v === 'string' ? v.trim() : ''))
+                    .filter(v => Boolean(v) && !activeSupplierNames.has(v)),
+                ),
+              ].sort((a, b) => b.length - a.length)
+            : [];
+          const redact = (val: string) => maskRiskText(r.id, val, snapshotSupplierNames, snapshotCustomerNames);
+          const hideSource = (hideRiskSuppliers && isSupplierSource) || (hideRiskCustomers && isCustomerSource);
           const nextSource = r.source
-            ? (hideRiskSuppliers && (r.source.kind === 'supplier' || isPureSupplierRelation)
+            ? (hideSource
                 ? { ...r.source, id: '', label: PROCUREMENT_PRICE_MASKED_TEXT }
                 : { ...r.source, label: redact(r.source.label) })
             : undefined;
-          const shouldClearSignalKey = hideRiskSuppliers && Boolean(
-            r.source?.kind === 'supplier'
-            || isPureSupplierRelation
-            || (typeof r.signalKey === 'string' && (
-              /^(?:cert-expired|cert-expiring|cert-missing|supplier-paused|supplier-blocked):/.test(r.signalKey)
-              || pureSupplierRelationIds.has(r.signalKey.split(':')[1] || '')
-            )),
-          );
+          const shouldClearSignalKey =
+            (hideRiskSuppliers && Boolean(
+              isSupplierSource
+              || (typeof r.signalKey === 'string' && (
+                SUPPLIER_RISK_SIGNAL_RE.test(r.signalKey)
+                || pureSupplierRelationIds.has(r.signalKey.split(':')[1] || '')
+              )),
+            ))
+            || (hideRiskCustomers && Boolean(
+              isCustomerSource
+              || (typeof r.signalKey === 'string' && (
+                CUSTOMER_RISK_SIGNAL_RE.test(r.signalKey)
+                || pureCustomerRelationIds.has(r.signalKey.split(':')[1] || '')
+              )),
+            ));
           const nextEscalations = Array.isArray(r.escalations) && r.escalations.length > 0
             ? r.escalations.map(esc => ({
                 ...esc,
@@ -5913,7 +6069,10 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                       snapshot: esc.snapshot
                         .filter(d => !hideRiskProfit || !isSensitiveMarginApprovalDetail(d))
                         .map(d => {
-                          if (hideRiskSuppliers && (d.label === '供应商' || d.label === '工厂' || ((r.source?.kind === 'supplier' || isPureSupplierRelation) && d.label === '来源'))) {
+                          if (hideRiskSuppliers && (d.label === '供应商' || d.label === '工厂' || (isSupplierSource && d.label === '来源'))) {
+                            return { ...d, value: PROCUREMENT_PRICE_MASKED_TEXT };
+                          }
+                          if (hideRiskCustomers && (d.label === '客户' || d.label === '客户名称' || (isCustomerSource && d.label === '来源'))) {
                             return { ...d, value: PROCUREMENT_PRICE_MASKED_TEXT };
                           }
                           return typeof d.value === 'string' ? { ...d, value: redact(d.value) } : d;

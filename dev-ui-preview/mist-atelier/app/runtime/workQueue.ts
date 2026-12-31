@@ -17,6 +17,7 @@ import { dueReportSchedules, REPORT_SCHEDULE_KINDS } from '../../../../server/sr
 import { readShippingPlans } from '../../../../server/src/shared/mistShippingPlan';
 import { isDomesticShipment } from '../../../../server/src/shared/mistDomesticTrade';
 import { formatProposalDisplay } from './agentProposalDisplay';
+import { collectHiddenCounterpartyNames, isRiskSourceHidden, replaceHiddenCounterpartyNames } from './riskPrivacy';
 
 type CanRead = (view: string) => boolean;
 export type MistWorkSource = 'review' | 'agent' | 'qc' | 'shipping' | 'finance' | 'report' | 'material' | 'task' | 'calendar';
@@ -81,13 +82,16 @@ export function accountHandoverPresentation(task:Pick<MistTask,'kind'|'title'>|u
   const parts=/^接手 (.+) 的业务（([^）]+)）：核对(.+)$/.exec(task.title);
   return parts?{title:uiText('接手业务')+' · '+parts[1],scope:parts[2],checks:parts[3]}:null;
 }
-export function mistMyTasks(state: MistState | null | undefined, options: Pick<MistWorkOptions, 'me' | 'can' | 'canRead' | 'canReadCustomers'>) {
+export function mistMyTasks(state: MistState | null | undefined, options: Pick<MistWorkOptions, 'me' | 'can' | 'canRead' | 'canReadCustomers' | 'canReadSuppliers'>) {
   const canReadCustomers = options.canReadCustomers ?? true;
+  const canReadSuppliers = options.canReadSuppliers ?? true;
+  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
   return (state?.tasks ?? []).map(task=>{
     const handover=accountHandoverPresentation(task);if(handover)return {...task,title:handover.title};
     if(task.kind==='customer-handover'&&task.target.view==='relations'){
       const relation=state?.market.relations.find(row=>row.id===task.target.id),customer=state?.customers.find(row=>row.id===(relation?.customerId||task.target.id));
-      if(customer)return {...task,title:localizedPageTitle('接手客户')+' · '+(canReadCustomers?customer.name:uiText('已隐藏'))};
+      if(!canReadCustomers)return {...task,title:localizedPageTitle('接手客户')+' · '+uiText('已隐藏')};
+      if(customer)return {...task,title:localizedPageTitle('接手客户')+' · '+customer.name};
     }
     if(task.target.view==='claims'&&(task.kind?.startsWith('claim-verify:')||task.kind?.startsWith('claim-factory:'))){
       const claim=state?.platform.claims.find(row=>row.id===task.target.id);
@@ -113,7 +117,7 @@ export function mistMyTasks(state: MistState | null | undefined, options: Pick<M
       const claim=state?.platform?.claims.find(row=>row.id===task.target.id),recovery=claim?.coordination?.recoveries.find(row=>task.kind==='claim-recovery:'+row.id);
       if(claim&&recovery?.state==='Agreed')return {...task,title:localizedPageTitle('工厂补偿')+' · '+claim.code,permission:'invoices:reconcile'};
     }
-    return task;
+    return hiddenNames.length ? { ...task, title: replaceHiddenCounterpartyNames(task.title, hiddenNames) } : task;
   }).filter(task => {
     if (!isMyMistTask(task, options)) return false;
     // Once a request exists, the shipment supplies the actionable handoff; keep the original task fact intact.
@@ -155,8 +159,10 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   const canReadCustomers = options.canReadCustomers ?? true;
   const canReadProcurementPrice = options.canReadProcurementPrice ?? true;
   const canReadEmails = options.canReadEmails ?? (options.can ? options.can('emails:read') : true);
-  const canReadCost = options.canReadCost ?? (options.can ? (options.can('sensitive:cost') || options.can('pricing:admin')) : true);
+  const canReadCost = options.canReadCost ?? (options.can ? (options.can('sensitive:cost') || options.can('pricing:read') || options.can('reports:admin') || options.can('quotations:approve')) : true);
   const claimsHidden = options.claimsHidden ?? false;
+  const hiddenCounterpartyNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const maskFreeText = (value?: string) => (value ? replaceHiddenCounterpartyNames(value, hiddenCounterpartyNames) : '');
   const maskSup = (name?: string) => (canReadSuppliers ? (name || '') : (name ? uiText('已隐藏') : ''));
   const maskCust = (name?: string) => (canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : ''));
   const fullProposalVis = canReadCustomers && canReadSuppliers && canReadProcurementPrice && canReadEmails && canReadCost;
@@ -184,11 +190,12 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   // 风险按绑定账号派给负责人；审批中的工作已交主管，不重复催办负责人。
   if (me && canRead('risks')) for (const risk of state.platform?.risks || []) {
     if (risk.ownerId !== me || risk.state === 'Resolved' || risk.state === 'Escalated' || pendingEscalation(risk)) continue;
+    if (isRiskSourceHidden(state, risk.source, { canReadCustomers, canReadSuppliers }, risk.signalKey)) continue;
     const overdue = risk.state === 'InProgress' && !!risk.planDue && risk.planDue < today;
     const when = risk.state === 'Open' ? '待接手'
       : risk.state === 'Acknowledged' && !risk.plan?.trim() ? '待制定方案'
       : overdue ? '已逾期' : '待处理';
-    push({ id: `risk:${risk.id}`, source: 'task', title: risk.title, meta: risk.source?.label || '', when, urgent: overdue,
+    push({ id: `risk:${risk.id}`, source: 'task', title: maskFreeText(risk.title), meta: maskFreeText(risk.source?.label || ''), when, urgent: overdue,
       at: risk.updatedAt || risk.createdAt, due: risk.planDue || undefined, target: { view: 'risks', id: risk.id, section: 'ledger', detail: 'full' } });
   }
   if (me && canRead('quotations')) {
@@ -199,11 +206,11 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
           : !quote.approval && quote.requiresApproval ? quote.approvalHistory?.at(-1) : undefined;
         if (returned?.status === 'rejected' && returned.requesterId === me) {
           push({ id: `quote-return:${quote.id}`, source: 'task', title: `${quote.code} 报价`,
-            meta: [customer, returned.note].filter(Boolean).join(' · '),
+            meta: [customer, maskFreeText(returned.note)].filter(Boolean).join(' · '),
             when: quote.approval ? '退回修改' : '待重新提交', urgent: true, at: returned.decidedAt || returned.submittedAt,
             target: { view: 'quotations', id: quote.id, detail: 'full' } });
         } else if (quote.approval?.status === 'approved' && quote.approval.requesterId === me) {
-          push({id:`quote-issue:${quote.id}`,source:'task',title:`${quote.code} 报价`,meta:[customer,quote.approval.note].filter(Boolean).join(' · '),when:'待发送',urgent:true,at:quote.approval.decidedAt||quote.approval.submittedAt,target:{view:'quotations',id:quote.id,detail:'full'}});
+          push({id:`quote-issue:${quote.id}`,source:'task',title:`${quote.code} 报价`,meta:[customer,maskFreeText(quote.approval.note)].filter(Boolean).join(' · '),when:'待发送',urgent:true,at:quote.approval.decidedAt||quote.approval.submittedAt,target:{view:'quotations',id:quote.id,detail:'full'}});
         }
       } else if (quote.status === 'Sent' && can('quotations:write') && (quote.approval?.requesterId || customerRow?.ownerId) === me && !!quote.validUntil && quote.validUntil <= addDays(options.today, QUOTE_EXPIRY_NOTICE_DAYS)) {
         // ord25：已发送报价到期前 7 天提醒负责人跟进客户；过期后提醒登记失效或出新版本。
@@ -328,7 +335,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     if (!intake && !returned && !preparing && !departure && !business && !unsent) continue;
     const action = intake ? '待物流接手' : returned ? '后勤已退回，待核对重提' : preparing ? (domestic ? '发货准备' : '单证准备') : departure ? (domestic ? '待发货' : shipment.mode === 'air' ? '待起飞' : '待离港') : business ? '待对客交单' : '单据待补交';
     const when = intake ? '待接手' : returned ? '已退回' : preparing ? '处理中' : departure ? (domestic ? '待发货' : shipment.mode === 'air' ? '待起飞' : '待离港') : '待交单';
-    push({ id: 'shipping:' + shipment.id, source: 'shipping', title: `${shipment.code} · ${uiText(action)}`, meta: [maskCust(shipment.customer), returned && shipment.returned?.reason ? shipment.returned.reason : (unsent ? safeBusinessDate(shipment.departedAt) : shipment.plannedDate?.slice(0, 10))].filter(Boolean).join(' · '),
+    push({ id: 'shipping:' + shipment.id, source: 'shipping', title: `${shipment.code} · ${uiText(action)}`, meta: [maskCust(shipment.customer), returned && shipment.returned?.reason ? maskFreeText(shipment.returned.reason) : (unsent ? safeBusinessDate(shipment.departedAt) : shipment.plannedDate?.slice(0, 10))].filter(Boolean).join(' · '),
       when, urgent: returned || (!unsent && !!shipment.plannedDate && shipment.plannedDate <= today), at: (returned ? shipment.returned?.at : unsent ? shipment.departedAt : shipment.plannedDate) || '', due: unsent ? undefined : shipment.plannedDate || undefined,
       target: { view: 'shipments', id: shipment.id, detail: 'full' } });
   }
@@ -472,7 +479,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       const resubmitted = requests.some(other => other.id !== request.id && other.submittedAt > request.submittedAt && other.state !== 'cancelled' && other.supplierId === request.supplierId && other.purpose === request.purpose
         && (other.purchaseId ?? other.settlementId ?? other.planId ?? '') === (request.purchaseId ?? request.settlementId ?? request.planId ?? ''));
       if (resubmitted) continue;
-      push({ id: 'finance:' + request.id, source: 'finance', title: ui`${request.code} · 付款申请被退回`, meta: [maskSup(request.supplier), request.decision?.actor && '退回人 ' + request.decision.actor, request.decision?.note].filter(Boolean).join(' · '), when: '被退回', urgent: true, at: request.decision?.at || request.submittedAt, target: { view: 'payment-vouchers', id: request.id, section: 'payables' } });
+      push({ id: 'finance:' + request.id, source: 'finance', title: ui`${request.code} · 付款申请被退回`, meta: [maskSup(request.supplier), request.decision?.actor && '退回人 ' + request.decision.actor, maskFreeText(request.decision?.note)].filter(Boolean).join(' · '), when: '被退回', urgent: true, at: request.decision?.at || request.submittedAt, target: { view: 'payment-vouchers', id: request.id, section: 'payables' } });
     }
   }
     if (!canRead('payment-vouchers')&&canRead('invoices')&&can('invoices:write')) for (const invoice of (state.invoices ?? []).filter(isPendingFinanceMistInvoice))
@@ -503,7 +510,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         const start = Date.parse(`${event.date}T${event.time}:00+08:00`);
         if (!Number.isFinite(start) || now < start - event.remindMinutes * 60000 || now > start) continue;
         const timeLabel = event.date === today ? event.time : `${event.date.slice(5)} ${event.time}`;
-        push({ id: 'calendar:' + event.id, source: 'calendar', title: event.title, meta: [timeLabel, event.participants?.length ? ui`${event.participants.length + 1} 人参加` : ''].filter(Boolean).join(' · '), when: '即将开始', urgent: true, at: `${event.date}T${event.time}`, due: event.date, target: { view: 'calendar', section: event.date } as MistTarget, module: 'calendar' });
+        push({ id: 'calendar:' + event.id, source: 'calendar', title: maskFreeText(event.title), meta: [timeLabel, event.participants?.length ? ui`${event.participants.length + 1} 人参加` : ''].filter(Boolean).join(' · '), when: '即将开始', urgent: true, at: `${event.date}T${event.time}`, due: event.date, target: { view: 'calendar', section: event.date } as MistTarget, module: 'calendar' });
       }
     }
   }

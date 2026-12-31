@@ -228,6 +228,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   const canLinkReceipt = session ? session.hasPermission('invoices:reconcile') : can;
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const claimsHidden = !session ? false : (!session.hasPermission('aftersales:read' as never) || Boolean(ws.workspace?.access?.hidden?.some(s => s.key === 'claims')));
   const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const [picked, setPicked] = React.useState<string | null>(null), [drawer, setDrawer] = React.useState(false), day = today();
   const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}\0${domain}`;
@@ -409,18 +410,29 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   const isRowScoped = Array.isArray(ws.workspace?.access?.manageableCustomerIds);
   const partialReceiptIds = new Set((state?.partialReceipts ?? []).map(r => r.id));
   const linkedReceiptIds = state ? lcLinkedReceiptIds(state) : new Set<string>();
-  const linkableReceipts = (lc: MistLetterOfCredit, p: MistLcPresentation) => !state ? [] : (state.receipts || []).filter(r => {
-    if (r.currency !== lc.currency || (p.receiptIds || []).includes(r.id) || linkedReceiptIds.has(r.id)) return false;
-    if (isRowScoped && (r.remaining > 0 || partialReceiptIds.has(r.id))) return false;
-    try {
-      return rebateReceiptUsedMinor(state, r.id) <= 0 && claimRecoveryReceiptUsedMinor(state, r.id) <= 0;
-    } catch {
-      return false;
-    }
-  });
+  const liveLinkStateRef = React.useRef({ state, canLinkReceipt, canReadCustomers, canReadSuppliers, claimsHidden, isRowScoped, partialReceiptIds, linkedReceiptIds });
+  liveLinkStateRef.current = { state, canLinkReceipt, canReadCustomers, canReadSuppliers, claimsHidden, isRowScoped, partialReceiptIds, linkedReceiptIds };
+  const buildLinkReceiptOptions = (lcId: string, presentationId: string) => {
+    const live = liveLinkStateRef.current;
+    if (!live.state || !live.canLinkReceipt) return [emptyOption];
+    const liveLc = readLetterOfCredits(live.state).find(x => x.id === lcId);
+    const livePres = liveLc?.presentations?.find(x => x.id === presentationId);
+    if (!liveLc || !livePres) return [emptyOption];
+    const showPayer = live.canReadCustomers && live.canReadSuppliers && !live.claimsHidden;
+    const rowsForLink = (live.state.receipts || []).filter(r => {
+      if (r.currency !== liveLc.currency || (livePres.receiptIds || []).includes(r.id) || live.linkedReceiptIds.has(r.id)) return false;
+      if (live.isRowScoped && (r.remaining > 0 || live.partialReceiptIds.has(r.id))) return false;
+      try {
+        return rebateReceiptUsedMinor(live.state!, r.id) <= 0 && claimRecoveryReceiptUsedMinor(live.state!, r.id) <= 0;
+      } catch {
+        return false;
+      }
+    });
+    return [emptyOption, ...rowsForLink.map(r => ({ value: r.id, label: `${r.code} · ${showPayer ? r.payer : uiText('已隐藏')} · ${r.amount} ${r.currency} · ${r.date}`, preserveLabel: true }))];
+  };
   const openReceiptLink = openLink ?? open;
   const actionSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 不符点处理`, submitLabel: '登记', fields: [field('kind', '处理方式', 'select', true, [{ value: 'waiverRequested', label: '请申请人接受不符点' }, { value: 'corrected', label: '更正单据重新交单' }, { value: 'collection', label: '改为托收' }]), field('date', '处理日', 'date'), field('note', '处理说明', 'textarea')], initialValues: { kind: p.discrepancyAction?.kind || 'waiverRequested', date: day, note: '' }, submit: v => revLock.runLocked(run, { type: 'lc.discrepancy.action', payload: { id: lc.id, presentationId: p.id, kind: text(v, 'kind') as 'waiverRequested' | 'corrected' | 'collection', date: text(v, 'date'), note: text(v, 'note') } }, openedRevision) });
-  const linkSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [field('receiptId', '到账流水', 'select', true, [emptyOption, ...linkableReceipts(lc, p).map(r => ({ value: r.id, label: `${r.code} · ${(canReadCustomers && canReadSuppliers) ? r.payer : uiText('已隐藏')} · ${r.amount} ${r.currency} · ${r.date}`, preserveLabel: true }))])], initialValues: { receiptId: '' }, submit: v => revLock.runLocked(run, { type: 'lc.receipt.link', payload: { id: lc.id, presentationId: p.id, receiptId: text(v, 'receiptId') } }, openedRevision) });
+  const linkSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [{ ...field('receiptId', '到账流水', 'select', true, buildLinkReceiptOptions(lc.id, p.id)), optionsOf: () => buildLinkReceiptOptions(lc.id, p.id) }], initialValues: { receiptId: '' }, submit: v => revLock.runLocked(run, { type: 'lc.receipt.link', payload: { id: lc.id, presentationId: p.id, receiptId: text(v, 'receiptId') } }, openedRevision) });
   const selectedLcWritable = selected ? isLcWritable(selected) : false;
   const detail = selected && state ? <LcDetail lc={selected} state={state} day={day} can={can && selectedLcWritable} canLinkReceipt={canLinkReceipt && selectedLcWritable} canReadCustomers={canReadCustomers} locked={locked} run={run} onShipment={onShipment}
       onAmend={() => open(amendSpec(selected, revLock.captureBox()))} onPresent={() => open(presentSpec(selected, revLock.captureBox()))} onResult={p => open(resultSpec(selected, p, revLock.captureBox()))} onCancel={() => open(cancelSpec(selected, revLock.captureBox()))} onAction={p => open(actionSpec(selected, p, revLock.captureBox()))} onLink={p => openReceiptLink(linkSpec(selected, p, revLock.captureBox()))} presentable={presentable(selected).length} />

@@ -1,6 +1,7 @@
 import type {MistOrderLine,MistState} from '../../../../server/src/shared/mistWorkspace';
 import {uiText} from '../../../../services/interfaceLanguage';
 import type {RouteTarget} from '../nav';
+import {collectHiddenCounterpartyNames,isRiskSourceHidden,replaceHiddenCounterpartyNames} from './riskPrivacy';
 export type MistSearchRecord={view:string;id:string;group:string;label:string;hint:string;keywords:string;target?:RouteTarget};
 export type MistSearchOptions={canCreateDevelopment?:boolean;canReadCustomers?:boolean;canReadSuppliers?:boolean};
 /** Search follows the current workspace only; callers must supply canAccessView (fail-closed if missing). */
@@ -28,7 +29,7 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
   }));
  };
  add('products','数字档案',s.market?.products||[],r=>r.name,r=>r.sku,r=>[r.sku,r.nameEn,r.composition,r.color,r.season,...(canCustomer&&Array.isArray(r.customerCodes)?r.customerCodes.map((c:any)=>c?.code):[])]);
- add('suppliers','供应商',s.market?.suppliers||[],r=>r.name,r=>r.code,r=>[r.type,r.country,r.capabilities]);
+ add('suppliers','供应商',canSupplier?(s.market?.suppliers||[]):[],r=>r.name,r=>r.code,r=>[r.type,r.country,r.capabilities]);
  add('relations','关系档案',(s.market?.relations||[]).filter(r=>(canSupplier||(!r.supplierId&&r.category!=='Supplier'))&&(canCustomer||(!r.customerId&&r.category!=='Customer'))),r=>r.name,r=>r.category);
  add('quotations','报价',s.market?.quotations||[],r=>r.code,r=>r.status);
  add('marketing','营销活动',s.market?.campaigns||[],r=>r.name,r=>r.code);
@@ -40,7 +41,11 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
  add('document-center','单据',s.fulfillment?.documents||[],r=>r.title,r=>r.number);
  add('invoices','发票',s.invoices,r=>r.code,r=>canCustomer?r.customer:'',r=>[r.externalRef]);
  add('bom','BOM',s.platform?.boms||[],r=>r.name||r.code,r=>r.code||'');
- add('risks','风险',s.platform?.risks||[],r=>r.title,r=>r.state);
+ const hiddenRiskNames=collectHiddenCounterpartyNames(s,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier});
+ const visibleRisks=(s.platform?.risks||[])
+  .filter(r=>!isRiskSourceHidden(s,r.source,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier},r.signalKey))
+  .map(r=>hiddenRiskNames.length?{...r,title:replaceHiddenCounterpartyNames(r.title,hiddenRiskNames,uiText('已隐藏'))}:r);
+ add('risks','风险',visibleRisks,r=>r.title,r=>r.state);
  add('claims','索赔',s.platform?.claims||[],r=>r.title||r.code,r=>r.code||'');
  return records;
 }

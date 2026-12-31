@@ -20,6 +20,22 @@ const missing = () => new ClaimVisibilityError('NOT_FOUND', '记录不存在或�
 const invalid = (message: string) => new ClaimVisibilityError('VALIDATION_FAILED', message);
 const unavailable = () => new ClaimVisibilityError('DEPENDENCY_CHECK_FAILED', '暂时无法核验售后业务来源和数据范围，请稍后重试');
 const MAX_CLAIM_OFFSET = 100_000;
+const MAX_CLAIM_SCOPE_IDS = 10_000;
+const MAX_CLAIM_SCOPE_PAGES = 5;
+async function collectBoundedScopedIds(
+  queryPage: (cursorId?: string) => Promise<Array<{ id: string }>>,
+): Promise<string[]> {
+  const out: string[] = [];
+  let cursorId: string | undefined;
+  for (let page = 0; page < MAX_CLAIM_SCOPE_PAGES; page++) {
+    const batch = await queryPage(cursorId);
+    for (const row of batch) out.push(row.id);
+    if (batch.length < MAX_CLAIM_SCOPE_IDS) return out;
+    cursorId = batch[batch.length - 1]?.id;
+    if (!cursorId) return out;
+  }
+  throw unavailable();
+}
 function parseClaimPageInt(raw: unknown, fallback: number): number | null {
   if (raw === undefined || raw === null) return fallback;
   if (typeof raw === 'number') return Number.isSafeInteger(raw) ? raw : null;
@@ -171,15 +187,31 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
       // Preserve the existing unrestricted-history path only when every
       // independently resolved source module is itself unrestricted.
       if ([ctx.caseResolver, ctx.orderResolver, ctx.financeResolver].every(resolver => resolver.rule.kind === 'all')) return {};
-      const [orders, invoices] = await Promise.all([
-        prisma.order.findMany({ where: { deletedAt: null, AND: [ctx.orderWhere] }, select: { id: true } }),
-        prisma.invoice.findMany({ where: { deletedAt: null, type: 'Receivable', AND: [ctx.invoiceWhere] }, select: { id: true } }),
+      const [orderIds, invoiceIds] = await Promise.all([
+        collectBoundedScopedIds(cursorId =>
+          prisma.order.findMany({
+            where: { deletedAt: null, AND: [ctx.orderWhere] },
+            select: { id: true },
+            orderBy: { id: 'asc' },
+            take: MAX_CLAIM_SCOPE_IDS,
+            ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+          }),
+        ),
+        collectBoundedScopedIds(cursorId =>
+          prisma.invoice.findMany({
+            where: { deletedAt: null, type: 'Receivable', AND: [ctx.invoiceWhere] },
+            select: { id: true },
+            orderBy: { id: 'asc' },
+            take: MAX_CLAIM_SCOPE_IDS,
+            ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+          }),
+        ),
       ]);
       return { OR: [
         { AND: [
           ...(ctx.visibleRelationIds === null ? [] : [{ OR: [{ customerRelationId: null }, { customerRelationId: { in: ctx.visibleRelationIds } }] }]),
-          { OR: [{ sourceOrderId: null }, { sourceOrderId: { in: ids(orders) } }] },
-          { OR: [{ sourceInvoiceId: null }, { sourceInvoiceId: { in: ids(invoices) } }] },
+          { OR: [{ sourceOrderId: null }, { sourceOrderId: { in: orderIds } }] },
+          { OR: [{ sourceInvoiceId: null }, { sourceInvoiceId: { in: invoiceIds } }] },
           { OR: [{ customerRelationId: { not: null } }, { sourceOrderId: { not: null } }, { sourceInvoiceId: { not: null } }] },
         ] },
         { customerRelationId: null, sourceOrderId: null, sourceInvoiceId: null,
@@ -200,8 +232,8 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
       let row: any;
       if (kind === 'shipment') {
         const [dispositions, repairs] = await Promise.all([
-          prisma.claimDisposition.findMany({ where: { replacementShipmentId: id, deletedAt: null } }),
-          prisma.repairWorkOrder.findMany({ where: { reshipmentId: id, deletedAt: null } }),
+          prisma.claimDisposition.findMany({ where: { replacementShipmentId: id, deletedAt: null }, orderBy: { id: 'asc' }, take: 2 }),
+          prisma.repairWorkOrder.findMany({ where: { reshipmentId: id, deletedAt: null }, orderBy: { id: 'asc' }, take: 2 }),
         ]);
         if (dispositions.length + repairs.length !== 1) throw missing();
         row = dispositions[0] ?? repairs[0];
@@ -227,18 +259,37 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
     return checked(async () => {
       const ctx = await context();
       if ([ctx.caseResolver, ctx.orderResolver, ctx.financeResolver].every(resolver => resolver.rule.kind === 'all')) return {};
-      const cases = await prisma.claimCase.findMany({ where: { deletedAt: null, AND: [await caseScopeWhere()] }, select: { id: true } });
-      const invoices = await prisma.invoice.findMany({ where: { deletedAt: null, type: 'Receivable', AND: [ctx.invoiceWhere] }, select: { id: true } });
+      const caseWhere = await caseScopeWhere();
+      const [caseIds, invoiceIds] = await Promise.all([
+        collectBoundedScopedIds(cursorId =>
+          prisma.claimCase.findMany({
+            where: { deletedAt: null, AND: [caseWhere] },
+            select: { id: true },
+            orderBy: { id: 'asc' },
+            take: MAX_CLAIM_SCOPE_IDS,
+            ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+          }),
+        ),
+        collectBoundedScopedIds(cursorId =>
+          prisma.invoice.findMany({
+            where: { deletedAt: null, type: 'Receivable', AND: [ctx.invoiceWhere] },
+            select: { id: true },
+            orderBy: { id: 'asc' },
+            take: MAX_CLAIM_SCOPE_IDS,
+            ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+          }),
+        ),
+      ]);
       return { OR: [
         { AND: [
-          { OR: [{ claimCaseId: null }, { claimCaseId: { in: ids(cases) } }] },
-          { OR: [{ logicalClaimCaseId: null }, { logicalClaimCaseId: { in: ids(cases) } }] },
+          { OR: [{ claimCaseId: null }, { claimCaseId: { in: caseIds } }] },
+          { OR: [{ logicalClaimCaseId: null }, { logicalClaimCaseId: { in: caseIds } }] },
           { OR: [{ claimCaseId: { not: null } }, { logicalClaimCaseId: { not: null } }] },
-          { OR: [{ sourceInvoiceId: null }, { sourceInvoiceId: { in: ids(invoices) } }] },
+          { OR: [{ sourceInvoiceId: null }, { sourceInvoiceId: { in: invoiceIds } }] },
         ] },
         { claimCaseId: null, logicalClaimCaseId: null, AND: [
           ...(ctx.visibleRelationIds === null ? [] : [{ OR: [{ customerRelationId: null }, { customerRelationId: { in: ctx.visibleRelationIds } }] }]),
-          { OR: [{ sourceInvoiceId: null }, { sourceInvoiceId: { in: ids(invoices) } }] },
+          { OR: [{ sourceInvoiceId: null }, { sourceInvoiceId: { in: invoiceIds } }] },
           ...(ctx.caseResolver.rule.kind === 'all' ? [] : [{ OR: [{ customerRelationId: { not: null } }, { sourceInvoiceId: { not: null } }] }]),
         ] },
       ] };

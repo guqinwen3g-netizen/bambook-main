@@ -33,6 +33,7 @@ export function QuoteMarginFloorPanel() {
   const floors: QuoteMarginFloor[] = ((w.state as (typeof w.state & { market?: MarketState }) | null)?.market?.marginFloors) || [];
   const today = marketBusinessDate(businessNow());
   const canAdmin = session.hasPermission('pricing:admin') && !Array.isArray(w.workspace?.access?.manageableCustomerIds);
+  const canReadProfit = session.hasPermission('sensitive:profit');
   const canAdminRef = React.useRef(canAdmin);
   canAdminRef.current = canAdmin;
   const [input, setInput] = React.useState<MarginFloorInput>(() => emptyMarginFloorInput(today));
@@ -198,18 +199,20 @@ export function QuoteMarginFloorPanel() {
       }
     }
   };
+  const hasFloorValue = (r: Pick<QuoteMarginFloor, 'minMarginPercent'> & { profitMasked?: boolean }) =>
+    canReadProfit && !r.profitMasked && r.minMarginPercent !== undefined && r.minMarginPercent !== null && String(r.minMarginPercent).trim() !== '';
   const cols: Column<QuoteMarginFloor>[] = [
     { key: 'family', header: '板块', width: '80px', render: r => uiText(MARGIN_FLOOR_FAMILY_LABEL[r.family]) },
     { key: 'version', header: '版本', width: '64px', render: r => <Mono>V{r.version}</Mono> },
-    { key: 'min', header: '最低毛利率', width: '100px', align: 'right', render: r => <span className="mist-num">{r.minMarginPercent}%</span> },
+    { key: 'min', header: '最低毛利率', width: '100px', align: 'right', render: r => <span className="mist-num">{hasFloorValue(r) ? `${r.minMarginPercent}%` : uiText('已隐藏')}</span> },
     { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
-    { key: 'reason', header: '调整原因', hideOnMobile: true, render: r => <span>{r.reason}</span> },
+    { key: 'reason', header: '调整原因', hideOnMobile: true, render: r => <span>{hasFloorValue(r) ? r.reason : uiText('已隐藏')}</span> },
     { key: 'by', header: '设置人 / 时间', hideOnMobile: true, render: r => <span>{`${r.createdBy || '—'} · ${businessWhen(r.createdAt)}`}</span> },
   ];
   return <div className="mist-col" data-margin-floors>
     <Banner title={uiText("报价底价线")}>{uiText("条目毛利率 =（单价 − 成本）/ 单价。低于所在板块的最低毛利率即“须审批”，与“低于成本 / 成本未核实”并存。报价保存时冻结当时适用的版本，之后修改参数不影响已保存报价。")}</Banner>
     <section className="mist-grid">{FAMILIES.map(f => { const cur = applicableMarginFloor(floors, f, today), next = floors.filter(x => x.family === f && x.effectiveFrom > today).sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))[0];
-      return <Card key={f} className="mist-col-6"><CardHeader title={ui`${uiText(MARGIN_FLOOR_FAMILY_LABEL[f])} · 当前适用`} sub={uiText(cur ? `V${cur.version}，${cur.effectiveFrom} 起生效` : '尚未设置：不按底价线判断')} /><div className="mist-card-body"><span className="mist-h2 mist-num" data-floor-current={f}>{cur ? `${cur.minMarginPercent}%` : uiText('未设置')}</span>{next && <p className="mist-sub">{locale === 'en-US' ? `Upcoming: V${next.version} · ${next.minMarginPercent}% (from ${next.effectiveFrom})` : `待生效：V${next.version} ${next.minMarginPercent}%（${next.effectiveFrom} 起）`}</p>}</div></Card>; })}</section>
+      return <Card key={f} className="mist-col-6"><CardHeader title={ui`${uiText(MARGIN_FLOOR_FAMILY_LABEL[f])} · 当前适用`} sub={uiText(cur ? `V${cur.version}，${cur.effectiveFrom} 起生效` : (!canReadProfit ? '已隐藏' : '尚未设置：不按底价线判断'))} /><div className="mist-card-body"><span className="mist-h2 mist-num" data-floor-current={f}>{cur ? (hasFloorValue(cur) ? `${cur.minMarginPercent}%` : uiText('已隐藏')) : uiText(!canReadProfit ? '已隐藏' : '未设置')}</span>{next && <p className="mist-sub">{hasFloorValue(next) ? (locale === 'en-US' ? `Upcoming: V${next.version} · ${next.minMarginPercent}% (from ${next.effectiveFrom})` : `待生效：V${next.version} ${next.minMarginPercent}%（${next.effectiveFrom} 起）`) : (locale === 'en-US' ? `Upcoming: V${next.version} (from ${next.effectiveFrom})` : `待生效：V${next.version}（${next.effectiveFrom} 起）`)}</p>}</div></Card>; })}</section>
     <Card><CardHeader title={uiText("设置最低毛利率")} /><div className="mist-card-body mist-col">
       {!canAdmin && <Banner variant="status" tone="warn" title={uiText("只读")}>{uiText("仅管理层（定价管理权限）可修改最低毛利率；你可以查看当前参数与版本记录。")}</Banner>}
       {error && <FailureNotice title={uiText("未能保存")} detail={uiText(error)} />}

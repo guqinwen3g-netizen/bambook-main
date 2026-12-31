@@ -892,40 +892,56 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     if (!resolvedCompany.ok) return { active: false, reason: 'NO_ACTIVE_EXCEPTION' };
     const companyId = resolvedCompany.companyId;
     const memberSet = await loadCompanyMemberSet(prisma, companyId);
-    // 候选取全量未删记录（含 Consumed/Expired/Rejected，用于返回精确失效原因；
-    // 例外单为低频数据，内存过滤量级可控）；精确匹配在内存完成（scope 为 JSON 扩展字段）
-    let candidates: any[];
-    try {
-      candidates = await prisma.dr013ExceptionRequest.findMany({
-        where: {
-          deletedAt: null,
-          ...(companyId && memberSet !== null ? { requesterId: { in: [...memberSet] } } : {}),
-          AND: [
-            { attachments: { path: ['scope', 'targetId'], equals: match.targetId } },
-            { attachments: { path: ['scope', 'targetType'], equals: match.targetType } },
-          ],
-        } as any,
-        orderBy: { createdAt: 'asc' },
-      });
-    } catch (err: any) {
-      const isJsonFilterUnsupported =
-        err?.name === 'PrismaClientValidationError'
-        || /Unknown argument `path`|Invalid `.*findMany\(\)` invocation/i.test(String(err?.message || ''));
-      if (!isJsonFilterUnsupported) throw err;
-      candidates = await prisma.dr013ExceptionRequest.findMany({
-        where: {
-          deletedAt: null,
-          ...(companyId && memberSet !== null ? { requesterId: { in: [...memberSet] } } : {}),
-        },
-        orderBy: { createdAt: 'asc' },
-      });
-    }
+    // 两阶段有界查询：先查潜在有效状态（Approved/Bypass/Pending，升序），避免大量历史终态记录截断新批复的有效例外单；
+    // 仅当未命中有效例外时再按降序查询最近历史终态记录（Expired/Consumed/Rejected）以返回精确诊断原因。
+    const queryCandidates = async (
+      statuses: string[],
+      orderBy: Array<Record<string, 'asc' | 'desc'>>,
+      jsonTake: number,
+      fallbackTake: number,
+    ): Promise<any[]> => {
+      const baseWhere = {
+        deletedAt: null,
+        status: { in: statuses },
+        ...(companyId && memberSet !== null ? { requesterId: { in: [...memberSet] } } : {}),
+      };
+      try {
+        return await prisma.dr013ExceptionRequest.findMany({
+          where: {
+            ...baseWhere,
+            AND: [
+              { attachments: { path: ['scope', 'targetId'], equals: match.targetId } },
+              { attachments: { path: ['scope', 'targetType'], equals: match.targetType } },
+            ],
+          } as any,
+          orderBy,
+          take: jsonTake,
+        });
+      } catch (err: any) {
+        const isJsonFilterUnsupported =
+          err?.name === 'PrismaClientValidationError'
+          || /Unknown argument `path`|Invalid `.*findMany\(\)` invocation/i.test(String(err?.message || ''));
+        if (!isJsonFilterUnsupported) throw err;
+        return await prisma.dr013ExceptionRequest.findMany({
+          where: baseWhere,
+          orderBy,
+          take: fallbackTake,
+        });
+      }
+    };
+
+    const activeCandidates = await queryCandidates(
+      [EXCEPTION_STATUS.REVIEWER_APPROVED, EXCEPTION_STATUS.BOSS_FINAL_BYPASS, EXCEPTION_STATUS.PENDING],
+      [{ createdAt: 'asc' }, { id: 'asc' }],
+      500,
+      2000,
+    );
 
     let sawUnapproved = false;
     let sawExpired = false;
     let sawConsumed = false;
 
-    for (const raw of candidates) {
+    for (const raw of activeCandidates) {
       if (!(await belongsToCompany(prisma, raw, companyId, memberSet))) continue;
       let scope = parseScope(raw);
       if (!scope || !scopeMatches(scope, match)) continue; // 精确匹配，绝不泛化到其他订单/动作
@@ -951,6 +967,23 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         continue;
       }
       return { active: true, exception: toSummary(exc, scope) };
+    }
+
+    if (!sawExpired && !sawConsumed) {
+      const terminalCandidates = await queryCandidates(
+        [EXCEPTION_STATUS.EXPIRED, EXCEPTION_STATUS.CONSUMED, EXCEPTION_STATUS.REVIEWER_REJECTED, EXCEPTION_STATUS.CANCELLED],
+        [{ createdAt: 'desc' }, { id: 'desc' }],
+        200,
+        500,
+      );
+      for (const raw of terminalCandidates) {
+        if (!(await belongsToCompany(prisma, raw, companyId, memberSet))) continue;
+        const scope = parseScope(raw);
+        if (!scope || !scopeMatches(scope, match)) continue;
+        if (raw.status === EXCEPTION_STATUS.EXPIRED) { sawExpired = true; break; }
+        if (raw.status === EXCEPTION_STATUS.CONSUMED) { sawConsumed = true; continue; }
+        if (raw.status === EXCEPTION_STATUS.REVIEWER_REJECTED || raw.status === EXCEPTION_STATUS.CANCELLED) { sawUnapproved = true; }
+      }
     }
 
     const reason: ExceptionInactiveReason = sawExpired

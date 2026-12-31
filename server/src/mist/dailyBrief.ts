@@ -14,7 +14,7 @@ import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
 import { mistCommandPermission, type MistState, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import type { MistDataScope } from '../shared/mistDataScope';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
-import { canReadTarget, collectPureSupplierRelationIds, isPureSupplierRisk } from './access';
+import { canReadTarget, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk } from './access';
 import { readableCommand } from './agentAuditRead';
 import { getMistAssistantStatus, resolveAssistantRoleFromActor, type MistAssistantDependencies, type MistAssistantRole } from './assistant';
 import { redactCredentials } from './redactCredentials';
@@ -694,15 +694,15 @@ export function buildDailyBriefFacts(
   }
 
   const pureSupplierRelationIds = canReadSuppliers ? null : collectPureSupplierRelationIds(state);
+  const pureCustomerRelationIds = canReadRelations ? null : collectPureCustomerRelationIds(state);
   const relationByIdForRisk = canReadRelations ? null : new Map((state.market?.relations ?? []).map(rel => [rel.id, rel]));
   const highRisks = canReadRisk
     ? (state.platform?.risks ?? []).filter(r => {
         if (r.state === 'Resolved' || (r.level !== 'warning' && r.level !== 'critical')) return false;
         if (!canReadSuppliers && isPureSupplierRisk(r, pureSupplierRelationIds)) return false;
         if (!canReadRelations) {
-          const srcKind = r.source?.kind;
-          if (srcKind === 'customer') return false;
-          if (srcKind === 'relation') {
+          if (isPureCustomerRisk(r, pureCustomerRelationIds)) return false;
+          if (r.source?.kind === 'relation') {
             const rel = r.source?.id ? relationByIdForRisk?.get(r.source.id) : undefined;
             if (!rel || Boolean(rel.customerId)) return false;
           }
