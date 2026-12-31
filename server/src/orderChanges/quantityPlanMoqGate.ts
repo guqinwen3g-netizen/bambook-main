@@ -12,14 +12,22 @@ import { canonicalQuantityPlan, lockAndValidateQuantityPlan, quantityPlanApprova
 
 export function quantityApprovalFingerprint(payload:any):string {const {contentFingerprint,...facts}=payload;return hashMoqBasis(facts);}
 export function withQuantityApprovalFingerprint(payload:any){return payload.changeType==='quantity'?{...payload,contentFingerprint:quantityApprovalFingerprint(payload)}:payload;}
+function matchesVerifiedAuditActor(row: any, expectedActorId: unknown): boolean {
+ const expected=typeof expectedActorId==='string'?expectedActorId.trim():'';
+ if(!expected||expected===SYSTEM_AUDIT_ACTOR)return false;
+ const rowActor=typeof row?.actorId==='string'?row.actorId.trim():'';
+ if(rowActor===expected)return true;
+ const claim=typeof row?.detail?.unknownActorClaim==='string'?row.detail.unknownActorClaim.trim():'';
+ return rowActor===SYSTEM_AUDIT_ACTOR&&claim===expected;
+}
 export async function assertOriginalQuantityDecision(tx:any,approval:any){
  const fail=()=>{throw businessError('CONFLICT','原数量计划审批决定证据未核实或已变化（legacy_unverified），请重新审批');};
  if(!approval||approval.status!=='approved'||approval.payload?.changeType!=='quantity'||typeof approval.payload?.contentFingerprint!=='string'||approval.payload.contentFingerprint!==quantityApprovalFingerprint(approval.payload)||!approval.decidedAt)fail();
  const rawActorId=approval.bossFinalBypassBy??approval.reviewerId;
  const actorId=typeof rawActorId==='string'&&rawActorId.trim()?rawActorId.trim():'';
  if(!actorId)fail();
- const audits=await tx.auditLog.findMany({where:{targetType:'ApprovalRequest',targetId:approval.id}});
- const facts=audits.filter((a:any)=>{const fact=a.detail?.approvalDecisionFact;const unknownClaim=typeof a.detail?.unknownActorClaim==='string'?a.detail.unknownActorClaim.trim():'';const actorMatches=a.actorId===actorId||(a.actorId===SYSTEM_AUDIT_ACTOR&&unknownClaim===actorId);return actorMatches&&fact?.schemaVersion===1&&fact.status==='approved'&&fact.actionType===approval.actionType&&fact.targetType===approval.targetType&&fact.targetId===approval.targetId&&fact.decisionActorId===actorId&&fact.decidedAt===approval.decidedAt.toISOString()&&fact.contentFingerprint===approval.payload.contentFingerprint;});
+ const audits=await tx.auditLog.findMany({where:{targetType:'ApprovalRequest',targetId:approval.id},orderBy:[{createdAt:'desc'},{id:'desc'}],take:50});
+ const facts=audits.filter((a:any)=>{const fact=a.detail?.approvalDecisionFact;const factActor=typeof fact?.decisionActorId==='string'?fact.decisionActorId.trim():'';return matchesVerifiedAuditActor(a,actorId)&&fact?.schemaVersion===1&&fact.status==='approved'&&fact.actionType===approval.actionType&&fact.targetType===approval.targetType&&fact.targetId===approval.targetId&&factActor===actorId&&fact.decidedAt===approval.decidedAt.toISOString()&&fact.contentFingerprint===approval.payload.contentFingerprint;});
  if(facts.length!==1)fail();
 }
 export function moqApprovalFingerprint(payload:any): string {
@@ -49,7 +57,9 @@ async function planSnapshotOrder(tx:any,cr:any,order:any){
  return {...order,moqSnapshot:frozen.snapshot};
 }
 function resolveStrictMoqCompanyId(...rawCandidates: Array<string | null | undefined>): string | null | undefined {
- const all=[currentCompanyId(),...rawCandidates];
+ const rawCtx=currentCompanyId();
+ if(rawCtx===null||(typeof rawCtx==='string'&&!rawCtx.trim()))throw businessError('FORBIDDEN','当前会话未绑定有效公司');
+ const all=[rawCtx,...rawCandidates];
  for(const raw of all){
   if(typeof raw==='string'&&!raw.trim())throw businessError('FORBIDDEN','当前会话或公司上下文标识无效');
  }
@@ -63,6 +73,7 @@ function resolveStrictMoqCompanyId(...rawCandidates: Array<string | null | undef
  return chosen;
 }
 export async function checkOrderMoqFacts(tx:any,order:any,rows:any[],actorId:string|null,lock=true,companyId?:string|null){
+ if(companyId===null)throw businessError('FORBIDDEN','公司上下文标识无效');
  const scopedCompanyId=resolveStrictMoqCompanyId(companyId,order?._scopeCompanyId,order?.companyId);
  const actor=actorId?await currentActor(tx,actorId,scopedCompanyId):null,configService=createMoqConfigService({prisma:tx});
  const lines=await buildActualMoqLines(tx,[...rows].sort((a,b)=>a.lineNumber-b.lineNumber||a.id.localeCompare(b.id)),actualMoqFamily(order));
@@ -98,8 +109,8 @@ export async function requireProposedPlanMoq(tx:any,cr:any,validated:any,approva
 /** Real approval kernel validates future facts without changing stored business quantity. */
 export async function assertPlannedMoqRequestFact(tx:any,approval:any,cr:any){
  const payload=approval.payload,ref=payload.plannedQuantityChange;
- const rows=await tx.auditLog.findMany({where:{targetType:'ApprovalRequest',targetId:approval.id}});
- const facts=rows.filter((a:any)=>{const fact=a.detail?.plannedQuantityMoqRequestFact;const expectedActor=typeof fact?.creationActorId==='string'&&fact.creationActorId.trim()?fact.creationActorId.trim():'';const claimActor=typeof a.detail?.unknownActorClaim==='string'?a.detail.unknownActorClaim.trim():'';const actorMatches=Boolean(expectedActor)&&(a.actorId===expectedActor||(a.actorId===SYSTEM_AUDIT_ACTOR&&claimActor===expectedActor));return a.action==='request_quantity_plan_moq_exemption'&&a.detail?.source==='service:order-change:quantity-moq'&&fact?.schemaVersion===1&&actorMatches&&fact.authority?.scope==='order:change_request:apply'&&fact.changeRequestId===cr.id&&fact.orderId===cr.orderId&&fact.requesterId===cr.requesterId&&fact.lineQuantityPlanHash===ref.lineQuantityPlanHash&&fact.originalMoqBasisHash===ref.originalMoqBasisHash&&fact.proposedMoqBasisHash===payload.moqBasisHash&&fact.contentFingerprint===payload.contentFingerprint;});
+ const rows=await tx.auditLog.findMany({where:{targetType:'ApprovalRequest',targetId:approval.id},orderBy:[{createdAt:'desc'},{id:'desc'}],take:50});
+ const facts=rows.filter((a:any)=>{const fact=a.detail?.plannedQuantityMoqRequestFact;const expectedActor=typeof fact?.creationActorId==='string'&&fact.creationActorId.trim()?fact.creationActorId.trim():'';return a.action==='request_quantity_plan_moq_exemption'&&a.detail?.source==='service:order-change:quantity-moq'&&fact?.schemaVersion===1&&matchesVerifiedAuditActor(a,expectedActor)&&fact.authority?.scope==='order:change_request:apply'&&fact.changeRequestId===cr.id&&fact.orderId===cr.orderId&&fact.requesterId===cr.requesterId&&fact.lineQuantityPlanHash===ref.lineQuantityPlanHash&&fact.originalMoqBasisHash===ref.originalMoqBasisHash&&fact.proposedMoqBasisHash===payload.moqBasisHash&&fact.contentFingerprint===payload.contentFingerprint;});
  if(facts.length!==1)throw businessError('CONFLICT','MOQ 数量计划原申请授权事实未核实（legacy_unverified）');
  return facts[0].detail.plannedQuantityMoqRequestFact;
 }

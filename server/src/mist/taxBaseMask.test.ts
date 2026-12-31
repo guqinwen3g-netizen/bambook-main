@@ -138,7 +138,9 @@ describe('M1 计税依据掩码：逐条出口', () => {
     expect(out.find(p => p.id === 'p1')!.command.payload).toEqual({ id: 'c-1', entryId: 'e-1', reason: '冲回 已隐藏' });
     expect(out.find(p => p.id === 'p-recv')!.command.payload).toEqual({ id: 'c-1', reason: '到账 已隐藏' });
     expect(leaks(out.find(p => p.id === 'p-recv'))).toEqual([]);
-    expect(out.find(p => p.id === 'p-bill')!.command.payload).toEqual({ supplierId: 's-1', invoiceNo: '0451002', amount: 113000, lines: [{ purchaseId: 'po-1', amount: 113000 }] });
+    expect(out.find(p => p.id === 'p-bill')!.command.payload).toEqual({ invoiceNo: '0451002', amount: 113000, lines: [{ purchaseId: 'po-1', amount: 113000 }] });
+    const outWithSup = projectState(s1, actor([...FIN, 'suppliers:read']), empty).state.agentProposals!;
+    expect(outWithSup.find(p => p.id === 'p-bill')!.command.payload).toEqual({ supplierId: 's-1', invoiceNo: '0451002', amount: 113000, lines: [{ purchaseId: 'po-1', amount: 113000 }] });
     expect(out.find(p => p.id === 'p-bill')!.summary).toEqual(['登记专票 0451002']);
     expect(leaks(out.find(p => p.id === 'p-bill'))).toEqual([]);
     expect(out.find(p => p.id === 'p-cost')!.command.payload).toEqual({ orderId: 'o-1', category: 'freight', amount: 113000, invoiceNo: '0451003' });

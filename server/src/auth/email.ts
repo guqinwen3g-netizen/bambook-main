@@ -50,7 +50,38 @@ function readSmtpFromEnv(): SmtpOptions | null {
   return { host, port, secure, user, pass, from };
 }
 
+const AUTH_EMAIL_CONTROL_RE = /[\u0000-\u001f\u007f\u2028\u2029]/;
+const AUTH_EMAIL_FORBIDDEN_ADDR_RE = /[\u0000-\u001f\u007f\u2028\u2029\s,;<>":\\()]/;
+const AUTH_EMAIL_BASIC_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+export function assertSafeAuthEmailAddress(raw: string): string {
+  if (typeof raw !== 'string') throw new Error('收件人邮箱无效');
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 320 || AUTH_EMAIL_FORBIDDEN_ADDR_RE.test(trimmed) || !AUTH_EMAIL_BASIC_RE.test(trimmed)) {
+    throw new Error('收件人邮箱格式无效或包含非法控制字符');
+  }
+  return trimmed;
+}
+
+export function assertSafeAuthEmailFrom(raw: string): string {
+  if (typeof raw !== 'string') throw new Error('发件人配置无效');
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 320 || AUTH_EMAIL_CONTROL_RE.test(trimmed)) {
+    throw new Error('发件人配置包含非法控制字符');
+  }
+  const angle = /<([^<>]+)>\s*$/.exec(trimmed);
+  assertSafeAuthEmailAddress(angle ? angle[1] : trimmed);
+  return trimmed;
+}
+
+export function sanitizeAuthEmailSubject(raw: string): string {
+  if (typeof raw !== 'string') return 'Bambook 通知';
+  const cleaned = raw.replace(new RegExp(AUTH_EMAIL_CONTROL_RE.source + '+', 'g'), ' ').replace(/\s+/g, ' ').trim().slice(0, 256);
+  return cleaned || 'Bambook 通知';
+}
+
 function createResendService(opts: ResendOptions): EmailService {
+  const safeFrom = assertSafeAuthEmailFrom(opts.from);
   let clientPromise: Promise<any> | null = null;
   async function getClient(): Promise<any> {
     if (!clientPromise) {
@@ -71,13 +102,15 @@ function createResendService(opts: ResendOptions): EmailService {
 
   return {
     isReal: true,
-    describe: () => `resend (from=${opts.from})`,
+    describe: () => `resend (from=${safeFrom})`,
     async send(msg) {
+      const safeTo = assertSafeAuthEmailAddress(msg.to);
+      const safeSubject = sanitizeAuthEmailSubject(msg.subject);
       const client = await getClient();
       const payload: any = {
-        from: opts.from,
-        to: [msg.to],
-        subject: msg.subject,
+        from: safeFrom,
+        to: [safeTo],
+        subject: safeSubject,
       };
       if (msg.html) payload.html = msg.html;
       if (msg.text) payload.text = msg.text;
@@ -93,6 +126,7 @@ function createResendService(opts: ResendOptions): EmailService {
 }
 
 function createSmtpService(cfg: SmtpOptions): EmailService {
+  const safeFrom = assertSafeAuthEmailFrom(cfg.from);
   let transporter: Transporter | null = null;
   function getTransporter(): Transporter {
     if (!transporter) {
@@ -114,10 +148,12 @@ function createSmtpService(cfg: SmtpOptions): EmailService {
     isReal: true,
     describe: () => `smtp://${cfg.user}@${cfg.host}:${cfg.port}${cfg.secure ? ' (TLS)' : ''}`,
     async send(msg) {
+      const safeTo = assertSafeAuthEmailAddress(msg.to);
+      const safeSubject = sanitizeAuthEmailSubject(msg.subject);
       await getTransporter().sendMail({
-        from: cfg.from,
-        to: msg.to,
-        subject: msg.subject,
+        from: safeFrom,
+        to: safeTo,
+        subject: safeSubject,
         text: msg.text,
         html: msg.html,
       });
@@ -130,7 +166,9 @@ function createConsoleService(): EmailService {
     isReal: false,
     describe: () => 'console (no RESEND_API_KEY / SMTP_* env vars)',
     async send(msg) {
-      logger.info('[email:console]', { to: msg.to, subject: msg.subject, text: msg.text });
+      const safeTo = assertSafeAuthEmailAddress(msg.to);
+      const safeSubject = sanitizeAuthEmailSubject(msg.subject);
+      logger.info('[email:console]', { to: safeTo, subject: safeSubject, text: msg.text });
     },
   };
 }
@@ -172,7 +210,7 @@ export function buildApprovalApprovedEmail(params: {
   const paragraphs = [`你好，${name}。`, '你的注册申请已通过审核，现在可以使用同一邮箱登录 Bambook。'];
   const note = '如需调整角色或部门，请联系公司管理员。';
   return {
-    to: '', subject: 'Bambook 注册审核已通过',
+    to: '', subject: sanitizeAuthEmailSubject('Bambook 注册审核已通过'),
     text: [...paragraphs, `分配角色：${roles}`, `所属部门：${department}`, note].join('\n\n'),
     html: accountEmailHtml({ title: '注册审核已通过', preheader: '你的 Bambook 账号已获批准。', paragraphs, details: [['分配角色', roles], ['所属部门', department]], note }),
   };
@@ -183,15 +221,17 @@ export function buildVerificationEmail(code: string, purpose: 'register' | 'rese
   const action = purpose === 'register' ? '注册' : purpose === 'change_email' ? '换绑登录邮箱' : '密码重置';
   const paragraphs = [`你正在进行 Bambook ${action}，请在页面中输入以下验证码。`];
   const note = '验证码 10 分钟内有效。请勿向他人提供验证码；如果不是你本人操作，请忽略此邮件。';
-  return { to: '', subject: `Bambook ${label}`, text: [...paragraphs, `验证码：${code}`, note].join('\n\n'), html: accountEmailHtml({ title: label, preheader: '你的验证码 10 分钟内有效，请勿转发。', paragraphs, code, note }) };
+  return { to: '', subject: sanitizeAuthEmailSubject(`Bambook ${label}`), text: [...paragraphs, `验证码：${code}`, note].join('\n\n'), html: accountEmailHtml({ title: label, preheader: '你的验证码 10 分钟内有效，请勿转发。', paragraphs, code, note }) };
 }
 
 export function buildAccountAccessEmail(params: { to: string; label: string; kind: 'invite' | 'recovery'; setup: boolean; url: string }): EmailMessage {
-  const { label, kind, setup, url } = params;
+  const { kind, setup, url } = params;
+  const label = sanitizeAuthEmailSubject(params.label || 'Bambook');
+  const safeTo = assertSafeAuthEmailAddress(params.to);
   const recovery = kind === 'recovery';
   const title = recovery ? '重置登录密码' : `加入${label}`;
   const action = recovery ? '重置登录密码' : setup ? '设置密码并加入' : '登录 Bambook';
   const paragraphs = recovery ? ['我们收到了你的账号密码重置申请。请点击下方按钮，设置新的登录密码。'] : [`你已受邀加入${label}。`, setup ? '请先设置你的登录密码，再使用受邀邮箱登录。' : '请使用现有账号登录。你的密码和已有公司权限保持不变。'];
   const note = setup ? `链接${recovery ? '30 分钟' : '48 小时'}内有效，仅可使用一次。${recovery ? '修改密码后，原有设备会话将失效。' : ''}请勿转发邮件。如果不是你本人申请或预期收到的邀请，请忽略此邮件。` : '如果这不是你预期收到的邀请，请联系公司管理员。';
-  return { to: params.to, subject: recovery ? 'Bambook 密码重置' : `${label}账号邀请`, text: [...paragraphs, `${action}：`, url, note].join('\n\n'), html: accountEmailHtml({ title, preheader: recovery ? '请在 30 分钟内设置新的登录密码。' : setup ? `${label} · 48 小时内完成密码设置。` : `${label}邀请你使用现有账号加入。`, paragraphs, action: { label: action, url }, note }) };
+  return { to: safeTo, subject: sanitizeAuthEmailSubject(recovery ? 'Bambook 密码重置' : `${label}账号邀请`), text: [...paragraphs, `${action}：`, url, note].join('\n\n'), html: accountEmailHtml({ title, preheader: recovery ? '请在 30 分钟内设置新的登录密码。' : setup ? `${label} · 48 小时内完成密码设置。` : `${label}邀请你使用现有账号加入。`, paragraphs, action: { label: action, url }, note }) };
 }

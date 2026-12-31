@@ -2065,9 +2065,12 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     return orderLinesByOrderId.get(orderId) ?? [];
   };
 
+  const canReadCustomers = hasScope(actor, 'relations:read');
+  const canReadSuppliers = hasScope(actor, 'suppliers:read');
+  const canReadReceiptPayer = canReadCustomers && canReadSuppliers;
   let customerNameById: Map<string, string> | undefined;
   const customerNameOf = (customerId?: string) => {
-    if (!customerId) return undefined;
+    if (!canReadCustomers || !customerId) return undefined;
     if (!customerNameById) {
       customerNameById = new Map();
       for (const c of state.customers ?? []) customerNameById.set(c.id, c.name);
@@ -2151,8 +2154,6 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     return tail && tail.length >= 3 ? tail : undefined;
   };
   const canViewProfit = hasScope(actor, 'sensitive:profit');
-  const canReadCustomers = hasScope(actor, 'relations:read');
-  const canReadSuppliers = hasScope(actor, 'suppliers:read');
   const pureSupplierRiskRelationIds = canReadSuppliers ? null : collectPureSupplierRelationIds(state);
   const buildOrderFact = (r: MistWorkspaceEnvelope['state']['orders'][number]): Fact => {
     const contract = (r as any).governance?.contract;
@@ -2164,13 +2165,14 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           ...(canViewProfit && contract.internalSupply.markupPercent != null ? { markupPercent: contract.internalSupply.markupPercent } : {}),
         }
       : undefined;
+    const safeCustomer = canReadCustomers ? r.customer : (r.customer ? '已隐藏' : '');
     return {
       source: { id: 'orders:' + r.id, label: r.code, view: 'orders/detail', entityId: r.id },
       scope: 'orders:read',
-      matchKeys: [r.code, r.customer, internalSupply?.receiver, receiverNameOf(internalSupply?.receiver)].filter(Boolean) as string[],
+      matchKeys: [r.code, ...(canReadCustomers ? [r.customer] : []), internalSupply?.receiver, receiverNameOf(internalSupply?.receiver)].filter(Boolean) as string[],
       orderCodes: [r.code],
       data: {
-        order: r.code, type: r.type, customer: r.customer, owner: r.owner, state: r.state,
+        order: r.code, type: r.type, customer: safeCustomer, owner: r.owner, state: r.state,
         approvalStatus: (r as any).governance?.status,
         ...(contract?.kind ? { contractKind: contract.kind } : {}),
         ...(internalSupply ? { internalSupply } : {}),
@@ -2182,13 +2184,14 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildInvoiceFact = (r: MistWorkspaceEnvelope['state']['invoices'][number]): Fact => {
     const pending = isPendingFinanceMistInvoice(r);
+    const safeCustomer = canReadCustomers ? r.customer : (r.customer ? '已隐藏' : '');
     return {
       source: { id: 'invoices:' + r.id, label: r.code, view: 'invoices', entityId: r.id },
       scope: 'invoices:read',
-      matchKeys: [r.code, r.order, r.customer].filter(Boolean) as string[],
+      matchKeys: [r.code, r.order, ...(canReadCustomers ? [r.customer] : [])].filter(Boolean) as string[],
       orderCodes: r.order ? [r.order] : [],
       data: {
-        invoice: r.code, order: r.order, customer: r.customer, due: r.due, amount: r.amount, currency: r.currency,
+        invoice: r.code, order: r.order, customer: safeCustomer, due: r.due, amount: r.amount, currency: r.currency,
         status: r.voidedAt ? '已作废' : pending ? '待财务确认' : r.open > 0 ? '应收未结' : '已结清',
         ...(pending ? { open: null, openNote: '待财务确认，尚未计入应收余额' } : { open: r.open }),
       },
@@ -2297,6 +2300,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildQuotationFact = (q: NonNullable<MistWorkspaceEnvelope['state']['market']>['quotations'][number]): Fact => {
     const customer = customerNameOf(q.customerId);
+    const safeCustomer = canReadCustomers ? customer : (q.customerId ? '已隐藏' : undefined);
     const ocs = [...new Set([
       orderCodeOf(q.convertedOrderId ?? undefined),
       ...(q.lines ?? []).map(l => orderCodeOf(l.conversion?.orderId)),
@@ -2304,10 +2308,10 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     return {
       source: { id: 'quotations:' + q.id, label: q.code, view: 'quotations', entityId: q.id },
       scope: 'quotations:read',
-      matchKeys: [q.code, customer, ...ocs].filter(Boolean) as string[],
+      matchKeys: [q.code, ...(canReadCustomers && customer ? [customer] : []), ...ocs].filter(Boolean) as string[],
       orderCodes: ocs,
       data: {
-        quotation: q.code, customer, status: q.status, currency: q.currency, total: q.total,
+        quotation: q.code, customer: safeCustomer, status: q.status, currency: q.currency, total: q.total,
         validUntil: q.validUntil, revision: q.revision, paymentTerms: q.paymentTerms, deliveryTerms: q.deliveryTerms,
         lineCount: q.lines?.length ?? 0, ...(ocs.length ? { convertedOrders: ocs } : {}),
       },
@@ -2412,13 +2416,14 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       ...(l.sources?.length ? { sources: l.sources.map(s => s.kind === 'factory' ? { kind: 'factory', quantity: s.quantity } : { kind: 'warehouse', stockId: s.stockId, quantity: s.quantity }) } : {}),
     }));
     const returnCount = x.returnHistory?.length ?? (x.returned ? 1 : 0);
+    const safeCustomer = canReadCustomers ? x.customer : (x.customer ? '已隐藏' : '');
     return {
       source: { id: 'shipments:' + x.id, label: x.code, view: 'shipments', entityId: x.id },
       scope: 'shipments:read',
-      matchKeys: [x.code, x.customer, ...ocs].filter(Boolean) as string[],
+      matchKeys: [x.code, ...(canReadCustomers ? [x.customer] : []), ...ocs].filter(Boolean) as string[],
       orderCodes: ocs,
       data: {
-        shipment: x.code, customer: x.customer, mode: x.mode, from: x.portOfLoading, to: x.portOfDischarge,
+        shipment: x.code, customer: safeCustomer, mode: x.mode, from: x.portOfLoading, to: x.portOfDischarge,
         planned: x.plannedDate, booking: x.booking, state: x.state, departedAt: x.departedAt, orders: ocs,
         lines,
         ...(sourcePaths.length ? { sourcePaths } : {}),
@@ -2462,14 +2467,16 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildReceiptFact = (r: MistWorkspaceEnvelope['state']['receipts'][number]): Fact => {
     const ocs = receiptOrderCodesOf(r.id);
+    const safePayer = canReadReceiptPayer ? r.payer : (r.payer ? '已隐藏' : '');
+    const safeRef = canReadReceiptPayer ? r.ref : (r.ref ? '已隐藏' : '');
     return {
       source: { id: 'receipts:' + r.id, label: r.code, view: 'payment-vouchers', entityId: r.id },
       scope: ['invoices:read', 'vouchers:read'],
-      matchKeys: [r.code, r.payer, r.ref, ...ocs].filter(Boolean) as string[],
+      matchKeys: [r.code, ...(canReadReceiptPayer ? [r.payer, r.ref] : []), ...ocs].filter(Boolean) as string[],
       orderCodes: ocs,
       data: {
-        receipt: r.code, date: r.date, payer: r.payer, currency: r.currency,
-        amount: r.amount, remaining: r.remaining, state: r.state, ref: r.ref,
+        receipt: r.code, date: r.date, payer: safePayer, currency: r.currency,
+        amount: r.amount, remaining: r.remaining, state: r.state, ref: safeRef,
         ...(ocs.length ? { orders: ocs } : {}),
       },
     };
@@ -2533,13 +2540,14 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildShippingPlanFact = (p: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['shippingPlans']>[number]): Fact => {
     const ocs = [...new Set((p.lines ?? []).map(l => orderCodeOf(l.orderId)).filter(Boolean) as string[])];
+    const safeCustomer = canReadCustomers ? p.customer : (p.customer ? '已隐藏' : '');
     return {
       source: { id: 'shippingPlans:' + p.id, label: p.code, view: 'shipments', entityId: p.id },
       scope: 'shipments:read',
-      matchKeys: [p.code, p.customer, p.consignee, ...ocs].filter(Boolean) as string[],
+      matchKeys: [p.code, ...(canReadCustomers ? [p.customer, p.consignee] : []), ...ocs].filter(Boolean) as string[],
       orderCodes: ocs,
       data: {
-        shippingPlan: p.code, customer: p.customer, domain: p.domain, targetDate: p.targetDate,
+        shippingPlan: p.code, customer: safeCustomer, domain: p.domain, targetDate: p.targetDate,
         mode: p.mode, portOfDischarge: p.portOfDischarge, state: p.state, lineCount: p.lines?.length ?? 0,
         ...(ocs.length ? { orders: ocs } : {}),
       },
@@ -3044,8 +3052,8 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           id: 'orders:' + r.id,
           view: 'orders/detail',
           label: () => r.code,
-          matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.customer, target) || exactKey(receiver, target) || exactKey(receiverName, target),
-          matchesMessage: () => hitKey(r.code) || hitKey(r.customer) || hitKey(receiver) || hitKey(receiverName),
+          matchesKeyExact: target => exactKey(r.code, target) || (canReadCustomers && exactKey(r.customer, target)) || exactKey(receiver, target) || exactKey(receiverName, target),
+          matchesMessage: () => hitKey(r.code) || (canReadCustomers && hitKey(r.customer)) || hitKey(receiver) || hitKey(receiverName),
           matchesOrderCodes: codes => codes.has(r.code),
           build: () => buildOrderFact(r),
         });
@@ -3074,8 +3082,8 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
             id: 'invoices:' + r.id,
             view: 'invoices',
             label: () => r.code,
-            matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.order, target) || exactKey(r.customer, target),
-            matchesMessage: () => hitKey(r.code) || hitKey(r.order) || hitKey(r.customer),
+            matchesKeyExact: target => exactKey(r.code, target) || exactKey(r.order, target) || (canReadCustomers && exactKey(r.customer, target)),
+            matchesMessage: () => hitKey(r.code) || hitKey(r.order) || (canReadCustomers && hitKey(r.customer)),
             matchesOrderCodes: codes => Boolean(r.order && codes.has(r.order)),
             build: () => buildInvoiceFact(r),
           });
@@ -3117,10 +3125,10 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
             view: 'payment-vouchers',
             label: () => r.code,
             matchesKeyExact: target =>
-              exactKey(r.code, target) || exactKey(r.payer, target) || exactKey(r.ref, target)
+              exactKey(r.code, target) || (canReadReceiptPayer && (exactKey(r.payer, target) || exactKey(r.ref, target)))
               || exactAnyOrder(receiptOrderCodesOf(r.id), oc => oc, target),
             matchesMessage: () =>
-              hitKey(r.code) || hitKey(r.payer) || hitKey(r.ref)
+              hitKey(r.code) || (canReadReceiptPayer && (hitKey(r.payer) || hitKey(r.ref)))
               || hitAnyLineOrder(receiptOrderCodesOf(r.id), oc => oc),
             matchesOrderCodes: codes => anyOrderCodeInSet(receiptOrderCodesOf(r.id), oc => oc, codes),
             build: () => buildReceiptFact(r),
@@ -3184,12 +3192,12 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           label: () => qItem.code,
           matchesKeyExact: target =>
             exactKey(qItem.code, target)
-            || exactKey(customerNameOf(qItem.customerId), target)
+            || (canReadCustomers && exactKey(customerNameOf(qItem.customerId), target))
             || exactKey(orderCodeOf(qItem.convertedOrderId ?? undefined), target)
             || exactAnyOrder(qItem.lines, l => orderCodeOf(l.conversion?.orderId), target),
           matchesMessage: () =>
             hitKey(qItem.code)
-            || hitKey(customerNameOf(qItem.customerId))
+            || (canReadCustomers && hitKey(customerNameOf(qItem.customerId)))
             || hitKey(orderCodeOf(qItem.convertedOrderId ?? undefined))
             || hitAnyLineOrder(qItem.lines, l => orderCodeOf(l.conversion?.orderId)),
           matchesOrderCodes: codes => {
@@ -3295,9 +3303,9 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           view: 'shipments',
           label: () => x.code,
           matchesKeyExact: target =>
-            exactKey(x.code, target) || exactKey(x.customer, target) || exactAnyOrder(x.lines, l => orderCodeOf(l.orderId), target),
+            exactKey(x.code, target) || (canReadCustomers && exactKey(x.customer, target)) || exactAnyOrder(x.lines, l => orderCodeOf(l.orderId), target),
           matchesMessage: () =>
-            hitKey(x.code) || hitKey(x.customer) || hitAnyLineOrder(x.lines, l => orderCodeOf(l.orderId)),
+            hitKey(x.code) || (canReadCustomers && hitKey(x.customer)) || hitAnyLineOrder(x.lines, l => orderCodeOf(l.orderId)),
           matchesOrderCodes: codes => anyOrderCodeInSet(x.lines, l => orderCodeOf(l.orderId), codes),
           build: () => buildShipmentFact(x),
         });
@@ -3309,10 +3317,10 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           view: 'shipments',
           label: () => p.code,
           matchesKeyExact: target =>
-            exactKey(p.code, target) || exactKey(p.customer, target) || exactKey(p.consignee, target)
+            exactKey(p.code, target) || (canReadCustomers && (exactKey(p.customer, target) || exactKey(p.consignee, target)))
             || exactAnyOrder(p.lines, l => orderCodeOf(l.orderId), target),
           matchesMessage: () =>
-            hitKey(p.code) || hitKey(p.customer) || hitKey(p.consignee)
+            hitKey(p.code) || (canReadCustomers && (hitKey(p.customer) || hitKey(p.consignee)))
             || hitAnyLineOrder(p.lines, l => orderCodeOf(l.orderId)),
           matchesOrderCodes: codes => anyOrderCodeInSet(p.lines, l => orderCodeOf(l.orderId), codes),
           build: () => buildShippingPlanFact(p),

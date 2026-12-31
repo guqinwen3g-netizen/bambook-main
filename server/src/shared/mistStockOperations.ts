@@ -154,6 +154,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       }
       const quantity = qty(p.quantity, '预留数量');
       if (quantity > freeQuantity(stock)) fail(`可预留数量不足（可用 ${freeQuantity(stock)} ${stock.unit}）`);
+      if ((stock.reservations?.length ?? 0) >= 500) fail('单批库存预留记录已达上限（最多 500 条），请联系管理员处理', 'LIMIT_EXCEEDED');
       if (f.stockMovements.length >= MAX_STOCK_MOVEMENTS) fail(`库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`, 'PRECONDITION');
       const id = ctx.id(), purpose = text(p.purpose, '预留用途', 500);
       (stock.reservations ||= []).push({ id, orderId: line.orderId, lineId: line.id, purpose, quantity, at: ctx.now, actor: ctx.actorName });

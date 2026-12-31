@@ -234,7 +234,8 @@ export function CustomerPage() {
   const quotes = (state?.market.quotations ?? []).filter(q => q.customerId === customer?.id);
   const shipments = (state?.fulfillment?.shipments ?? []).filter(s => s.customerId === customer?.id && s.state !== 'cancelled');
   const plannedShippingPlans = (((state?.fulfillment as { shippingPlans?: Array<{ id: string; customerId: string; state: string; domain: string; lines: Array<{ orderId: string; lineId: string }> }> } | undefined)?.shippingPlans) ?? []).filter(p => p.customerId === customer?.id && p.state === 'planned');
-  const mails = (state?.email?.messages ?? []).filter(m => m.folder !== 'trash' && m.links.some(l => l.kind === 'customer' && l.id === customer?.id));
+  const canReadEmails = typeof session?.hasPermission !== 'function' || session.hasPermission('emails:read');
+  const mails = canReadEmails ? (state?.email?.messages ?? []).filter(m => m.folder !== 'trash' && m.links.some(l => l.kind === 'customer' && l.id === customer?.id)) : [];
   const fileIds = new Set([...devs.flatMap(dev => dev.fileIds), ...events.flatMap(event => event.fileIds), ...quotes.flatMap(q => [...q.fileIds, ...(q.documents || []).map(d => d.fileId)]), ...orders.flatMap(o => (o as { fileIds?: string[] }).fileIds || []), ...(relation?.fileIds || []), ...mails.flatMap(m => (m.attachments || []).map(a => a.fileId).filter((id): id is string => !!id))]);
   const files = (state?.files ?? []).filter(file => fileIds.has(file.id));
   const listPageFilterKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}\0${customer?.id ?? ''}\0${tab}`;

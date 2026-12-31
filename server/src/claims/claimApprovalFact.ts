@@ -199,21 +199,30 @@ export async function readClaimApprovedFact(tx: any, disposition: any, claimCase
   const rawDecisionActorId = approval.bossFinalBypassBy ?? approval.reviewerId;
   const decisionActorId = typeof rawDecisionActorId === 'string' && rawDecisionActorId.trim() ? rawDecisionActorId.trim() : '';
   const decidedAt = approval.decidedAt instanceof Date ? approval.decidedAt.toISOString() : null;
-  if (!decisionActorId || !decidedAt || approval.requesterId === decisionActorId) claimRefusal('批准缺少有效真实决议主体或属于未授权自批');
-  const directAudits = await tx.auditLog.findMany({ where: {
-    actorId: decisionActorId,
-    OR: [{ targetType: 'ApprovalRequest', targetId: approval.id }, { detail: { path: ['approvalId'], equals: approval.id } }],
-  } });
-  const sysAudits = await tx.auditLog.findMany({ where: {
-    actorId: SYSTEM_AUDIT_ACTOR,
-    OR: [{ targetType: 'ApprovalRequest', targetId: approval.id }, { detail: { path: ['approvalId'], equals: approval.id } }],
-  } });
+  if (!decisionActorId || decisionActorId === SYSTEM_AUDIT_ACTOR || !decidedAt || approval.requesterId === decisionActorId) claimRefusal('批准缺少有效真实决议主体或属于未授权自批');
+  const directAudits = await tx.auditLog.findMany({
+    where: {
+      actorId: decisionActorId,
+      OR: [{ targetType: 'ApprovalRequest', targetId: approval.id }, { detail: { path: ['approvalId'], equals: approval.id } }],
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 50,
+  });
+  const sysAudits = await tx.auditLog.findMany({
+    where: {
+      actorId: SYSTEM_AUDIT_ACTOR,
+      OR: [{ targetType: 'ApprovalRequest', targetId: approval.id }, { detail: { path: ['approvalId'], equals: approval.id } }],
+    },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 50,
+  });
   const audits = [...directAudits, ...sysAudits];
   const expected = buildClaimApprovalPayload(disposition, claimCase);
   const validAudits = audits.filter((audit: any) => {
+    const auditActor = typeof audit.actorId === 'string' ? audit.actorId.trim() : '';
     const unknownClaim = typeof audit.detail?.unknownActorClaim === 'string' ? audit.detail.unknownActorClaim.trim() : '';
-    const actorMatches = audit.actorId === decisionActorId
-      || (audit.actorId === SYSTEM_AUDIT_ACTOR && unknownClaim === decisionActorId);
+    const actorMatches = decisionActorId !== SYSTEM_AUDIT_ACTOR
+      && (auditActor === decisionActorId || (auditActor === SYSTEM_AUDIT_ACTOR && unknownClaim === decisionActorId));
     if (!actorMatches) return false;
     const authority = audit.detail?.decisionActorAuthority;
     const fact = audit.detail?.approvalDecisionFact;

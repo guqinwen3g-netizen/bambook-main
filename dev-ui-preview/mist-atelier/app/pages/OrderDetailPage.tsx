@@ -98,6 +98,7 @@ function OrderContractDialog({order,open,submit=false,onClose,onBusyChange}:{ord
  const canWriteOrders=(session?session.hasPermission('orders:write'):true)&&orderWritable;
  const canWriteRef=React.useRef(canWriteOrders);canWriteRef.current=canWriteOrders;
  const readContractLiveRevision=()=>{const g=validRevision(w.getLiveRevision?.()),p=validRevision(w.workspace?.revision);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);};
+ const canReadCustomers=!session||typeof session.hasPermission!=='function'||session.hasPermission('relations:read');
  const canEditMarkup=!!session?.hasPermission('sensitive:profit');const [contract,setContract]=React.useState<OrderGovernanceInput>(()=>createOrderGovernance({id:()=>'',now:'',actorName:''}).contract),[reason,setReason]=React.useState(''),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[failure,setFailure]=React.useState(''),[saved,setSaved]=React.useState(false),[busy,setBusy]=React.useState(false);
  const active=React.useRef(true),lock=React.useRef(false),openEpochRef=React.useRef(0),openRef=React.useRef(open);openRef.current=open;React.useEffect(()=>{active.current=true;return()=>{active.current=false;openEpochRef.current+=1;lock.current=false;onBusyChange?.(false);};},[onBusyChange]);
  React.useEffect(()=>{onBusyChange?.(busy);},[busy,onBusyChange]);
@@ -120,7 +121,7 @@ function OrderContractDialog({order,open,submit=false,onClose,onBusyChange}:{ord
  const internalSupplyLockedByMarkup=!canEditMarkup&&Boolean(existingSupply?.markupMasked);
  const requiredFields=orderContractRequiredFields(contract,order.tradeScope),submitting=submit&&!order.governance?.changeDraft&&order.governance?.status!=='approved',missing=submitting?missingOrderSubmissionFields(contract,!!order.replacementSource,order.tradeScope):[];
  const customerArchived=contract.kind==='external'&&Boolean(w.state&&order.customerId&&(w.state.market?.relations||[]).some(r=>r.customerId===order.customerId&&r.status==='archived'));
- const customerHeld=contract.kind==='external'&&w.state&&order.customerId?relationHoldReason(w.state,{customerId:order.customerId}):'';
+ const customerHeld=contract.kind==='external'&&w.state&&order.customerId?relationHoldReason(w.state,{customerId:order.customerId},!canReadCustomers):'';
  const submitCustomerBlock=submitting?(customerArchived?'客户已停用，请先恢复关系档案后再提交主单审批':customerHeld||''):'';
  const disabled=busy||!canWriteOrders||w.loading||w.saving||!!w.pending||!!w.pendingCreate||orderLocked(order)||order.governance?.status==='pending'||order.governance?.changeDraft?.status==='pending';
  const requestClose=()=>{if(!busy)unsaved.guard(onClose);};
@@ -137,7 +138,7 @@ function OrderContractDialog({order,open,submit=false,onClose,onBusyChange}:{ord
   if(typeof checkedRevision!=='number'||!Number.isSafeInteger(checkedRevision)){setFailure('订单资料不可用，请重新打开后核对');return;}
   if(submitting&&contract.kind==='external'&&current.customerId){
    if((checked.state.market?.relations||[]).some(r=>r.customerId===current.customerId&&r.status==='archived')){setFailure('客户已停用，请先恢复关系档案后再提交主单审批');return;}
-   const liveHeld=relationHoldReason(checked.state,{customerId:current.customerId});
+   const liveHeld=relationHoldReason(checked.state,{customerId:current.customerId},!canReadCustomers);
    if(liveHeld){setFailure(liveHeld);return;}
   }
   if(contract.internalSupply&&!members.some(member=>member.id===contract.internalSupply?.receiverId)){setFailure('请选择成衣接收负责人');return;}
@@ -262,7 +263,7 @@ const formatOrderQtyWithUnit = (qty: number, unit: string | undefined): string =
 };
 const KNOWN_INCOTERM_VALUES = new Set([...INTERNAL_DELIVERY, ...INCOTERMS].map(option => option.value));
 type OrderChangeRow={id:string;label:string;before:string;after:string};
-function orderChangeRows(governance:OrderGovernanceFields|undefined,files:ReadonlyArray<{id:string;name:string}>,state?:import('../../../../server/src/shared/mistWorkspace').MistState|null,profitHidden=false):OrderChangeRow[]{
+function orderChangeRows(governance:OrderGovernanceFields|undefined,files:ReadonlyArray<{id:string;name:string}>,state?:import('../../../../server/src/shared/mistWorkspace').MistState|null,profitHidden=false,emailVisibility?:{canReadEmails?:boolean;canReadCustomers?:boolean}):OrderChangeRow[]{
  const before=governance?.approvedSnapshot,after=governance?.changeDraft;if(!before||!after)return[];
  const rows:OrderChangeRow[]=[];
  const add=(id:string,label:string,oldValue:string,newValue:string,changed=oldValue!==newValue)=>{if(changed)rows.push({id,label,before:oldValue||'—',after:newValue||'—'});};
@@ -304,7 +305,7 @@ function orderChangeRows(governance:OrderGovernanceFields|undefined,files:Readon
  add('po',uiText('PO / 合同号'),before.contract.poNumber,after.contract.poNumber);
  const oldFiles=before.contract.confirmationFileIds,newFiles=after.contract.confirmationFileIds,fileNames=(ids:string[])=>ids.map(id=>files.find(file=>file.id===id)?.name||uiText('附件不可用')).join(interfaceLocale()==='en-US'?', ':'、');
  add('files',uiText('合同附件'),fileNames(oldFiles),fileNames(newFiles),[...oldFiles].sort().join('|')!==[...newFiles].sort().join('|'));
- const formatEmailLabel=(id:string)=>{const item=confirmationEmailItem(state,id);const subject=item.missing||item.subject==='（无主题）'?uiText(item.subject):item.subject;return [subject,item.from,item.date].filter(Boolean).join(' · ');};
+ const formatEmailLabel=(id:string)=>{const item=confirmationEmailItem(state,id,undefined,emailVisibility);const subject=item.missing||item.subject==='（无主题）'?uiText(item.subject):item.subject;return [subject,item.from,item.date].filter(Boolean).join(' · ');};
  const oldEmails=before.contract.confirmationEmailIds||[],newEmails=after.contract.confirmationEmailIds||[],emailNames=(ids:string[])=>ids.map(formatEmailLabel).join('；');
  add('emails',uiText('确认邮件'),emailNames(oldEmails),emailNames(newEmails),[...oldEmails].sort().join('|')!==[...newEmails].sort().join('|'));
  add('payment-method',uiText('付款方式'),before.contract.paymentMethod,after.contract.paymentMethod);
@@ -378,7 +379,7 @@ export function OrderDetailPage() {
   const teams = useTeamOrigins('order', route.id ?? '');
   const lines = (state?.orderLines ?? []).filter(line => line.orderId === order?.id);
   const governance=(order as (MistOrder&{governance?:OrderGovernanceFields})|undefined)?.governance;
-  const changeRows=orderChangeRows(governance,state?.files||[],state,!canViewProfit);
+  const changeRows=orderChangeRows(governance,state?.files||[],state,!canViewProfit,{canReadEmails,canReadCustomers});
   const approved=governance?.status==='approved';
   const internal=governance?.contract.kind==='internal';
   const locked=!!order&&orderLocked(order as MistOrder&{governance?:OrderGovernanceFields});
@@ -663,7 +664,7 @@ export function OrderDetailPage() {
   const initialSubmitCustomerBlocked = !approved && !governance?.changeDraft && !internal && order.customerId
     ? ((state.market?.relations || []).some(r => r.customerId === order.customerId && r.status === 'archived')
       ? '客户已停用，请先恢复关系档案后再提交主单审批'
-      : relationHoldReason(state, { customerId: order.customerId }))
+      : relationHoldReason(state, { customerId: order.customerId }, !canReadCustomers))
     : '';
   const detailBack = () => calendarSource ? go('calendar', undefined, { sourcePosition: calendarSource }) : go('orders', undefined, { customerId: route.customerId,section:order.type });
   return <PageNavigationGuardContext.Provider value={registerChildGuard}><MistPage><div data-order-detail="">

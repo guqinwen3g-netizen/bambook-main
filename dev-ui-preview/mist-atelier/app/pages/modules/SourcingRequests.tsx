@@ -190,6 +190,8 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const sourceLine = state?.orderLines.find(line => line.id === sourceLineId);
   const label = (r: MistRfq) => state ? rfqSourceLabel(state,r) : '';
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const canReadSuppliersRef = React.useRef(canReadSuppliers);
+  canReadSuppliersRef.current = canReadSuppliers;
   const rfqAccess = ws?.workspace?.access;
   const meUserId = session?.user?.id || '';
   const isDevWritableInRfq = (dev: MistState['devs'][number] | undefined): boolean => {
@@ -209,9 +211,11 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const pageFilterKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${ws?.workspace?.id ?? ''}\0${domain}\0${sourceLineId ?? ''}\0${needle}`;
   const pagination = useTablePagination(rows.length, pageFilterKey);
   const selected = rows.find(r => r.id === (selectedId||picked)) || all.find(r => r.id === (selectedId||picked));
-  const available = (state?.market.suppliers || []).filter(s => !productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id })));
+  const available = canReadSuppliers
+    ? (state?.market.suppliers || []).filter(s => !productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, false)))
+    : [];
   const preset = presetSupplierId ? state?.market.suppliers.find(s => s.id === presetSupplierId) : undefined;
-  const presetBlocked = preset ? (productionSupplierUnavailableReason(preset, day) || (state ? relationHoldReason(state, { supplierId: preset.id }) : '')) : '';
+  const presetBlocked = preset ? (productionSupplierUnavailableReason(preset, day) || (state ? relationHoldReason(state, { supplierId: preset.id }, !canReadSuppliers) : '')) : '';
 
   const destinationPresets = [
     ...[...new Set((state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name))].map(v => ({ value: v, label: v, preserveLabel: true })),
@@ -301,8 +305,10 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       lastAuto = nextAuto;
       return patch;
     },
+    issue: () => (!canReadSuppliersRef.current ? '当前账号无权选择供应商' : ''),
     submit: async v => {
       if (!state) return;
+      if (!canReadSuppliersRef.current) throw new Error('当前账号无权选择供应商');
       const picked = text(v, 'source'), devId = picked.startsWith('dev:') ? picked.slice(4) : '';
       const source = devId ? undefined : parseSource(state, picked);
       if (!devId && source?.kind !== 'orderLine') throw new Error('请选择订单条目或开发案');
@@ -310,34 +316,41 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       if (runLocked.isCurrent() && saved?.result?.id) setPicked(saved.result.id);
     } };
   };
-  const invited = (r: MistRfq) => r.supplierIds.map(id => ({ value: id, label: state?.market.suppliers.find(s => s.id === id)?.name || id, preserveLabel: true }));
+  const invited = (r: MistRfq) => r.supplierIds.map((id, idx) => ({
+    value: id,
+    label: canReadSuppliersRef.current
+      ? (state?.market.suppliers.find(s => s.id === id)?.name || id)
+      : (r.supplierIds.length > 1 ? ui`已隐藏 #${idx + 1}` : uiText('已隐藏')),
+    preserveLabel: true,
+  }));
   const quoteSpec = (r: MistRfq): ModuleEditorSpec => {
     const runLocked = captureRun();
     return {
     title: '登记报价', submitLabel: '登记报价', onFilesUploaded: runLocked.noteSelfUpload, description: ui`${r.code} · ${r.description} ${r.quantity} ${uiUnit(r.unit)}，需求交期 ${r.due}`, preserveDescription: true,
     sections: [{id:'quote',label:'报价',fields:['supplierId','price','currency','moq']},{id:'delivery',label:'交付约定',fields:['promisedDue','terms','validUntil','note','files']}],
-    fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('price', uiUnit(r.unit) ? `单价（每${uiUnit(r.unit)}）` : '单价', 'number'), choiceField('currency', '报价币种', CURRENCIES, true, true), field('moq', uiUnit(r.unit) ? ui`MOQ（${uiUnit(r.unit)}）` : 'MOQ', 'number', false), field('promisedDue', '承诺交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('validUntil', '报价有效期', 'date'), field('note', '备注', 'textarea', false),field('files','报价原件','files',false)],
+    fields: [{ ...field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), optionsOf: () => [emptyOption, ...invited(r)] }, field('price', uiUnit(r.unit) ? `单价（每${uiUnit(r.unit)}）` : '单价', 'number'), choiceField('currency', '报价币种', CURRENCIES, true, true), field('moq', uiUnit(r.unit) ? ui`MOQ（${uiUnit(r.unit)}）` : 'MOQ', 'number', false), field('promisedDue', '承诺交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('validUntil', '报价有效期', 'date'), field('note', '备注', 'textarea', false),field('files','报价原件','files',false)],
     initialValues: { supplierId: '', price: '', currency: r.currency, moq: '', promisedDue: r.due, terms: '', validUntil: '', note: '', files: '' },
     submit: v => runLocked({ type: 'rfq.quote', payload: { id: r.id, supplierId: text(v, 'supplierId'), price: num(v, 'price'), currency: text(v, 'currency'), moq: num(v, 'moq'), promisedDue: text(v, 'promisedDue'), terms: text(v, 'terms'), validUntil: text(v, 'validUntil'), note: text(v, 'note'), ...(moduleFileIds(v.files).length?{fileIds:moduleFileIds(v.files)}:{}) } }) };
   };
   const declineSpec = (r: MistRfq): ModuleEditorSpec => {
     const runLocked = captureRun();
-    return { title: '登记谢绝报价', submitLabel: '登记谢绝', onFilesUploaded: runLocked.noteSelfUpload, fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('declineReason', '谢绝原因', 'textarea'),field('files','谢绝依据原件','files',false)], initialValues: { supplierId: '', declineReason: '', files:'' },
+    return { title: '登记谢绝报价', submitLabel: '登记谢绝', onFilesUploaded: runLocked.noteSelfUpload, fields: [{ ...field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), optionsOf: () => [emptyOption, ...invited(r)] }, field('declineReason', '谢绝原因', 'textarea'),field('files','谢绝依据原件','files',false)], initialValues: { supplierId: '', declineReason: '', files:'' },
     submit: v => runLocked({ type: 'rfq.quote', payload: { id: r.id, supplierId: text(v, 'supplierId'), declined: true, declineReason: text(v, 'declineReason'), ...(moduleFileIds(v.files).length?{fileIds:moduleFileIds(v.files)}:{}) } }) };
   };
   const inviteSpec = (r: MistRfq): ModuleEditorSpec => {
     const runLocked = captureRun();
     const rest = available.filter(s => !r.supplierIds.includes(s.id)); return { title: '追加邀请供应商', submitLabel: '追加邀请', fields: rest.map(s => field(`s:${s.id}`, `${s.name} · ${s.type}`, 'checkbox', false)), initialValues: Object.fromEntries(rest.map(s => [`s:${s.id}`, false])),
-    submit: v => runLocked({ type: 'rfq.invite', payload: { id: r.id, supplierIds: rest.filter(s => v[`s:${s.id}`] === true).map(s => s.id) } }) }; };
+    issue: () => (!canReadSuppliersRef.current ? '当前账号无权选择供应商' : ''),
+    submit: v => { if (!canReadSuppliersRef.current) throw new Error('当前账号无权选择供应商'); return runLocked({ type: 'rfq.invite', payload: { id: r.id, supplierIds: rest.filter(s => v[`s:${s.id}`] === true).map(s => s.id) } }); } }; };
   const awardSpec = (r: MistRfq, row: RfqComparisonRow): ModuleEditorSpec => {
     const runLocked = captureRun();
     const flags = state ? rfqAwardFlags(state, r, row.quote.id, day) : [];
     const sup = state?.market.suppliers.find(s => s.id === row.quote.supplierId);
-    const blocked = !sup ? '供应商不存在' : (productionSupplierUnavailableReason(sup, day) || (state ? relationHoldReason(state, { supplierId: sup.id }) : ''));
-    return { title: ui`定标 ${row.quote.supplier}`, submitLabel: '定标并生成采购草稿', description: ui`${price(row.quote.price)} ${row.quote.currency}/${uiUnit(r.unit)} · 承诺交期 ${row.quote.promisedDue} · ${uiText(row.quote.terms)}${flags.length ? ` · ${flags.map(f => uiText(f)).join(uiText('；'))}` : ''}`, preserveDescription: true,
-      issue: () => blocked || '',
+    const liveBlocked = () => !sup ? '供应商不存在' : (productionSupplierUnavailableReason(sup, day) || (state ? relationHoldReason(state, { supplierId: sup.id }, !canReadSuppliersRef.current) : ''));
+    return { title: ui`定标 ${canReadSuppliers ? row.quote.supplier : uiText('已隐藏')}`, submitLabel: '定标并生成采购草稿', description: ui`${price(row.quote.price)} ${row.quote.currency}/${uiUnit(r.unit)} · 承诺交期 ${row.quote.promisedDue} · ${uiText(row.quote.terms)}${flags.length ? ` · ${flags.map(f => uiText(f)).join(uiText('；'))}` : ''}`, preserveDescription: true,
+      issue: () => liveBlocked() || '',
       fields: [field('reason', '定标理由', 'textarea', flags.length > 0)], initialValues: { reason: '' },
-      submit: async v => { if (blocked) throw new Error(blocked); const saved = await runLocked({ type: 'rfq.award', payload: { id: r.id, quoteId: row.quote.id, reason: text(v, 'reason') } }) as { result?: { purchaseId?: string } } | undefined; if (runLocked.isCurrent() && saved?.result?.purchaseId) onPurchase(saved.result.purchaseId); } }; };
+      submit: async v => { const blocked = liveBlocked(); if (blocked) throw new Error(blocked); const saved = await runLocked({ type: 'rfq.award', payload: { id: r.id, quoteId: row.quote.id, reason: text(v, 'reason') } }) as { result?: { purchaseId?: string } } | undefined; if (runLocked.isCurrent() && saved?.result?.purchaseId) onPurchase(saved.result.purchaseId); } }; };
   const editSpec = (r: MistRfq): ModuleEditorSpec => {
     const runLocked = captureRun();
     return { title: '修改询价需求', submitLabel: '保存修改', fields: [field('quantity', uiUnit(r.unit) ? `需求数量（${uiUnit(r.unit)}）` : '需求数量', 'number'), field('due', '需求交期', 'date'), field('deadline', '报价截止日', 'date'), field('reason', '修改原因', 'textarea')], initialValues: { quantity: r.quantity, due: r.due, deadline: r.deadline, reason: '' },

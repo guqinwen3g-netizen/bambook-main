@@ -196,11 +196,13 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     })):[];
     return{customerById:byId,customerIdByUniqueName:uniqueByName,customerOptions:options};
   },[state?.customers,state?.customers?.length,canReadCustomers]);
+  React.useEffect(()=>{if(!canReadCustomers&&customer!=='all')setCustomer('all');},[canReadCustomers,customer]);
   const needle=q.trim().toLowerCase(),drafting=stage==='draft';
+  const effectiveCustomer=canReadCustomers?customer:'all';
   // 同一套筛选口径：阶段计数、草稿计数与列表都基于同一组负责人 / 客户 / 发起方 / 品类 / 搜索条件。
   const scoped=React.useMemo(
-    ()=>domainDevs.filter(dev=>(owner==='all'||dev.ownerId===owner)&&(customer==='all'||dev.customerId===customer)&&(initiator==='all'||developmentInitiator(dev.values)===initiator)&&(category==='all'||dev.values.category===category)&&(!needle||`${dev.name}${dev.code}${dev.style}`.toLowerCase().includes(needle))),
-    [domainDevs,owner,customer,initiator,category,needle],
+    ()=>domainDevs.filter(dev=>(owner==='all'||dev.ownerId===owner)&&(effectiveCustomer==='all'||dev.customerId===effectiveCustomer)&&(initiator==='all'||developmentInitiator(dev.values)===initiator)&&(category==='all'||dev.values.category===category)&&(!needle||`${dev.name}${dev.code}${dev.style}`.toLowerCase().includes(needle))),
+    [domainDevs,owner,effectiveCustomer,initiator,category,needle],
   );
   const stageCounts=React.useMemo(()=>{
     const counts=STAGES.map(()=>0);
@@ -218,15 +220,15 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   },[filtered]);
   const draftRows=React.useMemo(
     ()=>domainDrafts.filter(draft=>{
-      const matchesCustomer=customer==='all'||(()=>{
+      const matchesCustomer=effectiveCustomer==='all'||(()=>{
         const raw=draft.values.customer;
         if(!raw)return false;
         const resolved=customerById.has(raw)?raw:customerIdByUniqueName.get(raw);
-        return (resolved??raw)===customer;
+        return (resolved??raw)===effectiveCustomer;
       })();
       return matchesCustomer&&(initiator==='all'||developmentInitiator(draft.values)===initiator)&&(category==='all'||draft.values.category===category)&&(!needle||`${draft.values.name}${draft.values.style}${canReadCustomers?draft.values.customer:''}`.toLowerCase().includes(needle));
     }),
-    [domainDrafts,customer,customerById,customerIdByUniqueName,initiator,category,needle,canReadCustomers],
+    [domainDrafts,effectiveCustomer,customerById,customerIdByUniqueName,initiator,category,needle,canReadCustomers],
   );
   const fabricRows=React.useMemo(
     ()=>fabrics.filter(fabric=>(owner==='all'||fabric.ownerId===owner)&&(!needle||`${fabric.name}${fabric.code}${fabric.request}${fabric.answer}`.toLowerCase().includes(needle))),

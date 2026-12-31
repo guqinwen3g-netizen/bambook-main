@@ -578,10 +578,19 @@ export function FinancePage() {
     }
     return ids;
   }, [state?.platform?.claims]);
+  const customerLinkedReceiptIds = React.useMemo(() => {
+    const ids = new Set<string>();
+    for (const a of state?.orderFunding?.assignments || []) if (a.state === 'active' && a.receiptId) ids.add(a.receiptId);
+    for (const a of state?.allocations || []) if (a.receiptId) ids.add(a.receiptId);
+    return ids;
+  }, [state?.orderFunding?.assignments, state?.allocations]);
   const displayReceiptPayer = React.useCallback((item: { id: string; payer: string }) => {
-    const hidePayer = !canReadCustomers || (!canReadSuppliers && (!state?.platform || claimsHidden || factoryRecoveryReceiptIds.has(item.id)));
-    return hidePayer ? (item.payer ? uiText('已隐藏') : '') : item.payer;
-  }, [canReadCustomers, canReadSuppliers, state?.platform, claimsHidden, factoryRecoveryReceiptIds]);
+    if (!item.payer) return '';
+    const hidePayer = !canReadCustomers
+      || (factoryRecoveryReceiptIds.has(item.id) && (!canReadSuppliers || claimsHidden))
+      || (!customerLinkedReceiptIds.has(item.id) && (!canReadSuppliers || claimsHidden || !state?.platform));
+    return hidePayer ? uiText('已隐藏') : item.payer;
+  }, [canReadCustomers, canReadSuppliers, state?.platform, claimsHidden, factoryRecoveryReceiptIds, customerLinkedReceiptIds]);
   const customerRefundPaymentIds = React.useMemo(() => {
     const ids = new Set<string>();
     for (const app of state?.platform?.creditApplications || []) if (app.paymentId) ids.add(app.paymentId);
@@ -602,22 +611,18 @@ export function FinancePage() {
     return ids;
   }, [state?.payables?.prepaymentMoves]);
   const paymentPayeeText = React.useCallback((item: MistPayment) => {
+    if (!item.payee) return '';
     const revHit = /^冲回 (\S+)/.exec(item.ref || '');
-    const hideSup = !canReadSuppliers && (
-      !state?.payables
-      || payablesHidden
-      || stateMaps.payablePaymentByPaymentId.has(item.id)
+    const isSupplierLinked = stateMaps.payablePaymentByPaymentId.has(item.id)
       || supplierPrepaymentMovePaymentIds.has(item.id)
       || Boolean(item.reversalOf && (stateMaps.payablePaymentByPaymentId.has(item.reversalOf) || supplierPrepaymentMovePaymentIds.has(item.reversalOf)))
-      || Boolean(revHit && supplierPaymentCodes.has(revHit[1]))
-    );
-    const hideCust = !canReadCustomers && (
-      !state?.platform
-      || claimsHidden
-      || customerRefundPaymentIds.has(item.id)
-      || Boolean(item.reversalOf && customerRefundPaymentIds.has(item.reversalOf))
-    );
-    return hideSup || hideCust ? (item.payee ? uiText('已隐藏') : '') : item.payee;
+      || Boolean(revHit && supplierPaymentCodes.has(revHit[1]));
+    const isCustomerRefund = customerRefundPaymentIds.has(item.id)
+      || Boolean(item.reversalOf && customerRefundPaymentIds.has(item.reversalOf));
+    if (isSupplierLinked) return !canReadSuppliers || payablesHidden || !state?.payables ? uiText('已隐藏') : item.payee;
+    if (isCustomerRefund) return !canReadCustomers || claimsHidden || !state?.platform ? uiText('已隐藏') : item.payee;
+    const canShowUnassigned = canReadSuppliers && canReadCustomers && !claimsHidden && !payablesHidden;
+    return canShowUnassigned ? item.payee : uiText('已隐藏');
   }, [canReadSuppliers, canReadCustomers, state?.payables, payablesHidden, state?.platform, claimsHidden, stateMaps.payablePaymentByPaymentId, supplierPrepaymentMovePaymentIds, supplierPaymentCodes, customerRefundPaymentIds]);
   const paymentNeedle = paymentQuery.trim().toLowerCase();
   const filteredPayments = React.useMemo(()=>paymentNeedle ? payments.filter(item => `${item.code} ${item.date} ${paymentPayeeText(item)} ${item.ref} ${item.currency}`.toLowerCase().includes(paymentNeedle)) : payments,[payments,paymentNeedle,paymentPayeeText]);

@@ -291,7 +291,9 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       return { id: lc.id, presentationId: row.id };
     }
     case 'lc.presentation.result': {
-      const lc = find(root, p.id), row = lc.presentations.find(x => x.id === p.presentationId) || fail('交单记录不存在', 'NOT_FOUND');
+      const lc = find(root, p.id);
+      if (lc.cancelled) fail('信用证已注销', 'PRECONDITION');
+      const row = lc.presentations.find(x => x.id === p.presentationId) || fail('交单记录不存在', 'NOT_FOUND');
       const result = p.result as LcPresentationResult, date = day(p.date, '银行通知日');
       if (!['complying', 'discrepant', 'honoured', 'refused'].includes(result)) fail('审单结果无效');
       if (row.result === 'honoured' || row.result === 'refused') fail('该交单已承付或拒付，不能再改结果', 'PRECONDITION');
@@ -317,7 +319,9 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
     case 'lc.discrepancy.action': {
       // UCP 600 art. 16: on a discrepancy notice the beneficiary may ask the applicant to waive, re-present corrected documents
       // within expiry and presentation period, or let the documents go forward as a collection outside the credit.
-      const lc = find(root, p.id), row = lc.presentations.find(x => x.id === p.presentationId) || fail('交单记录不存在', 'NOT_FOUND');
+      const lc = find(root, p.id);
+      if (lc.cancelled) fail('信用证已注销', 'PRECONDITION');
+      const row = lc.presentations.find(x => x.id === p.presentationId) || fail('交单记录不存在', 'NOT_FOUND');
       if (row.result !== 'discrepant') fail('只有存在不符点的交单可以登记后续处理', 'PRECONDITION');
       const kind = p.kind as 'waiverRequested' | 'corrected' | 'collection'; if (!['waiverRequested', 'corrected', 'collection'].includes(kind)) fail('处理方式无效');
       const date = day(p.date, '处理日'); if (date > today) fail('处理日不能晚于今天');

@@ -444,6 +444,12 @@ function archiveApproval(q:MarketQuotation){
   q.approvalHistory=[...(q.approvalHistory||[]),{...q.approval,details:q.approval.details.map(d=>({...d})),fileIds:[...q.approval.fileIds],...(q.approval.costingRefs?{costingRefs:q.approval.costingRefs.map(ref=>({...ref}))}:{}),...(q.approval.pricingTrialRefs?{pricingTrialRefs:q.approval.pricingTrialRefs.map(ref=>({...ref}))}:{})}];
  }
 }
+function peekCustomerRelation(root:MistState,m:MarketState,customerId:string){
+ const customer=find(root.customers,customerId,'客户');const relation=m.relations.find(r=>r.customerId===customerId);
+ const prevContacts=relation?.contacts||[];
+ const contacts=root.contacts.filter(c=>c.customerId===customerId).map(c=>({id:c.id,name:c.name,role:c.role,email:c.email,phone:c.phone,primary:prevContacts.find(old=>old.id===c.id)?.primary||false}));
+ return {customer,relation,contacts};
+}
 function customerRelation(root:MistState,m:MarketState,customerId:string,ctx:MistContext){
  const customer=find(root.customers,customerId,'客户');let relation=m.relations.find(r=>r.customerId===customerId);
  if(!relation){relation={...base(root,ctx,{}),name:customer.name,category:'Customer',customerId,supplierId:'',country:customer.country,address:customer.city,aliases:[],status:'active',contacts:[]};m.relations.push(relation);}
@@ -533,7 +539,13 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    history(root,ctx,'customer',id,'更新客户档案 '+customer.name+ownerText);return{id,customerId:id};
   }
   case 'market.contact.delete': {
-   const i=command.payload;let parent=i.kind==='customer'?customerRelation(root,m,i.parentId,ctx):i.kind==='supplier'?find(m.suppliers,i.parentId,'供应商'):find(m.relations,i.parentId,'关系档案');
+   const i=command.payload;
+   if(i.kind==='customer'){
+    const peek=peekCustomerRelation(root,m,i.parentId);
+    if(peek.relation?.status==='archived')fail('已归档关系档案的联系人已冻结','PRECONDITION');
+    find(peek.contacts,i.id,'当前组织联系人');
+   }
+   let parent=i.kind==='customer'?customerRelation(root,m,i.parentId,ctx):i.kind==='supplier'?find(m.suppliers,i.parentId,'供应商'):find(m.relations,i.parentId,'关系档案');
    if(i.kind==='relation'&&((parent as MarketRelation).supplierId||(parent as MarketRelation).category==='Supplier')&&!(parent as MarketRelation).customerId&&typeof ctx.can==='function'&&!ctx.can('suppliers:write'))throw new MistCommandError('FORBIDDEN','维护供应商联系人需要供应商编辑权限',403);
    if(i.kind!=='supplier'&&(parent as MarketRelation).status==='archived')fail('已归档关系档案的联系人已冻结','PRECONDITION');
    const removed=find(parent.contacts,i.id,'当前组织联系人');parent.contacts=parent.contacts.filter(c=>c.id!==i.id);parent.updatedAt=ctx.now;
@@ -760,8 +772,23 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    delete r.supplierRelationSource;r.updatedAt=ctx.now;m.relations.push(split);
    const screeningReminder=addedDuringMergeCount>0?`；合并期间新增合规筛查 ${addedDuringMergeCount} 条（当前保留在客户档案，请核对是否需同步补登至供应商档案）`:'';
    history(root,ctx,'relation',r.id,`撤销关联供应商身份 ${supplier.code} ${supplier.name}：${reason}${screeningReminder}`);history(root,ctx,'relation',split.id,`由 ${r.name} 拆出为独立供应商关系档案：${reason}${screeningReminder}`);result={id:split.id};break;}
-  case 'market.contact.save':{const i=command.payload;if(!['customer','supplier','relation'].includes(i.kind))fail('联系人所属类型无效');const parent=i.kind==='customer'?customerRelation(root,m,i.parentId,ctx):i.kind==='supplier'?find(m.suppliers,i.parentId,'供应商'):find(m.relations,i.parentId,'关系档案');if(i.kind==='relation'&&((parent as MarketRelation).supplierId||(parent as MarketRelation).category==='Supplier')&&!(parent as MarketRelation).customerId&&typeof ctx.can==='function'&&!ctx.can('suppliers:write'))throw new MistCommandError('FORBIDDEN','维护供应商联系人需要供应商编辑权限',403);if(i.kind!=='supplier'&&(parent as MarketRelation).status==='archived')fail('已归档关系档案不能维护联系人','PRECONDITION');if(i.kind==='supplier'&&m.relations.some(r=>r.supplierId===parent.id&&r.status==='archived'))fail('已归档供应商关系档案不能维护联系人','PRECONDITION');if(i.kind==='relation'&&(parent as MarketRelation).customerId)customerRelation(root,m,(parent as MarketRelation).customerId,ctx);const email=str(i.email,'邮箱',false);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))fail('邮箱格式无效');const old=i.id?find(parent.contacts,i.id,'联系人'):undefined;if(!old&&parent.contacts.length>=200)fail('单个组织联系人数量已达上限（最多 200 条）','LIMIT_EXCEEDED');
-   const row={id:old?.id||ctx.id(),name:str(i.name,'联系人姓名'),role:str(i.role,'岗位',false),email,phone:str(i.phone,'电话',false),primary:!!i.primary};if(i.kind!=='supplier'&&(parent as MarketRelation).customerId&&!root.contacts.some(c=>c.id===row.id)&&root.contacts.length>=20000)fail('客户联系人数量已达上限（最多 20000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');if(row.primary)parent.contacts.forEach(c=>c.primary=false);if(old)parent.contacts[parent.contacts.indexOf(old)]=row;else parent.contacts.push(row);parent.updatedAt=ctx.now;
+  case 'market.contact.save':{
+   const i=command.payload;if(!['customer','supplier','relation'].includes(i.kind))fail('联系人所属类型无效');
+   const customerPeek=i.kind==='customer'?peekCustomerRelation(root,m,i.parentId):undefined;
+   const rawParent=i.kind==='customer'?customerPeek!.relation:i.kind==='supplier'?find(m.suppliers,i.parentId,'供应商'):find(m.relations,i.parentId,'关系档案');
+   if(i.kind==='relation'&&((rawParent as MarketRelation).supplierId||(rawParent as MarketRelation).category==='Supplier')&&!(rawParent as MarketRelation).customerId&&typeof ctx.can==='function'&&!ctx.can('suppliers:write'))throw new MistCommandError('FORBIDDEN','维护供应商联系人需要供应商编辑权限',403);
+   if(i.kind!=='supplier'&&rawParent&&(rawParent as MarketRelation).status==='archived')fail('已归档关系档案不能维护联系人','PRECONDITION');
+   if(i.kind==='supplier'&&m.relations.some(r=>r.supplierId===(rawParent as MarketSupplier).id&&r.status==='archived'))fail('已归档供应商关系档案不能维护联系人','PRECONDITION');
+   const relCustomerId=i.kind==='customer'?i.parentId:(i.kind==='relation'?(rawParent as MarketRelation).customerId:'');
+   const currentContacts=relCustomerId?peekCustomerRelation(root,m,relCustomerId).contacts:(rawParent as MarketSupplier|MarketRelation).contacts;
+   const email=str(i.email,'邮箱',false);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))fail('邮箱格式无效');
+   const oldPeek=i.id?find(currentContacts,i.id,'联系人'):undefined;
+   if(!oldPeek&&currentContacts.length>=200)fail('单个组织联系人数量已达上限（最多 200 条）','LIMIT_EXCEEDED');
+   const row={id:oldPeek?.id||ctx.id(),name:str(i.name,'联系人姓名'),role:str(i.role,'岗位',false),email,phone:str(i.phone,'电话',false),primary:!!i.primary};
+   if(relCustomerId&&!root.contacts.some(c=>c.id===row.id)&&root.contacts.length>=20000)fail('客户联系人数量已达上限（最多 20000 条），请联系管理员归档后再建','LIMIT_EXCEEDED');
+   const parent=i.kind==='customer'?customerRelation(root,m,i.parentId,ctx):(i.kind==='relation'&&relCustomerId?customerRelation(root,m,relCustomerId,ctx):(rawParent as MarketSupplier|MarketRelation));
+   const old=oldPeek?parent.contacts.find(c=>c.id===oldPeek.id):undefined;
+   if(row.primary)parent.contacts.forEach(c=>c.primary=false);if(old)parent.contacts[parent.contacts.indexOf(old)]=row;else parent.contacts.push(row);parent.updatedAt=ctx.now;
    if(i.kind==='supplier'){const related=m.relations.find(r=>r.supplierId===parent.id&&!r.customerId);if(related)related.contacts=parent.contacts.map(c=>({...c}));}else{const relation=parent as MarketRelation;if(relation.supplierId&&!relation.customerId)find(m.suppliers,relation.supplierId,'供应商').contacts=parent.contacts.map(c=>({...c}));if(relation.customerId){const existing=root.contacts.find(c=>c.id===row.id);const saved={id:row.id,customerId:relation.customerId,name:row.name,role:row.role,email:row.email,phone:row.phone,tone:'neutral' as const};if(existing)Object.assign(existing,saved);else root.contacts.push(saved);}}const linked=parent as MarketRelation;history(root,ctx,linked.customerId?'customer':'relation',linked.customerId||linked.supplierId||parent.id,'保存联系人 '+row.name);result={id:parent.id,contactId:row.id};break;}
   case 'market.relation.screening':{
    const p=command.payload,r=find(m.relations,p.id,'关系档案');if((r.supplierId||r.category==='Supplier')&&typeof ctx.can==='function'&&!ctx.can('suppliers:write'))throw new MistCommandError('FORBIDDEN','登记供应商合规筛查需要供应商编辑权限',403);if(r.status==='archived')fail('已停用的关系档案不能登记合规筛查','PRECONDITION');if((r.screenings?.length||0)>=500)fail('单个关系档案合规筛查记录已达上限（最多 500 条）','LIMIT_EXCEEDED');const kind=one(p.kind,['sanctions','export_control','annual','other'],'筛查类型') as RelationScreening['kind'],outcome=one(p.result,['clear','hit','review'],'筛查结论') as RelationScreening['result'];

@@ -283,6 +283,8 @@ export function XiaozhuProposalList({
             canReadCustomers: hasPerm ? hasPerm('relations:read') : true,
             canReadSuppliers: hasPerm ? hasPerm('suppliers:read') : true,
             canReadProcurementPrice: hasPerm ? (hasPerm('procurement:write') || hasPerm('reports:admin')) : true,
+            canReadEmails: hasPerm ? hasPerm('emails:read') : true,
+            canReadCost: hasPerm ? (hasPerm('sensitive:cost') || hasPerm('pricing:admin')) : true,
           });
           const sourceLabel = sourceLabelOf(p);
           const itemButton = (

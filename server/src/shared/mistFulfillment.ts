@@ -2711,40 +2711,45 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             return { id: t.id };
         }
         case 'fulfillment.production.plan': {
-            const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id);
+            const branch = liveBranch(root, p.productionId), existingFact = fulfillmentProductionFact(root, branch.id);
             assertMistOrderOpen(root, branch.orderId);
-            if (fact.release || fact.completion) fail('已放行生产不得改写计划尺码');
+            if (existingFact?.release || existingFact?.completion) fail('已放行生产不得改写计划尺码');
             const isGarment = get(root.orders, branch.orderId, '订单').type === 'garment';
-            fact.sizes = normalizeSizes(p.sizes, branch.qty, isGarment, isGarment);
+            const sizes = normalizeSizes(p.sizes, branch.qty, isGarment, isGarment);
+            const fact = productionFact(root, branch.id);
+            fact.sizes = sizes;
             fact.revision++;
             audit(root, ctx, 'production', branch.id, '登记实际生产尺码计划');
             return { id: branch.id };
         }
         case 'fulfillment.production.release': {
-            const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id);
-            if (fact.release) fail('生产分支已放行');
+            const branch = liveBranch(root, p.productionId), existingFact = fulfillmentProductionFact(root, branch.id);
+            if (existingFact?.release) fail('生产分支已放行');
             const intake = activeProductionIntake(root, branch.id);
             if (intake) fail(intake.status === 'pending' ? '该生产分支有待审批的在制承接申请，请先处理承接审批' : '该生产分支已通过线下在制承接，无需再做正常放行', 'PRECONDITION');
             assertGarmentMaterial(root, branch.orderId, branch.lineId, ctx);
             assertMistOrderApproved(root, branch.orderId); assertMistOrderDeposit(root, branch.orderId);
             const order = get(root.orders, branch.orderId, '订单');
-            if (order.type === 'garment' && !fact.sizes.length) fail('请先登记准确生产尺码与数量');
+            if (order.type === 'garment' && !(existingFact?.sizes.length)) fail('请先登记准确生产尺码与数量');
             if (branch.sourcePurchaseId) {
                 const purchase = get(f.purchases, branch.sourcePurchaseId, '来源合同');
                 if (purchase.state !== 'approved' || !purchase.offlineSend || !purchase.supplierConfirmation) fail('来源合同须批准、线下发出并取得供应商确认');
             }
             const sampleChecks = requireSampleRole(root, branch, order.type === 'garment' ? 'pp' : 'pioneer');
-            fact.release = { at: ctx.now, actor: ctx.actorName, note: text(p.note, '开产放行依据'), sampleChecks };
+            const releaseNote = text(p.note, '开产放行依据');
+            const fact = productionFact(root, branch.id);
+            fact.release = { at: ctx.now, actor: ctx.actorName, note: releaseNote, sampleChecks };
             const conditional = sampleChecks.filter(sample => sample.result === 'conditional');
             branch.risk = conditional.length ? `样品有保留通过：${conditional.map(sample => sample.sampleCode).join('、')}` : '';
             audit(root,ctx,'production',branch.id,'业务确认开产放行',{ view: 'production-board', id: branch.id, productionId: branch.id },notificationOwners(root,'production',branch.id));
             return { id: branch.id };
         }
         case 'fulfillment.production.hold': {
-            const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id);
-            if (!fact.release) fail('生产分支尚未放行开产，无需暂停');
+            const branch = liveBranch(root, p.productionId), fact = fulfillmentProductionFact(root, branch.id);
+            if (!fact || !fact.release) return fail('生产分支尚未放行开产，无需暂停');
             if (fact.completion || branch.col === 'done') fail('已登记最终完工，不能暂停');
             if (fact.hold) fail('生产分支已在暂停中');
+            if ((fact.holdLog?.length ?? 0) >= 200) fail('该生产分支暂停恢复记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             if (!Object.prototype.hasOwnProperty.call(PRODUCTION_HOLD_CATEGORIES, p.category)) fail('请选择暂停类别');
             const reason = text(p.reason, '暂停原因', true, 500);
             fact.hold = { at: ctx.now, actor: ctx.actorName, category: p.category, reason };
@@ -2753,8 +2758,8 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             return { id: branch.id };
         }
         case 'fulfillment.production.resume': {
-            const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id);
-            if (!fact.hold) fail('生产分支未暂停');
+            const branch = liveBranch(root, p.productionId), fact = fulfillmentProductionFact(root, branch.id);
+            if (!fact || !fact.hold) return fail('生产分支未暂停');
             assertMistOrderApproved(root, branch.orderId);
             assertGarmentMaterial(root, branch.orderId, branch.lineId, ctx);
             const note = text(p.note, '恢复依据', true, 500);
@@ -2765,8 +2770,9 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             return { id: branch.id };
         }
         case 'fulfillment.production.complete': {
-            const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id);
+            const branch = liveBranch(root, p.productionId);
             requireProductionRelease(root, branch, ctx);
+            const fact = fulfillmentProductionFact(root, branch.id) || fail('生产分支尚未放行开产', 'PRECONDITION');
             if (fact.completion) fail('最终完工事实已登记，不得覆盖');
             const quantity = qty(p.quantity, '最终完工数量'), date = day(p.date, '实际完工日');
             if (date > platformBusinessDate(ctx.now)) fail('完工日期不得在未来');
@@ -2795,8 +2801,10 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
         case 'fulfillment.production.complete.reverse': {
             const blocker = productionCompletionReversalBlocker(root, p.productionId);
             if (blocker) fail(blocker, 'PRECONDITION');
-            const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id), reason = text(p.reason, '撤回原因');
-            const prior = fact.completion!;
+            const branch = liveBranch(root, p.productionId), fact = fulfillmentProductionFact(root, branch.id);
+            if (!fact || !fact.completion) return fail('生产分支尚未登记最终完工', 'PRECONDITION');
+            const reason = text(p.reason, '撤回原因');
+            const prior = fact.completion;
             (fact.reversedCompletions ||= []).push({ ...prior, reversedAt: ctx.now, reversedBy: ctx.actorName, reason });
             delete fact.completion;
             delete fact.customerAcceptance;
@@ -2820,8 +2828,8 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             return { id: branch.id, reversedCompletionId: prior.id };
         }
         case 'fulfillment.production.acceptCompletion': {
-            const branch = liveBranch(root, p.productionId), fact = productionFact(root, branch.id);
-            if (!fact.completion || fact.completion.quantity === branch.qty) fail('当前没有需客户接受的完工数量差异');
+            const branch = liveBranch(root, p.productionId), fact = fulfillmentProductionFact(root, branch.id);
+            if (!fact || !fact.completion || fact.completion.quantity === branch.qty) return fail('当前没有需客户接受的完工数量差异');
             if (fact.customerAcceptance) fail('客户接受事实已登记');
             const completion = fact.completion!;
             const note = text(p.note, '客户明确接受数量差异的依据');
@@ -3071,7 +3079,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             const id = existing?.id || ctx.id();
             const currency = text(p.currency, '币种').toUpperCase();
             if (!/^[A-Z]{3}$/.test(currency)) fail('采购币种须为三位英文字母');
-            const currencyProblem = procurementCurrencyProblem(supplierRecord, currency);
+            const currencyProblem = procurementCurrencyProblem(supplierRecord, currency, typeof ctx.can === 'function' && !ctx.can('suppliers:read'));
             if (currencyProblem) fail(currencyProblem);
             const due = day(p.due, '交期'), terms = text(p.terms, '付款条件'), destination = text(p.destination, '交付地点');
             if (p.iqcRequired !== undefined && typeof p.iqcRequired !== 'boolean') fail('来料检验标记无效');
@@ -3113,7 +3121,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             if (supplierHeld) fail(supplierHeld);
             const currency = text(p.currency, '币种').toUpperCase();
             if (!/^[A-Z]{3}$/.test(currency)) fail('采购币种须为三位英文字母');
-            const currencyProblem = procurementCurrencyProblem(supplierRecord, currency);
+            const currencyProblem = procurementCurrencyProblem(supplierRecord, currency, typeof ctx.can === 'function' && !ctx.can('suppliers:read'));
             if (currencyProblem) fail(currencyProblem);
             const due = day(p.due, '交期'), terms = text(p.terms, '付款条件'), destination = text(p.destination, '交付地点'), commonNote = text(p.note, '备注', false), fileIds = files(root, p.fileIds);
             const seenLines = new Set<string>();
@@ -3230,7 +3238,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
                 if (supplierArchived) fail(supplierArchived);
                 const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
                 if (supplierHeld) fail(supplierHeld);
-                const currencyProblem = procurementCurrencyProblem(supplierRecord, purchase.currency);
+                const currencyProblem = procurementCurrencyProblem(supplierRecord, purchase.currency, typeof ctx.can === 'function' && !ctx.can('suppliers:read'));
                 if (currencyProblem) fail(currencyProblem);
                 if ((purchase.revisionHistory?.length || 0) >= 200) fail('单份采购合同提交审批记录已达上限（最多 200 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             }
@@ -3298,7 +3306,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
                     if (supplierArchived) fail(supplierArchived);
                     const supplierHeld = relationHoldReason(root, { supplierId: purchase.supplierId });
                     if (supplierHeld) fail(supplierHeld);
-                    const currencyProblem = procurementCurrencyProblem(supplierRecord, purchase.currency);
+                    const currencyProblem = procurementCurrencyProblem(supplierRecord, purchase.currency, typeof ctx.can === 'function' && !ctx.can('suppliers:read'));
                     if (currencyProblem) fail(currencyProblem);
                 }
             }
@@ -4124,6 +4132,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             const dom = isDomesticShipment(root, s);
             if (s.state !== 'departed') fail(dom ? '发运尚未登记发货' : '出运尚未离港');
             if (s.arrival) fail(dom ? '已登记到达目的地' : '已登记到港');
+            if ((s.reversedArrivals?.length ?? 0) >= 100) fail('该出运单到港撤回历史已达上限（最多 100 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             const at = instant(p.at, ctx, dom ? '实际到达时间' : '实际到港时间');
             if (s.departedAt && at < s.departedAt) fail(dom ? '到达不得早于发货' : '到港不得早于离港');
             if (s.delivered && at > s.delivered.at) fail(dom ? '到达不得晚于客户签收' : '到港不得晚于客户签收');
@@ -4146,6 +4155,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             const dom = isDomesticShipment(root, s);
             if (s.state !== 'departed') fail(dom ? '发运尚未登记发货' : '出运尚未离港');
             if (s.delivered) fail('已登记客户签收');
+            if ((s.reversedDeliveries?.length ?? 0) >= 100) fail('该出运单签收撤回历史已达上限（最多 100 条），请联系管理员处理', 'LIMIT_EXCEEDED');
             const at = instant(p.at, ctx, '签收时间');
             if ((s.arrival?.at || s.departedAt || '') > at) fail(dom ? '签收不得早于到达 / 发货' : '签收不得早于到港 / 离港');
             s.delivered = { at, receiver: text(p.receiver, '签收人'), evidence: text(p.evidence, '签收依据（POD）'), fileIds: files(root, p.fileIds), actor: ctx.actorName };

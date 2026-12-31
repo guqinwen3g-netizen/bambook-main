@@ -995,7 +995,7 @@ export function QuotationFeedbackPage() {
                 q.status === "Sent"
                 && !w.state?.market.quotations.some((x) => x.status !== "Voided" && (x.previousId === q.id || ((x.rootId || x.id) === (q.rootId || q.id) && (x.revision || 1) > (q.revision || 1))))
                 && !(w.state?.market?.relations || []).some((rel) => rel.customerId === q.customerId && rel.status === "archived")
-                && !(w.state && relationHoldReason(w.state, { customerId: q.customerId }))
+                && !(w.state && relationHoldReason(w.state, { customerId: q.customerId }, !session.hasPermission("relations:read")))
                   ? () => go("quotations", q.id, { section: "revise-from:" + r.id })
                   : undefined
               }

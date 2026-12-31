@@ -957,8 +957,10 @@ function beginSend(root: MistState, payload: Extract<EmailCommand, { type: 'emai
     if (status === 'sending') fail('该邮件正在发送，请稍后查看结果', 'PRECONDITION');
     if (status === 'unknown' && payload.confirmUnknown !== true) fail('上次发送结果不确定：请先核对对方或已发送中是否已收到，确认未送达后再重发', 'SEND_RESULT_UNCERTAIN');
     // 只重发尚未被服务器接收的收件人；已接收的收件人不会再收到第二封。
-    const rows = row.recipients = emailSendRecipients(row).map(item => ({ ...item })), targets = rows.filter(item => item.status !== 'accepted');
+    const rows = emailSendRecipients(row).map(item => ({ ...item })), targets = rows.filter(item => item.status !== 'accepted');
     if (!targets.length) fail('所有收件人都已被服务器接收，不需要重发', 'PRECONDITION');
+    if (row.attempts.length >= 100) fail('该邮件重试记录已达上限（最多 100 次），请新建发送', 'LIMIT_EXCEEDED');
+    row.recipients = rows;
     for (const item of targets) Object.assign(item, { status: 'pending', reply: '', at: null });
     row.status = 'sending'; row.updatedAt = context.now;
     const only = rows.length > targets.length, list = targets.map(item => item.address);

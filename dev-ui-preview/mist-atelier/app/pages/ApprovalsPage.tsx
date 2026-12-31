@@ -50,6 +50,142 @@ const rowKey = (r: Pick<Row, 'workspaceId' | 'id'>) => r.workspaceId + '|' + r.i
 const day = (at: string) => { try { return platformBusinessDate(at); } catch { return at.slice(0, 10); } };
 const when = (at: string) => { const d = new Date(at); return Number.isNaN(d.getTime()) ? at : d.toLocaleString(interfaceLocale(), {timeZone:'Asia/Shanghai',  year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); };
 
+export type LocalReviewVisibility = {
+  canReadCustomers: boolean;
+  canReadSuppliers: boolean;
+  canReadSupplierBank?: boolean;
+  canReadProcurementPrice: boolean;
+  canReadProfit: boolean;
+  canReadCost: boolean;
+  canReadEmails: boolean;
+};
+
+const replaceKnownNames = (raw: string, names: readonly string[], replacement: string): string => {
+  let out = raw;
+  for (const name of names) {
+    if (name && out.includes(name)) out = out.split(name).join(replacement);
+  }
+  return out;
+};
+
+export function sanitizeLocalReviewTask(
+  task: MistReviewTask,
+  vis: LocalReviewVisibility,
+  state?: MistState | null,
+): MistReviewTask {
+  const canReadSupplierBank = vis.canReadSupplierBank !== false;
+  if (
+    vis.canReadCustomers && vis.canReadSuppliers && canReadSupplierBank && vis.canReadProcurementPrice
+    && vis.canReadProfit && vis.canReadCost && vis.canReadEmails
+  ) {
+    return task;
+  }
+  const hidden = uiText('已隐藏');
+  const supplierNames = !vis.canReadSuppliers && state
+    ? [...new Set([
+        ...(state.market?.suppliers || []).map(s => (s.name || '').trim()),
+        ...(state.fulfillment?.purchases || []).map(p => (p.supplier || '').trim()),
+        ...(state.payables?.requests || []).map(r => (r.supplier || '').trim()),
+      ].filter(n => n.length >= 2))].sort((a, b) => b.length - a.length)
+    : [];
+  const customerNames = !vis.canReadCustomers && state
+    ? [...new Set([
+        ...(state.customers || []).map(c => (c.name || '').trim()),
+        ...(state.orders || []).map(o => (o.customer || '').trim()),
+      ].filter(n => n.length >= 2))].sort((a, b) => b.length - a.length)
+    : [];
+
+  let title = task.title;
+  if (!vis.canReadSuppliers) {
+    if (task.kind === 'payment') {
+      const parts = title.split(' · ');
+      if (parts.length >= 3) title = [parts[0], hidden, ...parts.slice(2)].join(' · ');
+    } else if (task.kind === 'procurementAmendment') {
+      title = title.replace(/^([^·]+·\s*)(.+?)(\s+合同变更)$/, `$1${hidden}$3`);
+    } else if (task.kind === 'procurement') {
+      title = title.replace(/^([^·]+·\s*)(.+?)((?:（合并\s*\d+\s*项）|\s+(?:合并)?采购审批)?)$/, `$1${hidden}$3`);
+    }
+    title = replaceKnownNames(title, supplierNames, hidden);
+  }
+  if (!vis.canReadCustomers) {
+    title = replaceKnownNames(title, customerNames, hidden);
+  }
+
+  const sanitizeFreeText = (raw: string): string => {
+    let out = raw;
+    if (!vis.canReadProcurementPrice && (task.kind === 'procurement' || task.kind === 'procurementAmendment')) {
+      out = out.replace(/单价\s*[^；，。\n]+/g, `单价 ${hidden}`);
+      out = out.replace(/\s*×\s*-?\d[\d,]*(?:\.\d+)?\s*=\s*-?\d[\d,]*(?:\.\d+)?(?:\s*[A-Z]{3})?/g, ` · ${hidden}`);
+    }
+    if (task.kind === 'quotation' || task.kind === 'order') {
+      if (!vis.canReadCost) {
+        out = out.replace(/(?:净成本|成本价|参考成本|成本加成|成本)\s*[^；，。\n]*/g, hidden);
+      }
+      if (!vis.canReadProfit) {
+        out = out.replace(/(?:最低毛利率|毛利率|毛利|利润率|利润|内部加价(?:比例)?|成本加成|加价(?:比例)?|佣金)\s*[^；，。\n]*/g, hidden);
+      }
+    }
+    if (!vis.canReadSuppliers) out = replaceKnownNames(out, supplierNames, hidden);
+    if (!vis.canReadCustomers) out = replaceKnownNames(out, customerNames, hidden);
+    return out;
+  };
+
+  const details = task.details.map(d => {
+    const label = d.label;
+    let value = d.value;
+    if (!vis.canReadCustomers && ['客户', '原客户', '客户名称', '客户接收人', '收件人'].includes(label)) {
+      return { ...d, value: value ? hidden : value };
+    }
+    if ((!vis.canReadSuppliers || !canReadSupplierBank) && label === '收款账户') {
+      return { ...d, value: value ? hidden : value };
+    }
+    if (!vis.canReadSuppliers && ['供应商', '工厂', '生产工厂', '受检工厂', '外发工厂', '收款供应商', '维修工厂'].includes(label)) {
+      return { ...d, value: value ? hidden : value };
+    }
+    if (!vis.canReadEmails && label.startsWith('确认邮件')) {
+      return { ...d, value: uiText('已关联确认邮件（不可查看）') };
+    }
+    if (!vis.canReadProcurementPrice && (task.kind === 'procurement' || task.kind === 'procurementAmendment')) {
+      if (['单价', '合同金额', '合并总金额', '单价与金额', '原单价', '新单价', '采购金额', '金额'].includes(label)) {
+        return { ...d, value: hidden };
+      }
+      if (label === '变更内容') {
+        value = value.replace(/单价\s*[^；]+/g, `单价 ${hidden}`);
+      }
+      if (label.startsWith('明细 ')) {
+        value = value.replace(/\s*×\s*-?\d[\d,]*(?:\.\d+)?\s*=\s*-?\d[\d,]*(?:\.\d+)?(?:\s*[A-Z]{3})?/g, ` · ${hidden}`);
+      }
+    }
+    if (task.kind === 'quotation' || task.kind === 'order') {
+      if ((!vis.canReadCost || !vis.canReadProfit) && label.startsWith('定价试算')) {
+        return { ...d, value: hidden };
+      }
+      if (!vis.canReadCost && label.includes('成本')) return { ...d, value: hidden };
+      if (!vis.canReadProfit && (label.includes('毛利') || label.includes('利润') || label.includes('加价'))) return { ...d, value: hidden };
+      if (!vis.canReadCost) {
+        value = value.replace(/(?:净成本|成本价|参考成本|成本加成|成本)\s*[^；，。]*/g, hidden);
+      }
+      if (!vis.canReadProfit) {
+        value = value.replace(/(?:最低毛利率|毛利率|毛利|利润率|利润|内部加价(?:比例)?|成本加成|加价(?:比例)?|佣金)\s*[^；，。]*/g, hidden);
+      }
+    }
+    if (!vis.canReadSuppliers) value = replaceKnownNames(value, supplierNames, hidden);
+    if (!vis.canReadCustomers) value = replaceKnownNames(value, customerNames, hidden);
+    return { ...d, value };
+  });
+
+  const decision = task.decision
+    ? {
+        ...task.decision,
+        ...(typeof task.decision.note === 'string' && task.decision.note
+          ? { note: sanitizeFreeText(task.decision.note) }
+          : {}),
+      }
+    : task.decision;
+
+  return { ...task, title, details, decision };
+}
+
 /** 按页签筛选：待我审批 = 直属待办 + 已提级 + 超24h自动提级；下级待审 = 高层随时可主动介入的直管待办；我发起的 = 我提交的；已处理 = 已批准 / 已退回；空间内其他 = 我是所有者但不由我审批的待审。 */
 export function approvalRows(rows: Row[], tab: ApprovalTab, me: string) {
   if (tab === 'mine') return rows.filter(r => r.status === 'pending' && r.canDecide && r.queueRole !== 'higher_standby');
@@ -147,16 +283,36 @@ export function ApprovalsPage() {
   const toggleAllProposals = (checked: boolean) => {
     setSelectedProposalIds(checked ? batchEligibleProposals.map(p => p.id) : []);
   };
+  const hasPerm = typeof session?.hasPermission === 'function' ? (p: string) => session.hasPermission(p) : () => true;
+  const canReadCustomers = hasPerm('relations:read');
+  const canReadSuppliers = hasPerm('suppliers:read');
+  const canReadSupplierBank = hasPerm('invoices:write') || hasPerm('vouchers:read') || hasPerm('vouchers:write');
+  const canReadProcurementPrice = hasPerm('procurement:write') || hasPerm('reports:admin');
+  const canReadProfit = hasPerm('sensitive:profit') || hasPerm('pricing:admin');
+  const canReadCost = hasPerm('sensitive:cost') || hasPerm('pricing:admin');
+  const canReadEmails = hasPerm('emails:read');
   /** 服务端只返回我是所有者或审批人的空间；我在本公司提交、但不是审批人的事项从本公司状态补齐（只读）。 */
   const all = React.useMemo<Row[]>(() => {
     const server: Row[] = reviews.rows;
     if (!state || !current) return server;
     const seen = new Set(server.map(rowKey));
     const tasks = getMistReviewTasks(state);
+    const localVisibility: LocalReviewVisibility = {
+      canReadCustomers,
+      canReadSuppliers,
+      canReadSupplierBank,
+      canReadProcurementPrice,
+      canReadProfit,
+      canReadCost,
+      canReadEmails,
+    };
     const mine = tasks.filter(t => t.requesterId === me && !seen.has(current.id + '|' + t.id))
-      .map(t => ({ ...t, ...projectedReviewEvidence(t, state, tasks, current.signatureReviewBindings), workspaceId: current.id, workspaceName: current.name, revision: current.revision, canDecide: false, local: true }));
+      .map(t => {
+        const sanitized = sanitizeLocalReviewTask(t, localVisibility, state);
+        return { ...sanitized, ...projectedReviewEvidence(sanitized, state, tasks, current.signatureReviewBindings), workspaceId: current.id, workspaceName: current.name, revision: current.revision, canDecide: false, local: true };
+      });
     return [...server, ...mine].sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
-  }, [reviews.rows, state, current?.id, current?.revision, current?.name, current?.signatureReviewBindings, me, locale, englishReady]);
+  }, [reviews.rows, state, current?.id, current?.revision, current?.name, current?.signatureReviewBindings, me, locale, englishReady, canReadCustomers, canReadSuppliers, canReadSupplierBank, canReadProcurementPrice, canReadProfit, canReadCost, canReadEmails]);
   const compact = useCompactLayout();
   const ready = reviews.loaded && !reviews.readError;
   const counts = { mine: approvalRows(all, 'mine', me).length, standby: approvalRows(all, 'standby', me).length, sent: approvalRows(all, 'sent', me).length, done: approvalRows(all, 'done', me).length, others: approvalRows(all, 'others', me).length };
@@ -435,9 +591,11 @@ export function ApprovalsPage() {
             const eligible = batchEligibleIds.has(proposal.id);
             const riskTone: Tone = risk === 'high' ? 'bad' : risk === 'medium' ? 'warn' : 'neutral';
             const display = formatProposalDisplay(proposal, state, {
-              canReadCustomers: session.hasPermission('relations:read'),
-              canReadSuppliers: session.hasPermission('suppliers:read'),
-              canReadProcurementPrice: session.hasPermission('procurement:write') || session.hasPermission('reports:admin'),
+              canReadCustomers,
+              canReadSuppliers,
+              canReadProcurementPrice,
+              canReadEmails,
+              canReadCost,
             });
             return (
               <div key={proposal.id} className="mist-row" style={{ gap: 8, alignItems: 'center', minWidth: 0 }} data-proposal-row={proposal.id}>

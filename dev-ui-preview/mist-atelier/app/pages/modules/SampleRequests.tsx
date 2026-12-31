@@ -185,6 +185,13 @@ export function SampleRequests() {
     }
   }, [saving, can, room, editor.spec, editor.open, dialog, closeDialog]);
   const canReadCustomers = session.hasPermission('relations:read');
+  const prevCanReadCustomersRef = React.useRef(canReadCustomers);
+  React.useEffect(() => {
+    if (saving) return;
+    const had = prevCanReadCustomersRef.current;
+    prevCanReadCustomersRef.current = canReadCustomers;
+    if (had && !canReadCustomers && editor.spec) editor.open(null);
+  }, [saving, canReadCustomers, editor.spec, editor.open]);
   const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const rows = React.useMemo(() => state ? readSampleRequests(state) : [], [state]);
   const shown = React.useMemo(() => rows.filter(r => (filter === 'all' || r.state === filter) && (!query || [r.code, canReadCustomers ? r.customer : '', r.description, canReadCustomers ? r.recipient : ''].join(' ').toLowerCase().includes(query.toLowerCase()))), [rows, filter, query, canReadCustomers]);
@@ -257,7 +264,7 @@ export function SampleRequests() {
   };
   const fulfillBlockerFor = (r: MistSampleRequest, s: MistState): string => {
     if ((s.market?.relations || []).some(rel => rel.customerId === r.customerId && rel.status === 'archived')) return '客户已停用，不能寄出索样';
-    const held = relationHoldReason(s, { customerId: r.customerId });
+    const held = relationHoldReason(s, { customerId: r.customerId }, !canReadCustomers);
     if (held) return held;
     if (r.orderId) {
       const order = s.orders.find(o => o.id === r.orderId);
@@ -270,14 +277,18 @@ export function SampleRequests() {
 
   const saveSpec = (r?: MistSampleRequest): ModuleEditorSpec => {
     const runLocked = captureRun();
+    const maskContact = Boolean(r && !canReadCustomers);
     const sampleUnits = SAMPLE_UNIT_VALUES.map(u => ({ value: u, label: uiUnit(u) }));
     const allowedCustomerIds = writableCustomerIdSet ? new Set<string>([
       ...writableCustomerIdSet,
       ...(r?.customerId ? [r.customerId] : []),
     ]) : null;
     const customerOptions = activeCustomers(state, r?.customerId)
-      .filter(c => (canReadCustomers ? (!allowedCustomerIds || allowedCustomerIds.has(c.id)) : Boolean(r && c.id === r.customerId)) && ((r && c.id === r.customerId) || !state || !relationHoldReason(state, { customerId: c.id })))
+      .filter(c => (canReadCustomers ? (!allowedCustomerIds || allowedCustomerIds.has(c.id)) : Boolean(r && c.id === r.customerId)) && ((r && c.id === r.customerId) || !state || !relationHoldReason(state, { customerId: c.id }, !canReadCustomers)))
       .map(c => ({ value: c.id, label: displayCustomer(c.name), preserveLabel: true }));
+    if (r?.customerId && !customerOptions.some(o => o.value === r.customerId)) {
+      customerOptions.unshift({ value: r.customerId, label: displayCustomer(r.customer || r.customerId), preserveLabel: true });
+    }
     const presetCustomerId = !r && route.customerId && customerOptions.some(o => o.value === route.customerId) ? route.customerId : '';
     const orderOptionsFor = (customerId: string) => {
       const eligible = (state?.orders || []).filter(o => {
@@ -292,7 +303,7 @@ export function SampleRequests() {
       const customerChanged = !r || r.customerId !== cid;
       if (cid && customerChanged) {
         if ((state.market?.relations || []).some(rel => rel.customerId === cid && rel.status === 'archived')) return '客户已停用，不能新建或改挂索样申请';
-        const held = relationHoldReason(state, { customerId: cid });
+        const held = relationHoldReason(state, { customerId: cid }, !canReadCustomers);
         if (held) return held;
       }
       if (oid) {
@@ -309,9 +320,11 @@ export function SampleRequests() {
     fields: [field('customerId', '客户', 'select', true, [emptyOption, ...customerOptions]),
       { ...field('orderId', '关联订单', 'select', false, orderOptionsFor(r?.customerId || presetCustomerId)), optionsOf: v => orderOptionsFor(text(v, 'customerId')) },
       field('description', '样品要求', 'textarea'), { ...field('quantity', '数量', 'number'), min: 0.0001 }, field('unit', '单位', 'select', true, sampleUnits),
-      field('recipient', '收件人'), field('address', '寄送地址', 'textarea'), field('neededBy', '需要日期', 'date'),
+      maskContact ? { ...field('recipient', '收件人', 'text', false), readonly: true } : field('recipient', '收件人'),
+      maskContact ? { ...field('address', '寄送地址', 'textarea', false), readonly: true } : field('address', '寄送地址', 'textarea'),
+      field('neededBy', '需要日期', 'date'),
       { ...field('feeAmount', '样品费', 'number', false), min: 0 }, field('feeCurrency', '样品费币种', 'select', false, CURRENCIES.map(c => ({ value: c.value, label: c.label }))), field('note', '备注', 'textarea', false)],
-    initialValues: r ? { customerId: r.customerId, orderId: r.orderId || '', description: r.description, quantity: r.quantity, unit: r.unit, recipient: r.recipient, address: r.address, neededBy: r.neededBy, feeAmount: r.fee?.amount ?? '', feeCurrency: r.fee?.currency || 'USD', note: r.note }
+    initialValues: r ? { customerId: r.customerId, orderId: r.orderId || '', description: r.description, quantity: r.quantity, unit: r.unit, recipient: maskContact ? (r.recipient ? uiText('已隐藏') : '') : r.recipient, address: maskContact ? (r.address ? uiText('已隐藏') : '') : r.address, neededBy: r.neededBy, feeAmount: r.fee?.amount ?? '', feeCurrency: r.fee?.currency || 'USD', note: r.note }
       : { customerId: presetCustomerId, orderId: '', description: '', quantity: 1, unit: '份', recipient: '', address: '', neededBy: today(), feeAmount: '', feeCurrency: 'USD', note: '' },
     derive: (key, value, values) => {
       if (key !== 'customerId') return {};
@@ -328,7 +341,7 @@ export function SampleRequests() {
       const cid = text(v, 'customerId'), oid = text(v, 'orderId');
       if (allowedCustomerIds && cid && !allowedCustomerIds.has(cid)) throw new Error('所选客户不在当前可维护范围内');
       if (oid && (!r || r.orderId !== oid) && state && !isOrderWritableInScope(state.orders.find(o => o.id === oid), state, access, meId)) throw new Error('所选订单不在当前可维护范围内');
-      const err = saveIssue(v); if (err) throw new Error(err); const fee = Number(v.feeAmount) > 0; const saved = await runLocked({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: cid, ...(oid ? { orderId: oid } : {}), description: text(v, 'description'), quantity: number(v, 'quantity'), unit: text(v, 'unit'), recipient: text(v, 'recipient'), address: text(v, 'address'), neededBy: text(v, 'neededBy'), note: text(v, 'note'), ...(fee ? { feeAmount: number(v, 'feeAmount'), feeCurrency: text(v, 'feeCurrency') } : {}) } });
+      const err = saveIssue(v); if (err) throw new Error(err); const fee = Number(v.feeAmount) > 0; const saved = await runLocked({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: cid, ...(oid ? { orderId: oid } : {}), description: text(v, 'description'), quantity: number(v, 'quantity'), unit: text(v, 'unit'), recipient: maskContact ? r!.recipient : text(v, 'recipient'), address: maskContact ? r!.address : text(v, 'address'), neededBy: text(v, 'neededBy'), note: text(v, 'note'), ...(fee ? { feeAmount: number(v, 'feeAmount'), feeCurrency: text(v, 'feeCurrency') } : {}) } });
       const id = String(saved.result.id || ''); if (runLocked.isCurrent() && id) go('samples', id, { section: 'requests' }); } };
   };
   const fulfillSpec = (r: MistSampleRequest, s: MistState): ModuleEditorSpec => {

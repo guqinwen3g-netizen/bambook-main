@@ -913,7 +913,8 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const scopeReason = customerOutOfScope ? ('关联客户不在当前账号可维护范围内' as const) : (false as const);
   const writeReason = !can ? '没有报价写权限' : scopeReason;
   const customerArchived = (state.market?.relations || []).some(r => r.customerId === q.customerId && r.status === 'archived');
-  const customerHold = relationHoldReason(state, { customerId: q.customerId });
+  const canReadCustomers = typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const customerHold = relationHoldReason(state, { customerId: q.customerId }, !canReadCustomers);
   const customerBlockedReason = customerArchived ? '客户已停用，请先恢复客户档案' : customerHold || false;
   const sendReason = writeReason || (q.approval?.status === 'pending' ? '审批中，等待业务负责人决定' : q.approval?.status === 'rejected' ? '审批已退回，请修订并重提审批' : needsApproval && !approved ? '低于成本、低于最低毛利率或成本待核，须先取得业务审批' : expired ? '已过有效期，请修改有效期后再发送' : customerBlockedReason);
   const reviewTask = q.approval?.status === 'pending' && reviews?.loaded && !reviews.readError

@@ -133,11 +133,35 @@ export async function readSampleOriginContexts(db: any, samples: any[]): Promise
   for (const batch of batches) if (batch.sampleType !== 'garment-round') {
     try { nativeAuditIds.push(...readFabricHistory(batch).events.map(event => event.auditId)); } catch { /* Invalid source becomes explicit below. */ }
   }
-  const audits = rows.length ? await db.auditLog.findMany({ where: { OR: [
-    { id: { in: ids([...nativeAuditIds, ...rows.map((row: any) => row.evidenceAuditId)]) } },
-    { targetType: 'DevelopmentCase', targetId: { in: cases.map((row: any) => row.id) }, action: { in: ['submit_garment_sample_qc','confirm_garment_sample'] } },
-    { targetType: 'SealSample', targetId: { in: seals.map((row: any) => row.id) }, action: 'seal_sample_confirm' },
-  ] } }) : [];
+  const exactAuditIds = ids([...nativeAuditIds, ...rows.map((row: any) => row.evidenceAuditId)]);
+  const devCaseIds = ids(cases.map((row: any) => row.id));
+  const sealIds = ids(seals.map((row: any) => row.id));
+  const [exactAudits, devAudits, sealAudits] = rows.length
+    ? await Promise.all([
+        exactAuditIds.length
+          ? db.auditLog.findMany({ where: { id: { in: exactAuditIds } }, take: Math.min(2000, exactAuditIds.length) })
+          : [],
+        devCaseIds.length
+          ? db.auditLog.findMany({
+              where: { targetType: 'DevelopmentCase', targetId: { in: devCaseIds }, action: { in: ['submit_garment_sample_qc', 'confirm_garment_sample'] } },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              take: 200,
+            })
+          : [],
+        sealIds.length
+          ? db.auditLog.findMany({
+              where: { targetType: 'SealSample', targetId: { in: sealIds }, action: 'seal_sample_confirm' },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+              take: 200,
+            })
+          : [],
+      ])
+    : [[], [], []];
+  const auditById = new Map<string, any>();
+  for (const row of [...exactAudits, ...devAudits, ...sealAudits]) {
+    if (row && typeof row.id === 'string' && !auditById.has(row.id)) auditById.set(row.id, row);
+  }
+  const audits = [...auditById.values()];
   const matches = (row: any, where: any) => Object.entries(where ?? {}).every(([key, value]: any) => value && typeof value === 'object' && 'in' in value ? value.in.includes(row[key]) : row[key] === value);
   const evidenceDb = {
     auditLog: { findFirst: async ({ where }: any) => audits.find((row: any) => matches(row, where)) ?? null,
@@ -174,9 +198,13 @@ export async function readSampleOriginContexts(db: any, samples: any[]): Promise
           && item.detail?.source === 'route:samples:garment-gate' && item.detail.after?.roundId === batch.id);
         const confirmation = batch.attachments?.confirmation;
         const exactAudits: string[] = [];
-        const matchesAuditActor = (item: any, expectedActorId: unknown) =>
-          typeof expectedActorId === 'string' && expectedActorId.length > 0
-          && (item?.actorId === expectedActorId || (item?.actorId === SYSTEM_AUDIT_ACTOR && item?.detail?.unknownActorClaim === expectedActorId));
+        const matchesAuditActor = (item: any, expectedActorId: unknown) => {
+          const expected = typeof expectedActorId === 'string' ? expectedActorId.trim() : '';
+          if (!expected || expected === SYSTEM_AUDIT_ACTOR) return false;
+          const itemActor = typeof item?.actorId === 'string' ? item.actorId.trim() : '';
+          const claimActor = typeof item?.detail?.unknownActorClaim === 'string' ? item.detail.unknownActorClaim.trim() : '';
+          return itemActor === expected || (itemActor === SYSTEM_AUDIT_ACTOR && claimActor === expected);
+        };
         const versionProven = ['submit_garment_sample_qc','confirm_garment_sample'].every(action => {
           const matching = proofs.filter((item: any) => item.action === action && (action === 'submit_garment_sample_qc'
             ? matchesAuditActor(item, batch.qcReviewedBy) && item.detail.after.qcStatus === 'passed'

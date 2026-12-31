@@ -322,17 +322,33 @@ export function ProductPage() {
     },
     };
   };
+  React.useEffect(() => {
+    if (!canReadSuppliers && supplierFilter !== 'all') setSupplierFilter('all');
+  }, [canReadSuppliers, supplierFilter]);
   // mar57：按供应商、季节、状态筛选，归档档案默认不混入。
   const statusRows = w.market.products.filter(p => statusFilter === 'all' || p.status === statusFilter);
-  const rows = statusRows.filter(p => (filter === 'all' || p.category === filter) && (supplierFilter === 'all' || p.supplierId === supplierFilter) && (seasonFilter === 'all' || p.season === seasonFilter));
+  const rows = statusRows.filter(p => (filter === 'all' || p.category === filter) && (!canReadSuppliers || supplierFilter === 'all' || p.supplierId === supplierFilter) && (seasonFilter === 'all' || p.season === seasonFilter));
   const locked = w.saving || !!w.pending || !!w.pendingCreate || !w.state || w.loading;
   return <><div ref={hostRef} hidden={isFullPageEditor} style={isFullPageEditor ? undefined : { display: 'contents' }}><ModuleWorkbench
     title="数字档案"
     eyebrow={uiText("订单履约 · 产品")}
     rows={rows}
     allRows={w.market.products}
-    filtersActive={filter !== 'all' || supplierFilter !== 'all' || seasonFilter !== 'all' || statusFilter !== 'active'}
-    filterKey={JSON.stringify([filter, supplierFilter, seasonFilter, statusFilter])}
+    searchText={r => [
+      r.sku,
+      r.name,
+      (r as { nameEn?: string }).nameEn || '',
+      r.composition,
+      r.specification,
+      r.color,
+      r.season,
+      productSpecSummary(r),
+      !supplierHidden(r) ? r.supplierCode : '',
+      !supplierHidden(r) ? (w.market.suppliers.find(s => s.id === r.supplierId)?.name || '') : '',
+      canReadRelations ? (r.customerCodes || []).map(c => `${w.state?.customers.find(x => x.id === c.customerId)?.name || ''} ${c.code}`).join(' ') : '',
+    ].filter(Boolean).join(' ')}
+    filtersActive={filter !== 'all' || (canReadSuppliers && supplierFilter !== 'all') || seasonFilter !== 'all' || statusFilter !== 'active'}
+    filterKey={JSON.stringify([filter, canReadSuppliers ? supplierFilter : 'all', seasonFilter, statusFilter])}
     onClearFilters={() => { setFilter('all'); setSupplierFilter('all'); setSeasonFilter('all'); setStatusFilter('active'); }}
     preview
     headerActions={can || w.saving ? <>{can && <Button data-ai-guide="products.from-version" data-ai-guide-label={uiText("从开发版本建档")} disabled={locked} onClick={() => openEditor(fromVersion())}>{uiText("从开发版本建档")}</Button>}<span data-ai-guide="products.import" data-ai-guide-label={uiText("批量导入")} style={{ display: 'inline-flex' }}><BaseDataImportButton kind="product" disabled={locked} /></span>{can && <Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="products.create" data-ai-guide-label={uiText("新建数字档案")} onClick={() => openEditor(input())}>{uiText("新建")}</Button>}</> : undefined}
@@ -361,7 +377,7 @@ export function ProductPage() {
       ],
     })}
     openLabel="打开产品档案"
-    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), supplierHidden(r) ? uiText('已隐藏') : r.supplierCode, (r.customerCodes || []).map(c => canReadRelations ? (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code : c.code).join('; '), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.costMasked || !canReadCost ? uiText('已隐藏') : r.cost, r.currency, r.sourceVersionId ? uiText('是') : uiText('否'), uiText(marketLabels[r.status])]))}
+    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), supplierHidden(r) ? uiText('已隐藏') : r.supplierCode, canReadRelations ? (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; ') : (r.customerCodes?.length ? uiText('已隐藏') : ''), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.costMasked || !canReadCost ? uiText('已隐藏') : r.cost, r.currency, r.sourceVersionId ? uiText('是') : uiText('否'), uiText(marketLabels[r.status])]))}
     rowActions={can ? [
       {
         label: '编辑',

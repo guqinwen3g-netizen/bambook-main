@@ -246,7 +246,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     && !o.replacementSource
     && o.governance?.status === 'approved'
     && o.governance?.cancellation?.status !== 'pending'
-    && !(state && relationHoldReason(state, { customerId: o.customerId }))
+    && !(state && relationHoldReason(state, { customerId: o.customerId }, !canReadCustomers))
     && (!state || isOrderWritableInScope(o, state, ws.workspace?.access, session?.user?.id || ''))
   );
   const ledgerPagination = useTablePagination(rows.length, `${scopeKey}\0${needle}`);

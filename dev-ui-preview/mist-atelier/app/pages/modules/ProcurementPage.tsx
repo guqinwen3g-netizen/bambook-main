@@ -266,6 +266,18 @@ export function ProcurementPage() {
   }, [route.id]);
   const day = supplierBusinessDay(businessNow());
   const canReadSuppliers = typeof session?.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true;
+  const canReadSuppliersRef = React.useRef(canReadSuppliers);
+  canReadSuppliersRef.current = canReadSuppliers;
+  const prevCanReadSuppliersRef = React.useRef(canReadSuppliers);
+  React.useEffect(() => {
+    if (saving) return;
+    const had = prevCanReadSuppliersRef.current;
+    prevCanReadSuppliersRef.current = canReadSuppliers;
+    if (had && !canReadSuppliers) {
+      if (dialog) setDialog(null);
+      if (editor.spec) editor.open(null);
+    }
+  }, [saving, canReadSuppliers, dialog, setDialog, editor]);
   const maskSupplierName = (raw?: string) => (canReadSuppliers ? (raw || '') : uiText('已隐藏'));
   const procIndex = React.useMemo(() => {
     const orderById = new Map<string, MistState['orders'][number]>();
@@ -602,6 +614,7 @@ export function ProcurementPage() {
         busy={locked || settleWorking}
         inFlight={saving || settleWorking}
         canSettle={canSettle}
+        canReadSuppliers={canReadSuppliers}
         failure={settleFailure}
         onClose={() => { settleLockRef.current = null; setSettlePurchaseId(null); setSettleFailure(''); }}
         execute={(command, done) => void executeSettle(command, done)}
@@ -610,8 +623,8 @@ export function ProcurementPage() {
     </PayableDialogRecovery>
   );
   const supplierOptions = (currentId?: string) => (state?.market.suppliers || [])
-    .filter(s => s.id === currentId || (!productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }))))
-    .map(s => { const reason = productionSupplierUnavailableReason(s, day) || (state ? relationHoldReason(state, { supplierId: s.id }) : ''); return { value: s.id, label: reason ? `${s.name} · 原供应商（${reason}）` : s.name }; });
+    .filter(s => (canReadSuppliers ? (s.id === currentId || (!productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers)))) : s.id === currentId))
+    .map(s => { const reason = productionSupplierUnavailableReason(s, day) || (state ? relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers) : ''); const displayName = canReadSuppliers ? s.name : uiText('已隐藏'); return { value: s.id, label: reason ? `${displayName} · 原供应商（${reason}）` : displayName }; });
   const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
   const defaultPurchaseDescription = (line: MistOrderLine | undefined): string => {
     if (!line) return '';
@@ -668,7 +681,7 @@ export function ProcurementPage() {
       };
     },
     issue: values => {
-      if (state && values.supplierId && relationHoldReason(state, { supplierId: String(values.supplierId) })) return '供应商往来已冻结';
+      if (state && values.supplierId && relationHoldReason(state, { supplierId: String(values.supplierId) }, !canReadSuppliersRef.current)) return '供应商往来已冻结';
       const line = state?.orderLines.find(l => 'line:' + l.id === String(values.source || '')), order = state?.orders.find(o => o.id === line?.orderId), choice = String(values.kind || '');
       if (!state || !line || !order || !choice) return '';
       try { const c = parsePurchaseContent(choice, domain); assertGarmentProcurement(order, line, c.kind, c.kind === 'material' ? c.materialKind : undefined, state, p?.id); return ''; }
@@ -683,7 +696,7 @@ export function ProcurementPage() {
       if (source.kind !== 'orderLine') throw new Error('采购必须关联订单条目');
       const supplier = state.market.suppliers.find(s => s.id === text(values, 'supplierId'));
       if (!supplier) throw new Error('请选择当前供应商');
-      const currencyProblem = procurementCurrencyProblem(supplier, text(values, 'currency'));
+      const currencyProblem = procurementCurrencyProblem(supplier, text(values, 'currency'), !canReadSuppliersRef.current);
       if (currencyProblem) throw new Error(currencyProblem);
       const choice = text(values, 'kind');
       const { kind, materialKind } = parsePurchaseContent(choice, domain);
@@ -898,13 +911,13 @@ export function ProcurementPage() {
     const source=state?purchaseClosureSource(state,p,day):'';
     const prepayRes = state ? safePurchasePrepaymentReadback(state, p.id) : null;
     const prepaid = prepayRes && !prepayRes.error ? prepayRes.data.available : 0;
-    const options = !canReadSuppliers ? [] : (state?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }))).map(s => ({ value: s.id, label: `${s.name} · ${s.type}` }));
+    const options = !canReadSuppliers ? [] : (state?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers))).map(s => ({ value: s.id, label: `${s.name} · ${s.type}` }));
     return { title: '转给其他供应商', submitLabel: '确认转移',
       description: `${p.code} · ${maskSupplierName(p.supplier)} · ${p.quantity} ${p.unit}。原合同按“未执行即取消”办理${prepaid > 0 ? `，已付预付 ${prepaid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${p.currency} 由原供应商退回` : ''}${state?.productions.some(j => j.sourcePurchaseId === p.id && !j.closed) ? '，对应生产分支关闭（样品与 QC 记录保留）' : ''}；同时按新供应商报价生成采购草稿，须重新提交审批、线下发出并取得供应商确认。请先取得原供应商同意取消的书面确认。`,
       fields: [field('supplierId', '新供应商', 'select', true, [emptyOption, ...options]), { ...field('price', uiUnit(p.unit) ? ui`新单价（每${uiUnit(p.unit)}）` : uiText('新单价'), 'number'), min: 0.0001 }, choiceField('currency', '币种', CURRENCIES, true, true), field('due', '新供应商交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('reason', '转移原因与原供应商确认依据', 'textarea')],
       initialValues: { supplierId: '', price: p.price, currency: p.currency, due: p.due, terms: p.terms, reason: '' },
       submit: async values => {
-        if (!canReadSuppliers) throw new Error('需要供应商档案查看权限');
+        if (!canReadSuppliersRef.current) throw new Error('需要供应商档案查看权限');
         const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);
         if(!current||!checked.state||purchaseClosureSource(checked.state,current,day)!==source)throw new Error('采购合同已更新，请重新打开后核对');
         const command:MistCommand={type:'sourcing.purchase.transfer',payload:{purchaseId:p.id,supplierId:text(values,'supplierId'),price:number(values,'price'),currency:text(values,'currency'),due:text(values,'due'),terms:text(values,'terms'),reason:text(values,'reason')}};

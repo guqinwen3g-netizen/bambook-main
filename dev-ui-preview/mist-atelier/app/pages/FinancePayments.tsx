@@ -31,7 +31,7 @@ type Common = { state: MistState; busy: boolean; inFlight?: boolean; allowed: bo
 const renderBannerMessage = (local: string, failure: string, failureIsServer?: boolean) => <span>{local ? uiText(local) : failureIsServer === false ? uiText(failure) : failure}</span>;
 
 /** 结算详情里的“不等票付款”：可申请额度、已付未收票，以及发起申请。 */
-export function SettlementAdvance({ state, settlement: st, busy, canRequest, onRequest }: { state: MistState; settlement: SettlementView; busy: boolean; canRequest: boolean; onRequest: () => void }) {
+export function SettlementAdvance({ state, settlement: st, busy, canRequest, canReadSuppliers = true, onRequest }: { state: MistState; settlement: SettlementView; busy: boolean; canRequest: boolean; canReadSuppliers?: boolean; onRequest: () => void }) {
   if (st.state !== 'confirmed' || st.dataError) return null;
   let room = 0, paid = 0, open = 0, live = false, dataError = false;
   try {
@@ -48,7 +48,7 @@ export function SettlementAdvance({ state, settlement: st, busy, canRequest, onR
     </DetailBlock>;
   }
   const pendingAdvanceIds = (state.payables?.requests || []).filter(r => r.state === 'pending' && r.purpose === 'settlement' && r.settlementId === st.id).map(r => r.id);
-  const held = relationHoldReason(state, { supplierId: st.supplierId });
+  const held = relationHoldReason(state, { supplierId: st.supplierId }, !canReadSuppliers);
   if (room <= 0 && paid <= 0 && !live) return null;
   return <DetailBlock title={uiText("不等票付款")}>
     <InlineReviewBar entityIds={pendingAdvanceIds} kinds={['payment']} compact />
@@ -85,12 +85,13 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, inFlight, al
   const closeBusy = inFlight ?? busy;
   const prevAllowedRef = React.useRef(allowed);
   React.useEffect(() => {
+    if (closeBusy) return;
     const had = prevAllowedRef.current;
     prevAllowedRef.current = allowed;
-    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+    if (had && !allowed) { unsaved.release(); onClose(); }
   }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
-  const held = relationHoldReason(state, { supplierId: st.supplierId });
+  const held = relationHoldReason(state, { supplierId: st.supplierId }, !canReadSuppliers);
   const submit = () => {
     if (busy || !allowed || roomDataError) return;
     if (held) return setLocal(held);
@@ -141,9 +142,10 @@ export function BackfillDialog({ state, plan, busy, inFlight, allowed, isBillWri
   const closeBusy = inFlight ?? busy;
   const prevAllowedRef = React.useRef(allowed);
   React.useEffect(() => {
+    if (closeBusy) return;
     const had = prevAllowedRef.current;
     prevAllowedRef.current = allowed;
-    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+    if (had && !allowed) { unsaved.release(); onClose(); }
   }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => {
@@ -200,9 +202,10 @@ export function PlanLinkDialog({ state, payment, busy, inFlight, allowed, canRea
   const closeBusy = inFlight ?? busy;
   const prevAllowedRef = React.useRef(allowed);
   React.useEffect(() => {
+    if (closeBusy) return;
     const had = prevAllowedRef.current;
     prevAllowedRef.current = allowed;
-    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+    if (had && !allowed) { unsaved.release(); onClose(); }
   }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => { if (busy || !allowed || !options.length) return; if (!planId || !options.some(p => p.id === planId)) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, r => { unsaved.release(); onDone(r); }); };

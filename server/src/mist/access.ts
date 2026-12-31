@@ -1759,7 +1759,7 @@ export function maskCommandOutputResult(actor: TokenPayload, commandType: string
       if (dropBomCost && (isUnknownType ? k === 'unitCost' || k === 'labor' || k === 'overhead' : BOM_COST_DROP_KEYS.has(k))) continue;
       if (dropProductCost && PRODUCT_COST_DROP_KEYS.has(k)) continue;
       if (dropProductSource && PRODUCT_SOURCE_PRICE_DROP_KEYS.has(k)) continue;
-      if (dropSupplierPrivacy && SUPPLIER_PRIVACY_DROP_KEYS.has(k)) continue;
+      if (dropSupplierPrivacy && (SUPPLIER_PRIVACY_DROP_KEYS.has(k) || (k === 'person' && commandType === 'sample.move' && node.kind === 'returnFactory'))) continue;
       if (dropTaxBase && RECEIPT_TAX_BASE_DROP_KEYS.has(k)) continue;
       if (maskBank) {
         const norm = normalizeSupplierBankKey(k);
@@ -2317,7 +2317,13 @@ export function maskAgentBankValue(value: unknown, keyHint?: string, budget: Mas
   return budget.count > MAX_MASK_NODE_VISITS ? '[RedactedObject]' : res;
 }
 
-const SUPPLIER_PRIVACY_DROP_KEYS = new Set(['supplierId', 'supplierIds', 'supplier', 'supplierName', 'contact']);
+const SUPPLIER_PRIVACY_DROP_KEYS = new Set([
+  'supplierId', 'supplierIds', 'supplier', 'supplierName', 'contact',
+  'factory', 'factoryId', 'factories', 'vendor',
+  'deliverToSupplierId', 'deliverToSupplier',
+  'factoryChannel', 'factoryResponse', 'payee',
+]);
+const SUPPLIER_PRIVACY_RETURN_FACTORY_DROP_KEYS = new Set([...SUPPLIER_PRIVACY_DROP_KEYS, 'person']);
 const isSupplierPrivacyCommand = (type?: string): boolean => Boolean(
   type && (
     type === 'fabric.confirm'
@@ -2326,7 +2332,30 @@ const isSupplierPrivacyCommand = (type?: string): boolean => Boolean(
     || type.startsWith('rfq.')
     || type === 'sourcing.purchase.transfer'
     || type.startsWith('development.trimTask.')
+    || type === 'development.create'
+    || type === 'development.draft.save'
+    || type === 'development.saveDraft'
+    || type === 'development.round.create'
+    || type === 'development.incoming.dispatch'
+    || type === 'development.reference.dispatch'
     || type.startsWith('market.product.source.')
+    || type === 'platform.claim.notify'
+    || type === 'platform.claim.verify'
+    || type.startsWith('platform.claim.recovery.')
+    || type === 'fulfillment.claimInventory.repair.dispatch'
+    || type === 'fulfillment.claimInventory.repair.return'
+    || type === 'fulfillment.claimInventory.repair.record'
+    || type === 'fulfillment.claimInventory.warehouse.save'
+    || type.startsWith('fulfillment.procurement.')
+    || type.startsWith('fulfillment.qc.')
+    || type.startsWith('fulfillment.warehouse.')
+    || type.startsWith('cost.expense.')
+    || type.startsWith('payable.')
+    || type.startsWith('market.supplier.')
+    || type === 'market.relation.linkSupplier'
+    || type === 'market.relation.linkCustomer'
+    || type === 'market.relation.unlinkSupplier'
+    || type === 'sample.move'
   ),
 );
 function maskSupplierPrivacyText(text: string): string {
@@ -2341,13 +2370,17 @@ function maskSupplierPrivacyInput(type: string, payload: Record<string, unknown>
     type,
     payload,
     isSupplierPrivacyCommand,
-    (_targetType, value, failClosed, seen, budget) =>
-      stripKeysAndMaskText(value, SUPPLIER_PRIVACY_DROP_KEYS, maskSupplierPrivacyText, {
+    (targetType, value, failClosed, seen, budget) => {
+      const isReturnFactoryMove = targetType === 'sample.move'
+        && Boolean(value && typeof value === 'object' && !Array.isArray(value) && (value as Record<string, unknown>).kind === 'returnFactory');
+      const keys = isReturnFactoryMove ? SUPPLIER_PRIVACY_RETURN_FACTORY_DROP_KEYS : SUPPLIER_PRIVACY_DROP_KEYS;
+      return stripKeysAndMaskText(value, keys, maskSupplierPrivacyText, {
         preserveCommandType: true,
         keepEmptyHiddenValues: !failClosed,
         seen,
         budget,
-      }),
+      });
+    },
   );
 }
 
@@ -4187,43 +4220,81 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         ...(typeof p.note === 'string' ? { note: redactSupStr(p.note) } : {}),
       }));
     }
-    if (next.platform?.claims?.some(c => c.coordination && (c.coordination.notices?.length || c.coordination.verifications?.length || c.coordination.recoveries?.length))) {
+    if (Array.isArray(next.receipts) && next.receipts.length > 0) {
+      next.receipts = next.receipts.map(r => ({
+        ...r,
+        ...(typeof r.payer === 'string' ? { payer: redactSupStr(r.payer)! } : {}),
+        ...(typeof r.ref === 'string' ? { ref: redactSupStr(r.ref)! } : {}),
+      }));
+    }
+    if (Array.isArray(next.partialReceipts) && next.partialReceipts.length > 0) {
+      next.partialReceipts = next.partialReceipts.map(r => ({
+        ...r,
+        ...(typeof r.payer === 'string' ? { payer: redactSupStr(r.payer)! } : {}),
+        ...(typeof (r as any).ref === 'string' ? { ref: redactSupStr((r as any).ref)! } : {}),
+      }));
+    }
+    if (next.platform?.claims?.length) {
       next.platform = {
         ...next.platform,
         claims: next.platform.claims.map(c => {
-          if (!c.coordination) return c;
           const coord = c.coordination;
           return {
             ...c,
-            coordination: {
-              ...coord,
-              notices: (coord.notices || []).map(n => ({
-                ...n,
-                supplierId: '',
-                supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
-                ...(typeof n.note === 'string' ? { note: redactSupStr(n.note)! } : {}),
-                ...(typeof n.factoryNote === 'string' ? { factoryNote: redactSupStr(n.factoryNote) } : {}),
-                ...(typeof n.internalNote === 'string' ? { internalNote: redactSupStr(n.internalNote) } : {}),
-              })),
-              verifications: (coord.verifications || []).map(v => ({
-                ...v,
-                ...(typeof v.factoryResponse === 'string' ? { factoryResponse: redactSupStr(v.factoryResponse)! } : {}),
-                ...(typeof v.scope === 'string' ? { scope: redactSupStr(v.scope)! } : {}),
-                ...(typeof v.mitigation === 'string' ? { mitigation: redactSupStr(v.mitigation)! } : {}),
-              })),
-              recoveries: (coord.recoveries || []).map(r => ({
-                ...r,
-                supplierId: '',
-                supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
-                ...(typeof r.basis === 'string' ? { basis: redactSupStr(r.basis)! } : {}),
-                ...(typeof r.agreedNote === 'string' ? { agreedNote: redactSupStr(r.agreedNote) } : {}),
-                ...(typeof r.waiveReason === 'string' ? { waiveReason: redactSupStr(r.waiveReason) } : {}),
-                ...(typeof r.settledRef === 'string' ? { settledRef: redactSupStr(r.settledRef) } : {}),
-                ...(Array.isArray(r.events)
-                  ? { events: r.events.map(ev => (typeof ev?.note === 'string' ? { ...ev, note: redactSupStr(ev.note)! } : ev)) }
-                  : {}),
-              })),
-            },
+            ...(typeof c.problem === 'string' ? { problem: redactSupStr(c.problem)! } : {}),
+            ...(Array.isArray(c.dispositions) && c.dispositions.length > 0
+              ? {
+                  dispositions: c.dispositions.map(d => (
+                    typeof d.basis === 'string' ? { ...d, basis: redactSupStr(d.basis)! } : d
+                  )),
+                }
+              : {}),
+            ...(coord && (coord.notices?.length || coord.verifications?.length || coord.recoveries?.length)
+              ? {
+                  coordination: {
+                    ...coord,
+                    notices: (coord.notices || []).map(n => ({
+                      ...n,
+                      supplierId: '',
+                      supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+                      ...(typeof n.factoryChannel === 'string' && n.factoryChannel ? { factoryChannel: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                      ...(typeof n.note === 'string' ? { note: redactSupStr(n.note)! } : {}),
+                      ...(typeof n.factoryNote === 'string' ? { factoryNote: redactSupStr(n.factoryNote) } : {}),
+                      ...(typeof n.internalNote === 'string' ? { internalNote: redactSupStr(n.internalNote) } : {}),
+                    })),
+                    verifications: (coord.verifications || []).map(v => ({
+                      ...v,
+                      ...(typeof v.factoryResponse === 'string' ? { factoryResponse: redactSupStr(v.factoryResponse)! } : {}),
+                      ...(typeof v.scope === 'string' ? { scope: redactSupStr(v.scope)! } : {}),
+                      ...(typeof v.mitigation === 'string' ? { mitigation: redactSupStr(v.mitigation)! } : {}),
+                    })),
+                    recoveries: (coord.recoveries || []).map(r => ({
+                      ...r,
+                      supplierId: '',
+                      supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
+                      ...(typeof r.basis === 'string' ? { basis: redactSupStr(r.basis)! } : {}),
+                      ...(typeof r.agreedNote === 'string' ? { agreedNote: redactSupStr(r.agreedNote) } : {}),
+                      ...(typeof r.waiveReason === 'string' ? { waiveReason: redactSupStr(r.waiveReason) } : {}),
+                      ...(typeof r.settledRef === 'string' ? { settledRef: redactSupStr(r.settledRef) } : {}),
+                      ...(Array.isArray(r.settlements)
+                        ? {
+                            settlements: r.settlements.map(st => ({
+                              ...st,
+                              ...(typeof st.payerBasis === 'string' ? { payerBasis: redactSupStr(st.payerBasis) } : {}),
+                              ...(typeof st.reference === 'string' ? { reference: redactSupStr(st.reference) } : {}),
+                              ...(st.reversed && typeof st.reversed.reason === 'string'
+                                ? { reversed: { ...st.reversed, reason: redactSupStr(st.reversed.reason)! } }
+                                : {}),
+                            })),
+                          }
+                        : {}),
+                      ...(Array.isArray(r.events)
+                        ? { events: r.events.map(ev => (typeof ev?.note === 'string' ? { ...ev, note: redactSupStr(ev.note)! } : ev)) }
+                        : {}),
+                    })),
+                  },
+                }
+              : {}),
           };
         }),
       };
@@ -5962,11 +6033,13 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           .filter(v => Boolean(v) && !activeCustNames.has(v)),
       ),
     ].sort((a, b) => b.length - a.length);
-    if (Array.isArray(next.fulfillment?.sampleMovements) && next.fulfillment.sampleMovements.some(m => m.incomingTransfer || m.referenceTransfer || m.kind === 'returnFactory')) {
+    if (Array.isArray(next.fulfillment?.sampleMovements) && next.fulfillment.sampleMovements.some(m => m.incomingTransfer || m.referenceTransfer || m.kind === 'returnFactory' || (devSupplierNames.length > 0 && (typeof m.sourceLocation === 'string' || typeof m.commercialReturn?.location === 'string' || typeof m.commercialLoan?.sampleLocation === 'string')))) {
       next.fulfillment = {
         ...next.fulfillment,
         sampleMovements: next.fulfillment.sampleMovements.map(movement => {
-          if (!movement.incomingTransfer && !movement.referenceTransfer && movement.kind !== 'returnFactory') return movement;
+          const hasTransfer = Boolean(movement.incomingTransfer || movement.referenceTransfer || movement.kind === 'returnFactory');
+          const hasLoc = devSupplierNames.length > 0 && (typeof movement.sourceLocation === 'string' || typeof movement.commercialReturn?.location === 'string' || typeof movement.commercialLoan?.sampleLocation === 'string');
+          if (!hasTransfer && !hasLoc) return movement;
           const transferNames = [
             movement.incomingTransfer?.supplierName,
             movement.referenceTransfer?.supplierName,
@@ -5992,9 +6065,16 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           return {
             ...movement,
             ...(typeof movement.person === 'string'
-              ? { person: movement.kind === 'returnFactory' && sortedNames.length > 0 ? replaceKnownSupplierNames(movement.person, sortedNames) : replaceKnownSupplierNames(movement.person, sortedNames) }
+              ? { person: replaceKnownSupplierNames(movement.person, sortedNames) }
               : {}),
             ...(typeof movement.location === 'string' ? { location: replaceKnownSupplierNames(movement.location, sortedNames) } : {}),
+            ...(typeof movement.sourceLocation === 'string' ? { sourceLocation: replaceKnownSupplierNames(movement.sourceLocation, sortedNames) } : {}),
+            ...(movement.commercialReturn && typeof movement.commercialReturn.location === 'string'
+              ? { commercialReturn: { ...movement.commercialReturn, location: replaceKnownSupplierNames(movement.commercialReturn.location, sortedNames) } }
+              : {}),
+            ...(movement.commercialLoan && typeof movement.commercialLoan.sampleLocation === 'string'
+              ? { commercialLoan: { ...movement.commercialLoan, sampleLocation: replaceKnownSupplierNames(movement.commercialLoan.sampleLocation, sortedNames) } }
+              : {}),
             ...(typeof (movement as { destination?: unknown }).destination === 'string'
               ? { destination: replaceKnownSupplierNames((movement as { destination: string }).destination, sortedNames) }
               : {}),
@@ -6008,22 +6088,23 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     if (
       Array.isArray(next.devs)
       && devSupplierNames.length > 0
-      && next.devs.some(d => d.billing?.expenses?.length || d.billing?.request?.lines?.length || d.billing?.requestHistory?.length)
+      && next.devs.some(d => d.billing?.expenses?.length || d.billing?.charges?.length || d.billing?.invoices?.length || d.billing?.request?.lines?.length || d.billing?.requestHistory?.length)
     ) {
-      const maskBillingReq = <T extends { lines?: Array<{ label?: string }> }>(req: T): T => (
-        Array.isArray(req.lines) && req.lines.length > 0
+      const maskBillingReq = <T extends { lines?: Array<{ label?: string }>; reason?: string }>(req: T): T => ({
+        ...req,
+        ...(typeof req.reason === 'string' ? { reason: replaceKnownSupplierNames(req.reason, devSupplierNames) } : {}),
+        ...(Array.isArray(req.lines) && req.lines.length > 0
           ? {
-              ...req,
               lines: req.lines.map(line => (
                 typeof line.label === 'string'
                   ? { ...line, label: replaceKnownSupplierNames(line.label, devSupplierNames) }
                   : line
               )),
             }
-          : req
-      );
+          : {}),
+      });
       next.devs = next.devs.map(d => (
-        d.billing && (d.billing.expenses?.length || d.billing.request?.lines?.length || d.billing.requestHistory?.length)
+        d.billing && (d.billing.expenses?.length || d.billing.charges?.length || d.billing.invoices?.length || d.billing.request?.lines?.length || d.billing.requestHistory?.length)
           ? {
               ...d,
               billing: {
@@ -6035,6 +6116,34 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                           ? { ...exp, description: replaceKnownSupplierNames(exp.description, devSupplierNames) }
                           : exp
                       )),
+                    }
+                  : {}),
+                ...(Array.isArray(d.billing.charges)
+                  ? {
+                      charges: d.billing.charges.map(ch => ({
+                        ...ch,
+                        ...(typeof ch.description === 'string' ? { description: replaceKnownSupplierNames(ch.description, devSupplierNames) } : {}),
+                        ...(typeof ch.evidence === 'string' ? { evidence: replaceKnownSupplierNames(ch.evidence, devSupplierNames) } : {}),
+                        ...(ch.voided && typeof ch.voided.reason === 'string'
+                          ? { voided: { ...ch.voided, reason: replaceKnownSupplierNames(ch.voided.reason, devSupplierNames) } }
+                          : {}),
+                      })),
+                    }
+                  : {}),
+                ...(Array.isArray(d.billing.invoices)
+                  ? {
+                      invoices: d.billing.invoices.map(inv => ({
+                        ...inv,
+                        ...(Array.isArray(inv.lines)
+                          ? {
+                              lines: inv.lines.map(ln => ({
+                                ...ln,
+                                ...(typeof ln.description === 'string' ? { description: replaceKnownSupplierNames(ln.description, devSupplierNames) } : {}),
+                                ...(typeof ln.evidence === 'string' ? { evidence: replaceKnownSupplierNames(ln.evidence, devSupplierNames) } : {}),
+                              })),
+                            }
+                          : {}),
+                      })),
                     }
                   : {}),
                 ...(d.billing.request ? { request: maskBillingReq(d.billing.request) } : {}),

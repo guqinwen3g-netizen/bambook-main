@@ -37,6 +37,8 @@ export type MistWorkOptions = {
   canReadSuppliers?: boolean;
   canReadCustomers?: boolean;
   canReadProcurementPrice?: boolean;
+  canReadEmails?: boolean;
+  canReadCost?: boolean;
   claimsHidden?: boolean;
   /** 本公司；只有本公司的审批按业务模块归类。 */
   workspaceId?: string;
@@ -152,10 +154,12 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   const canReadSuppliers = options.canReadSuppliers ?? true;
   const canReadCustomers = options.canReadCustomers ?? true;
   const canReadProcurementPrice = options.canReadProcurementPrice ?? true;
+  const canReadEmails = options.canReadEmails ?? (options.can ? options.can('emails:read') : true);
+  const canReadCost = options.canReadCost ?? (options.can ? (options.can('sensitive:cost') || options.can('pricing:admin')) : true);
   const claimsHidden = options.claimsHidden ?? false;
   const maskSup = (name?: string) => (canReadSuppliers ? (name || '') : (name ? uiText('已隐藏') : ''));
   const maskCust = (name?: string) => (canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : ''));
-  const fullProposalVis = canReadCustomers && canReadSuppliers && canReadProcurementPrice;
+  const fullProposalVis = canReadCustomers && canReadSuppliers && canReadProcurementPrice && canReadEmails && canReadCost;
   const push = (item: Omit<MistWorkItem, 'sourceLabel' | 'module'> & { module?: string }) => items.push({ ...item, sourceLabel: uiText(MIST_WORK_SOURCE_LABEL[item.source]), when: uiText(item.when), module: item.module ?? mistWorkModule(item.target.view) });
   for (const review of reviews.filter(row => row.status === 'pending' && row.canDecide && row.queueRole !== 'higher_standby')) {
     const local = !!workspaceId && review.workspaceId === workspaceId, module = mistWorkModule(review.target?.view);
@@ -168,7 +172,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     if (proposal.state !== 'pending' || !me || proposal.ownerId !== me) continue;
     const display = fullProposalVis
       ? null
-      : formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice });
+      : formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice, canReadEmails, canReadCost });
     push({
       id: `agent-proposal:${proposal.id}`,
       source: 'agent',

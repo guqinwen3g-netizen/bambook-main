@@ -216,7 +216,16 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
     }
   }, [open, lockedPurchaseId, initialSettlement, disputeKeys.reset]);
   const closeBusy = inFlight ?? busy;
+  const prevCanSettleRef = React.useRef(canSettle);
+  React.useEffect(() => {
+    if (!open) { prevCanSettleRef.current = canSettle; return; }
+    if (closeBusy) return;
+    const had = prevCanSettleRef.current;
+    prevCanSettleRef.current = canSettle;
+    if (had && !canSettle) { unsaved.release(); onClose(); }
+  }, [open, canSettle, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
+  const formLocked = busy || !canSettle;
   const purchases = (state?.fulfillment.purchases || []).filter(p => p.state === 'approved' && (!lockedPurchaseId || p.id === lockedPurchaseId) && (!isPurchaseWritable || isPurchaseWritable(p.id)));
   const unavailable = !!lockedPurchaseId && !purchases.some(purchase => purchase.id === lockedPurchaseId);
   const po = purchases.find(p => p.id === draft.purchaseId);
@@ -259,15 +268,15 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
       {unavailable && <Banner tone="bad" title={uiText('来源合同已不可用')} />}
       {blocked && <Banner tone="neutral" title={uiText(blocked)} preserveTitle />}
 
-      <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={busy || !!lockedPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${canReadSuppliers ? p.supplier : uiText('已隐藏')}`, preserveLabel: true }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: defaultReceiptsFor(state, e.target.value) })} /></Field>
+      <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={formLocked || !!lockedPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${canReadSuppliers ? p.supplier : uiText('已隐藏')}`, preserveLabel: true }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: defaultReceiptsFor(state, e.target.value) })} /></Field>
       {po && <Facts items={[{label:'合同数量',value:fmtQty(po.quantity,po.unit)},{label:'合同单价',value:po.priceMasked?uiText('已隐藏'):unitPrice(po.price,po.currency)},{label:'合同金额',value:po.priceMasked?uiText('已隐藏'):contractMinor===null?'—':money(contractMinor/100,po.currency)}]}/>}
       {po && <FieldGroup label={uiText("实际收货记录")} required>
         <div className="mist-col" data-ai-guide="settlement.submit-dialog.receipts" data-ai-guide-label={uiText("实际收货记录")}>
           {settleableRows.length > 1 && <div className="mist-row" style={{ gap: 8 }}>
-            <Button size="sm" variant="quiet" disabled={busy || !canSettle} onClick={() => setDraft({ ...draft, receipts: allSettleablePicked ? {} : Object.fromEntries(settleableRows.map(r => [r.receipt.id, true])) })}>{uiText(allSettleablePicked ? '取消全选' : '全选可结算')}</Button>
+            <Button size="sm" variant="quiet" disabled={formLocked} onClick={() => setDraft({ ...draft, receipts: allSettleablePicked ? {} : Object.fromEntries(settleableRows.map(r => [r.receipt.id, true])) })}>{uiText(allSettleablePicked ? '取消全选' : '全选可结算')}</Button>
           </div>}
           {rows.map(({ receipt: r, settled, pendingReceiver }) => { const qc = receiptQcStatus(state, r.id); return <div className="mist-row mist-module-actions" key={r.id} data-settle-receipt={r.id}>
-          <Checkbox checked={!!draft.receipts[r.id] && !settled && !pendingReceiver} disabled={busy || settled || pendingReceiver || r.quantity <= 0} onChange={v => setDraft({ ...draft, receipts: { ...draft.receipts, [r.id]: v } })} label={<span>{r.date} · {r.location} · {uiText(pendingReceiver ? '交付' : '实收')} {pendingReceiver?(directRows.get(r.id)?.quantity??r.quantity):r.quantity}{pendingReceiver&&directRows.has(r.id)&&<span>{ui` · 已点收 ${directRows.get(r.id)!.accepted} · 待点收 ${directRows.get(r.id)!.pending}`}</span>}{r.rejected ? ui` · 拒收 ${r.rejected}` : ''}{fmtUnitSuffix(po.unit)}{settled ? ` · ${uiText('已在结算中')}` : pendingReceiver ? ` · ${uiText('待接收人点收')}` : r.quantity <= 0 ? ` · ${uiText('无实收')}` : ''}{r.evidence?.trim() && <span className="mist-note"> · {r.evidence.trim()}</span>}</span>} />{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}</div>; })}
+          <Checkbox checked={!!draft.receipts[r.id] && !settled && !pendingReceiver} disabled={formLocked || settled || pendingReceiver || r.quantity <= 0} onChange={v => setDraft({ ...draft, receipts: { ...draft.receipts, [r.id]: v } })} label={<span>{r.date} · {r.location} · {uiText(pendingReceiver ? '交付' : '实收')} {pendingReceiver?(directRows.get(r.id)?.quantity??r.quantity):r.quantity}{pendingReceiver&&directRows.has(r.id)&&<span>{ui` · 已点收 ${directRows.get(r.id)!.accepted} · 待点收 ${directRows.get(r.id)!.pending}`}</span>}{r.rejected ? ui` · 拒收 ${r.rejected}` : ''}{fmtUnitSuffix(po.unit)}{settled ? ` · ${uiText('已在结算中')}` : pendingReceiver ? ` · ${uiText('待接收人点收')}` : r.quantity <= 0 ? ` · ${uiText('无实收')}` : ''}{r.evidence?.trim() && <span className="mist-note"> · {r.evidence.trim()}</span>}</span>} />{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}</div>; })}
           {!rows.length && <span className="mist-note">{uiText("这张合同还没有实际收货记录；先在采购详情登记收货。")}</span>}
           {settleableRows.length > 0 && !chosen.length && !closing && <span className="mist-note">{uiText("请勾选本次要结算的实际收货记录。")}</span>}</div>
       </FieldGroup>}
@@ -280,13 +289,13 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
         <div className="mist-col">
           {autoOverLoss && po && <Banner variant="status" tone="warn" title={uiText('提交后将自动带入超耗扣款')} preserveText>{ui`实际损耗 ${autoOverLoss.lossPercent}%，约定 ${autoOverLoss.agreedLossPercent}%，超出 ${autoOverLoss.lossCost!.overQuantity} ${uiUnit(autoOverLoss.unit)} · ${money(autoOverLoss.lossCost!.overAmount, po.currency)}（按实投 × (实耗% − 约定损耗%) 核算，无需重复手填，由财务复核确认）。`.replace(/  +/g, ' ')}</Banner>}
           {draft.disputes.map((d, i) => <div className="mist-row" data-wrap="" key={disputeKeys.keys[i]} style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-          <div style={{ flex: '2 1 180px', minWidth: 0 }}><TextInput aria-label={ui`争议说明 ${i + 1}`} placeholder={uiText('争议或扣款说明')} disabled={busy} value={d.description} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, description: e.target.value } : x) })} /></div>
-          <div style={{ flex: '1 1 110px', minWidth: 110 }}><TextInput aria-label={ui`争议金额 ${i + 1}`} placeholder="0.00" type="number" min="0.01" step="0.01" disabled={busy} value={d.amount} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, amount: e.target.value } : x) })} /></div>
-          <Button size="sm" variant="quiet" aria-label={ui`删除争议 ${i + 1}`} disabled={busy} onClick={() => { disputeKeys.removeAt(i); setDraft({ ...draft, disputes: draft.disputes.filter((_, j) => j !== i) }); }}>{uiText('删除')}</Button>
+          <div style={{ flex: '2 1 180px', minWidth: 0 }}><TextInput aria-label={ui`争议说明 ${i + 1}`} placeholder={uiText('争议或扣款说明')} disabled={formLocked} value={d.description} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, description: e.target.value } : x) })} /></div>
+          <div style={{ flex: '1 1 110px', minWidth: 110 }}><TextInput aria-label={ui`争议金额 ${i + 1}`} placeholder="0.00" type="number" min="0.01" step="0.01" disabled={formLocked} value={d.amount} onChange={e => setDraft({ ...draft, disputes: draft.disputes.map((x, j) => j === i ? { ...x, amount: e.target.value } : x) })} /></div>
+          <Button size="sm" variant="quiet" aria-label={ui`删除争议 ${i + 1}`} disabled={formLocked} onClick={() => { disputeKeys.removeAt(i); setDraft({ ...draft, disputes: draft.disputes.filter((_, j) => j !== i) }); }}>{uiText('删除')}</Button>
         </div>)}
-          <div className="mist-row"><Button size="sm" disabled={busy || draft.disputes.length >= 20} onClick={() => setDraft({ ...draft, disputes: [...draft.disputes, { description: '', amount: '' }] })}>{uiText("添加争议 / 扣款")}</Button></div></div>
+          <div className="mist-row"><Button size="sm" disabled={formLocked || draft.disputes.length >= 20} onClick={() => setDraft({ ...draft, disputes: [...draft.disputes, { description: '', amount: '' }] })}>{uiText("添加争议 / 扣款")}</Button></div></div>
       </FieldGroup>
-      <Field label={uiText("结算说明")}><TextArea aria-label={uiText("结算说明")} rows={2} disabled={busy} value={draft.note} onChange={e => setDraft({ ...draft, note: e.target.value })} /></Field>
+      <Field label={uiText("结算说明")}><TextArea aria-label={uiText("结算说明")} rows={2} disabled={formLocked} value={draft.note} onChange={e => setDraft({ ...draft, note: e.target.value })} /></Field>
     </div>
   </Dialog>{unsaved.dialog}</>;
 }
@@ -327,9 +336,18 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
   } else {
     setInitialSnapshot(null);
   } }, [st?.id, workspace?.id, sessionScope]);
+  const closeLocked = (inFlight ?? busy) || uploading;
+  const prevCanConfirmRef = React.useRef(canConfirm);
+  React.useEffect(() => {
+    if (!st) { prevCanConfirmRef.current = canConfirm; return; }
+    if (closeLocked) return;
+    const had = prevCanConfirmRef.current;
+    prevCanConfirmRef.current = canConfirm;
+    if (had && !canConfirm) { unsaved.release(); onClose(); }
+  }, [st, canConfirm, closeLocked, unsaved.release, onClose]);
   if (!st) return null;
   const value = cents(applied || '0'), deducted = cents(deduction || '0'), gross = parseMoneyMinor(st.amount) ?? Math.round(st.amount * 100), disputed = st.disputes.reduce((sum, row) => sum + (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)), 0);
-  const net = Math.max(0, gross - (Number.isFinite(deducted) ? deducted : 0)), availableMinor = parseMoneyMinor(st.available) ?? Math.round(st.available * 100), suggested = Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), net), changed = value !== suggested, locked = busy || uploading;
+  const net = Math.max(0, gross - (Number.isFinite(deducted) ? deducted : 0)), availableMinor = parseMoneyMinor(st.available) ?? Math.round(st.available * 100), suggested = Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), net), changed = value !== suggested, locked = busy || uploading, formLocked = locked || !canConfirm;
   const undecided = st.disputes.filter(row => !decisions[row.id]?.decision).length;
   const adoptedMinor = st.disputes.reduce((sum, row) => sum + (decisions[row.id]?.decision === 'adopted' ? (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)) : 0), 0);
   const changeDeduction = (next: string) => { const amount = cents(next || '0'); if (value === suggested && Number.isFinite(amount)) setApplied(String(Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), Math.max(0, gross - amount)) / 100)); setDeduction(next); };
@@ -362,7 +380,6 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
     if (!signature) return setLocal('请先手写签字。');
     setLocal(''); execute({ type: 'payable.settlement.confirm', payload: { id: st.id, prepaymentApplied: value / 100, adjustReason: changed ? adjust : undefined, note, ...(st.disputes.length ? { disputeDecisions: st.disputes.map(row => ({ disputeId: row.id, decision: decisions[row.id]!.decision as 'adopted' | 'declined', reason: decisions[row.id]!.reason })) } : {}), ...(deducted ? { deductionAmount: deducted / 100, deductionFileIds: deductionFiles } : {}) } }, () => { unsaved.release(); onDone(); }, { svg: signature.svg });
   };
-  const closeLocked = (inFlight ?? busy) || uploading;
   const requestClose = () => { if (!closeLocked) unsaved.guard(onClose); };
   const confirmPurchase = state?.fulfillment?.purchases?.find(p => p.id === st.purchaseId);
   const confirmPriceMasked = Boolean(confirmPurchase?.priceMasked || (st as { priceMasked?: boolean }).priceMasked);
@@ -380,17 +397,17 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
           <div className="mist-col">{st.disputes.map(row => <div className="mist-col" key={row.id} data-dispute-decision={row.id}>
             <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><span>{row.description}</span><span className="mist-spacer" /><span className="mist-num">{money(row.amount, st.currency)}</span></div>
             <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <Select name={`dispute-decision-${row.id}`} aria-label={ui`${row.description} 决定`} value={decisions[row.id]?.decision || ''} disabled={locked || !canConfirm} options={[{ value: '', label: '请选择' }, { value: 'adopted', label: '采纳并扣款' }, { value: 'declined', label: '不采纳' }]} onChange={e => changeDecision(row.id, e.target.value as '' | 'adopted' | 'declined')} />
-              {decisions[row.id]?.decision === 'declined' && <TextInput name={`dispute-reason-${row.id}`} aria-label={ui`${row.description} 不采纳理由`} value={decisions[row.id]!.reason} disabled={locked} onChange={e => setDecisions({ ...decisions, [row.id]: { decision: 'declined', reason: e.target.value } })} />}
+              <Select name={`dispute-decision-${row.id}`} aria-label={ui`${row.description} 决定`} value={decisions[row.id]?.decision || ''} disabled={formLocked} options={[{ value: '', label: '请选择' }, { value: 'adopted', label: '采纳并扣款' }, { value: 'declined', label: '不采纳' }]} onChange={e => changeDecision(row.id, e.target.value as '' | 'adopted' | 'declined')} />
+              {decisions[row.id]?.decision === 'declined' && <TextInput name={`dispute-reason-${row.id}`} aria-label={ui`${row.description} 不采纳理由`} value={decisions[row.id]!.reason} disabled={formLocked} onChange={e => setDecisions({ ...decisions, [row.id]: { decision: 'declined', reason: e.target.value } })} />}
             </div>
           </div>)}</div>
         </FieldGroup>}
-        {!!st.disputes.length && <Field label={uiText('价款折让金额')} required error={!allowanceSupported ? uiText('请更新服务后再确认价款折让') : undefined}><TextInput aria-label={uiText('价款折让金额')} type="number" min="0" max={Math.min(disputed, gross) / 100} step="0.01" value={deduction} disabled={locked || !canConfirm || !allowanceSupported} onChange={e => changeDeduction(e.target.value)}/></Field>}
+        {!!st.disputes.length && <Field label={uiText('价款折让金额')} required error={!allowanceSupported ? uiText('请更新服务后再确认价款折让') : undefined}><TextInput aria-label={uiText('价款折让金额')} type="number" min="0" max={Math.min(disputed, gross) / 100} step="0.01" value={deduction} disabled={formLocked || !allowanceSupported} onChange={e => changeDeduction(e.target.value)}/></Field>}
         {deducted > 0 && <Field label={uiText('折让文件')} required><DraftFiles ids={deductionFiles} onChange={setDeductionFiles} onBusyChange={setUploading} onFilesUploaded={onFilesUploaded} disabled={busy || !canConfirm} hint=""/></Field>}
-        <Field label={uiText("本次预付抵扣")} required><TextInput aria-label={uiText("本次预付抵扣")} type="number" min="0" max={Math.max(0, Math.min(availableMinor, net)) / 100} step="0.01" value={applied} disabled={locked} onChange={e => setApplied(e.target.value)} /></Field>
-        {changed && <Field label={uiText("调整原因")} required><TextInput aria-label={uiText("调整原因")} value={adjust} disabled={locked} onChange={e => setAdjust(e.target.value)} /></Field>}
-        <Field label={uiText("复核意见")} required={deducted > 0}><TextArea aria-label={uiText("复核意见")} rows={2} value={note} disabled={locked} onChange={e => setNote(e.target.value)} /></Field>
-        <Field label={uiText("确认签字")} required group><div data-ai-guide="settlement.confirm-dialog.signature" data-ai-guide-label={uiText("确认签字")}><SignaturePad key={`${sessionScope}:${workspace?.id||''}:${st.id}`} ariaLabel="确认签字" disabled={locked || !canConfirm} onChange={setSignature} /></div></Field>
+        <Field label={uiText("本次预付抵扣")} required><TextInput aria-label={uiText("本次预付抵扣")} type="number" min="0" max={Math.max(0, Math.min(availableMinor, net)) / 100} step="0.01" value={applied} disabled={formLocked} onChange={e => setApplied(e.target.value)} /></Field>
+        {changed && <Field label={uiText("调整原因")} required><TextInput aria-label={uiText("调整原因")} value={adjust} disabled={formLocked} onChange={e => setAdjust(e.target.value)} /></Field>}
+        <Field label={uiText("复核意见")} required={deducted > 0}><TextArea aria-label={uiText("复核意见")} rows={2} value={note} disabled={formLocked} onChange={e => setNote(e.target.value)} /></Field>
+        <Field label={uiText("确认签字")} required group><div data-ai-guide="settlement.confirm-dialog.signature" data-ai-guide-label={uiText("确认签字")}><SignaturePad key={`${sessionScope}:${workspace?.id||''}:${st.id}`} ariaLabel="确认签字" disabled={formLocked} onChange={setSignature} /></div></Field>
       </div>
     </div>
   </Dialog>{unsaved.dialog}</>;

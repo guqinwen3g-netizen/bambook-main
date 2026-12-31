@@ -23,7 +23,7 @@ export function garmentCaseContent(development: any) {
 const trimNonEmpty = (value: unknown): string => typeof value === 'string' ? value.trim() : '';
 const matchesAuditActor = (row: any, expectedActorId: unknown): boolean => {
   const expected = trimNonEmpty(expectedActorId);
-  if (!expected) return false;
+  if (!expected || expected === SYSTEM_AUDIT_ACTOR) return false;
   const rowActor = trimNonEmpty(row?.actorId);
   if (rowActor === expected) return true;
   return rowActor === SYSTEM_AUDIT_ACTOR && trimNonEmpty(row?.detail?.unknownActorClaim) === expected;
@@ -110,7 +110,7 @@ export async function assertNativeGarmentRound(tx: any, round: any, sealed = fal
   if (Number(round.qcReviewedAt) > Number(a.submittedAt) || Number(a.submittedAt) > Number(confirmation.registeredAt)
     || (sealed && Number(confirmation.registeredAt) > Number(a.sealedAt))) reject('CONFLICT', '成衣样品的实际门禁时间不一致，请核对原记录');
   const audits = await tx.auditLog.findMany({ where: { targetType: 'DevelopmentCase', targetId: round.developmentCaseId,
-    action: { in: ['submit_garment_sample_qc', 'confirm_garment_sample'] } } });
+    action: { in: ['submit_garment_sample_qc', 'confirm_garment_sample'] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
   const qc = audits.filter((row: any) => matchesAuditActor(row, round.qcReviewedBy) && row.detail?.source === 'route:samples:garment-gate'
     && row.detail.after?.roundId === round.id && row.detail.after.qcStatus === 'passed'
     && (!row.detail.after.qcReviewedAt || String(row.detail.after.qcReviewedAt) === String(round.qcReviewedAt)));

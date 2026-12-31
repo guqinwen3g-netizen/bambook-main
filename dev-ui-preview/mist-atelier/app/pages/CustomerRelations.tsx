@@ -376,9 +376,12 @@ function OpportunityDetail({ row, state, customer, can, canDev, canQuote, busy, 
 
 export function CustomerMailPanel({ customer, state }: { customer: MistCustomer; state: MistState }) {
   const { go } = useNav(), session = useOptionalMistSession();
-  const canOpenEmails = !session?.canAccessView || session.canAccessView(View.Emails);
-  const emails = new Set((state.contacts || []).filter(c => c.customerId === customer.id && typeof c.email === 'string' && c.email).map(c => c.email.toLowerCase()));
-  const rows = (state.email?.messages || []).filter(m => {
+  const canReadEmails = !session || typeof session.hasPermission !== 'function' || session.hasPermission('emails:read');
+  const canOpenEmails = canReadEmails && (!session?.canAccessView || session.canAccessView(View.Emails));
+  const emails = canReadEmails
+    ? new Set((state.contacts || []).filter(c => c.customerId === customer.id && typeof c.email === 'string' && c.email).map(c => c.email.toLowerCase()))
+    : new Set<string>();
+  const rows = canReadEmails ? (state.email?.messages || []).filter(m => {
     if (m.folder === 'trash') return false;
     const links = Array.isArray(m.links) ? m.links : [];
     const fromAddr = typeof m.from?.address === 'string' ? m.from.address.toLowerCase() : '';
@@ -386,15 +389,15 @@ export function CustomerMailPanel({ customer, state }: { customer: MistCustomer;
     return links.some(link => link.kind === 'customer' && link.id === customer.id)
       || (fromAddr !== '' && emails.has(fromAddr))
       || recipients.some(to => typeof to?.address === 'string' && emails.has(to.address.toLowerCase()));
-  }).sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
-  const connected = (state.email?.accounts || []).length > 0;
+  }).sort((a, b) => String(b.at || '').localeCompare(String(a.at || ''))) : [];
+  const connected = canReadEmails && (state.email?.accounts || []).length > 0;
   return <Card><CardHeader title={uiText("邮件")} tools={canOpenEmails ? <Button size="sm" variant="quiet" icon={Mail} onClick={() => go('emails')}>{uiText("打开智能邮箱")}</Button> : undefined} />
-    <DataTable ariaLabel={uiText("客户邮件")} rows={rows} rowKey={m => m.id} onRowClick={canOpenEmails ? m => go('emails', m.id) : undefined} density="comfy"
+    {!canReadEmails ? <EmptyState compact icon={Mail} title={uiText('当前账号无权查看往来邮件')} /> : <DataTable ariaLabel={uiText("客户邮件")} rows={rows} rowKey={m => m.id} onRowClick={canOpenEmails ? m => go('emails', m.id) : undefined} density="comfy"
       empty={<EmptyState compact icon={Mail} title={uiText(connected ? '还没有往来邮件' : '未接入任何邮箱')} description={uiText(connected ? '在智能邮箱中把邮件关联到该客户，或为联系人填写邮箱。' : '管理员接入邮箱后，与该客户联系人的往来邮件会出现在这里。')} />}
       columns={[
         { key: 'subject', header: '主题', width: 'minmax(200px,2fr)', render: m => <div className="mist-col" style={{ gap: 2 }}><span className="mist-mail-strong" data-unread={!m.read || undefined}>{m.subject}</span><small className="mist-muted">{m.folder === 'sent' ? ui`致 ${(Array.isArray(m.to) ? m.to : []).map(to => to?.name || to?.address || '').filter(Boolean).join(interfaceLocale() === 'en-US' ? ', ' : '、')}` : m.from?.name || m.from?.address || '—'}</small></div> },
         { key: 'state', header: '关联', width: '110px', hideOnMobile: true, render: m => (Array.isArray(m.links) ? m.links : []).some(link => link.kind === 'customer' && link.id === customer.id) ? <Pill tone="ok">{uiText("已关联")}</Pill> : <Pill tone="warn"><Flag size={12} />{uiText(" 待确认")}</Pill> },
         { key: 'at', header: '时间', width: '96px', render: m => <small className="mist-muted">{m.at ? when(m.at) : '—'}</small> },
-      ]} />
+      ]} />}
   </Card>;
 }

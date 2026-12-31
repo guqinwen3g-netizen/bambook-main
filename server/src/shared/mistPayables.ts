@@ -1352,6 +1352,7 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       if(!purchase||!stock?.receiptId||!!disposalReviewBlocker(root,{purchaseId:purchase.id,receiptId:stock.receiptId}))fail('请先核对该批次对应的已确认结算');
       if(!c.actorId?.trim())fail('缺少财务经办人');
       if(c.actorId===decision!.actorId)fail('负责人不能复核自己的追偿决定','FORBIDDEN');
+      if((d!.financeReviews?.length??0)>=200)fail('该隔离料财务核对记录已达上限（最多 200 条），请联系管理员处理','LIMIT_EXCEEDED');
       const evidence=text(p.evidence,'退料核对依据',true,1000),id=c.id();
       (d!.financeReviews ||= []).push({id,outcome:d!.recoveryDecision?'recovery':'noRecovery',evidence,actorId:c.actorId!,actor:c.actorName,at:c.now});
       event(root,c,purchase.id,`隔离料财务核对：${d!.decision==='scrap'?'报废':'退供'} ${row.quarantinedQuantity} ${stock!.unit}，${d!.recoveryDecision?`追偿 ${d!.recoveryDecision.amount} ${d!.recoveryDecision.currency}`:'确认无补偿；原结算不变'}`);

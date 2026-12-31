@@ -39,9 +39,10 @@ export function BillLinkDialog({ bill, state, busy, inFlight, allowed, failure, 
   const closeBusy = inFlight ?? busy;
   const prevAllowedRef = React.useRef(allowed);
   React.useEffect(() => {
+    if (closeBusy) return;
     const had = prevAllowedRef.current;
     prevAllowedRef.current = allowed;
-    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+    if (had && !allowed) { unsaved.release(); onClose(); }
   }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const chosen = rows.filter(l => links[l.purchaseId]);
@@ -110,9 +111,10 @@ export function DeductionDialog({ bill, state, busy, inFlight, allowed, canReadS
   const closeBusy = inFlight ?? busy;
   const prevAllowedRef = React.useRef(allowed);
   React.useEffect(() => {
+    if (closeBusy) return;
     const had = prevAllowedRef.current;
     prevAllowedRef.current = allowed;
-    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+    if (had && !allowed) { unsaved.release(); onClose(); }
   }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   const submit = () => {
@@ -183,9 +185,10 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, 
   const closeBusy = inFlight ?? busy;
   const prevAllowedRef = React.useRef(allowed);
   React.useEffect(() => {
+    if (closeBusy) return;
     const had = prevAllowedRef.current;
     prevAllowedRef.current = allowed;
-    if (had && !allowed && !closeBusy) { unsaved.release(); onClose(); }
+    if (had && !allowed) { unsaved.release(); onClose(); }
   }, [allowed, closeBusy, unsaved.release, onClose]);
   const requestClose = () => { if (!closeBusy) unsaved.guard(onClose); };
   if (!po) return null;

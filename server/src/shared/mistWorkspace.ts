@@ -1504,6 +1504,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'development.sample.dispatchFee': {
       const [dev,v]=versionOf(state,p.devId,p.versionId), row=(v.dispatches||[]).find(d=>d.id===p.dispatchId);
+      if(dev.closure?.kind==='cancelled')throw new MistCommandError('PRECONDITION','已取消开发案不能补登寄样费');
       if(dev.billing?.request)throw new MistCommandError('PRECONDITION',DEVELOPMENT_BILLING_LOCK);
       if(!row)throw new MistCommandError('NOT_FOUND','寄样记录不存在',404);
       if(row.fee)throw new MistCommandError('PRECONDITION','寄样费已登记，不能覆盖');
@@ -2075,7 +2076,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       result={id,voucherId};break;
     }
     case 'finance.account.save': {
-      const accounts=state.bankAccounts||(state.bankAccounts=[]),old=p.id?find(accounts,text(p.id,'银行账户'),'银行账户'):undefined;
+      const accounts=state.bankAccounts??[],old=p.id?find(accounts,text(p.id,'银行账户'),'银行账户'):undefined;
       const name=text(p.name,'账户名称',true,80),bankName=text(p.bankName,'开户行',true,120),accountNo=text(p.accountNo,'银行账号',true,40).replace(/\s+/g,'');
       if(!/^[0-9A-Za-z-]{4,40}$/.test(accountNo))throw new MistCommandError('VALIDATION','银行账号格式无效');
       const currency=text(p.currency,'币种',true,3).toUpperCase();if(!/^[A-Z]{3}$/.test(currency))throw new MistCommandError('VALIDATION','币种无效');
@@ -2093,7 +2094,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       }
       if(accounts.length>=500)throw new MistCommandError('LIMIT_EXCEEDED','银行账户数量已达上限（最多 500 个），请联系管理员清理后再建');
       const id=context.id(),code=nextSerialCode('BA-',accounts.map(a=>a.code),3);
-      accounts.push({id,code,name,bankName,accountNo,currency,openingDate,openingBalance,createdAt:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{})});
+      (state.bankAccounts ||= []).push({id,code,name,bankName,accountNo,currency,openingDate,openingBalance,createdAt:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{})});
       event(state,context,'bankAccount',id,'登记银行账户 '+code+' '+name+'，期初 '+openingBalance+' '+currency+'（'+openingDate+'）');result={id};break;
     }
     case 'finance.account.close': {
@@ -2147,7 +2148,7 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'finance.fx.lock':
     case 'finance.fx.settle': {
-      const records=state.fxRecords||(state.fxRecords=[]),settle=command.type==='finance.fx.settle',day=date(p.date,settle?'结汇日期':'锁汇日期');
+      const records=state.fxRecords??[],settle=command.type==='finance.fx.settle',day=date(p.date,settle?'结汇日期':'锁汇日期');
       if(day>platformBusinessDate(context.now))throw new MistCommandError('VALIDATION','日期不能晚于今天');
       const amount=positive(p.amount,'原币金额'),amountMinor=mistMoneyMinor(amount),ref=text(p.ref,settle?'银行水单号':'锁汇合同号',true,120),note=p.note===undefined?'':text(p.note,'备注',false,1000);
       if(records.length>=20000)throw new MistCommandError('LIMIT_EXCEEDED','锁汇与结汇台账已达上限（最多 20000 条），请联系管理员归档后再建');
@@ -2159,7 +2160,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(localMinor<=0)throw new MistCommandError('VALIDATION','锁定本币金额须大于零');
         const localAmount=major(localMinor),settleBy=date(p.settleBy,'交割截止日');
         if(settleBy<day)throw new MistCommandError('VALIDATION','交割截止日不能早于锁汇日期');
-        records.push({...base,kind:'lock',bankName:text(p.bankName,'银行',true,120),currency,localCurrency,localAmount,rate,settleBy});
+        const bankName=text(p.bankName,'银行',true,120);
+        (state.fxRecords ||= []).push({...base,kind:'lock',bankName,currency,localCurrency,localAmount,rate,settleBy});
         event(state,context,'fx',id,'登记锁汇 '+code+'：'+amount+' '+currency+' @ '+rate+' = '+localAmount+' '+localCurrency+'，交割截止 '+settleBy);
       }else{
         const accounts=state.bankAccounts||[],from=find(accounts,text(p.fromAccountId,'卖出账户'),'卖出账户'),to=find(accounts,text(p.toAccountId,'入账账户'),'入账账户');
@@ -2185,8 +2187,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         if(!(BigInt(amountMinor)<=fromTimeline.asOfBalanceBefore))throw new MistCommandError('PRECONDITION','账户 '+from.code+' 截至 '+day+' 余额只有 '+formatMinorBigInt(fromTimeline.asOfBalanceBefore)+' '+from.currency+'，不能卖出 '+amount+' '+from.currency+'；请先把对应到账归属到该账户');
         if(fromTimeline.minBalanceAfter<BigInt(0))throw new MistCommandError('PRECONDITION','账户 '+from.code+' 卖出 '+amount+' '+from.currency+' 后于 '+fromTimeline.worstDay+' 余额将为 '+formatMinorBigInt(fromTimeline.minBalanceAfter)+' '+from.currency+'，请先核对后续支出或结汇');
         const links=p.receipts===undefined?[]:settlementLinks(state,from,day,p.receipts,amountMinor,[]);
-        records.push({...base,kind:'settlement',bankName:from.bankName,currency:from.currency,localCurrency:to.currency,localAmount,rate:mistFxRate(amount,localAmount),fromAccountId:from.id,toAccountId:to.id,...(lockId?{lockId}:{}),...(links.length?{receipts:links}:{})});
-        event(state,context,'fx',id,'登记结汇 '+code+'：'+from.code+' 卖出 '+amount+' '+from.currency+' → '+to.code+' 入账 '+localAmount+' '+to.currency+'，成交汇率 '+mistFxRate(amount,localAmount)+(lockId?'（交割 '+amount+' '+from.currency+'，锁汇合同 '+records.find(r=>r.id===lockId)!.ref+' / '+records.find(r=>r.id===lockId)!.code+'）':'')+(links.length?'，对应到账 '+links.map(l=>state.receipts.find(x=>x.id===l.receiptId)!.code).join('、'):''));
+        const nextList=(state.fxRecords ||= []);
+        nextList.push({...base,kind:'settlement',bankName:from.bankName,currency:from.currency,localCurrency:to.currency,localAmount,rate:mistFxRate(amount,localAmount),fromAccountId:from.id,toAccountId:to.id,...(lockId?{lockId}:{}),...(links.length?{receipts:links}:{})});
+        event(state,context,'fx',id,'登记结汇 '+code+'：'+from.code+' 卖出 '+amount+' '+from.currency+' → '+to.code+' 入账 '+localAmount+' '+to.currency+'，成交汇率 '+mistFxRate(amount,localAmount)+(lockId?'（交割 '+amount+' '+from.currency+'，锁汇合同 '+nextList.find(r=>r.id===lockId)!.ref+' / '+nextList.find(r=>r.id===lockId)!.code+'）':'')+(links.length?'，对应到账 '+links.map(l=>state.receipts.find(x=>x.id===l.receiptId)!.code).join('、'):''));
       }
       result={id};break;
     }

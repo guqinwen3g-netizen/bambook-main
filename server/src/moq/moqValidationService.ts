@@ -372,17 +372,15 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
   // ══════════════════════════════════════════════════════════════════
   async function validatePatch(input: ValidatePatchInput): Promise<MoqPatchValidation> {
     const { orderId, beforeQty, afterQty, actorId } = input;
-    const normalizeOptCompanyId = (raw: string | null | undefined): string | null | undefined => {
-      if (raw === undefined) return undefined;
-      if (raw === null) return null;
-      const trimmed = typeof raw === 'string' ? raw.trim() : '';
-      return trimmed || null;
-    };
-    const alsCompanyId = normalizeOptCompanyId(currentCompanyId());
-    const inputCompanyId = normalizeOptCompanyId(input.companyId);
-    if (typeof input.companyId === 'string' && !input.companyId.trim()) {
+    const rawAlsCompany = currentCompanyId();
+    if (rawAlsCompany === null || (typeof rawAlsCompany === 'string' && !rawAlsCompany.trim())) {
+      throw moqError(MOQ_SCOPE_DENIED, '当前会话未绑定有效公司，无法执行 MOQ 校验');
+    }
+    if (input.companyId === null || (typeof input.companyId === 'string' && !input.companyId.trim())) {
       throw moqError(MOQ_SCOPE_DENIED, '公司标识无效，无法执行 MOQ 校验');
     }
+    const alsCompanyId = typeof rawAlsCompany === 'string' ? rawAlsCompany.trim() : undefined;
+    const inputCompanyId = typeof input.companyId === 'string' ? input.companyId.trim() : input.companyId;
     if (alsCompanyId !== undefined && inputCompanyId !== undefined && alsCompanyId !== inputCompanyId) {
       throw moqError(MOQ_SCOPE_DENIED, '请求公司上下文与目标公司不一致，无法执行 MOQ 校验');
     }

@@ -60,9 +60,12 @@ const useProposalSessionHook = resolveOptionalSessionHook();
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
-export function mailProposalDetails(proposal: AgentProposal, state?: MistState | null, visibility?: { canReadCustomers?: boolean; canReadSuppliers?: boolean }) {
+export function mailProposalDetails(proposal: AgentProposal, state?: MistState | null, visibility?: { canReadCustomers?: boolean; canReadSuppliers?: boolean; canReadEmails?: boolean }) {
   const { type, payload: p } = proposal.command;
   if (!type.startsWith('email.extraction.')) return null;
+  if (visibility?.canReadEmails === false) {
+    return { reason: '当前账号无权查看邮件详情', subject: '', fields: [] as Array<{ label: string; value: string; quote?: string }>, note: '' };
+  }
   const m = state?.email?.messages?.find(m => m.id === p.id);
   const missing = { reason: '邮件或整理版本已变化，请重新核对', subject: '', fields: [] as Array<{ label: string; value: string; quote?: string }>, note: '' };
   if (!m) return missing;
@@ -148,12 +151,13 @@ function reopenProposalDetails(command:AgentProposal['command'],state?:MistState
   {field:'关闭状态',path:'closure.kind',value:({archived:'已归档',cancelled:'已取消',closed:'已结案'}as const)[source.closure.kind]},
   {field:'原关闭原因',path:'closure.reason',value:source.closure.reason},{field:'本次恢复原因',path:'reason',value:p.reason.trim()}]};
 }
-export type ProposalVisibilityOptions = { canReadSuppliers?: boolean; canReadCustomers?: boolean; canReadProcurementPrice?: boolean; canReadCost?: boolean };
+export type ProposalVisibilityOptions = { canReadSuppliers?: boolean; canReadCustomers?: boolean; canReadProcurementPrice?: boolean; canReadCost?: boolean; canReadEmails?: boolean; canReadBankAccount?: boolean; canReadCompanyBank?: boolean; canReadSupplierBank?: boolean };
 export function proposalFieldChanges(command: AgentProposal['command'], full = false, state?:MistState|null, visibility?: ProposalVisibilityOptions): { rows: Array<{ field: string; path: string; value: string }>; omitted: number } {
   const canReadSuppliers = visibility?.canReadSuppliers ?? true;
   const canReadCustomers = visibility?.canReadCustomers ?? true;
   const canReadProcurementPrice = visibility?.canReadProcurementPrice ?? true;
   const canReadCost = visibility?.canReadCost ?? true;
+  const canReadEmails = visibility?.canReadEmails ?? true;
   const reopening=reopenProposalDetails(command,state);if(reopening)return{rows:reopening.rows,omitted:0};
   const rows: Array<{ field: string; path: string; value: string }> = [], limit = full ? 200 : 40;
   const development=command.type==='development.saveDraft',quotation=command.type==='market.quotation.save',rfqCommand=command.type.startsWith('rfq.');
@@ -206,7 +210,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       else if(key==='ownerId'||key==='receiverId')text=state?.members?.find(m=>m.userId===value)?.name||'负责人已不可见';
       else if(orderContract&&/^lines\.\d+\.price$/.test(path))text=typeof value==='number'&&Number.isFinite(value)?value.toFixed(2)+' '+String(contractPatch?.currency||currentOrder?.governance?.changeDraft?.orderPatch?.currency||currentOrder?.currency||''):'金额无效';
       else if(/^(governance|input)\.confirmationFileIds\.\d+$/.test(path))text=state?.files.find(f=>f.id===value)?.name||'附件已不可见';
-      else if(/^(governance|input)\.confirmationEmailIds\.\d+$/.test(path)){const msg=state?.email?.messages?.find(m=>m.id===value);text=msg?(msg.subject||'（无主题）'):'已关联确认邮件（不可查看）';}
+      else if(/^(governance|input)\.confirmationEmailIds\.\d+$/.test(path)){const msg=canReadEmails?state?.email?.messages?.find(m=>m.id===value):undefined;text=msg?(msg.subject||'（无主题）'):'已关联确认邮件（不可查看）';}
       else if(key==='sourceProductId')text=value?state?.market.products.find(p=>p.id===value)?.name||'产品已不可见':'未指定';
       else if(key==='sourceDevId')text=value?state?.devs.find(d=>d.id===value)?.code||'开发案已不可见':'未指定';
       else if(key==='sourceVersionId')text=value?state?.versions.find(v=>v.id===value)?.label||'版本已不可见':'未指定';
@@ -267,7 +271,12 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       const isProcCmd = command.type.startsWith('fulfillment.procurement.');
       const isSupCmd = command.type.startsWith('market.supplier.') || command.type.startsWith('supplier.');
       const isCustCmd = command.type.startsWith('market.customer.') || command.type.startsWith('customer.');
-      if (!canReadProcurementPrice && isProcCmd && ['price', 'unitPrice', 'amount', 'totalAmount', 'cost', 'unitCost'].includes(key)) {
+      const isEmailCmd = command.type.startsWith('email.');
+      if (!canReadEmails && isEmailCmd && ['subject', 'body', 'text', 'html', 'to', 'cc', 'bcc', 'from', 'snippet', 'preview'].includes(key)) {
+        text = uiText('已隐藏');
+      } else if (!canReadProcurementPrice && isProcCmd && ['price', 'unitPrice', 'amount', 'totalAmount', 'cost', 'unitCost'].includes(key)) {
+        text = uiText('已隐藏');
+      } else if (!canReadCost && ['cost', 'unitCost', 'fabricCost', 'baseCost', 'netCost'].includes(key)) {
         text = uiText('已隐藏');
       } else if (!canReadSuppliers && (['supplier', 'supplierName', 'factory', 'factoryName', 'vendor'].includes(key) || (key === 'contact' && (command.type.startsWith('fulfillment.qc.') || isSupCmd)) || (key === 'name' && isSupCmd))) {
         text = uiText('已隐藏');
@@ -291,7 +300,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       } else if (key === 'materialKind') {
         text = uiText(({ fabric: '面料', trims: '辅料', greige: '坯布', yarn: '纱线', packaging: '包材' } as Record<string, string>)[text] || text);
       } else if (/^(?:.*\.)?confirmationEmailIds\.\d+$/.test(path)) {
-        const msg = state?.email?.messages?.find(m => m.id === value);
+        const msg = canReadEmails ? state?.email?.messages?.find(m => m.id === value) : undefined;
         text = msg ? (msg.subject || '（无主题）') : '已关联确认邮件（不可查看）';
       } else if (state) {
         // 采购收货/退货命令里的 receiptId 指向采购收货记录，不能误标成财务“到账”
@@ -378,22 +387,24 @@ export type ProposalAccountRow = { label: string; after: string; before?: string
  */
 export function proposalAccountRows(command: AgentProposal['command'], state?: MistState | null, visibility?: ProposalVisibilityOptions): ProposalAccountRow[] | null {
   const canReadSuppliers = visibility?.canReadSuppliers ?? true;
+  const canReadCompanyBank = visibility?.canReadCompanyBank ?? visibility?.canReadBankAccount ?? true;
+  const canReadSupplierBank = visibility?.canReadSupplierBank ?? visibility?.canReadBankAccount ?? true;
   const p = command.payload as Record<string, unknown>, s = (v: unknown) => v === undefined || v === null ? '' : String(v).trim();
   const row = (label: string, after: unknown, before?: unknown, mono = false): ProposalAccountRow => ({ label, after: s(after), ...(before === undefined ? {} : { before: s(before) }), ...(mono ? { mono } : {}) });
   if (command.type === 'finance.account.save') {
-    const old = p.id ? state?.bankAccounts?.find(a => a.id === p.id) : undefined;
+    const old = p.id && canReadCompanyBank ? state?.bankAccounts?.find(a => a.id === p.id) : undefined;
     return [row('账户名称', p.name, old?.name), row('开户行', p.bankName, old?.bankName), row('银行账号', s(p.accountNo).replace(/\s+/g, ''), old?.accountNo, true),
       row('币种', s(p.currency).toUpperCase(), old?.currency), row('期初日期', p.openingDate, old?.openingDate), row('期初余额', p.openingBalance, old?.openingBalance)];
   }
   const profile = (p.companyProfile && typeof p.companyProfile === 'object' ? p.companyProfile : undefined) as Record<string, unknown> | undefined;
   if (command.type === 'settings.update' && profile && ['bankName', 'bankAccount', 'swift', 'bankAddress'].some(k => profile[k] !== undefined)) {
-    const old = state?.settings?.companyProfile;
+    const old = canReadCompanyBank ? state?.settings?.companyProfile : undefined;
     return [row('开户行', profile.bankName ?? old?.bankName, old?.bankName), row('银行账号', s(profile.bankAccount ?? old?.bankAccount).replace(/\s+/g, ''), old?.bankAccount, true),
       row('SWIFT', s(profile.swift ?? old?.swift).toUpperCase(), old?.swift, true), ...(profile.bankAddress !== undefined || old?.bankAddress ? [row('开户行地址', profile.bankAddress ?? old?.bankAddress, old?.bankAddress)] : [])];
   }
   if (command.type === 'market.supplier.bank.save') {
     const supplier = state?.market?.suppliers?.find(x => x.id === p.supplierId), currency = s(p.currency).toUpperCase();
-    const old = supplier?.bankAccounts?.find(a => a.state === 'active' && a.currency === currency);
+    const old = canReadSuppliers && canReadSupplierBank ? supplier?.bankAccounts?.find(a => a.state === 'active' && a.currency === currency) : undefined;
     return [row('供应商', !canReadSuppliers ? uiText('已隐藏') : (supplier?.name || p.supplierId)), row('币种', currency), row('账户名称', p.accountName, old?.accountName), row('开户行', p.bankName, old?.bankName),
       row('银行账号', s(p.accountNo).replace(/\s+/g, ''), old?.accountNo, true), ...(p.swift || old?.swift ? [row('SWIFT', s(p.swift).toUpperCase(), old?.swift, true)] : []), row('核实记录', p.verification)];
   }
@@ -506,7 +517,10 @@ export function AgentProposalDialog(props: {
   const canReadCustomers = !session || hasPerm('relations:read');
   const canReadProcurementPrice = !session || hasPerm('procurement:write') || hasPerm('reports:admin');
   const canReadCost = !session || hasPerm('sensitive:cost') || hasPerm('pricing:admin');
-  const proposalVisibility: ProposalVisibilityOptions = { canReadSuppliers, canReadCustomers, canReadProcurementPrice, canReadCost };
+  const canReadEmails = !session || hasPerm('emails:read');
+  const canReadCompanyBank = !session || hasPerm('vouchers:write');
+  const canReadSupplierBank = !session || hasPerm('invoices:write') || hasPerm('vouchers:read') || hasPerm('vouchers:write');
+  const proposalVisibility: ProposalVisibilityOptions = { canReadSuppliers, canReadCustomers, canReadProcurementPrice, canReadCost, canReadEmails, canReadCompanyBank, canReadSupplierBank, canReadBankAccount: canReadSupplierBank };
   const incoming=proposal?incomingProposalDetails(proposal.command,state,incomingAccess,businessNow().toISOString(),{canReadSuppliers,canReadCustomers}):null;
   const sourceReview=proposal?(developmentReferenceProposalDetails(proposal.command,state,referenceAccess,businessNow().toISOString(),{canReadSuppliers})||commercialSampleProposalDetails(proposal.command,state,commercialSampleLoanSources,canConfirmShippingBasis,businessNow().toISOString())||developmentTaskProposalDetails(proposal.command,state,taskClosePlans,{canReadSuppliers})||shippingSampleProposalDetails(proposal.command,state,canConfirmShippingBasis)):null;
   const sourceBasis=React.useRef({key:'',fingerprint:''}),sourceKey=effectiveScopeKey+':'+proposal?.id;
@@ -518,7 +532,7 @@ export function AgentProposalDialog(props: {
   if(incoming&&!incoming.reason&&!incomingBasis.current.fingerprint)incomingBasis.current.fingerprint=incoming.fingerprint;
   const incomingChanged=!!incoming?.fingerprint&&!!incomingBasis.current.fingerprint&&incomingBasis.current.fingerprint!==incoming.fingerprint;
   if (!proposal) return null;
-  const mail = mailProposalDetails(proposal, state, { canReadCustomers, canReadSuppliers });
+  const mail = mailProposalDetails(proposal, state, { canReadCustomers, canReadSuppliers, canReadEmails });
   const reopening=reopenProposalDetails(proposal.command,state);
   // 风险等级与服务端共用 agentProposalRisk：未登记的普通写入按中风险，付款、核销、审批等按高风险须输入密码。服务端仍会独立校验档位、密码与原业务权限。
   const risk = agentProposalRisk(proposal, state), detailed = risk !== 'low' && !mail;
@@ -624,8 +638,8 @@ export function AgentProposalDialog(props: {
         if (incoming) return [incoming.title].map((line, i) => <span key={i}>{uiText(line)}</span>);
         if (sourceReview) return [sourceReview.title].map((line, i) => <span key={i}>{uiText(line)}</span>);
         if (reopening) return ['恢复开发案'].map((line, i) => <span key={i}>{uiText(line)}</span>);
-        if (!canReadCustomers || !canReadSuppliers || !canReadProcurementPrice) {
-          const display = formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice });
+        if (!canReadCustomers || !canReadSuppliers || !canReadProcurementPrice || !canReadEmails || !canReadCost) {
+          const display = formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice, canReadEmails, canReadCost });
           return [display.title, ...display.subtitleLines].map((line, i) => <span key={i}>{line}</span>);
         }
         return dedupeProposalSummary(proposal.summary).map((line, i) => <span key={i}>{line}</span>);
@@ -864,6 +878,8 @@ export function BatchProposalConfirmDialog({
     canReadCustomers: hasPerm ? hasPerm('relations:read') : true,
     canReadSuppliers: hasPerm ? hasPerm('suppliers:read') : true,
     canReadProcurementPrice: hasPerm ? (hasPerm('procurement:write') || hasPerm('reports:admin')) : true,
+    canReadEmails: hasPerm ? hasPerm('emails:read') : true,
+    canReadCost: hasPerm ? (hasPerm('sensitive:cost') || hasPerm('pricing:admin')) : true,
   };
   const effectiveScopeKey = JSON.stringify([scopeKey, session?.sessionKey ?? '', session?.user?.id ?? '', ws?.workspace?.id ?? '']);
   const [running, setRunning] = React.useState(false);

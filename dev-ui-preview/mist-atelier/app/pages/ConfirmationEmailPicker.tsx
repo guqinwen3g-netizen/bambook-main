@@ -5,6 +5,7 @@ import { ui, uiText } from '../../../../services/interfaceLanguage';
 import { emailLinkCustomerId, type EmailMessage } from '../../../../server/src/shared/mistEmail';
 import { isSyncedConfirmationEmail } from '../../../../server/src/shared/mistOrderGovernance';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
+import { useOptionalMistSession } from '../runtime/auth';
 
 const MAX_CONFIRMATION_EMAILS = 20;
 
@@ -39,33 +40,55 @@ function isCustomerMatch(state: MistState, message: EmailMessage, customerId: st
   return participants.some(address => !!address && addresses.has(address.trim().toLowerCase()));
 }
 
-export function syncedConfirmationEmails(state: MistState | null | undefined, customerId?: string): Array<{ message: EmailMessage; customerMatch: boolean }> {
-  if (!state?.email?.messages?.length) return [];
-  const addresses = customerContactEmails(state, customerId);
+export type ConfirmationEmailVisibility = {
+  canReadEmails?: boolean;
+  canReadCustomers?: boolean;
+};
+
+export function syncedConfirmationEmails(
+  state: MistState | null | undefined,
+  customerId?: string,
+  visibility?: ConfirmationEmailVisibility,
+): Array<{ message: EmailMessage; customerMatch: boolean }> {
+  const canReadEmails = visibility?.canReadEmails ?? true;
+  const canReadCustomers = visibility?.canReadCustomers ?? true;
+  if (!canReadEmails || !state?.email?.messages?.length) return [];
+  const addresses = canReadCustomers ? customerContactEmails(state, customerId) : new Set<string>();
   return state.email.messages
     .filter(message => message.folder !== 'trash' && isSyncedConfirmationEmail(state, message))
-    .map(message => ({ message, customerMatch: isCustomerMatch(state, message, customerId, addresses) }))
+    .map(message => ({ message, customerMatch: canReadCustomers ? isCustomerMatch(state, message, customerId, addresses) : false }))
     .sort((a, b) => Number(b.customerMatch) - Number(a.customerMatch) || (b.message.at || '').localeCompare(a.message.at || ''));
 }
 
-export function confirmationEmailItem(state: MistState | null | undefined, id: string, customerId?: string): ConfirmationEmailItem {
-  const message = state?.email?.messages?.find(item => item.id === id);
+export function confirmationEmailItem(
+  state: MistState | null | undefined,
+  id: string,
+  customerId?: string,
+  visibility?: ConfirmationEmailVisibility,
+): ConfirmationEmailItem {
+  const canReadEmails = visibility?.canReadEmails ?? true;
+  const canReadCustomers = visibility?.canReadCustomers ?? true;
+  const message = canReadEmails ? state?.email?.messages?.find(item => item.id === id) : undefined;
   if (!message) {
     return { id, subject: '已关联确认邮件（当前账号不可查看原件）', from: '', date: '', customerMatch: false, missing: true };
   }
-  const addresses = state ? customerContactEmails(state, customerId) : new Set<string>();
+  const addresses = state && canReadCustomers ? customerContactEmails(state, customerId) : new Set<string>();
   return {
     id,
     subject: message.subject || '（无主题）',
     from: messageFromText(message),
     date: (message.at || '').slice(0, 10),
-    customerMatch: state ? isCustomerMatch(state, message, customerId, addresses) : false,
+    customerMatch: state && canReadCustomers ? isCustomerMatch(state, message, customerId, addresses) : false,
     missing: false,
   };
 }
 
-export function confirmationEmailLabel(state: MistState | null | undefined, id: string): string {
-  const item = confirmationEmailItem(state, id);
+export function confirmationEmailLabel(
+  state: MistState | null | undefined,
+  id: string,
+  visibility?: ConfirmationEmailVisibility,
+): string {
+  const item = confirmationEmailItem(state, id, undefined, visibility);
   return [item.subject, item.from, item.date].filter(Boolean).join(' · ');
 }
 
@@ -78,11 +101,14 @@ export function ConfirmationEmailList({
   ids?: string[];
   onOpenEmail?: (id: string) => void;
 }) {
+  const session = useOptionalMistSession();
+  const canReadEmails = !session || typeof session.hasPermission !== 'function' || session.hasPermission('emails:read');
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   if (!ids?.length) return null;
   return (
     <div className="mist-col" style={{ gap: 6 }} data-confirmation-emails-readonly>
       {ids.map(id => {
-        const item = confirmationEmailItem(state, id);
+        const item = confirmationEmailItem(state, id, undefined, { canReadEmails, canReadCustomers });
         return (
           <div className="mist-row" key={id} style={{ gap: 8, flexWrap: 'wrap' }}>
             <Mail size={14} style={{ color: 'var(--mist-ink-3)', flexShrink: 0 }} />
@@ -113,9 +139,18 @@ export function ConfirmationEmailPicker({
   disabled?: boolean;
   onChange: (ids: string[]) => void;
 }) {
+  const session = useOptionalMistSession();
+  const canReadEmails = !session || typeof session.hasPermission !== 'function' || session.hasPermission('emails:read');
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState('');
-  const candidates = React.useMemo(() => syncedConfirmationEmails(state, customerId), [state, customerId]);
+  React.useEffect(() => {
+    if (!canReadEmails && open) setOpen(false);
+  }, [canReadEmails, open]);
+  const candidates = React.useMemo(
+    () => syncedConfirmationEmails(state, customerId, { canReadEmails, canReadCustomers }),
+    [state, customerId, canReadEmails, canReadCustomers],
+  );
   const needle = query.trim().toLowerCase();
   const filtered = React.useMemo(() => {
     if (!needle) return candidates;
@@ -127,7 +162,7 @@ export function ConfirmationEmailPicker({
   }, [candidates, needle]);
   const selectedSet = new Set(value);
   const toggle = (id: string, checked: boolean) => {
-    if (disabled) return;
+    if (disabled || !canReadEmails) return;
     if (checked) {
       if (selectedSet.has(id) || value.length >= MAX_CONFIRMATION_EMAILS) return;
       onChange([...value, id]);
@@ -138,20 +173,22 @@ export function ConfirmationEmailPicker({
   return (
     <div className="mist-col" style={{ gap: 8 }} data-confirmation-email-picker>
       <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-        <Button
-          size="sm"
-          variant={open ? 'secondary' : 'quiet'}
-          icon={Mail}
-          disabled={disabled}
-          onClick={() => setOpen(previous => !previous)}
-        >
-          {uiText(open ? '收起邮件选择' : '关联已同步确认邮件')}
-        </Button>
+        {canReadEmails && (
+          <Button
+            size="sm"
+            variant={open ? 'secondary' : 'quiet'}
+            icon={Mail}
+            disabled={disabled}
+            onClick={() => setOpen(previous => !previous)}
+          >
+            {uiText(open ? '收起邮件选择' : '关联已同步确认邮件')}
+          </Button>
+        )}
         {value.length > 0 && <span className="mist-note">{ui`已关联 ${value.length} 封确认邮件`}</span>}
         {value.length >= MAX_CONFIRMATION_EMAILS && <span className="mist-note">{ui`已达 ${MAX_CONFIRMATION_EMAILS} 封上限`}</span>}
       </div>
       {value.map(id => {
-        const item = confirmationEmailItem(state, id, customerId);
+        const item = confirmationEmailItem(state, id, customerId, { canReadEmails, canReadCustomers });
         return (
           <div className="mist-row" key={id} data-selected-confirmation-email={id} style={{ gap: 8, flexWrap: 'wrap' }}>
             <Mail size={14} style={{ color: 'var(--mist-ink-3)', flexShrink: 0 }} />
@@ -171,7 +208,7 @@ export function ConfirmationEmailPicker({
           </div>
         );
       })}
-      {open && (
+      {open && canReadEmails && (
         <div
           className="mist-col"
           style={{ gap: 8, padding: 12, borderRadius: 'var(--mist-r-md)', background: 'var(--mist-card-2)' }}

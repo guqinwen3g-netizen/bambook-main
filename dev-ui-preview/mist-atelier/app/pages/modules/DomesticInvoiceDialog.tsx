@@ -227,14 +227,15 @@ export function DomesticInvoiceDialog({
     if (open && finished) unsaved.restore();
   }, [open, busy, unsaved.restore]);
 
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const selectedOrder = orders.find(o => o.id === orderId);
   const customerBlockedReason = React.useMemo(() => {
     if (!selectedOrder?.customerId) return '';
     if ((state.market?.relations || []).some(r => r.customerId === selectedOrder.customerId && r.status === 'archived')) {
       return '客户已停用，请先恢复客户档案';
     }
-    return relationHoldReason(state, { customerId: selectedOrder.customerId }) || '';
-  }, [state, selectedOrder?.customerId]);
+    return relationHoldReason(state, { customerId: selectedOrder.customerId }, !canReadCustomers) || '';
+  }, [state, selectedOrder?.customerId, canReadCustomers]);
   const remainingMinor = selectedOrder ? orderRemainingMinor(state, selectedOrder) : 0;
   const orderShipments = React.useMemo(
     () => (state.fulfillment?.shipments || []).filter(

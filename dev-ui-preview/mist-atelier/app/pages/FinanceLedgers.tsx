@@ -175,12 +175,14 @@ export function FinanceLedgers() {
     }
   }, [state, tab, effectiveSupplierId, invalidDateRange, from, to]);
   const canReadCustomers = session.hasPermission('relations:read' as never);
+  const claimsHidden = !session.hasPermission('aftersales:read' as never) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'claims'));
+  const payablesHidden = Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables'));
   const voucherPreview = React.useMemo<{ lines: ReturnType<typeof monthlyVouchers>; error: string }>(() => {
     if (!state || tab !== 'vouchers') return { lines: [], error: '' };
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return { lines: [], error: '请选择有效月份（YYYY-MM）' };
     try {
       const hidden = uiText('已隐藏');
-      const voucherState = canReadSuppliers && canReadCustomers
+      const voucherState = canReadSuppliers && canReadCustomers && !claimsHidden && !payablesHidden
         ? state
         : (() => {
             const payablePaymentIds = new Set<string>();
@@ -192,21 +194,20 @@ export function FinanceLedgers() {
             for (const mv of state.payables?.prepaymentMoves || []) {
               if (mv.paymentId) payablePaymentIds.add(mv.paymentId);
             }
-            const failClosedPayments = !canReadSuppliers && !state.payables;
-            const failClosedCustomerPayments = !canReadCustomers && !state.platform;
-            const failClosedSupplierReceipts = !canReadSuppliers && !state.platform;
-            const factoryRecoveryReceiptIds = !canReadSuppliers && state.platform?.claims
-              ? new Set(
-                  state.platform.claims.flatMap(claim =>
-                    (claim.coordination?.recoveries || []).flatMap(rec =>
-                      (rec.settlements || []).filter(entry => entry.kind === 'receipt' && entry.receiptId).map(entry => entry.receiptId as string),
-                    ),
-                  ),
-                )
-              : null;
-            const customerRefundIds = !canReadCustomers
-              ? new Set((state.platform?.creditApplications || []).map(a => a.paymentId).filter(Boolean) as string[])
-              : null;
+            const customerLinkedReceiptIds = new Set<string>();
+            for (const a of state.orderFunding?.assignments || []) if (a.state === 'active' && a.receiptId) customerLinkedReceiptIds.add(a.receiptId);
+            for (const a of state.allocations || []) if (a.receiptId) customerLinkedReceiptIds.add(a.receiptId);
+            const factoryRecoveryReceiptIds = new Set(
+              (state.platform?.claims || []).flatMap(claim =>
+                (claim.coordination?.recoveries || []).flatMap(rec =>
+                  (rec.settlements || []).filter(entry => entry.kind === 'receipt' && entry.receiptId).map(entry => entry.receiptId as string),
+                ),
+              ),
+            );
+            const customerRefundIds = new Set(
+              (state.platform?.creditApplications || []).map(a => a.paymentId).filter(Boolean) as string[],
+            );
+            const canShowUnassignedPayee = canReadSuppliers && canReadCustomers && !claimsHidden && !payablesHidden;
             return {
               ...state,
               ...(!canReadCustomers
@@ -216,21 +217,27 @@ export function FinanceLedgers() {
                   }
                 : {}),
               receipts: (state.receipts || []).map(r => {
-                const hidePayer = !canReadCustomers || failClosedSupplierReceipts || Boolean(factoryRecoveryReceiptIds?.has(r.id));
+                const hidePayer = !canReadCustomers
+                  || (factoryRecoveryReceiptIds.has(r.id) && (!canReadSuppliers || claimsHidden))
+                  || (!customerLinkedReceiptIds.has(r.id) && (!canReadSuppliers || claimsHidden || !state.platform));
                 return hidePayer && r.payer ? { ...r, payer: hidden } : r;
               }),
               payments: (state.payments || []).map(p => {
+                if (!p.payee) return p;
                 const revHit = /^冲回 (\S+)/.exec(p.ref || '');
-                const hideSup = !canReadSuppliers && (
-                  failClosedPayments
-                  || payablePaymentIds.has(p.id)
+                const isSupplierLinked = payablePaymentIds.has(p.id)
                   || Boolean(p.reversalOf && payablePaymentIds.has(p.reversalOf))
-                  || Boolean(revHit && supplierPaymentCodes.has(revHit[1]))
-                );
-                const hideCust = failClosedCustomerPayments || Boolean(customerRefundIds && (customerRefundIds.has(p.id) || (p.reversalOf && customerRefundIds.has(p.reversalOf))));
-                return hideSup || hideCust ? { ...p, payee: hidden } : p;
+                  || Boolean(revHit && supplierPaymentCodes.has(revHit[1]));
+                const isCustomerRefund = customerRefundIds.has(p.id)
+                  || Boolean(p.reversalOf && customerRefundIds.has(p.reversalOf));
+                const hidePayee = isSupplierLinked
+                  ? (!canReadSuppliers || payablesHidden || !state.payables)
+                  : isCustomerRefund
+                    ? (!canReadCustomers || claimsHidden || !state.platform)
+                    : !canShowUnassignedPayee;
+                return hidePayee ? { ...p, payee: hidden } : p;
               }),
-              ...(!canReadSuppliers && state.payables
+              ...((!canReadSuppliers || payablesHidden) && state.payables
                 ? {
                     payables: {
                       ...state.payables,
@@ -242,7 +249,7 @@ export function FinanceLedgers() {
                     },
                   }
                 : {}),
-              ...(!canReadSuppliers && state.platform?.claims
+              ...((!canReadSuppliers || claimsHidden) && state.platform?.claims
                 ? {
                     platform: {
                       ...state.platform,
@@ -264,7 +271,7 @@ export function FinanceLedgers() {
     } catch (err) {
       return { lines: [], error: err instanceof Error ? err.message : '凭证数据暂不可导出，请检查当月单据' };
     }
-  }, [state, tab, month, canReadSuppliers, canReadCustomers]);
+  }, [state, tab, month, canReadSuppliers, canReadCustomers, claimsHidden, payablesHidden]);
   if (!session.hasPermission('vouchers:read' as never)) {
     return <Card><CardHeader title={uiText('应付与账务')} /><EmptyState compact title={uiText('当前账号无权查看应付与账务')} /></Card>;
   }

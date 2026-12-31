@@ -546,6 +546,7 @@ describe('Wave AI1 FE guards: unsaved deadlocks, calendar dates, revocation, vie
   });
 
   it('AI1-10: CustomerMailPanel and OpportunityBoard tolerate malformed fields and use exact decimal sums', async () => {
+    env.permissions.add('emails:read');
     const state = env.state!;
     const customer = { id: 'cust-m', code: 'CM', name: 'Harbor Co', currency: 'USD' } as any;
     state.customers.push(customer);

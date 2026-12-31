@@ -375,7 +375,13 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
 /** Correspondence with this supplier: messages linked to it or exchanged with its contacts, and a mailbox draft addressed to them. */
 function SupplierMail({ s, state }: { s: MarketSupplier; state: MistState }) {
   const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace(), locale = useInterfaceLanguage();
-  const canOpenEmails = session.canAccessView?.(View.Emails) !== false;
+  const canReadEmails = typeof session?.hasPermission !== 'function' || session.hasPermission('emails:read');
+  const canOpenEmails = canReadEmails && session.canAccessView?.(View.Emails) !== false;
+  if (!canReadEmails) {
+    return <DetailBlock title={uiText('邮件')}>
+      <span className="mist-muted">{uiText('当前账号无权查看往来邮件。')}</span>
+    </DetailBlock>;
+  }
   const emails = new Set(s.contacts.filter(c => c.email).map(c => c.email.toLowerCase()));
   const rows = (state.email?.messages || []).filter(m => m.folder !== 'trash' && (m.links.some(l => l.kind === 'supplier' && l.id === s.id) || emails.has(m.from.address.toLowerCase()) || m.to.some(t => emails.has(t.address.toLowerCase())))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20);
   const primary = s.contacts.find(c => c.primary && c.email) || s.contacts.find(c => c.email);

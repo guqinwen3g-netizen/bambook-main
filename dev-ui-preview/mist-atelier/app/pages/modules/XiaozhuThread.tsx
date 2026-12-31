@@ -211,9 +211,11 @@ function ProposalCard({ proposal, state, onOpen, onDecide, onRecover, blocked }:
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const canReadProcurementPrice = !session || typeof session.hasPermission !== 'function' || session.hasPermission('procurement:write') || session.hasPermission('reports:admin');
-  const fullVisibility = canReadCustomers && canReadSuppliers && canReadProcurementPrice;
+  const canReadEmails = !session || typeof session.hasPermission !== 'function' || session.hasPermission('emails:read');
+  const canReadCost = !session || typeof session.hasPermission !== 'function' || session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin');
+  const fullVisibility = canReadCustomers && canReadSuppliers && canReadProcurementPrice && canReadEmails && canReadCost;
   const risk = agentProposalRisk(proposal, state);
-  const mail = mailProposalDetails(proposal, state, { canReadCustomers, canReadSuppliers });
+  const mail = mailProposalDetails(proposal, state, { canReadCustomers, canReadSuppliers, canReadEmails });
   const unavailable = !!proposal.taskBlocked || !!proposal.unavailable || !!mail?.reason;
   const quick = !!onDecide && risk === 'low' && !unavailable && !commandRequiresSignature(proposal.command);
   const [busy, setBusy] = React.useState(false);
@@ -246,7 +248,7 @@ function ProposalCard({ proposal, state, onOpen, onDecide, onRecover, blocked }:
   const summaryLines = fullVisibility
     ? proposal.summary.slice(0, 5)
     : (() => {
-        const display = formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice });
+        const display = formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice, canReadEmails, canReadCost });
         return [display.title, ...display.subtitleLines].filter(Boolean).slice(0, 5);
       })();
   return <div className="mist-xz-card" data-ai-guide="agent-proposal.thread-card" data-ai-guide-label={uiText('需要你确认')}><div className="mist-xz-card-h"><Icon icon={ShieldCheck} size="sm" /><b>{uiText('需要你确认')}</b><Pill tone={RISK_TONE[risk]}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></div>

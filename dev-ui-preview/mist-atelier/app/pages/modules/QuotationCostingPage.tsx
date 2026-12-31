@@ -323,6 +323,7 @@ export function QuotationCostingPage() {
     session.hasPermission("quotations:approve") ||
     session.hasPermission("sensitive:cost");
   const supplierHidden = !session.hasPermission("suppliers:read");
+  const canReadCustomers = session.hasPermission("relations:read");
   const initial = (): QuoteCostInput => ({
     mode: supplierHidden ? "breakdown" : "supplier",
     allocationQuantity: line?.qty || "",
@@ -1480,14 +1481,38 @@ export function QuotationCostingPage() {
                   : r.historyEvidence
                     ? costHidden || profitHidden
                       ? uiText("已隐藏")
-                      : JSON.stringify(r.historyEvidence)
+                      : JSON.stringify(
+                          !canReadCustomers && r.historyEvidence.source?.customerNameAtCapture
+                            ? {
+                                ...r.historyEvidence,
+                                source: {
+                                  ...r.historyEvidence.source,
+                                  customerNameAtCapture: uiText("已隐藏"),
+                                },
+                              }
+                            : r.historyEvidence,
+                        )
                     : "未选历史依据",
                 costHidden
                   ? uiText("已隐藏")
                   : r.result.allocation
                     ? JSON.stringify(r.result.allocation)
                     : "没有整笔分摊",
-                costHidden ? uiText("已隐藏") : JSON.stringify(r.result.components),
+                costHidden
+                  ? uiText("已隐藏")
+                  : JSON.stringify(
+                      supplierHidden
+                        ? r.result.components.map((c) => {
+                            const rec = c as unknown as Record<string, unknown>;
+                            if (!('supplierName' in rec) && !('supplierId' in rec) && !('supplier' in rec)) return c;
+                            const next = { ...rec };
+                            if (next.supplierName) next.supplierName = uiText("已隐藏");
+                            if (next.supplier) next.supplier = uiText("已隐藏");
+                            if (next.supplierId) next.supplierId = uiText("已隐藏");
+                            return next;
+                          })
+                        : r.result.components,
+                    ),
               ]),
             )
           }

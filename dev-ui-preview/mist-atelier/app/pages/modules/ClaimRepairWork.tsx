@@ -51,6 +51,7 @@ export function ClaimRepairWork({goods,state,receivedEventId,busy,canInspect,ope
  const workspaceCtx=useOptionalMistWorkspace();
  const sessionCtx=useOptionalMistSession();
  const canReadSuppliers=!sessionCtx||sessionCtx.hasPermission('suppliers:read');
+ const canReadCustomers=!sessionCtx||sessionCtx.hasPermission('relations:read');
  const maskSupplier=(name?:string)=>canReadSuppliers?(name||'—'):uiText('已隐藏');
  const maxRev=(a?:number,b?:number)=>{const g=validRevision(a),p=validRevision(b);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);};
  const workspaceId=workspaceCtx?.workspace?.id??'';
@@ -99,6 +100,6 @@ export function ClaimRepairWork({goods,state,receivedEventId,busy,canInspect,ope
   <div className="mist-row"><strong>{ui`维修 ${roundOf(goods.repairs??[],job)}`}</strong><Mono>{job.batchNumber}</Mono><span>{job.quantity} {uiUnit(job.unit)}</span><Pill tone={job.handback?'ok':job.qc?.result==='fail'?'bad':job.qc?.result==='pass'?'ok':'warn'}>{uiText(job.handback?'已交还':job.qc?.result==='pass'?'复检合格':job.qc?.result==='fail'?'复检不合格':'待复检')}</Pill>{current&&!job.qc&&!terminal&&canInspect?.(job.domain)&&openEditor&&command&&<Button size="sm" disabled={busy} onClick={()=>inspect(job)}>{uiText('登记复检')}</Button>}</div>
   <RecordDisclosure title={uiText('维修记录')}><Facts items={[{label:'维修工厂',value:maskSupplier(job.supplierName)},{label:'维修人员',value:job.technician},{label:'维修地点',value:job.place},{label:'维修日期',value:job.completedAt},{label:'维修记录',value:job.basis},{label:'登记人',value:job.actor}]} /><RecordFiles ids={job.fileIds}/></RecordDisclosure>
   {job.qc&&<RecordDisclosure title={uiText('复检记录')}><Facts items={[{label:'复检日期',value:job.qc.checkedAt},{label:'复检记录',value:job.qc.basis},{label:'复检人',value:job.qc.actor}]} /><RecordFiles ids={job.qc.fileIds}/></RecordDisclosure>}
-  {job.handback&&<RecordDisclosure title={uiText('交接记录')}><Facts items={[{label:'交还日期',value:job.handback.date},{label:'客户接收人',value:job.handback.recipient},{label:'交接凭据',value:job.handback.reference},{label:'交接记录',value:job.handback.basis},{label:'经办人',value:job.handback.actor}]} /><RecordFiles ids={job.handback.fileIds}/></RecordDisclosure>}
+  {job.handback&&<RecordDisclosure title={uiText('交接记录')}><Facts items={[{label:'交还日期',value:job.handback.date},{label:'客户接收人',value:canReadCustomers?job.handback.recipient:(job.handback.recipient?uiText('已隐藏'):'')},{label:'交接凭据',value:job.handback.reference},{label:'交接记录',value:job.handback.basis},{label:'经办人',value:job.handback.actor}]} /><RecordFiles ids={job.handback.fileIds}/></RecordDisclosure>}
  </div>;})}</div>;
 }

@@ -77,7 +77,7 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
     const actorId = typeof rawActorId === 'string' ? rawActorId.trim() : '';
     const {moqApprovalFingerprint}=await import('../orderChanges/quantityPlanMoqGate');
     const fingerprint=moqApprovalFingerprint(payload);
-    if (!actorId || !approval.decidedAt || payload.contentFingerprint !== fingerprint) continue;
+    if (!actorId || actorId === SYSTEM_AUDIT_ACTOR || !approval.decidedAt || payload.contentFingerprint !== fingerprint) continue;
     if(payload.plannedQuantityChange){
       const ref=payload.plannedQuantityChange;const cr=await db.orderChangeRequest.findUnique({where:{id:ref.changeRequestId}});
       if(!cr||cr.deletedAt||cr.orderId!==targetId||cr.requesterId!==approval.requesterId||cr.afterDelta?.lineQuantityPlanHash!==ref.lineQuantityPlanHash)continue;
@@ -85,8 +85,8 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
       try{const {assertOriginalQuantityDecision,assertPlannedMoqRequestFact}=await import('../orderChanges/quantityPlanMoqGate');await assertOriginalQuantityDecision(db,originalDecision);await assertPlannedMoqRequestFact(db,approval,cr);}catch(e:any){if(e?.code==='CONFLICT')continue;throw e;}
       if(options?.plannedReference){if(cr.status!=='Approved'||canonicalClaimJson(ref)!==canonicalClaimJson(options.plannedReference))continue;}else if(cr.status!=='Applied')continue;
     }
-    const audits = await db.auditLog.findMany({ where: { targetType: 'ApprovalRequest', targetId: approval.id } });
-    const decisions = audits.filter((audit: any) => { const fact = audit.detail?.approvalDecisionFact; const auditActor = typeof audit.actorId === 'string' ? audit.actorId.trim() : ''; const claimActor = typeof audit.detail?.unknownActorClaim === 'string' ? audit.detail.unknownActorClaim.trim() : ''; const factActor = typeof fact?.decisionActorId === 'string' ? fact.decisionActorId.trim() : ''; const actorMatches = auditActor === actorId || (auditActor === SYSTEM_AUDIT_ACTOR && claimActor === actorId); return actorMatches && fact?.schemaVersion === 1 && factActor === actorId && fact.status === 'approved' && fact.actionType === approval.actionType && fact.targetType === targetType && fact.targetId === targetId && fact.decidedAt === approval.decidedAt.toISOString() && fact.contentFingerprint === fingerprint; });
+    const audits = await db.auditLog.findMany({ where: { targetType: 'ApprovalRequest', targetId: approval.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+    const decisions = audits.filter((audit: any) => { const fact = audit.detail?.approvalDecisionFact; const auditActor = typeof audit.actorId === 'string' ? audit.actorId.trim() : ''; const claimActor = typeof audit.detail?.unknownActorClaim === 'string' ? audit.detail.unknownActorClaim.trim() : ''; const factActor = typeof fact?.decisionActorId === 'string' ? fact.decisionActorId.trim() : ''; const actorMatches = actorId !== SYSTEM_AUDIT_ACTOR && (auditActor === actorId || (auditActor === SYSTEM_AUDIT_ACTOR && claimActor === actorId)); return actorMatches && fact?.schemaVersion === 1 && factActor === actorId && fact.status === 'approved' && fact.actionType === approval.actionType && fact.targetType === targetType && fact.targetId === targetId && fact.decidedAt === approval.decidedAt.toISOString() && fact.contentFingerprint === fingerprint; });
     if (decisions.length !== 1) continue;
     if (approval.bossFinalBypassBy) {
       const { legacyAgentRoleForId } = await import('../auth/permissionService');
@@ -181,7 +181,8 @@ export async function assertCurrentMoqApproval(tx: any, approval: any): Promise<
   const rawApprovalCompanyId = (approval as any)?.companyId;
   const rawDocCompanyId = (document as any)?.companyId;
   if (
-    (typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim())
+    rawCtxCompanyId === null
+    || (typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim())
     || (typeof rawApprovalCompanyId === 'string' && !rawApprovalCompanyId.trim())
     || (typeof rawDocCompanyId === 'string' && !rawDocCompanyId.trim())
   ) {
