@@ -228,11 +228,42 @@ export async function assertFabricSealEligible(db: any, seal: any) {
     if (sealIndex >= 0) {
       const event = events[sealIndex];
       const expectedActor = typeof event.actorId === 'string' && event.actorId.trim() ? event.actorId.trim() : '';
-      const baseWhere = { id: event.auditId, action: 'seal_sample_confirm', targetType: 'SealSample', targetId: seal.id };
-      let audit = expectedActor ? await db.auditLog.findFirst({ where: { ...baseWhere, actorId: expectedActor } }) : null;
-      if (!audit && expectedActor) {
-        const sysAudit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR } });
-        if (sysAudit?.detail?.unknownActorClaim === expectedActor) audit = sysAudit;
+      const auditId = typeof event.auditId === 'string' && event.auditId.trim() ? event.auditId.trim() : '';
+      const baseWhere = { id: auditId, action: 'seal_sample_confirm', targetType: 'SealSample', targetId: seal.id };
+      const isValidSealAudit = (row: any, mode: 'direct' | 'system'): boolean => {
+        if (!row || !expectedActor) return false;
+        const rowActor = typeof row.actorId === 'string' ? row.actorId.trim() : '';
+        if (mode === 'direct') {
+          if (expectedActor === SYSTEM_AUDIT_ACTOR) return false;
+          return row.actorId === undefined || rowActor === expectedActor;
+        }
+        const claim = typeof row.detail?.unknownActorClaim === 'string' ? row.detail.unknownActorClaim.trim() : '';
+        return (row.actorId === undefined || rowActor === SYSTEM_AUDIT_ACTOR) && claim === expectedActor;
+      };
+      let audit: any = null;
+      if (expectedActor && auditId) {
+        if (typeof db.auditLog?.findMany === 'function') {
+          const rows = await db.auditLog.findMany({
+            where: { ...baseWhere, actorId: { in: expectedActor === SYSTEM_AUDIT_ACTOR ? [SYSTEM_AUDIT_ACTOR] : [expectedActor, SYSTEM_AUDIT_ACTOR] } },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: 50,
+          });
+          for (const row of Array.isArray(rows) ? rows : []) {
+            if (isValidSealAudit(row, 'direct') || isValidSealAudit(row, 'system')) {
+              audit = row;
+              break;
+            }
+          }
+        } else {
+          if (expectedActor !== SYSTEM_AUDIT_ACTOR) {
+            const directAudit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: expectedActor } });
+            if (isValidSealAudit(directAudit, 'direct')) audit = directAudit;
+          }
+          if (!audit) {
+            const sysAudit = await db.auditLog.findFirst({ where: { ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR } });
+            if (isValidSealAudit(sysAudit, 'system')) audit = sysAudit;
+          }
+        }
       }
       const fact = audit?.detail?.after?.batchFacts?.find((row: any) => row.batchId === batch.id);
       if (!fact || !sameFact(fact.snapshot, event.before)) rejected('DEVELOPMENT_SOURCE_CHANGED', '封样的轮次审计依据缺失，请核对原封样记录');

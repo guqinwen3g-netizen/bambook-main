@@ -889,7 +889,7 @@ describe('Wave BP1: self-upload revision locks across seals, claim replacement, 
     mocks.state!.crm.opportunities = [];
     mocks.state!.market.quotations = [];
     mocks.workspace.access.manageableCustomerIds = ['cus-own'];
-    mocks.perms = new Set(['risk:read', 'risk:write', 'relations:write', 'suppliers:read', 'products:write']);
+    mocks.perms = new Set(['risk:read', 'risk:write', 'relations:read', 'relations:write', 'suppliers:read', 'products:write']);
 
     await renderUi(() => <RisksPage />);
     expect(document.body.textContent).not.toContain('全局未认证染厂');

@@ -395,6 +395,10 @@ case'platform.bom.save':{const v=command.payload;if(!Array.isArray(v.lines))fail
  if(product&&productChanged&&product.status==='archived')fail('来源产品档案已归档，不能关联参考成本','PRECONDITION');
  const currency=text(v.currency,'币种').toUpperCase();if(!/^[A-Z]{3}$/.test(currency))fail('币种须为三位字母');if(order&&currency!==order.currency&&currency!=='CNY')fail('成本币种须为订单币种或CNY，不自动假定换算汇率');
  const versionChanged=!old||(old.versionId||'')!==(version?.id||'');
+ if(version&&versionChanged){
+  const dev=root.devs.find(d=>d.id===version.devId);
+  if(dev&&(dev as {closure?:{kind?:string}}).closure?.kind==='cancelled')fail('来源开发案已取消，不能关联参考成本','PRECONDITION');
+ }
  const unit=v.unit!==undefined?text(v.unit,'成品计价单位',true,20):line?.unit||product?.unit||(!orderChanged&&!productChanged&&!versionChanged?old?.unit:undefined);
  const total=calculatePlatformBom(v.lines,v.labor,v.overhead);
  const row:PlatformBom={id:old?.id??c.id(),code:old?old.code:'BOM-'+platformBusinessDate(c.now).slice(0,4)+'-'+c.id(),orderId:order?.id||'',...(line?{lineId:line.id}:{}),...(product?{productId:product.id}:{}),...(version?{devId:version.devId,versionId:version.id}:{}),...(unit?{unit}:{}),description:text(v.description,'BOM说明'),currency,lines:v.lines.map(l=>({description:l.description.trim(),quantity:l.quantity,unit:l.unit.trim(),wastagePercent:l.wastagePercent,unitCost:l.unitCost})),labor:v.labor,overhead:v.overhead,total,state:'Draft',createdAt:old?.createdAt??c.now};

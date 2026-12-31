@@ -35,6 +35,12 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
   return (req: Request, res: Response, next: NextFunction) => {
     // 把会话所属公司写进请求上下文：后续任何权限重载都只按这家公司计算。
     // 平台人员进入公司后台时一并保留所进入的公司（platformCompany），不能被模块守卫覆盖掉。
+    const normCompany = (v: string | null | undefined): string | null | undefined => {
+      if (v === undefined) return undefined;
+      if (v === null) return null;
+      const trimmed = typeof v === 'string' ? v.trim() : '';
+      return trimmed || null;
+    };
     const proceed = (
       companyId: string | null | undefined,
       platformCompany?: { companyId: string; companyName: string; startedAt: string },
@@ -42,13 +48,23 @@ export function createModuleAuthGuard(opts: ModuleAuthGuardOptions) {
       forceScoped = opts.requireAuth !== false,
       platformActorId?: string,
     ) => {
+      const normalizedCompanyId = normCompany(companyId);
+      const normalizedPlatformCompanyId = normCompany(platformCompany?.companyId);
+      const normalizedPlatform = platformCompany && normalizedPlatformCompanyId
+        ? { ...platformCompany, companyId: normalizedPlatformCompanyId }
+        : undefined;
+      const platformInvalid = platformCompany !== undefined && !normalizedPlatformCompanyId;
       const resolved = platformOnly
         ? null
-        : companyId !== undefined
-          ? (companyId === '' ? null : companyId)
-          : (platformCompany?.companyId ?? (forceScoped || currentCompanyId() !== undefined ? null : undefined));
+        : normalizedCompanyId !== undefined
+          ? normalizedCompanyId
+          : platformInvalid
+            ? null
+            : (normalizedPlatformCompanyId ?? (forceScoped || currentCompanyId() !== undefined ? null : undefined));
       if (resolved === undefined) return next();
-      return runWithCompanyContext(resolved, () => next(), platformOnly ? undefined : platformCompany, platformOnly ? undefined : platformActorId);
+      const effectivePlatform = !platformOnly && resolved && normalizedPlatform?.companyId === resolved ? normalizedPlatform : undefined;
+      const effectivePlatformActorId = effectivePlatform ? platformActorId : undefined;
+      return runWithCompanyContext(resolved, () => next(), effectivePlatform, effectivePlatformActorId);
     };
     if (!opts.requireAuth) {
       // Even in dev mode, a real JWT principal always wins over a synthesized dev actor

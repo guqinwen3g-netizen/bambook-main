@@ -461,7 +461,8 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       const idFilters: Array<{ id: { in: string[] } }> = [];
       if (filter.teamId) {
         // DR-042 §8.2 组筛选器：只看某个组的共享数据（与 scope / bizScope 求交）
-        const companyId = currentCompanyId();
+        const rawCompanyId = currentCompanyId();
+        const companyId = typeof rawCompanyId === 'string' ? rawCompanyId.trim() : rawCompanyId;
         if (companyId === null || companyId === '') {
           return { ok: true, data: { items: [], total: 0, limit, offset, hasMore: false } };
         }
@@ -773,7 +774,8 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       const writeSensitivityAudit = async (dbClient: any) => {
         if (!sensitivityChange || typeof dbClient?.auditLog?.create !== 'function') return;
         const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(dbClient, actor.userId);
-        const auditCompanyId = currentCompanyId();
+        const rawAuditCompanyId = currentCompanyId();
+        const auditCompanyId = typeof rawAuditCompanyId === 'string' ? rawAuditCompanyId.trim() : rawAuditCompanyId;
         await dbClient.auditLog.create({
           data: {
             id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,

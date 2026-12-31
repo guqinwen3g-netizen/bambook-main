@@ -14,6 +14,7 @@ import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import { canOpenMistView } from '../../routeAccess';
 import { isBatchConfirmableDraftProposal, mailProposalDetails } from '../AgentProposalDialog';
+import { formatProposalDisplay } from '../../runtime/agentProposalDisplay';
 import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { useTypewriterText } from '../../runtime/useTypewriterText';
 import { useImeEnterGuard } from './useImeEnterGuard';
@@ -206,23 +207,50 @@ function ProposalCard({ proposal, state, onOpen, onDecide, onRecover, blocked }:
   proposal: AgentProposal; state?: MistState | null; onOpen: (id: string) => void; onDecide?: (id: string, confirm: boolean) => Promise<void>;
   onRecover?: (id:string)=>Promise<void>; blocked?: boolean;
 }) {
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const canReadProcurementPrice = !session || typeof session.hasPermission !== 'function' || session.hasPermission('procurement:write') || session.hasPermission('reports:admin');
+  const fullVisibility = canReadCustomers && canReadSuppliers && canReadProcurementPrice;
   const risk = agentProposalRisk(proposal, state);
-  const mail = mailProposalDetails(proposal, state);
+  const mail = mailProposalDetails(proposal, state, { canReadCustomers, canReadSuppliers });
   const unavailable = !!proposal.taskBlocked || !!proposal.unavailable || !!mail?.reason;
   const quick = !!onDecide && risk === 'low' && !unavailable && !commandRequiresSignature(proposal.command);
   const [busy, setBusy] = React.useState(false);
+  const busyRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const decide = async (confirm:boolean) => {
-    if (!onDecide || blocked || busy) return;
+    if (!onDecide || blocked || busy || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
-    try { await onDecide(proposal.id,confirm); } finally { setBusy(false); }
+    try { await onDecide(proposal.id,confirm); } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
   const recover=async()=>{
-    if(!onRecover||busy)return;
+    if(!onRecover||busy||busyRef.current)return;
+    busyRef.current = true;
     setBusy(true);
-    try { await onRecover(proposal.id); } finally { setBusy(false); }
+    try { await onRecover(proposal.id); } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setBusy(false);
+    }
   };
+  const summaryLines = fullVisibility
+    ? proposal.summary.slice(0, 5)
+    : (() => {
+        const display = formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice });
+        return [display.title, ...display.subtitleLines].filter(Boolean).slice(0, 5);
+      })();
   return <div className="mist-xz-card" data-ai-guide="agent-proposal.thread-card" data-ai-guide-label={uiText('需要你确认')}><div className="mist-xz-card-h"><Icon icon={ShieldCheck} size="sm" /><b>{uiText('需要你确认')}</b><Pill tone={RISK_TONE[risk]}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></div>
-    <ul>{proposal.summary.slice(0, 5).map((line, i) => <li key={i}>{line}</li>)}</ul>
+    <ul>{summaryLines.map((line, i) => <li key={i}>{line}</li>)}</ul>
     {unavailable&&<p role="status">{uiText(proposal.taskBlocked||mail?.reason||'提议暂不可执行')}</p>}
     {onRecover?<div className="mist-row">
       <Pill tone="warn">{uiText('结果待核对')}</Pill>

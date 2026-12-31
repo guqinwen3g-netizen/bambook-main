@@ -59,26 +59,36 @@ export async function readOrderMainRejection(tx: any, approval: any) {
   const expectedReviewer = typeof approval.reviewerId === 'string' && approval.reviewerId.trim() ? approval.reviewerId.trim() : '';
   if (!expectedReviewer) return { rejectionReason: null, requestedChanges: null };
   const baseWhere = { targetType: 'ApprovalRequest', targetId: approval.id, action: 'reject_order_main_approval' };
+  const orderBy = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
   let audit: any = null;
   if (typeof tx.auditLog?.findMany === 'function') {
     const rows = await tx.auditLog.findMany({
-      where: { ...baseWhere, actorId: { in: [expectedReviewer, SYSTEM_AUDIT_ACTOR] } },
+      where: { ...baseWhere, actorId: { in: expectedReviewer === SYSTEM_AUDIT_ACTOR ? [SYSTEM_AUDIT_ACTOR] : [expectedReviewer, SYSTEM_AUDIT_ACTOR] } },
+      orderBy,
+      take: 50,
     });
     for (const row of Array.isArray(rows) ? rows : []) {
+      const rowActor = typeof row?.actorId === 'string' ? row.actorId.trim() : '';
       const claimActor = typeof row?.detail?.unknownActorClaim === 'string' ? row.detail.unknownActorClaim.trim() : '';
-      const matched = row?.actorId === expectedReviewer
-        || (row?.actorId === SYSTEM_AUDIT_ACTOR && claimActor === expectedReviewer);
+      const matched = (expectedReviewer !== SYSTEM_AUDIT_ACTOR && rowActor === expectedReviewer)
+        || (rowActor === SYSTEM_AUDIT_ACTOR && claimActor === expectedReviewer);
       if (matched) audit = pickNewerAuditRow(audit, row);
     }
   } else {
-    const orderBy = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
-    const directAudit = await tx.auditLog.findFirst({ where: { ...baseWhere, actorId: expectedReviewer }, orderBy });
+    const directAuditRaw = expectedReviewer !== SYSTEM_AUDIT_ACTOR
+      ? await tx.auditLog.findFirst({ where: { ...baseWhere, actorId: expectedReviewer }, orderBy })
+      : null;
+    const directActor = directAuditRaw?.actorId === undefined
+      ? expectedReviewer
+      : (typeof directAuditRaw.actorId === 'string' ? directAuditRaw.actorId.trim() : '');
+    const directAudit = directAuditRaw && expectedReviewer !== SYSTEM_AUDIT_ACTOR && directActor === expectedReviewer ? directAuditRaw : null;
     const sysAuditRaw = await tx.auditLog.findFirst({
       where: { ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR, detail: { path: ['unknownActorClaim'], equals: expectedReviewer } },
       orderBy,
     });
     const sysClaim = typeof sysAuditRaw?.detail?.unknownActorClaim === 'string' ? sysAuditRaw.detail.unknownActorClaim.trim() : '';
-    const sysAudit = sysClaim === expectedReviewer ? sysAuditRaw : null;
+    const sysActorOk = sysAuditRaw && (sysAuditRaw.actorId === undefined || (typeof sysAuditRaw.actorId === 'string' && sysAuditRaw.actorId.trim() === SYSTEM_AUDIT_ACTOR));
+    const sysAudit = sysActorOk && sysClaim === expectedReviewer ? sysAuditRaw : null;
     audit = pickNewerAuditRow(directAudit, sysAudit);
   }
   const values = audit?.detail?.after;
@@ -90,25 +100,27 @@ export async function readOrderMainWithdrawal(tx: any, approval: any) {
   const unknown = { withdrawnBy: null, withdrawnAt: null, withdrawalReason: null };
   if (approval.status !== 'cancelled') return unknown;
   const baseWhere = { targetType: 'ApprovalRequest', targetId: approval.id, action: 'withdraw_order_main_approval' };
+  const orderBy = [{ createdAt: 'desc' as const }, { id: 'desc' as const }];
   const extractValid = (row: any) => {
     const after = row?.detail?.after;
-    const rawEffective = row?.actorId === SYSTEM_AUDIT_ACTOR
+    const trimmedRowActor = typeof row?.actorId === 'string' ? row.actorId.trim() : '';
+    const rawEffective = trimmedRowActor === SYSTEM_AUDIT_ACTOR
       ? (typeof row?.detail?.unknownActorClaim === 'string' ? row.detail.unknownActorClaim.trim() : '')
-      : (typeof row?.actorId === 'string' ? row.actorId.trim() : '');
+      : trimmedRowActor;
     if (!after || !rawEffective || after.withdrawnBy !== rawEffective || after.commandAck?.approvalId !== approval.id
       || after.commandAck?.actorId !== rawEffective || after.commandAck?.status !== 'cancelled') return null;
     return { row, effectiveActorId: rawEffective, after };
   };
   let best: { row: any; effectiveActorId: string; after: any } | null = null;
   if (typeof tx.auditLog?.findMany === 'function') {
-    const rows = await tx.auditLog.findMany({ where: baseWhere });
+    const rows = await tx.auditLog.findMany({ where: baseWhere, orderBy, take: 50 });
     for (const row of Array.isArray(rows) ? rows : []) {
       const candidate = extractValid(row);
       if (!candidate) continue;
       if (!best || pickNewerAuditRow(best.row, candidate.row) === candidate.row) best = candidate;
     }
   } else {
-    const audit = await tx.auditLog.findFirst({ where: baseWhere, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+    const audit = await tx.auditLog.findFirst({ where: baseWhere, orderBy });
     best = extractValid(audit);
   }
   if (!best) return unknown;

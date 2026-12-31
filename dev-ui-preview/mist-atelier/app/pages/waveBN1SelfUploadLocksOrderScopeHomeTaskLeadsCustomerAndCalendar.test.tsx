@@ -518,7 +518,7 @@ describe('Wave BN1: self-upload revision locks, order scope/owner/source guards,
 
   it('BN1-06: OrderCreatePage, OrderSourceDialog, and orderExcelImport enforce orders:admin owner lock and manageableCustomerIds filter', async () => {
     const [custOwn, custOther] = mocks.state!.customers;
-    mocks.perms = new Set<string>(['orders:write', 'orders:read', 'quotations:read', 'quotations:convert']);
+    mocks.perms = new Set<string>(['orders:write', 'orders:read', 'quotations:read', 'quotations:convert', 'relations:read']);
     mocks.workspace.access.manageableCustomerIds = [custOwn.id];
     mocks.route = { view: 'orders/new' };
 

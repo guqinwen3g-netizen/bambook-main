@@ -2231,6 +2231,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'contact.save': {
       find(state.customers,p.customerId,'客户');if((state.market?.relations||[]).some(r=>r.customerId===p.customerId&&r.status==='archived'))throw new MistCommandError('PRECONDITION','已归档关系档案不能维护联系人');const id=p.id||context.id();if(p.id){const old=find(state.contacts,id,'联系人');if(old.customerId!==p.customerId)throw new MistCommandError('VALIDATION','联系人不能改到其他客户');}
       else if(state.contacts.length>=20000)throw new MistCommandError('LIMIT_EXCEEDED','客户联系人数量已达上限（最多 20000 条），请联系管理员归档后再建');
+      for(const rel of state.market?.relations||[]){
+        if(rel.customerId===p.customerId&&!(rel.contacts||[]).some(x=>x.id===id)&&(rel.contacts?.length??0)>=200)throw new MistCommandError('LIMIT_EXCEEDED','单个往来关系的联系人数量已达上限（最多 200 条），请先清理后再建');
+      }
       const email=text(p.email,'邮箱',false,254);if(email&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email))throw new MistCommandError('VALIDATION','邮箱格式无效');
       const row:MistContact={id,customerId:p.customerId,name:text(p.name,'姓名',true,120),role:text(p.role,'职务',false,240),email,phone:text(p.phone,'电话',false,80),tone:'accent'};
       state.contacts=state.contacts.filter(c=>c.id!==id);state.contacts.push(row);

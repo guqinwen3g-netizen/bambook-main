@@ -33,10 +33,11 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
       const fn = model[operation];
       if (typeof fn !== 'function') return fn;
       return async (args: any = {}) => {
-        const companyId = currentCompanyId();
+        const rawCompanyId = currentCompanyId();
+        const companyId = typeof rawCompanyId === 'string' ? rawCompanyId.trim() : rawCompanyId;
         if (!companyId) {
-          if (companyId === undefined) return fn.call(model, args);
-          // Explicitly unscoped sessions (companyId === null or empty) fail closed unless allowlisted.
+          if (rawCompanyId === undefined) return fn.call(model, args);
+          // Explicitly unscoped or blank/whitespace sessions fail closed unless allowlisted.
           if (ORG_MODELS.has(String(key))) {
             throw new CompanyAccessError('TENANT_ROUTE_UNAVAILABLE', '当前会话未绑定公司，无法访问组织数据。');
           }

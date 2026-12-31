@@ -102,12 +102,19 @@ const LEGACY_TO_ROLE_ID: Record<string, string[]> = {
 /** scope 判定：强制收敛 permissionCeiling 与公司上下文；已加载权限集不再回退 legacy 角色字符串。 */
 export function moqActorHasScope(actor: MoqActor, scope: typeof MOQ_CONFIG_WRITE_SCOPE | string): boolean {
   if (!actor) return false;
+  if ((actor as { platformOnly?: boolean }).platformOnly === true) return false;
   if (actor.permissionCeiling && !actor.permissionCeiling.includes('*') && !actor.permissionCeiling.includes(scope)) {
     return false;
   }
-  const reqCompany = currentCompanyId();
-  if (reqCompany && actor.companyId !== reqCompany) return false;
-  const effectiveCompany = actor.companyId ?? reqCompany ?? null;
+  const rawReqCompany = currentCompanyId();
+  if (rawReqCompany === null || (typeof rawReqCompany === 'string' && !rawReqCompany.trim())) {
+    return false;
+  }
+  const reqCompany = typeof rawReqCompany === 'string' ? rawReqCompany.trim() : undefined;
+  if (typeof actor.companyId === 'string' && !actor.companyId.trim()) return false;
+  const actorCompany = typeof actor.companyId === 'string' ? actor.companyId.trim() : (actor.companyId ?? undefined);
+  if (reqCompany && actorCompany !== reqCompany) return false;
+  const effectiveCompany = actorCompany ?? reqCompany ?? null;
   if (actor.authorizationLoaded === true || (actor.permissions?.length ?? 0) > 0) {
     return actor.permissions?.includes(scope) ?? false;
   }

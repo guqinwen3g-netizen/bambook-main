@@ -11,10 +11,11 @@ import type { TokenPayload } from '../auth/service';
 import { extractSingleJsonObject } from '../shared/jsonExtract';
 import { mistBusinessDate, shiftCalendarDay } from '../shared/mistBusinessClock';
 import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
-import type { MistState, MistWorkspaceEnvelope } from '../shared/mistWorkspace';
+import { mistCommandPermission, type MistState, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import type { MistDataScope } from '../shared/mistDataScope';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
 import { canReadTarget, collectPureSupplierRelationIds, isPureSupplierRisk } from './access';
+import { readableCommand } from './agentAuditRead';
 import { getMistAssistantStatus, resolveAssistantRoleFromActor, type MistAssistantDependencies, type MistAssistantRole } from './assistant';
 import { redactCredentials } from './redactCredentials';
 import { buildXiaozhuIdentityPrompt, resolveActorRoleLabels } from './xiaozhuPersona';
@@ -422,6 +423,20 @@ export function buildDailyBriefFacts(
   const canReadTaxBase = hasScope(actor, 'sensitive:tax_base');
   const canReadTax = hasScope(actor, 'tax:read');
   const canReadEmails = hasScope(actor, 'emails:read');
+  const hiddenBriefNames = [
+    ...new Set([
+      ...(!canReadRelations ? (state.customers ?? []).map(c => c?.name) : []),
+      ...(!canReadSuppliers ? (state.market?.suppliers ?? []).map(s => s?.name) : []),
+    ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(Boolean)),
+  ].sort((a, b) => b.length - a.length);
+  const redactBriefText = (raw: string): string => {
+    if (!raw || !hiddenBriefNames.length) return raw;
+    let out = raw;
+    for (const token of hiddenBriefNames) {
+      if (token && out.includes(token)) out = out.split(token).join('已隐藏');
+    }
+    return out;
+  };
 
   // 汇总当前员工可见且待审批事项（订单主单/变更/取消/条目结案/超装审批、报价审批；付款申请单列 payments_pending，不再重复计入 approvals）
   const terminatedOrderStates = new Set(['已取消', '已作废', '已完成', '履约完成', '内部交付完成', '已交接']);
@@ -435,8 +450,9 @@ export function buildDailyBriefFacts(
   let hasActionableBusinessApproval = false;
   for (const o of readableOrders) {
     if (o.governance?.status === 'cancelled' || o.governance?.status === 'void') continue;
+    const orderCustSuffix = canReadRelations && o.customer ? ` · ${o.customer}` : '';
     if (o.governance?.status === 'pending') {
-      pendingApprovalLabels.push(cleanText(`${o.code} · ${o.customer}`, 60));
+      pendingApprovalLabels.push(cleanText(`${o.code}${orderCustSuffix}`, 60));
       const pendingRound = Array.isArray(o.governance.rounds)
         ? [...o.governance.rounds].reverse().find(r => r.status === 'pending')
         : undefined;
@@ -449,7 +465,7 @@ export function buildDailyBriefFacts(
     }
     const changeDraft = o.governance?.changeDraft;
     if (changeDraft?.status === 'pending') {
-      pendingApprovalLabels.push(cleanText(`${o.code} 变更 · ${o.customer}`, 60));
+      pendingApprovalLabels.push(cleanText(`${o.code} 变更${orderCustSuffix}`, 60));
       const pendingChangeRound = Array.isArray(o.governance?.rounds)
         ? [...o.governance.rounds].reverse().find(r => r.kind === 'change' && r.status === 'pending')
         : undefined;
@@ -459,7 +475,7 @@ export function buildDailyBriefFacts(
     }
     const cancellation = o.governance?.cancellation;
     if (cancellation?.status === 'pending') {
-      pendingApprovalLabels.push(cleanText(`${o.code} 取消 · ${o.customer}`, 60));
+      pendingApprovalLabels.push(cleanText(`${o.code} 取消${orderCustSuffix}`, 60));
       if (isActionableApproval(cancellation.requesterId ?? o.ownerId, cancellation.reviewerIds, canApproveOrders)) {
         hasActionableBusinessApproval = true;
       }
@@ -552,7 +568,10 @@ export function buildDailyBriefFacts(
 
   const pendingProposals = canReadAiChat
     ? (state.agentProposals ?? []).filter(
-        p => p.state === 'pending' && !(p as { blocked?: unknown }).blocked && (!p.ownerId || p.ownerId === actor.userId),
+        p => p.state === 'pending'
+          && !(p as { blocked?: unknown }).blocked
+          && (!p.ownerId || p.ownerId === actor.userId)
+          && readableCommand(p.command as any, actor, mistCommandPermission as any),
       )
     : [];
   if (pendingProposals.length > 0) {
@@ -560,7 +579,7 @@ export function buildDailyBriefFacts(
       'proposals',
       'normal',
       locale === 'en-US' ? `${pendingProposals.length} AI draft${pendingProposals.length > 1 ? 's' : ''} ready` : `${pendingProposals.length} 项小竹提议待确认`,
-      cleanText(pendingProposals[0]?.summary?.[0] || '', 80),
+      cleanText(redactBriefText(pendingProposals[0]?.summary?.[0] || ''), 80),
       { view: 'assistant' },
     );
   }
@@ -602,7 +621,7 @@ export function buildDailyBriefFacts(
       'shipments_pending_accept',
       'high',
       locale === 'en-US' ? `${pendingLogisticsShipments.length} shipment${pendingLogisticsShipments.length > 1 ? 's' : ''} awaiting logistics acceptance` : `${pendingLogisticsShipments.length} 票出运单待物流接手`,
-      `${cleanText(first.code, 30)}${first.customer ? ` · ${cleanText(first.customer, 36)}` : ''}`,
+      `${cleanText(first.code, 30)}${canReadRelations && first.customer ? ` · ${cleanText(first.customer, 36)}` : ''}`,
       { view: 'shipments', id: first.id },
     );
   }
@@ -616,7 +635,7 @@ export function buildDailyBriefFacts(
       'shipments',
       'normal',
       locale === 'en-US' ? `${weekShipments.length} shipment${weekShipments.length > 1 ? 's' : ''} scheduled this week` : `本周 ${weekShipments.length} 票计划出运`,
-      `${cleanText(first.code, 30)} · ${cleanText(first.customer, 36)} (${safeDay(first.plannedDate) || today})`,
+      `${cleanText(first.code, 30)}${canReadRelations && first.customer ? ` · ${cleanText(first.customer, 36)}` : ''} (${safeDay(first.plannedDate) || today})`,
       { view: 'shipments', id: first.id },
     );
   }
@@ -662,11 +681,12 @@ export function buildDailyBriefFacts(
   const openClaims = canReadAftersales ? (state.platform?.claims ?? []).filter(c => c.state !== 'Closed' && c.state !== 'Cancelled') : [];
   if (openClaims.length > 0) {
     const first = openClaims[0];
+    const safeProblem = first.problem ? redactBriefText(first.problem) : '';
     addFact(
       'claims',
       'high',
       locale === 'en-US' ? `${openClaims.length} open after-sales claim${openClaims.length > 1 ? 's' : ''}` : `${openClaims.length} 笔售后索赔跟进中`,
-      `${cleanText(first.code, 30)}${first.problem ? ` · ${cleanText(first.problem, 48)}` : ''}`,
+      `${cleanText(first.code, 30)}${safeProblem ? ` · ${cleanText(safeProblem, 48)}` : ''}`,
       { view: 'claims', id: first.id },
     );
   }
@@ -676,7 +696,8 @@ export function buildDailyBriefFacts(
     ? (state.platform?.risks ?? []).filter(r =>
         r.state !== 'Resolved'
         && (r.level === 'warning' || r.level === 'critical')
-        && (canReadSuppliers || !isPureSupplierRisk(r, pureSupplierRelationIds)),
+        && (canReadSuppliers || !isPureSupplierRisk(r, pureSupplierRelationIds))
+        && (canReadRelations || !['crm', 'relations'].includes((r.source as { view?: string } | undefined)?.view || '')),
       )
     : [];
   if (highRisks.length > 0) {
@@ -685,7 +706,7 @@ export function buildDailyBriefFacts(
       'risks',
       'high',
       locale === 'en-US' ? `${highRisks.length} priority risk${highRisks.length > 1 ? 's' : ''}` : `${highRisks.length} 项风险待跟进`,
-      cleanText(first.title || first.basis, 64),
+      cleanText(redactBriefText(first.title || first.basis), 64),
       { view: 'risks', id: first.id },
     );
   }
@@ -701,7 +722,7 @@ export function buildDailyBriefFacts(
       'receivables_overdue',
       'high',
       locale === 'en-US' ? `${overdueInvoices.length} overdue receivable${overdueInvoices.length > 1 ? 's' : ''}` : `${overdueInvoices.length} 张应收发票已逾期`,
-      `${cleanText(first.code, 30)} · ${cleanText(first.customer, 36)}`,
+      `${cleanText(first.code, 30)}${canReadRelations && first.customer ? ` · ${cleanText(first.customer, 36)}` : ''}`,
       { view: 'payment-vouchers', id: first.id },
     );
   }
@@ -721,11 +742,12 @@ export function buildDailyBriefFacts(
   if (unmatchedReceipts.length > 0) {
     const first = unmatchedReceipts[0];
     const amountSuffix = canReadReceiptAmount ? ` (${first.remaining} ${cleanText(first.currency, 8)})` : '';
+    const canShowPayer = canReadRelations && canReadSuppliers;
     addFact(
       'unmatched_receipts',
       'normal',
       locale === 'en-US' ? `${unmatchedReceipts.length} unmatched bank receipt${unmatchedReceipts.length > 1 ? 's' : ''}` : `${unmatchedReceipts.length} 笔银行到账待核销`,
-      `${cleanText(first.code, 30)}${first.payer ? ` · ${cleanText(first.payer, 36)}` : ''}${amountSuffix}`,
+      `${cleanText(first.code, 30)}${canShowPayer && first.payer ? ` · ${cleanText(first.payer, 36)}` : ''}${amountSuffix}`,
       { view: 'payment-vouchers', id: first.id },
     );
   }
@@ -843,7 +865,7 @@ export function buildDailyBriefFacts(
       'orders',
       'info',
       locale === 'en-US' ? `${activeOrders.length} active order${activeOrders.length > 1 ? 's' : ''} in progress` : `${activeOrders.length} 张在途订单履约中`,
-      `${cleanText(first.code, 28)} · ${cleanText(first.customer, 36)}`,
+      `${cleanText(first.code, 28)}${canReadRelations && first.customer ? ` · ${cleanText(first.customer, 36)}` : ''}`,
       { view: 'orders/detail', id: first.id },
     );
   }

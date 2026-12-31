@@ -107,15 +107,19 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       throw err;
     }
   };
-  const can = w.session.hasPermission(leadWritePerm), canCrm = w.session.hasPermission('relations:write'), canMarketing = w.session.hasPermission('marketing:write');
+  const can = w.session.hasPermission(leadWritePerm), canCrm = w.session.hasPermission('relations:write'), canMarketing = w.session.hasPermission('marketing:write'), canReadCustomers = w.session.hasPermission('relations:read');
   const canOpenView = (view: View) => !w.session.canAccessView || w.session.canAccessView(view);
+  const prevLeadCanReadCustomersRef = React.useRef(canReadCustomers);
   React.useEffect(() => {
+    const had = prevLeadCanReadCustomersRef.current;
+    prevLeadCanReadCustomersRef.current = canReadCustomers;
     if (!w.saving) {
       if (!can) setEditor(null);
+      if (had && !canReadCustomers) { setEditor(null); if (dialog?.kind === 'convert') setDialog(null); }
       if (dialog?.kind === 'progress' && !can) setDialog(null);
       if (dialog?.kind === 'convert' && (!canCrm || !canMarketing)) setDialog(null);
     }
-  }, [can, canCrm, canMarketing, dialog?.kind, w.saving, setEditor, setDialog]);
+  }, [can, canCrm, canMarketing, canReadCustomers, dialog?.kind, w.saving, setEditor, setDialog]);
   const locked = w.saving || !!w.pending || !!w.pendingCreate || !w.state || w.loading;
   const manageable = w.workspace?.access?.manageableCustomerIds;
   const leadCustomerOutOfScope = (r: MarketLead) => Boolean(manageable && r.customerId && !manageable.includes(r.customerId));
@@ -258,7 +262,9 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
   const revLock = useRevisionLock(scopeKey, validRevision(w.workspace?.revision), () => { actionLockRef.current = false; setLocalBusy(false); }, w.getLiveRevision);
   const current = row.status !== 'Draft' ? docs.find(doc => doc.id === row.currentDocumentId) : undefined;
   const currentFile = current && w.state?.files.find(f => f.id === current.fileId), file = currentFile || (latest && w.state?.files.find(f => f.id === latest.fileId));
-  const customer = w.state?.customers.find(c => c.id === row.customerId), contact = w.state?.contacts.find(c => c.customerId === row.customerId && c.email);
+  const canReadCustomers = w.session.hasPermission('relations:read');
+  const customer = canReadCustomers ? w.state?.customers.find(c => c.id === row.customerId) : undefined;
+  const contact = canReadCustomers ? w.state?.contacts.find(c => c.customerId === row.customerId && c.email) : undefined;
   const prepared = row.status === 'Prepared';
   const canOpenEmails = !w.session.canAccessView || w.session.canAccessView(View.Emails);
   return <>{op.error && <FailureNotice title={'操作未完成'} detail={op.error} />}<ActionBar busy={localBusy || op.busy || w.saving || !!w.pending || !!w.pendingCreate} actions={[
@@ -317,6 +323,21 @@ export function MarketingPage() {
     }
   };
   const can = w.session.hasPermission('marketing:write');
+  const canReadCustomers = w.session.hasPermission('relations:read');
+  const prevCanReadCustomersRef = React.useRef(canReadCustomers);
+  React.useEffect(() => {
+    const had = prevCanReadCustomersRef.current;
+    prevCanReadCustomersRef.current = canReadCustomers;
+    if (had && !canReadCustomers && !w.saving) {
+      setEditor(null);
+    }
+  }, [canReadCustomers, w.saving, setEditor]);
+  const displayLookbookCustomer = (customerId?: string) => {
+    if (!customerId) return uiText('通用资料');
+    if (!canReadCustomers) return uiText('已隐藏');
+    return w.state?.customers.find(c => c.id === customerId)?.name || uiText('通用资料');
+  };
+  const maskCustomerCode = (code?: string) => canReadCustomers ? (code || '') : (code ? uiText('已隐藏') : '');
   const canOpenSeasons = !w.session.canAccessView || w.session.canAccessView(View.Seasons);
   React.useEffect(() => {
     if (!can && !w.saving) { setEditor(null); setArchiveDialog(null); }
@@ -376,13 +397,18 @@ export function MarketingPage() {
       for (const q of w.state?.market?.quotations || []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
       return ids;
     })() : null;
-    const activeCusts = (w.state?.customers || []).filter(c => c.id === r?.customerId || (!archivedIds.has(c.id) && (!allowedCustomerIds || allowedCustomerIds.has(c.id))));
+    const rawActiveCusts = (w.state?.customers || []).filter(c => c.id === r?.customerId || (!archivedIds.has(c.id) && (!allowedCustomerIds || allowedCustomerIds.has(c.id))));
+    const lookbookCustomerOptions = () => {
+      const liveCanRead = liveW.current.session.hasPermission('relations:read');
+      const liveCusts = liveCanRead ? rawActiveCusts : rawActiveCusts.filter(c => c.id === r?.customerId);
+      return [{ value: '', label: '通用资料' }, ...liveCusts.map(c => ({ value: c.id, label: liveCanRead ? c.name : uiText('已隐藏'), preserveLabel: true }))];
+    };
     return {
     title: r ? '编辑画册' : '创建画册',
     initialValues: r ? { ...marketFormValues(r), productId: r.productIds[0] || '' } : { name: '', customerId: '', productId: '', note: '' },
     fields: [
       marketField('name', '画册名称', { required: true }),
-      marketField('customerId', '目标客户', { type: 'select', options: [{ value: '', label: '通用资料' }, ...activeCusts.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
+      marketField('customerId', '目标客户', { type: 'select', optionsOf: lookbookCustomerOptions }),
       marketField('productId', '产品', { type: 'select', optionsOf: () => productOptions(r?.productIds[0]), required: true }),
       marketField('note', '介绍与说明', { type: 'textarea' }),
     ],
@@ -413,12 +439,13 @@ export function MarketingPage() {
     eyebrow={uiText("客户与市场 · 产品画册")}
     tabs={tabs}
     rows={w.market.lookbooks}
+    searchText={r => [r.name, canReadCustomers ? (w.state?.customers.find(c => c.id === r.customerId)?.name || '') : '', r.note].filter(Boolean).join(' ')}
     pageSize={20}
     preview
     headerActions={can ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditor(lookbookInput())}>{uiText('新建')}</Button> : undefined}
     columns={[
       { key: 'name', header: '画册', width: 'minmax(170px,1fr)', sortValue: r => r.name, render: r => <ObjectCell name={r.name} meta={ui`${r.productIds.length} 个产品`} /> },
-      { key: 'customer', header: '目标客户', width: '140px', render: r => { const customer = w.state?.customers.find(c => c.id === r.customerId); return customer ? <span>{customer.name}</span> : uiText('通用资料'); } },
+      { key: 'customer', header: '目标客户', width: '140px', render: r => <span>{displayLookbookCustomer(r.customerId)}</span> },
       { key: 'status', header: '状态', width: '120px', render: r => marketStatus(r.status) },
     ]}
     rowActions={[
@@ -428,14 +455,14 @@ export function MarketingPage() {
         { label: '退回草稿', disabled: (r: MarketLookbook) => r.status !== 'Prepared', disabledReason: (r: MarketLookbook) => r.status !== 'Prepared' ? '仅已准备画册可退回草稿' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Draft' } }, snap); } },
         { label: '归档', disabled: (r: MarketLookbook) => r.status === 'Archived', disabledReason: (r: MarketLookbook) => r.status === 'Archived' ? '画册已归档' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); setArchiveDialog({ title: `归档画册 ${r.name}，归档后不能再修改`, submitLabel: '归档', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }, snap) }); } },
       ] : []),
-      { label: '导出资料 CSV', disabled: r => r.status === 'Draft' || !r.snapshots.length, disabledReason: r => r.status === 'Draft' ? '请先准备画册' : !r.snapshots.length ? '暂无冻结资料' : undefined, run: r => marketCsv(r.name, ['产品编码', '客户款号', '产品名称', '成分', '颜色', '规格'], r.snapshots.map(p => [p.sku, p.customerCode || '', p.name, p.composition || '', p.color || '', p.specification])) },
+      { label: '导出资料 CSV', disabled: r => r.status === 'Draft' || !r.snapshots.length, disabledReason: r => r.status === 'Draft' ? '请先准备画册' : !r.snapshots.length ? '暂无冻结资料' : undefined, run: r => marketCsv(r.name, ['产品编码', '客户款号', '产品名称', '成分', '颜色', '规格'], r.snapshots.map(p => [p.sku, maskCustomerCode(p.customerCode), p.name, p.composition || '', p.color || '', p.specification])) },
     ]}
     summary={r => ({
       title: r.name,
       status: marketStatus(r.status),
       description: r.note || undefined,
       facts: [
-        { label: '目标客户', value: w.state?.customers.find(c => c.id === r.customerId)?.name || uiText('通用资料') },
+        { label: '目标客户', value: displayLookbookCustomer(r.customerId) },
         { label: '产品', value: ui`${r.status === 'Draft' ? r.productIds.length : r.snapshots.length} 个` },
         { label: '准备时间', value: r.preparedAt ? businessWhen(r.preparedAt) : uiText('尚未准备') },
         { label: '附件', value: ui`${r.fileIds.length} 个` },
@@ -449,7 +476,7 @@ export function MarketingPage() {
         <MarketProductLinks kind="lookbook" row={r} canWrite={can && r.status === 'Draft'} />
         <DetailBlock title={uiText(r.status === 'Draft' ? '资料预览 · 未冻结' : '资料预览 · 已冻结快照')}>
           {(r.status === 'Draft' ? r.productIds.map(id => w.market.products.find(p => p.id === id)).filter((p): p is MarketProduct => !!p).map(p => lookbookSnapshot(p, r.customerId)) : r.snapshots).map(p => (
-            <div key={p.id} className="mist-col"><Mono>{[p.sku, p.customerCode].filter(Boolean).join(' · ')}</Mono><b>{p.name}</b><span className="mist-note">{[p.composition, p.color, p.specification].filter(Boolean).join(' · ') || uiText('规格未填写')}</span></div>
+            <div key={p.id} className="mist-col"><Mono>{[p.sku, maskCustomerCode(p.customerCode)].filter(Boolean).join(' · ')}</Mono><b>{p.name}</b><span className="mist-note">{[p.composition, p.color, p.specification].filter(Boolean).join(' · ') || uiText('规格未填写')}</span></div>
           ))}
           {!(r.status === 'Draft' ? r.productIds : r.snapshots).length && <span className="mist-note">{uiText("尚未选择产品。")}</span>}
         </DetailBlock>

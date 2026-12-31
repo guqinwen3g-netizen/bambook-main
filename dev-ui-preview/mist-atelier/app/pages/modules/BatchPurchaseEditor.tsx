@@ -140,9 +140,15 @@ export function BatchPurchaseEditor({
   const mistWorkspaceRef = React.useRef(mistWorkspace);
   mistWorkspaceRef.current = mistWorkspace;
   const mistSession = useOptionalMistSession();
+  const mistSessionRef = React.useRef(mistSession);
+  mistSessionRef.current = mistSession;
+  const canWrite = !mistSession || typeof mistSession.hasPermission !== 'function' || mistSession.hasPermission('procurement:write');
+  const canReadSuppliers = !mistSession || typeof mistSession.hasPermission !== 'function' || mistSession.hasPermission('suppliers:read');
   const workspaceScopeKey = `${mistSession?.sessionKey ?? mistSession?.user?.id ?? ''}\0${mistWorkspace?.workspace?.id ?? ''}`;
   const scopeKey = `${workspaceScopeKey}\0${domain}\0${entry}\0${initialOrderId ?? ''}\0${initialLineId ?? ''}`;
   const renderedRevision = validRevision(mistWorkspace?.workspace?.revision);
+  const latestRenderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
+  latestRenderedRevisionRef.current = renderedRevision;
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
   const mountedRef = React.useRef(true);
   const busyRef = React.useRef(false);
@@ -161,7 +167,7 @@ export function BatchPurchaseEditor({
 
   const computeLiveRevision = () => {
     const fromGetter = validRevision(mistWorkspaceRef.current?.getLiveRevision?.());
-    const fromProp = renderedRevisionRef.current;
+    const fromProp = activeWorkspaceScopeRef.current === workspaceScopeKey ? latestRenderedRevisionRef.current : renderedRevisionRef.current;
     const fromWorkspace = fromGetter !== undefined && fromProp !== undefined
       ? Math.max(fromGetter, fromProp)
       : (fromGetter ?? fromProp);
@@ -173,12 +179,19 @@ export function BatchPurchaseEditor({
     if (candidate !== undefined && consumed !== undefined && candidate <= consumed) return undefined;
     return candidate;
   };
+  const resolveSubmitRevision = () => {
+    const opened = validRevision(openedRevisionRef.current);
+    const consumed = consumedRevisionRef.current;
+    if (opened !== undefined && (consumed === undefined || opened > consumed)) return opened;
+    return computeLiveRevision();
+  };
   React.useLayoutEffect(() => {
     renderedRevisionRef.current = renderedRevision;
     if (activeWorkspaceScopeRef.current !== workspaceScopeKey) {
       activeWorkspaceScopeRef.current = workspaceScopeKey;
       lastReceiptRevisionRef.current = undefined;
       consumedRevisionRef.current = undefined;
+      openedRevisionRef.current = computeLiveRevision();
     }
     if (
       renderedRevision !== undefined &&
@@ -192,6 +205,13 @@ export function BatchPurchaseEditor({
       scopeEpochRef.current += 1;
       busyRef.current = false;
       openedRevisionRef.current = computeLiveRevision();
+    }
+    if (
+      openedRevisionRef.current !== undefined &&
+      consumedRevisionRef.current !== undefined &&
+      openedRevisionRef.current <= consumedRevisionRef.current
+    ) {
+      openedRevisionRef.current = undefined;
     }
     if (openedRevisionRef.current === undefined) {
       const nextLive = computeLiveRevision();
@@ -255,8 +275,28 @@ export function BatchPurchaseEditor({
   const [dirty, setDirty] = React.useState(false);
   const hasPending = Boolean(mistWorkspace?.pending || mistWorkspace?.pendingCreate);
   const workspaceLocked = Boolean(mistWorkspace?.saving || hasPending);
-  const formLocked = busy || workspaceLocked;
-  const unsaved = useUnsavedGuard({ dirty: dirty && !hasPending });
+  const formLocked = busy || workspaceLocked || !canWrite;
+  const unsaved = useUnsavedGuard({ dirty: dirty && canWrite && !hasPending });
+  const prevCanWriteRef = React.useRef(canWrite);
+  const onCancelRef = React.useRef(onCancel);
+  onCancelRef.current = onCancel;
+  const unsavedReleaseRef = React.useRef(unsaved.release);
+  unsavedReleaseRef.current = unsaved.release;
+  React.useEffect(() => {
+    if (busy || busyRef.current || workspaceLocked) return;
+    const had = prevCanWriteRef.current;
+    prevCanWriteRef.current = canWrite;
+    if (had && !canWrite) {
+      unsavedReleaseRef.current();
+      onCancelRef.current();
+    }
+  }, [canWrite, busy, workspaceLocked]);
+  React.useEffect(() => {
+    if (!canReadSuppliers) {
+      if (supplierId) setSupplierId('');
+      if (deliverToSupplierId) setDeliverToSupplierId('');
+    }
+  }, [canReadSuppliers, supplierId, deliverToSupplierId]);
   React.useLayoutEffect(() => {
     if (prevLayoutScopeRef.current === scopeKey) return;
     prevLayoutScopeRef.current = scopeKey;
@@ -308,8 +348,10 @@ export function BatchPurchaseEditor({
   );
 
   const suppliers = React.useMemo(
-    () => state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day) && !relationHoldReason(state, { supplierId: s.id })).map(s => ({ value: s.id, label: s.name, preserveLabel: true })),
-    [state, state.market.suppliers, day],
+    () => canReadSuppliers
+      ? state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day) && !relationHoldReason(state, { supplierId: s.id })).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))
+      : [],
+    [state, state.market.suppliers, day, canReadSuppliers],
   );
   const orderScopedRows = orderFilter === 'all' ? rows : rows.filter(r => r.orderId === orderFilter);
   const isMaterialMode = kindChoice.startsWith('material:');
@@ -385,10 +427,10 @@ export function BatchPurchaseEditor({
   }, 0) / 100;
 
   const liveIssue = React.useMemo(() => {
-    if (supplierId && relationHoldReason(state, { supplierId })) return '供应商往来已冻结';
+    if (supplierId && relationHoldReason(state, { supplierId }, !canReadSuppliers)) return '供应商往来已冻结';
     const supplier = state.market.suppliers.find(s => s.id === supplierId);
     if (supplier && currency) {
-      const currencyProblem = procurementCurrencyProblem(supplier, currency);
+      const currencyProblem = procurementCurrencyProblem(canReadSuppliers ? supplier : { ...supplier, name: uiText('该供应商') }, currency);
       if (currencyProblem) return currencyProblem;
     }
     if (!kindChoice || !selectedRows.length) return '';
@@ -404,11 +446,16 @@ export function BatchPurchaseEditor({
     } catch (e) {
       return e instanceof MistCommandError ? e.message : '';
     }
-  }, [state, supplierId, currency, kindChoice, domain, selectedRows]);
+  }, [state, supplierId, currency, kindChoice, domain, selectedRows, canReadSuppliers]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (busy || busyRef.current || workspaceLocked) return;
+    const liveSession = mistSessionRef.current;
+    if (liveSession && typeof liveSession.hasPermission === 'function' && !liveSession.hasPermission('procurement:write')) {
+      setError('当前账号没有采购写权限');
+      return;
+    }
     const capturedScope = activeScopeRef.current;
     const capturedEpoch = scopeEpochRef.current;
     const isCurrent = () => mountedRef.current && scopeEpochRef.current === capturedEpoch && activeScopeRef.current === capturedScope;
@@ -417,15 +464,15 @@ export function BatchPurchaseEditor({
     try {
       if (selectedRows.length < 2) throw new Error('合并采购至少勾选 2 个订单条目');
       if (!kindChoice) throw new Error('请选择采购内容');
-      const supplier = state.market.suppliers.find(s => s.id === supplierId);
+      const supplier = canReadSuppliers ? state.market.suppliers.find(s => s.id === supplierId) : undefined;
       if (!supplier) throw new Error('请选择供应商');
-      const held = relationHoldReason(state, { supplierId: supplier.id });
+      const held = relationHoldReason(state, { supplierId: supplier.id }, !canReadSuppliers);
       if (held) throw new Error(held);
       if (canDeliverToSupplier && deliverToSupplierId) {
-        const destHeld = relationHoldReason(state, { supplierId: deliverToSupplierId });
+        const destHeld = relationHoldReason(state, { supplierId: deliverToSupplierId }, !canReadSuppliers);
         if (destHeld) throw new Error(destHeld);
       }
-      const currencyProblem = procurementCurrencyProblem(supplier, currency);
+      const currencyProblem = procurementCurrencyProblem(canReadSuppliers ? supplier : { ...supplier, name: uiText('该供应商') }, currency);
       if (currencyProblem) throw new Error(currencyProblem);
       if (!due.trim()) throw new Error('请填写交期');
       if (!terms.trim()) throw new Error('请填写付款条件');
@@ -481,7 +528,7 @@ export function BatchPurchaseEditor({
           ...(Object.keys(stageTerms).length ? { stageTerms } : {}),
         };
       });
-      const expectedRevision = validRevision(openedRevisionRef.current) ?? computeLiveRevision();
+      const expectedRevision = resolveSubmitRevision();
       const command: MistCommand = {
         type: 'fulfillment.procurement.saveBatch',
         payload: {
@@ -880,7 +927,7 @@ export function BatchPurchaseEditor({
             </div>
             <div className="mist-row" style={{ gap: 8 }}>
               <Button type="button" onClick={() => unsaved.guard(onCancel)} disabled={busy}>{uiText('取消')}</Button>
-              <Button type="submit" variant="primary" icon={Layers} loading={busy} disabled={busy || workspaceLocked || selectedRows.length < 2 || !!liveIssue} data-ai-guide="procurement.batch-submit" data-ai-guide-label={uiText('保存合并草稿')}>
+              <Button type="submit" variant="primary" icon={Layers} loading={busy} disabled={formLocked || selectedRows.length < 2 || !!liveIssue} data-ai-guide="procurement.batch-submit" data-ai-guide-label={uiText('保存合并草稿')}>
                 {ui`保存合并草稿（${selectedRows.length} 项）`}
               </Button>
             </div>

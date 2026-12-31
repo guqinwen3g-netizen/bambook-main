@@ -8,7 +8,7 @@ import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {customerStatementBlocker} from '../../../../../server/src/shared/mistCustomerStatement';
 const bridge=vi.hoisted(()=>({value:null as any,userId:'reader',canWrite:false,sessionKey:'s1'}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.value}));
-vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({sessionKey:bridge.sessionKey,user:{id:bridge.userId},hasPermission:(p:string)=>bridge.canWrite&&p==='invoices:write'});return{useMistSession,useOptionalMistSession:useMistSession};});
+vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({sessionKey:bridge.sessionKey,user:{id:bridge.userId},hasPermission:(p:string)=>p==='relations:read'||(bridge.canWrite&&p==='invoices:write')});return{useMistSession,useOptionalMistSession:useMistSession};});
 import {CustomerStatementCard} from './CustomerStatements';
 let host:HTMLElement,root:Root;
 const number=(i:number)=>'SOA-2026-'+String(i).padStart(4,'0');

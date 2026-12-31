@@ -53,7 +53,8 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   useInterfaceLanguage();
   const w = useMistWorkspace(), session = useMistSession(), toast = useToast(), state = w.state;
   const manageableCustomerIds = w.workspace?.access?.manageableCustomerIds;
-  const today = platformBusinessDate(businessNow()), customers = statementCustomers(state, today, manageableCustomerIds);
+  const canReadCustomers = session.hasPermission('relations:read');
+  const today = platformBusinessDate(businessNow()), customers = canReadCustomers ? statementCustomers(state, today, manageableCustomerIds) : [];
   const [picked, setPicked] = React.useState(customerId || ''), [busy, setBusy] = React.useState(false);
   const [visibleCount, setVisibleCount] = React.useState(8);
   const statementScopeKey = `${session.sessionKey}:${w.workspace?.id || ''}`;
@@ -84,16 +85,16 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const pdfPreview = usePdfPreviewPrint(statementScopeKey);
   React.useEffect(() => { if (customerId) setPicked(customerId); }, [customerId]);
   React.useEffect(() => { setVisibleCount(8); }, [customerId, w.workspace?.id, session.user?.id]);
-  const target = customerId || (picked && customers.some(c => c.id === picked) ? picked : customers[0]?.id || '');
+  const target = !canReadCustomers ? '' : (customerId || (picked && customers.some(c => c.id === picked) ? picked : customers[0]?.id || ''));
   const canWrite = session.hasPermission('invoices:write' as never);
   const isBusy = busy || w.saving || !!w.pending || !!w.pendingCreate;
   const targetOutOfScope = Boolean(target && Array.isArray(manageableCustomerIds) && !manageableCustomerIds.includes(target));
-  const blocker = !state ? '公司未加载' : !canWrite ? '生成对账单需要应收写权限（财务）' : !target ? '没有未结应收或待核销到账的客户' : targetOutOfScope ? '对账单包含当前范围外的业务，请由财务生成' : safeStatementBlocker(state, target, today);
+  const blocker = !state ? '公司未加载' : !canWrite ? '生成对账单需要应收写权限（财务）' : !canReadCustomers ? '生成对账单需要客户读权' : !target ? '没有未结应收或待核销到账的客户' : targetOutOfScope ? '对账单包含当前范围外的业务，请由财务生成' : safeStatementBlocker(state, target, today);
   const history = readCustomerStatements(state || {}).filter(r => !customerId || r.customerId === customerId).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt) || b.seq - a.seq);
   const partialHistory = (state?.partialStatements ?? []).filter(r => !customerId || r.customerId === customerId).sort((a, b) => b.asOf.localeCompare(a.asOf) || b.statementNo.localeCompare(a.statementNo, undefined, { numeric: true }));
   const records = history.slice(0, visibleCount), partials = partialHistory.slice(0, visibleCount);
   const hasMore = history.length > visibleCount || partialHistory.length > visibleCount;
-  const nameOf = (id: string) => state?.customers.find(c => c.id === id)?.name || id;
+  const nameOf = (id: string) => canReadCustomers ? (state?.customers.find(c => c.id === id)?.name || id) : uiText('已隐藏');
   const fileOf = (id: string) => state?.files.find(f => f.id === id);
   const generate = async () => {
     if (generatingRef.current || isBusy || blocker) return;
@@ -163,7 +164,7 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   };
   return <Card id="mist-customer-statements">
     <CardHeader title={uiText("客户对账单")} sub={ui`截至 ${today}`} tools={<div className="mist-row" style={{ gap: 8 }}>
-      {!customerId && <Select aria-label={uiText("对账客户")} value={target} disabled={isBusy || !customers.length} onChange={e => setPicked(e.target.value)} options={customers.length ? customers.map(c => ({ value: c.id, label: c.name, preserveLabel: true })) : [{ value: '', label: '暂无可对账客户' }]} />}
+      {!customerId && <Select aria-label={uiText("对账客户")} value={target} disabled={isBusy || !canReadCustomers || !customers.length} onChange={e => setPicked(e.target.value)} options={customers.length ? customers.map(c => ({ value: c.id, label: c.name, preserveLabel: true })) : [{ value: '', label: '暂无可对账客户' }]} />}
       <Button size="sm" icon={FileText} disabled={isBusy || !!blocker} title={uiText(blocker || undefined)} data-ai-sensitive="true" onClick={() => void generate()}>{uiText("生成对账单")}</Button></div>} />
     {blocker && canWrite && <div style={{ padding: '0 22px 8px' }}><span className="mist-note">{uiText(blocker)}</span></div>}
     <div role="list" aria-label={uiText("已生成的客户对账单")} style={{ padding: '0 22px 14px' }}>
@@ -172,9 +173,9 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
         <span className="mist-col" style={{ gap: 0, minWidth: 0 }}><span>{nameOf(r.customerId)}</span><small className="mist-muted">{uiText("截至 ")}{r.asOf} · {r.generatedBy} · {businessWhen(r.generatedAt)}</small></span>
         {r.totals.map(t => <Pill key={t.currency} tone="neutral">{uiText("净欠 ")}{formatStatementAmount(t.net)} {t.currency}</Pill>)}
         <span className="mist-spacer" />
-        <PreviewButton file={fileOf(r.fileId)} disabled={isBusy} />
-        <Button size="sm" variant="quiet" icon={Download} disabled={isBusy} onClick={() => download(r.fileId)}>{uiText("下载")}</Button>
-        <Button size="sm" variant="quiet" icon={ExternalLink} disabled={isBusy} onClick={() => open(r.fileId)}>{uiText("打开")}</Button>
+        {canReadCustomers && <PreviewButton file={fileOf(r.fileId)} disabled={isBusy} />}
+        {canReadCustomers && <Button size="sm" variant="quiet" icon={Download} disabled={isBusy} onClick={() => download(r.fileId)}>{uiText("下载")}</Button>}
+        {canReadCustomers && <Button size="sm" variant="quiet" icon={ExternalLink} disabled={isBusy} onClick={() => open(r.fileId)}>{uiText("打开")}</Button>}
       </div>)}
       {partials.map(r => <div key={r.id} role="listitem" className="mist-col" data-statement={r.statementNo} style={{ gap: 8, padding: '8px 0' }}><div className="mist-row"><Mono>{r.statementNo}</Mono><span>{nameOf(r.customerId)} · {uiText("部分可见")}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>{r.sections.flatMap(section => section.lines.map(line => <div className="mist-row" key={section.currency + ':' + line.invoiceId}><Mono>{line.code}</Mono><span className="mist-spacer"/><span>{formatStatementAmount(line.open)} {section.currency}</span></div>))}</div>)}
       {!records.length && !partials.length && <span className="mist-note">{uiText("尚未生成")}</span>}

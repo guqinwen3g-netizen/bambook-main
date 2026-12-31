@@ -412,10 +412,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
   function actorCompanyId(req: Request): string | null {
     const actor = (req as any).actor;
     if (actor?.platformOnly === true) return null;
-    if (typeof actor?.companyId === 'string' && actor.companyId) return actor.companyId;
+    if (actor?.companyId === null) return null;
+    if (typeof actor?.companyId === 'string' && actor.companyId.trim()) return actor.companyId.trim();
     // 平台人员进入公司后台：按所进入的公司收窄（正常令牌里 companyId 已等于它，这里防御缺省）。
     const entered = actor?.platformCompany?.companyId;
-    return typeof entered === 'string' && entered ? entered : null;
+    return typeof entered === 'string' && entered.trim() ? entered.trim() : null;
   }
 
   /** 统一写入后台审计日志，自动归属当前会话公司（可显式传入 companyId 覆盖）。 */
@@ -438,7 +439,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
       ? { userAccount: { count: (client as any).userAccount.count.bind((client as any).userAccount) } }
       : undefined;
     const resolvedActor = await resolveAuditActorId(actorLookupClient, rawActorId);
-    const resolvedCompanyId = data.companyId !== undefined ? data.companyId : actorCompanyId(req);
+    const rawResolvedCompanyId = data.companyId !== undefined ? data.companyId : actorCompanyId(req);
+    const resolvedCompanyId = typeof rawResolvedCompanyId === 'string' ? (rawResolvedCompanyId.trim() || null) : rawResolvedCompanyId;
     const resolvedIp = data.ip !== undefined ? data.ip : req.ip;
     const mergedDetail = resolvedActor.unknownClaim
       ? { ...(data.detail ?? {}), rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim }
@@ -460,10 +462,22 @@ export function createAdminRouter(options: AdminRouterOptions) {
   // 统一认证守卫：JWT（走 jwt.verify 验签）优先，API-Key 次之
   router.use(createModuleAuthGuard({ requireAuth, apiKeys }));
 
-  // 纵深防御：未选公司的平台会话（platformOnly）即使绕过 tenantSurfaceGuard 独立挂载，也禁止访问任何后台接口。
+  // 纵深防御：未选公司的平台会话（platformOnly）或空白公司上下文即使绕过 tenantSurfaceGuard 独立挂载，也禁止访问任何后台接口。
   router.use((req: Request, res: Response, next) => {
-    if ((req as any).actor?.platformOnly === true) {
+    const actor = (req as any).actor;
+    if (actor?.platformOnly === true) {
       return res.status(403).json({ ok: false, error: 'COMPANY_SELECTION_REQUIRED', message: '请先选择公司再管理账号。' });
+    }
+    const blankCompany = typeof actor?.companyId === 'string' && !actor.companyId.trim();
+    const hasPlatformCompany = actor?.platformCompany !== undefined && actor?.platformCompany !== null;
+    const enteredCompany = typeof actor?.platformCompany?.companyId === 'string' ? actor.platformCompany.companyId.trim() : '';
+    const invalidEntered = hasPlatformCompany && !enteredCompany;
+    const splitOrMismatch = hasPlatformCompany && (
+      actor?.companyId === null
+      || (typeof actor?.companyId === 'string' && actor.companyId.trim() !== '' && actor.companyId.trim() !== enteredCompany)
+    );
+    if (blankCompany || invalidEntered || splitOrMismatch) {
+      return res.status(403).json({ ok: false, error: 'COMPANY_SELECTION_REQUIRED', message: '公司上下文无效，请重新选择公司。' });
     }
     return next();
   });

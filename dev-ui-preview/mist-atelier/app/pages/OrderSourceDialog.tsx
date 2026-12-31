@@ -182,6 +182,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   }, [open, canWrite, kind, canConvertQuotation, busy, wsLocked, onClose]);
   const domainLabel = type === 'fabric' ? '面料' : '成衣';
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const access = w.workspace?.access;
   const manageableIds = access?.manageableCustomerIds;
   const activeCustomerSet = React.useMemo(() => new Set(activeCustomers(state as MistState | null).map(c => c.id)), [state]);
@@ -253,7 +254,11 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const selectable = pickedLines.filter(line => !blockers.some(b => b.lineId === line.id));
   const chosen = lineIds.filter(id => selectable.some(line => line.id === id));
   const blockReason = allBlocked ? `${quotationConversionBlockerText(blockers[0])}${blockers.length > 1 ? `，另有 ${blockers.length - 1} 个条目同样未认可` : ''}，不能转订单` : '';
-  const customerName = (id: string) => state?.customers.find(row => row.id === id)?.name || '客户不可用';
+  const customerName = (id: string) => {
+    const found = state?.customers.find(row => row.id === id);
+    if (!found) return '客户不可用';
+    return canReadCustomers ? found.name : uiText('已隐藏');
+  };
   const match = (text: string) => !q || text.toLowerCase().includes(q.toLowerCase());
   const options: Array<{ kind: Kind; title: string; detail: string; count?: number }> = [
     { kind: 'manual', title: '手工新建', detail: `逐项填写${domainLabel}订单条目` },
@@ -308,8 +313,8 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const formLocked = locked || !canWrite || (kind === 'quotation' && !canConvertQuotation);
   const row = (id: string, title: React.ReactNode, sub: React.ReactNode, meta: string) => <button key={id} type="button" role="radio" aria-checked={picked === id} disabled={formLocked} className="mist-choice" style={ROW} data-selected={picked === id || undefined} onClick={() => { if (formLocked) return; setPicked(id); setFailure(''); if (kind === 'quotation') { const quote = quotes.find(x => x.id === id); const lines = quote ? convertibleQuoteLines(state, quote, type) : []; const blocked = quote && state ? quotationConversionBlockers(state, { lines }) : []; setLineIds(lines.filter(line => !blocked.some(b => b.lineId === line.id)).map(line => line.id)); } }}>
     <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start', textAlign: 'left' }}><b>{title}</b><small className="mist-muted">{sub}</small></span><span className="mist-spacer" /><small className="mist-muted">{meta}</small></button>;
-  const list = kind === 'quotation' ? quotes.filter(quote => match(`${quote.code} ${customerName(quote.customerId)} ${quote.season}`)).map(quote => row(quote.id, <Mono preserve>{quote.code}</Mono>, `${customerName(quote.customerId)} · ${quote.season || uiText('未填季节')} · ${convertibleQuoteLines(state, quote, type).length === quote.lines.length ? ui`${quote.lines.length} 个条目` : ui`${convertibleQuoteLines(state, quote, type).length}/${quote.lines.length} 个条目可转`}`, formatMoneyCodeAfter(quote.total, quote.currency)))
-    : kind === 'version' ? versions.filter(({ version, dev }) => match(`${dev!.code} ${dev!.name} ${dev!.style} ${version.label}`)).map(({ version, dev }) => row(version.id, <><Mono preserve>{dev!.code}</Mono> · {uiText(version.label)}</>, [dev!.name, dev!.style, canReadSuppliers ? (version.factory || uiText('工厂未填')) : ''].filter(Boolean).join(' · '), dev!.customer || uiText('未关联客户')))
+  const list = kind === 'quotation' ? quotes.filter(quote => match(`${quote.code} ${canReadCustomers ? customerName(quote.customerId) : ''} ${quote.season}`)).map(quote => row(quote.id, <Mono preserve>{quote.code}</Mono>, `${customerName(quote.customerId)} · ${quote.season || uiText('未填季节')} · ${convertibleQuoteLines(state, quote, type).length === quote.lines.length ? ui`${quote.lines.length} 个条目` : ui`${convertibleQuoteLines(state, quote, type).length}/${quote.lines.length} 个条目可转`}`, formatMoneyCodeAfter(quote.total, quote.currency)))
+    : kind === 'version' ? versions.filter(({ version, dev }) => match(`${dev!.code} ${dev!.name} ${dev!.style} ${version.label}`)).map(({ version, dev }) => row(version.id, <><Mono preserve>{dev!.code}</Mono> · {uiText(version.label)}</>, [dev!.name, dev!.style, canReadSuppliers ? (version.factory || uiText('工厂未填')) : ''].filter(Boolean).join(' · '), canReadCustomers ? (dev!.customer || uiText('未关联客户')) : (dev!.customer ? uiText('已隐藏') : uiText('未关联客户'))))
     : kind === 'product' ? products.filter(product => match(`${product.sku} ${product.name} ${product.specification}`)).map(product => row(product.id, <Mono preserve>{product.sku}</Mono>, `${product.name} · ${product.specification || uiText('规格未填')}`, product.unit ? uiText(product.unit) : uiText('单位未填')))
     : [];
   const title = kind ? options.find(option => option.kind === kind)!.title : `新建${domainLabel}订单`;

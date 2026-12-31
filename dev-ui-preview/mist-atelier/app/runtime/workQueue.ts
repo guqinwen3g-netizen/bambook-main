@@ -16,6 +16,7 @@ import { calendarVisibleTo, expandRepeats } from './derivedCalendar';
 import { dueReportSchedules, REPORT_SCHEDULE_KINDS } from '../../../../server/src/shared/mistReportSchedules';
 import { readShippingPlans } from '../../../../server/src/shared/mistShippingPlan';
 import { isDomesticShipment } from '../../../../server/src/shared/mistDomesticTrade';
+import { formatProposalDisplay } from './agentProposalDisplay';
 
 type CanRead = (view: string) => boolean;
 export type MistWorkSource = 'review' | 'agent' | 'qc' | 'shipping' | 'finance' | 'report' | 'material' | 'task' | 'calendar';
@@ -32,9 +33,11 @@ export type MistWorkOptions = {
   now?: string;
   /** 当前账号是否持有某项权限；不传时岗位事项（按权限分派）一律不算我的。 */
   can?: (permission: string) => boolean;
-  /** 显式供应商/客户名称读权；省略时默认 true 以兼容历史单测，页面运行时由 session.hasPermission 显式传入。 */
+  /** 显式供应商/客户名称读权与采购价格/售后隐藏态；省略时保持兼容默认值，页面运行时由 session/workspace 显式传入。 */
   canReadSuppliers?: boolean;
   canReadCustomers?: boolean;
+  canReadProcurementPrice?: boolean;
+  claimsHidden?: boolean;
   /** 本公司；只有本公司的审批按业务模块归类。 */
   workspaceId?: string;
 };
@@ -148,8 +151,11 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   const { canRead, me, reviews = [], today, workspaceId } = options, can = options.can ?? (() => false), items: MistWorkItem[] = [];
   const canReadSuppliers = options.canReadSuppliers ?? true;
   const canReadCustomers = options.canReadCustomers ?? true;
+  const canReadProcurementPrice = options.canReadProcurementPrice ?? true;
+  const claimsHidden = options.claimsHidden ?? false;
   const maskSup = (name?: string) => (canReadSuppliers ? (name || '') : (name ? uiText('已隐藏') : ''));
   const maskCust = (name?: string) => (canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : ''));
+  const fullProposalVis = canReadCustomers && canReadSuppliers && canReadProcurementPrice;
   const push = (item: Omit<MistWorkItem, 'sourceLabel' | 'module'> & { module?: string }) => items.push({ ...item, sourceLabel: uiText(MIST_WORK_SOURCE_LABEL[item.source]), when: uiText(item.when), module: item.module ?? mistWorkModule(item.target.view) });
   for (const review of reviews.filter(row => row.status === 'pending' && row.canDecide && row.queueRole !== 'higher_standby')) {
     const local = !!workspaceId && review.workspaceId === workspaceId, module = mistWorkModule(review.target?.view);
@@ -160,8 +166,16 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   // Agent 提议：只给提议所属账号本人，由本人在首页确认或拒绝。
   for (const proposal of state.agentProposals || []) {
     if (proposal.state !== 'pending' || !me || proposal.ownerId !== me) continue;
-    push({ id: `agent-proposal:${proposal.id}`, source: 'agent', title: proposal.summary[0] || proposal.command.type, meta: proposal.summary.slice(1).join(' · '),
-      when: '待确认', urgent: true, at: proposal.createdAt, target: { view: 'cockpit', id: proposal.id, section: 'agent-proposal' } as MistTarget, module: 'cockpit' });
+    const display = fullProposalVis
+      ? null
+      : formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice });
+    push({
+      id: `agent-proposal:${proposal.id}`,
+      source: 'agent',
+      title: display ? display.title : (proposal.summary[0] || proposal.command.type),
+      meta: display ? display.subtitleLines.join(' · ') : proposal.summary.slice(1).join(' · '),
+      when: '待确认', urgent: true, at: proposal.createdAt, target: { view: 'cockpit', id: proposal.id, section: 'agent-proposal' } as MistTarget, module: 'cockpit',
+    });
   }
   // 风险按绑定账号派给负责人；审批中的工作已交主管，不重复催办负责人。
   if (me && canRead('risks')) for (const risk of state.platform?.risks || []) {
@@ -406,6 +420,29 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
           reservedByReceipt.set(k, (reservedByReceipt.get(k) ?? 0) + minor);
         }
       } catch { /* ignore malformed advance balance so shell nav counts never crash */ }
+      const customerLinkedReceiptIds = new Set<string>([
+        ...(state.orderFunding?.assignments ?? []).filter(a => a.state === 'active').map(a => a.receiptId),
+        ...(state.allocations ?? []).map(a => a.receiptId),
+      ]);
+      const factoryRecoveryReceiptIds = new Set<string>();
+      for (const claim of state.platform?.claims ?? []) {
+        for (const rec of claim.coordination?.recoveries ?? []) {
+          for (const entry of rec.settlements ?? []) {
+            if (entry.kind === 'receipt' && entry.receiptId) factoryRecoveryReceiptIds.add(entry.receiptId);
+          }
+        }
+      }
+      const maskReceiptPayer = (receipt: NonNullable<MistState['receipts']>[number]) => {
+        if (!receipt.payer) return '';
+        if (factoryRecoveryReceiptIds.has(receipt.id)) {
+          return canReadSuppliers && !claimsHidden ? receipt.payer : uiText('已隐藏');
+        }
+        if (!canReadCustomers) return uiText('已隐藏');
+        if (!customerLinkedReceiptIds.has(receipt.id) && (!canReadSuppliers || claimsHidden)) {
+          return uiText('已隐藏');
+        }
+        return receipt.payer;
+      };
       for (const receipt of state.receipts ?? []) {
         const receiptMinor = safeMinor(receipt.remaining);
         if (receiptMinor === null) continue;
@@ -413,7 +450,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         const reserved = reservedByReceipt.get(`${receipt.id}\0${receipt.currency}`) ?? 0;
         const remaining = receiptMinor - reserved;
         if (remaining <= 0 || !['未认领', '匹配建议', '部分核销'].includes(display.label)) continue;
-        push({ id: 'receipt:' + receipt.id, source: 'finance', title: `${maskCust(receipt.payer) || uiText('到账')} · ${display.label === '部分核销' ? `${receipt.currency} ${(remaining / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : uiText(display.label === '未认领' ? '到账未认领' : '匹配建议待确认')}`, meta: [`${receipt.currency} ${receipt.remaining.toLocaleString('en-US')}`, receipt.date].filter(Boolean).join(' · '),
+        push({ id: 'receipt:' + receipt.id, source: 'finance', title: `${maskReceiptPayer(receipt) || uiText('到账')} · ${display.label === '部分核销' ? `${receipt.currency} ${(remaining / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : uiText(display.label === '未认领' ? '到账未认领' : '匹配建议待确认')}`, meta: [`${receipt.currency} ${receipt.remaining.toLocaleString('en-US')}`, receipt.date].filter(Boolean).join(' · '),
           when: display.label, urgent: display.label === '未认领', at: receipt.date || '', target: { view: 'payment-vouchers', id: receipt.id } });
       }
     }

@@ -1434,6 +1434,7 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
         if (taxMinor === grossMinor) fail('税额必须小于价税合计');
       }
       invoiceOriginals(invoiceType,bill.currency,fileIds);
+      if ((bill.invoiceTypeHistory?.length ?? 0) >= 200) fail('单张票据票种核对记录已达上限（最多 200 条）', 'LIMIT_EXCEEDED');
       bill.invoiceTypeHistory||=[];bill.invoiceTypeHistory.push({previousType:bill.invoiceType,invoiceType,fileIds,reason,at:c.now,actor:c.actorName,actorId:c.actorId});
       bill.invoiceType=invoiceType;bill.fileIds=[...new Set([...bill.fileIds,...fileIds])];
       event(root,c,bill.id,`核对票种：${SUPPLIER_INVOICE_TYPES[invoiceType]} · ${reason}`);return{id:bill.id};

@@ -245,7 +245,8 @@ function useSections(locale: InterfaceLocale, canTeamDashboard: boolean): NavSec
 /** 侧栏数字、模块页「待我处理」、首页合计共用同一口径（见 runtime/workQueue）。 */
 function useMyWorkOptions(): MistWorkOptions {
   const session = useMistSession(), { workspace } = useMistWorkspace(), reviews = useOptionalMistReviews();
-  return { canRead: view => session.canAccessView(view as View), can: permission => session.hasPermission(permission), canReadSuppliers: session.hasPermission('suppliers:read'), canReadCustomers: session.hasPermission('relations:read'), me: session.user?.id ?? '', reviews: reviews?.readError ? [] : reviews?.rows, today: platformBusinessDate(businessNow()), now: businessNow().toISOString(), workspaceId: workspace?.id, financialDisposals: workspace?.financialDisposals };
+  const claimsHidden = Boolean(workspace?.access?.hidden?.some(section => section.key === 'claims')) || !session.hasPermission('aftersales:read');
+  return { canRead: view => session.canAccessView(view as View), can: permission => session.hasPermission(permission), canReadSuppliers: session.hasPermission('suppliers:read'), canReadCustomers: session.hasPermission('relations:read'), canReadProcurementPrice: session.hasPermission('procurement:write') || session.hasPermission('reports:admin'), claimsHidden, me: session.user?.id ?? '', reviews: reviews?.readError ? [] : reviews?.rows, today: platformBusinessDate(businessNow()), now: businessNow().toISOString(), workspaceId: workspace?.id, financialDisposals: workspace?.financialDisposals };
 }
 function CountedSidebar({ sections, ...rest }: React.ComponentProps<typeof MistSidebarPresentation>) {
   useInterfaceLanguage();

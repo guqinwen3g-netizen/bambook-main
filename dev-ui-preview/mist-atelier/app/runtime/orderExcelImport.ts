@@ -345,6 +345,8 @@ export type OrderImportContext = {
   canChangeOwner?: boolean;
   /** 受限账号可维护的客户 ID 白名单；为空或未传时不限。 */
   manageableCustomerIds?: readonly string[];
+  /** 是否持有 relations:read 客户读权；省略时默认 true 兼容单测。 */
+  canReadCustomers?: boolean;
 };
 
 export type HeaderCellMatch = { key: string; required: boolean };
@@ -1393,6 +1395,7 @@ function parseTradeScope(raw: string): { value: 'export' | 'domestic' | null; er
 function matchCustomer(
   raw: string,
   state: Pick<MistState, 'customers' | 'market'>,
+  canReadCustomers = true,
 ): { customer: MistCustomer | null; error?: string; missing?: boolean } {
   const trimmed = raw.trim();
   if (!trimmed) return { customer: null, error: uiText('缺少客户名/编号') };
@@ -1420,12 +1423,12 @@ function matchCustomer(
     return { customer: null, error: ui`客户「${trimmed}」匹配到多个客户，请填写准确客户编号` };
   }
   if (!matched) {
-    return { customer: null, error: ui`未找到客户「${trimmed}」`, missing: true };
+    return { customer: null, error: canReadCustomers ? ui`未找到客户「${trimmed}」` : uiText('未找到所选客户'), missing: true };
   }
   if (!activeSet.has(matched.id)) {
-    return { customer: null, error: ui`客户「${matched.name}」已停用归档，不能新建订单` };
+    return { customer: null, error: canReadCustomers ? ui`客户「${matched.name}」已停用归档，不能新建订单` : uiText('所选客户已停用归档，不能新建订单') };
   }
-  const hold = relationHoldReason(state as MistState, { customerId: matched.id });
+  const hold = relationHoldReason(state as MistState, { customerId: matched.id }, !canReadCustomers);
   if (hold) {
     return { customer: null, error: uiText(hold) };
   }
@@ -1502,18 +1505,19 @@ function activeOrderPoLookup(orders: readonly MistOrder[]) {
 function matchCustomerById(
   customerId: string,
   state: Pick<MistState, 'customers' | 'market'>,
+  canReadCustomers = true,
 ): { customer: MistCustomer | null; error?: string; missing?: boolean } {
   const trimmed = customerId.trim();
   if (!trimmed) return { customer: null, error: uiText('缺少客户名/编号') };
   const matched = (state.customers ?? []).find(c => c.id === trimmed);
   if (!matched) {
-    return { customer: null, error: ui`未找到客户「${trimmed}」`, missing: true };
+    return { customer: null, error: canReadCustomers ? ui`未找到客户「${trimmed}」` : uiText('未找到所选客户'), missing: true };
   }
   const activeSet = new Set(activeCustomers(state as MistState).map(c => c.id));
   if (!activeSet.has(matched.id)) {
-    return { customer: null, error: ui`客户「${matched.name}」已停用归档，不能新建订单` };
+    return { customer: null, error: canReadCustomers ? ui`客户「${matched.name}」已停用归档，不能新建订单` : uiText('所选客户已停用归档，不能新建订单') };
   }
-  const hold = relationHoldReason(state as MistState, { customerId: matched.id });
+  const hold = relationHoldReason(state as MistState, { customerId: matched.id }, !canReadCustomers);
   if (hold) {
     return { customer: null, error: uiText(hold) };
   }
@@ -1908,16 +1912,17 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     const rowCustomerRaw = cellText(getCell(cells, 'customer'));
     let customerRaw = rowCustomerRaw;
     let customerRes: { customer: MistCustomer | null; error?: string; missing?: boolean };
+    const canReadCustomers = ctx.canReadCustomers !== false;
     if (rowCustomerRaw) {
-      customerRes = matchCustomer(rowCustomerRaw, ctx.state);
+      customerRes = matchCustomer(rowCustomerRaw, ctx.state, canReadCustomers);
     } else if (defaultCustomerId) {
-      customerRes = matchCustomerById(defaultCustomerId, ctx.state);
+      customerRes = matchCustomerById(defaultCustomerId, ctx.state, canReadCustomers);
       customerRaw = customerRes.customer?.name ?? defaultCustomerId;
     } else if (map.customer === undefined && extractedDefaults.customerRaw) {
       customerRaw = extractedDefaults.customerRaw;
-      customerRes = matchCustomer(extractedDefaults.customerRaw, ctx.state);
+      customerRes = matchCustomer(extractedDefaults.customerRaw, ctx.state, canReadCustomers);
     } else {
-      customerRes = matchCustomer('', ctx.state);
+      customerRes = matchCustomer('', ctx.state, canReadCustomers);
     }
     if (customerRes.error) errors.push(customerRes.error);
     else if (ctx.manageableCustomerIds && customerRes.customer && !ctx.manageableCustomerIds.includes(customerRes.customer.id)) {

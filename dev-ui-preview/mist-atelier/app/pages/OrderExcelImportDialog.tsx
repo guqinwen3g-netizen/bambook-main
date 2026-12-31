@@ -83,6 +83,7 @@ export function OrderExcelImportDialog({
   const scopeKey = `${sessionKey}:${userId}:${workspaceId}`;
   const renderedRevision = validRevision(workspaceRevision ?? workspace.workspace?.revision);
   const canCreateCustomer = !!session?.canAccessView?.(View.CRM) && !!session?.hasPermission?.('relations:write');
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const canChangeOwner = !session || !!session.localMode || session.hasPermission('relations:admin');
   const importAccess = workspace.workspace?.access;
   const rawManageableCustomerIds = importAccess?.manageableCustomerIds;
@@ -130,7 +131,7 @@ export function OrderExcelImportDialog({
   );
   const customerOptions = React.useMemo(
     () =>
-      workspace.state
+      canReadCustomers && workspace.state
         ? activeCustomers(workspace.state)
             .filter(c => !manageableCustomerIds || manageableCustomerIds.includes(c.id))
             .map(c => ({
@@ -139,8 +140,9 @@ export function OrderExcelImportDialog({
               preserveLabel: true,
             }))
         : [],
-    [workspace.state, manageableCustomerIds],
+    [canReadCustomers, workspace.state, manageableCustomerIds],
   );
+  const displayCustomerName = (name?: string) => (canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : ''));
 
   const [pickerKey, setPickerKey] = React.useState(0);
   const [fileName, setFileName] = React.useState('');
@@ -337,6 +339,7 @@ export function OrderExcelImportDialog({
         date1904,
         canChangeOwner,
         manageableCustomerIds,
+        canReadCustomers,
       });
       if (next.fatalError) {
         setParsed(null);
@@ -350,8 +353,15 @@ export function OrderExcelImportDialog({
         setViewTab('orders');
       }
     },
-    [workspace.state, members, defaultOwnerId, defaultType, canChangeOwner, manageableCustomerIds],
+    [workspace.state, members, defaultOwnerId, defaultType, canChangeOwner, manageableCustomerIds, canReadCustomers],
   );
+  React.useEffect(() => {
+    if (!canReadCustomers && defaults.customerId) {
+      const { customerId: _drop, ...nextDefaults } = defaults;
+      setDefaults(nextDefaults);
+      if (activeMatrix) applyParsedMatrix(activeMatrix, nextDefaults, Boolean(workbook?.date1904));
+    }
+  }, [canReadCustomers, defaults, activeMatrix, workbook?.date1904, applyParsedMatrix]);
 
   const handleFiles = async (files: File[]) => {
     const file = files[0];
@@ -484,10 +494,11 @@ export function OrderExcelImportDialog({
           }
           break;
         }
+        const progressCustomer = displayCustomerName(group.customerName);
         setProgress({
           current: i + 1,
           total: queue.length,
-          label: group.poNumber ? `${group.customerName} · ${group.poNumber}` : group.customerName,
+          label: group.poNumber ? `${progressCustomer} · ${group.poNumber}` : progressCustomer,
         });
         try {
           const usedRevision = batchRevision;
@@ -588,7 +599,7 @@ export function OrderExcelImportDialog({
     failedDiagnostics.missingRequiredKeys.length === 1 &&
     failedDiagnostics.missingRequiredKeys[0] === 'customer';
   const showCustomerDefault =
-    Boolean(activeDiagnostics?.missingDefaultableKeys.includes('customer')) || Boolean(defaults.customerId);
+    canReadCustomers && (Boolean(activeDiagnostics?.missingDefaultableKeys.includes('customer')) || Boolean(defaults.customerId));
   const showSeasonDefault =
     Boolean(activeDiagnostics?.missingDefaultableKeys.includes('season')) || Boolean(defaults.season);
   const showDueDefault =
@@ -598,7 +609,7 @@ export function OrderExcelImportDialog({
   const showDefaultsBar =
     !results &&
     !!activeMatrix &&
-    (blockedOnlyByCustomer || (!!parsed && (showCustomerDefault || showSeasonDefault || showDueDefault || showPoDefault)));
+    ((blockedOnlyByCustomer && canReadCustomers) || (!!parsed && (showCustomerDefault || showSeasonDefault || showDueDefault || showPoDefault)));
 
   const orderColumns: Column<ParsedOrderGroup>[] = [
     {
@@ -608,7 +619,7 @@ export function OrderExcelImportDialog({
       render: g => (
         <div className="mist-col" style={{ gap: 2 }}>
           <Mono preserve>{g.poNumber || '—'}</Mono>
-          <span className="mist-cell-sub">{g.customerName}</span>
+          <span className="mist-cell-sub">{displayCustomerName(g.customerName)}</span>
         </div>
       ),
     },
@@ -741,7 +752,7 @@ export function OrderExcelImportDialog({
 
   const rowColumns: Column<ParsedOrderRow>[] = [
     { key: 'row', header: uiText('行号'), width: '52px', render: r => <Mono>{r.rowNumber}</Mono> },
-    { key: 'customer', header: uiText('客户'), width: '124px', preserveCell: true, render: r => r.customerName },
+    { key: 'customer', header: uiText('客户'), width: '124px', preserveCell: true, render: r => displayCustomerName(r.customerName) },
     { key: 'po', header: uiText('PO号'), width: '104px', render: r => <Mono preserve>{r.poNumber || '—'}</Mono> },
     {
       key: 'item',
@@ -825,7 +836,7 @@ export function OrderExcelImportDialog({
       render: r => (
         <div className="mist-col" style={{ gap: 2 }}>
           <Mono preserve>{r.poNumber || '—'}</Mono>
-          <span className="mist-cell-sub">{r.customerName}</span>
+          <span className="mist-cell-sub">{displayCustomerName(r.customerName)}</span>
         </div>
       ),
     },
@@ -1058,7 +1069,7 @@ export function OrderExcelImportDialog({
                 gap: 8,
               }}
             >
-              {showCustomerDefault && (
+              {showCustomerDefault && canReadCustomers && (
                 <Field label={uiText('默认客户')} required={blockedOnlyByCustomer}>
                   <Select
                     aria-label={uiText('默认客户')}

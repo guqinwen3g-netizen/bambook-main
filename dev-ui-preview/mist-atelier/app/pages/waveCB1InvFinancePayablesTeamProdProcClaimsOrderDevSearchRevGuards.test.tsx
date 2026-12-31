@@ -157,8 +157,9 @@ describe('Wave CB1 — Inventory/Finance/Payables/TeamScopes/Products/Procuremen
 
     expect(readRuntime('search.ts')).toContain("r.category!=='Supplier'");
     expect(readPage('FinancePage.tsx')).toContain('paymentPayeeText');
-    expect(readPage('modules/CostPage.tsx')).toContain('costEvidenceRows(w.state,canReadSuppliers)');
-    expect(readPage('modules/CostPage.tsx')).toContain('costOrderEvidence(w.state,canReadSuppliers)');
+    expect(readPage('modules/CostPage.tsx')).toContain('evidenceVisibility={canReadSuppliers,canReadCustomers,claimsHidden,payablesHidden}');
+    expect(readPage('modules/CostPage.tsx')).toContain('costEvidenceRows(w.state,evidenceVisibility)');
+    expect(readPage('modules/CostPage.tsx')).toContain('costOrderEvidence(w.state,evidenceVisibility)');
   });
 
   it('CB1-10: fulfillmentKit, marketShared, and OrderTermination upgrade all 10 shared revision lock merges to maxValidRevision', () => {

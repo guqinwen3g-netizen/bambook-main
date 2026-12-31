@@ -41,7 +41,7 @@ export function orderApprovalCompanyScope(companyId?: string | null): string | n
     throw new OrderMainApprovalError('FORBIDDEN', 403, '公司上下文无效，无法确定订单审批归属。');
   }
   const rawCtx = currentCompanyId();
-  if (typeof rawCtx === 'string' && !rawCtx.trim()) {
+  if (rawCtx === null || (typeof rawCtx === 'string' && !rawCtx.trim())) {
     throw new OrderMainApprovalError('FORBIDDEN', 403, '请求公司上下文无效，无法确定订单审批归属。');
   }
   const ctxCompany = rawCtx === undefined ? undefined : (typeof rawCtx === 'string' ? rawCtx.trim() : rawCtx);

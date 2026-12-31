@@ -16,7 +16,7 @@ export function supplierAuthorityScope(companyId?: string | null): { companyId: 
     return supplierFail('FORBIDDEN', '公司上下文无效，拒绝读取或修改审批名单。', 403);
   }
   const rawCtx = currentCompanyId();
-  if (typeof rawCtx === 'string' && !rawCtx.trim()) {
+  if (rawCtx === null || (typeof rawCtx === 'string' && !rawCtx.trim())) {
     return supplierFail('FORBIDDEN', '请求公司上下文无效，拒绝读取或修改审批名单。', 403);
   }
   const ctxCompany = normalizeOptCompany(rawCtx);

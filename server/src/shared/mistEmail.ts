@@ -701,11 +701,12 @@ const lower = (value: unknown) => clip(value, 254).trim().toLowerCase();
 /** 写回投递结果：只改本次投递中（pending）的收件人；已被接收的收件人结果不会被后续尝试覆盖。 */
 function finishSend(root: MistState, v: Extract<EmailCommand, { type: 'email.server.send.finish' }>['payload'], context: MistContext) {
   const row = send(root, v?.id, context), outcome = v.outcome, owner = root.email.accounts.find(item => item.id === row.accountId)!;
-  const rows = row.recipients = emailSendRecipients(row).map(item => ({ ...item }));
+  const rows = emailSendRecipients(row).map(item => ({ ...item }));
   const attempt = (value: EmailSendAttempt['outcome'], message = clip(v.message, 300), recipients?: string[]) => row.attempts.push({ at: context.now, actor: context.actorName, outcome: value, code: clip(v.code, 60), message, ...(recipients ? { recipients } : {}) });
   const mark = (item: EmailSendRecipient, status: EmailRecipientStatus, reply: string) => Object.assign(item, { status, reply: clip(reply, 300), at: context.now });
   const hadCopy = !!row.sentMessageId;
   const done = (extra: Record<string, unknown> = {}) => {
+    row.recipients = rows;
     row.status = sendStatusOf(rows); row.updatedAt = context.now;
     const copy = rows.some(item => item.status === 'accepted') ? recordSent(root, row, context) : undefined;
     return { id: row.id, status: row.status, ...(copy ? { sentMessageId: copy, firstCopy: !hadCopy } : {}), recipients: rows.map(item => ({ address: item.address, status: item.status })), ...extra };
@@ -715,7 +716,10 @@ function finishSend(root: MistState, v: Extract<EmailCommand, { type: 'email.ser
     // 中断后停在"发送中"的收件人同样按无法确认处理。
     for (const item of rows) if (item.status === 'pending') mark(item, 'unknown', '投递过程中断，结果无法确认');
     const open = rows.filter(item => item.status === 'unknown');
-    if (outcome === 'not_found') { attempt('not_found'); log(root, context, row.id, `核对发送结果：未在本邮箱找到 ${row.subject}，仍待确认`); return done({ confirmed: false }); }
+    if (outcome === 'not_found') {
+      if (row.attempts.length >= 100) fail('发送核对记录已达上限（最多 100 条），请直接确认或结束该发送记录', 'LIMIT_EXCEEDED');
+      attempt('not_found'); log(root, context, row.id, `核对发送结果：未在本邮箱找到 ${row.subject}，仍待确认`); return done({ confirmed: false });
+    }
     // 只有本邮箱收件箱里出现该 Message-ID，才是本邮箱自身收到的证据；已发送 / 归档里的副本可能是本系统或客户端写入的发件副本，只能记为"有副本"。
     // 且仅当待确认的收件人全部是本邮箱自身地址时才据此确认，其他收件人保持待确认。
     const self = new Set([owner.address, ...owner.aliases].map(item => item.toLowerCase()));
@@ -725,6 +729,7 @@ function finishSend(root: MistState, v: Extract<EmailCommand, { type: 'email.ser
       attempt('verified', clip(v.message, 300), open.map(item => item.address)); row.response = clip(v.response || '已在本邮箱中核对到该邮件', 300);
       return done({ confirmed: true });
     }
+    if (row.attempts.length >= 100) fail('发送核对记录已达上限（最多 100 条），请直接确认或结束该发送记录', 'LIMIT_EXCEEDED');
     attempt('copy_found', inbox ? '本邮箱收件箱中有该邮件，但不能据此确认其他收件人是否收到，仍待确认' : '只在本邮箱的已发送 / 归档中找到副本（可能是发件副本），不能证明任何收件人已收到，仍待确认', open.map(item => item.address));
     log(root, context, row.id, `核对发送结果：本邮箱中有 ${row.subject} 的副本，其他收件人仍待确认`);
     return done({ confirmed: false, copyFound: true });

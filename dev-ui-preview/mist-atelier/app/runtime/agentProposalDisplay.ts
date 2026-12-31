@@ -57,6 +57,7 @@ const GENERIC_SUMMARY_TITLES = new Set([
   '新增供应商',
   '保存报价草稿',
   '保存开发草稿',
+  '创建开发案',
 ]);
 
 const PROPOSAL_CATEGORY_LABELS: Record<string, string> = {
@@ -67,6 +68,7 @@ const PROPOSAL_CATEGORY_LABELS: Record<string, string> = {
   'fulfillment.shippingPlans.save': '出运计划',
   'market.quotation.save': '报价草稿',
   'development.saveDraft': '开发草稿',
+  'development.submit': '创建开发案',
 };
 
 export type ProposalGroupSummary = {
@@ -267,49 +269,77 @@ export function formatProposalDisplay(
     } else if (!canReadCustomers) {
       derivedTitle = uiText('保存报价草稿');
     }
-  } else if (type === 'development.saveDraft') {
+  } else if (type === 'development.saveDraft' || type === 'development.submit') {
     const values = (p.values && typeof p.values === 'object' ? p.values : p) as Record<string, unknown>;
     const name = str(values.name);
     const style = str(values.style);
     const rawCustomer = str(values.customer);
-    if (!canReadCustomers && rawCustomer) trackHidden(rawCustomer);
+    const resolvedCustomerName = rawCustomer
+      ? (state?.customers?.find(c => c.id === rawCustomer)?.name || rawCustomer)
+      : '';
+    if (!canReadCustomers) {
+      if (rawCustomer) trackHidden(rawCustomer);
+      if (resolvedCustomerName) trackHidden(resolvedCustomerName);
+    }
     if (!canReadSuppliers) {
-      const rawFactory = str(values.factory);
-      if (rawFactory) trackHidden(rawFactory);
+      const trackSupRef = (raw: string) => {
+        if (!raw) return;
+        trackHidden(raw);
+        const found = state?.market?.suppliers?.find(s => s.id === raw)?.name;
+        if (found) trackHidden(found);
+      };
+      trackSupRef(str(values.factory));
       if (Array.isArray(values.factories)) {
         for (const f of values.factories) {
-          if (typeof f === 'string') trackHidden(f);
+          if (typeof f === 'string') trackSupRef(f);
           else if (f && typeof f === 'object') {
-            trackHidden(str((f as Record<string, unknown>).name));
-            trackHidden(str((f as Record<string, unknown>).factory));
+            trackSupRef(str((f as Record<string, unknown>).id));
+            trackSupRef(str((f as Record<string, unknown>).name));
+            trackSupRef(str((f as Record<string, unknown>).factory));
           }
         }
       }
       if (Array.isArray(values.stages)) {
         for (const st of values.stages) {
-          if (st && typeof st === 'object') trackHidden(str((st as Record<string, unknown>).factory));
+          if (st && typeof st === 'object') {
+            trackSupRef(str((st as Record<string, unknown>).factoryId));
+            trackSupRef(str((st as Record<string, unknown>).factory));
+          }
         }
       }
     }
     if (!canReadCustomers || !canReadSuppliers) suppressSummarySubtitles = true;
-    const customer = canReadCustomers ? rawCustomer : '';
+    const customer = canReadCustomers ? resolvedCustomerName : '';
     const season = str(values.season);
     const details = [name, style, customer, season].filter(Boolean);
+    const devHeading = uiText(type === 'development.submit' ? '创建开发案' : '保存开发草稿');
     if (details.length) {
-      derivedTitle = [uiText('保存开发草稿'), ...details].join(' · ');
+      derivedTitle = [devHeading, ...details].join(' · ');
     } else if (!canReadCustomers || !canReadSuppliers) {
-      derivedTitle = uiText('保存开发草稿');
+      derivedTitle = devHeading;
     }
-  } else if ((type.startsWith('customer.') || type.startsWith('market.customer.')) && !canReadCustomers) {
+  } else if ((type.startsWith('customer.') || type.startsWith('market.customer.') || type.startsWith('crm.')) && !canReadCustomers) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('维护客户档案');
+  } else if ((type.startsWith('order.') || type.startsWith('market.quotation.')) && !canReadCustomers) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText(type.startsWith('market.quotation.') ? '办理报价业务' : '办理订单业务');
+  } else if ((type.startsWith('market.lead.') || type.startsWith('market.lookbook.')) && !canReadCustomers) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('办理营销业务');
+  } else if (type.startsWith('development.') && (!canReadCustomers || !canReadSuppliers)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('办理开发业务');
   } else if (type.startsWith('fulfillment.shipments.') && !canReadCustomers) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('办理出运业务');
+  } else if ((type.startsWith('fulfillment.qc.') || type.startsWith('production.')) && !canReadSuppliers) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText(type.startsWith('production.') ? '办理生产业务' : '办理质检业务');
   } else if (type.startsWith('sample.request.') && !canReadCustomers) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('办理索样申请');
-  } else if (type.startsWith('market.supplier.') && !canReadSuppliers) {
+  } else if ((type.startsWith('market.supplier.') || type.startsWith('supplier.')) && !canReadSuppliers) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('维护供应商档案');
   } else if (type.startsWith('rfq.') && (!canReadSuppliers || !canReadProcurementPrice)) {
@@ -321,6 +351,12 @@ export function formatProposalDisplay(
   } else if (type.startsWith('fulfillment.procurement.') && (!canReadSuppliers || !canReadProcurementPrice)) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('办理采购业务');
+  } else if ((type.startsWith('finance.') || type.startsWith('invoice.')) && (!canReadCustomers || !canReadSuppliers)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('办理财务业务');
+  } else if (type.startsWith('email.') && (!canReadCustomers || !canReadSuppliers)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('办理邮件业务');
   } else if (type.startsWith('market.relation.') && (!canReadCustomers || !canReadSuppliers)) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('维护往来关系档案');
@@ -329,7 +365,7 @@ export function formatProposalDisplay(
   const sanitizedSummaryLines = summaryLines.map(redactLine);
   const fallbackTitle = sanitizedSummaryLines[0] ?? proposal.command.type;
   const title = derivedTitle || fallbackTitle;
-  const redundantPattern = /^(创建订单|创建合并采购草稿|保存采购草稿|保存出运计划|保存供应商|保存报价草稿|保存开发草稿)/;
+  const redundantPattern = /^(创建订单|创建合并采购草稿|保存采购草稿|保存出运计划|保存供应商|保存报价草稿|保存开发草稿|创建开发案)/;
   const subtitleSource = suppressSummarySubtitles
     ? []
     : derivedTitle

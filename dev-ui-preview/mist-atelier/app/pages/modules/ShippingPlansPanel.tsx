@@ -317,9 +317,11 @@ export function ShippingPlansPanel({
   const canConvertToShipment = business;
   const { state, workspace, run, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace();
   const session = useOptionalMistSession();
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const toast = useToast();
   const scopeKey = `${workspace?.id || ''}:${(workspace as { ownerId?: string } | null)?.ownerId || ''}:${session?.sessionKey || ''}:${session?.user?.id || ''}`;
-  const [customerFilter, setCustomerFilter] = React.useState<string>(initialCustomerId || 'all');
+  const [customerFilter, setCustomerFilter] = React.useState<string>(canReadCustomers && initialCustomerId ? initialCustomerId : 'all');
   const [factoryFilter, setFactoryFilter] = React.useState<string>('all');
   const [stateFilter, setStateFilter] = React.useState<PlanStateFilter>('planned');
   const [query, setQuery] = React.useState('');
@@ -418,7 +420,7 @@ export function ShippingPlansPanel({
     cancelBusyRef.current = false;
     cancelRevisionRef.current = undefined;
     setCancelBusy(false);
-    setCustomerFilter(initialCustomerId || 'all');
+    setCustomerFilter(canReadCustomers && initialCustomerId ? initialCustomerId : 'all');
     setFactoryFilter('all');
     setStateFilter('planned');
     setQuery('');
@@ -433,8 +435,11 @@ export function ShippingPlansPanel({
   }, [scopeKey, initialCustomerId]);
 
   React.useEffect(() => {
-    if (initialCustomerId && !initialPlanId) setCustomerFilter(initialCustomerId);
-  }, [initialCustomerId, initialPlanId]);
+    if (canReadCustomers && initialCustomerId && !initialPlanId) setCustomerFilter(initialCustomerId);
+  }, [canReadCustomers, initialCustomerId, initialPlanId]);
+  React.useEffect(() => {
+    if (!canReadCustomers && customerFilter !== 'all') setCustomerFilter('all');
+  }, [canReadCustomers, customerFilter]);
 
   React.useEffect(() => {
     setSelectedLineIds([]);
@@ -462,8 +467,6 @@ export function ShippingPlansPanel({
     setFactoryFilter('all');
     setQuery('');
   }, [initialPlanId, allPlans]);
-  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
-  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const displayCustomer = (name?: string) => canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : '');
   const meId = session?.user?.id || '';
   const access = workspace?.access;
@@ -496,7 +499,7 @@ export function ShippingPlansPanel({
           return orderPoNumber(o) || o?.code || '';
         })
         .filter(Boolean);
-      const searchText = `${plan.code} ${canReadCustomers ? plan.customer : ''} ${plan.consignee || ''} ${plan.portOfDischarge || ''} ${factories.join(' ')} ${orderTextParts.join(' ')}`.toLowerCase();
+      const searchText = `${plan.code} ${canReadCustomers ? plan.customer : ''} ${canReadCustomers ? (plan.consignee || '') : ''} ${plan.portOfDischarge || ''} ${factories.join(' ')} ${orderTextParts.join(' ')}`.toLowerCase();
       const domestic = plan.lines.some(l => isDomesticOrder(planIndex.ordersById.get(l.orderId)));
       planDerivedById.set(plan.id, {
         factories,
@@ -595,7 +598,7 @@ export function ShippingPlansPanel({
     return allPlans
       .filter(plan => {
         if (stateFilter !== 'all' && plan.state !== stateFilter) return false;
-        if (customerFilter !== 'all' && plan.customerId !== customerFilter) return false;
+        if (canReadCustomers && customerFilter !== 'all' && plan.customerId !== customerFilter) return false;
         const derived = planMeta.planDerivedById.get(plan.id);
         if (!derived) return false;
         if (canReadSuppliers && factoryFilter !== 'all' && !derived.factorySet.has(factoryFilter)) return false;
@@ -603,16 +606,16 @@ export function ShippingPlansPanel({
         return true;
       })
       .sort((a, b) => a.targetDate.localeCompare(b.targetDate) || a.code.localeCompare(b.code));
-  }, [allPlans, stateFilter, customerFilter, factoryFilter, canReadSuppliers, needle, state, planMeta.planDerivedById]);
+  }, [allPlans, stateFilter, customerFilter, factoryFilter, canReadCustomers, canReadSuppliers, needle, state, planMeta.planDerivedById]);
 
   const filteredPool = React.useMemo(() => {
     return allPoolRows.filter(row => {
-      if (customerFilter !== 'all' && row.customerId !== customerFilter) return false;
+      if (canReadCustomers && customerFilter !== 'all' && row.customerId !== customerFilter) return false;
       if (canReadSuppliers && factoryFilter !== 'all' && !row.factorySet.has(factoryFilter)) return false;
       if (needle && !row.searchText.includes(needle)) return false;
       return true;
     });
-  }, [allPoolRows, customerFilter, factoryFilter, canReadSuppliers, needle]);
+  }, [allPoolRows, customerFilter, factoryFilter, canReadCustomers, canReadSuppliers, needle]);
 
   const selectedLineIdSet = React.useMemo(() => new Set(selectedLineIds), [selectedLineIds]);
 
@@ -772,7 +775,7 @@ export function ShippingPlansPanel({
       key: 'consignee',
       header: '拟发收货方',
       width: 'minmax(130px,1.1fr)',
-      render: plan => <span>{plan.consignee || uiText('待定')}</span>,
+      render: plan => <span>{canReadCustomers ? (plan.consignee || uiText('待定')) : (plan.consignee ? uiText('已隐藏') : uiText('待定'))}</span>,
     },
     {
       key: 'targetDate',
@@ -1017,7 +1020,7 @@ export function ShippingPlansPanel({
     <div className="mist-col" style={{ gap: 16 }}>
       <Toolbar>
         <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索计划号、客户、PO 或款号')} />
-        <Dropdown<string> label={uiText('客户')} value={customerFilter} onChange={setCustomerFilter} options={customerOptions} />
+        {canReadCustomers && <Dropdown<string> label={uiText('客户')} value={customerFilter} onChange={setCustomerFilter} options={customerOptions} />}
         {canReadSuppliers && <Dropdown<string> label={uiText('工厂')} value={factoryFilter} onChange={setFactoryFilter} options={factoryOptions} />}
         <Dropdown<PlanStateFilter>
           label={uiText('状态')}
@@ -1173,7 +1176,7 @@ export function ShippingPlansPanel({
             consumedRevisionRef.current = undefined;
             return computeLiveRevision();
           }}
-          defaultCustomerId={customerFilter !== 'all' ? customerFilter : undefined}
+          defaultCustomerId={canReadCustomers && customerFilter !== 'all' ? customerFilter : undefined}
           onClose={() => setEditorState(null)}
           onSaved={() => {
             if (!mountedRef.current) return;
@@ -1252,8 +1255,22 @@ function ShippingPlanEditorDialog({
   const meId = dialogSession?.user?.id || '';
   const access = workspace?.access;
   const hasPending = Boolean(pending || pendingCreate);
+  const initialConsignee = plan?.consignee || '';
   const [targetDate, setTargetDate] = React.useState(plan?.targetDate || today());
-  const [consignee, setConsignee] = React.useState(plan?.consignee || '');
+  const [consignee, setConsignee] = React.useState(canReadCustomers ? initialConsignee : '');
+  const [consigneeTouched, setConsigneeTouched] = React.useState(false);
+  const prevCanReadCustomersRef = React.useRef(canReadCustomers);
+  React.useEffect(() => {
+    const prev = prevCanReadCustomersRef.current;
+    prevCanReadCustomersRef.current = canReadCustomers;
+    if (!canReadCustomers) {
+      if (consignee !== '') setConsignee('');
+      if (consigneeTouched) setConsigneeTouched(false);
+    } else if (!prev && !consigneeTouched) {
+      setConsignee(initialConsignee);
+    }
+  }, [canReadCustomers, consigneeTouched, consignee, initialConsignee]);
+  const effectiveConsignee = !canReadCustomers && !consigneeTouched ? initialConsignee : consignee;
   const [portOfDischarge, setPortOfDischarge] = React.useState(plan?.portOfDischarge || '');
   const [mode, setMode] = React.useState<'sea' | 'air' | ''>(plan?.mode || '');
   const [note, setNote] = React.useState(plan?.note || '');
@@ -1310,7 +1327,7 @@ function ShippingPlanEditorDialog({
     () =>
       stableJson({
         targetDate,
-        consignee,
+        consignee: effectiveConsignee,
         portOfDischarge,
         mode,
         note,
@@ -1322,7 +1339,7 @@ function ShippingPlanEditorDialog({
           note: row.note,
         })),
       }),
-    [targetDate, consignee, portOfDischarge, mode, note, lines],
+    [targetDate, effectiveConsignee, portOfDischarge, mode, note, lines],
   );
   const initialSnapshotRef = React.useRef<string | null>(null);
   if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
@@ -1400,7 +1417,7 @@ function ShippingPlanEditorDialog({
       }
     }
     return { eligibleCandidates: items, candidateByValue };
-  }, [state, planIndex, domain, plan, locale, englishReady, access, meId, canReadSuppliers]);
+  }, [state, planIndex, domain, plan, locale, englishReady, access, meId, canReadSuppliers, canReadCustomers]);
 
   const anchorOrder = React.useMemo(() => {
     const firstOrderId = lines.find(l => l.orderId)?.orderId;
@@ -1550,7 +1567,7 @@ function ShippingPlanEditorDialog({
         payload: {
           ...(plan ? { id: plan.id } : {}),
           targetDate: targetDate.trim(),
-          ...(consignee.trim() ? { consignee: consignee.trim() } : {}),
+          ...(effectiveConsignee.trim() ? { consignee: effectiveConsignee.trim() } : {}),
           ...(portOfDischarge.trim() ? { portOfDischarge: portOfDischarge.trim() } : {}),
           ...(!domesticPlan && mode ? { mode } : {}),
           lines: cleaned,
@@ -1604,7 +1621,7 @@ function ShippingPlanEditorDialog({
             <TextInput aria-label={uiText(domesticPlan ? '目标发货日' : '目标船期')} data-ai-guide="shipping-plans.target-date" data-ai-guide-label={uiText(domesticPlan ? '目标发货日' : '目标船期')} type="date" value={targetDate} onChange={e => setTargetDate(e.target.value)} />
           </Field>
           <Field label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方 / 指定成衣厂')}>
-            <TextInput aria-label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方 / 指定成衣厂')} data-ai-guide="shipping-plans.consignee" data-ai-guide-label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方')} value={consignee} onChange={e => setConsignee(e.target.value)} />
+            <TextInput aria-label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方 / 指定成衣厂')} data-ai-guide="shipping-plans.consignee" data-ai-guide-label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方')} placeholder={!canReadCustomers && !consigneeTouched && initialConsignee ? uiText('已隐藏') : undefined} value={consignee} onChange={e => { setConsignee(e.target.value); setConsigneeTouched(true); }} />
           </Field>
           <Field label={uiText(domesticPlan ? '目的地' : '拟发目的港')}>
             {domesticPlan ? (

@@ -467,9 +467,10 @@ describe('Audit deltas use current section, field and row visibility',()=>{
     // 2. readableCommand: unwraps 2-layer proposal to enforce target scope, denies 10-layer/invalid/circular
     const twoLayerBank = { type: 'agent.proposal.create', payload: wrap(2, { type: 'market.supplier.bank.save', payload: { accountNo: '6222021012345678' } }) };
     expect(readableCommand(twoLayerBank, actor(['suppliers:read']), c => mistCommandPermission(c))).toBe(false);
-    expect(readableCommand(twoLayerBank, actor(['invoices:read', 'vouchers:read']), c => mistCommandPermission(c))).toBe(true);
+    expect(readableCommand(twoLayerBank, actor(['invoices:read', 'vouchers:read']), c => mistCommandPermission(c))).toBe(false);
+    expect(readableCommand(twoLayerBank, actor(['invoices:read', 'vouchers:read', 'suppliers:read']), c => mistCommandPermission(c))).toBe(true);
     const tenLayerBank = { type: 'agent.proposal.create', payload: wrap(10, { type: 'market.supplier.bank.save', payload: { accountNo: '6222021012345678' } }) };
-    expect(readableCommand(tenLayerBank, actor(['invoices:read', 'vouchers:read', 'audit:read']), c => mistCommandPermission(c))).toBe(false);
+    expect(readableCommand(tenLayerBank, actor(['invoices:read', 'vouchers:read', 'suppliers:read', 'audit:read']), c => mistCommandPermission(c))).toBe(false);
     expect(readableCommand({ type: 'agent.proposal.create', payload: cyc }, actor(['orders:read', 'audit:read']), c => mistCommandPermission(c))).toBe(false);
 
     // 3. projectAgentAudit: 2-layer procurement proposal masks prices at all layers; 10-layer hides payload completely

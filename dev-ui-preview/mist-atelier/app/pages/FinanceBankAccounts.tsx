@@ -620,13 +620,17 @@ export const fxUnallocatedMinor = (r: MistFxRecord) => safeMinor(r.amount) - (r.
 type Links = Record<string, string>;
 /** 选择本次结汇对应的到账：只列归属卖出账户、不晚于结汇日、仍有未结汇余额的到账。 */
 function ReceiptLinksField({ state, accountId, date, value, disabled, onChange }: { state: MistState; accountId: string; date: string; value: Links; disabled?: boolean; onChange: (next: Links) => void }) {
+  const session = useMistSession();
+  const ws = useMistWorkspace();
+  const claimsHidden = Boolean(ws?.workspace?.access?.hidden?.some(s => s.key === 'claims')) || (!!session && typeof session.hasPermission === 'function' && !session.hasPermission('aftersales:read'));
+  const canShowPayer = !claimsHidden && (!session || typeof session.hasPermission !== 'function' || (session.hasPermission('relations:read') && session.hasPermission('suppliers:read')));
   const rows = (state.receipts || []).filter(r => r.accountId === accountId && r.date <= date).map(r => ({ r, left: Math.round(r.amount * 100) - mistReceiptSettledMinor(state, r.id) })).filter(x => x.left > 0).sort((a, b) => a.r.date.localeCompare(b.r.date) || a.r.code.localeCompare(b.r.code));
   if (!accountId) return null;
   if (!rows.length) return <p className="mist-note">{uiText("卖出账户在结汇日前没有未结汇的到账；本次结汇将记为“未对应到账”，报表不计入任何订单。")}</p>;
   return <div className="mist-col" style={{ gap: 6 }}>
     <b>{uiText("对应到账")}</b>
     {rows.map(({ r, left }) => <div key={r.id} className="mist-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
-      <span><span className="mist-mono">{r.code}</span> {r.payer} · {r.date}{uiText(" · 未结汇 ")}{bankMoney(left / 100, r.currency)}</span>
+      <span><span className="mist-mono">{r.code}</span> {canShowPayer ? r.payer : (r.payer ? uiText('已隐藏') : '')} · {r.date}{uiText(" · 未结汇 ")}{bankMoney(left / 100, r.currency)}</span>
       <span className="mist-row"><Button size="sm" variant="quiet" disabled={disabled} onClick={() => onChange({ ...value, [r.id]: (left / 100).toFixed(2) })}>{uiText("全额")}</Button><TextInput aria-label={ui`${r.code} 分配金额`} disabled={disabled} type="number" min="0.01" step="0.01" style={{ width: 120 }} value={value[r.id] || ''} onChange={e => onChange({ ...value, [r.id]: e.target.value })} /></span>
     </div>)}
   </div>;
