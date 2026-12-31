@@ -17,6 +17,7 @@ import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { isRevisionConflictError } from './useRevisionLock';
 import { View } from '../../../../../types';
+import { visibleEntityEvents } from '../../runtime/eventVisibility';
 
 export const marketLabels: Record<string, string> = {
   active: '使用中', archived: '已归档', Archived: '已归档', blocked: '已停用',
@@ -96,11 +97,28 @@ export function MarketActionEditor({ spec, onClose }: { spec: ModuleEditorSpec |
 }
 
 export function MarketHistory({ id, domain, bare = false }: { id: string; domain?: 'market.relation'; bare?: boolean }) {
-  const { state, market } = useMarket();
+  const { state, market, session } = useMarket();
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const relation = domain === 'market.relation' ? market.relations.find(r => r.id === id) : undefined, sourceIds = relation?.mergedRelationIds || [];
   const ids = new Set([id, ...sourceIds]);
   // Contact commands use canonical parent IDs; the supplier financial stream stays in its own module.
-  const events = (state?.events || []).filter(e => ids.has(e.entityId) || (!!relation?.customerId && e.entityType === 'customer' && e.entityId === relation.customerId) || (!!relation?.supplierId && e.entityType === 'relation' && e.entityId === relation.supplierId));
+  const events = visibleEntityEvents(
+    state,
+    e => {
+      if (e.entityType === 'customer' && !canReadCustomers) return false;
+      if (e.entityType === 'supplier' && !canReadSuppliers) return false;
+      if (e.entityType === 'relation' || e.entityType === 'market.relation') {
+        if (relation?.supplierId && !relation?.customerId && !canReadSuppliers) return false;
+        if (relation?.customerId && !relation?.supplierId && !canReadCustomers) return false;
+        if (relation?.supplierId && e.entityId === relation.supplierId && !canReadSuppliers) return false;
+      }
+      return ids.has(e.entityId)
+        || (canReadCustomers && !!relation?.customerId && e.entityType === 'customer' && e.entityId === relation.customerId)
+        || (canReadSuppliers && !!relation?.supplierId && e.entityType === 'relation' && e.entityId === relation.supplierId);
+    },
+    { canReadCustomers, canReadSuppliers },
+  );
   const timeline = <Timeline events={events.map(e => { const at = new Date(e.at); return { who: e.actor, when: Number.isFinite(at.getTime()) ? at.toLocaleString(interfaceLocale(), { timeZone: 'Asia/Shanghai', hour12: false }) : (e.at || '—'), text: businessEventText(e.text) }; })} />;
   return bare ? timeline : <Card><CardHeader title={uiText("操作记录")} /><CardBody>{timeline}</CardBody></Card>;
 }

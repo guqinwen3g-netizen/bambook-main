@@ -2387,7 +2387,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     if (!palette) return [];
     const canView = (view: string) => session.canAccessView(view as View);
     return [
-      ...(state ? workspaceSearchRecords(state, canView, { canCreateDevelopment, canReadCustomers: session.hasPermission('relations:read'), canReadSuppliers: session.hasPermission('suppliers:read') }).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, preserveLabel: true, preserveHint: true, icon: own(SEARCH_ICONS, r.group), run: () => go(r.view, r.id, r.target) })) : []),
+      ...(state ? workspaceSearchRecords(state, canView, { canCreateDevelopment, canReadCustomers: session.hasPermission('relations:read'), canReadSuppliers: session.hasPermission('suppliers:read'), hiddenSections: hiddenSectionKeys }).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, preserveLabel: true, preserveHint: true, icon: own(SEARCH_ICONS, r.group), run: () => go(r.view, r.id, r.target) })) : []),
       ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : item.id === 'dashboard' ? { keywords: '全景看板 业务全景 团队 团队在手 周报 督办 dashboard team' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
       ...(canTeamDashboard ? [{ id: 'go-dashboard-team', group: '跳转', label: '团队看板', hint: '业务全景', keywords: '团队 团队在手 周报 督办 业务全景 team nudge', icon: Users, run: () => go('dashboard', undefined, { section: 'team' }) }] : []),
       ...(canMes && mesModule ? [{ id: 'go-' + mesModule.id, group: '跳转', label: productName(mesModule), hint: '数据与工具', keywords: '历史加工记录 加工履行记录 委外加工 MES processing history', icon: mesModule.icon, run: () => navigateModule(mesModule.id) }] : []),
@@ -2408,7 +2408,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       { id: 'theme', group: '操作', label: '切换深浅色', icon: Moon, run: toggleTheme },
       ...(canAI && routeBase !== 'assistant' ? [{ id: 'ai', group: '操作', label: '问小竹', hint: '⌘ J', icon: Sparkles, run: () => openAIRef.current() }] : []),
     ];
-  }, [palette, state, session.canAccessView, sections, canTeamDashboard, canMes, mesModule, canDevelopment, canCreateDevelopment, platformOnly, platformCompany, toggleTheme, canAI, routeBase, go, navigateModule]);
+  }, [palette, state, session.canAccessView, session, hiddenSectionKeys, sections, canTeamDashboard, canMes, mesModule, canDevelopment, canCreateDevelopment, platformOnly, platformCompany, toggleTheme, canAI, routeBase, go, navigateModule]);
   const commands = React.useMemo<CommandItem[]>(() => {
     if (!palette) return [];
     const trimmed = query.trim();

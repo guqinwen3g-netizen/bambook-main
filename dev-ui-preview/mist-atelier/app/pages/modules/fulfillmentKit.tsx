@@ -18,6 +18,7 @@ import { ModuleEditorDialog, ModuleEditorPage, downloadModuleCsv, type ModuleEdi
 import { FileName } from '../../runtime/files';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { visibleEntityEvents } from '../../runtime/eventVisibility';
 export const documentTypeLabel = (type: FulfillmentDocument['type']) => type === 'OTHER' ? uiText('其他') : type;
 export const today = businessToday;
 export const localNow = () => businessInputValue();
@@ -471,7 +472,20 @@ const CUSTOMS_EVENT_STATUS: Record<string, string> = {
 export function Events({ entity, id }: {
     entity: string | string[];
     id: string;
-}) { useInterfaceLanguage(); const { state } = useMistWorkspace(); const types = Array.isArray(entity) ? entity : [entity]; return <Timeline events={(state?.events || []).filter(e => types.includes(e.entityType) && e.entityId === id).map(e => ({ who: e.actor, when: businessWhen(e.at), text: uiText(e.text.replace(/^登记外部报关事实：(draft|submitted|cleared|草稿|已申报|已清关|已放行)$/,(_,status:string)=>CUSTOMS_EVENT_STATUS[status]||status)) }))}/>; }
+}) {
+    useInterfaceLanguage();
+    const { state } = useMistWorkspace();
+    const session = mistAuth.useOptionalMistSession?.();
+    const canReadCustomers = !session || session.hasPermission('relations:read');
+    const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+    const types = Array.isArray(entity) ? entity : [entity];
+    const events = visibleEntityEvents(
+        state,
+        e => types.includes(e.entityType) && e.entityId === id,
+        { canReadCustomers, canReadSuppliers },
+    );
+    return <Timeline events={events.map(e => ({ who: e.actor, when: businessWhen(e.at), text: uiText(e.text.replace(/^登记外部报关事实：(draft|submitted|cleared|草稿|已申报|已清关|已放行)$/,(_,status:string)=>CUSTOMS_EVENT_STATUS[status]||status)) }))}/>;
+}
 export function PositionSummary({ row }: { row: FulfillmentSample | FulfillmentStock }) {
     useInterfaceLanguage();
     const positions = fulfillmentPositions(row);

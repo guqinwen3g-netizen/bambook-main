@@ -3,61 +3,78 @@ import {uiText} from '../../../../services/interfaceLanguage';
 import type {RouteTarget} from '../nav';
 import {collectHiddenCounterpartyNames,isRiskSourceHidden,replaceHiddenCounterpartyNames} from './riskPrivacy';
 export type MistSearchRecord={view:string;id:string;group:string;label:string;hint:string;keywords:string;target?:RouteTarget};
-export type MistSearchOptions={canCreateDevelopment?:boolean;canReadCustomers?:boolean;canReadSuppliers?:boolean};
+export type MistSearchOptions={canCreateDevelopment?:boolean;canReadCustomers?:boolean;canReadSuppliers?:boolean;hiddenSections?:ReadonlySet<string>};
 /** Search follows the current workspace only; callers must supply canAccessView (fail-closed if missing). */
-export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boolean,options?:Pick<MistSearchOptions,'canReadCustomers'|'canReadSuppliers'>):MistSearchRecord[]{
+export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boolean,options?:Pick<MistSearchOptions,'canReadCustomers'|'canReadSuppliers'|'hiddenSections'>):MistSearchRecord[]{
  if(typeof canAccessView!=='function')return [];
  const records:MistSearchRecord[]=[];
+ const hidden=options?.hiddenSections;
+ const isHidden=(key:string)=>Boolean(hidden?.has(key));
  // Customer master (`customers` / `market.relations`) is projected under `relations:read` (server/src/mist/access.ts:48);
  // `crm:read` (access.ts:52) only covers follow-ups. Built-in QC holds `relations:read` without `crm:read` (rolePermissionMatrix.ts:730).
- const canCustomer=options?.canReadCustomers!==undefined?options.canReadCustomers:(canAccessView('relations')||canAccessView('crm'));
- const canSupplier=options?.canReadSuppliers!==undefined?options.canReadSuppliers:canAccessView('suppliers');
+ const canCustomer=(options?.canReadCustomers!==undefined?options.canReadCustomers:(canAccessView('relations')||canAccessView('crm')))&&!isHidden('relations');
+ const canSupplier=(options?.canReadSuppliers!==undefined?options.canReadSuppliers:canAccessView('suppliers'))&&!isHidden('suppliers');
  const safeSup=(val:unknown)=>canSupplier&&typeof val==='string'&&val&&val!=='已隐藏'?val:'';
+ const hiddenNames=collectHiddenCounterpartyNames(s,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier});
+ const maskText=(val:unknown)=>{
+  const str=typeof val==='string'?val:'';
+  return str&&hiddenNames.length?replaceHiddenCounterpartyNames(str,hiddenNames,uiText('已隐藏')):str;
+ };
  const orderCodeById=new Map<string,string>();
- if(canAccessView('orders')){
+ if(canAccessView('orders')&&!isHidden('orders')){
   for(const o of s.orders||[])if(o?.id&&o.code)orderCodeById.set(o.id,o.code);
  }
- const add=(view:string,group:string,rows:ReadonlyArray<any>,label:(r:any)=>string,hint:(r:any)=>string,extra?:(r:any)=>Array<string|undefined>)=>{
-  if(!canAccessView(view))return;
-  rows.forEach(r=>records.push({
-   view,
-   id:r.id,
-   group,
-   label:label(r),
-   hint:hint(r),
-   keywords:[r.code,r.name,r.title,canCustomer?r.customer:undefined,safeSup(r.supplier)||undefined,r.description,...(extra?extra(r):[])].filter(Boolean).join(' '),
-  }));
+ const add=(view:string,group:string,rows:ReadonlyArray<any>,label:(r:any)=>string,hint:(r:any)=>string,extra?:(r:any)=>Array<string|undefined>,hiddenKey?:string)=>{
+  if(!canAccessView(view)||(hiddenKey&&isHidden(hiddenKey)))return;
+  rows.forEach(r=>{
+   const rawKeywords=[r.code,r.name,r.title,canCustomer?r.customer:undefined,safeSup(r.supplier)||undefined,r.description,...(extra?extra(r):[])].filter(Boolean).map(v=>maskText(String(v))).join(' ');
+   records.push({
+    view,
+    id:r.id,
+    group,
+    label:maskText(label(r)),
+    hint:maskText(hint(r)),
+    keywords:maskText(rawKeywords),
+   });
+  });
  };
- add('products','数字档案',s.market?.products||[],r=>r.name,r=>r.sku,r=>[r.sku,r.nameEn,r.composition,r.color,r.season,...(canCustomer&&Array.isArray(r.customerCodes)?r.customerCodes.map((c:any)=>c?.code):[])]);
- add('suppliers','供应商',canSupplier?(s.market?.suppliers||[]):[],r=>r.name,r=>r.code,r=>[r.type,r.country,r.capabilities]);
+ add('products','数字档案',s.market?.products||[],r=>r.name,r=>r.sku,r=>[r.sku,r.nameEn,r.composition,r.color,r.season,...(canCustomer&&Array.isArray(r.customerCodes)?r.customerCodes.map((c:any)=>c?.code):[])],'products');
+ add('suppliers','供应商',canSupplier?(s.market?.suppliers||[]):[],r=>r.name,r=>r.code,r=>[r.type,r.country,r.capabilities],'suppliers');
  add('relations','关系档案',(s.market?.relations||[]).filter(r=>(canSupplier||(!r.supplierId&&r.category!=='Supplier'))&&(canCustomer||(!r.customerId&&r.category!=='Customer'))),r=>r.name,r=>r.category);
- add('quotations','报价',s.market?.quotations||[],r=>r.code,r=>r.status);
- add('marketing','营销活动',s.market?.campaigns||[],r=>r.name,r=>r.code);
- add('seasons','季节',s.market?.seasons||[],r=>r.name,r=>r.code);
- add('samples','样品',s.fulfillment?.samples||[],r=>r.name,r=>r.code);
- add('qc-workbench','QC任务',s.fulfillment?.qcTasks||[],r=>r.code,r=>safeSup(r.factory));
- add('procurement','采购',s.fulfillment?.purchases||[],r=>r.code,r=>safeSup(r.supplier),r=>[r.groupCode,r.orderId?orderCodeById.get(r.orderId):undefined]);
- add('shipments','出运',s.fulfillment?.shipments||[],r=>r.code,r=>canCustomer?r.customer:'',r=>[r.booking,canCustomer?r.consignee:undefined,r.portOfLoading,r.portOfDischarge]);
- add('document-center','单据',s.fulfillment?.documents||[],r=>r.title,r=>r.number);
- add('invoices','发票',s.invoices,r=>r.code,r=>canCustomer?r.customer:'',r=>[r.externalRef]);
- add('bom','BOM',s.platform?.boms||[],r=>r.name||r.code,r=>r.code||'');
- const hiddenRiskNames=collectHiddenCounterpartyNames(s,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier});
+ add('quotations','报价',s.market?.quotations||[],r=>r.code,r=>r.status,undefined,'quotations');
+ add('marketing','营销活动',s.market?.campaigns||[],r=>r.name,r=>r.code,undefined,'marketing');
+ add('seasons','季节',s.market?.seasons||[],r=>r.name,r=>r.code,undefined,'seasons');
+ add('samples','样品',s.fulfillment?.samples||[],r=>r.name,r=>r.code,undefined,'products');
+ add('qc-workbench','QC任务',s.fulfillment?.qcTasks||[],r=>r.code,r=>safeSup(r.factory),undefined,'qc');
+ add('procurement','采购',s.fulfillment?.purchases||[],r=>r.code,r=>safeSup(r.supplier),r=>[r.groupCode,r.orderId?orderCodeById.get(r.orderId):undefined],'procurement');
+ add('shipments','出运',s.fulfillment?.shipments||[],r=>r.code,r=>canCustomer?r.customer:'',r=>[r.booking,canCustomer?r.consignee:undefined,r.portOfLoading,r.portOfDischarge],'shipments');
+ add('document-center','单据',s.fulfillment?.documents||[],r=>r.title,r=>r.number,undefined,'customs');
+ add('invoices','发票',s.invoices,r=>r.code,r=>canCustomer?r.customer:'',r=>[r.externalRef],'receivables');
+ add('bom','BOM',s.platform?.boms||[],r=>r.name||r.code,r=>r.code||'',undefined,'bom');
  const visibleRisks=(s.platform?.risks||[])
   .filter(r=>!isRiskSourceHidden(s,r.source,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier},r.signalKey))
-  .map(r=>hiddenRiskNames.length?{...r,title:replaceHiddenCounterpartyNames(r.title,hiddenRiskNames,uiText('已隐藏'))}:r);
- add('risks','风险',visibleRisks,r=>r.title,r=>r.state);
- add('claims','索赔',s.platform?.claims||[],r=>r.title||r.code,r=>r.code||'');
+  .map(r=>hiddenNames.length?{...r,title:replaceHiddenCounterpartyNames(r.title,hiddenNames,uiText('已隐藏'))}:r);
+ add('risks','风险',visibleRisks,r=>r.title,r=>r.state,undefined,'risks');
+ add('claims','索赔',s.platform?.claims||[],r=>r.title||r.code,r=>r.code||'',undefined,'claims');
  return records;
 }
 /** 命令面板与搜索结果页共用的记录源：开发案、草稿、订单、客户 + 各模块记录，按当前账号可进入的页面与创建权限过滤。 */
 export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>boolean,options?:MistSearchOptions):MistSearchRecord[]{
  if(typeof canAccessView!=='function')return [];
- const canCustomer=options?.canReadCustomers!==undefined?options.canReadCustomers:(canAccessView('relations')||canAccessView('crm'));
+ const hidden=options?.hiddenSections;
+ const isHidden=(key:string)=>Boolean(hidden?.has(key));
+ const canCustomer=(options?.canReadCustomers!==undefined?options.canReadCustomers:(canAccessView('relations')||canAccessView('crm')))&&!isHidden('relations');
+ const canSupplier=(options?.canReadSuppliers!==undefined?options.canReadSuppliers:canAccessView('suppliers'))&&!isHidden('suppliers');
+ const hiddenNames=collectHiddenCounterpartyNames(s,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier});
+ const maskText=(val:unknown)=>{
+  const str=typeof val==='string'?val:'';
+  return str&&hiddenNames.length?replaceHiddenCounterpartyNames(str,hiddenNames,uiText('已隐藏')):str;
+ };
  const can={
-  dev:canAccessView('development'),
-  devDraft:canAccessView('development')&&!!options?.canCreateDevelopment,
-  orders:canAccessView('orders'),
-  crm:canAccessView('crm')&&canCustomer,
+  dev:canAccessView('development')&&!isHidden('products'),
+  devDraft:canAccessView('development')&&!isHidden('products')&&!!options?.canCreateDevelopment,
+  orders:canAccessView('orders')&&!isHidden('orders'),
+  crm:canAccessView('crm')&&canCustomer&&!isHidden('crm'),
   customer:canCustomer,
  };
  const customerCodeById=new Map<string,string>();
@@ -78,21 +95,21 @@ export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>
   }
  }
  return [
-  ...(can.dev?s.devs:[]).map(d=>({view:'development/detail',id:d.id,group:'开发案',label:d.name,hint:d.code,keywords:[d.style,...(can.customer?[d.customer,customerNameById.get(d.customerId||''),customerNameById.get(d.values?.customer||''),customerCodeById.get(d.customerId||''),customerCodeById.get(d.values?.customer||'')]:[])].filter(Boolean).join(' '),target:{versionId:d.currentVersionId||undefined}})),
-  ...(can.devDraft?s.drafts:[]).map(d=>({view:'development/new',id:d.id,group:'草稿',label:d.values.name||uiText('未命名开发案'),hint:'',keywords:[d.values.style,...(can.customer?[customerNameById.get(d.values.customer||''),customerCodeById.get(d.values.customer||''),d.values.customer]:[])].filter(Boolean).join(' ')})),
+  ...(can.dev?s.devs:[]).map(d=>({view:'development/detail',id:d.id,group:'开发案',label:maskText(d.name),hint:maskText(d.code),keywords:maskText([d.style,...(can.customer?[d.customer,customerNameById.get(d.customerId||''),customerNameById.get(d.values?.customer||''),customerCodeById.get(d.customerId||''),customerCodeById.get(d.values?.customer||'')]:[])].filter(Boolean).join(' ')),target:{versionId:d.currentVersionId||undefined}})),
+  ...(can.devDraft?s.drafts:[]).map(d=>({view:'development/new',id:d.id,group:'草稿',label:maskText(d.values.name||uiText('未命名开发案')),hint:'',keywords:maskText([d.values.style,...(can.customer?[customerNameById.get(d.values.customer||''),customerCodeById.get(d.values.customer||''),d.values.customer]:[])].filter(Boolean).join(' '))})),
   ...(can.orders?s.orders:[]).map(o=>{
    const lineTerms=(linesByOrderId.get(o.id)||[]).flatMap(line=>[line.style,line.name,line.nameEn]);
    return {
     view:'orders/detail',
     id:o.id,
     group:'订单',
-    label:o.code,
-    hint:can.customer?o.customer:'',
-    keywords:[o.season,o.owner,o.governance?.contract?.poNumber,customerCodeById.get(o.customerId),...lineTerms].filter(Boolean).join(' '),
+    label:maskText(o.code),
+    hint:can.customer?maskText(o.customer):'',
+    keywords:maskText([o.season,o.owner,o.governance?.contract?.poNumber,customerCodeById.get(o.customerId),...lineTerms].filter(Boolean).join(' ')),
    };
   }),
-  ...(can.crm?s.customers:[]).map(c=>({view:'crm',id:c.id,group:'客户',label:c.name,hint:c.code,keywords:[c.country,c.city,c.owner].filter(Boolean).join(' '),target:{customerId:c.id}})),
-  ...moduleSearchRecords(s,canAccessView,{canReadCustomers:options?.canReadCustomers,canReadSuppliers:options?.canReadSuppliers}),
+  ...(can.crm?s.customers:[]).map(c=>({view:'crm',id:c.id,group:'客户',label:maskText(c.name),hint:maskText(c.code),keywords:maskText([c.country,c.city,c.owner].filter(Boolean).join(' ')),target:{customerId:c.id}})),
+  ...moduleSearchRecords(s,canAccessView,{canReadCustomers:options?.canReadCustomers,canReadSuppliers:options?.canReadSuppliers,hiddenSections:options?.hiddenSections}),
  ];
 }
 function matchesGroupToken(groupText:string,token:string):boolean{

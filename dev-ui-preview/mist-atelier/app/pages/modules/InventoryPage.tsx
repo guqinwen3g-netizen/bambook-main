@@ -399,19 +399,24 @@ export function InventoryPage() {
   permAllowedRef.current = isPermAllowed;
   const activeSurfacePermRef = React.useRef<InvDialogPerm | null>(null);
   activeSurfacePermRef.current = editor.spec ? 'inventory' : (dialogPerm ?? dialogPermRef.current);
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadSuppliersRef = React.useRef(canReadSuppliers);
+  canReadSuppliersRef.current = canReadSuppliers;
   const ownSubmitRef = React.useRef(false);
   React.useEffect(() => {
     if (ownSubmitRef.current) return;
-    if (editor.spec && !can) {
+    const editorReqSup = Boolean((editor.spec as (ModuleEditorSpec & { requiresSuppliersRead?: boolean }) | null)?.requiresSuppliersRead);
+    if (editor.spec && (!can || (editorReqSup && !canReadSuppliers))) {
       editor.open(null);
     }
     const perm = dialogPerm ?? dialogPermRef.current;
-    if (dialog && perm && !isPermAllowed(perm)) {
+    const dialogReqSup = Boolean((dialog as (ModuleEditorSpec & { requiresSuppliersRead?: boolean }) | null)?.requiresSuppliersRead);
+    if (dialog && ((perm && !isPermAllowed(perm)) || (dialogReqSup && !canReadSuppliers))) {
       dialogPermRef.current = null;
       setDialogPerm(null);
       setDialog(null);
     }
-  }, [saving, editor.spec, editor.open, dialog, dialogPerm, can, isPermAllowed, setDialog]);
+  }, [saving, editor.spec, editor.open, dialog, dialogPerm, can, canReadSuppliers, isPermAllowed, setDialog]);
   const readInventoryLiveRevision = () => {
     const g = validRevision(getLiveRevision?.());
     const p = validRevision(workspace?.revision);
@@ -576,21 +581,26 @@ export function InventoryPage() {
   const locked = !state || saving || !!pending || !!pendingCreate;
   const canCost = session.hasPermission('procurement:write') || session.hasPermission('reports:admin');
 
-  const canReadSuppliers = session.hasPermission('suppliers:read');
   const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
-  const warehouseSpec = (row?: ClaimInventoryWarehouse): ModuleEditorSpec => {
+  const warehouseSpec = (row?: ClaimInventoryWarehouse): ModuleEditorSpec & { requiresSuppliersRead?: boolean } => {
     const snap = revLock.capture();
     const baseline=row?stableJson(row):'';
-    const supplierChoices = canReadSuppliers
-      ? (state?.market.suppliers || []).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))
-      : (row?.supplierId ? [{ value: row.supplierId, label: uiText('合作方'), preserveLabel: true }] : []);
-    const custodianOptions = [
+    const buildSupplierChoices = () => [
+      { value: '', label: '请选择' },
+      ...(canReadSuppliersRef.current
+        ? (liveSource.current.state?.market.suppliers || state?.market.suppliers || []).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))
+        : (row?.supplierId ? [{ value: row.supplierId, label: uiText('合作方'), preserveLabel: true }] : [])),
+    ];
+    const buildCustodianOptions = () => [
       { value: '', label: '请选择' },
       { value: 'company', label: '公司' },
-      ...(canReadSuppliers || row?.supplierId || row?.custodian === 'supplier' ? [{ value: 'supplier', label: '合作方' }] : []),
+      ...(canReadSuppliersRef.current || row?.supplierId || row?.custodian === 'supplier' ? [{ value: 'supplier', label: '合作方' }] : []),
     ];
-    return { title: row ? '更新真实仓库' : '新增仓库', fields: [field('code', '仓库代码'), field('name', '仓库名称'), field('address', '仓库地址'),field('custodian','保管方','select',true,custodianOptions),{...field('supplierId','保管单位','select',true,[{value:'',label:'请选择'},...supplierChoices]),when:{key:'custodian',values:['supplier']}}, field('active', '当前启用', 'checkbox', false)], initialValues: { code: row?.code || '', name: row?.name || '', address: row?.address || '',custodian:row?(row.supplierId?'supplier':row.custodian||''):'company',supplierId:row?.supplierId||'', active: row?.active ?? true }, submit: v => {
+    return { requiresSuppliersRead: canReadSuppliers || Boolean(row?.supplierId || row?.custodian === 'supplier'), title: row ? '更新真实仓库' : '新增仓库', fields: [field('code', '仓库代码'), field('name', '仓库名称'), field('address', '仓库地址'), { ...field('custodian','保管方','select',true,buildCustodianOptions()), optionsOf: () => buildCustodianOptions() }, { ...field('supplierId','保管单位','select',true,buildSupplierChoices()), optionsOf: () => buildSupplierChoices(), when:{key:'custodian',values:['supplier']} }, field('active', '当前启用', 'checkbox', false)], initialValues: { code: row?.code || '', name: row?.name || '', address: row?.address || '',custodian:row?(row.supplierId?'supplier':row.custodian||''):'company',supplierId:row?.supplierId||'', active: row?.active ?? true }, submit: v => {
       if (isRowScoped) throw new Error('当前账号受行级范围约束，不能维护公司级仓库');
+      if (text(v, 'custodian') === 'supplier' && !canReadSuppliersRef.current && (!row || text(v, 'supplierId') !== (row.supplierId || ''))) {
+        throw new Error('需要供应商档案查看权限');
+      }
       const checked=liveSource.current,current=checked.state?.fulfillment.warehouses.find(value=>value.id===row?.id);
       if(row&&(!current||stableJson(current)!==baseline))throw new Error('仓库资料已更新，请重新打开后核对');
       const command:MistCommand={ type: 'fulfillment.claimInventory.warehouse.save', payload: { ...(row ? { id: row.id } : {}), code: text(v, 'code'), name: text(v, 'name'), address: text(v, 'address'),custodian:text(v,'custodian') as 'company'|'supplier',supplierId:text(v,'custodian')==='supplier'?text(v,'supplierId'):'', active: !!v.active } };
@@ -613,21 +623,25 @@ export function InventoryPage() {
     const recUnit = uiUnit(record.unit);
     return { title: '报废登记', submitVariant: 'danger', fields: [{ ...field('batch', '收货批次'), readonly: true }, field('basis', '报废依据', 'textarea'), confirmField('报废后不可撤销')], initialValues: { batch: `${stock.batchNumber} · ${record.quantity}${recUnit ? ` ${recUnit}` : ''}`, basis: '', confirm: false }, submit: v => confirmed(v) && runWithLock({ type: 'fulfillment.claimInventory.scrap', payload: { goodsId: record.goodsId, receivedEventId: record.id, basis: text(v, 'basis'), fileIds: [] } }, snap) };
   };
-  const repairSpec = (stock:FulfillmentStock,handback=false):ModuleEditorSpec|null => {
+  const repairSpec = (stock:FulfillmentStock,handback=false):(ModuleEditorSpec & { requiresSuppliersRead?: boolean })|null => {
     const record=f?.receivedRecords.find(row=>row.stockId===stock.id),goods=state?.platform.claimGoods.find(row=>row.id===stock.goodsId);
     if(!state||!record||!goods)return null;const job=latestClaimRepair(goods,record.id);
-    if(!handback&&!unrecordedRepairDispatch(goods,record.id)&&!canReadSuppliers)return null;
+    const hasExternal=Boolean(unrecordedRepairDispatch(goods,record.id));
+    if(!handback&&!hasExternal&&!canReadSuppliers)return null;
     const snap=revLock.capture();
     const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>runWithLock(cmd,snap,opts);
-    return handback&&job?repairHandbackSpec(state,goods,job,boundRun,snap.expectedRevision,session.hasPermission('relations:read')):repairRecordSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers);
+    if(handback&&job)return repairHandbackSpec(state,goods,job,boundRun,snap.expectedRevision,session.hasPermission('relations:read'));
+    const spec=repairRecordSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers,()=>canReadSuppliersRef.current);
+    return hasExternal?spec:{...spec,requiresSuppliersRead:true};
   };
-  const custodySpec=(stock:FulfillmentStock,returning=false):ModuleEditorSpec|null=>{
+  const custodySpec=(stock:FulfillmentStock,returning=false):(ModuleEditorSpec & { requiresSuppliersRead?: boolean })|null=>{
     const record=f?.receivedRecords.find(row=>row.stockId===stock.id),goods=state?.platform.claimGoods.find(row=>row.id===stock.goodsId);
     if(!state||!record||!goods)return null;const trip=pendingRepairDispatch(goods,record.id);
     if(!returning&&!canReadSuppliers)return null;
     const snap=revLock.capture();
     const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>runWithLock(cmd,snap,opts);
-    return returning?(trip?repairReturnSpec(state,goods,record,trip,boundRun,snap.expectedRevision,canReadSuppliers):null):repairDispatchSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers);
+    if(returning)return trip?repairReturnSpec(state,goods,record,trip,boundRun,snap.expectedRevision,canReadSuppliers):null;
+    return {...repairDispatchSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers,()=>canReadSuppliersRef.current),requiresSuppliersRead:true};
   };
   const isInvOrderWritable = (orderId?: string): boolean => {
     if (!orderId) return true;

@@ -31,6 +31,7 @@ import { OrderChangeImpactList } from './OrderChangeImpactList';
 import { OrderTerminationBanner, OrderTerminationButton, orderLocked } from './OrderTermination';
 import { OrderSplitMerge } from './OrderSplitMerge';
 import { OrderHistory } from './OrderHistory';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { LinkedEmailsBlock } from './modules/LinkedEmailsBlock';
 import { fulfillmentProductionQcPassed, fulfillmentProductionFact } from '../../../../server/src/shared/mistFulfillment';
 import { isDirectFabricLine, isDirectFabricPurchase, isDirectIqcTaskPassed, isLineDepartedComplete, isSupersededIncomingTask, lineShipping, lineStages } from './orderLineTrack';
@@ -602,6 +603,8 @@ export function OrderDetailPage() {
   const missingBack = () => calendarSource ? go('calendar', undefined, { sourcePosition: calendarSource }) : go('orders');
   if (!state || !order) return <MistPage><BackLink onClick={missingBack} onTopbarBack={missingBack}>{backLabel}</BackLink><Banner tone={error ? 'bad' : 'neutral'} title={uiText(loading ? '正在读取订单' : !state ? '订单资料未读取' : '没有找到此订单')} preserveText actions={<Button onClick={() => void refresh()}>{uiText("重新读取")}</Button>}>{error ? uiText(error) : undefined}</Banner></MistPage>;
   const lateDays = !locked && order.due && order.state !== '已出运' && (order.progress ?? 0) < 100 ? Math.round((Date.parse(businessToday() + 'T00:00:00Z') - Date.parse(order.due + 'T00:00:00Z')) / 86400000) : 0;
+  const orderHiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const maskOrderText = (raw?: string) => (raw && orderHiddenNames.length ? replaceHiddenCounterpartyNames(raw, orderHiddenNames) : (raw || ''));
   const replacement=!!order.replacementSource;
   const quotationTrace=(()=>{
     if(!canReadQuotations&&!canReadPricing)return null;
@@ -768,7 +771,7 @@ export function OrderDetailPage() {
                 {label:'人工拟报价',value:<span className="mist-num">{safeDecimalText(snap.result.proposedPrice,2,4)} {snap.target.currency}{snapUnitSuffix}</span>},
                 ...(canViewProfit&&!hideQuoteCost?(hasValidMargin?[{label:'预计毛利率',value:<span className="mist-num">{safeDecimalText(rawMargin,2,4)}%</span>}]:[]):[{label:'预计毛利率',value:<span className="mist-note">{uiText('已隐藏')}</span>}]),
                 ...(canReadSuppliers&&snap.supplier?[{label:'参考供应商',value:snap.supplier.name}]:[]),
-                ...(snap.input.basis?[{label:'核算依据',value:hideQuoteCost?<span className="mist-note">{uiText('已隐藏')}</span>:snap.input.basis}]:[]),
+                ...(snap.input.basis?[{label:'核算依据',value:hideQuoteCost?<span className="mist-note">{uiText('已隐藏')}</span>:maskOrderText(snap.input.basis)}]:[]),
               ]}/>
             </div>;})}
           </div>}
@@ -788,7 +791,7 @@ export function OrderDetailPage() {
                   {label:'退税率 / 汇率',value:<span className="mist-num">{hideTrialSensitive||typeof trial.refundRate!=='number'||typeof trial.exchangeRate!=='number'?uiText('已隐藏'):`${trial.refundRate}% · ${trial.exchangeRate} CNY/${trialCurrency}`}</span>},
                   {label:'加成 / 佣金',value:<span className="mist-num">{hideTrialSensitive||typeof trial.profitMargin!=='number'?uiText('已隐藏'):`${trial.profitMargin}%`} / {hideTrialSensitive||typeof trial.commissionRate!=='number'?uiText('已隐藏'):`${trial.commissionRate}%`}</span>},
                   {label:'建议单价',value:<span className="mist-num">{fmt(trial.finalUnitPrice,2)} {trialCurrency}</span>},
-                  ...(trial.basis?[{label:'定价依据',value:hideTrialSensitive?<span className="mist-note">{uiText('已隐藏')}</span>:trial.basis}]:[]),
+                  ...(trial.basis?[{label:'定价依据',value:hideTrialSensitive?<span className="mist-note">{uiText('已隐藏')}</span>:maskOrderText(trial.basis)}]:[]),
                 ]}/>
               </div>;
             })}

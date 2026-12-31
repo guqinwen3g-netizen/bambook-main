@@ -11,6 +11,7 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
 import { activeCustomers } from '../../runtime/activeCustomers';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { CURRENCIES } from '../../runtime/tradeOptions';
 import { SAMPLE_COUNT_UNITS, SAMPLE_MEASURED_UNITS } from '../../../../../server/src/shared/mistDevelopmentDomain';
 const SAMPLE_UNIT_VALUES = [...new Set([...SAMPLE_MEASURED_UNITS, ...SAMPLE_COUNT_UNITS.fabric, ...SAMPLE_COUNT_UNITS.garment])];
@@ -185,6 +186,19 @@ export function SampleRequests() {
     }
   }, [saving, can, room, editor.spec, editor.open, dialog, closeDialog]);
   const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadCustomersRef = React.useRef(canReadCustomers);
+  canReadCustomersRef.current = canReadCustomers;
+  const hiddenSections = React.useMemo(() => new Set(workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace?.access?.hidden]);
+  const ordersHidden = hiddenSections.has('orders');
+  const hiddenCounterparties = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskReqText = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties) : (raw || '')),
+    [hiddenCounterparties],
+  );
   const prevCanReadCustomersRef = React.useRef(canReadCustomers);
   React.useEffect(() => {
     if (saving) return;
@@ -194,7 +208,7 @@ export function SampleRequests() {
   }, [saving, canReadCustomers, editor.spec, editor.open]);
   const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const rows = React.useMemo(() => state ? readSampleRequests(state) : [], [state]);
-  const shown = React.useMemo(() => rows.filter(r => (filter === 'all' || r.state === filter) && (!query || [r.code, canReadCustomers ? r.customer : '', r.description, canReadCustomers ? r.recipient : ''].join(' ').toLowerCase().includes(query.toLowerCase()))), [rows, filter, query, canReadCustomers]);
+  const shown = React.useMemo(() => rows.filter(r => (filter === 'all' || r.state === filter) && (!query || [r.code, canReadCustomers ? r.customer : '', maskReqText(r.description), canReadCustomers ? r.recipient : ''].join(' ').toLowerCase().includes(query.toLowerCase()))), [rows, filter, query, canReadCustomers, maskReqText]);
   const sortedShown = React.useMemo(() => effectiveSort ? sortTableRows(shown, SAMPLE_REQUEST_SORT_COLS, effectiveSort) : shown, [shown, effectiveSort]);
   const pagination = useTablePagination(sortedShown.length, pageFilterKey);
   const pagedShown = sortedShown.slice(pagination.start, pagination.end);
@@ -268,9 +282,12 @@ export function SampleRequests() {
     if (held) return held;
     if (r.orderId) {
       const order = s.orders.find(o => o.id === r.orderId);
-      if (!order) return '关联订单不存在';
-      if (order.customerId !== r.customerId) return '关联订单不属于该客户';
-      if (!isSampleOrderOpen(order)) return '关联订单已取消、作废或正在取消审批中，不能寄出索样';
+      if (!order) {
+        if (!ordersHidden) return '关联订单不存在';
+      } else {
+        if (order.customerId !== r.customerId) return '关联订单不属于该客户';
+        if (!isSampleOrderOpen(order)) return '关联订单已取消、作废或正在取消审批中，不能寄出索样';
+      }
     }
     return '';
   };
@@ -283,19 +300,25 @@ export function SampleRequests() {
       ...writableCustomerIdSet,
       ...(r?.customerId ? [r.customerId] : []),
     ]) : null;
-    const customerOptions = activeCustomers(state, r?.customerId)
-      .filter(c => (canReadCustomers ? (!allowedCustomerIds || allowedCustomerIds.has(c.id)) : Boolean(r && c.id === r.customerId)) && ((r && c.id === r.customerId) || !state || !relationHoldReason(state, { customerId: c.id }, !canReadCustomers)))
-      .map(c => ({ value: c.id, label: displayCustomer(c.name), preserveLabel: true }));
-    if (r?.customerId && !customerOptions.some(o => o.value === r.customerId)) {
-      customerOptions.unshift({ value: r.customerId, label: displayCustomer(r.customer || r.customerId), preserveLabel: true });
-    }
+    const buildCustomerOptions = () => {
+      const liveCanCust = canReadCustomersRef.current;
+      const customerOptions = activeCustomers(state, r?.customerId)
+        .filter(c => (liveCanCust ? (!allowedCustomerIds || allowedCustomerIds.has(c.id)) : Boolean(r && c.id === r.customerId)) && ((r && c.id === r.customerId) || !state || !relationHoldReason(state, { customerId: c.id }, !liveCanCust)))
+        .map(c => ({ value: c.id, label: liveCanCust ? (c.name || '') : (c.name ? uiText('已隐藏') : ''), preserveLabel: true }));
+      if (r?.customerId && !customerOptions.some(o => o.value === r.customerId)) {
+        customerOptions.unshift({ value: r.customerId, label: liveCanCust ? (r.customer || r.customerId) : uiText('已隐藏'), preserveLabel: true });
+      }
+      return customerOptions;
+    };
+    const customerOptions = buildCustomerOptions();
     const presetCustomerId = !r && route.customerId && customerOptions.some(o => o.value === route.customerId) ? route.customerId : '';
     const orderOptionsFor = (customerId: string) => {
+      const liveCanCust = canReadCustomersRef.current;
       const eligible = (state?.orders || []).filter(o => {
         if (customerId && o.customerId !== customerId) return false;
         return (r && o.id === r.orderId) || (isSampleOrderOpen(o) && isOrderWritableInScope(o, state, access, meId));
       });
-      return [emptyOption, ...eligible.map(o => ({ value: o.id, label: canReadCustomers && o.customer ? `${o.code} · ${o.customer}` : o.code, preserveLabel: true }))];
+      return [emptyOption, ...eligible.map(o => ({ value: o.id, label: liveCanCust && o.customer ? `${o.code} · ${o.customer}` : o.code, preserveLabel: true }))];
     };
     const saveIssue = (v: ModuleValues) => {
       if (!state) return '';
@@ -303,21 +326,24 @@ export function SampleRequests() {
       const customerChanged = !r || r.customerId !== cid;
       if (cid && customerChanged) {
         if ((state.market?.relations || []).some(rel => rel.customerId === cid && rel.status === 'archived')) return '客户已停用，不能新建或改挂索样申请';
-        const held = relationHoldReason(state, { customerId: cid }, !canReadCustomers);
+        const held = relationHoldReason(state, { customerId: cid }, !canReadCustomers) || (!canReadCustomersRef.current ? relationHoldReason(state, { customerId: cid }, true) : '');
         if (held) return held;
       }
       if (oid) {
         const order = state.orders.find(o => o.id === oid);
-        if (!order) return '关联订单不存在';
-        if (cid && order.customerId !== cid) return '关联订单不属于所选客户';
-        const orderChanged = !r || r.orderId !== oid;
-        if (orderChanged && !isSampleOrderOpen(order)) return '关联订单已取消、作废或正在取消审批中';
+        if (!order) {
+          if (!ordersHidden) return '关联订单不存在';
+        } else {
+          if (cid && order.customerId !== cid) return '关联订单不属于所选客户';
+          const orderChanged = !r || r.orderId !== oid;
+          if (orderChanged && !isSampleOrderOpen(order)) return '关联订单已取消、作废或正在取消审批中';
+        }
       }
       return '';
     };
     return { title: r ? `修改索样 ${r.code}` : '新建索样申请', submitLabel: r ? '保存' : '提交',
     sections: [{ id: 'sample', label: '样品', fields: ['customerId', 'orderId', 'description', 'quantity', 'unit', 'neededBy'] }, { id: 'ship', label: '寄送与收费', fields: ['recipient', 'address', 'feeAmount', 'feeCurrency', 'note'] }],
-    fields: [field('customerId', '客户', 'select', true, [emptyOption, ...customerOptions]),
+    fields: [{ ...field('customerId', '客户', 'select', true, [emptyOption, ...customerOptions]), optionsOf: () => [emptyOption, ...buildCustomerOptions()] },
       { ...field('orderId', '关联订单', 'select', false, orderOptionsFor(r?.customerId || presetCustomerId)), optionsOf: v => orderOptionsFor(text(v, 'customerId')) },
       field('description', '样品要求', 'textarea'), { ...field('quantity', '数量', 'number'), min: 0.0001 }, field('unit', '单位', 'select', true, sampleUnits),
       maskContact ? { ...field('recipient', '收件人', 'text', false), readonly: true } : field('recipient', '收件人'),
@@ -350,7 +376,7 @@ export function SampleRequests() {
     const left = Math.max(0, Math.round((r.quantity - sampleRequestSent(r)) * 10000) / 10000);
     const samples = s.fulfillment.samples.filter(x => x.source.kind!=='developmentIncoming'&&x.unit === r.unit && x.available > 0 && isPhysicalSampleWritable(x, s)), positions = new Map(samples.map(sample => [sample.id, fulfillmentPositions(sample).filter(position => position.available > 0)]));
     const positionKey = (sampleId: string) => 'position:' + sampleId;
-    const options = samples.map(x => { const unit = uiUnit(x.unit); const avail = unit ? ui`可用 ${x.available} ${unit}` : ui`可用 ${x.available}`; return { value: x.id, label: `${x.code} · ${x.name}${x.color ? ' · ' + x.color : ''} · ${avail}${fulfillmentPositions(x).length > 1 ? ` · ${uiText('多个位置')}` : ''}`, preserveLabel: true }; });
+    const options = samples.map(x => { const unit = uiUnit(x.unit); const avail = unit ? ui`可用 ${x.available} ${unit}` : ui`可用 ${x.available}`; return { value: x.id, label: `${x.code} · ${maskReqText(x.name)}${x.color ? ' · ' + x.color : ''} · ${avail}${fulfillmentPositions(x).length > 1 ? ` · ${uiText('多个位置')}` : ''}`, preserveLabel: true }; });
     // Position indices are form-local, so a real empty location remains selectable.
     const selectedPosition = (v: ModuleValues) => { const id = text(v, 'sampleId'), value = String(v[positionKey(id)] ?? ''); return /^\d+$/.test(value) ? positions.get(id)?.[Number(value)] : undefined; };
     return { title: `据单寄出 ${r.code}`, submitLabel: '登记寄出',
@@ -399,7 +425,7 @@ export function SampleRequests() {
 
   if (editor.spec) return editor.view;
   const columns: Column<MistSampleRequest>[] = [
-    { key: 'code', header: '索样单', width: 'minmax(200px,1.6fr)', render: r => <ObjectCell name={displayCustomer(r.customer)} meta={<><Mono preserve>{r.code}</Mono> · {r.description}</>} />, sortValue: r => r.code },
+    { key: 'code', header: '索样单', width: 'minmax(200px,1.6fr)', render: r => <ObjectCell name={displayCustomer(r.customer)} meta={<><Mono preserve>{r.code}</Mono> · {maskReqText(r.description)}</>} />, sortValue: r => r.code },
     { key: 'qty', header: '数量', width: '110px', align: 'right', render: r => `${sampleRequestSent(r)} / ${r.quantity} ${uiUnit(r.unit)}`.trim() },
     { key: 'due', header: '需要日期', width: '110px', hideOnMobile: true, render: r => <span className={r.state === 'open' && r.neededBy < today() ? 'mist-tone-bad' : undefined}>{r.neededBy}</span>, sortValue: r => r.neededBy },
     { key: 'state', header: '状态', width: '96px', render: r => <Pill tone={TONE[r.state]}>{uiText(SAMPLE_REQUEST_STATE_LABEL[r.state])}</Pill> },
@@ -423,13 +449,13 @@ export function SampleRequests() {
     ];
     })()} />
     <Facts items={[
-      { label: '样品要求', value: selected.description }, { label: '数量', value: `${sampleRequestSent(selected)} / ${selected.quantity}${uiUnit(selected.unit) ? ` ${uiUnit(selected.unit)}` : ''}` },
+      { label: '样品要求', value: maskReqText(selected.description) }, { label: '数量', value: `${sampleRequestSent(selected)} / ${selected.quantity}${uiUnit(selected.unit) ? ` ${uiUnit(selected.unit)}` : ''}` },
       { label: '收件人', value: displayCustomer(selected.recipient) }, { label: '寄送地址', value: displayCustomer(selected.address) }, { label: '需要日期', value: selected.neededBy },
       ...(selected.orderId ? [{ label: '关联订单', value: state.orders.find(o => o.id === selected.orderId)?.code || '—' }] : []),
       { label: '申请人', value: `${selected.requester} · ${shortWhen(selected.createdAt)}` },
     ]} />
-    {selected.note && <p className="mist-sub">{selected.note}</p>}
-    {selected.cancelled && <span className="mist-note">{selected.cancelled.actor} · {shortWhen(selected.cancelled.at)} · {selected.cancelled.reason}</span>}
+    {selected.note && <p className="mist-sub">{maskReqText(selected.note)}</p>}
+    {selected.cancelled && <span className="mist-note">{selected.cancelled.actor} · {shortWhen(selected.cancelled.at)} · {maskReqText(selected.cancelled.reason)}</span>}
     {!!selected.shipments.length && <DetailBlock title={uiText('寄出记录')}><Timeline events={selected.shipments.slice().reverse().map(s => ({ who: s.actor, when: shortWhen(s.at), text: `${s.sampleCode} · ${s.quantity}${uiUnit(s.unit) ? ` ${uiUnit(s.unit)}` : ''}${s.carrier ? ' · ' + s.carrier : ''}${s.trackingNo ? ' · ' + s.trackingNo : ''}` }))} /></DetailBlock>}
   </DetailBody> : <EmptyState title={uiText(loading ? '正在读取索样申请' : route.id ? '未找到指定索样单' : '选择一条索样申请')} compact />;
 

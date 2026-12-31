@@ -34,6 +34,7 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
 import { maxValidRevision, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 type Tab = 'documents' | 'letterhead';
 type Domain = FulfillmentShipment['domain'];
@@ -298,6 +299,33 @@ export function DocumentCenterPage() {
   const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (domainCounts.hasGarment || !domainCounts.hasFabric ? 'garment' : 'fabric');
   const inDomain = React.useMemo(() => hasContext ? docs : docs.filter(d => domainOf(d) === domain), [hasContext, docs, domainOf, domain]);
   const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const hiddenSections = React.useMemo(() => new Set(workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace?.access?.hidden]);
+  const canSeeReceivables = canInvoices && !hiddenSections.has('receivables');
+  const hiddenCounterparties = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskDocText = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties) : (raw || '')),
+    [hiddenCounterparties],
+  );
+  const canReadCustomersRef = React.useRef(canReadCustomers);
+  canReadCustomersRef.current = canReadCustomers;
+  const prevCanReadCustomersRef = React.useRef(canReadCustomers);
+  const editingDraftMaskedRef = React.useRef(false);
+  React.useEffect(() => {
+    const had = prevCanReadCustomersRef.current;
+    prevCanReadCustomersRef.current = canReadCustomers;
+    if (had && !canReadCustomers && editingDraftMaskedRef.current && !dialogSubmittingRef.current) {
+      editingDraftMaskedRef.current = false;
+      setDialog(null);
+    }
+  }, [canReadCustomers, setDialog]);
+  const isDraftProtectedForCustomer = React.useCallback(
+    (d: FulfillmentDocument) => !canReadCustomers && (maskDocText(d.title) !== (d.title || '') || maskDocText(d.content) !== (d.content || '')),
+    [canReadCustomers, maskDocText],
+  );
   const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const needle = query.trim().toLowerCase();
   const orderCode = (id: string) => orderCodeById.get(id) || '';
@@ -305,8 +333,8 @@ export function DocumentCenterPage() {
     if (typeFilter !== 'all' && d.type !== typeFilter) return false;
     if (!needle) return true;
     const ship = shipmentById.get(d.shipmentId);
-    return `${d.number} ${d.externalRef || ''} ${d.title} ${d.type} ${ship?.code || ''} ${canReadCustomers ? (ship?.customer || '') : ''} ${orderCodeById.get(d.orderId) || ''} ${d.externalIssue?.issuer || ''}`.toLowerCase().includes(needle);
-  }), [inDomain, typeFilter, needle, shipmentById, orderCodeById, canReadCustomers]);
+    return `${d.number} ${d.externalRef || ''} ${maskDocText(d.title)} ${d.type} ${ship?.code || ''} ${canReadCustomers ? (ship?.customer || '') : ''} ${orderCodeById.get(d.orderId) || ''} ${maskDocText(d.externalIssue?.issuer || '')}`.toLowerCase().includes(needle);
+  }), [inDomain, typeFilter, needle, shipmentById, orderCodeById, canReadCustomers, maskDocText]);
   const statusCounts = React.useMemo(() => {
     const out: Record<StatusFilter, number> = { active: 0, draft: 0, issued: 0, void: 0 };
     for (const d of searched) {
@@ -435,6 +463,15 @@ export function DocumentCenterPage() {
     () => (f?.shipments || []).filter(s => s.state !== 'cancelled' && !isDomesticShipment({ orders: state?.orders || [] }, s) && (!hasContext || s.id === route.section) && isShipmentWritableForDocs(s)),
     [f?.shipments, state?.orders, hasContext, route.section, isShipmentWritableForDocs],
   );
+  const shipmentsRef = React.useRef(shipments);
+  shipmentsRef.current = shipments;
+  const shipmentSelectOptions = () => [
+    emptyOption,
+    ...shipmentsRef.current.map(row => ({
+      value: row.id,
+      label: row.customer ? `${row.code} · ${canReadCustomersRef.current ? row.customer : uiText('已隐藏')}` : row.code,
+    })),
+  ];
   const contractDueTerms=(orderId:string)=>shipmentReceivableDueCondition(orderById.get(orderId)?.governance?.contract)?.terms||'';
   const ciDueFields:ModuleField[]=[{...field('dueDate','应收到期日','date'),when:[{key:'type',values:['CI']},{key:'orderId',values:fixedDueOrderIds}]},{...field('conditionalDueTerms','合同账期','text',false),readonly:true,when:[{key:'type',values:['CI']},{key:'orderId',values:conditionalDueOrderIds}]}];
   const orderOptionsForShipment=(shipmentId:string)=>{
@@ -464,9 +501,10 @@ export function DocumentCenterPage() {
     const snap = revLock.capture();
     const src = d || base, fixed = !!src;
     const s = src ? f?.shipments.find(row => row.id === src.shipmentId) : contextShipment;
+    editingDraftMaskedRef.current = Boolean(src);
     return { title: d ? '编辑单据草稿' : base ? `基于 V${base.version} 建立新版本` : '新建单据', submitLabel: d ? '保存草稿' : '保存为草稿',
       fields: [
-        ...(fixed ? [] : [field('shipmentId', '准确出运', 'select', true, [emptyOption, ...shipments.map(row => ({ value: row.id, label: row.customer ? `${row.code} · ${displayCustomer(row.customer)}` : row.code }))]), field('type', '单据类型', 'select', true, (DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] })))]),
+        ...(fixed ? [] : [{ ...field('shipmentId', '准确出运', 'select', true, shipmentSelectOptions()), optionsOf: () => shipmentSelectOptions() }, field('type', '单据类型', 'select', true, (DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] })))]),
         ...(fixed ? [] : [{ ...field('orderId', '对应订单', 'select', true), optionsOf: values => orderOptionsForShipment(String(values.shipmentId || s?.id || '')), when: {key:'type',values:[...PER_ORDER_TYPES]} }]),
         field('number', '实际单据编号'),
         ...(!fixed || src?.type === 'CI' ? [{ ...field('externalRef', '外部/自编发票号', 'text', false), placeholder: '如 PRLS2612005（选填）', ...(!fixed ? { when: { key: 'type', values: ['CI'] } } : {}) }] : []),
@@ -499,7 +537,7 @@ export function DocumentCenterPage() {
     };
     return { title: '生成单据', submitLabel: '生成',
       fields: [
-        ...(target ? [] : [field('shipmentId', '准确出运', 'select', true, [emptyOption, ...shipments.map(row => ({ value: row.id, label: row.customer ? `${row.code} · ${displayCustomer(row.customer)}` : row.code }))])]),
+        ...(target ? [] : [{ ...field('shipmentId', '准确出运', 'select', true, shipmentSelectOptions()), optionsOf: () => shipmentSelectOptions() }]),
         field('type', '单据类型', 'select', true, (OWN_DOCUMENT_TYPES as readonly OwnDocumentType[]).map(value => ({ value, label: TYPE_LABEL[value] }))),
         { ...field('orderId', '对应订单', 'select', true), optionsOf: values => orderOptionsForShipment(String(target?.id || values.shipmentId || '')), when: { key: 'type', values: [...PER_ORDER_TYPES] } },
         ...ciDueFields,
@@ -675,12 +713,12 @@ export function DocumentCenterPage() {
   };
 
   const columns: Column<FulfillmentDocument>[] = React.useMemo(() => [
-    { key: 'number', header: '单据', width: 'minmax(120px,1.5fr)', render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.externalRef ? `${d.externalRef} · ${d.title}` : d.title}</small></div> },
+    { key: 'number', header: '单据', width: 'minmax(120px,1.5fr)', render: d => { const safeTitle = maskDocText(d.title); return <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.externalRef ? `${d.externalRef} · ${safeTitle}` : safeTitle}</small></div>; } },
     { key: 'type', header: '类型 · 版本', width: 'minmax(80px,0.9fr)', render: d => { const n = familyCountByKey.get(family(d)) ?? 0; return <div className="mist-col" style={{ gap: 2 }}><span>{documentTypeLabel(d.type)} · V{d.version}</span><small className="mist-muted">{uiText(OWN(d.type) ? '我方出具' : '外部机构')}{n > 1 ? ` ${ui`· 共 ${n} 版`}` : ''}</small></div>; } },
     { key: 'shipment', header: '出运 / 订单', width: 'minmax(108px,1.2fr)', hideOnMobile: true, render: d => { const ship = shipmentById.get(d.shipmentId); return <div className="mist-col" style={{ gap: 2 }}><Mono>{ship?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{displayCustomer(ship?.customer)}{d.orderId && orderCodeById.get(d.orderId) ? ` · ${orderCodeById.get(d.orderId)}` : ''}</small></div>; } },
     { key: 'date', header: '签发 / 创建', width: 'minmax(88px,0.85fr)', hideOnMobile: true, render: d => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(d.issuedAt ? shortWhen(d.issuedAt) : '未签发')}</span><small className="mist-muted">{d.actor} · {shortWhen(d.createdAt)}</small></div> },
     { key: 'status', header: '状态', width: 'minmax(80px,0.8fr)', render: d => { const st = documentStatus(d); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st.tone}>{uiText(st.label)}</Pill>{d.status === 'draft' && !d.fileIds.length && <small className="mist-muted">{uiText("缺正式文件")}</small>}</div>; } },
-  ], [familyCountByKey, shipmentById, orderCodeById, locale, englishReady, canReadCustomers]);
+  ], [familyCountByKey, shipmentById, orderCodeById, locale, englishReady, canReadCustomers, maskDocText]);
   const canReadShipments = session.hasPermission('shipments:read') && (!session.canAccessView || session.canAccessView(View.Shipments));
   const createTitle = uiText(invalidContext ? '来源出运不存在' : !state || shipments.length ? undefined : '没有可出具单据的出运');
   const createButton = can ? <><Button icon={Plus} disabled={locked || invalidContext || !shipments.length} title={createTitle} data-ai-guide="documents.register" data-ai-guide-label={uiText("登记单据")} data-ai-sensitive="false" onClick={() => setDialog(docSpec())}>{uiText("登记单据")}</Button><Button variant="primary" icon={FilePlus2} disabled={locked || invalidContext || !shipments.length} title={createTitle} data-ai-guide="documents.generate" data-ai-guide-label={uiText("生成单据")} data-ai-sensitive="false" onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button></> : undefined;
@@ -688,8 +726,8 @@ export function DocumentCenterPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setTypeFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={FileText} title={uiText(invalidContext ? '来源出运不存在' : hasContext ? '本票还没有单据' : domain === 'fabric' ? '还没有面料出运单据' : '还没有成衣出运单据')} description={invalidContext ? uiText('来源出运不可用') : !hasContext && !shipments.length ? uiText('需先建立出运批次再生成单据') : undefined} action={createButton && !invalidContext && shipments.length ? <Button icon={FilePlus2} disabled={locked} title={uiText(locked ? '正在处理' : undefined)} data-ai-sensitive="false" onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button> : !invalidContext && !hasContext && !shipments.length && canReadShipments ? <Button onClick={() => go('shipments')}>{uiText("前往货运管理")}</Button> : undefined} />;
   const detail = selected && state
-    ? <DocumentDetail doc={selected} state={state} workspaceKey={`${session.sessionKey}:${workspace?.id || ''}`} can={can && isShipmentWritableForDocs(shipmentById.get(selected.shipmentId))} canInvoices={canInvoices} canVoidRecognizedInvoice={canVoidRecognizedInvoice} canReadCustomers={canReadCustomers} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
-        onEdit={() => setDialog(docSpec(selected))} onVersion={() => setDialog(docSpec(undefined, selected))} onArchive={() => setDialog(archiveSpec(selected))} onVoid={() => setDialog(voidSpec(selected))}
+    ? <DocumentDetail doc={selected} state={state} workspaceKey={`${session.sessionKey}:${workspace?.id || ''}`} can={can && isShipmentWritableForDocs(shipmentById.get(selected.shipmentId))} canInvoices={canSeeReceivables} canVoidRecognizedInvoice={canVoidRecognizedInvoice} canReadCustomers={canReadCustomers} draftProtected={isDraftProtectedForCustomer(selected)} maskText={maskDocText} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
+        onEdit={() => { if (isDraftProtectedForCustomer(selected)) return; setDialog(docSpec(selected)); }} onVersion={() => { if (isDraftProtectedForCustomer(selected)) return; setDialog(docSpec(undefined, selected)); }} onArchive={() => setDialog(archiveSpec(selected))} onVoid={() => setDialog(voidSpec(selected))}
         onIssue={() => setDialog(issueSpec(selected))} onBl={() => setDialog(blSpec(selected))} onRegenerate={() => setDialog(generateSpec(f?.shipments.find(row => row.id === selected.shipmentId), selected.type as OwnDocumentType, selected.orderId || undefined))}
         onAttach={added => attachFiles(root=>root.fulfillment.documents.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status!=='draft')throw new Error('单据已不在草稿状态，请重新打开后核对附件');return {type:'fulfillment.documents.save',payload:{id:current.id,shipmentId:current.shipmentId,orderId:current.orderId,type:current.type,number:current.number,...(current.externalRef?{externalRef:current.externalRef}:{}),title:current.title,dueDate:current.dueDate,content:current.content,fileIds}};},added)}
         onShipment={canReadShipments ? () => go('shipments', selected.shipmentId) : undefined} onInvoice={id => go('invoices', id)} onOrder={canReadOrders ? order => go('orders/detail', order.id, { customerId: order.customerId, section: order.type }) : undefined} />
@@ -702,7 +740,7 @@ export function DocumentCenterPage() {
         {contextShipment && canReadShipments && <Button data-ai-sensitive="false" onClick={() => go('shipments', contextShipment.id)}>{uiText("返回出运")}</Button>}
         {hasContext && <Button data-ai-sensitive="false" onClick={() => go('document-center')}>{uiText("查看全部单据")}</Button>}
         {!!issuedForBundle.length && <Button icon={Archive} loading={bundling} disabled={bundling} onClick={downloadBundle}>{uiText("打包本票正式单据")}</Button>}
-        {tab === 'documents' && <Button icon={Download} disabled={!rows.length} title={uiText(!rows.length ? '当前筛选下没有可导出的单据' : undefined)} data-ai-guide="documents.export" data-ai-guide-label={uiText("导出")} onClick={() => exportRecords(uiText('单据目录'), ['编号', '外部发票号', '标题', '类型', '版本', '出运', '订单', '状态', '签发时间'].map(uiText), rows.map(d => [d.number, d.externalRef || '', d.title, d.type, d.version, shipmentOf(d)?.code || '', orderCode(d.orderId), uiText(documentStatus(d).label), d.issuedAt || '']))}>{uiText("导出")}</Button>}
+        {tab === 'documents' && <Button icon={Download} disabled={!rows.length} title={uiText(!rows.length ? '当前筛选下没有可导出的单据' : undefined)} data-ai-guide="documents.export" data-ai-guide-label={uiText("导出")} onClick={() => exportRecords(uiText('单据目录'), ['编号', '外部发票号', '标题', '类型', '版本', '出运', '订单', '状态', '签发时间'].map(uiText), rows.map(d => [d.number, d.externalRef || '', maskDocText(d.title), d.type, d.version, shipmentOf(d)?.code || '', orderCode(d.orderId), uiText(documentStatus(d).label), d.issuedAt || '']))}>{uiText("导出")}</Button>}
         {tab === 'documents' && createButton}
       </>} />
     {error && error !== presentedError && <FailureNotice title={state ? "单据操作未完成" : "单据未读取"} detail={error} retry={() => void refresh()} />}
@@ -734,13 +772,13 @@ export function DocumentCenterPage() {
         list={<Card><DataTable ariaLabel={uiText("单据列表")} loading={loading} rows={pageRows} rowKey={d => d.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
         detail={detail} />
     </>}
-    <ModuleEditorDialog spec={can || dialogSubmittingRef.current ? dialog : null} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={can || dialogSubmittingRef.current ? dialog : null} onClose={() => { editingDraftMaskedRef.current = false; setDialog(null); }} />
     {pdfPreview.dialog}
   </MistPage>;
 }
 
-function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, canVoidRecognizedInvoice, canReadCustomers = true, locked, onPick, onEdit, onVersion, onIssue, onArchive, onVoid, onAttach, onShipment, onInvoice, onOrder, onBl, onRegenerate, onPrint }: {
-  doc: FulfillmentDocument; state: MistState; workspaceKey: string; can: boolean; canInvoices: boolean; canVoidRecognizedInvoice: boolean; canReadCustomers?: boolean; locked: boolean; onPick: (d: FulfillmentDocument) => void; onPrint: (file: MistFile) => void;
+function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, canVoidRecognizedInvoice, canReadCustomers = true, draftProtected = false, maskText = raw => raw || '', locked, onPick, onEdit, onVersion, onIssue, onArchive, onVoid, onAttach, onShipment, onInvoice, onOrder, onBl, onRegenerate, onPrint }: {
+  doc: FulfillmentDocument; state: MistState; workspaceKey: string; can: boolean; canInvoices: boolean; canVoidRecognizedInvoice: boolean; canReadCustomers?: boolean; draftProtected?: boolean; maskText?: (raw?: string) => string; locked: boolean; onPick: (d: FulfillmentDocument) => void; onPrint: (file: MistFile) => void;
   onBl: () => void; onRegenerate: () => void;
   onEdit: () => void; onVersion: () => void; onIssue: () => void; onArchive: () => void; onVoid: () => void; onAttach: (ids: string[]) => Promise<unknown>; onShipment?: () => void; onInvoice: (id: string) => void; onOrder?: (order: MistState['orders'][number]) => void;
 }) {
@@ -764,9 +802,9 @@ function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, canVoid
       { label: '归档外部签发原件', icon: Archive, onClick: onArchive, primary: true, guideKey: 'documents.archive-external', reason: blocker || false, hidden: d.status !== 'draft' || OWN(d.type) },
       { label: d.generated?.length ? '重新生成' : '生成文件', icon: FilePlus2, onClick: onRegenerate, reason: regenerateReason || false, hidden: d.status !== 'draft' || !OWN(d.type) },
       { label: '提单信息', icon: Anchor, onClick: onBl, reason: false, hidden: d.type !== 'BL' || d.status === 'void' },
-      { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: editableShipment ? false : '出运已离港或已取消', hidden: d.status !== 'draft' },
+      { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: !editableShipment ? '出运已离港或已取消' : draftProtected ? '需要客户关系查看权限以编辑含客户信息的草稿' : false, hidden: d.status !== 'draft' },
       { label: d.status === 'draft' ? '作废草稿' : '作废当前版本', icon: XCircle, onClick: onVoid, reason: voidReason || false, hidden: d.status === 'void' },
-      { label: '建立新版本', icon: FilePlus2, onClick: onVersion, reason: editableShipment ? false : '出运已离港或已取消', hidden: d.status === 'draft' || versions[0]?.id !== d.id },
+      { label: '建立新版本', icon: FilePlus2, onClick: onVersion, reason: !editableShipment ? '出运已离港或已取消' : draftProtected ? '需要客户关系查看权限以基于含客户信息的单据新建版本' : false, hidden: d.status === 'draft' || versions[0]?.id !== d.id },
     ] as ReasonedAction[]} /> : <span className="mist-note" data-document-owner-hint>{uiText('由单证人员签发或归档')}</span>}
     <Facts items={[
       { label: '出运', value: s ? (onShipment ? <TextLink onClick={onShipment}>{s.code}</TextLink> : <Mono preserve>{s.code}</Mono>) : uiText('出运不可用') },
@@ -775,15 +813,15 @@ function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, canVoid
       { label: '对应订单', value: order ? (onOrder ? <TextLink onClick={() => onOrder(order)}>{order.code}</TextLink> : order.code) : uiText(d.orderId ? '订单不可用' : '整票出运') },
       ...(d.type === 'CI' || d.externalRef ? [{ label: '外部/自编发票号', value: d.externalRef || uiText('未填写') }] : []),
       ...(d.type === 'CI'&&!order?.replacementSource ? [{ label: d.receivableDueCondition?'合同账期':'CI 合同应收日', value: d.receivableDueCondition?.terms || d.dueDate || uiText('未填写') }] : []),
-      { label: '标题', value: d.title },
+      { label: '标题', value: maskText(d.title) },
       { label: '创建', value: `${d.actor} · ${shortWhen(d.createdAt)}` },
       { label: '签发 / 归档', value: d.issuedAt ? shortWhen(d.issuedAt) : uiText('尚未签发') },
     ]} />
-    {d.externalIssue && <p className="mist-sub">{uiText("原件来源：")}{d.externalIssue.evidence}</p>}
+    {d.externalIssue && <p className="mist-sub">{uiText("原件来源：")}{maskText(d.externalIssue.evidence)}</p>}
     {d.bl && <DetailBlock title={uiText('提单')}><Facts items={[{ label: '提单号', value: d.bl.blNo }, { label: '放货方式', value: uiText(BL_KIND_LABEL[d.bl.kind]) + (d.bl.kind === 'original' ? ` · ${ui`正本 ${d.bl.originals} 份`}` : '') }, { label: '补料', value: state.fulfillment.documents.find(x => x.id === d.bl!.siDocumentId && x.status !== 'void')?.number || uiText('未关联') }, { label: '草稿核对', value: d.bl.draftConfirmed ? `${d.bl.draftConfirmed.actor} · ${shortWhen(d.bl.draftConfirmed.at)}` : uiText('待核对') }, ...(d.bl.kind !== 'original' ? [{ label: '电放 / 放货', value: d.bl.released ? `${d.bl.released.actor} · ${shortWhen(d.bl.released.at)}` : uiText('未放货') }] : [])]} /></DetailBlock>}
-    <DetailBlock title={uiText("单据正文")}><p className="mist-sub" style={{ whiteSpace: 'pre-wrap' }}>{d.content}</p></DetailBlock>
+    <DetailBlock title={uiText("单据正文")}><p className="mist-sub" style={{ whiteSpace: 'pre-wrap' }}>{maskText(d.content)}</p></DetailBlock>
     {d.type==='CI'&&order?.replacementSource&&<DetailBlock title={uiText('补发CI')}><Facts items={[{label:'客户收款',value:uiText('无需收款')},{label:'申报货值',value:d.replacementDeclaredAmount!==undefined?order.currency+' '+fmt(d.replacementDeclaredAmount,2):uiText('待签发')}]}/></DetailBlock>}
-    {d.type === 'CI'&&!order?.replacementSource && <DetailBlock title={uiText("财务应收")} aside={invoice && canInvoices ? <TextLink icon={Receipt} onClick={() => onInvoice(invoice.id)}>{uiText("查看应收 ")}{invoice.code}</TextLink> : undefined}>
+    {d.type === 'CI' && !order?.replacementSource && canInvoices && <DetailBlock title={uiText("财务应收")} aside={invoice ? <TextLink icon={Receipt} onClick={() => onInvoice(invoice.id)}>{uiText("查看应收 ")}{invoice.code}</TextLink> : undefined}>
       {invoice ? <Facts items={[{ label: '应收金额', value: `${invoice.currency} ${fmt(invoice.amount, 2)}` }, { label: '未收', value: invoice.voidedAt ? uiText('已随 CI 作废') : isPendingFinanceMistInvoice(invoice) ? uiText('待财务确认') : `${invoice.currency} ${fmt(invoice.open, 2)}` }, { label: '到期日', value: invoice.due || (invoice.receivableDueCondition ? uiText('待核对账期') : '—') }]} />
         : <span className="mist-note">{uiText(d.status === 'draft' ? '待签发' : '未找到对应应收')}</span>}
     </DetailBlock>}

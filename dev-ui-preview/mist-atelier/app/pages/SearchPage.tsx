@@ -45,10 +45,11 @@ export function SearchPage() {
   const [draft, setDraft] = React.useState(query), [group, setGroup] = React.useState('all'), [expanded, setExpanded] = React.useState<string | null>(null);
   React.useEffect(() => { setDraft(query); setGroup('all'); setExpanded(null); }, [query, scopeKey]);
   const state = workspace.state;
+  const hiddenSections = React.useMemo(() => new Set(workspace.workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace.workspace?.access?.hidden]);
   const canCreateDevelopment = Boolean(session.hasPermission?.('products:write'));
   const canReadCustomers = typeof session.hasPermission === 'function' ? session.hasPermission('relations:read') : true;
   const canReadSuppliers = typeof session.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true;
-  const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View), { canCreateDevelopment, canReadCustomers, canReadSuppliers }), query) : [], [state, query, session, canCreateDevelopment, canReadCustomers, canReadSuppliers, locale, enLoaded]);
+  const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View), { canCreateDevelopment, canReadCustomers, canReadSuppliers, hiddenSections }), query) : [], [state, query, session, canCreateDevelopment, canReadCustomers, canReadSuppliers, hiddenSections, locale, enLoaded]);
   const groups = [...new Set(hits.map(h => h.group))];
   const shown = group === 'all' ? groups : groups.filter(g => g === group);
   const submit = (e?: React.FormEvent) => { e?.preventDefault(); go('search', undefined, { section: draft.trim() || undefined }); };

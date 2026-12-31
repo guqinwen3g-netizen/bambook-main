@@ -268,3 +268,26 @@ export function visibleWorkspaceEvents(
   }
   return out;
 }
+
+export type EntityEventVisibility = {
+  canReadCustomers: boolean;
+  canReadSuppliers: boolean;
+};
+
+/** 详情页单实体时间线统一脱敏与过滤入口：按实体匹配规则过滤后，统一对自由文本中的隐藏客户/供应商名称脱敏。 */
+export function visibleEntityEvents(
+  state: MistState | null | undefined,
+  matcher: (event: WorkspaceEventRow) => boolean,
+  vis: EntityEventVisibility,
+): WorkspaceEventRow[] {
+  const events = state?.events;
+  if (!events?.length) return [];
+  const hiddenNames = collectHiddenCounterpartyNames(state, vis);
+  const out: WorkspaceEventRow[] = [];
+  for (const event of events) {
+    if (!matcher(event)) continue;
+    const maskedText = hiddenNames.length ? replaceHiddenCounterpartyNames(event.text, hiddenNames) : event.text;
+    out.push(maskedText === event.text ? event : { ...event, text: maskedText });
+  }
+  return out;
+}

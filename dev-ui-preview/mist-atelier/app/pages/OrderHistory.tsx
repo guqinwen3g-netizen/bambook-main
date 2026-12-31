@@ -4,11 +4,20 @@ import { Button, Card, Timeline } from '../../../../components/mist';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { visibleOrderFlow } from '../../../../server/src/shared/mistOrderFlow';
 import { uiText } from '../../../../services/interfaceLanguage';
+import { useOptionalMistSession } from '../runtime/auth';
+import { visibleEntityEvents } from '../runtime/eventVisibility';
 import { businessWhen, RecordDisclosure } from './modules/pageKit';
 
 /** Old prose remains history; only server-recorded identities can provide a return path. */
 export function OrderHistory({ state, orderId, go }: { state: MistState; orderId: string; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void }) {
-  const events = state.events.filter(event => event.entityType === 'order' && event.entityId === orderId);
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const events = visibleEntityEvents(
+    state,
+    event => event.entityType === 'order' && event.entityId === orderId,
+    { canReadCustomers, canReadSuppliers },
+  );
   if (!events.length) return null;
   return <Card className="mist-section" data-order-history={orderId}><RecordDisclosure title="订单记录"><Timeline events={events.map(event => {
     const flow = visibleOrderFlow(event, state.orders), from = flow?.targetOrderId === orderId;

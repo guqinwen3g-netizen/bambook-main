@@ -29,18 +29,27 @@ import {
 } from "./QuotationHistory";
 import { useNav } from "../../nav";
 import { useOptionalMistSession } from "../../runtime/auth";
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from "../../runtime/riskPrivacy";
+import { View } from "../../../../../types";
 export function FrozenHistoryEvidence({
   evidence,
   preview = false,
   costHidden = false,
+  state: stateProp,
 }: {
   evidence: QuoteHistoryEvidence;
   preview?: boolean;
   costHidden?: boolean;
+  state?: MistState | null;
 }) {
   const { go } = useNav(),
     session = useOptionalMistSession(),
+    state = stateProp,
     canReadCustomers = !session || session.hasPermission("relations:read"),
+    canReadSuppliers = !session || session.hasPermission("suppliers:read"),
+    canOpenQuotations = !session || !session.canAccessView || session.canAccessView(View.Quotations),
+    hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    maskText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || "")),
     s = evidence.source;
   return (
     <div className="mist-col">
@@ -89,13 +98,13 @@ export function FrozenHistoryEvidence({
           {
             label: "历史规格 / 来源版本",
             value:
-              (s.line.specification || uiText("未记录")) +
+              (maskText(s.line.specification) || uiText("未记录")) +
               " / " +
               (s.line.sourceVersionId || uiText("未记录")),
           },
           {
             label: "历史贸易 / 付款条件",
-            value: s.deliveryTerms + " / " + s.paymentTerms,
+            value: maskText(s.deliveryTerms) + " / " + maskText(s.paymentTerms),
           },
           {
             label: "历史季节 / 有效期",
@@ -104,9 +113,9 @@ export function FrozenHistoryEvidence({
           {
             label: "交付登记 / 客户响应依据",
             value:
-              (s.deliveryEvidence || uiText("未记录")) +
+              (maskText(s.deliveryEvidence) || uiText("未记录")) +
               " / " +
-              (s.responseEvidence || uiText("未记录")),
+              (maskText(s.responseEvidence) || uiText("未记录")),
           },
           {
             label: "当时适用核算",
@@ -121,7 +130,7 @@ export function FrozenHistoryEvidence({
                   " " +
                   s.costing.cost +
                   "；" +
-                  s.costing.basis
+                  maskText(s.costing.basis)
               : uiText("未记录适用专业核算，不推定成本"),
           },
           {
@@ -136,7 +145,7 @@ export function FrozenHistoryEvidence({
                       " · " +
                       f.input.receivedOn +
                       " · " +
-                      f.input.evidence +
+                      maskText(f.input.evidence) +
                       "；" +
                       f.input.reasonOrigin +
                       " / " +
@@ -144,11 +153,11 @@ export function FrozenHistoryEvidence({
                       "；" +
                       uiText("客户要求") +
                       " " +
-                      f.input.requestedTerms +
+                      maskText(f.input.requestedTerms) +
                       "；" +
                       uiText("条目条件") +
                       " " +
-                      JSON.stringify(f.input.lines) +
+                      maskText(JSON.stringify(f.input.lines)) +
                       "；" +
                       uiText("更正原记录") +
                       " " +
@@ -157,10 +166,10 @@ export function FrozenHistoryEvidence({
                   .join("；")
               : uiText("未记录结构化反馈，不推断原因"),
           },
-          { label: "采用理由与差异处理", value: evidence.reason },
+          { label: "采用理由与差异处理", value: maskText(evidence.reason) },
         ]}
       />
-      {!preview && (
+      {!preview && canOpenQuotations && (
         <div className="mist-row">
           <Button onClick={() => go("quotations", s.quotationId)}>{uiText("查看历史原报价")}</Button>
           <Button
@@ -195,12 +204,14 @@ export function QuotationHistoryEvidencePicker({
 }) {
   const session = useOptionalMistSession();
   const canReadCustomers = !session || session.hasPermission("relations:read");
+  const canReadSuppliers = !session || session.hasPermission("suppliers:read");
+  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
   const rows = quotationHistoryRows(state, quote, line, {
     source: "all",
     customer: "all",
     base: "same",
     query: "",
-  });
+  }, canReadCustomers, canReadSuppliers);
   const selected = rows.find(
     (r) => r.quote.id === value?.quotationId && r.line.id === value.lineId,
   );
@@ -267,7 +278,7 @@ export function QuotationHistoryEvidencePicker({
       {selected && value && (
         <>
           <KeyValue
-            items={quotationHistoryFacts(state, quote, line, selected).map(
+            items={quotationHistoryFacts(state, quote, line, selected, { canReadCustomers, hiddenNames }).map(
               (f) => ({
                 label: f.label,
                 value:
@@ -283,6 +294,7 @@ export function QuotationHistoryEvidencePicker({
           <span className="mist-note">{uiText("主线状态：")}{selected.quote.status}{uiText("；历史价格只作原始事实，不自动填入拟报价或成本。")}</span>
           <FrozenHistoryEvidence
             preview
+            state={state}
             costHidden={costHidden}
             evidence={{
               version: QUOTE_HISTORY_EVIDENCE_VERSION,

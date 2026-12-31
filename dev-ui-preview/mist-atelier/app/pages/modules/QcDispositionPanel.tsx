@@ -15,10 +15,24 @@ import { DetailBlock, shortWhen } from './pageKit';
 import { isOrderWritableInScope } from './PricingPage';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { InlineReviewBar } from '../InlineReviewBar';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const STATUS: Record<QcDisposition['status'], { label: string; tone: Tone }> = { open: { label: '已登记', tone: 'neutral' }, pending: { label: '待审批', tone: 'warn' }, approved: { label: '已批准', tone: 'ok' }, rejected: { label: '已退回', tone: 'bad' } };
 const statusMeta = (status: string) => STATUS[status as QcDisposition['status']] ?? { label: status || '未知状态', tone: 'neutral' as const };
-const detail = (d: QcDisposition, canReadSuppliers = true) => d.kind === 'rework' ? `${canReadSuppliers ? d.factory : uiText('已隐藏')} · ${d.due} 前完成` : d.kind === 'concession' ? `${d.scope} · ${d.customerEvidence}` : d.amountMasked ? `${d.purchaseCode} · ${uiText('已隐藏')}` : `${d.purchaseCode} · ${d.amount} ${d.currency}`;
+const detail = (
+  d: QcDisposition,
+  canReadSuppliers = true,
+  canReadCustomers = true,
+  canSeeChargeback = true,
+  maskText: (raw?: string) => string = raw => raw || '',
+) =>
+  d.kind === 'rework'
+    ? `${canReadSuppliers ? d.factory : uiText('已隐藏')} · ${d.due} 前完成`
+    : d.kind === 'concession'
+      ? `${canReadCustomers ? maskText(d.scope) : uiText('已隐藏')} · ${canReadCustomers ? maskText(d.customerEvidence) : uiText('已隐藏')}`
+      : !canSeeChargeback || d.amountMasked
+        ? `${d.purchaseCode} · ${uiText('已隐藏')}`
+        : `${d.purchaseCode} · ${d.amount} ${d.currency}`;
 type DispositionForm = { kind: QcDispositionKind; note: string; factory: string; due: string; scope: string; customerEvidence: string; amount: string; fileIds: string[] };
 
 const validRevision = (revision: unknown): number | undefined => typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -38,6 +52,15 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   const chosen = current && current.status !== 'rejected' && current.kind !== 'chargeback';
   const canBranchAction = !chosen && !production?.closed;
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const hiddenCounterparties = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties) : (raw || '')),
+    [hiddenCounterparties],
+  );
   const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
   const contractGroupMembers = contract
     ? (contract.groupId
@@ -53,10 +76,18 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     ),
   );
   const contractFinalSettled = Boolean(contract && (state.payables?.settlements || []).some(s => s.purchaseId === contract.id && s.state === 'confirmed' && s.final));
+  const canSeeChargeback = !session || session.hasPermission('procurement:write') || session.hasPermission('reports:admin');
   const canChargeback = Boolean(
-    (!session || session.hasPermission('procurement:write') || session.hasPermission('reports:admin'))
+    canSeeChargeback
     && contract && contract.state === 'approved' && !contractFinalSettled && contractGroupWritable,
   );
+  const canDisposeRef = React.useRef(canDispose);
+  canDisposeRef.current = canDispose;
+  const canChargebackRef = React.useRef(canChargeback);
+  canChargebackRef.current = canChargeback;
+  const canReadSuppliersRef = React.useRef(canReadSuppliers);
+  canReadSuppliersRef.current = canReadSuppliers;
+  const prevCanReadSuppliersRef = React.useRef(canReadSuppliers);
   const kinds: QcDispositionKind[] = [
     ...(canBranchAction ? (['rework', 'concession'] as const) : []),
     ...(canChargeback ? (['chargeback'] as const) : []),
@@ -115,6 +146,30 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
       setError('');
     }
   }, [canDispose, open, form, busy]);
+  React.useEffect(() => {
+    if (!form || busy || busyRef.current) return;
+    if (form.kind === 'chargeback' && !canChargeback) {
+      const nextKind = kinds.find(k => k !== 'chargeback');
+      if (nextKind) {
+        setForm(prev => (prev && prev.kind === 'chargeback' ? { ...prev, kind: nextKind, amount: '' } : prev));
+        setError('');
+      } else {
+        unsaved.release();
+        openRevisionRef.current = undefined;
+        selfUploadStepsRef.current = 0;
+        setForm(null);
+        setInitialForm('');
+        setError('');
+      }
+    }
+  }, [canChargeback, form, busy, kinds]);
+  React.useEffect(() => {
+    const hadSup = prevCanReadSuppliersRef.current;
+    prevCanReadSuppliersRef.current = canReadSuppliers;
+    if (hadSup && !canReadSuppliers && form && form.kind === 'rework' && form.factory === task.factory && !busy && !busyRef.current) {
+      setForm(prev => (prev && prev.kind === 'rework' && prev.factory === task.factory ? { ...prev, factory: '' } : prev));
+    }
+  }, [canReadSuppliers, form, task.factory, busy]);
   if (!rows.length && !open && !form) return null;
   if (!rows.length && open && !canDispose && !form) {
     return <DetailBlock title={uiText('不合格处置')}><span className="mist-note">{uiText('待订单负责人处置')}</span></DetailBlock>;
@@ -140,7 +195,8 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     setForm(next);
   };
   const save = async () => {
-    if (!canDispose || !open || !form || locked || busy || busyRef.current) return;
+    if (!canDispose || !canDisposeRef.current || !open || !form || locked || busy || busyRef.current) return;
+    if (form.kind === 'chargeback' && !canChargebackRef.current) return setError(uiText('当前账号没有工厂扣款权限'));
     if (!form.note.trim()) return setError(uiText('请填写处置说明'));
     if (form.kind === 'concession' && (!form.scope.trim() || !form.customerEvidence.trim() || !form.fileIds.length)) return setError(uiText('让步接收须写明范围、客户书面同意依据并附文件'));
     if (form.kind === 'chargeback' && (!Number.isFinite(Number(form.amount)) || !(Number(form.amount) > 0))) return setError(uiText('请填写大于零的扣款金额'));
@@ -210,13 +266,13 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   return <DetailBlock title={uiText('不合格处置')}>
     {rows.slice().reverse().map(d => <div key={d.id} className="mist-col" data-qc-disposition={d.kind} style={{ gap: 4 }}>
       <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><b style={{ fontWeight: 500 }}>{uiText(QC_DISPOSITION_LABEL[d.kind])}</b><Pill tone={statusMeta(d.status).tone}>{uiText(statusMeta(d.status).label)}</Pill><span className="mist-note">{d.requester} · {shortWhen(d.at)}</span></div>
-      <span className="mist-note">{detail(d, canReadSuppliers)}</span><p className="mist-sub">{d.note}</p>
+      <span className="mist-note">{detail(d, canReadSuppliers, canReadCustomers, canSeeChargeback, maskText)}</span><p className="mist-sub">{maskText(d.note)}</p>
       {d.kind === 'rework' && d.status === 'open' && task.state === 'blocked' && <span className="mist-note">{uiText('已登记返工，待复验报告')}</span>}
       {d === current && d.kind === 'concession' && d.status === 'pending' && <>
         <span className="mist-note">{uiText('让步接收待审批')}</span>
         <InlineReviewBar entityId={d.id} kinds={['qcConcession']} compact />
       </>}
-      {d.decision && <span className="mist-note">{d.decision.actor} · {d.decision.note}</span>}
+      {d.decision && <span className="mist-note">{d.decision.actor} · {maskText(d.decision.note)}</span>}
       {d.fileIds.length > 0 && <RecordFiles ids={d.fileIds} />}
     </div>)}
     {open && canDispose && kinds.length > 0 && <div className="mist-row"><Button disabled={disabled} onClick={start}>{uiText(kinds.length === 1 && kinds[0] === 'chargeback' ? '登记工厂扣款' : '选择处置方式')}</Button></div>}

@@ -12,6 +12,7 @@ import type {ModuleEditorSpec,ModuleValues} from './ModuleWorkbench';
 import {useOptionalMistWorkspace} from '../../runtime/workspace';
 import {useOptionalMistSession} from '../../runtime/auth';
 import {isRevisionConflictError} from './useRevisionLock';
+import {collectHiddenCounterpartyNames,replaceHiddenCounterpartyNames} from '../../runtime/riskPrivacy';
 
 type Command=(command:ClaimInventoryCommand,options?:{expectedRevision?:number})=>Promise<unknown>;
 const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
@@ -22,21 +23,36 @@ const evidence=(state:MistState,goods:PlatformClaimGoods)=>{
  const claim=state.platform.claims.find(row=>row.id===goods.claimId),allowed=new Set([...claim?.fileIds??[],...claim?.dispositions.find(row=>row.id===goods.dispositionId)?.fileIds??[]]);
  return field('fileId','凭据附件','select',false,[{value:'',label:'无附件'},...state.files.filter(row=>allowed.has(row.id)).map(row=>({value:row.id,label:row.name,preserveLabel:true}))]);
 };
-export function repairRecordSpec(state:MistState,goods:PlatformClaimGoods,record:ClaimReceivedRecord,command:Command,expectedRevision?:number,canReadSuppliers=true):ModuleEditorSpec{
+export function repairRecordSpec(state:MistState,goods:PlatformClaimGoods,record:ClaimReceivedRecord,command:Command,expectedRevision?:number,canReadSuppliers=true,canReadSuppliersLive?:()=>boolean):ModuleEditorSpec{
  const lockedRevision=validRevision(expectedRevision);
  const day=today();
  const factory=state.productions.find(row=>row.id===goods.source?.productionId)?.factory,external=unrecordedRepairDispatch(goods,record.id);
- const repairSuppliers=external
+ const getCanSup=()=>canReadSuppliersLive?canReadSuppliersLive():canReadSuppliers;
+ const buildSupplierChoices=()=>{
+  const liveCanSup=getCanSup();
+  const list=external
+   ? (liveCanSup ? state.market.suppliers : [{ id: external.supplierId, name: uiText('已隐藏') }])
+   : (!liveCanSup?[]:state.market.suppliers.filter(row=>(!row.status||!supplierUnavailableReason(row,day))&&!relationHoldReason(state,{supplierId:row.id})));
+  return [{value:'',label:'请选择'},...list.map(row=>({value:row.id,label:row.name,preserveLabel:true}))];
+ };
+ const initialSuppliers=external
   ? (canReadSuppliers ? state.market.suppliers : [{ id: external.supplierId, name: uiText('已隐藏') }])
   : (!canReadSuppliers?[]:state.market.suppliers.filter(row=>(!row.status||!supplierUnavailableReason(row,day))&&!relationHoldReason(state,{supplierId:row.id})));
- const matches=repairSuppliers.filter(row=>row.name===factory);
- return{title:'维修登记',description:record.batchNumber+' · '+record.quantity+' '+record.unit,preserveDescription:true,fields:[{...field('batch','返修批次','text',false),readonly:true},{...field('place','维修地点','text',false),readonly:true},{...field('supplierId','维修工厂','select',true,[{value:'',label:'请选择'},...repairSuppliers.map(row=>({value:row.id,label:row.name,preserveLabel:true}))]),readonly:!!external,hint:!external&&!canReadSuppliers?'需要供应商档案查看权限':undefined},field('technician','维修人员'),field('completedAt','维修日期','date'),field('basis','维修记录','textarea'),evidence(state,goods)],initialValues:{batch:record.batchNumber+' · '+record.quantity+' '+record.unit,place:external?external.warehouseName+' · '+external.location:(state.fulfillment.warehouses.find(row=>row.id===record.warehouseId)?.name||'')+' · '+record.location,supplierId:external?.supplierId||(matches.length===1?matches[0].id:''),technician:'',completedAt:external?.returned?.date||day,basis:'',fileId:''},submit:v=>{if(!external&&!canReadSuppliers)throw new Error('需要供应商档案查看权限');return runWithRevision(command,{type:'fulfillment.claimInventory.repair.record',payload:{goodsId:goods.id,receivedEventId:record.id,supplierId:text(v,'supplierId'),technician:text(v,'technician'),completedAt:text(v,'completedAt'),basis:text(v,'basis'),fileIds:ids(v)}},lockedRevision);}};
+ const matches=initialSuppliers.filter(row=>row.name===factory);
+ const originWarehouse=state.fulfillment.warehouses.find(row=>row.id===record.warehouseId);
+ const originName=originWarehouse?(originWarehouse.supplierId&&!canReadSuppliers?uiText('已隐藏'):originWarehouse.name):'';
+ return{title:'维修登记',description:record.batchNumber+' · '+record.quantity+' '+record.unit,preserveDescription:true,fields:[{...field('batch','返修批次','text',false),readonly:true},{...field('place','维修地点','text',false),readonly:true},{...field('supplierId','维修工厂','select',true,buildSupplierChoices()),optionsOf:()=>buildSupplierChoices(),readonly:!!external,hint:!external&&!canReadSuppliers?'需要供应商档案查看权限':undefined},field('technician','维修人员'),field('completedAt','维修日期','date'),field('basis','维修记录','textarea'),evidence(state,goods)],initialValues:{batch:record.batchNumber+' · '+record.quantity+' '+record.unit,place:external?(canReadSuppliers?external.warehouseName:uiText('已隐藏'))+' · '+external.location:originName+' · '+record.location,supplierId:external?.supplierId||(matches.length===1?matches[0].id:''),technician:'',completedAt:external?.returned?.date||day,basis:'',fileId:''},submit:v=>{if(!external&&!getCanSup())throw new Error('需要供应商档案查看权限');return runWithRevision(command,{type:'fulfillment.claimInventory.repair.record',payload:{goodsId:goods.id,receivedEventId:record.id,supplierId:text(v,'supplierId'),technician:text(v,'technician'),completedAt:text(v,'completedAt'),basis:text(v,'basis'),fileIds:ids(v)}},lockedRevision);}};
 }
-export function repairDispatchSpec(state:MistState,goods:PlatformClaimGoods,record:ClaimReceivedRecord,command:Command,expectedRevision?:number,canReadSuppliers=true):ModuleEditorSpec{
+export function repairDispatchSpec(state:MistState,goods:PlatformClaimGoods,record:ClaimReceivedRecord,command:Command,expectedRevision?:number,canReadSuppliers=true,canReadSuppliersLive?:()=>boolean):ModuleEditorSpec{
  const lockedRevision=validRevision(expectedRevision);
  const day=today();
- const sites=!canReadSuppliers?[]:state.fulfillment.warehouses.filter(row=>{const supplier=state.market.suppliers.find(s=>s.id===row.supplierId);return row.active&&row.id!==record.warehouseId&&supplier&&!supplierUnavailableReason(supplier,day)&&!relationHoldReason(state,{supplierId:supplier.id});});
- return{title:'外送维修',fields:[{...field('batch','返修批次','text',false),readonly:true},{...field('origin','送出地点','text',false),readonly:true},{...field('warehouseId','外修地点','select',true,[{value:'',label:'请选择'},...sites.map(row=>({value:row.id,label:(state.market.suppliers.find(s=>s.id===row.supplierId)?.name||uiText('保管单位不可用'))+' · '+row.name,preserveLabel:true}))]),hint:!canReadSuppliers?'需要供应商档案查看权限':sites.length?undefined:'暂无可用外修地点'},field('location','外修库位'),field('date','送修日期','date'),field('recipient','接收人'),field('reference','交接凭据'),field('basis','送修依据','textarea'),evidence(state,goods)],initialValues:{batch:record.batchNumber+' · '+record.quantity+' '+record.unit,origin:(state.fulfillment.warehouses.find(row=>row.id===record.warehouseId)?.name||'')+' · '+record.location,warehouseId:'',location:'',date:today(),recipient:'',reference:'',basis:'',fileId:''},submit:v=>{if(!canReadSuppliers)throw new Error('需要供应商档案查看权限');return runWithRevision(command,{type:'fulfillment.claimInventory.repair.dispatch',payload:{goodsId:goods.id,receivedEventId:record.id,supplierId:sites.find(row=>row.id===text(v,'warehouseId'))?.supplierId||'',warehouseId:text(v,'warehouseId'),location:text(v,'location'),date:text(v,'date'),recipient:text(v,'recipient'),reference:text(v,'reference'),basis:text(v,'basis'),fileIds:ids(v)}},lockedRevision);}};
+ const getCanSup=()=>canReadSuppliersLive?canReadSuppliersLive():canReadSuppliers;
+ const activeSites=()=>!getCanSup()?[]:state.fulfillment.warehouses.filter(row=>{const supplier=state.market.suppliers.find(s=>s.id===row.supplierId);return row.active&&row.id!==record.warehouseId&&supplier&&!supplierUnavailableReason(supplier,day)&&!relationHoldReason(state,{supplierId:supplier.id});});
+ const buildSiteOptions=()=>[{value:'',label:'请选择'},...activeSites().map(row=>({value:row.id,label:(state.market.suppliers.find(s=>s.id===row.supplierId)?.name||uiText('保管单位不可用'))+' · '+row.name,preserveLabel:true}))];
+ const initialSites=activeSites();
+ const originWarehouse=state.fulfillment.warehouses.find(row=>row.id===record.warehouseId);
+ const originName=originWarehouse?(originWarehouse.supplierId&&!canReadSuppliers?uiText('已隐藏'):originWarehouse.name):'';
+ return{title:'外送维修',fields:[{...field('batch','返修批次','text',false),readonly:true},{...field('origin','送出地点','text',false),readonly:true},{...field('warehouseId','外修地点','select',true,buildSiteOptions()),optionsOf:()=>buildSiteOptions(),hint:!canReadSuppliers?'需要供应商档案查看权限':initialSites.length?undefined:'暂无可用外修地点'},field('location','外修库位'),field('date','送修日期','date'),field('recipient','接收人'),field('reference','交接凭据'),field('basis','送修依据','textarea'),evidence(state,goods)],initialValues:{batch:record.batchNumber+' · '+record.quantity+' '+record.unit,origin:originName+' · '+record.location,warehouseId:'',location:'',date:today(),recipient:'',reference:'',basis:'',fileId:''},submit:v=>{if(!getCanSup())throw new Error('需要供应商档案查看权限');const sites=activeSites();return runWithRevision(command,{type:'fulfillment.claimInventory.repair.dispatch',payload:{goodsId:goods.id,receivedEventId:record.id,supplierId:sites.find(row=>row.id===text(v,'warehouseId'))?.supplierId||'',warehouseId:text(v,'warehouseId'),location:text(v,'location'),date:text(v,'date'),recipient:text(v,'recipient'),reference:text(v,'reference'),basis:text(v,'basis'),fileIds:ids(v)}},lockedRevision);}};
 }
 export function repairReturnSpec(state:MistState,goods:PlatformClaimGoods,record:ClaimReceivedRecord,trip:ClaimRepairDispatch,command:Command,expectedRevision?:number,canReadSuppliers=true):ModuleEditorSpec{
  const lockedRevision=validRevision(expectedRevision);
@@ -53,6 +69,19 @@ export function ClaimRepairWork({goods,state,receivedEventId,busy,canInspect,ope
  const canReadSuppliers=!sessionCtx||sessionCtx.hasPermission('suppliers:read');
  const canReadCustomers=!sessionCtx||sessionCtx.hasPermission('relations:read');
  const maskSupplier=(name?:string)=>canReadSuppliers?(name||'—'):uiText('已隐藏');
+ const hiddenCounterparties=collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers});
+ const maskText=(raw?:string)=>(raw&&hiddenCounterparties.length?replaceHiddenCounterpartyNames(raw,hiddenCounterparties):raw||'');
+ const supplierWarehouseNames=new Set((state.fulfillment.warehouses||[]).filter(w=>Boolean(w.supplierId)).map(w=>w.name).filter(Boolean));
+ const maskPlace=(place?:string,isExternal?:boolean)=>{
+  if(!place)return '';
+  if(canReadSuppliers)return maskText(place);
+  if(isExternal)return uiText('已隐藏');
+  let out=maskText(place);
+  for(const whName of supplierWarehouseNames){
+   if(out.includes(whName))out=out.split(whName).join(uiText('已隐藏'));
+  }
+  return out;
+ };
  const maxRev=(a?:number,b?:number)=>{const g=validRevision(a),p=validRevision(b);return g!==undefined&&p!==undefined?Math.max(g,p):(g??p);};
  const workspaceId=workspaceCtx?.workspace?.id??'';
  const workspaceScope=`${sessionCtx?.sessionKey??''}\0${sessionCtx?.user?.id??''}\0${workspaceId}`;
@@ -94,12 +123,12 @@ export function ClaimRepairWork({goods,state,receivedEventId,busy,canInspect,ope
  };
  return <div className="mist-col">{trips.map(trip=>{return <div className="mist-col" key={trip.id}>
   <div className="mist-row"><strong>{ui`送修 ${roundOf(goods.repairDispatches??[],trip)}`}</strong><Mono>{trip.batchNumber}</Mono><span>{trip.quantity} {uiUnit(trip.unit)}</span><Pill tone={trip.returned?'ok':'warn'}>{uiText(trip.returned?'已返库':'外修中')}</Pill></div>
-  <RecordDisclosure title="送修记录"><Facts items={[{label:'维修单位',value:maskSupplier(trip.supplierName)},{label:'送出地点',value:trip.originWarehouseName+' · '+trip.originLocation},{label:'外修地点',value:trip.warehouseName+' · '+trip.location},{label:'地址',value:canReadSuppliers?trip.address:uiText('已隐藏')},{label:'送修日期',value:trip.date},{label:'接收人',value:canReadSuppliers?trip.recipient:uiText('已隐藏')},{label:'交接凭据',value:trip.reference},{label:'送修依据',value:trip.basis},{label:'经办人',value:trip.actor}]}/><RecordFiles ids={trip.fileIds}/></RecordDisclosure>
-  {trip.returned&&<RecordDisclosure title="返库记录"><Facts items={[{label:'返库日期',value:trip.returned.date},{label:'返库地点',value:trip.returned.warehouseName+' · '+trip.returned.location},{label:'收货人',value:trip.returned.recipient},{label:'返库凭据',value:trip.returned.reference},{label:'返库依据',value:trip.returned.basis},{label:'经办人',value:trip.returned.actor}]}/><RecordFiles ids={trip.returned.fileIds}/></RecordDisclosure>}
- </div>;})}{jobs.map(job=>{const current=latestClaimRepair(goods,job.receivedEventId)?.id===job.id&&!pendingRepairDispatch(goods,job.receivedEventId)&&!unrecordedRepairDispatch(goods,job.receivedEventId),terminal=['Closed','Cancelled'].includes(state.platform.claims.find(row=>row.id===goods.claimId)?.state||'');return <div className="mist-col" key={job.id}>
+  <RecordDisclosure title="送修记录"><Facts items={[{label:'维修单位',value:maskSupplier(trip.supplierName)},{label:'送出地点',value:maskPlace(trip.originWarehouseName)+' · '+trip.originLocation},{label:'外修地点',value:(canReadSuppliers?trip.warehouseName:uiText('已隐藏'))+' · '+trip.location},{label:'地址',value:canReadSuppliers?trip.address:uiText('已隐藏')},{label:'送修日期',value:trip.date},{label:'接收人',value:canReadSuppliers?trip.recipient:uiText('已隐藏')},{label:'交接凭据',value:maskText(trip.reference)},{label:'送修依据',value:maskText(trip.basis)},{label:'经办人',value:trip.actor}]}/><RecordFiles ids={trip.fileIds}/></RecordDisclosure>
+  {trip.returned&&<RecordDisclosure title="返库记录"><Facts items={[{label:'返库日期',value:trip.returned.date},{label:'返库地点',value:maskPlace(trip.returned.warehouseName)+' · '+trip.returned.location},{label:'收货人',value:trip.returned.recipient},{label:'返库凭据',value:maskText(trip.returned.reference)},{label:'返库依据',value:maskText(trip.returned.basis)},{label:'经办人',value:trip.returned.actor}]}/><RecordFiles ids={trip.returned.fileIds}/></RecordDisclosure>}
+ </div>;})}{jobs.map(job=>{const current=latestClaimRepair(goods,job.receivedEventId)?.id===job.id&&!pendingRepairDispatch(goods,job.receivedEventId)&&!unrecordedRepairDispatch(goods,job.receivedEventId),terminal=['Closed','Cancelled'].includes(state.platform.claims.find(row=>row.id===goods.claimId)?.state||''),isExternalJob=Boolean(job.externalDispatchId)||Boolean(state.fulfillment.warehouses.find(w=>w.id===job.warehouseId)?.supplierId)||(goods.repairDispatches??[]).some(t=>t.receivedEventId===job.receivedEventId&&Boolean(t.warehouseName)&&job.place.startsWith(t.warehouseName));return <div className="mist-col" key={job.id}>
   <div className="mist-row"><strong>{ui`维修 ${roundOf(goods.repairs??[],job)}`}</strong><Mono>{job.batchNumber}</Mono><span>{job.quantity} {uiUnit(job.unit)}</span><Pill tone={job.handback?'ok':job.qc?.result==='fail'?'bad':job.qc?.result==='pass'?'ok':'warn'}>{uiText(job.handback?'已交还':job.qc?.result==='pass'?'复检合格':job.qc?.result==='fail'?'复检不合格':'待复检')}</Pill>{current&&!job.qc&&!terminal&&canInspect?.(job.domain)&&openEditor&&command&&<Button size="sm" disabled={busy} onClick={()=>inspect(job)}>{uiText('登记复检')}</Button>}</div>
-  <RecordDisclosure title={uiText('维修记录')}><Facts items={[{label:'维修工厂',value:maskSupplier(job.supplierName)},{label:'维修人员',value:job.technician},{label:'维修地点',value:job.place},{label:'维修日期',value:job.completedAt},{label:'维修记录',value:job.basis},{label:'登记人',value:job.actor}]} /><RecordFiles ids={job.fileIds}/></RecordDisclosure>
-  {job.qc&&<RecordDisclosure title={uiText('复检记录')}><Facts items={[{label:'复检日期',value:job.qc.checkedAt},{label:'复检记录',value:job.qc.basis},{label:'复检人',value:job.qc.actor}]} /><RecordFiles ids={job.qc.fileIds}/></RecordDisclosure>}
-  {job.handback&&<RecordDisclosure title={uiText('交接记录')}><Facts items={[{label:'交还日期',value:job.handback.date},{label:'客户接收人',value:canReadCustomers?job.handback.recipient:(job.handback.recipient?uiText('已隐藏'):'')},{label:'交接凭据',value:job.handback.reference},{label:'交接记录',value:job.handback.basis},{label:'经办人',value:job.handback.actor}]} /><RecordFiles ids={job.handback.fileIds}/></RecordDisclosure>}
+  <RecordDisclosure title={uiText('维修记录')}><Facts items={[{label:'维修工厂',value:maskSupplier(job.supplierName)},{label:'维修人员',value:canReadSuppliers?job.technician:(job.technician?uiText('已隐藏'):'')},{label:'维修地点',value:maskPlace(job.place,isExternalJob)},{label:'维修日期',value:job.completedAt},{label:'维修记录',value:maskText(job.basis)},{label:'登记人',value:job.actor}]} /><RecordFiles ids={job.fileIds}/></RecordDisclosure>
+  {job.qc&&<RecordDisclosure title={uiText('复检记录')}><Facts items={[{label:'复检日期',value:job.qc.checkedAt},{label:'复检记录',value:maskText(job.qc.basis)},{label:'复检人',value:job.qc.actor}]} /><RecordFiles ids={job.qc.fileIds}/></RecordDisclosure>}
+  {job.handback&&<RecordDisclosure title={uiText('交接记录')}><Facts items={[{label:'交还日期',value:job.handback.date},{label:'客户接收人',value:canReadCustomers?job.handback.recipient:(job.handback.recipient?uiText('已隐藏'):'')},{label:'交接凭据',value:maskText(job.handback.reference)},{label:'交接记录',value:maskText(job.handback.basis)},{label:'经办人',value:job.handback.actor}]} /><RecordFiles ids={job.handback.fileIds}/></RecordDisclosure>}
  </div>;})}</div>;
 }

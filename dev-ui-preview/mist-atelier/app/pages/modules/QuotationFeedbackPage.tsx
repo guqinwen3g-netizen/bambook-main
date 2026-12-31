@@ -46,6 +46,7 @@ import { DraftFiles } from "./fulfillmentKit";
 import { OptionInput } from '../OptionInput';
 import { FEEDBACK_CHANNELS } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 const origins = {
   customer: "客户明确说明",
   business: "业务判断（非客户原话）",
@@ -56,6 +57,7 @@ function Record({
   corrected,
   canCorrect,
   canReadCustomers = true,
+  maskText = (raw?: string) => raw || "",
   onCorrect,
   onRevise,
 }: {
@@ -63,22 +65,24 @@ function Record({
   corrected: boolean;
   canCorrect: boolean;
   canReadCustomers?: boolean;
+  maskText?: (raw?: string) => string;
   onCorrect: () => void;
   /** ord21：客户还价且报价可出新版本时，按还价单价 / 数量预填新版本。 */
   onRevise?: () => void;
 }) {
+  const safeContact = canReadCustomers ? r.input.contact : (r.input.contact ? uiText("已隐藏") : "");
   return (
     <Card>
       <CardHeader
         title={uiText(QUOTE_FEEDBACK_KINDS[r.input.kind])}
-        sub={`${r.input.receivedOn} · ${r.input.contact}`}
+        sub={`${r.input.receivedOn} · ${safeContact}`}
         tools={
           canCorrect && !corrected ? (
             <span className="mist-row">
               {onRevise && r.input.kind === "counteroffer" && r.input.lines.some((l) => l.price || l.quantity) && (
                 <Button variant="primary" onClick={onRevise}>{uiText("按还价建新版本")}</Button>
               )}
-              <Button onClick={onCorrect}>{uiText("追加更正")}</Button>
+              {canReadCustomers && <Button onClick={onCorrect}>{uiText("追加更正")}</Button>}
             </span>
           ) : undefined
         }
@@ -90,7 +94,7 @@ function Record({
         )}
         {r.input.correctionOfId && (
           <Banner title={uiText("追加更正记录")} preserveText>
-            {r.input.correctionOfId} · {r.input.correctionReason}
+            {r.input.correctionOfId} · {maskText(r.input.correctionReason)}
           </Banner>
         )}
         <Facts
@@ -100,7 +104,7 @@ function Record({
               value: r.target.code + " · V" + r.target.revision,
             },
             { label: "冻结客户", value: canReadCustomers ? r.target.customerName : (r.target.customerName ? uiText("已隐藏") : "") },
-            { label: "反馈渠道", value: r.input.channel },
+            { label: "反馈渠道", value: maskText(r.input.channel) },
             { label: "原因来源", value: uiText(origins[r.input.reasonOrigin]) },
             {
               label: "原因分类",
@@ -113,19 +117,19 @@ function Record({
         />
         <KeyValue
           items={[
-            { label: "反馈事实与来源", value: r.input.evidence },
-            { label: "原因说明与已知范围", value: r.input.reasonDetail },
-            { label: "下一步动作", value: r.input.nextAction },
+            { label: "反馈事实与来源", value: maskText(r.input.evidence) },
+            { label: "原因说明与已知范围", value: maskText(r.input.reasonDetail) },
+            { label: "下一步动作", value: maskText(r.input.nextAction) },
             {
               label: "客户提出整体条件",
-              value: r.input.requestedTerms || uiText("未提出变更"),
+              value: maskText(r.input.requestedTerms) || uiText("未提出变更"),
             },
             {
               label: "原报价条件",
               value:
-                r.target.deliveryTerms +
+                maskText(r.target.deliveryTerms) +
                 " / " +
-                r.target.paymentTerms +
+                maskText(r.target.paymentTerms) +
                 ` · ${uiText("有效期")} ` +
                 r.target.validUntil,
             },
@@ -133,7 +137,7 @@ function Record({
             {
               label: "冻结附件",
               value:
-                r.files.map((f) => f.name).join("；") ||
+                r.files.map((f) => maskText(f.name)).join("；") ||
                 uiText("未选附件，人工登记依据"),
             },
           ]}
@@ -145,7 +149,7 @@ function Record({
             <FormSection
               key={l.lineId}
               title={`${uiText("还价条目 ·")} ${old ? old.style : l.lineId}`}
-              description={old ? old.name + " · " + old.specification : uiText("原报价条目不可用")}
+              description={old ? maskText(old.name) + " · " + maskText(old.specification) : uiText("原报价条目不可用")}
             >
               <Facts
                 items={[
@@ -177,7 +181,7 @@ function Record({
                   },
                   {
                     label: "条目变更条件",
-                    value: l.conditions || uiText("未额外说明"),
+                    value: maskText(l.conditions) || uiText("未额外说明"),
                   },
                 ]}
               />
@@ -296,13 +300,30 @@ export function QuotationFeedbackPage() {
   };
   const locale = useInterfaceLanguage();
   const [uploading, setUploading] = React.useState(false);
+  const canReadCustomers = session.hasPermission("relations:read");
+  const canReadSuppliers = session.hasPermission("suppliers:read");
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = React.useCallback(
+    (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || "")),
+    [hiddenNames],
+  );
   const outOfScope = Boolean(
     q && w.state && isQuotationWriteOutOfScope(q, w.state, w.workspace?.access, session.user?.id || ""),
   );
   const can = session.hasPermission("quotations:write") && !outOfScope,
     frozen = q?.status === "Draft" || q?.status === "Voided",
-    disabled = busy || uploading || w.saving || w.loading || !!w.pending || !!w.pendingCreate || !can || frozen;
-  const isEditing = Boolean(q && (!correctionId || old) && editing && can && !frozen);
+    canCorrectAccess = !correctionId || canReadCustomers,
+    disabled = busy || uploading || w.saving || w.loading || !!w.pending || !!w.pendingCreate || !can || frozen || !canCorrectAccess;
+  const canRef = React.useRef(can);
+  canRef.current = can;
+  const canReadCustomersRef = React.useRef(canReadCustomers);
+  canReadCustomersRef.current = canReadCustomers;
+  const frozenRef = React.useRef(frozen);
+  frozenRef.current = frozen;
+  const isEditing = Boolean(q && (!correctionId || old) && editing && can && !frozen && canCorrectAccess);
   const currentSnapshot = React.useMemo(() => stableJson(input), [input]);
   React.useLayoutEffect(() => {
     if (isEditing && initialSnapshot === null) {
@@ -379,6 +400,16 @@ export function QuotationFeedbackPage() {
   };
   const back = () => unsaved.guard(() => go("quotations", route.id, { detail: "full" })),
     history = () => go("quotations", route.id, { section: "feedback" });
+  const prevEditAuthRef = React.useRef({ can, canCorrectAccess });
+  React.useEffect(() => {
+    const prev = prevEditAuthRef.current;
+    prevEditAuthRef.current = { can, canCorrectAccess };
+    if (editing && !busy && !w.saving && !lock.current && ((prev.can && !can) || (prev.canCorrectAccess && !canCorrectAccess))) {
+      if (dirtyRef.current) unsaved.release();
+      setInitialSnapshot(null);
+      history();
+    }
+  }, [editing, can, canCorrectAccess, busy, w.saving]);
   const current = () => scope.isCurrent() && activeKey.current === key;
   const validate = () => {
     if (!q) throw Error("准确报价不存在");
@@ -386,6 +417,10 @@ export function QuotationFeedbackPage() {
   };
   const save = async () => {
     if (disabled || lock.current || !q || !scope.isCurrent()) return;
+    if (!canRef.current || frozenRef.current || (correctionId && !canReadCustomersRef.current)) {
+      setFailure("当前账号没有该反馈操作权限");
+      return;
+    }
     let token: symbol | null = null;
     let released = false;
     const boundKey = key;
@@ -987,7 +1022,8 @@ export function QuotationFeedbackPage() {
               r={r}
               corrected={records.some((x) => x.input.correctionOfId === r.id)}
               canCorrect={can && !frozen && !w.pending && !w.pendingCreate && !w.saving}
-              canReadCustomers={session.hasPermission("relations:read")}
+              canReadCustomers={canReadCustomers}
+              maskText={maskText}
               onCorrect={() =>
                 go("quotations", q.id, { section: "feedback-correct:" + r.id })
               }
@@ -995,7 +1031,7 @@ export function QuotationFeedbackPage() {
                 q.status === "Sent"
                 && !w.state?.market.quotations.some((x) => x.status !== "Voided" && (x.previousId === q.id || ((x.rootId || x.id) === (q.rootId || q.id) && (x.revision || 1) > (q.revision || 1))))
                 && !(w.state?.market?.relations || []).some((rel) => rel.customerId === q.customerId && rel.status === "archived")
-                && !(w.state && relationHoldReason(w.state, { customerId: q.customerId }, !session.hasPermission("relations:read")))
+                && !(w.state && relationHoldReason(w.state, { customerId: q.customerId }, !canReadCustomers))
                   ? () => go("quotations", q.id, { section: "revise-from:" + r.id })
                   : undefined
               }
@@ -1038,9 +1074,9 @@ export function QuotationFeedbackPage() {
                 QUOTE_FEEDBACK_KINDS[r.input.kind],
                 origins[r.input.reasonOrigin],
                 r.input.reasons.map((x) => QUOTE_FEEDBACK_REASONS[x]).join("/"),
-                r.input.evidence,
-                r.input.reasonDetail,
-                r.input.nextAction,
+                maskText(r.input.evidence),
+                maskText(r.input.reasonDetail),
+                maskText(r.input.nextAction),
                 r.input.followUpOn,
                 r.input.correctionOfId,
                 records.some((x) => x.input.correctionOfId === r.id)
@@ -1054,7 +1090,7 @@ export function QuotationFeedbackPage() {
                       " · " +
                       x.style +
                       " · " +
-                      x.specification +
+                      maskText(x.specification) +
                       " · " +
                       x.qty +
                       " " +
@@ -1072,10 +1108,10 @@ export function QuotationFeedbackPage() {
                       " · 数量 " +
                       (x.quantity || "未提出") +
                       " · " +
-                      x.conditions,
+                      maskText(x.conditions),
                   )
                   .join("；"),
-                r.input.requestedTerms,
+                maskText(r.input.requestedTerms),
               ]),
             )
           }

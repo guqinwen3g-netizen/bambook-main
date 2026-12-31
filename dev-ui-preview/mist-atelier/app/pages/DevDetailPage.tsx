@@ -53,6 +53,8 @@ import { businessWhen } from './modules/pageKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { stableJson } from '../../../../server/src/shared/stableJson';
+import { visibleEntityEvents } from '../runtime/eventVisibility';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 
 export function localConfirmationTime(date=businessNow()){return businessInputValue(date);}
 function parseBusinessInputMs(raw:string):number{
@@ -134,6 +136,15 @@ export function DevDetailPage(){
   const [incomingEditing,setIncomingEditing]=React.useState(false),[referenceEditing,setReferenceEditing]=React.useState(false);
   const devWritable=!dev||isDevWritableInScope(dev,state,workspace?.access,qcSession?.user?.id||'');
   const canReadCustomers=!qcSession||qcSession.hasPermission('relations:read');
+  const canReadProductSuppliers=qcSession?qcSession.hasPermission('suppliers:read'):true;
+  const canReadCustomersRef=React.useRef(canReadCustomers);
+  canReadCustomersRef.current=canReadCustomers;
+  const canReadSuppliersRef=React.useRef(canReadProductSuppliers);
+  canReadSuppliersRef.current=canReadProductSuppliers;
+  const prevCanReadCustomersRef=React.useRef(canReadCustomers);
+  const prevCanReadSuppliersRef=React.useRef(canReadProductSuppliers);
+  const devHiddenNames=React.useMemo(()=>collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers:canReadProductSuppliers}),[state,canReadCustomers,canReadProductSuppliers]);
+  const maskDevText=(raw?:string)=>(raw&&devHiddenNames.length?replaceHiddenCounterpartyNames(raw,devHiddenNames):raw||'');
   const reopenSource=state&&dev?developmentReopenSource(state,dev):null,canWrite=qcSession?.hasPermission('products:write')===true&&devWritable,canReopen=canWrite,canAddFactory=qcSession?.hasPermission('suppliers:write')===true;
   const reopenCustomerArchived=Boolean(dev&&state&&dev.customerId&&(state.market?.relations||[]).some(r=>r.customerId===dev.customerId&&r.status==='archived'));
   const canRecordQcEarly=qcSession?.hasPermission(fabricDomain?'qc:fabric_chain:write':'qc:garment_chain:write')===true;
@@ -232,7 +243,14 @@ export function DevDetailPage(){
     setTouched(false);
     if(!version){setQc(qcForm(null,myName));setConfirmSampleIds([]);setConfirmBaseline(null);return;}
     const last=version.confirmationDraft||version.confirmations.at(-1);
-    const nextForm:Form=last?{confirmer:last.confirmer,organization:last.organization,confirmedAt:safeLocalConfirmationTime(last.confirmedAt),basis:last.basis,originalText:last.originalText,result:last.result}:dev&&developmentInitiator(dev.values)==='internal'?emptyForm('内部需求方',dev.values.requester||''):emptyForm(canReadCustomers?dev?.customer:'');
+    const isCustomerInit=!dev||developmentInitiator(dev.values)!=='internal';
+    const nextForm:Form=isCustomerInit&&!canReadCustomers
+      ?{...emptyForm(''),...(last?{confirmedAt:safeLocalConfirmationTime(last.confirmedAt),result:last.result}:{})}
+      :last
+        ?{confirmer:last.confirmer,organization:last.organization,confirmedAt:safeLocalConfirmationTime(last.confirmedAt),basis:last.basis,originalText:last.originalText,result:last.result}
+        :dev&&developmentInitiator(dev.values)==='internal'
+          ?emptyForm('内部需求方',dev.values.requester||'')
+          :emptyForm(canReadCustomers?dev?.customer:'');
     const nextSampleIds=last?.samples?.map(sample=>sample.sampleId)||[];
     setForm(nextForm);
     setConfirmSampleIds(nextSampleIds);
@@ -241,6 +259,24 @@ export function DevDetailPage(){
     setQc(qcForm(version.qc,myName));
     setFailure('');
   },[version?.id]);
+  React.useEffect(()=>{
+    const hadCustomers=prevCanReadCustomersRef.current;
+    prevCanReadCustomersRef.current=canReadCustomers;
+    if(hadCustomers&&!canReadCustomers&&dev&&developmentInitiator(dev.values)!=='internal'){
+      const cleared:Form={...emptyForm(''),confirmedAt:form.confirmedAt,result:form.result};
+      setForm(cleared);
+      if(version)setConfirmBaseline({versionId:version.id,snapshot:confirmationSnapshot(cleared,confirmSampleIds)});
+      if(!busy&&!busyRef.current&&dialog==='confirm')closeDialog();
+    }
+  },[canReadCustomers,dev?.id,version?.id,dialog,busy]);
+  React.useEffect(()=>{
+    const hadSuppliers=prevCanReadSuppliersRef.current;
+    prevCanReadSuppliersRef.current=canReadProductSuppliers;
+    if(hadSuppliers&&!canReadProductSuppliers&&!busy&&!busyRef.current){
+      if(dialog==='edit'||dialog==='round')closeDialog();
+      setFactoryDialog(false);
+    }
+  },[canReadProductSuppliers,dialog,busy]);
   const currentConfirmSnapshot=React.useMemo(()=>confirmationSnapshot(form,confirmSampleIds),[form,confirmSampleIds]);
   const currentConfirmSnapshotRef=React.useRef(currentConfirmSnapshot);
   const [editBaseline,setEditBaseline]=React.useState<string|null>(null),[noteBaseline,setNoteBaseline]=React.useState(''),[sampleBaseline,setSampleBaseline]=React.useState<string|null>(null),[qcBaseline,setQcBaseline]=React.useState<string|null>(null);
@@ -370,7 +406,7 @@ export function DevDetailPage(){
       }else if(kind==='qcDecide'){
         if(decision.kind==='abandon'&&!decision.note.trim())throw Error('请填写放弃原因');
         receipt=await runWithRevision({type:'development.qc.decide',payload:{devId:dev.id,versionId:version!.id,decision:decision.kind,note:decision.note}},usedRevision);
-      }else receipt=await runWithRevision({type:'development.update',payload:{devId:dev.id,patch:{goal:edit.goal,due:edit.due,factories:edit.factories.split(/[、,，\n]/).map(value=>value.trim()).filter(Boolean)}}},usedRevision);
+      }else receipt=await runWithRevision({type:'development.update',payload:{devId:dev.id,patch:{goal:edit.goal,due:edit.due,factories:canReadSuppliersRef.current?edit.factories.split(/[、,，\n]/).map(value=>value.trim()).filter(Boolean):dev.values.factories}}},usedRevision);
       if(kind!=='revise'&&kind!=='minor'&&isSameScope())noteReceiptRevision(receipt,usedRevision);
       if((kind==='draft'||kind==='confirm')&&isSameScope()&&version&&submittedConfirmSnapshot!==null){
         confirmRevisionRef.current=usedRevision===undefined&&workspaceRevisionRef.current===undefined?undefined:liveRevision();
@@ -556,7 +592,7 @@ export function DevDetailPage(){
   const factoryOptions=developmentFactoryOptions(state,editFactories,dev?developmentDomain(dev.values):'garment');
   const recovery=pending?<Button loading={busy||saving} onClick={()=>void recoverWrite()}>{uiText("核对原操作结果")}</Button>:null;
   if(!dev)return <MistPage><BackLink onClick={backToSource}>{uiText(canReturnToCustomer?'返回客户档案':'开发与寻样')}</BackLink><Card><DevelopmentDetailReadState key={JSON.stringify([qcSession?.sessionKey,qcSession?.user?.id,qcSession?.user?.companyId,workspace?.id,route.id])} state={state} loading={loading} error={error} refresh={refresh}/></Card></MistPage>;
-  const files=(version?.fileIds||dev.fileIds).map(id=>state?.files.find(file=>file.id===id)).filter(file=>!!file),last=version?.confirmations.at(-1),steps=developmentStepStates(dev,version),history=(state?.events||[]).filter(event=>event.entityId===dev.id||event.entityId===version?.id).slice().sort((a,b)=>b.at.localeCompare(a.at));
+  const files=(version?.fileIds||dev.fileIds).map(id=>state?.files.find(file=>file.id===id)).filter(file=>!!file),last=version?.confirmations.at(-1),steps=developmentStepStates(dev,version),history=visibleEntityEvents(state,event=>event.entityId===dev.id||event.entityId===version?.id,{canReadCustomers,canReadSuppliers:canReadProductSuppliers}).slice().sort((a,b)=>b.at.localeCompare(a.at));
   const openEdit=()=>{const nextEdit={goal:dev.goal,due:dev.due,factories:dev.values.factories.join('、')};setEdit(nextEdit);setEditBaseline(stableJson(nextEdit));dialogRevisionRef.current=liveRevision();dialogSelfStepsRef.current=0;setFailure('');setDialog('edit');};
   const openSample=()=>{const nextSample=sampleForm(version,dev);setSample(nextSample);setSampleBaseline(stableJson(nextSample));dialogRevisionRef.current=liveRevision();dialogSelfStepsRef.current=0;setFailure('');setDialog('sample');};
   const openArchive=()=>{dialogRevisionRef.current=liveRevision();dialogSelfStepsRef.current=0;setFailure('');setDialog('archive');};
@@ -565,7 +601,6 @@ export function DevDetailPage(){
   const sameConfirmation=last&&sameForms&&last.result===form.result&&last.confirmer===form.confirmer&&last.organization===form.organization&&last.basis===form.basis&&last.originalText===form.originalText&&(()=>{const a=Date.parse(last.confirmedAt),b=parseBusinessInputMs(form.confirmedAt);return Number.isFinite(a)&&Number.isFinite(b)&&a===b;})();
   const measurements=version?.qc?.measurements||[],measureStats=measurements.reduce((counts,row)=>{const difference=Math.abs(row.actual-row.standard),epsilon=row.tolerance===0?0:Number.EPSILON*Math.max(1,row.actual,row.standard,row.tolerance)*4;return{within:counts.within+(difference<=row.tolerance+epsilon?1:0),attention:counts.attention+(difference>row.tolerance*.5+epsilon?1:0)};},{within:0,attention:0});
   const links=developmentVersionLinks(state,version),productBlocker=productConversionBlocker(version,dev);
-  const canReadProductSuppliers=qcSession?qcSession.hasPermission('suppliers:read'):true;
   const versionProductSupplier=version?state?.market?.suppliers?.find(item=>item.id===version.factoryId):undefined;
   const versionProductSupplierUnavailable=versionProductSupplier?(versionProductSupplier.status?productionSupplierUnavailableReason(versionProductSupplier,supplierBusinessDay(businessNow())):(isServiceSupplier(versionProductSupplier)?'服务商不能作为生产供应商':'')):'';
   const canAttachProductSupplier=canReadProductSuppliers&&Boolean(versionProductSupplier&&!versionProductSupplierUnavailable);
@@ -656,7 +691,7 @@ export function DevDetailPage(){
       </div>
       <div className="mist-detail-rail">
         <Card><CardHeader title={uiText("动态")} tools={<IconButton icon={History} label={uiText("定位动态记录")} size="sm" onClick={()=>document.getElementById('mist-dev-history')?.scrollIntoView({behavior:'smooth'})} />} /><div id="mist-dev-history">{history.length?<Timeline events={history.map(event=>({who:event.actor,when:businessWhen(event.at),text:event.text}))} />:<EmptyState compact title={uiText("暂无业务动态")} />}</div></Card>
-        <Card><CardHeader title={uiText("确认记录")} />{version?.confirmations.length?<Timeline events={version.confirmations.slice().reverse().map(item=>({who:item.confirmer,when:businessWhen(item.confirmedAt),text:`${safeResultLabel(item.result)} · ${item.organization}${item.samples?.length?`\n${uiText('针对形态')}${interfaceLocale()==='en-US'?': ':'：'}${item.samples.map(ref=>`${uiText(ref.form)} ${ref.code}`).join(interfaceLocale()==='en-US'?', ':'、')}`:''}\n${item.basis}${item.originalText?`\n${item.originalText}`:''}`}))} />:<EmptyState compact title={uiText("本版暂无确认记录")} />}</Card>
+        <Card><CardHeader title={uiText("确认记录")} />{version?.confirmations.length?<Timeline events={version.confirmations.slice().reverse().map(item=>{const hideCustomerConfirm=developmentInitiator(dev.values)!=='internal'&&!canReadCustomers;const who=hideCustomerConfirm?uiText('已隐藏'):maskDevText(item.confirmer);const org=hideCustomerConfirm?uiText('已隐藏'):maskDevText(item.organization);const basisText=hideCustomerConfirm?uiText('已隐藏'):maskDevText(item.basis);const origText=hideCustomerConfirm?(item.originalText?uiText('已隐藏'):''):maskDevText(item.originalText);return{who,when:businessWhen(item.confirmedAt),text:`${safeResultLabel(item.result)} · ${org}${item.samples?.length?`\n${uiText('针对形态')}${interfaceLocale()==='en-US'?': ':'：'}${item.samples.map(ref=>`${uiText(ref.form)} ${ref.code}`).join(interfaceLocale()==='en-US'?', ':'、')}`:''}\n${basisText}${origText?`\n${origText}`:''}`};})} />:<EmptyState compact title={uiText("本版暂无确认记录")} />}</Card>
         <Card id="mist-dev-archive"><CardHeader title={uiText("关联")} /><RelatedList items={[
             ...(links.product?[{icon:Archive,title:links.product.sku,sub:`${uiText('产品档案')} · ${links.product.name}`,preserveSub:true,...(canOpenView(View.Products)?{onClick:()=>go('products',links.product!.id)}:{})}]:[]),
             ...links.samples.map(sample=>({icon:PackageCheck,title:sample.code,sub:`${uiText('本版实物样品')} · ${sample.name}`,preserveSub:true,...(canOpenView(View.Samples)?{onClick:()=>go('samples',sample.id)}:{})})),
@@ -685,7 +720,7 @@ export function DevDetailPage(){
     </Dialog>
     <ToProductDialog open={dialog==='product'} version={version} busy={busy} writeLocked={writeLocked} canSupplierCode={canAttachProductSupplier} supplierNotice={productSupplierNotice} failure={failure} onClose={closeDialog} onSubmit={input=>void toProduct(input)} />
     <RoundRequirementsDialog round={roundEdit} busy={busy} writeLocked={writeLocked} failure={roundEdit?failure:''} onClose={()=>{roundEditRevisionRef.current=undefined;setRoundEdit(null);}} onSubmit={value=>void saveRoundRequirements(value)}/>
-    {state&&<NewRoundDialog open={canWrite&&dialog==='round'} initial={roundInitial} addedFactory={roundAddedFactory} state={state} dev={dev} busy={busy} writeLocked={writeLocked} canAddFactory={canAddFactory} failure={failure} factoryOptions={developmentFactoryOptions(state,[...dev.values.factories,...(roundInitial?.factories||[]),...(roundInitial?.stages||[]).map(row=>row.factoryId)],fabricDomain?'fabric':'garment')} onClose={()=>{closeDialog();setRoundInitial(undefined);}} onAddFactory={()=>setFactoryDialog(true)} onSubmit={(input,releaseGuard)=>void createRound(input,releaseGuard)} onUpload={uploadRoundFiles}/>}
+    {state&&<NewRoundDialog open={canWrite&&dialog==='round'} initial={roundInitial} addedFactory={roundAddedFactory} state={state} dev={dev} busy={busy} writeLocked={writeLocked} canAddFactory={canAddFactory&&canReadProductSuppliers} canReadSuppliers={canReadProductSuppliers} failure={failure} factoryOptions={developmentFactoryOptions(state,[...dev.values.factories,...(roundInitial?.factories||[]),...(roundInitial?.stages||[]).map(row=>row.factoryId)],fabricDomain?'fabric':'garment')} onClose={()=>{closeDialog();setRoundInitial(undefined);}} onAddFactory={()=>setFactoryDialog(true)} onSubmit={(input,releaseGuard)=>void createRound(input,releaseGuard)} onUpload={uploadRoundFiles}/>}
     <Dialog open={dialog==='revise'} onClose={closeGuardedDialog} title={ui`基于 ${version?.label||''} 发起新一版`} preserveTitle description={uiText("原版与其确认、报告继续保留。")} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeGuardedDialog}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={writeLocked||!note.trim()} onClick={()=>void act('revise')}>{uiText("建立新版本")}</Button></>}>{failure&&<Banner tone="bad" title={uiText("新版本尚未建立")} preserveText>{uiText(failure)}</Banner>}<Field label={uiText("本次修改要求")} required><TextArea disabled={writeLocked} value={note} onChange={event=>setNote(event.target.value)} /></Field></Dialog>
     <Dialog open={dialog==='minor'} onClose={closeGuardedDialog} title={ui`在 ${version?.label||''} 上记录小调整`} preserveTitle description={ui`生成 ${version?`${version.label}.${childMinors.length+1}`:''}：沿用 ${version?.label||''} 实物与 QC 结论，不登记新实物、不新建封样；需求方确认须对小版本单独记录。`} preserveDescription footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeGuardedDialog}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={writeLocked||!note.trim()} onClick={()=>void act('minor')}>{uiText("生成小版本")}</Button></>}>{failure&&dialog==='minor'&&<Banner tone="bad" title={uiText("未生成")} preserveText>{uiText(failure)}</Banner>}<Field label={uiText("改了什么")} required><TextArea disabled={writeLocked} value={note} onChange={event=>setNote(event.target.value)} placeholder={uiText("例如：领口改小 0.5cm")} /></Field></Dialog>
     <Dialog open={dialog==='archive'} onClose={()=>!busy&&closeDialog()} title={ui`将 ${version?.label||''} 留档？`} preserveTitle description={uiText("按当前版本记录保存成果，保留所依据的实物、报告和需求方决定。")} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeDialog}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={writeLocked} onClick={()=>void act('archive')}>{uiText("确认留档")}</Button></>}>{failure&&<Banner tone="bad" title={uiText("尚未留档")} preserveText>{uiText(failure)}</Banner>}</Dialog>
@@ -700,7 +735,7 @@ export function DevDetailPage(){
       <UploadZone disabled={writeLocked || !canRecordQc} hint={uiText("可选择一份 QC 报告文件")} onFiles={files=>{if(!writeLocked&&canRecordQc)void uploadReport(files);}} />
     </Dialog>
     <InlineDevelopmentFactoryDialog open={factoryDialog} domain={fabricDomain?'fabric':'garment'} onClose={()=>setFactoryDialog(false)} onCommittedRevision={nextRev=>{noteReceiptRevision({revision:nextRev},dialogRevisionRef.current);}} onCreated={(_name,id)=>{dialogSelfStepsRef.current+=1;if(dialog==='round')setRoundAddedFactory(prev=>({id,seq:(prev?.seq??0)+1}));else setEdit(previous=>({...previous,factories:[...new Set([...editFactories,id])].join('、')}));}}/>
-    <Dialog open={dialog==='edit'} onClose={closeGuardedDialog} title={uiText("编辑开发计划")} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeGuardedDialog}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={writeLocked} onClick={()=>void act('edit')}>{uiText("保存计划")}</Button></>}>{failure&&<Banner tone="bad" title={uiText("计划尚未保存")} preserveText>{uiText(failure)}</Banner>}<fieldset className="mist-form-lock" disabled={writeLocked}><FormGrid><Field label={uiText("目标日期")}><TextInput disabled={writeLocked} type="date" value={edit.due} onChange={event=>setEdit(previous=>({...previous,due:event.target.value}))} /></Field><div className="mist-field" data-full="true" role="group" aria-label={uiText("参与工厂")}><span className="mist-field-label">{uiText("参与工厂")}</span>{factoryOptions.map(factory=><Checkbox key={factory.id} checked={editFactories.includes(factory.id)} disabled={writeLocked||(factory.unavailable&&!editFactories.includes(factory.id))} label={factory.unavailable?ui`${factory.name} · 当前不可用`:factory.historical?ui`${factory.name} · 历史工厂`:factory.name} preserveLabel onChange={checked=>setEdit(previous=>({...previous,factories:(checked?[...editFactories,factory.id]:editFactories.filter(id=>id!==factory.id)).join('、')}))}/>)}{!factoryOptions.length&&<p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}{canAddFactory&&<Button disabled={writeLocked} style={{alignSelf:'flex-start'}} onClick={()=>setFactoryDialog(true)}>{uiText("新增工厂")}</Button>}</div><Field label={uiText("开发目标")} full><TextArea disabled={writeLocked} value={edit.goal} onChange={event=>setEdit(previous=>({...previous,goal:event.target.value}))} /></Field></FormGrid></fieldset></Dialog>
+    <Dialog open={dialog==='edit'} onClose={closeGuardedDialog} title={uiText("编辑开发计划")} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={closeGuardedDialog}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={writeLocked} onClick={()=>void act('edit')}>{uiText("保存计划")}</Button></>}>{failure&&<Banner tone="bad" title={uiText("计划尚未保存")} preserveText>{uiText(failure)}</Banner>}<fieldset className="mist-form-lock" disabled={writeLocked}><FormGrid><Field label={uiText("目标日期")}><TextInput disabled={writeLocked} type="date" value={edit.due} onChange={event=>setEdit(previous=>({...previous,due:event.target.value}))} /></Field>{canReadProductSuppliers&&<div className="mist-field" data-full="true" role="group" aria-label={uiText("参与工厂")}><span className="mist-field-label">{uiText("参与工厂")}</span>{factoryOptions.map(factory=><Checkbox key={factory.id} checked={editFactories.includes(factory.id)} disabled={writeLocked||(factory.unavailable&&!editFactories.includes(factory.id))} label={factory.unavailable?ui`${factory.name} · 当前不可用`:factory.historical?ui`${factory.name} · 历史工厂`:factory.name} preserveLabel onChange={checked=>setEdit(previous=>({...previous,factories:(checked?[...editFactories,factory.id]:editFactories.filter(id=>id!==factory.id)).join('、')}))}/>)}{!factoryOptions.length&&<p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}{canAddFactory&&<Button disabled={writeLocked} style={{alignSelf:'flex-start'}} onClick={()=>setFactoryDialog(true)}>{uiText("新增工厂")}</Button>}</div>}<Field label={uiText("开发目标")} full><TextArea disabled={writeLocked} value={edit.goal} onChange={event=>setEdit(previous=>({...previous,goal:event.target.value}))} /></Field></FormGrid></fieldset></Dialog>
     {unsaved.dialog}
     {pdfPreview.dialog}
   </MistPage></PageNavigationGuardContext.Provider>;
