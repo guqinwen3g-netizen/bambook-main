@@ -125,9 +125,10 @@ export function FabricCostSnapshotDetailCard({
   useInterfaceLanguage();
   const session = useOptionalMistSession();
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const canReadFabricCost = !session || session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin');
   const [expanded, setExpanded] = React.useState(!collapsible || defaultExpanded);
   const { result, input } = snapshot;
-  const breakdownMasked = Boolean(result.costBreakdownMasked);
+  const breakdownMasked = Boolean(result.costBreakdownMasked) || !canReadFabricCost;
   const stdDisplay = canReadSuppliers && snapshot.standardName ? ui`${snapshot.standardName} V${snapshot.standardVersion}` : ui`标准 V${snapshot.standardVersion}`;
 
   const content = (
@@ -154,7 +155,7 @@ export function FabricCostSnapshotDetailCard({
           ))}
         </Banner>
       )}
-      {result.quoteComparison && (
+      {result.quoteComparison && canReadFabricCost && canReadSuppliers && (
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
           <span className="mist-muted">{uiText('供应商实报价比价')}</span>
           <span className="mist-num">{fmt2(result.quoteComparison.supplierQuoteCny)} {uiText('CNY/米')}</span>

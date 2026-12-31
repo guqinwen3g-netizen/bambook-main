@@ -65,8 +65,9 @@ export async function readOrderMainRejection(tx: any, approval: any) {
       where: { ...baseWhere, actorId: { in: [expectedReviewer, SYSTEM_AUDIT_ACTOR] } },
     });
     for (const row of Array.isArray(rows) ? rows : []) {
+      const claimActor = typeof row?.detail?.unknownActorClaim === 'string' ? row.detail.unknownActorClaim.trim() : '';
       const matched = row?.actorId === expectedReviewer
-        || (row?.actorId === SYSTEM_AUDIT_ACTOR && row?.detail?.unknownActorClaim === expectedReviewer);
+        || (row?.actorId === SYSTEM_AUDIT_ACTOR && claimActor === expectedReviewer);
       if (matched) audit = pickNewerAuditRow(audit, row);
     }
   } else {
@@ -76,7 +77,8 @@ export async function readOrderMainRejection(tx: any, approval: any) {
       where: { ...baseWhere, actorId: SYSTEM_AUDIT_ACTOR, detail: { path: ['unknownActorClaim'], equals: expectedReviewer } },
       orderBy,
     });
-    const sysAudit = sysAuditRaw?.detail?.unknownActorClaim === expectedReviewer ? sysAuditRaw : null;
+    const sysClaim = typeof sysAuditRaw?.detail?.unknownActorClaim === 'string' ? sysAuditRaw.detail.unknownActorClaim.trim() : '';
+    const sysAudit = sysClaim === expectedReviewer ? sysAuditRaw : null;
     audit = pickNewerAuditRow(directAudit, sysAudit);
   }
   const values = audit?.detail?.after;
@@ -87,16 +89,34 @@ export async function readOrderMainRejection(tx: any, approval: any) {
 export async function readOrderMainWithdrawal(tx: any, approval: any) {
   const unknown = { withdrawnBy: null, withdrawnAt: null, withdrawalReason: null };
   if (approval.status !== 'cancelled') return unknown;
-  const audit = await tx.auditLog.findFirst({ where: { targetType: 'ApprovalRequest', targetId: approval.id,
-    action: 'withdraw_order_main_approval' }, orderBy: { createdAt: 'desc' } });
-  const after = audit?.detail?.after;
-  const effectiveActorId = audit?.actorId === SYSTEM_AUDIT_ACTOR && typeof audit?.detail?.unknownActorClaim === 'string'
-    ? audit.detail.unknownActorClaim
-    : audit?.actorId;
-  if (!after || !effectiveActorId || after.withdrawnBy !== effectiveActorId || after.commandAck?.approvalId !== approval.id
-    || after.commandAck?.actorId !== effectiveActorId || after.commandAck?.status !== 'cancelled') return unknown;
-  return { withdrawnBy: effectiveActorId as string, withdrawnAt: audit.createdAt instanceof Date ? String(audit.createdAt.getTime()) : String(audit.createdAt),
-    withdrawalReason: typeof after.reason === 'string' ? after.reason : null };
+  const baseWhere = { targetType: 'ApprovalRequest', targetId: approval.id, action: 'withdraw_order_main_approval' };
+  const extractValid = (row: any) => {
+    const after = row?.detail?.after;
+    const rawEffective = row?.actorId === SYSTEM_AUDIT_ACTOR
+      ? (typeof row?.detail?.unknownActorClaim === 'string' ? row.detail.unknownActorClaim.trim() : '')
+      : (typeof row?.actorId === 'string' ? row.actorId.trim() : '');
+    if (!after || !rawEffective || after.withdrawnBy !== rawEffective || after.commandAck?.approvalId !== approval.id
+      || after.commandAck?.actorId !== rawEffective || after.commandAck?.status !== 'cancelled') return null;
+    return { row, effectiveActorId: rawEffective, after };
+  };
+  let best: { row: any; effectiveActorId: string; after: any } | null = null;
+  if (typeof tx.auditLog?.findMany === 'function') {
+    const rows = await tx.auditLog.findMany({ where: baseWhere });
+    for (const row of Array.isArray(rows) ? rows : []) {
+      const candidate = extractValid(row);
+      if (!candidate) continue;
+      if (!best || pickNewerAuditRow(best.row, candidate.row) === candidate.row) best = candidate;
+    }
+  } else {
+    const audit = await tx.auditLog.findFirst({ where: baseWhere, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+    best = extractValid(audit);
+  }
+  if (!best) return unknown;
+  return {
+    withdrawnBy: best.effectiveActorId,
+    withdrawnAt: best.row.createdAt instanceof Date ? String(best.row.createdAt.getTime()) : String(best.row.createdAt),
+    withdrawalReason: typeof best.after.reason === 'string' ? best.after.reason : null,
+  };
 }
 
 /** A frozen recipient ID never grants current source read or approval rights.

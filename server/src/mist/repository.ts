@@ -3577,7 +3577,17 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
       keys.push(['k:market', 'k:marginFloors'], ['k:platform', 'k:pricingParams'], ['k:fxPeriodRates']);
       const inp = p.input && typeof p.input === 'object' ? p.input as Record<string, unknown> : undefined;
       const supplierId = (typeof inp?.supplierId === 'string' && inp.supplierId) || (typeof p.supplierId === 'string' ? p.supplierId : '');
-      if (supplierId) keys.push(['k:market', 'k:suppliers', 'i:' + supplierId]);
+      if (supplierId) {
+        keys.push(['k:market', 'k:suppliers', 'i:' + supplierId]);
+        let foundSupRel = false;
+        for (const r of state.market?.relations || []) {
+          if (r.supplierId === supplierId) {
+            keys.push(['k:market', 'k:relations', 'i:' + r.id]);
+            foundSupRel = true;
+          }
+        }
+        if (!foundSupRel) keys.push(['k:market', 'k:relations']);
+      }
       const snapId = (typeof inp?.fabricCostSnapshotId === 'string' && inp.fabricCostSnapshotId) || (typeof p.fabricCostSnapshotId === 'string' ? p.fabricCostSnapshotId : '');
       if (snapId) keys.push(['k:platform', 'k:fabricCostSnapshots', 'i:' + snapId]);
       if (Array.isArray(inp?.fileIds)) {
@@ -4876,15 +4886,25 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
         if (rel?.supplierId) supIds.add(rel.supplierId);
       }
     }
+    let missingRel = false;
     for (const cid of custIds) {
       keys.push(['k:customers', 'i:' + cid]);
-      for (const r of state.market?.relations || []) if (r.customerId === cid) relIds.add(r.id);
+      let found = false;
+      for (const r of state.market?.relations || []) {
+        if (r.customerId === cid) { relIds.add(r.id); found = true; }
+      }
+      if (!found) missingRel = true;
     }
     for (const sid of supIds) {
       keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
-      for (const r of state.market?.relations || []) if (r.supplierId === sid) relIds.add(r.id);
+      let found = false;
+      for (const r of state.market?.relations || []) {
+        if (r.supplierId === sid) { relIds.add(r.id); found = true; }
+      }
+      if (!found) missingRel = true;
     }
     for (const rid of relIds) keys.push(['k:market', 'k:relations', 'i:' + rid]);
+    if (missingRel) keys.push(['k:market', 'k:relations']);
     return keys;
   }
   if (command.type === 'market.customer.create') {
@@ -4958,8 +4978,73 @@ export function erpReadKeys(state: MistState, command: MistCommand | undefined):
     const keys: string[][] = did ? [['k:drafts', 'i:' + did]] : [];
     const vals = p.values && typeof p.values === 'object' && !Array.isArray(p.values) ? (p.values as Record<string, unknown>) : null;
     if (vals) {
-      if (typeof vals.customerId === 'string' && vals.customerId) keys.push(['k:customers', 'i:' + vals.customerId]);
+      const custIds = new Set<string>();
+      const supIds = new Set<string>();
+      let unresolvedCust = false;
+      let unresolvedSup = false;
+      const addCustomerRef = (raw: unknown) => {
+        if (typeof raw !== 'string' || !raw.trim()) return;
+        const val = raw.trim();
+        const byId = (state.customers || []).find(c => c.id === val);
+        if (byId) { custIds.add(byId.id); return; }
+        const byName = (state.customers || []).filter(c => c.name === val);
+        if (byName.length) { for (const c of byName) custIds.add(c.id); return; }
+        unresolvedCust = true;
+      };
+      const addSupplierRef = (raw: unknown) => {
+        if (typeof raw !== 'string' || !raw.trim()) return;
+        const val = raw.trim();
+        const byId = (state.market?.suppliers || []).find(s => s.id === val);
+        if (byId) { supIds.add(byId.id); return; }
+        const byName = (state.market?.suppliers || []).filter(s => s.name === val);
+        if (byName.length) { for (const s of byName) supIds.add(s.id); return; }
+        supIds.add(val);
+        unresolvedSup = true;
+      };
+      if (typeof vals.customerId === 'string' && vals.customerId) addCustomerRef(vals.customerId);
+      if (typeof vals.customer === 'string' && vals.customer) addCustomerRef(vals.customer);
+      if (Array.isArray(vals.factories)) {
+        for (const f of vals.factories) {
+          if (typeof f === 'string') addSupplierRef(f);
+          else if (f && typeof f === 'object') {
+            const rec = f as Record<string, unknown>;
+            addSupplierRef(rec.supplierId ?? rec.factoryId ?? rec.id ?? rec.name);
+          }
+        }
+      }
+      if (Array.isArray(vals.stages)) {
+        for (const st of vals.stages) {
+          if (st && typeof st === 'object') {
+            const rec = st as Record<string, unknown>;
+            addSupplierRef(rec.factoryId ?? rec.supplierId ?? rec.factory);
+          }
+        }
+      }
+      let missingRel = unresolvedCust || unresolvedSup;
+      for (const cid of custIds) {
+        keys.push(['k:customers', 'i:' + cid]);
+        let foundRel = false;
+        for (const r of state.market?.relations || []) if (r.customerId === cid) { keys.push(['k:market', 'k:relations', 'i:' + r.id]); foundRel = true; }
+        if (!foundRel) missingRel = true;
+      }
+      for (const sid of supIds) {
+        keys.push(['k:market', 'k:suppliers', 'i:' + sid]);
+        let foundRel = false;
+        for (const r of state.market?.relations || []) if (r.supplierId === sid) { keys.push(['k:market', 'k:relations', 'i:' + r.id]); foundRel = true; }
+        if (!foundRel) missingRel = true;
+      }
+      if (unresolvedCust) keys.push(['k:customers']);
+      if (unresolvedSup) keys.push(['k:market', 'k:suppliers']);
+      if (missingRel) keys.push(['k:market', 'k:relations']);
       if (typeof vals.productId === 'string' && vals.productId) keys.push(['k:market', 'k:products', 'i:' + vals.productId]);
+      if (typeof vals.sourceProductId === 'string' && vals.sourceProductId) keys.push(['k:market', 'k:products', 'i:' + vals.sourceProductId]);
+      if (did) {
+        const existingDraft = (state.drafts || []).find(d => d.id === did);
+        const existingSourceProductId = (existingDraft?.values as Record<string, unknown> | undefined)?.sourceProductId;
+        if (typeof existingSourceProductId === 'string' && existingSourceProductId) {
+          keys.push(['k:market', 'k:products', 'i:' + existingSourceProductId]);
+        }
+      }
       if (typeof vals.sourceDevId === 'string' && vals.sourceDevId) keys.push(['k:devs', 'i:' + vals.sourceDevId]);
       if (typeof vals.sourceVersionId === 'string' && vals.sourceVersionId) keys.push(['k:versions', 'i:' + vals.sourceVersionId]);
     }
@@ -6209,7 +6294,7 @@ export class MistRepository {
     const developmentIncomingAccess={readableDevIds:incomingReadable,writableDevIds:hasScope(actor,'products:write')?[...incomingReadable]:[]};
     const developmentReferenceAccess=projectDevelopmentReferenceAccess(row.state,viewState,actor,scope);
     const visibleVersions=new Set((viewState.versions??[]).map(v=>v.id));
-    const developmentTaskClosePlans=hasScope(actor,'products:read')&&hasScope(actor,'products:write')?Object.fromEntries((viewState.devs??[]).filter(dev=>incomingScope.has(dev.id)).map(dev=>{const plan=developmentTaskClosePlan(row.state,dev),visible=plan.tasks.filter(task=>visibleVersions.has(task.versionId)).map(task=>!canReadSuppliers?{...task,factory:task.factory?'已隐藏':'',...('factoryId' in task?{factoryId:''}:{})}:task);return[dev.id,visible.length===plan.tasks.length?{...plan,tasks:visible}:{...plan,tasks:visible,unavailable:true}];})):{};
+    const developmentTaskClosePlans=hasScope(actor,'products:read')&&hasScope(actor,'products:write')?Object.fromEntries((viewState.devs??[]).filter(dev=>incomingScope.has(dev.id)).map(dev=>{const plan=developmentTaskClosePlan(row.state,dev),visible=plan.tasks.filter(task=>visibleVersions.has(task.versionId)).map(task=>!canReadSuppliers?{...task,factory:task.factory?'已隐藏':'',...(typeof (task as {factoryId?:unknown}).factoryId==='string'?{factoryId:''}:{})}:task);return[dev.id,visible.length===plan.tasks.length?{...plan,tasks:visible}:{...plan,tasks:visible,unavailable:true}];})):{};
 
     return { ...publicWorkspace({ ...row, state: viewState }), access,developmentIncomingAccess,developmentReferenceAccess,developmentTaskClosePlans,...(shipmentReleaseGates?{shipmentReleaseGates}:{}),...(shipmentStockOptions?{shipmentStockOptions}:{}),...(projected.costMaterialBasis!==undefined?{costMaterialBasis:projected.costMaterialBasis}:{}),...(projected.costClaimBasis!==undefined?{costClaimBasis:projected.costClaimBasis}:{}),...(materialIssueTargets?{materialIssueTargets}:{}),...(directTargets?{materialDeliveryTargets:directTargets}:{}),...(financialDisposals?{financialDisposals}:{}),...(fabricAccess?{scopedFabricAccess:fabricAccess}:{}),...(fabricDestinations?{scopedFabricDestinations:fabricDestinations}:{}) };
   }
@@ -9431,19 +9516,26 @@ export class MistRepository {
         if (Array.isArray(rawInput.compositions) && rawInput.compositions.some((c: any) => c && typeof c === 'object' && c.overridePricePerKg !== undefined)) {
           fail('FORBIDDEN', '当前账号无权覆盖原料单价执行差价试算（需核价成本查看权限）', 403);
         }
-      } else if (!canViewSuppliers && selector.supplierId) {
+      } else if (!canViewSuppliers && (selector.supplierId || selector.supplierName)) {
         fail('FORBIDDEN', '当前账号无权按供应商档案筛选核价标准（需供应商查看权限）', 403);
       }
       const standards = row.state.platform?.fabricCostStandards ?? [];
       const materials = row.state.platform?.fabricCostMaterials ?? [];
       try {
+        // 与 access.ts:5641 保持同口径：具备核价成本权限但无 suppliers:read 时阻断按供应商筛选并剥离 supplierId，同时保留标准口径名与原料名报错（兼容 W58/W151/W174/W176）。
         const standard = selectActiveFabricCostStandard(standards, selector, { redactSensitiveNames: !canViewCost });
         const result = calculateFabricCost(standard, materials, rawInput, { redactSensitiveNames: !canViewCost });
         const canSeeSupplierQuote = body?.preserveCallerQuoteComparison === true || canViewSuppliers;
         return {
           revision: row.revision,
           standard: canViewCost
-            ? { id: standard.id, ...(canViewSuppliers && standard.supplierId ? { supplierId: standard.supplierId } : {}), supplierName: standard.supplierName, version: standard.version, effectiveFrom: standard.effectiveFrom }
+            ? {
+                id: standard.id,
+                ...(canViewSuppliers && standard.supplierId ? { supplierId: standard.supplierId } : {}),
+                supplierName: standard.supplierName,
+                version: standard.version,
+                effectiveFrom: standard.effectiveFrom,
+              }
             : { id: standard.id, version: standard.version, effectiveFrom: standard.effectiveFrom },
           result: canViewCost ? result : maskFabricCostCalcResult(result, { includeQuoteComparison: canSeeSupplierQuote }),
         };

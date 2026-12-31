@@ -12,7 +12,8 @@ export async function beginSupplierCommand(tx: SupplierContractTx, command: Supp
   const actor = await freshSupplierActor(tx, command.actor, command.mode ?? 'write');
   const rawCompanyId = actor.companyId ?? command.actor.companyId ?? null;
   const scopedCompanyId = typeof rawCompanyId === 'string' && rawCompanyId.trim() ? rawCompanyId.trim() : null;
-  await lockSupplierCommand(tx, actor.userId, command.requestKey, scopedCompanyId);
+  // DB unique constraint on SupplierContractCommandReceipt is global (actorId, requestKey); lock at the same granularity while keeping companyId in fingerprint.
+  await lockSupplierCommand(tx, actor.userId, command.requestKey);
   // Caller checks exact current source authority before exposing a stored result.
   return { actor, receiptId: `SCR_${randomUUID()}`, fingerprint: supplierFingerprint({ actorId: actor.userId, ...(scopedCompanyId ? { companyId: scopedCompanyId } : {}), operation: command.operation,
     contractKind: command.kind, targetId: command.targetId, input: command.input }) };

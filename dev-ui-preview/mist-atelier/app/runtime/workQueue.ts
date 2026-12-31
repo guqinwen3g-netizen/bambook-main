@@ -32,6 +32,9 @@ export type MistWorkOptions = {
   now?: string;
   /** 当前账号是否持有某项权限；不传时岗位事项（按权限分派）一律不算我的。 */
   can?: (permission: string) => boolean;
+  /** 显式供应商/客户名称读权；省略时默认 true 以兼容历史单测，页面运行时由 session.hasPermission 显式传入。 */
+  canReadSuppliers?: boolean;
+  canReadCustomers?: boolean;
   /** 本公司；只有本公司的审批按业务模块归类。 */
   workspaceId?: string;
 };
@@ -73,12 +76,13 @@ export function accountHandoverPresentation(task:Pick<MistTask,'kind'|'title'>|u
   const parts=/^接手 (.+) 的业务（([^）]+)）：核对(.+)$/.exec(task.title);
   return parts?{title:uiText('接手业务')+' · '+parts[1],scope:parts[2],checks:parts[3]}:null;
 }
-export function mistMyTasks(state: MistState | null | undefined, options: Pick<MistWorkOptions, 'me' | 'can' | 'canRead'>) {
+export function mistMyTasks(state: MistState | null | undefined, options: Pick<MistWorkOptions, 'me' | 'can' | 'canRead' | 'canReadCustomers'>) {
+  const canReadCustomers = options.canReadCustomers ?? true;
   return (state?.tasks ?? []).map(task=>{
     const handover=accountHandoverPresentation(task);if(handover)return {...task,title:handover.title};
     if(task.kind==='customer-handover'&&task.target.view==='relations'){
       const relation=state?.market.relations.find(row=>row.id===task.target.id),customer=state?.customers.find(row=>row.id===(relation?.customerId||task.target.id));
-      if(customer)return {...task,title:localizedPageTitle('接手客户')+' · '+customer.name};
+      if(customer)return {...task,title:localizedPageTitle('接手客户')+' · '+(canReadCustomers?customer.name:uiText('已隐藏'))};
     }
     if(task.target.view==='claims'&&(task.kind?.startsWith('claim-verify:')||task.kind?.startsWith('claim-factory:'))){
       const claim=state?.platform.claims.find(row=>row.id===task.target.id);
@@ -142,6 +146,10 @@ function sampleBusinessFinished(state: MistState, task: MistState['fulfillment']
  */
 export function mistWorkQueue(state: MistState | null | undefined, options: MistWorkOptions): MistWorkItem[] {
   const { canRead, me, reviews = [], today, workspaceId } = options, can = options.can ?? (() => false), items: MistWorkItem[] = [];
+  const canReadSuppliers = options.canReadSuppliers ?? true;
+  const canReadCustomers = options.canReadCustomers ?? true;
+  const maskSup = (name?: string) => (canReadSuppliers ? (name || '') : (name ? uiText('已隐藏') : ''));
+  const maskCust = (name?: string) => (canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : ''));
   const push = (item: Omit<MistWorkItem, 'sourceLabel' | 'module'> & { module?: string }) => items.push({ ...item, sourceLabel: uiText(MIST_WORK_SOURCE_LABEL[item.source]), when: uiText(item.when), module: item.module ?? mistWorkModule(item.target.view) });
   for (const review of reviews.filter(row => row.status === 'pending' && row.canDecide && row.queueRole !== 'higher_standby')) {
     const local = !!workspaceId && review.workspaceId === workspaceId, module = mistWorkModule(review.target?.view);
@@ -167,7 +175,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   }
   if (me && canRead('quotations')) {
     for (const quote of state.market?.quotations || []) {
-      const customerRow=state.customers.find(row=>row.id===quote.customerId),customer=customerRow?.name;
+      const customerRow=state.customers.find(row=>row.id===quote.customerId),customer=maskCust(customerRow?.name);
       if (quote.status === 'Draft' && can('quotations:write')) {
         const returned = quote.approval?.status === 'rejected' ? quote.approval
           : !quote.approval && quote.requiresApproval ? quote.approvalHistory?.at(-1) : undefined;
@@ -200,7 +208,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       const source = f.purchases.find(item => item.id === row.purchaseId);
       if (!contract || !source) continue;
       push({ id: `material:${row.kind}:${row.id}`, source: 'material', title: `${contract.code} · ${uiText('物料接收')}`,
-        meta: [source.code, `${row.pending} ${uiUnit(row.unit)}`, row.delivery.supplier].join(' · '), when: '待接收', urgent: false, at: row.at,
+        meta: [source.code, `${row.pending} ${uiUnit(row.unit)}`, maskSup(row.delivery.supplier)].filter(Boolean).join(' · '), when: '待接收', urgent: false, at: row.at,
         target: { view: 'procurement', id: contract.id, detail: 'full', section: 'order:' + row.delivery.orderId, orderLineId: row.delivery.lineId } });
     }
   }
@@ -231,7 +239,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       if (!decision || row.review || !me || decision.actorId === me) continue;
       let blocker: ReturnType<typeof disposalReviewBlocker> = '';
       try { blocker = disposalReviewBlocker(state, row); } catch { continue; }
-      push({ id:'disposal-review:'+row.returnId, source:'finance', title:`${row.purchaseCode} · ${uiText('退料核对')}`, meta:[row.supplier,blocker && uiText(blocker)].filter(Boolean).join(' · '), when:blocker || '待核对', urgent:false, at:decision.at || row.disposedAt || '',
+      push({ id:'disposal-review:'+row.returnId, source:'finance', title:`${row.purchaseCode} · ${uiText('退料核对')}`, meta:[maskSup(row.supplier),blocker && uiText(blocker)].filter(Boolean).join(' · '), when:blocker || '待核对', urgent:false, at:decision.at || row.disposedAt || '',
         target:{view:'payment-vouchers',id:blocker ? row.purchaseId : row.returnId,section:'payables'} });
     }
   }
@@ -270,7 +278,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     const incomingBack = can('inventory:write') && task.kind === 'incoming' && !!task.incoming && !task.incoming.releasedAt && (task.state === 'reported' || task.state === 'blocked');
     if (!open && !working && !sampleBack && !productionBack && !incomingBack) continue;
     const what = open ? '待认领' : working ? '检验中' : rejectedSample ? '检验不通过，待业务决定' : incomingBack ? (task.state === 'blocked' ? '来料不合格，待登记拒收' : '来料待放行入库') : task.kind === 'sample' ? task.source.kind === 'orderLine' && task.businessConfirmation?.result === 'approved' ? '待业务确认' : task.source.kind === 'orderLine' && state.orders.find(order => order.id === (task.source as { orderId: string }).orderId)?.governance?.contract.kind === 'external' ? '待客户确认' : '待需求方确认' : task.state === 'blocked' ? '检验不通过，待业务决定' : '检验结果待业务确认';
-    push({ id: 'qc:' + task.id, source: 'qc', title: `${task.code} · ${uiText(what)}`, meta: [task.factory, task.requestedBy && uiText('发起人') + ' ' + task.requestedBy].filter(Boolean).join(' · '),
+    push({ id: 'qc:' + task.id, source: 'qc', title: `${task.code} · ${uiText(what)}`, meta: [maskSup(task.factory), task.requestedBy && uiText('发起人') + ' ' + task.requestedBy].filter(Boolean).join(' · '),
       when: task.state === 'blocked' ? '已阻断' : open ? '待认领' : working ? '处理中' : '待确认', urgent: task.state === 'blocked' || (!!task.due && task.due <= today), at: task.due || task.createdAt, due: task.due || undefined,
       target: sampleBack && task.source.kind === 'version' ? { view: 'development/detail', id: task.source.devId, versionId: task.source.versionId } : { view: 'qc-workbench', id: task.id, detail: 'full' } });
   }
@@ -285,7 +293,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       id: 'shipping-plan:' + plan.id,
       source: 'shipping',
       title: `${plan.code} · ${uiText('待转正式出运')}`,
-      meta: [plan.customer, plan.targetDate].filter(Boolean).join(' · '),
+      meta: [maskCust(plan.customer), plan.targetDate].filter(Boolean).join(' · '),
       when: '待转正式出运',
       urgent: !!plan.targetDate && plan.targetDate <= today,
       at: plan.targetDate || plan.createdAt,
@@ -302,7 +310,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     if (!intake && !returned && !preparing && !departure && !business && !unsent) continue;
     const action = intake ? '待物流接手' : returned ? '后勤已退回，待核对重提' : preparing ? (domestic ? '发货准备' : '单证准备') : departure ? (domestic ? '待发货' : shipment.mode === 'air' ? '待起飞' : '待离港') : business ? '待对客交单' : '单据待补交';
     const when = intake ? '待接手' : returned ? '已退回' : preparing ? '处理中' : departure ? (domestic ? '待发货' : shipment.mode === 'air' ? '待起飞' : '待离港') : '待交单';
-    push({ id: 'shipping:' + shipment.id, source: 'shipping', title: `${shipment.code} · ${uiText(action)}`, meta: [shipment.customer, returned && shipment.returned?.reason ? shipment.returned.reason : (unsent ? safeBusinessDate(shipment.departedAt) : shipment.plannedDate?.slice(0, 10))].filter(Boolean).join(' · '),
+    push({ id: 'shipping:' + shipment.id, source: 'shipping', title: `${shipment.code} · ${uiText(action)}`, meta: [maskCust(shipment.customer), returned && shipment.returned?.reason ? shipment.returned.reason : (unsent ? safeBusinessDate(shipment.departedAt) : shipment.plannedDate?.slice(0, 10))].filter(Boolean).join(' · '),
       when, urgent: returned || (!unsent && !!shipment.plannedDate && shipment.plannedDate <= today), at: (returned ? shipment.returned?.at : unsent ? shipment.departedAt : shipment.plannedDate) || '', due: unsent ? undefined : shipment.plannedDate || undefined,
       target: { view: 'shipments', id: shipment.id, detail: 'full' } });
   }
@@ -324,7 +332,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         const linkedAt=bill.lines.flatMap(line=>[line.linkedAt,state.payables?.settlements?.find(row=>row.id===line.settlementId)?.confirmation?.at]);
         const cancelledAt=requests.filter(request=>request.state==='cancelled'&&request.lines.some(line=>line.billId===bill.id)).map(request=>request.cancelled?.at);
         const readyAt=[bill.registeredAt,...linkedAt,...cancelledAt].filter((value):value is string=>!!value).sort().at(-1)||bill.invoiceDate||today;
-        push({id:'bill-request:'+bill.id,source:'finance',title:`${bill.code} · ${uiText('待申请付款')}`,meta:[bill.supplier,`${bill.currency} ${(available/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`].join(' · '),when:bill.overdue?'已逾期':'待申请',urgent:bill.overdue,at:readyAt,due:bill.due,target:{view:'payment-vouchers',id:bill.id,section:'payables'}});
+        push({id:'bill-request:'+bill.id,source:'finance',title:`${bill.code} · ${uiText('待申请付款')}`,meta:[maskSup(bill.supplier),`${bill.currency} ${(available/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`].filter(Boolean).join(' · '),when:bill.overdue?'已逾期':'待申请',urgent:bill.overdue,at:readyAt,due:bill.due,target:{view:'payment-vouchers',id:bill.id,section:'payables'}});
       }
       // 预付款计划待申请：只提醒合同经办人；到计划付款日仍未申请即为逾期，避免供应商因未收到预付而不排产 / 不发货。
       let plans: ReturnType<typeof prepaymentPlans> = [];
@@ -333,7 +341,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         if(plan.state!=='active'||plan.stage!=='prepayment'||plan.available<=0||contracts.get(plan.purchaseId)?.requesterId!==me)continue;
         if(requests.some(request=>request.planId===plan.id&&request.state==='pending'))continue;
         const overdue=!!plan.due&&plan.due<today;
-        push({id:'plan-request:'+plan.id,source:'finance',title:`${plan.code} · ${uiText('待申请预付款')}`,meta:[plan.purchaseCode,plan.supplier,`${plan.currency} ${plan.available.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`].filter(Boolean).join(' · '),
+        push({id:'plan-request:'+plan.id,source:'finance',title:`${plan.code} · ${uiText('待申请预付款')}`,meta:[plan.purchaseCode,maskSup(plan.supplier),`${plan.currency} ${plan.available.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`].filter(Boolean).join(' · '),
           when:overdue?'已逾期':'待申请',urgent:overdue,at:plan.registeredAt||plan.due||today,...(plan.due?{due:plan.due}:{}),target:{view:'payment-vouchers',id:plan.id,section:'payables'}});
       }
     }
@@ -353,7 +361,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         let closureBlocker: ReturnType<typeof shortClosureBlocker> = '';
         try { closureBlocker = shortClosureBlocker(state, purchase.id); } catch { continue; }
         if (!receipts.length && f.receipts.some(row => row.purchaseId === purchase.id && !row.reversed && (row.returns || []).some(back => !back.reversed && back.disposition === 'noReplace')) && !closureBlocker) {
-          push({ id: 'settlement-close:' + purchase.id, source: 'finance', title: `${purchase.code} · ${uiText('待最终结算')}`, meta: [purchase.supplier, uiText('供应商不再补发')].join(' · '),
+          push({ id: 'settlement-close:' + purchase.id, source: 'finance', title: `${purchase.code} · ${uiText('待最终结算')}`, meta: [maskSup(purchase.supplier), uiText('供应商不再补发')].filter(Boolean).join(' · '),
             when: '待结算', urgent: false, at: f.receipts.filter(row => row.purchaseId === purchase.id && !row.reversed).flatMap(row => (row.returns || []).filter(back => !back.reversed && back.disposition === 'noReplace').map(back => back.date)).sort().at(-1) || '',
             target: { view: 'payment-vouchers', id: purchase.id, section: 'payables' } });
           continue;
@@ -363,7 +371,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         // Reuse the current receipt/settlement facts; this reminder never marks
         // goods accepted, creates a settlement or changes the contract due date.
         push({ id: 'settlement-submit:' + purchase.id, source: 'finance', title: `${purchase.code} · ${uiText('待结算')}`,
-          meta: [purchase.supplier, `${quantity.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${uiUnit(purchase.unit)}`].join(' · '),
+          meta: [maskSup(purchase.supplier), `${quantity.toLocaleString('en-US', { maximumFractionDigits: 4 })} ${uiUnit(purchase.unit)}`].filter(Boolean).join(' · '),
           when: '待结算', urgent: false, at: receipts.map(row => row.receipt.date).sort().at(-1) || '',
           target: { view: 'payment-vouchers', id: purchase.id, section: 'payables' } });
       }
@@ -375,14 +383,14 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       try { residual = purchasePrepaymentReadback(state, settlement.purchaseId); } catch { continue; }
       if (!(residual.residualAfterFinal > 0)) continue;
       push({ id: 'prepayment-residual:' + settlement.purchaseId, source: 'finance', title: `${settlement.purchaseCode} · ${uiText('剩余预付待处理')}`,
-        meta: [settlement.supplier, `${settlement.currency} ${residual.residualAfterFinal.toLocaleString('en-US', {minimumFractionDigits:2,maximumFractionDigits:2})}`].join(' · '),
+        meta: [maskSup(settlement.supplier), `${settlement.currency} ${residual.residualAfterFinal.toLocaleString('en-US', {minimumFractionDigits:2,maximumFractionDigits:2})}`].filter(Boolean).join(' · '),
         when: '待处理', urgent: false, at: settlement.confirmation?.at || settlement.submittedAt, target: {view:'payment-vouchers',id:settlement.id,section:'payables'} });
     }
     if (can(SETTLEMENT_SCOPES.confirm)) for (const settlement of state.payables?.settlements ?? []) {
       if (settlement.state !== 'pending') continue;
       const amountText = Number.isFinite(settlement.amount) ? `${settlement.currency} ${settlement.amount.toLocaleString('en-US', {minimumFractionDigits:2,maximumFractionDigits:2})}` : '';
       push({ id: 'settlement:' + settlement.id, source: 'finance', title: `${settlement.code} · ${uiText('待财务复核')}`,
-        meta: [settlement.supplier, settlement.purchaseCode, amountText].filter(Boolean).join(' · '),
+        meta: [maskSup(settlement.supplier), settlement.purchaseCode, amountText].filter(Boolean).join(' · '),
         when: '待复核', urgent: false, at: settlement.submittedAt, target: {view:'payment-vouchers',id:settlement.id,section:'payables'} });
     }
     if (can('invoices:reconcile')) {
@@ -405,35 +413,35 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         const reserved = reservedByReceipt.get(`${receipt.id}\0${receipt.currency}`) ?? 0;
         const remaining = receiptMinor - reserved;
         if (remaining <= 0 || !['未认领', '匹配建议', '部分核销'].includes(display.label)) continue;
-        push({ id: 'receipt:' + receipt.id, source: 'finance', title: `${receipt.payer || '到账'} · ${display.label === '部分核销' ? `${receipt.currency} ${(remaining / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : uiText(display.label === '未认领' ? '到账未认领' : '匹配建议待确认')}`, meta: [`${receipt.currency} ${receipt.remaining.toLocaleString('en-US')}`, receipt.date].filter(Boolean).join(' · '),
+        push({ id: 'receipt:' + receipt.id, source: 'finance', title: `${maskCust(receipt.payer) || uiText('到账')} · ${display.label === '部分核销' ? `${receipt.currency} ${(remaining / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : uiText(display.label === '未认领' ? '到账未认领' : '匹配建议待确认')}`, meta: [`${receipt.currency} ${receipt.remaining.toLocaleString('en-US')}`, receipt.date].filter(Boolean).join(' · '),
           when: display.label, urgent: display.label === '未认领', at: receipt.date || '', target: { view: 'payment-vouchers', id: receipt.id } });
       }
     }
     if (canRead('invoices')&&can('invoices:write')) for (const invoice of (state.invoices ?? []).filter(isPendingFinanceMistInvoice))
-      push({ id: 'invoice:' + invoice.id, source: 'finance', title: ui`${invoice.code} · 发票待财务确认`, meta: [invoice.customer, invoice.order].filter(Boolean).join(' · '), when: '待确认', urgent: false, at: invoice.due || '',
+      push({ id: 'invoice:' + invoice.id, source: 'finance', title: ui`${invoice.code} · 发票待财务确认`, meta: [maskCust(invoice.customer), invoice.order].filter(Boolean).join(' · '), when: '待确认', urgent: false, at: invoice.due || '',
         due: invoice.due || undefined, target: { view: 'invoices', section: 'pending', id: invoice.id } as MistTarget });
     if (can(MIST_FINANCE_SCOPES.voucher)) for (const request of requests) {
       if (request.state !== 'approved' || !(request.amount > 0) || request.purpose === 'bill' && !can(MIST_FINANCE_SCOPES.reconcile)) continue;
       // Approval returns to the original full request after a reversal; historical payment IDs are not a live balance.
       push({id:'payment-request:'+request.id,source:'finance',title:`${request.code} · ${uiText('待付款')}`,
-        meta:[request.supplier,`${request.currency} ${request.amount.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`].filter(Boolean).join(' · '),
+        meta:[maskSup(request.supplier),`${request.currency} ${request.amount.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`].filter(Boolean).join(' · '),
         when:'待付款',urgent:false,at:request.decision?.at||request.submittedAt,target:{view:'payment-vouchers',id:request.id,section:'payables'}});
     }
     for (const request of requests.filter(item => item.state === 'rejected' && item.requesterId === me && safeBusinessDate(item.decision?.at) >= since)) {
       const resubmitted = requests.some(other => other.id !== request.id && other.submittedAt > request.submittedAt && other.state !== 'cancelled' && other.supplierId === request.supplierId && other.purpose === request.purpose
         && (other.purchaseId ?? other.settlementId ?? other.planId ?? '') === (request.purchaseId ?? request.settlementId ?? request.planId ?? ''));
       if (resubmitted) continue;
-      push({ id: 'finance:' + request.id, source: 'finance', title: ui`${request.code} · 付款申请被退回`, meta: [request.supplier, request.decision?.actor && '退回人 ' + request.decision.actor, request.decision?.note].filter(Boolean).join(' · '), when: '被退回', urgent: true, at: request.decision?.at || request.submittedAt, target: { view: 'payment-vouchers', id: request.id, section: 'payables' } });
+      push({ id: 'finance:' + request.id, source: 'finance', title: ui`${request.code} · 付款申请被退回`, meta: [maskSup(request.supplier), request.decision?.actor && '退回人 ' + request.decision.actor, request.decision?.note].filter(Boolean).join(' · '), when: '被退回', urgent: true, at: request.decision?.at || request.submittedAt, target: { view: 'payment-vouchers', id: request.id, section: 'payables' } });
     }
   }
     if (!canRead('payment-vouchers')&&canRead('invoices')&&can('invoices:write')) for (const invoice of (state.invoices ?? []).filter(isPendingFinanceMistInvoice))
-      push({ id: 'invoice:' + invoice.id, source: 'finance', title: ui`${invoice.code} · 发票待财务确认`, meta: [invoice.customer, invoice.order].filter(Boolean).join(' · '), when: '待确认', urgent: false, at: invoice.due || '',
+      push({ id: 'invoice:' + invoice.id, source: 'finance', title: ui`${invoice.code} · 发票待财务确认`, meta: [maskCust(invoice.customer), invoice.order].filter(Boolean).join(' · '), when: '待确认', urgent: false, at: invoice.due || '',
         due: invoice.due || undefined, target: { view: 'invoices', section: 'pending', id: invoice.id } as MistTarget });
     if(canRead('invoices')&&can('invoices:write'))for(const invoice of state.invoices||[]){
       if(!isActiveMistInvoice(invoice)||invoice.receivableDueCondition?.kind!=='deliveryAcceptance'||invoice.dueConfirmation)continue;
       const document=state.fulfillment.documents.find(d=>d.id===invoice.sourceDocumentId&&d.invoiceId===invoice.id&&d.status==='issued'),shipment=state.fulfillment.shipments.find(s=>s.id===document?.shipmentId);
       const deliveryAt=invoice.receivableDueSource?(invoice.receivableDueSource.sourceCurrent?invoice.receivableDueSource.deliveryAt:undefined):shipment?.delivered?.at;if(!deliveryAt)continue;
-      push({id:'invoice-due:'+invoice.id,source:'finance',title:ui`${invoice.code} · 待核对验收账期`,meta:[invoice.customer,invoice.order].filter(Boolean).join(' · '),when:'待核对',urgent:false,at:deliveryAt,target:{view:'invoices',id:invoice.id}});
+      push({id:'invoice-due:'+invoice.id,source:'finance',title:ui`${invoice.code} · 待核对验收账期`,meta:[maskCust(invoice.customer),invoice.order].filter(Boolean).join(' · '),when:'待核对',urgent:false,at:deliveryAt,target:{view:'invoices',id:invoice.id}});
     }
   // fin63：报表订阅到期，提醒本人生成并发送（降级失去 reports:admin 时排除资金月报与订单毛利；缺少 sensitive:profit 时同样排除订单毛利）。
   if (me && canRead('reports')) for (const due of dueReportSchedules(state, me, today, can('reports:admin'), can('sensitive:profit'))) {

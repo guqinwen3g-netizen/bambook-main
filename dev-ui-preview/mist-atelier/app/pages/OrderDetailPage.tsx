@@ -358,6 +358,7 @@ export function OrderDetailPage() {
   const canReadQuoteCost=!!session?.hasPermission('pricing:read')||!!session?.hasPermission('reports:admin')||!!session?.hasPermission('quotations:approve')||!!session?.hasPermission('sensitive:cost');
   const canReadFabricCost=!!session?.hasPermission('sensitive:cost')||!!session?.hasPermission('pricing:admin');
   const canReadSuppliers=!session||session.hasPermission('suppliers:read');
+  const canReadCustomers=!session||session.hasPermission('relations:read');
   const canOpenView=(view:View)=>!!session?.canAccessView?.(view);
   const canReadShipping=canOpenView('shipments' as View);
   const canReadDocumentCenter=canOpenView('document-center' as View);
@@ -656,7 +657,7 @@ export function OrderDetailPage() {
   })();
   if(route.section==='internal-delivery-new')return <InternalDeliveryCreate key={scope} order={order} onClose={()=>go('orders/detail',order.id,{section:order.type})}/>;
   const lineCountLabel = lines.length === 1 ? uiText('1 个条目') : ui`${lines.length} 个条目`;
-  const customerName = (order.customer || '').trim();
+  const customerName = canReadCustomers ? (order.customer || '').trim() : (order.customer ? uiText('已隐藏') : '');
   const ownerName = (order.owner || '').trim();
   const renderRevision = readLiveRevision();
   const initialSubmitCustomerBlocked = !approved && !governance?.changeDraft && !internal && order.customerId
@@ -688,7 +689,7 @@ export function OrderDetailPage() {
             <small className="mist-muted whitespace-nowrap" style={{ whiteSpace: 'nowrap', marginLeft: 4 }}>{uiText(order.currency)}</small>
           </span>
         ),
-        hint: order.customer,
+        hint: customerName,
         preserveHint: true,
       },
       {
@@ -925,7 +926,7 @@ export function OrderDetailPage() {
         {!mergedSourceWithoutLines&&<Card><CardHeader title={uiText("收款")} />{replacement?<KeyValue items={[{label:'客户收款',value:uiText('无需收款')}]}/>:remaining === null ? <Banner variant="notice" tone="warn" title={uiText("待核对订单金额")}>{uiText("金额核对完成后显示收款比例。")}</Banner> : <Donut centerLabel={uiText("已收")} slices={[{ label: '已确认到账', value: received.total!, display: amountLabel(received.total), color: 'var(--mist-accent)' }, { label: '合同待收', value: remaining, display: amountLabel(remaining), color: 'transparent' }]} caption={<><span className="mist-note">{uiText("已核销 ")}{amountLabel(reconciled.total)} {order.currency}</span>{canReadFinance&&<Button variant="quiet" data-ai-sensitive="false" onClick={() => go('payment-vouchers',undefined,{section:'funding:'+order.id,customerId:order.customerId})}>{uiText("查看收款核销")}</Button>}</>} />}</Card>}
       </div>}
     </section>
-    {state&&<LinkedEmailsBlock state={state} variant="card" className="mist-section" link={{kind:'order',id:order.id}} defaultTo={(state.contacts||[]).find(c=>c.customerId===order.customerId&&c.email)?.email||''} defaultSubject={`${order.code} · ${order.customer}`} extraLinks={order.customerId?[{kind:'customer',id:order.customerId}]:[]} />}
+    {state&&<LinkedEmailsBlock state={state} variant="card" className="mist-section" link={{kind:'order',id:order.id}} defaultTo={canReadCustomers?((state.contacts||[]).find(c=>c.customerId===order.customerId&&c.email)?.email||''):''} defaultSubject={canReadCustomers&&order.customer?`${order.code} · ${order.customer}`:order.code} extraLinks={order.customerId?[{kind:'customer',id:order.customerId}]:[]} />}
     {state&&<OrderHistory state={state} orderId={order.id} go={go}/>}
     {internal&&<InternalDeliveryPanel key={scope} order={order}/>}
     <Drawer open={!!selectedLine} onClose={() => guardChildLeave(() => {setLineId(null);go('orders/detail',order.id,{customerId:route.customerId,section:order.type});})} title={selectedLine ? selectedLine.name : uiText('订单条目')} preserveTitle sub={selectedLine?.style} preserveSub size="lg">

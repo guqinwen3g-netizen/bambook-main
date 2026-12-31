@@ -43,8 +43,16 @@ export async function loadOrderQueryReadAccess(prisma: PrismaClient, context: Or
   try {
     const user = await loadUserWithRoles(prisma, context.actor.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) throw businessError('ACCOUNT_DISABLED', '账号已失效，请重新登录。');
-    const contextCompanyId = normalizeOptCompanyId(currentCompanyId());
-    const actorCompanyId = normalizeOptCompanyId(context.actor.companyId);
+    const rawContextCompanyId = currentCompanyId();
+    const rawActorCompanyId = context.actor.companyId;
+    if (typeof rawContextCompanyId === 'string' && !rawContextCompanyId.trim()) {
+      throw businessError('FORBIDDEN', '当前公司上下文标识无效。');
+    }
+    if (typeof rawActorCompanyId === 'string' && !rawActorCompanyId.trim()) {
+      throw businessError('FORBIDDEN', '当前会话缺少有效公司标识。');
+    }
+    const contextCompanyId = normalizeOptCompanyId(rawContextCompanyId);
+    const actorCompanyId = normalizeOptCompanyId(rawActorCompanyId);
     if (contextCompanyId !== undefined && actorCompanyId !== undefined && contextCompanyId !== actorCompanyId) {
       throw businessError('FORBIDDEN', '当前会话与订单查询公司上下文不一致。');
     }

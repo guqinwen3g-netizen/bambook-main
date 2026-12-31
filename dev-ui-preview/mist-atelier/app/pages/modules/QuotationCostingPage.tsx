@@ -608,6 +608,10 @@ export function QuotationCostingPage() {
   };
   const save = async () => {
     if (disabled || lock.current || !q || !line || !scope.isCurrent()) return;
+    if (supplierHidden && input.mode === "supplier") {
+      setFailure(uiText("当前账号无供应商查看权限，请改用分项核算"));
+      return;
+    }
     if (!calculation) {
       setFailure(problem);
       return;
@@ -935,27 +939,33 @@ export function QuotationCostingPage() {
                     {inputField("sourceDate", "来源日期")}
                     {inputField("sourceValidUntil", "来源有效期", false)}
                     {input.mode === "supplier" && (
-                      <>
-                        <Field label={uiText("来源供应商")} required>
-                          <Select
-                            aria-label={uiText("来源供应商")}
-                            disabled={disabled}
-                            value={input.supplierId}
-                            onChange={(e) =>
-                              patch("supplierId", e.target.value)
-                            }
-                            options={[
-                              { value: "", label: "选择准确供应商" },
-                              ...(w.state?.market.suppliers || []).filter(s=>!isServiceSupplier(s)).map((s) => ({
-                                value: s.id,
-                                label: s.code + " · " + s.name,
-                                preserveLabel: true,
-                              })),
-                            ]}
-                          />
+                      supplierHidden ? (
+                        <Field label={uiText("来源供应商")}>
+                          <TextInput readOnly disabled value={uiText("已隐藏")} />
                         </Field>
-                        {inputField("supplierPrice", "供应商成品单价")}
-                      </>
+                      ) : (
+                        <>
+                          <Field label={uiText("来源供应商")} required>
+                            <Select
+                              aria-label={uiText("来源供应商")}
+                              disabled={disabled}
+                              value={input.supplierId}
+                              onChange={(e) =>
+                                patch("supplierId", e.target.value)
+                              }
+                              options={[
+                                { value: "", label: "选择准确供应商" },
+                                ...(w.state?.market.suppliers || []).filter(s=>!isServiceSupplier(s)).map((s) => ({
+                                  value: s.id,
+                                  label: s.code + " · " + s.name,
+                                  preserveLabel: true,
+                                })),
+                              ]}
+                            />
+                          </Field>
+                          {inputField("supplierPrice", "供应商成品单价")}
+                        </>
+                      )
                     )}
                     <Field label={uiText("来源交付与费用包含条件")} full required>
                       <TextArea

@@ -299,7 +299,11 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       if (epoch === generation.current) { busyRef.current = false; setBusy(false); }
     }
   };
-  const options = m.links.filter(l => emailLinkTarget(state, l) && !m.submissions.some(s => keyOf(s.link) === keyOf(l) && (!review || s.review?.id === review.id)));
+  const linkVisibility = {
+    canReadCustomers: typeof session.hasPermission === 'function' ? session.hasPermission('relations:read') : true,
+    canReadSuppliers: typeof session.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true,
+  };
+  const options = m.links.filter(l => emailLinkTarget(state, l, linkVisibility) && !m.submissions.some(s => keyOf(s.link) === keyOf(l) && (!review || s.review?.id === review.id)));
   const submit = async () => {
     const link = options.find(l => keyOf(l) === target);
     if (!link || busyRef.current || locked || !can || m.folder === 'trash') return;
@@ -398,11 +402,11 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       {m.attachments.length > 0 && m.folder !== 'trash' && session.hasPermission('ai:chat') && <Button size="sm" variant="quiet" icon={Sparkles} onClick={askXiaozhuAttachments}>{uiText('交给小竹核对附件')}</Button>}
     </div>}
     {showSubmitPicker && <div className="mist-row mist-mail-picker">
-      <Select aria-label={uiText('提交到业务对象')} disabled={disabled} value={target} onChange={e => { const next = e.target.value; setTarget(next); setSubmitFailure(''); submitRevisionRef.current = next ? liveRevision() : undefined; }} placeholder={uiText(options.length ? '选择已关联对象' : m.links.length ? '已全部提交' : '请先关联业务对象')} options={options.map(l => ({ value: keyOf(l), label: `${uiText(EMAIL_LINK_LABEL[l.kind])} · ${emailLinkTarget(state, l)!.label}`, preserveLabel: true }))} />
+      <Select aria-label={uiText('提交到业务对象')} disabled={disabled} value={target} onChange={e => { const next = e.target.value; setTarget(next); setSubmitFailure(''); submitRevisionRef.current = next ? liveRevision() : undefined; }} placeholder={uiText(options.length ? '选择已关联对象' : m.links.length ? '已全部提交' : '请先关联业务对象')} options={options.map(l => ({ value: keyOf(l), label: `${uiText(EMAIL_LINK_LABEL[l.kind])} · ${emailLinkTarget(state, l, linkVisibility)!.label}`, preserveLabel: true }))} />
       <Button disabled={disabled || !target} title={submitReason ? uiText(submitReason) : undefined} onClick={() => void submit()}>{uiText('提交到业务对象')}</Button>
     </div>}
     {showSubmitPicker && submitFailure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(submitFailure)}</Banner>}
-    {m.submissions.map(s => { const business = emailLinkTarget(state, s.link), canOpenBiz = business ? (!canOpenLinkTarget || canOpenLinkTarget(s.link.kind, business.view)) : false, task = state.tasks.find(t => t.id === s.taskId), mine = task?.assigneeIds.includes(String(session.user?.id)); return <div className="mist-col" key={s.taskId}>
+    {m.submissions.map(s => { const business = emailLinkTarget(state, s.link, linkVisibility), canOpenBiz = business ? (!canOpenLinkTarget || canOpenLinkTarget(s.link.kind, business.view)) : false, task = state.tasks.find(t => t.id === s.taskId), mine = task?.assigneeIds.includes(String(session.user?.id)); return <div className="mist-col" key={s.taskId}>
       <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={s.resolution ? 'ok' : 'warn'}>{uiText(s.resolution ? s.resolution.outcome === 'handled' ? '已处理' : '不适用' : '待处理')}</Pill>{business && (canOpenBiz ? <TextLink onClick={() => onOpen(business.view, business.id)}><span>{business.label}</span></TextLink> : <span>{business.label}</span>)}</div>
       <span className="mist-note">{s.actor} · {shortWhen(s.at)}</span>{s.review?.fields.map(f => <span key={f.id} className="mist-sub">{f.field} · {f.value}</span>)}{s.review?.note && <span className="mist-sub">{s.review.note}</span>}
       {s.resolution ? <span className="mist-sub">{s.resolution.note} · {s.resolution.actor}</span> : mine && can && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => { handlingRevisionRef.current = liveRevision(); setHandlingFailure(''); setHandling(s.taskId); setOutcome('handled'); setHandlingNote(''); }}>{uiText('记录处理结果')}</Button>}

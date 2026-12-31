@@ -200,8 +200,25 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
       client = null,
     } = input;
 
-    const rawCompanyId = companyId !== undefined ? companyId : currentCompanyId();
-    const effectiveCompanyId = typeof rawCompanyId === 'string' ? (rawCompanyId.trim() || null) : rawCompanyId;
+    const rawCtxCompanyId = currentCompanyId();
+    const rawInputCompanyId = companyId;
+    if (typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim()) {
+      throw Object.assign(new Error('当前会话公司标识无效'), {
+        code: 'FORBIDDEN',
+        statusCode: 403,
+      });
+    }
+    const normCtxCompanyId = typeof rawCtxCompanyId === 'string' ? rawCtxCompanyId.trim() : rawCtxCompanyId;
+    // 无 ALS 会话上下文时，空白 input.companyId 归一化为 null（兼容 approvalCreateService.test.ts 单租户防 @db.Uuid 空串契约）；
+    // 在明确公司上下文中传入空白或跨公司 companyId 则直接拒绝（normCtxCompanyId !== normInputCompanyId）。
+    const normInputCompanyId = typeof rawInputCompanyId === 'string' ? (rawInputCompanyId.trim() || null) : rawInputCompanyId;
+    if (normCtxCompanyId !== undefined && normInputCompanyId !== undefined && normCtxCompanyId !== normInputCompanyId) {
+      throw Object.assign(new Error('当前会话与审批公司上下文不一致'), {
+        code: 'FORBIDDEN',
+        statusCode: 403,
+      });
+    }
+    const effectiveCompanyId = normInputCompanyId !== undefined ? normInputCompanyId : normCtxCompanyId;
     const executeInDb = async (db: ApprovalDbClient, useExplicitTxClient: boolean) => {
       // 1. DR-007 组织归属解析（fail-closed：NO_REVIEWER_RESOLVED 原样上抛）
       let resolution;

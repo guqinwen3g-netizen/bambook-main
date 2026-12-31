@@ -9,7 +9,7 @@ import React from 'react';
 import {developmentDomain,developmentInitiator,developmentInitiatorLabel} from '../../../../server/src/shared/mistDevelopmentDomain';
 import { ArrowRight, ChevronRight, Columns3, Download, Layers, List, Plus, SearchX } from 'lucide-react';
 import { Avatar, Banner, Button, Card, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, Icon, Kanban, MistPage, Mono, ObjectCell, ObjectStage, PageHeader, Pagination, Pill, Pipeline, SearchField, Segmented, sortTableRows, StageProgress, Tabs, TextArea, Select, TextInput, TextLink, Thumb, Toolbar, UploadZone, useToast, type Column, type DataTableSort } from '../../../../components/mist';
-import type { MistDev, MistFabric, MistFile, MistState } from '../../../../server/src/shared/mistWorkspace';
+import type { MistDev, MistFabric, MistFile, MistState, MistWorkspaceAccess } from '../../../../server/src/shared/mistWorkspace';
 import { IMG, STAGES, STAGE_COLORS } from '../data';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
@@ -25,10 +25,10 @@ import { FailureNotice } from '../runtime/FailureNotice';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 type CsvDev = Pick<MistDev,'id'|'name'|'style'|'customer'|'owner'|'due'|'stage'|'state'|'ver'|'factory'> & {code?:string};
-export function developmentCsv(rows:CsvDev[], canReadSuppliers = true):string {
+export function developmentCsv(rows:CsvDev[], canReadSuppliers = true, canReadCustomers = true):string {
   return buildSafeCsv(
     ['开发编号','开发对象','客户款号','客户','负责人','目标日期','当前阶段','当前状态','版本','工厂'],
-    rows.map(row=>[row.code||row.id,row.name,row.style,row.customer,row.owner,row.due,STAGES[row.stage]??'',row.state,row.ver,canReadSuppliers ? row.factory : '已隐藏']),
+    rows.map(row=>[row.code||row.id,row.name,row.style,canReadCustomers ? row.customer : (row.customer ? '已隐藏' : ''),row.owner,row.due,STAGES[row.stage]??'',row.state,row.ver,canReadSuppliers ? row.factory : '已隐藏']),
   );
 }
 export function developmentCsvFilename(label='开发案',date=businessToday()):string {
@@ -36,7 +36,7 @@ export function developmentCsvFilename(label='开发案',date=businessToday()):s
   const name=base.endsWith('案')?base:`${base}案`;
   return sanitizeExportFilename(`Bambook-${name}-${date}.csv`,`Bambook-开发案-${date}.csv`);
 }
-function downloadDevelopmentCsv(rows:CsvDev[],label='开发案',canReadSuppliers = true){const filename=developmentCsvFilename(label), data=developmentCsv(rows,canReadSuppliers);requestGeneratedExport({filename,rowCount:rows.length,run:()=>downloadGeneratedBlob(new Blob([data],{type:'text/csv;charset=utf-8'}),filename,{attach:true})});}
+function downloadDevelopmentCsv(rows:CsvDev[],label='开发案',canReadSuppliers = true,canReadCustomers = true){const filename=developmentCsvFilename(label), data=developmentCsv(rows,canReadSuppliers,canReadCustomers);requestGeneratedExport({filename,rowCount:rows.length,run:()=>downloadGeneratedBlob(new Blob([data],{type:'text/csv;charset=utf-8'}),filename,{attach:true})});}
 const shortDate=(value:string)=>/^\d{4}-\d{2}-\d{2}$/.test(value)?value.slice(5).replace('-','/'):value||'未定';
 const DEV_SORT_COLUMNS: readonly Pick<Column<MistDev>, 'key' | 'sortValue'>[] = [
   { key: 'obj', sortValue: dev => dev.name },
@@ -57,6 +57,25 @@ const late=(value:string)=>{const days=developmentDueDays(value);return days!==n
 export function developmentTabCounts(devs:ReadonlyArray<Pick<MistDev,'values'>>,drafts:ReadonlyArray<{values:MistDev['values']}>,fabrics:ReadonlyArray<unknown>):Record<DevelopmentListTab,number>&{drafts:Record<'garment'|'fabric',number>} {
   const count=(rows:ReadonlyArray<{values:MistDev['values']}>,domain:'garment'|'fabric')=>rows.filter(row=>developmentDomain(row.values)===domain).length;
   return {garment:count(devs,'garment'),fabric:count(devs,'fabric'),sourcing:fabrics.length,drafts:{garment:count(drafts,'garment'),fabric:count(drafts,'fabric')}};
+}
+
+export function isDevWritableInScope(
+  dev: MistDev | null | undefined,
+  state: MistState | null | undefined,
+  access: MistWorkspaceAccess | null | undefined,
+  meId?: string,
+): boolean {
+  const manageable = access?.manageableCustomerIds;
+  if (!dev) return false;
+  if (!state || !Array.isArray(manageable)) return true;
+  if (dev.customerId && manageable.includes(dev.customerId)) return true;
+  if (meId && dev.ownerId === meId) return true;
+  const inTeamViews = (kind: string, recId?: string) =>
+    Boolean(recId && Object.values(access?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === recId)));
+  if (inTeamViews('development', dev.id)) return true;
+  return (state.crm?.opportunities ?? []).some(
+    o => ((Boolean(meId) && o.ownerId === meId) || inTeamViews('opportunity', o.id)) && (o.devIds ?? []).includes(dev.id),
+  );
 }
 
 /** 当前页签来自路由；切换页签时整页筛选状态随 key 重建，品类、负责人、客户、发起方、阶段、搜索词和页码一并重置。 */
@@ -98,7 +117,7 @@ const validRevision=(revision:unknown):number|undefined=>typeof revision==='numb
 function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   const locale=useInterfaceLanguage();
   const englishReady=isEnglishCatalogueLoaded();
-  const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,pendingCreate,recover,saving,workspace,getLiveRevision}=useMistWorkspace();const hasPending=Boolean(pending||pendingCreate);const toast=useToast();const session = useOptionalMistSession();const canWrite=!!session?.hasPermission('products:write');const canReadSuppliers=!session||session.hasPermission('suppliers:read');const canEditCandidatePrice=!session||session.hasPermission('procurement:write')||session.hasPermission('reports:admin');const members=workspaceMembers(workspace,state,session?.user);
+  const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,pendingCreate,recover,saving,workspace,getLiveRevision}=useMistWorkspace();const hasPending=Boolean(pending||pendingCreate);const toast=useToast();const session = useOptionalMistSession();const canWrite=!!session?.hasPermission('products:write');const canReadSuppliers=!session||session.hasPermission('suppliers:read');const canReadCustomers=!session||session.hasPermission('relations:read');const canEditCandidatePrice=!session||session.hasPermission('procurement:write')||session.hasPermission('reports:admin');const members=workspaceMembers(workspace,state,session?.user);
   const [q,setQ]=React.useState(''),[stage,setStage]=React.useState<StageFilter>(-1),[owner,setOwner]=React.useState('all'),[customer,setCustomer]=React.useState(route.customerId||'all'),[initiator,setInitiator]=React.useState('all'),[category,setCategory]=React.useState('all'),[mode,setMode]=React.useState<'list'|'board'>('list'),[selected,setSelected]=React.useState<string|null>(null),[sort,setSort]=React.useState<DataTableSort|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');
   const domain=tab==='sourcing'?null:tab,tabConfig=DEVELOPMENT_LIST_TABS.find(item=>item.value===tab)!;
   const [fabricOpen,setFabricOpen]=React.useState(false),[fabricId,setFabricId]=React.useState<string|null>(null),[fabricForm,setFabricForm]=React.useState<FabricFormState>(EMPTY_FABRIC_FORM),[fabricInitialSnapshot,setFabricInitialSnapshot]=React.useState<string|null>(null);
@@ -170,13 +189,13 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     for(const item of list){
       if(item.id&&nameCounts.get(item.name)===1)uniqueByName.set(item.name,item.id);
     }
-    const options=list.filter(item=>!!item.id).map(item=>({
+    const options=canReadCustomers?list.filter(item=>!!item.id).map(item=>({
       value:item.id,
       label: mapNumber(nameCounts, item.name) > 1 ? `${item.name} · ${item.id}` : item.name,
       preserveLabel: true,
-    }));
+    })):[];
     return{customerById:byId,customerIdByUniqueName:uniqueByName,customerOptions:options};
-  },[state?.customers,state?.customers?.length]);
+  },[state?.customers,state?.customers?.length,canReadCustomers]);
   const needle=q.trim().toLowerCase(),drafting=stage==='draft';
   // 同一套筛选口径：阶段计数、草稿计数与列表都基于同一组负责人 / 客户 / 发起方 / 品类 / 搜索条件。
   const scoped=React.useMemo(
@@ -205,9 +224,9 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
         const resolved=customerById.has(raw)?raw:customerIdByUniqueName.get(raw);
         return (resolved??raw)===customer;
       })();
-      return matchesCustomer&&(initiator==='all'||developmentInitiator(draft.values)===initiator)&&(category==='all'||draft.values.category===category)&&(!needle||`${draft.values.name}${draft.values.style}${draft.values.customer}`.toLowerCase().includes(needle));
+      return matchesCustomer&&(initiator==='all'||developmentInitiator(draft.values)===initiator)&&(category==='all'||draft.values.category===category)&&(!needle||`${draft.values.name}${draft.values.style}${canReadCustomers?draft.values.customer:''}`.toLowerCase().includes(needle));
     }),
-    [domainDrafts,customer,customerById,customerIdByUniqueName,initiator,category,needle],
+    [domainDrafts,customer,customerById,customerIdByUniqueName,initiator,category,needle,canReadCustomers],
   );
   const fabricRows=React.useMemo(
     ()=>fabrics.filter(fabric=>(owner==='all'||fabric.ownerId===owner)&&(!needle||`${fabric.name}${fabric.code}${fabric.request}${fabric.answer}`.toLowerCase().includes(needle))),
@@ -294,20 +313,9 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   const writeLocked=busy||saving||hasPending;
   const devAccess=workspace?.access;
   const meId=session?.user?.id||'';
-  const inDevTeamViews=React.useCallback(
-    (kind:string,recId?:string)=>Boolean(recId&&Object.values(devAccess?.teamViews??{}).some(refs=>refs?.some(r=>r.kind===kind&&r.id===recId))),
-    [devAccess?.teamViews],
-  );
   const isDevWritable=React.useCallback(
-    (dev:MistDev)=>{
-      const manageable=devAccess?.manageableCustomerIds;
-      if(!state||!Array.isArray(manageable))return true;
-      if(dev.customerId&&manageable.includes(dev.customerId))return true;
-      if(meId&&dev.ownerId===meId)return true;
-      if(inDevTeamViews('development',dev.id))return true;
-      return (state.crm?.opportunities??[]).some(o=>((Boolean(meId)&&o.ownerId===meId)||inDevTeamViews('opportunity',o.id))&&(o.devIds??[]).includes(dev.id));
-    },
-    [state,devAccess?.manageableCustomerIds,meId,inDevTeamViews],
+    (dev:MistDev)=>isDevWritableInScope(dev,state,devAccess,meId),
+    [state,devAccess,meId],
   );
   const move=async(id:string,column:string)=>{if(!canWrite||busyRef.current||saving||hasPending)return;const targetDev=devs.find(d=>d.id===id);if(!targetDev||!isDevWritable(targetDev))return;const capturedRevision=computeLiveRevision(),capturedEpoch=scopeEpochRef.current,capturedScope=activeScopeRef.current,isSameScope=()=>live.current&&scopeEpochRef.current===capturedEpoch&&activeScopeRef.current===capturedScope;busyRef.current=true;setBusy(true);setFailure('');try{const receipt=await runWithRevision({type:'development.move',payload:{devId:id,stage:Number(column)}},capturedRevision);if(isSameScope()){noteReceiptRevision(receipt,capturedRevision);toast(`已更新开发阶段：${STAGES[Number(column)]}`);}}catch(cause){if(isSameScope())setFailure(cause instanceof Error?cause.message:'阶段未变更');}finally{if(scopeEpochRef.current===capturedEpoch){busyRef.current=false;if(live.current)setBusy(false);}}};
   const showFabric=(fabric?:MistFabric)=>{if(!fabric&&!canWrite)return;const nextCandidates=(fabric?.candidates||[]).map(({id:_id,supplier:_s,...c})=>c);const nextForm:FabricFormState={name:fabric?.name||'',request:fabric?.request||'',ownerId:fabric?.ownerId||defaultMemberId(members,session?.user?.id),ownerName:fabric?.owner||'',due:fabric?.due||'',answer:fabric?.answer||'',note:'',fileIds:fabric?.fileIds||[],candidates:nextCandidates,chosen:fabric?.chosenCandidateId||fabric?.candidates?.[0]?.id||'',cancelReason:''};fabricDialogRevisionRef.current=computeLiveRevision();fabricSelfUploadStepsRef.current=0;initialCandidatesRef.current=candidatesSnapshot(nextCandidates);setFabricId(fabric?.id||null);setFabricForm(nextForm);setFabricInitialSnapshot(fabricFormSnapshot(nextForm));fabricUnsaved.restore();setFailure('');setFabricOpen(true);};
@@ -347,7 +355,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     <Toolbar right={domain&&!drafting?<Segmented ariaLabel={uiText("视图")} value={mode} onChange={value=>setMode(value as 'list'|'board')} options={[{value:'list',icon:List,ariaLabel:'列表视图',guideKey:'development.view.list',guideLabel:uiText('列表视图')},{value:'board',icon:Columns3,ariaLabel:'看板视图',guideKey:'development.view.board',guideLabel:uiText('看板视图')}]} />:undefined}>
       <span data-ai-guide="development.search" data-ai-guide-label={uiText("搜索开发案")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={q} onChange={setQ} placeholder={uiText(tab==='sourcing'?'面料需求、编号或答复':drafting?'草稿名称、客户款号或客户':'名称、客户款式或编号')} /></span>
       {!drafting&&<Dropdown label={uiText("负责人")} value={owner} onChange={setOwner} options={[{value:'all',label:'全部'},...owners.map(([id,name])=>({value:id,label:(ownerNameCounts.get(name)||0)>1?`${name} · ${id}`:name,preserveLabel:true}))]} />}
-      {domain&&<Dropdown label={uiText("客户")} value={customer} onChange={setCustomer} options={[{value:'all',label:'全部客户'},...customerOptions]} />}
+      {domain&&canReadCustomers&&<Dropdown label={uiText("客户")} value={customer} onChange={setCustomer} options={[{value:'all',label:'全部客户'},...customerOptions]} />}
       {domain&&<Dropdown label={uiText("发起方")} value={initiator} onChange={setInitiator} options={[{value:'all',label:'全部'},{value:'customer',label:'客户要求'},{value:'internal',label:'内部需求'}]} />}
       {domain&&<Dropdown label={uiText(domain==='fabric'?'面料分类':'品类')} value={category} onChange={setCategory} options={[{value:'all',label:'全部'},...categories.map(name=>({value:name,label:name}))]} />}
     </Toolbar>
@@ -359,10 +367,10 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     ]} empty={<EmptyState icon={SearchX} title={uiText(fabrics.length?'没有符合条件的寻样任务':'暂无面料寻样')} description={uiText(fabrics.length?'试试清除筛选或换个关键词':'在现有面料档案和供应商范围内发起寻样。')} action={fabrics.length?<TextLink onClick={clearFilters}>{uiText("清除筛选")}</TextLink>:canWrite?<Button variant="primary" icon={Plus} disabled={!state||loading} data-ai-guide="development.create" data-ai-guide-label={uiText(tabConfig.create)} onClick={create}>{uiText(tabConfig.create)}</Button>:undefined} />} footer={<><span>{fabricRows.length}{uiText(" 个寻样任务 · ")}{state?.settings.workspaceName||''}</span>{fabricPages>1&&<Pagination page={fabricPage} pages={fabricPages} onChange={setFabricPage} />}</>} /></Card>:mode==='board'?<div data-dev-list><Kanban columns={STAGES.map((label,index)=>({id:String(index),title:label,color:STAGE_COLORS[index],items:filteredByStage[index]}))} itemKey={dev=>dev.id} canMove={isDevWritable} onMove={!canWrite||writeLocked?undefined:(id,column)=>void move(id,column)} onOpen={open} renderCard={dev=><><div className="mist-row"><DevelopmentThumb file={imageFileByDevId.get(dev.id)} dev={dev} size="sm"/><div style={{minWidth:0}}><b>{dev.name}</b><div className="mist-obj-meta"><Mono preserve>{dev.code}</Mono></div></div></div><div className="mist-kb-card-foot"><Pill tone={dev.tone}>{uiText(dev.state)}</Pill><span className="mist-spacer" /><Avatar name={dev.owner} identityKey={dev.ownerId} size="xs" />{shortDate(dev.due)}</div></>} /></div>:<>
       {drafting?<Card data-dev-list><DataTable ariaLabel={uiText(tabConfig.label+'草稿')} loading={loading} rows={pagedDraftRows} rowKey={draft=>draft.id} onRowClick={canWrite?draft=>go('development/new',draft.id,{section:developmentDomain(draft.values)}):undefined} columns={[
         {key:'name',header:'开发草稿',width:'minmax(200px,2fr)',render:draft=><ObjectCell thumb={<Thumb icon={Layers} />} name={draft.values.name||'未命名草稿'} meta={draft.values.style||(domain==='fabric'?'面料开发草稿':'待补客户款号')} />},
-        {key:'customer',header:'客户',render:draft=>draft.values.customer?<span>{draft.values.customer}</span>:uiText('待选择')},
+        {key:'customer',header:'客户',render:draft=>draft.values.customer?<span>{canReadCustomers?draft.values.customer:uiText('已隐藏')}</span>:uiText('待选择')},
         {key:'updated',header:'保存时间',render:draft=>businessWhen(draft.updatedAt)},
       ]} empty={<EmptyState icon={domainDrafts.length?SearchX:undefined} title={uiText(domainDrafts.length?'没有符合条件的草稿':'暂无'+tabConfig.label+'草稿')} description={uiText(domainDrafts.length?'试试清除筛选或换个关键词':'在'+tabConfig.create+'中保存草稿后，可在这里继续填写。')} action={domainDrafts.length?<TextLink onClick={clearDraftFilters}>{uiText("清除筛选")}</TextLink>:canWrite?<Button variant="primary" icon={Plus} disabled={!state||loading} data-ai-guide="development.create" data-ai-guide-label={uiText(tabConfig.create)} onClick={create}>{uiText(tabConfig.create)}</Button>:undefined} />} footer={<><span>{draftRows.length}{uiText(" 份草稿 · ")}{state?.settings.workspaceName||''}</span>{draftPages>1&&<Pagination page={draftPage} pages={draftPages} onChange={setDraftPage} />}</>} /></Card>:<>
-      <div className="mist-split" data-dev-list><Card><DataTable ariaLabel={uiText(tabConfig.label+'案')} loading={loading} columns={columns} rows={rows} rowKey={dev=>dev.id} sort={sort} onSortChange={next=>{setSort(next);setPage(1);}} sortRowsExternally selectedKey={sel?.id} density="comfy" onRowClick={dev=>compact?open(dev):setSelected(dev.id)} onRowDoubleClick={open} empty={domainDevs.length?<EmptyState icon={SearchX} title={uiText("没有符合条件的开发案")} description={uiText("试试清除筛选或换个关键词")} action={<TextLink onClick={clearFilters}>{uiText("清除筛选")}</TextLink>} />:<EmptyState icon={Layers} title={uiText("暂无"+tabConfig.label+"案")} description={uiText(canWrite?'建立开发案后可跟进打样与确认':'当前账号仅只读，请联系业务建案')} action={canWrite?<Button variant="primary" icon={Plus} disabled={!state||loading} data-ai-guide="development.create" data-ai-guide-label={uiText(tabConfig.create)} onClick={create}>{uiText(tabConfig.create)}</Button>:undefined} />} footer={<><span>{filtered.length}{uiText(" 个")}{uiText(tabConfig.label)}{uiText("案 · ")}{state?.settings.workspaceName||''}</span><TextLink icon={Download} disabled={!sortedFiltered.length} onClick={()=>downloadDevelopmentCsv(sortedFiltered,tabConfig.label,canReadSuppliers)}>{uiText("导出")}</TextLink><Pagination page={currentPage} pages={pages} onChange={setPage} /></>} /></Card>
+      <div className="mist-split" data-dev-list><Card><DataTable ariaLabel={uiText(tabConfig.label+'案')} loading={loading} columns={columns} rows={rows} rowKey={dev=>dev.id} sort={sort} onSortChange={next=>{setSort(next);setPage(1);}} sortRowsExternally selectedKey={sel?.id} density="comfy" onRowClick={dev=>compact?open(dev):setSelected(dev.id)} onRowDoubleClick={open} empty={domainDevs.length?<EmptyState icon={SearchX} title={uiText("没有符合条件的开发案")} description={uiText("试试清除筛选或换个关键词")} action={<TextLink onClick={clearFilters}>{uiText("清除筛选")}</TextLink>} />:<EmptyState icon={Layers} title={uiText("暂无"+tabConfig.label+"案")} description={uiText(canWrite?'建立开发案后可跟进打样与确认':'当前账号仅只读，请联系业务建案')} action={canWrite?<Button variant="primary" icon={Plus} disabled={!state||loading} data-ai-guide="development.create" data-ai-guide-label={uiText(tabConfig.create)} onClick={create}>{uiText(tabConfig.create)}</Button>:undefined} />} footer={<><span>{filtered.length}{uiText(" 个")}{uiText(tabConfig.label)}{uiText("案 · ")}{state?.settings.workspaceName||''}</span><TextLink icon={Download} disabled={!sortedFiltered.length} onClick={()=>downloadDevelopmentCsv(sortedFiltered,tabConfig.label,canReadSuppliers,canReadCustomers)}>{uiText("导出")}</TextLink><Pagination page={currentPage} pages={pages} onChange={setPage} /></>} /></Card>
         <Card as="aside" className="mist-preview">{sel?<>{(mediaFile&&!picture)||developmentDomain(sel.values)==='fabric'&&!picture?<div className="mist-stage">{mediaFile&&!pictureError?<LoadingRows label="正在读取图片" rows={2} />:<EmptyState icon={Layers} title={uiText(mediaFile?'图片读取失败':'尚未上传实物图片')} description={mediaFile?.name||uiText('打开开发案查看准确版本与返样记录')} preserveDescription action={pictureError?<TextLink onClick={image.retry}>{uiText("重试")}</TextLink>:undefined} />}</div>:<ObjectStage src={picture||IMG[sel.img]||IMG.coat!} alt={sel.name} preserveAlt topLeft={<Pill tone={sel.tone}>{sel.state}</Pill>} topRight={sel.ver} />}<div className="mist-preview-b"><div><span className="mist-mono mist-muted" style={{fontSize:12}}>{sel.style}</span><div className="mist-h2" style={{fontSize:19,marginTop:4}}>{sel.name}</div><p className="mist-sub" style={{fontSize:13,marginTop:8}}>{sel.goal}</p></div><Facts items={[{label:'负责人',value:sel.owner},{label:'目标日期',value:shortDate(sel.due)},{label:'工厂',value:canReadSuppliers?sel.factory:uiText('已隐藏')},{label:'参与工厂',value:ui`${sel.fac} 家`}]} /><Button variant="primary" block iconRight={ArrowRight} onClick={()=>open(sel)}>{uiText("打开开发案")}</Button></div></>:<EmptyState icon={Layers} title={uiText("开发案预览")} description={uiText("从列表选择开发对象")} />}</Card>
       </div>
       </>}

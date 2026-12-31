@@ -10,11 +10,22 @@ export const isInternalOrderPurpose = (value: unknown) => value === 'internal_st
 /** Only use actors freshly resolved from the current account, never request role claims. */
 export const hasAllInternalBusinessTeams = (actor: TokenPayload, companyId?: string | null) => {
   if (actor.authorizationLoaded !== true || !Array.isArray(actor.roleIds)) return false;
-  const contextCompanyId = currentCompanyId();
-  const scopedCompany = companyId !== undefined ? companyId : (contextCompanyId !== undefined ? contextCompanyId : actor.companyId);
-  if (scopedCompany === null || (typeof scopedCompany === 'string' && !scopedCompany.trim())) return false;
-  if (scopedCompany !== undefined && actor.companyId !== undefined && actor.companyId !== scopedCompany) return false;
-  const normalized = typeof scopedCompany === 'string' ? scopedCompany.trim() : undefined;
+  const rawCtx = currentCompanyId();
+  const rawActor = actor.companyId;
+  if (
+    (typeof companyId === 'string' && !companyId.trim())
+    || (typeof rawCtx === 'string' && !rawCtx.trim())
+    || (typeof rawActor === 'string' && !rawActor.trim())
+  ) return false;
+  const normExplicit = typeof companyId === 'string' ? companyId.trim() : companyId;
+  const normCtx = typeof rawCtx === 'string' ? rawCtx.trim() : rawCtx;
+  const normActor = typeof rawActor === 'string' ? rawActor.trim() : rawActor;
+  if (normCtx !== undefined && normExplicit !== undefined && normCtx !== normExplicit) return false;
+  if (normCtx !== undefined && normActor !== undefined && normCtx !== normActor) return false;
+  if (normExplicit !== undefined && normActor !== undefined && normExplicit !== normActor) return false;
+  const scopedCompany = normExplicit !== undefined ? normExplicit : (normCtx !== undefined ? normCtx : normActor);
+  if (scopedCompany === null) return false;
+  const normalized = typeof scopedCompany === 'string' ? scopedCompany : undefined;
   return actor.roleIds.some(roleId => typeof roleId === 'string'
     && (normalized ? roleId === `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${normalized}` : roleId === SYSTEM_ROLE_IDS.SUPER_ADMIN));
 };
@@ -23,9 +34,17 @@ async function resolveInternalOrderCompanyScope(
   db: any,
   explicitCompanyId?: string | null,
 ): Promise<{ mode: 'scoped'; companyId: string } | { mode: 'legacy'; companyId: undefined } | { mode: 'missing_fail_closed'; companyId: null }> {
-  const raw = explicitCompanyId !== undefined ? explicitCompanyId : currentCompanyId();
-  if (raw === null || (typeof raw === 'string' && !raw.trim())) return { mode: 'missing_fail_closed', companyId: null };
-  if (typeof raw === 'string') return { mode: 'scoped', companyId: raw.trim() };
+  const ctxRaw = currentCompanyId();
+  if (typeof ctxRaw === 'string' && !ctxRaw.trim()) return { mode: 'missing_fail_closed', companyId: null };
+  if (typeof explicitCompanyId === 'string' && !explicitCompanyId.trim()) return { mode: 'missing_fail_closed', companyId: null };
+  const ctxNorm = typeof ctxRaw === 'string' ? ctxRaw.trim() : ctxRaw;
+  const expNorm = typeof explicitCompanyId === 'string' ? explicitCompanyId.trim() : explicitCompanyId;
+  if (ctxNorm !== undefined && expNorm !== undefined && ctxNorm !== expNorm) {
+    return { mode: 'missing_fail_closed', companyId: null };
+  }
+  const raw = expNorm !== undefined ? expNorm : ctxNorm;
+  if (raw === null) return { mode: 'missing_fail_closed', companyId: null };
+  if (typeof raw === 'string') return { mode: 'scoped', companyId: raw };
   if (typeof db.company?.count === 'function' && await db.company.count() > 0) return { mode: 'missing_fail_closed', companyId: null };
   return { mode: 'legacy', companyId: undefined };
 }
@@ -87,11 +106,26 @@ export async function currentInternalDemand(db: any, order: any, companyId?: str
 }
 
 export async function assertActorBusinessTeam(db: any, actor: TokenPayload, family: 'fabric' | 'garment', companyId?: string | null) {
-  const contextCompanyId = currentCompanyId();
-  if (contextCompanyId !== undefined && actor.companyId !== undefined && contextCompanyId !== actor.companyId) {
+  const rawCtx = currentCompanyId();
+  const rawActor = actor.companyId;
+  if (
+    (typeof rawCtx === 'string' && !rawCtx.trim())
+    || (typeof rawActor === 'string' && !rawActor.trim())
+    || (typeof companyId === 'string' && !companyId.trim())
+  ) {
+    throw businessError('FORBIDDEN', '当前会话或公司上下文标识无效。');
+  }
+  const normCtx = typeof rawCtx === 'string' ? rawCtx.trim() : rawCtx;
+  const normActor = typeof rawActor === 'string' ? rawActor.trim() : rawActor;
+  const normExplicit = typeof companyId === 'string' ? companyId.trim() : companyId;
+  if (
+    (normCtx !== undefined && normActor !== undefined && normCtx !== normActor)
+    || (normCtx !== undefined && normExplicit !== undefined && normCtx !== normExplicit)
+    || (normExplicit !== undefined && normActor !== undefined && normExplicit !== normActor)
+  ) {
     throw businessError('FORBIDDEN', '当前会话与公司上下文不一致。');
   }
-  const requestedCompany = companyId !== undefined ? companyId : (contextCompanyId !== undefined ? contextCompanyId : actor.companyId);
+  const requestedCompany = normExplicit !== undefined ? normExplicit : (normCtx !== undefined ? normCtx : normActor);
   const scope = await resolveInternalOrderCompanyScope(db, requestedCompany);
   if (scope.mode === 'missing_fail_closed') throw businessError('FORBIDDEN', '当前会话未绑定有效公司，无法核验内部订单业务组。');
   const scopedCompany = scope.companyId;
@@ -148,7 +182,26 @@ export async function normalizeInternalOrderInput(db: any, actor: TokenPayload, 
   if (!isInternalOrderPurpose(purpose)) return { orderPurpose: 'external', internalPurpose: null, internalDemandTeamId: null, internalReceiverId: null };
   const family = orderBusinessFamily(effective);
   if (purpose === 'internal_fabric_supply' && family !== 'fabric') throw businessError('INVALID_INPUT', '内部面料供给单由面料业务建立，成衣订单只引用准确面料行。');
-  const resolvedCompany = companyId !== undefined ? companyId : (currentCompanyId() !== undefined ? currentCompanyId() : actor.companyId);
+  const rawCtx = currentCompanyId();
+  const rawActor = actor.companyId;
+  if (
+    (typeof companyId === 'string' && !companyId.trim())
+    || (typeof rawCtx === 'string' && !rawCtx.trim())
+    || (typeof rawActor === 'string' && !rawActor.trim())
+  ) {
+    throw businessError('FORBIDDEN', '当前会话或公司上下文标识无效。');
+  }
+  const normExplicit = typeof companyId === 'string' ? companyId.trim() : companyId;
+  const normCtx = typeof rawCtx === 'string' ? rawCtx.trim() : rawCtx;
+  const normActor = typeof rawActor === 'string' ? rawActor.trim() : rawActor;
+  if (
+    (normCtx !== undefined && normExplicit !== undefined && normCtx !== normExplicit)
+    || (normCtx !== undefined && normActor !== undefined && normCtx !== normActor)
+    || (normExplicit !== undefined && normActor !== undefined && normExplicit !== normActor)
+  ) {
+    throw businessError('FORBIDDEN', '当前会话与公司上下文不一致。');
+  }
+  const resolvedCompany = normExplicit !== undefined ? normExplicit : (normCtx !== undefined ? normCtx : normActor);
   await assertActorBusinessTeam(db, actor, family, resolvedCompany);
   const demand = await currentInternalDemand(db, { ...effective, orderPurpose: purpose }, resolvedCompany);
   if (effective.poNumber != null && String(effective.poNumber).trim()) throw businessError('INVALID_INPUT', '内部单不填写外部 PO。');

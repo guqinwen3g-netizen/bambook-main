@@ -117,9 +117,21 @@ type FinanceRecordFilter = 'all' | 'receipt' | 'payment' | 'unassigned';
 const recordFilter = (section?: string): FinanceRecordFilter => { const value=section?.split(':')[1]; return value==='receipt'||value==='payment'||value==='unassigned'?value:'all'; };
 const recordSection = (filter: FinanceRecordFilter) => filter==='all'?'records':`records:${filter}`;
 type FinanceRecord = { id: string; code: string; date: string; party: string; amount: number; currency: string; ref: string; direction: 'receipt' | 'payment'; receipt?: MistReceipt; payment?: MistPayment };
-export function financeRecords(state: MistState | null, canReadSuppliers = true): FinanceRecord[] {
+export function financeRecords(state: MistState | null, canReadSuppliers = true, canReadCustomers = true): FinanceRecord[] {
   let supplierPaymentIds: Set<string> | null = null;
   let supplierPaymentCodes: Set<string> | null = null;
+  const failClosedAllPayments = !canReadSuppliers && !state?.payables;
+  const failClosedCustomerPayments = !canReadCustomers && !state?.platform;
+  const failClosedSupplierReceipts = !canReadSuppliers && !state?.platform;
+  const factoryRecoveryReceiptIds = !canReadSuppliers && state?.platform?.claims
+    ? new Set(
+        state.platform.claims.flatMap(claim =>
+          (claim.coordination?.recoveries || []).flatMap(rec =>
+            (rec.settlements || []).filter(entry => entry.kind === 'receipt' && entry.receiptId).map(entry => entry.receiptId as string),
+          ),
+        ),
+      )
+    : null;
   if (!canReadSuppliers && state?.payables) {
     supplierPaymentIds = new Set<string>();
     supplierPaymentCodes = new Set<string>();
@@ -131,17 +143,23 @@ export function financeRecords(state: MistState | null, canReadSuppliers = true)
       if (mv.paymentId) supplierPaymentIds.add(mv.paymentId);
     }
   }
+  const customerRefundPaymentIds = !canReadCustomers
+    ? new Set((state?.platform?.creditApplications || []).map(a => a.paymentId).filter(Boolean) as string[])
+    : null;
   return [
-    ...(state?.receipts || []).map(r => ({ id: r.id, code: r.code, date: r.date, party: r.payer, amount: r.amount, currency: r.currency, ref: r.ref, direction: 'receipt' as const, receipt: r })),
+    ...(state?.receipts || []).map(r => {
+      const hidePayer = !canReadCustomers || failClosedSupplierReceipts || Boolean(factoryRecoveryReceiptIds?.has(r.id));
+      return { id: r.id, code: r.code, date: r.date, party: hidePayer ? (r.payer ? uiText('已隐藏') : '') : r.payer, amount: r.amount, currency: r.currency, ref: r.ref, direction: 'receipt' as const, receipt: r };
+    }),
     ...(state?.payments || []).map(p => {
       const revHit = supplierPaymentCodes ? /^冲回 (\S+)/.exec(p.ref || '') : null;
-      const hidePayee = Boolean(
+      const hidePayee = failClosedAllPayments || failClosedCustomerPayments || Boolean(
         supplierPaymentIds && (
           supplierPaymentIds.has(p.id)
           || (p.reversalOf && supplierPaymentIds.has(p.reversalOf))
           || (revHit && supplierPaymentCodes?.has(revHit[1]))
         ),
-      );
+      ) || Boolean(customerRefundPaymentIds && (customerRefundPaymentIds.has(p.id) || (p.reversalOf && customerRefundPaymentIds.has(p.reversalOf))));
       return { id: p.id, code: p.code, date: p.date, party: hidePayee ? uiText('已隐藏') : p.payee, amount: p.amount, currency: p.currency, ref: p.ref, direction: 'payment' as const, payment: p };
     }),
   ].sort((a, b) => b.date.localeCompare(a.date) || a.code.localeCompare(b.code));
@@ -151,13 +169,24 @@ export function factoryReceiptUses(state:MistState|null,receiptId:string){
 }
 export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void }) {
   useInterfaceLanguage();
-  const workspace = useMistWorkspace(), { state, loading } = workspace, { route, go } = useNav(), session=useMistSession(),canReconcile=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canReadSuppliers=session.hasPermission('suppliers:read'),canOpenClaims=session.canAccessView?session.canAccessView(View.Claims):true,accountsVisible=session.hasPermission(MIST_FINANCE_SCOPES.voucher)&&!workspace.workspace?.access?.hidden.some(section=>section.key==='bankAccounts');
+  const workspace = useMistWorkspace(), { state, loading } = workspace, { route, go } = useNav(), session=useMistSession(),canReconcile=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canReadSuppliers=session.hasPermission('suppliers:read'),canReadCustomers=session.hasPermission('relations:read'),canOpenClaims=session.canAccessView?session.canAccessView(View.Claims):true,accountsVisible=session.hasPermission(MIST_FINANCE_SCOPES.voucher)&&!workspace.workspace?.access?.hidden.some(section=>section.key==='bankAccounts');
   const [query, setQuery] = React.useState(''), [direction, setDirection] = React.useState<FinanceRecordFilter>(()=>recordFilter(route.section)), [currency, setCurrency] = React.useState('all');
   const [selected, setSelected] = React.useState(route.id || ''), [drawer, setDrawer] = React.useState(!!route.id), full = useListDetailRoute();
   React.useEffect(() => { setSelected(route.id || ''); setDrawer(!!route.id); }, [route.id]);
   React.useEffect(()=>setDirection(recordFilter(route.section)),[route.section]);
   const changeDirection=(value:FinanceRecordFilter)=>{setDirection(value);go('payment-vouchers',undefined,{section:recordSection(value)},{keepScroll:true});};
-  const rows = financeRecords(state, canReadSuppliers), partials = (state?.partialReceipts ?? []).filter(r => (direction === 'all' || direction === 'receipt') && (currency === 'all' || currency === r.currency) && (!query.trim() || `${r.code} ${r.payer} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase()))), currencies = [...new Set([...rows.map(r => r.currency), ...(state?.partialReceipts ?? []).map(r => r.currency)])].sort();
+  const factoryRecoveryReceiptIds = React.useMemo(() => {
+    if (canReadSuppliers || !state?.platform?.claims) return null;
+    return new Set(
+      state.platform.claims.flatMap(claim =>
+        (claim.coordination?.recoveries || []).flatMap(rec =>
+          (rec.settlements || []).filter(entry => entry.kind === 'receipt' && entry.receiptId).map(entry => entry.receiptId as string),
+        ),
+      ),
+    );
+  }, [canReadSuppliers, state?.platform?.claims]);
+  const canShowPartialPayer = (receiptId: string) => canReadCustomers && (canReadSuppliers || (Boolean(state?.platform) && !factoryRecoveryReceiptIds?.has(receiptId)));
+  const rows = financeRecords(state, canReadSuppliers, canReadCustomers), partials = (state?.partialReceipts ?? []).filter(r => (direction === 'all' || direction === 'receipt') && (currency === 'all' || currency === r.currency) && (!query.trim() || `${r.code} ${canShowPartialPayer(r.id) ? r.payer : ''} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase()))), currencies = [...new Set([...rows.map(r => r.currency), ...(state?.partialReceipts ?? []).map(r => r.currency)])].sort();
   const knownAccounts=new Set((state?.bankAccounts||[]).map(a=>a.id));
   const isUnassigned=(r:FinanceRecord)=>!knownAccounts.has((r.receipt||r.payment)?.accountId||'');
   const shown = rows.filter(r => (direction === 'all' || (direction==='unassigned'?accountsVisible&&isUnassigned(r):r.direction === direction)) && (currency === 'all' || r.currency === currency) && (!query.trim() || `${r.code} ${r.party} ${r.ref} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase())));
@@ -213,7 +242,7 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     <Segmented ariaLabel={uiText('币种筛选')} value={currency} onChange={setCurrency} options={[{ value: 'all', label: '全部币种' }, ...currencies.map(c => ({ value: c, label: c }))]} />
     {assignDialog}
     <ListDetail drawerOpen={drawer && !!current} drawerTitle={current?.code || '交易详情'} preserveDrawerTitle={!!current} onDrawerClose={() => setDrawer(false)} detail={detail} summary={summary} list={<Card><DataTable ariaLabel={uiText("收付款记录")} rows={pagedShown} columns={columns} loading={loading} selectedKey={selected} rowKey={r => r.id} onRowClick={r => { setSelected(r.id); setDrawer(true); go('payment-vouchers', r.id, { section: recordSection(direction) }, { keepScroll: true }); }} empty={<EmptyState title={uiText(rows.length ? '没有符合条件的收付款记录' : '还没有收付款记录')} description={!rows.length ? uiText('登记银行到账或付款凭证后显示') : undefined} action={rows.length ? <Button onClick={() => { setQuery(''); changeDirection('all'); setCurrency('all'); }}>{uiText("清除筛选")}</Button> : <Button onClick={() => go('payment-vouchers')}>{uiText("前往应收待办")}</Button>} />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>} />
-    {partials.length>0 && <Card><CardHeader title={uiText('部分可见到账')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见到账')}>{partials.map(item=><div className="mist-row" style={{ flexWrap: 'wrap' }} role="listitem" key={item.id}><Mono preserve>{item.code}</Mono><span>{item.date} · {item.payer}</span><span className="mist-spacer"/><span>{uiText('本范围已核销')} {money(item.visibleAllocatedAmount,item.currency)}</span>{item.hiddenCount>0 && <span>{uiText('另含其他范围业务')}</span>}</div>)}</div></Card>}
+    {partials.length>0 && <Card><CardHeader title={uiText('部分可见到账')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见到账')}>{partials.map(item=><div className="mist-row" style={{ flexWrap: 'wrap' }} role="listitem" key={item.id}><Mono preserve>{item.code}</Mono><span>{item.date} · {canShowPartialPayer(item.id) ? item.payer : uiText('已隐藏')}</span><span className="mist-spacer"/><span>{uiText('本范围已核销')} {money(item.visibleAllocatedAmount,item.currency)}</span>{item.hiddenCount>0 && <span>{uiText('另含其他范围业务')}</span>}</div>)}</div></Card>}
   </div>;
 }
 
@@ -306,7 +335,7 @@ export function FinanceAccounts() {
     <PeriodCloseCard />
     <FinanceLedgers />
     <Card><DataTable ariaLabel={uiText("客户应收余额（原币）")} rows={customers} rowKey={r => r.id} loading={loading} onRowClick={r => { if (r.customerId) go('payment-vouchers', undefined, { section: 'open', customerId: r.customerId }); }} columns={[
-      { key: 'customer', header: '客户', render: r => <ObjectCell name={r.name} meta={r.customerId ? undefined : uiText('缺少来源客户标识，请核对')} /> },
+      { key: 'customer', header: '客户', render: r => <ObjectCell name={!session || session.hasPermission('relations:read') ? r.name : uiText('已隐藏')} meta={r.customerId ? undefined : uiText('缺少来源客户标识，请核对')} /> },
       { key: 'count', header: '未结票据', width: '90px', align: 'right', render: r => r.invoices }, { key: 'amount', header: '未收余额', width: '150px', align: 'right', render: r => money(r.amount, r.currency) },
     ]} empty={<EmptyState title={uiText("暂无未结客户应收")} action={<Button data-ai-sensitive="false" onClick={() => go('payment-vouchers', undefined, { section: 'open' })}>{uiText("查看应收待办")}</Button>} />} /></Card>
     <Card><div className="mist-card-body mist-col"><h2 className="mist-h2">{uiText("到账待核销（按原币）")}</h2>{financeCurrencyTotals((state?.receipts || []).filter(r => r.remaining > 0).map(r => ({ currency: r.currency, amount: r.remaining }))).map(t => <div className="mist-row" data-wrap="" style={{ flexWrap: 'wrap' }} key={t.currency}><Mono preserve>{t.currency}</Mono><span className="mist-num">{money(t.amount, t.currency)}</span><Button data-ai-sensitive="false" onClick={() => go('payment-vouchers', undefined, { section: 'records' })}>{uiText("查看收付款记录")}</Button></div>)}</div></Card>

@@ -2,14 +2,15 @@ import type {MistOrderLine,MistState} from '../../../../server/src/shared/mistWo
 import {uiText} from '../../../../services/interfaceLanguage';
 import type {RouteTarget} from '../nav';
 export type MistSearchRecord={view:string;id:string;group:string;label:string;hint:string;keywords:string;target?:RouteTarget};
+export type MistSearchOptions={canCreateDevelopment?:boolean;canReadCustomers?:boolean;canReadSuppliers?:boolean};
 /** Search follows the current workspace only; callers must supply canAccessView (fail-closed if missing). */
-export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boolean):MistSearchRecord[]{
+export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boolean,options?:Pick<MistSearchOptions,'canReadCustomers'|'canReadSuppliers'>):MistSearchRecord[]{
  if(typeof canAccessView!=='function')return [];
  const records:MistSearchRecord[]=[];
  // Customer master (`customers` / `market.relations`) is projected under `relations:read` (server/src/mist/access.ts:48);
  // `crm:read` (access.ts:52) only covers follow-ups. Built-in QC holds `relations:read` without `crm:read` (rolePermissionMatrix.ts:730).
- const canCustomer=canAccessView('relations')||canAccessView('crm');
- const canSupplier=canAccessView('suppliers');
+ const canCustomer=options?.canReadCustomers!==undefined?options.canReadCustomers:(canAccessView('relations')||canAccessView('crm'));
+ const canSupplier=options?.canReadSuppliers!==undefined?options.canReadSuppliers:canAccessView('suppliers');
  const safeSup=(val:unknown)=>canSupplier&&typeof val==='string'&&val&&val!=='已隐藏'?val:'';
  const orderCodeById=new Map<string,string>();
  if(canAccessView('orders')){
@@ -28,7 +29,7 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
  };
  add('products','数字档案',s.market?.products||[],r=>r.name,r=>r.sku,r=>[r.sku,r.nameEn,r.composition,r.color,r.season,...(canCustomer&&Array.isArray(r.customerCodes)?r.customerCodes.map((c:any)=>c?.code):[])]);
  add('suppliers','供应商',s.market?.suppliers||[],r=>r.name,r=>r.code,r=>[r.type,r.country,r.capabilities]);
- add('relations','关系档案',(s.market?.relations||[]).filter(r=>canSupplier||r.category!=='Supplier'),r=>r.name,r=>r.category);
+ add('relations','关系档案',(s.market?.relations||[]).filter(r=>(canSupplier||(!r.supplierId&&r.category!=='Supplier'))&&(canCustomer||(!r.customerId&&r.category!=='Customer'))),r=>r.name,r=>r.category);
  add('quotations','报价',s.market?.quotations||[],r=>r.code,r=>r.status);
  add('marketing','营销活动',s.market?.campaigns||[],r=>r.name,r=>r.code);
  add('seasons','季节',s.market?.seasons||[],r=>r.name,r=>r.code);
@@ -43,16 +44,16 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
  add('claims','索赔',s.platform?.claims||[],r=>r.title||r.code,r=>r.code||'');
  return records;
 }
-export type MistSearchOptions={canCreateDevelopment?:boolean};
 /** 命令面板与搜索结果页共用的记录源：开发案、草稿、订单、客户 + 各模块记录，按当前账号可进入的页面与创建权限过滤。 */
 export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>boolean,options?:MistSearchOptions):MistSearchRecord[]{
  if(typeof canAccessView!=='function')return [];
+ const canCustomer=options?.canReadCustomers!==undefined?options.canReadCustomers:(canAccessView('relations')||canAccessView('crm'));
  const can={
   dev:canAccessView('development'),
   devDraft:canAccessView('development')&&!!options?.canCreateDevelopment,
   orders:canAccessView('orders'),
-  crm:canAccessView('crm'),
-  customer:canAccessView('relations')||canAccessView('crm'),
+  crm:canAccessView('crm')&&canCustomer,
+  customer:canCustomer,
  };
  const customerCodeById=new Map<string,string>();
  const customerNameById=new Map<string,string>();
@@ -86,7 +87,7 @@ export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>
    };
   }),
   ...(can.crm?s.customers:[]).map(c=>({view:'crm',id:c.id,group:'客户',label:c.name,hint:c.code,keywords:[c.country,c.city,c.owner].filter(Boolean).join(' '),target:{customerId:c.id}})),
-  ...moduleSearchRecords(s,canAccessView),
+  ...moduleSearchRecords(s,canAccessView,{canReadCustomers:options?.canReadCustomers,canReadSuppliers:options?.canReadSuppliers}),
  ];
 }
 function matchesGroupToken(groupText:string,token:string):boolean{

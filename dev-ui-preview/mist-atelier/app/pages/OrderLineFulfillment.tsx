@@ -44,6 +44,7 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   const ws = useSafeOptionalMistWorkspace();
   const wsLocked = Boolean(ws?.saving || ws?.pending || ws?.pendingCreate);
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const canReadCustomers = !session || session.hasPermission('relations:read');
   const maxLiveRev = () => {
     const revs = [validRevision(ws?.getLiveRevision?.()), validRevision(workspaceRevision), validRevision(ws?.workspace?.revision)].filter((r): r is number => r !== undefined);
     return revs.length ? Math.max(...revs) : undefined;
@@ -96,7 +97,7 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
     : uiText('尚未离港');
   return <div className="mist-col" style={{ gap: 14 }} data-line-fulfillment={line.id}>
     <Facts cols={2} items={[
-      { label: '订单 · 客户', value: <><Mono>{order.code}</Mono> · {order.customer}</> },
+      { label: '订单 · 客户', value: <><Mono>{order.code}</Mono> · {canReadCustomers ? order.customer : (order.customer ? uiText('已隐藏') : '—')}</> },
       { label: 'PO / 合同号', value: contract?.kind === 'internal' ? contract.internalPurpose || uiText('内部用途待填') : contract?.poNumber || uiText('待补充') },
       { label: order.type === 'fabric' ? '面料规格与分色' : '规格 / 分色分码', value: <><span>{spec || `${line.style} · ${line.name}`}</span><span className="mist-cell-sub" data-line-breakdown-summary>{breakdownSummary((line as MistOrderLine & { breakdown?: OrderLineBreakdown }).breakdown, displayUnit)}</span></> },
       { label: '订单数量', value: fmtQty(line.qty) },

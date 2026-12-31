@@ -151,8 +151,9 @@ export function accountAccessRouter(db:PrismaClient,options:AccountAccessOptions
  router.post('/request',async(req,res,next)=>{try{
   const address=typeof req.body?.email==='string'?req.body.email.trim().toLowerCase():'';
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)||address.length>254)return res.status(400).json({ok:false,message:'请填写有效的工作邮箱。'});
-  const trafficLimit=traffic.recordFailure(req.ip||'unknown'),addressLimit=trafficLimit.blocked?{blocked:false as const}:limiter.recordFailure('request:'+req.ip+':'+address);
-  if(trafficLimit.blocked||addressLimit.blocked){const retryAfterSeconds=Math.ceil(Math.max(trafficLimit.blocked?trafficLimit.retryAfterMs:0,addressLimit.blocked?addressLimit.retryAfterMs:0)/1000);return res.set('Retry-After',String(retryAfterSeconds)).status(429).json({ok:false,code:'RATE_LIMITED',retryAfterSeconds,message:'操作频繁，请稍后重试。'});}
+  const clientIp=req.ip||'unknown';
+  const trafficLimit=traffic.recordFailure(clientIp),addressLimit=trafficLimit.blocked?{blocked:false as const}:limiter.recordFailure('request:'+clientIp+':'+address);
+  if(trafficLimit.blocked||addressLimit.blocked){const retryAfterSeconds=Math.max(1,Math.ceil(Math.max(trafficLimit.blocked?trafficLimit.retryAfterMs:0,addressLimit.blocked?addressLimit.retryAfterMs:0)/1000));return res.set('Retry-After',String(retryAfterSeconds)).status(429).json({ok:false,code:'RATE_LIMITED',retryAfterSeconds,message:'操作频繁，请稍后重试。'});}
   if(!service.available())return res.status(503).json({ok:false,message:'邮件服务暂不可用，请稍后重试。'});
   const startedAt=performance.now();
   const user=await db.userAccount.findFirst({where:{email:{equals:address,mode:'insensitive'},deletedAt:null},include:accountInclude});
@@ -175,7 +176,9 @@ export function accountAccessRouter(db:PrismaClient,options:AccountAccessOptions
  router.post('/complete',async(req,res,next)=>{try{
   const b=req.body??{};
   if(!['invite','recovery'].includes(b.kind)||typeof b.email!=='string'||b.email.length>254||typeof b.token!=='string'||typeof b.password!=='string')return res.status(400).json({ok:false,message:'链接内容不完整，请从邮件重新打开。'});
-  if(traffic.recordFailure(req.ip||'unknown').blocked||limiter.recordFailure('complete:'+req.ip+':'+b.email.trim().toLowerCase()).blocked)return res.status(429).json({ok:false,message:'请求过于频繁，请稍后再试。'});
+  const clientIp=req.ip||'unknown';
+  const trafficLimit=traffic.recordFailure(clientIp),completeLimit=trafficLimit.blocked?{blocked:false as const}:limiter.recordFailure('complete:'+clientIp+':'+b.email.trim().toLowerCase());
+  if(trafficLimit.blocked||completeLimit.blocked){const retryAfterSeconds=Math.max(1,Math.ceil(Math.max(trafficLimit.blocked?trafficLimit.retryAfterMs:0,completeLimit.blocked?completeLimit.retryAfterMs:0)/1000));return res.set('Retry-After',String(retryAfterSeconds)).status(429).json({ok:false,code:'RATE_LIMITED',retryAfterSeconds,message:'请求过于频繁，请稍后再试。'});}
   const result=await service.complete({email:b.email,kind:b.kind,token:b.token,password:b.password});
   return res.status(result.ok?200:400).json(result.ok?{ok:true,platform:'platform'in result&&result.platform}:result);
  }catch(e){next(e);}});

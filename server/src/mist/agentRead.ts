@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadTarget, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadTarget, collectPureSupplierRelationIds, isPureSupplierRisk, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { billHasHistoricalVatSpecial, hasTaxAmount } from './filePrivacy';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
@@ -388,21 +388,13 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
     : null;
   const hidePureSupplierRelations = type.type === 'relation' && actor && !hasScope(actor, 'suppliers:read');
   const pureSupplierRiskRelationIds = type.type === 'risk' && actor && !hasScope(actor, 'suppliers:read')
-    ? new Set(
-        (state.market?.relations ?? [])
-          .filter(rel => !rel.customerId && (Boolean(rel.supplierId) || rel.category === 'Supplier'))
-          .map(rel => rel.id),
-      )
+    ? collectPureSupplierRelationIds(state)
     : null;
-  const isPureSupplierRisk = (r: any) =>
-    r.source?.kind === 'supplier'
-    || (r.source?.kind === 'relation' && (!r.source.id ? r.source.label === '已隐藏' : pureSupplierRiskRelationIds!.has(r.source.id)))
-    || (typeof r.signalKey === 'string' && /^(?:cert-expired:|supplier-paused:|supplier-blocked:|supplier-)/.test(r.signalKey));
   return value
     .filter(r => r && typeof r === 'object' && typeof r.id === 'string'
       && (!hiddenRebateReceipts || !hiddenRebateReceipts.has(r.id))
       && (!hidePureSupplierRelations || !(r.category === 'Supplier' || (Boolean(r.supplierId) && !r.customerId)))
-      && (!pureSupplierRiskRelationIds || !isPureSupplierRisk(r)))
+      && (!pureSupplierRiskRelationIds || !isPureSupplierRisk(r, pureSupplierRiskRelationIds)))
     .map(row => mailReadRecord(type.type, row, actor));
 }
 /** Only public mail facts are model-visible; request keys and the record-level transport response stay internal. */

@@ -60,7 +60,7 @@ const useProposalSessionHook = resolveOptionalSessionHook();
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
-export function mailProposalDetails(proposal: AgentProposal, state?: MistState | null) {
+export function mailProposalDetails(proposal: AgentProposal, state?: MistState | null, visibility?: { canReadCustomers?: boolean; canReadSuppliers?: boolean }) {
   const { type, payload: p } = proposal.command;
   if (!type.startsWith('email.extraction.')) return null;
   const m = state?.email?.messages?.find(m => m.id === p.id);
@@ -75,7 +75,7 @@ export function mailProposalDetails(proposal: AgentProposal, state?: MistState |
   }
   const submission = m.submissions.find(s => s.taskId === p.taskId);
   if (!submission || submission.resolution) return missing;
-  return { subject: m.subject, reason: '', fields: [{ label: '业务对象', value: emailLinkTarget(state!, submission.link)?.label || '对象已不可用' }, { label: '处理结果', value: p.outcome === 'handled' ? '已处理' : '不适用' }], note: String(p.note || '') };
+  return { subject: m.subject, reason: '', fields: [{ label: '业务对象', value: emailLinkTarget(state!, submission.link, visibility)?.label || '对象已不可用' }, { label: '处理结果', value: p.outcome === 'handled' ? '已处理' : '不适用' }], note: String(p.note || '') };
 }
 
 /**
@@ -518,7 +518,7 @@ export function AgentProposalDialog(props: {
   if(incoming&&!incoming.reason&&!incomingBasis.current.fingerprint)incomingBasis.current.fingerprint=incoming.fingerprint;
   const incomingChanged=!!incoming?.fingerprint&&!!incomingBasis.current.fingerprint&&incomingBasis.current.fingerprint!==incoming.fingerprint;
   if (!proposal) return null;
-  const mail = mailProposalDetails(proposal, state);
+  const mail = mailProposalDetails(proposal, state, { canReadCustomers, canReadSuppliers });
   const reopening=reopenProposalDetails(proposal.command,state);
   // 风险等级与服务端共用 agentProposalRisk：未登记的普通写入按中风险，付款、核销、审批等按高风险须输入密码。服务端仍会独立校验档位、密码与原业务权限。
   const risk = agentProposalRisk(proposal, state), detailed = risk !== 'low' && !mail;

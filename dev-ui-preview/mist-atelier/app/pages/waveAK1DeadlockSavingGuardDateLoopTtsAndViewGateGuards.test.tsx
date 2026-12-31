@@ -417,7 +417,7 @@ describe('Wave AK1 — deadlock/saving-revocation guards, date safety, TTS reset
       }],
     } as any;
 
-    env.permissions = new Set(['emails:read', 'emails:write', 'crm:read', 'relations:read', 'procurement:write']);
+    env.permissions = new Set(['emails:read', 'emails:write', 'crm:read', 'relations:read', 'suppliers:read', 'procurement:write']);
     env.deniedViews = new Set([View.Orders, View.Products, View.Suppliers, View.CRM, View.Relations, View.Procurement, View.Emails, View.Assistant]);
 
     await act(async () => {

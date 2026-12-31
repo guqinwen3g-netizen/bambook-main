@@ -20,10 +20,13 @@ export async function resolveQuotationBusinessLeader(
   options: ResolveQuotationBusinessLeaderOptions = {},
 ) {
   const fail = (message: string): never => { throw Object.assign(new Error(message), { code: 'NO_REVIEWER_RESOLVED', statusCode: 409 }); };
-  const requestedCompanyId = options.companyId !== undefined
-    ? normalizeCompanyId(options.companyId)
-    : normalizeCompanyId(currentCompanyId());
-  if (requestedCompanyId === null) return fail('当前会话未绑定有效公司，无法解析报价业务负责人。');
+  const ctxCompanyId = normalizeCompanyId(currentCompanyId());
+  const optCompanyId = normalizeCompanyId(options.companyId);
+  if (ctxCompanyId === null || optCompanyId === null) return fail('当前会话未绑定有效公司，无法解析报价业务负责人。');
+  if (ctxCompanyId !== undefined && optCompanyId !== undefined && ctxCompanyId !== optCompanyId) {
+    return fail('当前会话与公司上下文不一致，无法解析报价业务负责人。');
+  }
+  const requestedCompanyId = optCompanyId !== undefined ? optCompanyId : ctxCompanyId;
 
   const quote = await db.quotation.findUnique({ where: { id: quotationId } });
   if (!quote || quote.deletedAt != null) return fail('报价不存在或已归档。');
@@ -129,10 +132,11 @@ export async function canSelfConfirmQuotation(
 ) {
   if (approval.actionType !== 'quotation:total_approve' || approval.targetType !== 'Quotation'
     || approval.requesterId !== actorId || approval.reviewerId !== actorId || !approval.targetId) return false;
-  const requestedCompanyId = options.companyId !== undefined
-    ? normalizeCompanyId(options.companyId)
-    : normalizeCompanyId(currentCompanyId());
-  if (requestedCompanyId === null) return false;
+  const ctxCompanyId = normalizeCompanyId(currentCompanyId());
+  const optCompanyId = normalizeCompanyId(options.companyId);
+  if (ctxCompanyId === null || optCompanyId === null) return false;
+  if (ctxCompanyId !== undefined && optCompanyId !== undefined && ctxCompanyId !== optCompanyId) return false;
+  const requestedCompanyId = optCompanyId !== undefined ? optCompanyId : ctxCompanyId;
   const approvalCompanyId = approval.companyId !== undefined && approval.companyId !== null
     ? normalizeCompanyId(approval.companyId)
     : undefined;

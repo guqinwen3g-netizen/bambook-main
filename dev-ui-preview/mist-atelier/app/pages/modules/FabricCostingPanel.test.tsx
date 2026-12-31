@@ -239,7 +239,7 @@ afterEach(() => {
 describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄露', () => {
   it('enforces pricing:admin on standards config and supports material CRUD, version cloning, and status toggle', async () => {
     store.value.state = seedSyntheticPricingSetup(store.value.state);
-    store.permissions = ['pricing:read', 'pricing:write'];
+    store.permissions = ['pricing:read', 'pricing:write', 'sensitive:cost'];
     route = { view: 'pricing', section: 'fabric-standards' };
     renderPricing();
 
@@ -703,7 +703,7 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
       { id: 'fin-bond-b', name: '复合底布 B', kind: 'percent', percent: 15, requiresBackingMaterialPrice: true },
       { id: 'fin-opt', name: '普通加成整理', kind: 'percent', percent: 5, requiresBackingMaterialPrice: false },
     ];
-    store.permissions = ['pricing:read', 'pricing:write'];
+    store.permissions = ['pricing:read', 'pricing:write', 'sensitive:cost'];
     route = { view: 'pricing', section: 'fabric-cost' };
     renderPricing();
 

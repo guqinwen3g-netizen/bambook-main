@@ -619,7 +619,7 @@ export function InventoryPage() {
     if(!handback&&!unrecordedRepairDispatch(goods,record.id)&&!canReadSuppliers)return null;
     const snap=revLock.capture();
     const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>runWithLock(cmd,snap,opts);
-    return handback&&job?repairHandbackSpec(state,goods,job,boundRun,snap.expectedRevision):repairRecordSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers);
+    return handback&&job?repairHandbackSpec(state,goods,job,boundRun,snap.expectedRevision,session.hasPermission('relations:read')):repairRecordSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers);
   };
   const custodySpec=(stock:FulfillmentStock,returning=false):ModuleEditorSpec|null=>{
     const record=f?.receivedRecords.find(row=>row.stockId===stock.id),goods=state?.platform.claimGoods.find(row=>row.id===stock.goodsId);

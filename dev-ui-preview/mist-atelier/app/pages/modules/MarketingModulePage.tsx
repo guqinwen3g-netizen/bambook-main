@@ -43,9 +43,15 @@ function leadInput(
   parentId: string,
   r?: MarketLead,
 ): ModuleEditorSpec {
+  const canReadCustomers = w.session.hasPermission('relations:read');
   const manageable = w.workspace?.access?.manageableCustomerIds;
   const archivedCustomerIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
-  const selectableCustomers = (w.state?.customers || []).filter(c => c.id === r?.customerId || (!archivedCustomerIds.has(c.id) && (!manageable || manageable.includes(c.id))));
+  const selectableCustomers = canReadCustomers
+    ? (w.state?.customers || []).filter(c => c.id === r?.customerId || (!archivedCustomerIds.has(c.id) && (!manageable || manageable.includes(c.id))))
+    : [];
+  const customerFieldOptions = canReadCustomers
+    ? [{ value: '', label: '尚未关联' }, ...selectableCustomers.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))]
+    : [{ value: '', label: '尚未关联' }, ...(r?.customerId ? [{ value: r.customerId, label: uiText('已隐藏'), preserveLabel: true }] : [])];
   return {
     title: r ? '编辑线索' : '录入线索',
     initialValues: r ? marketFormValues(r) : { name: '', company: '', email: '', phone: '', demand: '', customerId: '', followUpDate: '', estimatedValue: '0', currency: preferredMarketCurrency(w.state, (source === 'show' ? w.market.shows : w.market.campaigns).find(parent => parent.id === parentId)?.currency), note: '' },
@@ -55,7 +61,7 @@ function leadInput(
       marketField('email', '邮箱'),
       marketField('phone', '电话'),
       marketField('demand', '采购需求', { type: 'textarea', required: true }),
-      marketField('customerId', '关联现有客户', { type: 'select', options: [{ value: '', label: '尚未关联' }, ...selectableCustomers.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
+      marketField('customerId', '关联现有客户', { type: 'select', options: customerFieldOptions }),
       marketField('followUpDate', '下次跟进日期', { type: 'date' }),
       marketField('estimatedValue', '预计金额', { required: true }),
       marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
@@ -117,11 +123,13 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
   const day = marketBusinessDate(businessNow()), rows = w.market.leads.filter(l => l.source === source && l.parentId === parentId).sort((a, b) => Number(leadOverdue(b, day)) - Number(leadOverdue(a, day)) || a.followUpDate.localeCompare(b.followUpDate));
   const parent = source === 'campaign' ? w.market.campaigns.find(x => x.id === parentId) : w.market.shows.find(x => x.id === parentId);
   const convert = (r: MarketLead): ModuleEditorSpec => {
+    const canReadCustomers = w.session.hasPermission('relations:read');
     const manageable = w.workspace?.access?.manageableCustomerIds;
     const archivedIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
-    const activeCusts = (w.state?.customers || []).filter(c => !archivedIds.has(c.id) && (!manageable || manageable.includes(c.id)));
+    const visibleCustomers = canReadCustomers ? (w.state?.customers || []) : [];
+    const activeCusts = visibleCustomers.filter(c => !archivedIds.has(c.id) && (!manageable || manageable.includes(c.id)));
     const same = activeCusts.find(c => c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
-    const archivedSame = !same ? (w.state?.customers || []).find(c => archivedIds.has(c.id) && (!manageable || manageable.includes(c.id)) && c.name.trim().toLowerCase() === r.company.trim().toLowerCase()) : undefined;
+    const archivedSame = !same ? visibleCustomers.find(c => archivedIds.has(c.id) && (!manageable || manageable.includes(c.id)) && c.name.trim().toLowerCase() === r.company.trim().toLowerCase()) : undefined;
     const archivedLinked = Boolean(r.customerId && archivedIds.has(r.customerId));
     const initialCustomerId = (r.customerId && activeCusts.some(c => c.id === r.customerId)) ? r.customerId : (same?.id || '');
     const convertIssue = (v: Parameters<NonNullable<ModuleEditorSpec['issue']>>[0]) => {

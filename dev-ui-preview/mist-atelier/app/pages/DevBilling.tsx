@@ -15,6 +15,7 @@ import { usePageFailure } from '../runtime/errorPresentation';
 import * as workspaceRuntime from '../runtime/workspace';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { isDevWritableInScope } from './DevListPage';
 import { View } from '../../../../types';
 
 const resolveOptionalWorkspaceHook = (): (() => workspaceRuntime.MistWorkspaceContext | undefined) => {
@@ -59,7 +60,8 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
   const [voidId, setVoidId] = React.useState('');
   const [fileIds, setFileIds] = React.useState<string[]>([]), [uploading, setUploading] = React.useState(false), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
-  const canWrite = !!session?.hasPermission('products:write');
+  const devWritable = isDevWritableInScope(dev, state, ws?.workspace?.access, session?.user?.id || '');
+  const canWrite = !!session?.hasPermission('products:write') && devWritable;
   const canOpenInvoices = !session?.canAccessView || session.canAccessView(View.Invoices);
   const hasPending = !!pending || !!ws?.pending || !!ws?.pendingCreate;
   const dirty = canWrite && !hasPending && !!action && (uploading || (initialSnapshot !== null && billingDraftSnapshot(action, form, fileIds) !== initialSnapshot));

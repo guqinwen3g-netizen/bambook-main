@@ -86,6 +86,10 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   const wsId = workspace?.id ?? '';
   const renderedRevision = validRevision(workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
+  const latestScopeRef = React.useRef(scopeKey);
+  const latestRenderedRef = React.useRef<number | undefined>(renderedRevision);
+  latestScopeRef.current = scopeKey;
+  latestRenderedRef.current = renderedRevision;
   const prevScopePartsRef = React.useRef({ userKey, wsId });
   const scopeEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
@@ -127,10 +131,20 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
     }
   }, [scopeKey, renderedRevision, userKey, wsId]);
   const captureRevision = (): RevisionToken => {
+    if (scopeRef.current !== latestScopeRef.current) {
+      return {
+        scope: latestScopeRef.current,
+        epoch: scopeEpochRef.current + 1,
+        expectedRevision: validRevision(getLiveRevision?.()) ?? latestRenderedRef.current,
+      };
+    }
     const liveGetter = validRevision(getLiveRevision?.());
-    const live = renderedRevisionRef.current !== undefined && liveGetter !== undefined
-      ? Math.max(renderedRevisionRef.current, liveGetter)
-      : (liveGetter ?? renderedRevisionRef.current);
+    const liveProp = renderedRevisionRef.current !== undefined && latestRenderedRef.current !== undefined
+      ? Math.max(renderedRevisionRef.current, latestRenderedRef.current)
+      : (latestRenderedRef.current ?? renderedRevisionRef.current);
+    const live = liveProp !== undefined && liveGetter !== undefined
+      ? Math.max(liveProp, liveGetter)
+      : (liveGetter ?? liveProp);
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;
@@ -157,9 +171,13 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         ? await executor(command, { expectedRevision: effectiveRevision })
         : await executor(command);
     } catch (err) {
-      if (isTokenCurrent(token) && isRevisionConflictError(err)) {
+      if (isTokenCurrent(token) && scopeRef.current === latestScopeRef.current && isRevisionConflictError(err)) {
         consumedRevisionRef.current = undefined;
-        const liveNow = validRevision(getLiveRevision?.());
+        const liveGetter = validRevision(getLiveRevision?.());
+        const liveProp = renderedRevisionRef.current !== undefined && latestRenderedRef.current !== undefined
+          ? Math.max(renderedRevisionRef.current, latestRenderedRef.current)
+          : (latestRenderedRef.current ?? renderedRevisionRef.current);
+        const liveNow = liveProp !== undefined && liveGetter !== undefined ? Math.max(liveProp, liveGetter) : (liveGetter ?? liveProp);
         if (liveNow !== undefined) renderedRevisionRef.current = liveNow;
         token.expectedRevision = captureRevision().expectedRevision;
       }
@@ -324,6 +342,10 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   const renderedRevision = validRevision(workspace?.revision);
   const aliveRef = React.useRef(true);
   const activeScopeRef = React.useRef(scopeKey);
+  const latestScopeRef = React.useRef(scopeKey);
+  const latestRenderedRef = React.useRef<number | undefined>(renderedRevision);
+  latestScopeRef.current = scopeKey;
+  latestRenderedRef.current = renderedRevision;
   const prevScopePartsRef = React.useRef({ userKey, wsId });
   const scopeEpochRef = React.useRef(0);
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
@@ -369,10 +391,20 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
     }
   }, [scopeKey, renderedRevision, userKey, wsId]);
   const captureRevision = (): RevisionToken => {
+    if (activeScopeRef.current !== latestScopeRef.current) {
+      return {
+        scope: latestScopeRef.current,
+        epoch: scopeEpochRef.current + 1,
+        expectedRevision: validRevision(getLiveRevision?.()) ?? latestRenderedRef.current,
+      };
+    }
     const liveGetter = validRevision(getLiveRevision?.());
-    const live = renderedRevisionRef.current !== undefined && liveGetter !== undefined
-      ? Math.max(renderedRevisionRef.current, liveGetter)
-      : (liveGetter ?? renderedRevisionRef.current);
+    const liveProp = renderedRevisionRef.current !== undefined && latestRenderedRef.current !== undefined
+      ? Math.max(renderedRevisionRef.current, latestRenderedRef.current)
+      : (latestRenderedRef.current ?? renderedRevisionRef.current);
+    const live = liveProp !== undefined && liveGetter !== undefined
+      ? Math.max(liveProp, liveGetter)
+      : (liveGetter ?? liveProp);
     const ack = ackRevisionRef.current;
     const consumed = consumedRevisionRef.current;
     let expectedRevision: number | undefined;
@@ -399,9 +431,13 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
         ? await executor(command, { expectedRevision: effectiveRevision })
         : await executor(command);
     } catch (err) {
-      if (isTokenCurrent(token) && isRevisionConflictError(err)) {
+      if (isTokenCurrent(token) && activeScopeRef.current === latestScopeRef.current && isRevisionConflictError(err)) {
         consumedRevisionRef.current = undefined;
-        const liveNow = validRevision(getLiveRevision?.());
+        const liveGetter = validRevision(getLiveRevision?.());
+        const liveProp = renderedRevisionRef.current !== undefined && latestRenderedRef.current !== undefined
+          ? Math.max(renderedRevisionRef.current, latestRenderedRef.current)
+          : (latestRenderedRef.current ?? renderedRevisionRef.current);
+        const liveNow = liveProp !== undefined && liveGetter !== undefined ? Math.max(liveProp, liveGetter) : (liveGetter ?? liveProp);
         if (liveNow !== undefined) renderedRevisionRef.current = liveNow;
         token.expectedRevision = captureRevision().expectedRevision;
       }

@@ -174,19 +174,63 @@ export function FinanceLedgers() {
       return { sections: [], error: err instanceof Error ? err.message : '供应商对账单暂不可生成，请检查往来单据' };
     }
   }, [state, tab, effectiveSupplierId, invalidDateRange, from, to]);
+  const canReadCustomers = session.hasPermission('relations:read' as never);
   const voucherPreview = React.useMemo<{ lines: ReturnType<typeof monthlyVouchers>; error: string }>(() => {
     if (!state || tab !== 'vouchers') return { lines: [], error: '' };
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return { lines: [], error: '请选择有效月份（YYYY-MM）' };
     try {
       const hidden = uiText('已隐藏');
-      const voucherState = canReadSuppliers
+      const voucherState = canReadSuppliers && canReadCustomers
         ? state
         : (() => {
-            const payablePaymentIds = new Set((state.payables?.payments || []).map(p => p.paymentId).filter(Boolean));
+            const payablePaymentIds = new Set<string>();
+            const supplierPaymentCodes = new Set<string>();
+            for (const sp of state.payables?.payments || []) {
+              if (sp.paymentId) payablePaymentIds.add(sp.paymentId);
+              if (sp.code) supplierPaymentCodes.add(sp.code);
+            }
+            for (const mv of state.payables?.prepaymentMoves || []) {
+              if (mv.paymentId) payablePaymentIds.add(mv.paymentId);
+            }
+            const failClosedPayments = !canReadSuppliers && !state.payables;
+            const failClosedCustomerPayments = !canReadCustomers && !state.platform;
+            const failClosedSupplierReceipts = !canReadSuppliers && !state.platform;
+            const factoryRecoveryReceiptIds = !canReadSuppliers && state.platform?.claims
+              ? new Set(
+                  state.platform.claims.flatMap(claim =>
+                    (claim.coordination?.recoveries || []).flatMap(rec =>
+                      (rec.settlements || []).filter(entry => entry.kind === 'receipt' && entry.receiptId).map(entry => entry.receiptId as string),
+                    ),
+                  ),
+                )
+              : null;
+            const customerRefundIds = !canReadCustomers
+              ? new Set((state.platform?.creditApplications || []).map(a => a.paymentId).filter(Boolean) as string[])
+              : null;
             return {
               ...state,
-              payments: (state.payments || []).map(p => (payablePaymentIds.has(p.id) ? { ...p, payee: hidden } : p)),
-              ...(state.payables
+              ...(!canReadCustomers
+                ? {
+                    customers: (state.customers || []).map(c => ({ ...c, name: hidden })),
+                    invoices: (state.invoices || []).map(i => ({ ...i, customer: i.customer ? hidden : i.customer })),
+                  }
+                : {}),
+              receipts: (state.receipts || []).map(r => {
+                const hidePayer = !canReadCustomers || failClosedSupplierReceipts || Boolean(factoryRecoveryReceiptIds?.has(r.id));
+                return hidePayer && r.payer ? { ...r, payer: hidden } : r;
+              }),
+              payments: (state.payments || []).map(p => {
+                const revHit = /^冲回 (\S+)/.exec(p.ref || '');
+                const hideSup = !canReadSuppliers && (
+                  failClosedPayments
+                  || payablePaymentIds.has(p.id)
+                  || Boolean(p.reversalOf && payablePaymentIds.has(p.reversalOf))
+                  || Boolean(revHit && supplierPaymentCodes.has(revHit[1]))
+                );
+                const hideCust = failClosedCustomerPayments || Boolean(customerRefundIds && (customerRefundIds.has(p.id) || (p.reversalOf && customerRefundIds.has(p.reversalOf))));
+                return hideSup || hideCust ? { ...p, payee: hidden } : p;
+              }),
+              ...(!canReadSuppliers && state.payables
                 ? {
                     payables: {
                       ...state.payables,
@@ -194,6 +238,23 @@ export function FinanceLedgers() {
                       settlements: (state.payables.settlements || []).map(s => ({ ...s, supplier: hidden })),
                       deductions: (state.payables.deductions || []).map(d => ({ ...d, supplier: hidden })),
                       payments: (state.payables.payments || []).map(p => ({ ...p, supplier: hidden })),
+                      prepaymentMoves: (state.payables.prepaymentMoves || []).map(mv => ({ ...mv, supplier: hidden })),
+                    },
+                  }
+                : {}),
+              ...(!canReadSuppliers && state.platform?.claims
+                ? {
+                    platform: {
+                      ...state.platform,
+                      claims: state.platform.claims.map(claim => claim.coordination?.recoveries?.length
+                        ? {
+                            ...claim,
+                            coordination: {
+                              ...claim.coordination,
+                              recoveries: claim.coordination.recoveries.map(rec => ({ ...rec, supplierName: rec.supplierName ? hidden : rec.supplierName })),
+                            },
+                          }
+                        : claim),
                     },
                   }
                 : {}),
@@ -203,7 +264,7 @@ export function FinanceLedgers() {
     } catch (err) {
       return { lines: [], error: err instanceof Error ? err.message : '凭证数据暂不可导出，请检查当月单据' };
     }
-  }, [state, tab, month, canReadSuppliers]);
+  }, [state, tab, month, canReadSuppliers, canReadCustomers]);
   if (!session.hasPermission('vouchers:read' as never)) {
     return <Card><CardHeader title={uiText('应付与账务')} /><EmptyState compact title={uiText('当前账号无权查看应付与账务')} /></Card>;
   }

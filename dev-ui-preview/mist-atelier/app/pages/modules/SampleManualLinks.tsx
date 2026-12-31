@@ -63,22 +63,30 @@ function linkedRecords(state:MistState,s:FulfillmentSample){
     customer:links?.customerId?state.customers.find(c=>c.id===links.customerId):undefined,
     supplier:links?.supplierId?state.market?.suppliers?.find(p=>p.id===links.supplierId):undefined};
 }
-export function manualSearchTerms(state:MistState,s:FulfillmentSample){
+export function manualSearchTerms(
+  state:MistState,
+  s:FulfillmentSample,
+  options?:{canReadCustomers?:boolean;canReadSuppliers?:boolean},
+){
   if(!s.manualLinks)return [];
+  const canReadCustomers=options?.canReadCustomers??true;
+  const canReadSuppliers=options?.canReadSuppliers??true;
   const {product,customer,supplier}=linkedRecords(state,s);
-  return [product?.sku,product?.name,product?.supplierCode,customer?.name,supplier?.name];
+  return [product?.sku,product?.name,canReadSuppliers?product?.supplierCode:undefined,canReadCustomers?customer?.name:undefined,canReadSuppliers?supplier?.name:undefined];
 }
 export function ManualSampleLinksView({state,sample}:{state:MistState;sample:FulfillmentSample}){
   const {go}=useNav(),session=useOptionalMistSession();if(!sample.manualLinks)return null;
   const {product,customer,supplier}=linkedRecords(state,sample);
   const canView=(v:View)=>!session?.canAccessView||session.canAccessView(v);
-  const canProducts=canView(View.Products),canSuppliers=canView(View.Suppliers);
+  const canReadCustomers=!session||session.hasPermission('relations:read');
+  const canReadSuppliers=!session||session.hasPermission('suppliers:read');
+  const canProducts=canView(View.Products),canSuppliers=canReadSuppliers&&canView(View.Suppliers);
   const relation=customer&&state.market?.relations?.find(r=>r.customerId===customer.id);
-  const openCustomer=customer&&((!session||session.hasPermission('crm:read'))&&canView(View.CRM)?()=>go('crm',customer.id,{customerId:customer.id}):relation&&(!session||session.hasPermission('relations:read'))&&canView(View.Relations)?()=>go('relations',relation.id,{detail:'full'}):undefined);
+  const openCustomer=customer&&canReadCustomers&&((!session||session.hasPermission('crm:read'))&&canView(View.CRM)?()=>go('crm',customer.id,{customerId:customer.id}):relation&&(!session||session.hasPermission('relations:read'))&&canView(View.Relations)?()=>go('relations',relation.id,{detail:'full'}):undefined);
   return <div className="mist-row mist-module-actions">
     {product&&(canProducts?<TextLink onClick={()=>go('products',product.id,{detail:'full'})}>{uiText('关联产品档案')} · {product.sku} · {product.name}</TextLink>:<span>{uiText('关联产品档案')} · {product.sku} · {product.name}</span>)}
-    {customer&&(openCustomer?<TextLink onClick={openCustomer}>{uiText('关联客户')} · {customer.name}</TextLink>:<span>{uiText('关联客户')} · {customer.name}</span>)}
-    {supplier&&(canSuppliers?<TextLink onClick={()=>go('suppliers',supplier.id,{detail:'full'})}>{uiText('关联供应商')} · {supplier.name}</TextLink>:<span>{uiText('关联供应商')} · {supplier.name}</span>)}
+    {customer&&(openCustomer?<TextLink onClick={openCustomer}>{uiText('关联客户')} · {customer.name}</TextLink>:<span>{uiText('关联客户')} · {canReadCustomers?customer.name:uiText('已隐藏')}</span>)}
+    {supplier&&(canSuppliers?<TextLink onClick={()=>go('suppliers',supplier.id,{detail:'full'})}>{uiText('关联供应商')} · {supplier.name}</TextLink>:<span>{uiText('关联供应商')} · {canReadSuppliers?supplier.name:uiText('已隐藏')}</span>)}
   </div>;
 }
 function CandidateList({samples,onReuse}:{samples:FulfillmentSample[];onReuse:(id:string)=>void}){

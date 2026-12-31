@@ -37,7 +37,8 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { safeBusinessDate } from '../../runtime/businessClock';
 import { isOrderWritableInScope } from './PricingPage';
 import { isQuotationWriteOutOfScope } from './QuotationsPage';
-import { maxValidRevision, validRevision } from './useRevisionLock';
+import { isDevWritableInScope } from '../DevListPage';
+import { isRevisionConflictError, maxValidRevision, validRevision } from './useRevisionLock';
 
 type Shelf = 'fabric' | 'garment' | 'other';
 type SampleTab = Shelf | 'requests';
@@ -714,7 +715,23 @@ export function SamplesPage() {
     }
     return undefined;
   };
-  const buildCreateSpec = (expectedRevision: number | undefined): ModuleEditorSpec => {
+  const isSampleRecordWritable = (sample: FulfillmentSample): boolean => {
+    const manageable = sampleAccess?.manageableCustomerIds;
+    if (!state || !Array.isArray(manageable)) return true;
+    const src = sample.source;
+    if (src.kind === 'orderLine') {
+      return isOrderWritableInScope(state.orders.find(o => o.id === src.orderId), state, sampleAccess, sampleMeId);
+    }
+    if (src.kind === 'version' || src.kind === 'developmentIncoming') {
+      return isDevWritableInScope(state.devs.find(d => d.id === src.devId), state, sampleAccess, sampleMeId);
+    }
+    if (sample.manualLinks?.customerId && allowedCustomerIds) {
+      return allowedCustomerIds.includes(sample.manualLinks.customerId);
+    }
+    return true;
+  };
+  const buildCreateSpec = (initialRevision?: number): ModuleEditorSpec => {
+    let expectedRevision = maxValidRevision(getLiveRevision?.(), initialRevision, workspace?.revision);
     const boundScope = scopeKey;
     const boundEpoch = scopeEpochRef.current;
     return ({
@@ -798,7 +815,16 @@ export function SamplesPage() {
         ...(manualLinks?{manualLinks}:{}),
         source: text(values, 'source') === 'manual' ? { kind: 'manual' as const, description: text(values, 'sourceText') } : parseSource(state, text(values, 'source')) } };
       if (!isScopeCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前上下文已切换，请重新操作'));
-      const result = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+      let result: Awaited<ReturnType<typeof run>>;
+      try {
+        result = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+      } catch (err) {
+        if (isScopeCurrent(boundScope, boundEpoch) && isRevisionConflictError(err)) {
+          const refreshed = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
+          if (refreshed !== undefined) expectedRevision = refreshed;
+        }
+        throw err;
+      }
       if (isScopeCurrent(boundScope, boundEpoch) && values.source==='manual'&&typeof result?.result?.id==='string') go('samples',result.result.id,{detail:'full'});
     },
   });
@@ -815,7 +841,7 @@ export function SamplesPage() {
       fields: [field('name', '样品名称'), choiceField('form', '样品形态', SAMPLE_FORMS), ...(hideSize ? [] : [field('size', '尺码', 'preset', false, GARMENT_SINGLE_SIZES)]), field('color', '颜色', 'preset', false, COMMON_COLORS), field('note', '备注', 'textarea', false),field('files','附件','files',false),...(sample.source.kind==='manual'?manualLinkFields(state,canLinkCustomers,canLinkSuppliers,sample,undefined,allowedCustomerIds):[])],
       initialValues: { ...manualLinkInitial(sample),name: sample.name, form: sample.form, size: sample.size, color: sample.color, note: sample.note, files:sample.fileIds.join(',') },
       submit: async values => {
-        if (!sessionRef.current.hasPermission('products:write')) throw new Error('没有维护样品的权限');
+        if (!sessionRef.current.hasPermission('products:write') || !isSampleRecordWritable(sample)) throw new Error('没有维护样品的权限');
         if (!isScopeCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前上下文已切换，请重新操作'));
         const manualLinks=changedManualLinks(sample,values);
         const command={type:'fulfillment.samples.edit' as const,payload:{id:sample.id,location:sample.location,name:text(values,'name'),form:text(values,'form'),size:hideSize ? '' : text(values,'size'),color:text(values,'color'),note:text(values,'note'),fileIds:moduleFileIds(values.files),...(manualLinks?{manualLinks}:{})}};
@@ -827,7 +853,7 @@ export function SamplesPage() {
           return await (expectedRevision!==undefined?run(command,{expectedRevision}):run(command));
         } catch (err) {
           const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
-          if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+          if (isScopeCurrent(boundScope, boundEpoch) && (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT')) {
             selfUploaded = 0;
             const refreshed = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
             if (refreshed !== undefined) baseRevision = refreshed;
@@ -839,8 +865,8 @@ export function SamplesPage() {
   };
   const parseOptionalFeeAmount = (raw: string | number | boolean | undefined) => parseOptionalSampleFeeAmount(raw, locale);
   const confirmQuantityBasis=(sample:FulfillmentSample)=>{
-    if(!state)return;setBasisError('');
-    const expectedRevision=workspace?.revision;
+    if(!state||!isSampleRecordWritable(sample))return;setBasisError('');
+    let expectedRevision=maxValidRevision(getLiveRevision?.(),workspace?.revision);
     const boundScope=scopeKey;
     const boundEpoch=scopeEpochRef.current;
     let snapshot:ReturnType<typeof shippingSampleSourceSnapshot>;
@@ -853,16 +879,24 @@ export function SamplesPage() {
       field('kind','数量口径','select',true,[{value:'included',label:'大货内随本批出运'},{value:'independent',label:'独立实物（不占本批大货）'}]),
       {...field('independentSource','独立实物来源与保管依据','textarea'),when:{key:'kind',values:['independent']}},field('evidence','确认依据','textarea'),
     ],initialValues:{batch:shipment.code,quantity:locale==='en-US'?`${sample.quantity}${basisUnit?` ${basisUnit}`:''}`:`${sample.quantity} ${sample.unit}`,kind:sample.shippingQuantityBasis?.kind||'',independentSource:sample.shippingQuantityBasis?.independentSource||'',evidence:''},submitLabel:shipmentHasDeparted(shipment)?'确认并补记':'确认口径',
-    submit:values=>{
-      if(!sessionRef.current.hasPermission('products:write'))throw new Error('没有确认样品数量口径的权限');
+    submit:async values=>{
+      if(!sessionRef.current.hasPermission('products:write')||!isSampleRecordWritable(sample))throw new Error('没有确认样品数量口径的权限');
       if(!isScopeCurrent(boundScope,boundEpoch))throw new Error(uiText('当前上下文已切换，请重新操作'));
       const command={type:'fulfillment.samples.shippingBasis' as const,payload:{id:sample.id,kind:text(values,'kind') as 'included'|'independent',sourceSnapshot:snapshot,evidence:text(values,'evidence'),independentSource:text(values,'independentSource'),fileIds:[...sample.fileIds],...(shipmentHasDeparted(shipment)?{reconcileDeparted:true}:{})}};
-      return expectedRevision!==undefined?run(command,{expectedRevision}):run(command);
+      try {
+        return await (expectedRevision!==undefined?run(command,{expectedRevision}):run(command));
+      } catch (err) {
+        if (isScopeCurrent(boundScope, boundEpoch) && isRevisionConflictError(err)) {
+          const refreshed = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
+          if (refreshed !== undefined) expectedRevision = refreshed;
+        }
+        throw err;
+      }
     }});
   };
   const movement = (sample: FulfillmentSample, kind: MoveKind) => {
-    if (!state || !canRoom) return;
-    const expectedRevision = workspace?.revision;
+    if (!state || !canRoom || !isSampleRecordWritable(sample)) return;
+    let expectedRevision = maxValidRevision(getLiveRevision?.(), workspace?.revision);
     const boundScope = scopeKey;
     const boundEpoch = scopeEpochRef.current;
     const commercial=kind==='lend'&&sample.shippingQuantityBasis?.kind==='included';
@@ -902,8 +936,8 @@ export function SamplesPage() {
       initialValues: {...Object.fromEntries(options.map((option,index)=>['commercial'+index,options.length===1?sample.available:0])),...Object.fromEntries(loans.map((loan,index)=>['returnLocation'+index,originalReturn(loan)?.location||''])),sendPurpose:sample.source.kind==='manual'||sample.source.kind==='developmentIncoming'?'other':'confirmation',quantity: kind === 'return' ? sample.sizeQuantities?sample.quantity:singleReturn?.quantity??0 : sample.available, person: '', borrowerId: '', destination: '', carrier: '', trackingNo: '', feeAmount: '', feeCurrency: 'CNY', location: kind === 'send' ? '' : singleSampleLocation, note: '', loanId: loans.length===1?loans[0].id:'', expectedReturn: '', sourceLocation: '__choose__' },
       submitLabel: '保存流转',
       submitVariant: kind === 'scrap' ? 'danger' : undefined,
-      submit: values => {
-        if (!sessionRef.current.hasPermission('products:write') || !sessionRef.current.hasPermission('sample:room:write')) throw new Error('没有操作样品间流转的权限');
+      submit: async values => {
+        if (!sessionRef.current.hasPermission('products:write') || !sessionRef.current.hasPermission('sample:room:write') || !isSampleRecordWritable(sample)) throw new Error('没有操作样品间流转的权限');
         if (!isScopeCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前上下文已切换，请重新操作'));
         const parsedFee = kind === 'send' ? parseOptionalFeeAmount(values.feeAmount) : {};
         if (parsedFee.error) throw new Error(parsedFee.error);
@@ -911,15 +945,23 @@ export function SamplesPage() {
           ...(options.length?{commercialSources:options.flatMap((option,index)=>number(values,'commercial'+index)>0?[{stockId:option.stockId,location:option.location,quantity:number(values,'commercial'+index)}]:[])}:{}),
           ...(kind === 'send' ? { destination: text(values, 'destination'), carrier: text(values, 'carrier'), trackingNo: text(values, 'trackingNo'), ...(parsedFee.value !== undefined && parsedFee.value > 0 ? { fee: { amount: parsedFee.value, currency: text(values, 'feeCurrency') || 'CNY' } } : {}) } : {}),
           ...(text(values, 'loanId') ? { loanId: text(values, 'loanId') } : {}), ...(text(values, 'expectedReturn') ? { expectedReturn: text(values, 'expectedReturn') } : {}), ...(text(values, 'sourceLocation') !== '__choose__' ? { sourceLocation: text(values, 'sourceLocation') } : {}) } };
-        return expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command);
+        try {
+          return await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+        } catch (err) {
+          if (isScopeCurrent(boundScope, boundEpoch) && isRevisionConflictError(err)) {
+            const refreshed = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
+            if (refreshed !== undefined) expectedRevision = refreshed;
+          }
+          throw err;
+        }
       } });
   };
   const removeSample = (sample: FulfillmentSample) => {
-    if (!canRoom) return;
+    if (!canRoom || !isSampleRecordWritable(sample)) return;
     const startWorkspaceId = currentWorkspaceRef.current;
     const boundScope = scopeKey;
     const boundEpoch = scopeEpochRef.current;
-    const expectedRevision = workspace?.revision;
+    let expectedRevision = maxValidRevision(getLiveRevision?.(), workspace?.revision);
     openDialog('canRoom', {
       title: locale === 'en-US' ? `Delete sample · ${sample.code}` : `删除样品 · ${sample.code}`,
       fields: [field('reason', '删除原因', 'text', false)],
@@ -927,10 +969,18 @@ export function SamplesPage() {
       submitLabel: '确认删除',
       submitVariant: 'danger',
       submit: async values => {
-        if (!sessionRef.current.hasPermission('products:write') || !sessionRef.current.hasPermission('sample:room:write')) throw new Error('没有删除样品的权限');
+        if (!sessionRef.current.hasPermission('products:write') || !sessionRef.current.hasPermission('sample:room:write') || !isSampleRecordWritable(sample)) throw new Error('没有删除样品的权限');
         if (!isScopeCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前上下文已切换，请重新操作'));
         const command = { type: 'fulfillment.samples.delete' as const, payload: { id: sample.id, reason: text(values, 'reason') } };
-        await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+        try {
+          await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
+        } catch (err) {
+          if (isScopeCurrent(boundScope, boundEpoch) && isRevisionConflictError(err)) {
+            const refreshed = maxValidRevision(getLiveRevision?.(), liveRevisionRef.current);
+            if (refreshed !== undefined) expectedRevision = refreshed;
+          }
+          throw err;
+        }
         if (isScopeCurrent(boundScope, boundEpoch) && currentWorkspaceRef.current === startWorkspaceId && pickedRef.current === sample.id) { setPicked(null); setDrawer(false); }
       },
     });
@@ -940,6 +990,7 @@ export function SamplesPage() {
     const existing = state.fulfillment.qcTasks.find(task => task.sampleId === sample.id);
     const qcTarget = sample.role === 'shipping' && sample.shipmentId ? { section: 'shipment:' + sample.shipmentId, productionId: source.kind === 'orderLine' ? source.productionId : undefined } : { section: 'sample', ...(source.kind === 'orderLine' ? { orderLineId: source.lineId, productionId: source.productionId } : { versionId: source.versionId }) };
     if (existing) { if (session.canAccessView && !session.canAccessView(AppView.QcWorkbench)) return; go('qc-workbench', existing.id, qcTarget); return; }
+    if (!isSampleRecordWritable(sample)) return;
     let expectedRevision = maxValidRevision(getLiveRevision?.(), workspace?.revision);
     const boundScope = scopeKey;
     const boundEpoch = scopeEpochRef.current;
@@ -954,7 +1005,7 @@ export function SamplesPage() {
       submitLabel: '发起送检',
       submit: async values => {
         const requiredPerm = source.kind === 'orderLine' ? 'orders:write' : 'products:write';
-        if (!sessionRef.current.hasPermission(requiredPerm)) throw new Error('没有发起送检的权限');
+        if (!sessionRef.current.hasPermission(requiredPerm) || !isSampleRecordWritable(sample)) throw new Error('没有发起送检的权限');
         if (!isScopeCurrent(boundScope, boundEpoch)) throw new Error(uiText('当前上下文已切换，请重新操作'));
         let domain: 'garment' | 'fabric' | undefined;
         if (source.kind === 'orderLine') {
@@ -1027,9 +1078,9 @@ export function SamplesPage() {
   ];
   const statusCounts = (key: StatusFilter) => statusCountMap[key];
 
-  const detail = selected && state ? <SampleDetail row={selected} state={state} sampleIndex={sampleIndex} factsBySampleId={factsBySampleId} rowStatusById={rowStatusById} can={can} canRoom={canRoom} locked={locked} commercialSources={workspace?.commercialSampleLoanSources}
-    onMove={movement} onBasis={confirmQuantityBasis} onEdit={sample => openEditor('can', editSpec(sample))} onDelete={removeSample} onQc={openSampleQc}
-    onAttach={(sample,added) => attachFiles(root=>root.fulfillment.samples.find(row=>row.id===sample.id),(current,fileIds)=>({type:'fulfillment.samples.edit',payload:{id:current.id,location:current.location,note:current.note,fileIds}}),added)} />
+  const detail = selected && state ? <SampleDetail row={selected} state={state} sampleIndex={sampleIndex} factsBySampleId={factsBySampleId} rowStatusById={rowStatusById} can={can} canRoom={canRoom} isSampleWritable={isSampleRecordWritable} locked={locked} commercialSources={workspace?.commercialSampleLoanSources}
+    onMove={movement} onBasis={confirmQuantityBasis} onEdit={sample => { if (!isSampleRecordWritable(sample)) return; openEditor('can', editSpec(sample)); }} onDelete={removeSample} onQc={openSampleQc}
+    onAttach={(sample,added) => { if (!isSampleRecordWritable(sample)) return Promise.reject(new Error('没有维护样品的权限')); return attachFiles(root=>root.fulfillment.samples.find(row=>row.id===sample.id),(current,fileIds)=>({type:'fulfillment.samples.edit',payload:{id:current.id,location:current.location,note:current.note,fileIds}}),added); }} />
     : <EmptyState icon={shelf === 'garment' ? Shirt : Layers} title={uiText("样品详情")} description={uiText(loading ? '正在读取样品' : '从列表选择一条样品记录')} compact />;
 
   return <MistPage>
@@ -1083,8 +1134,8 @@ export function SamplesPage() {
   </MistPage>;
 }
 
-function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById, can, canRoom, locked, commercialSources, onMove, onBasis, onEdit, onDelete, onQc, onAttach }: {
-  row: LedgerRow; state: MistState; sampleIndex: SampleIndex; factsBySampleId: Map<string, SampleFacts>; rowStatusById: Map<string, RowStatus>; can: boolean; canRoom: boolean; locked: boolean;
+function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById, can, canRoom, isSampleWritable, locked, commercialSources, onMove, onBasis, onEdit, onDelete, onQc, onAttach }: {
+  row: LedgerRow; state: MistState; sampleIndex: SampleIndex; factsBySampleId: Map<string, SampleFacts>; rowStatusById: Map<string, RowStatus>; can: boolean; canRoom: boolean; isSampleWritable: (sample: FulfillmentSample) => boolean; locked: boolean;
   commercialSources?:Record<string,CommercialSampleLoanSources>;
   onMove: (sample: FulfillmentSample, kind: MoveKind) => void; onBasis:(sample:FulfillmentSample)=>void; onEdit: (sample: FulfillmentSample) => void; onDelete: (sample: FulfillmentSample) => void; onQc: (sample: FulfillmentSample) => void; onAttach: (sample: FulfillmentSample, ids: string[]) => Promise<unknown>;
 }) {
@@ -1114,7 +1165,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
     return sample.available > 0 ? false : '当前没有可用数量';
   };
   const why = (sample: FulfillmentSample, kind: MoveKind): string | false => {
-    if (!can) return '没有样品写权限';
+    if (!can || !isSampleWritable(sample)) return '没有样品写权限';
     if (!canRoom) return '需要样品间权限';
     return moveBlocker(sample, kind);
   };
@@ -1134,7 +1185,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
     ]} />
     <DevelopmentReferenceBacklinks state={state} sampleIds={row.samples.map(sample=>sample.id)}/>
     <DetailBlock title={uiText(row.shelf === 'fabric' ? '形态与余额' : '数量与位置')}>
-      {row.samples.map(sample => { const facts = factsBySampleId.get(sample.id) ?? EMPTY_FACTS; const sampleQcTasks = sampleIndex.qcTasksBySampleId.get(sample.id) ?? EMPTY_QC_TASKS; const unit = uiUnit(sample.unit); return <div key={sample.id} className="mist-col" data-sample-form={sample.id} role="group" aria-label={sample.code}>
+      {row.samples.map(sample => { const facts = factsBySampleId.get(sample.id) ?? EMPTY_FACTS; const sampleQcTasks = sampleIndex.qcTasksBySampleId.get(sample.id) ?? EMPTY_QC_TASKS; const unit = uiUnit(sample.unit); const sampleWritable = isSampleWritable(sample); const sampleCan = can && sampleWritable; const sampleCanRoom = canRoom && sampleWritable; return <div key={sample.id} className="mist-col" data-sample-form={sample.id} role="group" aria-label={sample.code}>
         {row.samples.length>1&&<div className="mist-row"><span className="mist-mono">{sample.code}</span><span className="mist-spacer"/><small className="mist-muted">{shortWhen(sample.createdAt)}</small></div>}
         <div className="mist-row"><b>{[formatSampleFormLabel(sample.form), sample.color, sample.size].filter(Boolean).join(' · ')}</b><span className="mist-spacer" /><span className="mist-num">{`${sample.available} / ${sample.quantity}${unit ? ` ${unit}` : ''}`}</span></div>
         <span className="mist-note">{uiText("可用 ")}{sample.available}{unit ? ` ${unit}` : ''}{uiText(" · 借出未还 ")}{facts.lent}{unit ? ` ${unit}` : ''} · {sample.available > 0 ? (fulfillmentPositions(sample).length > 1 ? uiText('多个位置') : formatSamplePositionLabel(sample.location)) : uiText('无在库位置')}</span>
@@ -1142,26 +1193,26 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
         <ManualSampleLinksView state={state} sample={sample}/>
         <PositionSummary row={sample} />
         {sample.role==='shipping'&&<div className="mist-col" data-sample-quantity-basis={sample.id}>
-          <div className="mist-row"><span>{uiText('数量口径')}</span><Pill tone={sample.shippingQuantityBasis?'neutral':'warn'}>{uiText(sample.shippingQuantityBasis?.consumption?'已随货出运':sample.shippingQuantityBasis?.kind==='included'?'大货内随本批出运':sample.shippingQuantityBasis?.kind==='independent'?'独立实物（不占本批大货）':'未确认')}</Pill><span className="mist-spacer"/>{can&&!sample.shippingQuantityBasis?.consumption&&<Button variant="quiet" disabled={locked} onClick={()=>onBasis(sample)}>{uiText(sample.shippingQuantityBasis?'更正口径':'确认数量口径')}</Button>}</div>
+          <div className="mist-row"><span>{uiText('数量口径')}</span><Pill tone={sample.shippingQuantityBasis?'neutral':'warn'}>{uiText(sample.shippingQuantityBasis?.consumption?'已随货出运':sample.shippingQuantityBasis?.kind==='included'?'大货内随本批出运':sample.shippingQuantityBasis?.kind==='independent'?'独立实物（不占本批大货）':'未确认')}</Pill><span className="mist-spacer"/>{sampleCan&&!sample.shippingQuantityBasis?.consumption&&<Button variant="quiet" disabled={locked} onClick={()=>onBasis(sample)}>{uiText(sample.shippingQuantityBasis?'更正口径':'确认数量口径')}</Button>}</div>
           {sample.shippingQuantityBasis&&<Timeline events={[...(sample.shippingQuantityBasisHistory||[]),sample.shippingQuantityBasis].map(b=>({who:b.actor,when:businessWhen(b.at),text:<>{uiText(b.kind==='included'?'大货内随本批出运':'独立实物（不占本批大货）')} · {b.independentSource?b.independentSource+' · ':''}{b.evidence}{b.consumption&&<> · {uiText(b.consumption.retrospective?'补记随货':'随货出运')} · {shipment?.code}</>}</>}))}/>}
         </div>}
-        {can && (() => {
+        {sampleCan && (() => {
           const scrapBlocker = moveBlocker(sample, 'scrap');
           const scrapReason = why(sample, 'scrap');
           const scrapBlockedByQc = sample.available > 0 && sampleQcTasks.some(t => ['pending', 'working'].includes(t.state));
-          return <ActionBar busy={locked} groupReasons={!canRoom} actions={[
-            { label: locale === 'en-US' ? uiText('借出样品') : '借出', icon: ArrowLeftRight, onClick: () => onMove(sample, 'lend'), reason: why(sample,'lend'), hidden: !can||sample.available<=0||sample.source.kind==='developmentIncoming'||!!shippingSampleMovementBlocker(state,sample,'lend') },
+          return <ActionBar busy={locked} groupReasons={!sampleCanRoom} actions={[
+            { label: locale === 'en-US' ? uiText('借出样品') : '借出', icon: ArrowLeftRight, onClick: () => onMove(sample, 'lend'), reason: why(sample,'lend'), hidden: !sampleCan||sample.available<=0||sample.source.kind==='developmentIncoming'||!!shippingSampleMovementBlocker(state,sample,'lend') },
             { label: locale === 'en-US' ? uiText('寄出样品') : '寄出', icon: Send, onClick: () => onMove(sample, 'send'), reason: why(sample, 'send'), hidden: !!moveBlocker(sample, 'send') },
             { label: locale === 'en-US' ? uiText('归还样品') : '归还', icon: Undo2, onClick: () => onMove(sample, 'return'), reason: why(sample, 'return'), hidden: !!moveBlocker(sample, 'return') },
             { label: locale === 'en-US' ? uiText('移位样品') : '移位', onClick: () => onMove(sample, 'move'), reason: why(sample, 'move'), hidden: !!moveBlocker(sample, 'move') },
             { label: '退还工厂', onClick: () => onMove(sample, 'returnFactory'), reason: why(sample, 'returnFactory'), hidden: !!moveBlocker(sample, 'returnFactory') },
             { label: '报废', danger: true, onClick: () => onMove(sample, 'scrap'), reason: scrapReason, hidden: !scrapBlockedByQc && !!scrapBlocker, hoverOnly: true },
-            { label: '删除', danger: true, onClick: () => onDelete(sample), reason: !canRoom ? '需要样品间权限' : sampleDeleteBlocker(state, sample) || false, hoverOnly: true },
+            { label: '删除', danger: true, onClick: () => onDelete(sample), reason: !sampleCanRoom ? '需要样品间权限' : sampleDeleteBlocker(state, sample) || false, hoverOnly: true },
           ]} />;
         })()}
         {(() => {
-          const showQc = (sample.source.kind === 'version'||sample.source.kind==='orderLine') && ((sampleQcTasks.length > 0 && canQcView) || session.hasPermission(sample.source.kind==='version'?'products:write':'orders:write'));
-          const showEdit = row.samples.length>1&&can;
+          const showQc = (sample.source.kind === 'version'||sample.source.kind==='orderLine') && ((sampleQcTasks.length > 0 && canQcView) || (sampleWritable && session.hasPermission(sample.source.kind==='version'?'products:write':'orders:write')));
+          const showEdit = row.samples.length>1&&sampleCan;
           return (showQc || showEdit) ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>
             {showQc && <Button disabled={locked && !sampleQcTasks.length} onClick={() => onQc(sample)}>{uiText("查看 / 发起本样品QC")}</Button>}
             {showEdit && <Button icon={Pencil} disabled={locked} onClick={()=>onEdit(sample)}>{uiText('编辑资料')}</Button>}
@@ -1171,11 +1222,11 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
       </div>; })}
     </DetailBlock>
     {row.samples.length===1&&<div className="mist-row mist-module-actions">
-      {can && <Button icon={Pencil} disabled={locked} onClick={() => onEdit(primary)}>{uiText("编辑资料")}</Button>}
+      {can && isSampleWritable(primary) && <Button icon={Pencil} disabled={locked} onClick={() => onEdit(primary)}>{uiText("编辑资料")}</Button>}
     </div>}
     {row.samples.length===1&&primary.note && <p className="mist-sub">{primary.note}</p>}
     <DetailBlock title={uiText("实物照片与附件")}>
-      {row.samples.map(sample=><div key={sample.id} className="mist-col" data-sample-files={sample.id} role="group" aria-label={sample.code+' · '+uiText('附件')}>{row.samples.length>1&&<span className="mist-mono">{sample.code}</span>}<RecordFiles ids={sample.fileIds} onAttach={can?ids=>onAttach(sample,ids):undefined}/></div>)}
+      {row.samples.map(sample=><div key={sample.id} className="mist-col" data-sample-files={sample.id} role="group" aria-label={sample.code+' · '+uiText('附件')}>{row.samples.length>1&&<span className="mist-mono">{sample.code}</span>}<RecordFiles ids={sample.fileIds} onAttach={can&&isSampleWritable(sample)?ids=>onAttach(sample,ids):undefined}/></div>)}
     </DetailBlock>
     <DetailBlock title={uiText("流转记录")}>
       {events.length ? <Timeline events={events.map(({ movement, sample }) => { const unit = uiUnit(sample.unit); const moveLabel = Object.hasOwn(MOVE_LABEL, movement.kind) ? MOVE_LABEL[movement.kind] : movement.kind; const sendPurposeLabel = movement.sendPurpose && Object.hasOwn(SAMPLE_SEND_PURPOSES, movement.sendPurpose) ? SAMPLE_SEND_PURPOSES[movement.sendPurpose] : movement.sendPurpose; const line = `${movement.shipmentLink ? uiText(movement.shipmentLink.retrospective ? '补记随货' : '随货出运') + ' · ' + movement.shipmentLink.shipmentCode : uiText(moveLabel)}${row.samples.length > 1 ? ' · ' + formatSampleFormLabel(sample.form) : ''}${movement.quantity ? ` ${movement.quantity}${unit ? `${locale === 'en-US' ? ' ' : ''}${unit}` : ''}` : ''}${sendPurposeLabel && !movement.shipmentLink ? ' · ' + uiText(sendPurposeLabel) : ''}${movement.shipmentLink ? ' · ATD ' + businessWhen(movement.shipmentLink.departureAt) : ''}${movement.person ? ' · ' + movement.person : ''}${movement.location ? ' · ' + movement.location : ''}${movement.destination ? ' · ' + movement.destination : ''}${movement.carrier || movement.trackingNo ? ` · ${[movement.carrier, movement.trackingNo].filter(Boolean).join(' ')}` : ''}${movement.fee ? ` · ${ui`寄样费 ${movement.fee.amount} ${movement.fee.currency}`}` : ''}${movement.expectedReturn ? ` ${ui`· 预计 ${movement.expectedReturn} 归还`}` : ''}${movement.note ? ' · ' + movement.note : ''}${incomingMovementDay(sample, movement) ? ' · ' + uiText('登记') + ' ' + businessWhen(movement.at) : ''}`, link = movement.development; return ({ who: movement.actor, when: incomingMovementDay(sample, movement) || businessWhen(movement.at), text: link && canDevelopment ? <>{line} <TextLink onClick={() => go('development/detail', link.devId, { versionId: link.versionId })}>{uiText("查看开发案 ")}{sampleIndex.devById.get(link.devId)?.code || ''}</TextLink></> : line }); })} />

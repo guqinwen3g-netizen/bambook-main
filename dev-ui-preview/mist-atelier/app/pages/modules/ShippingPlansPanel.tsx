@@ -463,6 +463,8 @@ export function ShippingPlansPanel({
     setQuery('');
   }, [initialPlanId, allPlans]);
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const displayCustomer = (name?: string) => canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : '');
   const meId = session?.user?.id || '';
   const access = workspace?.access;
   const planMeta = React.useMemo(() => {
@@ -494,7 +496,7 @@ export function ShippingPlansPanel({
           return orderPoNumber(o) || o?.code || '';
         })
         .filter(Boolean);
-      const searchText = `${plan.code} ${plan.customer} ${plan.consignee || ''} ${plan.portOfDischarge || ''} ${factories.join(' ')} ${orderTextParts.join(' ')}`.toLowerCase();
+      const searchText = `${plan.code} ${canReadCustomers ? plan.customer : ''} ${plan.consignee || ''} ${plan.portOfDischarge || ''} ${factories.join(' ')} ${orderTextParts.join(' ')}`.toLowerCase();
       const domestic = plan.lines.some(l => isDomesticOrder(planIndex.ordersById.get(l.orderId)));
       planDerivedById.set(plan.id, {
         factories,
@@ -509,7 +511,7 @@ export function ShippingPlansPanel({
       });
     }
       return { planDerivedById, pendingCount, convertedCount };
-  }, [state, allPlans, planIndex, canReadSuppliers]);
+  }, [state, allPlans, planIndex, canReadSuppliers, canReadCustomers]);
 
   // 待发余量池：当前数据视野内、当前板块所有未排清的已批准外部订单条目
   const { allPoolRows, poolRowByLineId } = React.useMemo(() => {
@@ -541,7 +543,7 @@ export function ShippingPlansPanel({
         note,
         factories,
         factorySet: new Set(factories),
-        searchText: `${order.customer} ${order.code} ${poNumber} ${line.style} ${line.name} ${factories.join(' ')} ${note}`.toLowerCase(),
+        searchText: `${canReadCustomers ? order.customer : ''} ${order.code} ${poNumber} ${line.style} ${line.name} ${factories.join(' ')} ${note}`.toLowerCase(),
         ordered: stats.ordered,
         limit: stats.limit,
         available: shippingPlanLineAvailableQty(state, line.id, undefined, planIndex.availability ?? undefined),
@@ -555,9 +557,10 @@ export function ShippingPlansPanel({
     const byLineId = new Map<string, PoolRow>();
     for (const row of rows) byLineId.set(row.lineId, row);
       return { allPoolRows: rows, poolRowByLineId: byLineId };
-  }, [state, domain, planIndex, canPlan, access, meId, canReadSuppliers]);
+  }, [state, domain, planIndex, canPlan, access, meId, canReadSuppliers, canReadCustomers]);
 
   const customerOptions = React.useMemo(() => {
+    if (!canReadCustomers) return [{ value: 'all', label: '全部客户' }];
     const map = new Map<string, string>();
     for (const p of allPlans) map.set(p.customerId, p.customer);
     for (const r of allPoolRows) map.set(r.customerId, r.customer);
@@ -569,7 +572,7 @@ export function ShippingPlansPanel({
       { value: 'all', label: '全部客户' },
       ...[...map.entries()].sort((a, b) => a[1].localeCompare(b[1])).map(([value, label]) => ({ value, label, preserveLabel: true })),
     ];
-  }, [allPlans, allPoolRows, initialCustomerId, planIndex.customersById]);
+  }, [allPlans, allPoolRows, initialCustomerId, planIndex.customersById, canReadCustomers]);
 
   const factoryOptions = React.useMemo(() => {
     if (!canReadSuppliers) return [{ value: 'all', label: '全部工厂' }];
@@ -761,7 +764,7 @@ export function ShippingPlansPanel({
       render: plan => (
         <div className="mist-col" style={{ gap: 2 }}>
           <Mono>{plan.code}</Mono>
-          <small className="mist-muted">{plan.customer}</small>
+          <small className="mist-muted">{displayCustomer(plan.customer)}</small>
         </div>
       ),
     },
@@ -924,7 +927,7 @@ export function ShippingPlansPanel({
       width: 'minmax(160px,1.4fr)',
       render: row => (
         <div className="mist-col" style={{ gap: 2 }}>
-          <span>{row.customer}</span>
+          <span>{displayCustomer(row.customer)}</span>
           <small className="mist-muted">
             {row.poNumber ? `${row.poNumber} · ` : ''}
             {onOpenOrder ? (
@@ -1245,6 +1248,7 @@ function ShippingPlanEditorDialog({
   const { workspace, run, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace();
   const dialogSession = useOptionalMistSession();
   const canReadSuppliers = !dialogSession || typeof dialogSession.hasPermission !== 'function' || dialogSession.hasPermission('suppliers:read');
+  const canReadCustomers = !dialogSession || typeof dialogSession.hasPermission !== 'function' || dialogSession.hasPermission('relations:read');
   const meId = dialogSession?.user?.id || '';
   const access = workspace?.access;
   const hasPending = Boolean(pending || pendingCreate);
@@ -1379,7 +1383,7 @@ function ShippingPlanEditorDialog({
             domestic: isDomesticOrder(order),
             remaining: stats.remaining,
             unit: line.unit || '',
-            label: [order.customer, po || order.code, `${line.style} · ${line.name}`, canReadSuppliers && branch.factory && branch.factory !== '已隐藏' ? branch.factory : '', suffix].filter(Boolean).join(' · '),
+            label: [canReadCustomers ? order.customer : uiText('已隐藏'), po || order.code, `${line.style} · ${line.name}`, canReadSuppliers && branch.factory && branch.factory !== '已隐藏' ? branch.factory : '', suffix].filter(Boolean).join(' · '),
           });
         }
       } else {
@@ -1391,7 +1395,7 @@ function ShippingPlanEditorDialog({
           domestic: isDomesticOrder(order),
           remaining: stats.remaining,
           unit: line.unit || '',
-          label: [order.customer, po || order.code, `${line.style} · ${line.name}`, suffix].filter(Boolean).join(' · '),
+          label: [canReadCustomers ? order.customer : uiText('已隐藏'), po || order.code, `${line.style} · ${line.name}`, suffix].filter(Boolean).join(' · '),
         });
       }
     }
@@ -1446,7 +1450,7 @@ function ShippingPlanEditorDialog({
       ...baseOptionData.baseOptions,
       {
         value: currentValue,
-        label: [order.customer, po || order.code, `${line.style} · ${line.name}`, branch?.factory || '', ui`可排 ${stats.remaining} ${uiUnit(line.unit)}`].filter(Boolean).join(' · '),
+        label: [canReadCustomers ? order.customer : uiText('已隐藏'), po || order.code, `${line.style} · ${line.name}`, canReadSuppliers && branch?.factory && branch.factory !== '已隐藏' ? branch.factory : '', ui`可排 ${stats.remaining} ${uiUnit(line.unit)}`].filter(Boolean).join(' · '),
         preserveLabel: true,
       },
     ];

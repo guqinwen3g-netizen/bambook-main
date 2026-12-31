@@ -783,7 +783,7 @@ export function EmailsPage() {
   }, [manageableCustomerIds, state?.crm?.opportunities, state?.orders, state?.market?.quotations]);
   const detail = selected && state
     ? selected.kind === 'draft'
-      ? <DraftDetail draft={selected.draft} state={state} can={can} locked={locked} onEdit={() => editDraft(selected.draft)} onDelete={() => void deleteDraft(selected.id)} onSend={() => sendDraft(selected.draft)} />
+      ? <DraftDetail draft={selected.draft} state={state} can={can} locked={locked} canReadLinkKind={canReadLinkKind} onEdit={() => editDraft(selected.draft)} onDelete={() => void deleteDraft(selected.id)} onSend={() => sendDraft(selected.draft)} />
       : selected.kind === 'send'
         ? <SendDetail send={selected.send} state={state} can={can} me={me} locked={locked} onRetry={row => void retrySend(row)} onVerify={row => void verifySend(row)} onConfirmResend={setConfirmResend} />
         : <MessageDetail message={selected.message} state={state} can={can} locked={locked} canOpenView={canOpenView} canReadLinkKind={canReadLinkKind} allowedCustomerIds={allowedCustomerIds} getLastExecFailure={getLastExecFailure} exec={exec} onOpen={(view, id) => { if (canOpenView(view)) go(view, id); }} onRespond={mode => respond(selected.message, mode)} onFollowUp={() => { followUpRevisionRef.current = currentRevision; setFailure(''); setFollowUp(selected.message); }} onDownload={id => void downloadAttachment(id)} />
@@ -999,7 +999,7 @@ function MessageDetail({ message: m, state, can, locked, canOpenView, canReadLin
         <Button key={`${s.kind}:${s.id}`} size="sm" variant="quiet" icon={Link2} data-ai-sensitive="true" disabled={locked} onClick={() => void link({ kind: s.kind, id: s.id }, ui`已关联${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`)}>{ui`关联 ${uiText(EMAIL_LINK_LABEL[s.kind])} ${s.code}`}</Button>
       ))}</div>}
       {m.links.length ? <div className="mist-col" style={{ gap: 6 }}>{m.links.map(row => {
-        const t = emailLinkTarget(state, row), submitted = m.submissions.some(s => linkKey(s.link) === linkKey(row));
+        const t = emailLinkTarget(state, row, { canReadCustomers, canReadSuppliers }), submitted = m.submissions.some(s => linkKey(s.link) === linkKey(row));
         const canOpenLink = Boolean(t && (!canReadLinkKind || canReadLinkKind(row.kind)) && canOpenView(t.view));
         return <div key={linkKey(row)} className="mist-row mist-mail-link">
           <Pill>{uiText(EMAIL_LINK_LABEL[row.kind])}</Pill>{t ? (canOpenLink ? <TextLink onClick={() => onOpen(t.view, t.id)}><span>{t.label}</span></TextLink> : <span>{t.label}</span>) : <span className="mist-muted">{uiText("对象已不可用")}</span>}<span className="mist-spacer" />
@@ -1024,8 +1024,10 @@ function Addresses({ rows }: { rows: Array<{ name: string; address: string }> })
   return <span className="mist-col" style={{ gap: 2 }}>{rows.map(row => <span key={row.address} className="mist-mail-addr">{row.name && <span>{row.name}</span>}<small className="mist-muted">{row.address}</small></span>)}</span>;
 }
 
-function DraftDetail({ draft: d, state, can, locked, onEdit, onDelete, onSend }: { draft: EmailDraft; state: MistState; can: boolean; locked: boolean; onEdit: () => void; onDelete: () => void; onSend: () => void }) {
+function DraftDetail({ draft: d, state, can, locked, canReadLinkKind, onEdit, onDelete, onSend }: { draft: EmailDraft; state: MistState; can: boolean; locked: boolean; canReadLinkKind?: (kind: EmailLinkKind) => boolean; onEdit: () => void; onDelete: () => void; onSend: () => void }) {
   const account = state.email.accounts.find(a => a.id === d.accountId), noWrite = can ? false : '需要邮件编辑权限', blocked = sendBlocked(account);
+  const canReadCustomers = !canReadLinkKind || canReadLinkKind('customer');
+  const canReadSuppliers = !canReadLinkKind || canReadLinkKind('supplier');
   return <DetailBody data-email-draft={d.id} heading={<div><span className="mist-mono mist-muted">{uiText("草稿 · ")}{account?.displayName || uiText('邮箱不可用')}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{d.subject || uiText('（无主题）')}</div></div>}>
     {can && <ActionBar busy={locked} actions={[
       { label: '继续编辑', icon: PenLine, onClick: onEdit, reason: noWrite },
@@ -1035,7 +1037,7 @@ function DraftDetail({ draft: d, state, can, locked, onEdit, onDelete, onSend }:
     <Facts items={[{ label: '发件身份', value: d.from }, { label: '收件人', value: d.to || uiText('未填写') }, ...(d.cc ? [{ label: '抄送', value: d.cc }] : []), ...(d.bcc ? [{ label: '密送', value: d.bcc }] : []), { label: '模板', value: d.template || uiText('未使用') }, { label: '最后保存', value: `${d.updatedBy} · ${when(d.updatedAt)}` }]} />
     <div className="mist-mail-body">{d.body || uiText('正文为空')}</div>
     {(d.links.length > 0 || d.fileIds.length > 0) && <DetailBlock title={uiText("关联与附件")}>
-      {d.links.map(row => <span key={linkKey(row)} className="mist-sub">{uiText(EMAIL_LINK_LABEL[row.kind])} · {emailLinkTarget(state, row)?.label || uiText('对象已不可用')}</span>)}
+      {d.links.map(row => <span key={linkKey(row)} className="mist-sub">{uiText(EMAIL_LINK_LABEL[row.kind])} · {emailLinkTarget(state, row, { canReadCustomers, canReadSuppliers })?.label || uiText('对象已不可用')}</span>)}
       {d.fileIds.map(id => { const f = state.files.find(file => file.id === id); return f ? <FileName key={id} file={f} files={d.fileIds.map(x => state.files.find(file => file.id === x))} /> : <span key={id} className="mist-sub mist-row" style={{ gap: 4 }}><Paperclip size={12} />{uiText("文件不可用")}</span>; })}
     </DetailBlock>}
   </DetailBody>;
@@ -1268,7 +1270,7 @@ function ComposePane({ state, initial, can = true, locked, hasPending = false, s
     </div>}
     {v.links.length > 0 && <div className="mist-col" style={{ gap: 6, marginTop: 16 }}>
       <span className="mist-eyebrow">{uiText("关联业务（随原邮件）")}</span>
-      {v.links.map(row => <span key={linkKey(row)} className="mist-sub">{uiText(EMAIL_LINK_LABEL[row.kind])} · {emailLinkTarget(state, row)?.label || uiText('对象已不可用')}</span>)}
+      {v.links.map(row => <span key={linkKey(row)} className="mist-sub">{uiText(EMAIL_LINK_LABEL[row.kind])} · {emailLinkTarget(state, row, { canReadCustomers: canReadCustContacts, canReadSuppliers: canReadSupContacts })?.label || uiText('对象已不可用')}</span>)}
     </div>}
     </div>
     <footer className="mist-mail-composer-foot">

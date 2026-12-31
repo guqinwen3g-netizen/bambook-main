@@ -796,21 +796,22 @@ export function ProductionPage() {
     </Drawer>
     <ModuleEditorDialog spec={operation} onClose={()=>setOperation(null)}/>
     <ModuleEditorDialog spec={quickDialog} onClose={()=>setQuickDialog(null)}/>
-    {acceptSpec&&<AcceptCompletionDialog key={JSON.stringify([curSessionKey,curUserId,curWorkspaceId,acceptSpec.productionId])} productionId={acceptSpec.productionId} expectedRevision={acceptSpec.expectedRevision} onBusyChange={setAcceptBusy} onSubmit={(payload,expectedRevision)=>runDrawerOperation({type:'fulfillment.production.acceptCompletion',payload},expectedRevision,{productionId:payload.productionId})} onClose={()=>{setAcceptBusy(false);setAcceptSpec(null);}}/>}
+    {acceptSpec&&<AcceptCompletionDialog key={JSON.stringify([curSessionKey,curUserId,curWorkspaceId,acceptSpec.productionId])} productionId={acceptSpec.productionId} expectedRevision={acceptSpec.expectedRevision} canRelease={canRelease} onBusyChange={setAcceptBusy} onSubmit={(payload,expectedRevision)=>runDrawerOperation({type:'fulfillment.production.acceptCompletion',payload},expectedRevision,{productionId:payload.productionId})} onClose={()=>{setAcceptBusy(false);setAcceptSpec(null);}}/>}
     {qcReviewTask&&<ProductionQcReviewDialog key={JSON.stringify([curSessionKey,curUserId,curWorkspaceId,qcReviewTask.id])} task={qcReviewTask} state={state} workspaceId={workspace?.id} revision={workspace?.revision} canBusiness={canRelease} onClose={()=>setQcReviewTaskId(null)} onOpenWorkbench={canQc?()=>unsaved.guard(()=>go('qc-workbench',qcReviewTask.id,{productionId:selected?.id,orderLineId:selected?.lineId,section:qcReviewTask.kind})):undefined} />}
     {unsaved.dialog}
   </MistPage>;
 }
 
-function AcceptCompletionDialog({ productionId, expectedRevision, onBusyChange, onSubmit, onClose }: {
+function AcceptCompletionDialog({ productionId, expectedRevision, canRelease: parentCanRelease = true, onBusyChange, onSubmit, onClose }: {
   productionId: string;
   expectedRevision: number | undefined;
+  canRelease?: boolean;
   onBusyChange?: (busy: boolean) => void;
   onSubmit: (payload: { productionId: string; note: string; fileIds?: string[] }, expectedRevision: number | undefined) => Promise<unknown>;
   onClose: () => void;
 }) {
   const session = useMistSession();
-  const canRelease = session.hasPermission('orders:write');
+  const canRelease = parentCanRelease && session.hasPermission('orders:write');
   const { workspace, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace(), toast = useToast();
   const scopeKey = JSON.stringify([session?.sessionKey ?? '', session?.user?.id ?? '', workspace?.id ?? '', productionId]);
   const [note, setNote] = React.useState('');

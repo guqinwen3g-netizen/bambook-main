@@ -94,9 +94,14 @@ export async function assertFabricBatchEvidence(db: any, batch: any, requireAsse
 
 export async function assertFabricCurrentWrite(tx: any, caseId: string, actorId: string, trustedActor?: TokenPayload) {
   if (!trustedActor?.userId || trustedActor.userId !== actorId) return rejected('FORBIDDEN', '请使用当前登录身份处理样品');
+  const rawCtxCompanyId = currentCompanyId();
+  const rawActorCompanyId = trustedActor.companyId;
+  if ((typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim()) || (typeof rawActorCompanyId === 'string' && !rawActorCompanyId.trim())) {
+    return rejected('FORBIDDEN', '无效公司上下文不能处理开发样品');
+  }
   const normOpt = (v: unknown): string | null | undefined => v === undefined ? undefined : (typeof v === 'string' && v.trim() ? v.trim() : null);
-  const ctxCompanyId = normOpt(currentCompanyId());
-  const actorCompanyId = normOpt(trustedActor.companyId);
+  const ctxCompanyId = normOpt(rawCtxCompanyId);
+  const actorCompanyId = normOpt(rawActorCompanyId);
   if (ctxCompanyId !== undefined && actorCompanyId !== undefined && ctxCompanyId !== actorCompanyId) {
     return rejected('FORBIDDEN', '跨公司会话不能处理开发样品');
   }

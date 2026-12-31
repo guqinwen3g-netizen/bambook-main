@@ -19,6 +19,7 @@ import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './modu
 import { useRouteScope } from './modules/useRouteDraft';
 import type { MistCommand } from '../../../../server/src/shared/mistWorkspace';
 import { isRevisionConflictError, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './modules/useRevisionLock';
+import { isDevWritableInScope } from './DevListPage';
 
 
 export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
@@ -80,7 +81,8 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const supplierBlockReason = (row: MarketSupplier) =>
     productionSupplierUnavailableReason(row, today) || (w.state ? relationHoldReason(w.state, { supplierId: row.id }) : '');
   const suppliers = allSuppliers.filter(row => !supplierBlockReason(row));
-  const tasks = dev.trimTasks ?? [], canWrite = session?.hasPermission('products:write') && !trimTaskChangeBlocker(dev);
+  const devWritable = isDevWritableInScope(dev, w.state, w.workspace?.access, session?.user?.id || '');
+  const tasks = dev.trimTasks ?? [], canWrite = session?.hasPermission('products:write') && devWritable && !trimTaskChangeBlocker(dev);
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canEditRequest = canWrite && session?.hasPermission('suppliers:read');
   const canOpenProducts = !session?.canAccessView || session.canAccessView(View.Products);

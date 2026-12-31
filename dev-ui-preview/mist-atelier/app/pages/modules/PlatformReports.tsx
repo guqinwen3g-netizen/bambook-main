@@ -315,8 +315,8 @@ export const PROGRESS_STATUS = { overdue: { label: '已逾期', tone: 'bad' }, s
 
 type ReportTab = 'sales' | 'margin' | 'actual' | 'aging' | 'orders' | 'cash';
 const PAGE_SIZE = 20;
-const SALES_SORT_COLS: Pick<Column<CustomerSalesRow>, 'key' | 'sortValue'>[] = [
-  { key: 'customer', sortValue: r => r.customer },
+const buildSalesSortCols = (canReadCustomers: boolean): Pick<Column<CustomerSalesRow>, 'key' | 'sortValue'>[] => [
+  { key: 'customer', sortValue: r => (canReadCustomers ? r.customer : '') },
   { key: 'orders', sortValue: r => r.orders },
   { key: 'amount', sortValue: r => r.amount },
   { key: 'invoiced', sortValue: r => r.invoiced },
@@ -343,8 +343,8 @@ const buildCnySortCols = (rebateShown: boolean): Pick<Column<OrderMarginCnyRow>,
 const CASH_SORT_COLS: Pick<Column<FinanceMonthRow>, 'key' | 'sortValue'>[] = [
   { key: 'm', sortValue: r => r.month },
 ];
-const AGING_SORT_COLS: Pick<Column<AgingRow>, 'key' | 'sortValue'>[] = [
-  { key: 'customer', sortValue: r => r.customer },
+const buildAgingSortCols = (canReadCustomers: boolean): Pick<Column<AgingRow>, 'key' | 'sortValue'>[] => [
+  { key: 'customer', sortValue: r => (canReadCustomers ? r.customer : '') },
   ...AGING_BUCKETS.map(b => ({ key: b.key, sortValue: (r: AgingRow) => r[b.key] })),
   { key: 'total', sortValue: r => r.total },
 ];
@@ -362,6 +362,8 @@ export function PlatformReportsPage() {
   const canSeeProfit = canSeeMargin && session.hasPermission('sensitive:profit');
   const canOpenView = (v: View) => session.canAccessView ? session.canAccessView(v) : true;
   const canOpenCrm = canOpenView(View.CRM), canOpenOrders = canOpenView(View.Orders);
+  const canReadCustomers = session.hasPermission('relations:read');
+  const displayCustomer = (name?: string) => canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : '');
   const tab: ReportTab = route.section === 'aging' || route.section === 'orders' || (route.section === 'cash' && canSeeMargin) || (route.section === 'actual' && canSeeMargin) || (route.section === 'margin' && canSeeProfit) ? route.section : 'sales';
   const asOf = platformBusinessDate(businessNow());
   const scope = `${session.sessionKey}:${workspace.workspace?.id || ''}`;
@@ -535,7 +537,7 @@ export function PlatformReportsPage() {
     locale === 'en-US' ? <span title={uiText(zhLabel)}>{enShort}</span> : zhLabel
   );
   const salesColumns: Column<CustomerSalesRow>[] = [
-    { key: 'customer', header: '客户', width: 'minmax(150px,1.8fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{r.customerId && canOpenCrm ? <TextLink preserveLabel style={{ textAlign: 'left' }} onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</TextLink> : r.customer}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.customer },
+    { key: 'customer', header: '客户', width: 'minmax(150px,1.8fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{r.customerId && canOpenCrm && canReadCustomers ? <TextLink preserveLabel style={{ textAlign: 'left' }} onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</TextLink> : displayCustomer(r.customer)}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => displayCustomer(r.customer) },
     { key: 'orders', header: compactHeader('订单数', 'Orders'), width: '68px', align: 'right', render: r => r.orders, sortValue: r => r.orders },
     { key: 'amount', header: '订单金额', width: 'minmax(108px,1fr)', align: 'right', render: r => money(r.amount), sortValue: r => r.amount },
     { key: 'invoiced', header: '已开票', width: 'minmax(104px,1fr)', align: 'right', render: r => money(r.invoiced), sortValue: r => r.invoiced },
@@ -544,7 +546,7 @@ export function PlatformReportsPage() {
     { key: 'open', header: compactHeader('未收', 'Open'), width: 'minmax(104px,1fr)', align: 'right', render: r => money(r.open), sortValue: r => r.open },
   ];
   const marginColumns: Column<OrderMarginRow>[] = [
-    { key: 'code', header: '订单', width: 'minmax(140px,1.3fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{canOpenOrders ? <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('orders/detail', r.id)}>{r.code}</TextLink> : <span>{r.code}</span>}<small className="mist-muted">{r.customer}</small></div>, sortValue: r => r.code },
+    { key: 'code', header: '订单', width: 'minmax(140px,1.3fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{canOpenOrders ? <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('orders/detail', r.id)}>{r.code}</TextLink> : <span>{r.code}</span>}<small className="mist-muted">{displayCustomer(r.customer)}</small></div>, sortValue: r => r.code },
     { key: 'revenue', header: '销售收入', width: 'minmax(112px,1fr)', align: 'right', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(r.revenue)}</span><small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.revenue },
     { key: 'cost', header: '采购成本', width: 'minmax(106px,1fr)', align: 'right', render: r => r.status === 'masked' ? <span className="mist-note">{uiText('已隐藏')}</span> : r.purchases && r.status !== 'dataerror' ? money(r.cost) : <span className="mist-note">—</span>, sortValue: r => r.status === 'masked' ? -Infinity : r.cost },
     { key: 'margin', header: '毛利', width: 'minmax(106px,1fr)', align: 'right', render: r => r.status === 'masked' ? <span className="mist-note">{uiText('已隐藏')}</span> : r.margin === null ? <span className="mist-note">—</span> : <b className={r.margin < 0 ? 'mist-tone-bad' : undefined}>{money(r.margin)}</b>, sortValue: r => r.margin ?? -Infinity },
@@ -553,7 +555,7 @@ export function PlatformReportsPage() {
     { key: 'status', header: '说明', width: 'minmax(146px,1.3fr)', render: r => <><Pill tone={MARGIN_STATUS[r.status].tone}>{uiText(MARGIN_STATUS[r.status].label)}</Pill>{r.domestic && <div className="mist-note">{uiText("含税估算")}</div>}{r.foreign && <div className="mist-note">{uiText("另有 ")}{r.foreign}</div>}{r.pending > 0 && <div className="mist-note">{r.pending}{uiText(" 张采购未批准，未计入")}</div>}</> },
   ];
   const cnyColumns: Column<OrderMarginCnyRow>[] = [
-    { key: 'code', header: '订单', width: 'minmax(126px,1.2fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{canOpenOrders ? <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('orders/detail', r.id)}>{r.code}</TextLink> : <span>{r.code}</span>}<small className="mist-muted">{r.customer}</small></div>, sortValue: r => r.code },
+    { key: 'code', header: '订单', width: 'minmax(126px,1.2fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{canOpenOrders ? <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('orders/detail', r.id)}>{r.code}</TextLink> : <span>{r.code}</span>}<small className="mist-muted">{displayCustomer(r.customer)}</small></div>, sortValue: r => r.code },
     { key: 'revenue', header: '收入', width: 'minmax(142px,1.3fr)', align: 'right', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{uiText(r.revenueCny === null ? '—' : money(r.revenueCny))}</span><small className="mist-muted">{r.currency} {money(r.revenue)}</small><small className={r.fx ? (r.estimated ? 'mist-tone-warn' : 'mist-muted') : 'mist-tone-bad'}>{r.fx ? <>{uiText(r.fx.label)}{r.estimated ? ` · ${uiText('暂估')}` : ''}</> : <>{uiText('缺 ')}{r.currency}{uiText(' 汇率')}</>}</small></div>, sortValue: r => r.revenueCny ?? -Infinity },
     { key: 'cost', header: compactHeader('采购成本', 'Pur. cost'), width: 'minmax(96px,0.95fr)', align: 'right', render: r => r.status === 'masked' ? <span className="mist-note">{uiText('已隐藏')}</span> : r.costCny === null || !r.purchases ? <span className="mist-note">—</span> : money(r.costCny), sortValue: r => r.status === 'masked' ? -Infinity : (r.costCny ?? 0) },
     { key: 'ex', header: compactHeader('毛利 · 不含退税', 'GP (ex. rebate)'), width: 'minmax(106px,1fr)', align: 'right', render: r => r.status === 'masked' ? <span className="mist-note">{uiText('已隐藏')}</span> : r.marginEx === null ? <span className="mist-note">—</span> : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><b className={r.marginEx < 0 ? 'mist-tone-bad' : undefined}>{money(r.marginEx)}</b><small className="mist-muted">{percent(r.rateEx)}{r.domestic ? ` · ${uiText('含税估算')}` : ''}</small></div>, sortValue: r => r.marginEx ?? -Infinity },
@@ -562,13 +564,13 @@ export function PlatformReportsPage() {
     { key: 'status', header: '说明', width: 'minmax(108px,1fr)', render: r => <><Pill tone={CNY_STATUS[r.status].tone}>{uiText(CNY_STATUS[r.status].label)}</Pill>{r.domestic && <div className="mist-note">{uiText("含税估算")}</div>}{r.missing.length > 0 && <div className="mist-note">{uiText("缺 ")}{r.missing.map(item => locale === 'en-US' && item.endsWith('（采购）') ? `${item.slice(0, -4)} (${uiText('采购')})` : item).join(locale === 'en-US' ? ', ' : '、')}</div>}{r.pending > 0 && <div className="mist-note">{r.pending}{uiText(" 张采购未批准，未计入")}</div>}</> },
   ];
   const agingColumns: Column<AgingRow>[] = [
-    { key: 'customer', header: '客户', width: 'minmax(136px,1.5fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{r.customerId && canOpenCrm ? <TextLink preserveLabel style={{ textAlign: 'left' }} onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</TextLink> : r.customer}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => r.customer },
+    { key: 'customer', header: '客户', width: 'minmax(136px,1.5fr)', render: r => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}>{r.customerId && canOpenCrm && canReadCustomers ? <TextLink preserveLabel style={{ textAlign: 'left' }} onClick={() => openSource('crm', r.customerId, { customerId: r.customerId })}>{r.customer}</TextLink> : displayCustomer(r.customer)}<small className="mist-muted">{r.currency}</small></div>, sortValue: r => displayCustomer(r.customer) },
     ...AGING_BUCKETS.map(b => ({ key: b.key, header: compactHeader(b.label, AGING_EN_SHORT[b.key]), width: 'minmax(92px,1fr)', align: 'right' as const, render: (r: AgingRow) => r[b.key] ? <span className={b.key === 'over' || b.key === 'd90' ? 'mist-tone-bad' : undefined}>{money(r[b.key])}</span> : <span className="mist-note">—</span>, sortValue: (r: AgingRow) => r[b.key] })),
     { key: 'total', header: compactHeader('未收合计', 'Total'), width: 'minmax(98px,1.05fr)', align: 'right', render: r => <b>{money(r.total)}</b>, sortValue: r => r.total },
   ];
   const progressColumns: Column<OrderProgressRow>[] = [
     { key: 'code', header: '订单', width: 'minmax(140px,1fr)', render: r => canOpenOrders ? <TextLink style={{ textAlign: 'left' }} onClick={() => openSource('orders/detail', r.id)}>{r.code}</TextLink> : <span>{r.code}</span>, sortValue: r => r.code },
-    { key: 'customer', header: '客户', width: 'minmax(140px,1.5fr)', render: r => <span>{r.customer}</span> },
+    { key: 'customer', header: '客户', width: 'minmax(140px,1.5fr)', render: r => <span>{displayCustomer(r.customer)}</span> },
     { key: 'due', header: '交期', width: '110px', render: r => r.due || '—', sortValue: r => r.due },
     { key: 'progress', header: '生产进度', width: '80px', align: 'right', render: r => r.progress + '%', sortValue: r => r.progress },
     { key: 'status', header: '交期状态', width: '120px', render: r => <Pill tone={PROGRESS_STATUS[r.status].tone}>{uiText(PROGRESS_STATUS[r.status].label)}{r.status === 'overdue' ? ` ${ui`${r.lateDays} 天`}` : ''}</Pill> },
@@ -616,11 +618,11 @@ export function PlatformReportsPage() {
   const pageEnd = pageStart + PAGE_SIZE;
   const handleSortChange = (next: DataTableSort | null) => { setSort(next); setPage(1); };
   const paginationFooter = pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined;
-  const sortedSales = React.useMemo(() => sortTableRows(sales, SALES_SORT_COLS, effectiveSort), [sales, effectiveSort]);
+  const sortedSales = React.useMemo(() => sortTableRows(sales, buildSalesSortCols(canReadCustomers), effectiveSort), [sales, canReadCustomers, effectiveSort]);
   const sortedMargin = React.useMemo(() => sortTableRows(margin, MARGIN_SORT_COLS, effectiveSort), [margin, effectiveSort]);
   const sortedCny = React.useMemo(() => sortTableRows(cny, buildCnySortCols(rebateShown), effectiveSort), [cny, rebateShown, effectiveSort]);
   const sortedCash = React.useMemo(() => sortTableRows(cash, CASH_SORT_COLS, effectiveSort), [cash, effectiveSort]);
-  const sortedAging = React.useMemo(() => sortTableRows(aging, AGING_SORT_COLS, effectiveSort), [aging, effectiveSort]);
+  const sortedAging = React.useMemo(() => sortTableRows(aging, buildAgingSortCols(canReadCustomers), effectiveSort), [aging, canReadCustomers, effectiveSort]);
   const sortedProgress = React.useMemo(() => sortTableRows(shownProgress, PROGRESS_SORT_COLS, effectiveSort), [shownProgress, effectiveSort]);
   const pagedSales = tab === 'sales' ? sortedSales.slice(pageStart, pageEnd) : [];
   const pagedMargin = tab === 'margin' && view === 'none' ? sortedMargin.slice(pageStart, pageEnd) : [];
@@ -635,12 +637,12 @@ export function PlatformReportsPage() {
       const localHeaders = headers.map(h => uiText(h));
       return format === 'xlsx' ? downloadModuleXlsx(name.replace(/\.csv$/, '.xlsx'), [{ name: name.replace(/\.csv$/, ''), headers: localHeaders, rows }]) : downloadModuleCsv(name, localHeaders, rows);
     };
-    if (tab === 'sales') out(`${uiText('客户销售额')}.csv`, ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '非现金冲减', '未收'], sortedSales.map(r => [r.customer, r.currency, r.orders, r.amount, r.invoiced, r.received, r.adjusted, r.open]));
-    else if (tab === 'margin' && view !== 'none') out(`${uiText('订单毛利')}-${uiText('人民币')}-${uiText(FX_BASIS_LABEL[view])}.csv`, ['订单', '客户', '币种', '原币收入', '汇率口径', '汇率', '暂估', '收入CNY', '采购成本CNY', '毛利不含退税', '毛利率不含退税%', '退税核准或应退', '退税应退', '退税到账', '毛利含退税', '毛利率含退税%', '说明'], sortedCny.map(r => [r.code, r.customer, r.currency, r.revenue, uiText(FX_BASIS_LABEL[view]), r.fx ? Math.round(r.fx.rate * 1e6) / 1e6 : '', r.estimated ? uiText('是') : '', r.revenueCny ?? '', r.status === 'masked' ? uiText('已隐藏') : (r.costCny ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.marginEx ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.rateEx === null ? '' : Math.round(r.rateEx * 1000) / 10), ...(r.domestic ? [uiText('内销不适用'), '', '', r.status === 'masked' ? uiText('已隐藏') : (r.marginIn ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.rateIn === null ? '' : Math.round(r.rateIn * 1000) / 10)] : rebateShown ? [r.rebate.used ?? r.rebate.approved, r.rebate.expected, r.rebate.received, r.status === 'masked' ? uiText('已隐藏') : (r.marginIn ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.rateIn === null ? '' : Math.round(r.rateIn * 1000) / 10)] : Array(5).fill(uiText(rebateHidden))), uiText(CNY_STATUS[r.status].label) + (r.missing.length ? ' ' + r.missing.map(item => locale === 'en-US' && item.endsWith('（采购）') ? `${item.slice(0, -4)} (${uiText('采购')})` : item).join('/') : '') + (r.domestic ? ' · ' + uiText('含税估算') : '')]));
-    else if (tab === 'margin') out(`${uiText('订单毛利')}.csv`, ['订单', '客户', '币种', '销售收入', '采购成本', '毛利', '毛利率%', '已到票', '说明', '异币种采购', '未批准采购数'], sortedMargin.map(r => [r.code, r.customer, r.currency, r.revenue, r.status === 'masked' ? uiText('已隐藏') : (r.purchases && r.status !== 'dataerror' ? r.cost : ''), r.status === 'masked' ? uiText('已隐藏') : (r.margin ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.rate === null ? '' : Math.round(r.rate * 1000) / 10), r.status === 'masked' ? uiText('已隐藏') : r.billed, uiText(MARGIN_STATUS[r.status].label) + (r.domestic ? ' · ' + uiText('含税估算') : ''), r.foreign, r.pending]));
+    if (tab === 'sales') out(`${uiText('客户销售额')}.csv`, ['客户', '币种', '订单数', '订单金额', '已开票', '已收', '非现金冲减', '未收'], sortedSales.map(r => [displayCustomer(r.customer), r.currency, r.orders, r.amount, r.invoiced, r.received, r.adjusted, r.open]));
+    else if (tab === 'margin' && view !== 'none') out(`${uiText('订单毛利')}-${uiText('人民币')}-${uiText(FX_BASIS_LABEL[view])}.csv`, ['订单', '客户', '币种', '原币收入', '汇率口径', '汇率', '暂估', '收入CNY', '采购成本CNY', '毛利不含退税', '毛利率不含退税%', '退税核准或应退', '退税应退', '退税到账', '毛利含退税', '毛利率含退税%', '说明'], sortedCny.map(r => [r.code, displayCustomer(r.customer), r.currency, r.revenue, uiText(FX_BASIS_LABEL[view]), r.fx ? Math.round(r.fx.rate * 1e6) / 1e6 : '', r.estimated ? uiText('是') : '', r.revenueCny ?? '', r.status === 'masked' ? uiText('已隐藏') : (r.costCny ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.marginEx ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.rateEx === null ? '' : Math.round(r.rateEx * 1000) / 10), ...(r.domestic ? [uiText('内销不适用'), '', '', r.status === 'masked' ? uiText('已隐藏') : (r.marginIn ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.rateIn === null ? '' : Math.round(r.rateIn * 1000) / 10)] : rebateShown ? [r.rebate.used ?? r.rebate.approved, r.rebate.expected, r.rebate.received, r.status === 'masked' ? uiText('已隐藏') : (r.marginIn ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.rateIn === null ? '' : Math.round(r.rateIn * 1000) / 10)] : Array(5).fill(uiText(rebateHidden))), uiText(CNY_STATUS[r.status].label) + (r.missing.length ? ' ' + r.missing.map(item => locale === 'en-US' && item.endsWith('（采购）') ? `${item.slice(0, -4)} (${uiText('采购')})` : item).join('/') : '') + (r.domestic ? ' · ' + uiText('含税估算') : '')]));
+    else if (tab === 'margin') out(`${uiText('订单毛利')}.csv`, ['订单', '客户', '币种', '销售收入', '采购成本', '毛利', '毛利率%', '已到票', '说明', '异币种采购', '未批准采购数'], sortedMargin.map(r => [r.code, displayCustomer(r.customer), r.currency, r.revenue, r.status === 'masked' ? uiText('已隐藏') : (r.purchases && r.status !== 'dataerror' ? r.cost : ''), r.status === 'masked' ? uiText('已隐藏') : (r.margin ?? ''), r.status === 'masked' ? uiText('已隐藏') : (r.rate === null ? '' : Math.round(r.rate * 1000) / 10), r.status === 'masked' ? uiText('已隐藏') : r.billed, uiText(MARGIN_STATUS[r.status].label) + (r.domestic ? ' · ' + uiText('含税估算') : ''), r.foreign, r.pending]));
     else if (tab === 'cash') out(`${uiText('资金月报')}.csv`, ['月份', '币种', '收款', '付款', '净流入', '结汇转入', '结汇转出', '退税到账', '汇兑损益', '费用'], sortedCash.map(r => [r.month, r.currency, r.cashIn, r.cashOut, r.net, r.fxTransferIn ?? 0, r.fxTransferOut ?? 0, rebateShown ? r.rebate : uiText(rebateHidden), r.fx, r.expense]));
-    else if (tab === 'aging') out(`${uiText('应收账龄')}-${asOf}.csv`, ['客户', '币种', ...AGING_BUCKETS.map(b => b.label), '未收合计'], sortedAging.map(r => [r.customer, r.currency, ...AGING_BUCKETS.map(b => r[b.key]), r.total]));
-    else out(`${uiText('订单进度')}-${asOf}.csv`, ['订单', '客户', '交期', '生产进度%', '交期状态', '逾期天数', '当前环节'], sortedProgress.map(r => [r.code, r.customer, r.due, r.progress, uiText(PROGRESS_STATUS[r.status].label), r.lateDays, uiText(r.state)]));
+    else if (tab === 'aging') out(`${uiText('应收账龄')}-${asOf}.csv`, ['客户', '币种', ...AGING_BUCKETS.map(b => b.label), '未收合计'], sortedAging.map(r => [displayCustomer(r.customer), r.currency, ...AGING_BUCKETS.map(b => r[b.key]), r.total]));
+    else out(`${uiText('订单进度')}-${asOf}.csv`, ['订单', '客户', '交期', '生产进度%', '交期状态', '逾期天数', '当前环节'], sortedProgress.map(r => [r.code, displayCustomer(r.customer), r.due, r.progress, uiText(PROGRESS_STATUS[r.status].label), r.lateDays, uiText(r.state)]));
   };
 
   if(!state)return <MistPage width="wide"><PageHeader title={uiText('报表中心')} actions={<Button icon={RefreshCw} disabled={workspace.loading} onClick={()=>void workspace.refresh()}>{uiText('刷新')}</Button>}/>{workspace.error&&<FailureNotice title={'读取失败'} detail={workspace.error}/>}<EmptyState title={uiText(workspace.loading?'正在读取报表':'报表未读取')} compact/></MistPage>;

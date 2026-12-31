@@ -11,8 +11,13 @@ function denied(code = 'DEVELOPMENT_NOT_ACCESSIBLE', status = 404): never {
 const normalizeOptCompanyId = (value: unknown): string | null | undefined =>
   value === undefined ? undefined : (typeof value === 'string' && value.trim() ? value.trim() : null);
 function resolveActorCompanyScope(actor?: Pick<TokenPayload, 'companyId' | 'platformCompany'> | null) {
-  const ctxCompanyId = normalizeOptCompanyId(currentCompanyId());
-  const actorCompanyId = normalizeOptCompanyId(actor?.companyId);
+  const rawCtxCompanyId = currentCompanyId();
+  const rawActorCompanyId = actor?.companyId;
+  if ((typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim()) || (typeof rawActorCompanyId === 'string' && !rawActorCompanyId.trim())) {
+    denied('FORBIDDEN', 403);
+  }
+  const ctxCompanyId = normalizeOptCompanyId(rawCtxCompanyId);
+  const actorCompanyId = normalizeOptCompanyId(rawActorCompanyId);
   if (ctxCompanyId !== undefined && actorCompanyId !== undefined && ctxCompanyId !== actorCompanyId) {
     denied('FORBIDDEN', 403);
   }
@@ -95,8 +100,13 @@ export async function assertDevelopmentFinanceRecipient(
   userId:string,
   options:{fresh?:boolean;companyId?:string|null;platformCompany?:TokenPayload['platformCompany'];permissionCeiling?:string[]}={},
 ) {
-  const ctxCompanyId = normalizeOptCompanyId(currentCompanyId());
-  const optCompanyId = normalizeOptCompanyId(options.companyId);
+  const rawCtxCompanyId = currentCompanyId();
+  const rawOptCompanyId = options.companyId;
+  if ((typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim()) || (typeof rawOptCompanyId === 'string' && !rawOptCompanyId.trim())) {
+    denied('FORBIDDEN', 403);
+  }
+  const ctxCompanyId = normalizeOptCompanyId(rawCtxCompanyId);
+  const optCompanyId = normalizeOptCompanyId(rawOptCompanyId);
   if (ctxCompanyId !== undefined && optCompanyId !== undefined && ctxCompanyId !== optCompanyId) {
     denied('INVALID_FINANCE_RECIPIENT', 400);
   }

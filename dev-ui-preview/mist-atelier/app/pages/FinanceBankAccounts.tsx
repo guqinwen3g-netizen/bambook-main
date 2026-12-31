@@ -33,17 +33,23 @@ const isColdHydrate = (prev: ScopeParts, next: ScopeParts) =>
 function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset?: () => void, getLiveRevision?: () => number | undefined) {
   const scopeKey = scopePartsKey(scope);
   const renderedRevision = validRevision(rawRevision);
+  const latestScopeRef = React.useRef(scopeKey);
+  const latestRenderedRef = React.useRef<number | undefined>(renderedRevision);
+  latestScopeRef.current = scopeKey;
+  latestRenderedRef.current = renderedRevision;
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  renderedRevisionRef.current = renderedRevision;
   const getLiveRevisionRef = React.useRef(getLiveRevision);
   getLiveRevisionRef.current = getLiveRevision;
   const readLiveRevision = () => {
     const g = validRevision(getLiveRevisionRef.current?.());
-    const p = renderedRevisionRef.current;
+    const p = activeScopeRef.current === latestScopeRef.current
+      ? (renderedRevisionRef.current !== undefined && latestRenderedRef.current !== undefined
+        ? Math.max(renderedRevisionRef.current, latestRenderedRef.current)
+        : (latestRenderedRef.current ?? renderedRevisionRef.current))
+      : latestRenderedRef.current;
     return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
   };
   const activeScopeRef = React.useRef(scopeKey);
-  activeScopeRef.current = scopeKey;
   const prevScopePartsRef = React.useRef<ScopeParts>(scope);
   const scopeEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
@@ -69,25 +75,30 @@ function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset
     };
   }, []);
 
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     const prev = prevScopePartsRef.current;
-    if (scopePartsEqual(prev, scope)) return;
+    renderedRevisionRef.current = renderedRevision;
+    if (scopePartsEqual(prev, scope)) {
+      activeScopeRef.current = scopeKey;
+      syncRevision(renderedRevision);
+      return;
+    }
     prevScopePartsRef.current = scope;
+    activeScopeRef.current = scopeKey;
     if (isColdHydrate(prev, scope)) {
-      syncRevision(renderedRevisionRef.current);
+      syncRevision(renderedRevision);
       return;
     }
     scopeEpochRef.current += 1;
     ackRevisionRef.current = undefined;
     consumedRevisionRef.current = undefined;
     onScopeResetRef.current?.();
-  }, [scope.sessionKey, scope.userId, scope.workspaceId]);
-
-  React.useEffect(() => {
-    syncRevision(renderedRevision);
-  }, [renderedRevision]);
+  }, [scope.sessionKey, scope.userId, scope.workspaceId, scopeKey, renderedRevision]);
 
   const captureRevision = (): number | undefined => {
+    if (activeScopeRef.current !== latestScopeRef.current) {
+      return validRevision(getLiveRevisionRef.current?.()) ?? latestRenderedRef.current;
+    }
     const live = readLiveRevision();
     syncRevision(live);
     if (ackRevisionRef.current !== undefined) {
@@ -101,6 +112,7 @@ function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset
 
   const resolveSubmitRevision = (openedRevision: number | undefined): number | undefined => {
     if (openedRevision === undefined) return undefined;
+    if (activeScopeRef.current !== latestScopeRef.current) return openedRevision;
     if (consumedRevisionRef.current !== undefined && openedRevision <= consumedRevisionRef.current) {
       return undefined;
     }
@@ -161,9 +173,17 @@ function useLockedRevision(scope: ScopeParts, rawRevision: unknown, onScopeReset
       return receipt;
     } catch (err) {
       const errObj = err as { status?: unknown; statusCode?: unknown; code?: unknown } | null;
-      if (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT') {
+      if (
+        mountedRef.current &&
+        activeScopeRef.current === boundScope &&
+        scopeEpochRef.current === boundEpoch &&
+        activeScopeRef.current === latestScopeRef.current &&
+        (((errObj?.status === 409 || errObj?.statusCode === 409) && (!errObj?.code || errObj?.code === 'REVISION_CONFLICT')) || errObj?.code === 'REVISION_CONFLICT')
+      ) {
         const g = validRevision(getLiveRevision?.() ?? getLiveRevisionRef.current?.());
-        const p = renderedRevisionRef.current;
+        const p = renderedRevisionRef.current !== undefined && latestRenderedRef.current !== undefined
+          ? Math.max(renderedRevisionRef.current, latestRenderedRef.current)
+          : (latestRenderedRef.current ?? renderedRevisionRef.current);
         const refreshed = g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
         resetConsumedOnConflict(refreshed);
         if (typeof openedRevision === 'object' && openedRevision !== null && refreshed !== undefined) {

@@ -215,7 +215,7 @@ describe('Wave AG1 unsaved-deadlock, permission-edge, float-precision, view-gate
     expect(env.run).toHaveBeenCalledWith(expect.objectContaining({
       type: 'order.internal.receive',
       payload: expect.objectContaining({ id: 'idv-decimal-1', accepted: 0.1, rejected: 0.2 }),
-    }));
+    }), { expectedRevision: 1 });
   });
 
   it('AG1-11: lineShipping & isLineDepartedComplete treat 0.1 + 0.7 departed as exact 0.8 ordered', () => {

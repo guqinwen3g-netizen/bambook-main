@@ -80,7 +80,7 @@ beforeAll(async () => {
 }, 60000);
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
-const user = (id: string, permissions = ['products:read', 'orders:read', 'crm:read']): auth.AuthUser => ({ id, displayName: id, email: `${id}@example.com`, roles: ['sales'], roleIds: ['sales-role'], permissions, permissionCeiling: permissions, departmentIds: ['team-a'], department: 'Team A' });
+const user = (id: string, permissions = ['products:read', 'orders:read', 'crm:read', 'relations:read']): auth.AuthUser => ({ id, displayName: id, email: `${id}@example.com`, roles: ['sales'], roleIds: ['sales-role'], permissions, permissionCeiling: permissions, departmentIds: ['team-a'], department: 'Team A' });
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
 const originalScrollTo = HTMLElement.prototype.scrollTo;
 function deferred<T>() { let resolve!: (value: T) => void, reject!: (reason: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }

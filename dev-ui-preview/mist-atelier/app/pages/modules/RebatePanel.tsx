@@ -48,22 +48,28 @@ type RevisionBox = { current: number | undefined };
 
 function useLockedRevision(scopeKey: string, rawRevision: unknown, getLiveRevision?: () => number | undefined) {
   const renderedRevision = validRevision(rawRevision);
+  const latestScopeRef = React.useRef(scopeKey);
+  const latestRenderedRef = React.useRef<number | undefined>(renderedRevision);
+  latestScopeRef.current = scopeKey;
+  latestRenderedRef.current = renderedRevision;
   const renderedRevisionRef = React.useRef<number | undefined>(renderedRevision);
-  renderedRevisionRef.current = renderedRevision;
   const getLiveRevisionRef = React.useRef(getLiveRevision);
   getLiveRevisionRef.current = getLiveRevision;
-  const readLiveRevision = () => {
-    const g = validRevision(getLiveRevisionRef.current?.());
-    const p = renderedRevisionRef.current;
-    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
-  };
   const activeScopeRef = React.useRef(scopeKey);
-  activeScopeRef.current = scopeKey;
   const prevScopeRef = React.useRef(scopeKey);
   const scopeEpochRef = React.useRef(0);
   const mountedRef = React.useRef(true);
   const ackRevisionRef = React.useRef<number | undefined>(undefined);
   const consumedRevisionRef = React.useRef<number | undefined>(undefined);
+  const readLiveRevision = () => {
+    const g = validRevision(getLiveRevisionRef.current?.());
+    const p = activeScopeRef.current === latestScopeRef.current
+      ? (renderedRevisionRef.current !== undefined && latestRenderedRef.current !== undefined
+        ? Math.max(renderedRevisionRef.current, latestRenderedRef.current)
+        : (latestRenderedRef.current ?? renderedRevisionRef.current))
+      : latestRenderedRef.current;
+    return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
+  };
 
   const syncRevision = (rev: number | undefined) => {
     if (ackRevisionRef.current !== undefined && rev !== undefined && rev >= ackRevisionRef.current) {
@@ -82,19 +88,24 @@ function useLockedRevision(scopeKey: string, rawRevision: unknown, getLiveRevisi
     };
   }, []);
 
-  React.useEffect(() => {
-    if (prevScopeRef.current === scopeKey) return;
-    prevScopeRef.current = scopeKey;
-    scopeEpochRef.current += 1;
-    ackRevisionRef.current = undefined;
-    consumedRevisionRef.current = undefined;
-  }, [scopeKey]);
-
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
+    renderedRevisionRef.current = renderedRevision;
+    if (prevScopeRef.current !== scopeKey) {
+      prevScopeRef.current = scopeKey;
+      activeScopeRef.current = scopeKey;
+      scopeEpochRef.current += 1;
+      ackRevisionRef.current = undefined;
+      consumedRevisionRef.current = undefined;
+      return;
+    }
+    activeScopeRef.current = scopeKey;
     syncRevision(renderedRevision);
-  }, [renderedRevision]);
+  }, [scopeKey, renderedRevision]);
 
   const captureRevision = (): number | undefined => {
+    if (activeScopeRef.current !== latestScopeRef.current) {
+      return validRevision(getLiveRevisionRef.current?.()) ?? latestRenderedRef.current;
+    }
     const live = readLiveRevision();
     syncRevision(live);
     if (ackRevisionRef.current !== undefined) {
@@ -109,6 +120,7 @@ function useLockedRevision(scopeKey: string, rawRevision: unknown, getLiveRevisi
 
   const resolveSubmitRevision = (openedRevision: number | undefined): number | undefined => {
     if (openedRevision === undefined) return undefined;
+    if (activeScopeRef.current !== latestScopeRef.current) return openedRevision;
     if (consumedRevisionRef.current !== undefined && openedRevision <= consumedRevisionRef.current) {
       return undefined;
     }
@@ -160,10 +172,14 @@ function useLockedRevision(scopeKey: string, rawRevision: unknown, getLiveRevisi
       }
       return receipt;
     } catch (err) {
-      if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && isRevisionConflictError(err)) {
+      if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && activeScopeRef.current === latestScopeRef.current && isRevisionConflictError(err)) {
         consumedRevisionRef.current = undefined;
         const refreshed = readLiveRevision();
-        if (box && refreshed !== undefined) box.current = refreshed;
+        if (refreshed !== undefined) {
+          renderedRevisionRef.current = refreshed;
+          syncRevision(refreshed);
+          if (box) box.current = refreshed;
+        }
       }
       throw err;
     }

@@ -91,9 +91,17 @@ async function resolveClaimCompanyScope(
   tx: any,
   explicitCompanyId?: string | null,
 ): Promise<{ mode: 'scoped'; companyId: string } | { mode: 'legacy'; companyId: undefined } | { mode: 'missing_fail_closed'; companyId: null }> {
-  const raw = explicitCompanyId !== undefined ? explicitCompanyId : currentCompanyId();
-  if (raw === null || (typeof raw === 'string' && !raw.trim())) return { mode: 'missing_fail_closed', companyId: null };
-  if (typeof raw === 'string') return { mode: 'scoped', companyId: raw.trim() };
+  const ctxRaw = currentCompanyId();
+  if (typeof ctxRaw === 'string' && !ctxRaw.trim()) return { mode: 'missing_fail_closed', companyId: null };
+  if (typeof explicitCompanyId === 'string' && !explicitCompanyId.trim()) return { mode: 'missing_fail_closed', companyId: null };
+  const ctxNorm = typeof ctxRaw === 'string' ? ctxRaw.trim() : ctxRaw;
+  const expNorm = typeof explicitCompanyId === 'string' ? explicitCompanyId.trim() : explicitCompanyId;
+  if (ctxNorm !== undefined && expNorm !== undefined && ctxNorm !== expNorm) {
+    return { mode: 'missing_fail_closed', companyId: null };
+  }
+  const raw = expNorm !== undefined ? expNorm : ctxNorm;
+  if (raw === null) return { mode: 'missing_fail_closed', companyId: null };
+  if (typeof raw === 'string') return { mode: 'scoped', companyId: raw };
   if (typeof tx.company?.count === 'function' && await tx.company.count() > 0) return { mode: 'missing_fail_closed', companyId: null };
   return { mode: 'legacy', companyId: undefined };
 }
@@ -188,7 +196,8 @@ export async function readClaimApprovedFact(tx: any, disposition: any, claimCase
   if (rows.some((row: any) => row.status === 'pending' || (row.id !== approval.id && new Date(row.createdAt).getTime() >= new Date(approval.createdAt).getTime()))) {
     claimRefusal('存在未决或更新的审批，不能恢复使用历史批准');
   }
-  const decisionActorId = approval.bossFinalBypassBy ?? approval.reviewerId;
+  const rawDecisionActorId = approval.bossFinalBypassBy ?? approval.reviewerId;
+  const decisionActorId = typeof rawDecisionActorId === 'string' && rawDecisionActorId.trim() ? rawDecisionActorId.trim() : '';
   const decidedAt = approval.decidedAt instanceof Date ? approval.decidedAt.toISOString() : null;
   if (!decisionActorId || !decidedAt || approval.requesterId === decisionActorId) claimRefusal('批准缺少有效真实决议主体或属于未授权自批');
   const directAudits = await tx.auditLog.findMany({ where: {
@@ -202,8 +211,9 @@ export async function readClaimApprovedFact(tx: any, disposition: any, claimCase
   const audits = [...directAudits, ...sysAudits];
   const expected = buildClaimApprovalPayload(disposition, claimCase);
   const validAudits = audits.filter((audit: any) => {
+    const unknownClaim = typeof audit.detail?.unknownActorClaim === 'string' ? audit.detail.unknownActorClaim.trim() : '';
     const actorMatches = audit.actorId === decisionActorId
-      || (audit.actorId === SYSTEM_AUDIT_ACTOR && audit.detail?.unknownActorClaim === decisionActorId);
+      || (audit.actorId === SYSTEM_AUDIT_ACTOR && unknownClaim === decisionActorId);
     if (!actorMatches) return false;
     const authority = audit.detail?.decisionActorAuthority;
     const fact = audit.detail?.approvalDecisionFact;

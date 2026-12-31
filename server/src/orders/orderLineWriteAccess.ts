@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { loadUserWithRoles, buildLoadedAuthTokenPayload } from '../auth/tokenHelpers';
 import { currentCompanyId } from '../auth/requestCompanyContext';
+import { CompanyAccessError } from '../auth/companyAccess';
 import { hasScope } from '../auth/permissionService';
 import { buildOrderWriteScopeWhere } from './orderService';
 import { businessError, lookupErrorCode, readBusinessErrorMint, type BusinessErrorMint } from '../shared/errorCodes';
@@ -69,8 +70,16 @@ export async function currentOrderLineWriteActor(tx: any, prior: TokenPayload | 
     if (!user || user.status !== 'active' || user.deletedAt != null) {
       throw new OrderLineWriteError('ACCOUNT_DISABLED', '账号已失效，请重新登录。');
     }
-    const contextCompanyId = normalizeOptCompanyId(currentCompanyId());
-    const priorCompanyId = normalizeOptCompanyId(prior!.companyId);
+    const rawContextCompanyId = currentCompanyId();
+    const rawPriorCompanyId = prior!.companyId;
+    if (typeof rawContextCompanyId === 'string' && !rawContextCompanyId.trim()) {
+      throw new OrderLineWriteError('FORBIDDEN', '当前公司上下文标识无效。');
+    }
+    if (typeof rawPriorCompanyId === 'string' && !rawPriorCompanyId.trim()) {
+      throw new OrderLineWriteError('FORBIDDEN', '当前会话缺少有效公司标识。');
+    }
+    const contextCompanyId = normalizeOptCompanyId(rawContextCompanyId);
+    const priorCompanyId = normalizeOptCompanyId(rawPriorCompanyId);
     if (contextCompanyId !== undefined && priorCompanyId !== undefined && contextCompanyId !== priorCompanyId) {
       throw new OrderLineWriteError('FORBIDDEN', '当前会话与订单操作公司上下文不一致。');
     }
@@ -84,6 +93,9 @@ export async function currentOrderLineWriteActor(tx: any, prior: TokenPayload | 
     if (prior!.permissionCeiling !== undefined) current.permissionCeiling = [...prior!.permissionCeiling];
   } catch (error) {
     if (error instanceof OrderLineWriteError) throw error;
+    if (error instanceof CompanyAccessError) {
+      throw new OrderLineWriteError('FORBIDDEN', error.message || '当前账号无权访问目标公司。');
+    }
     throw new OrderLineWriteError('AUTHORIZATION_UNAVAILABLE', '暂时无法核验写入权限，请稍后重试。');
   }
   const scope = action === 'delete' ? 'orders:delete' : 'orders:write';

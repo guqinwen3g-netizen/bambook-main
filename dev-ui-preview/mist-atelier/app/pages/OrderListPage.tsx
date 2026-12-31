@@ -248,6 +248,8 @@ export function OrderListPage() {
     { key: 'amt', sortValue: order => order.amount },
     { key: 'due', sortValue: order => dueText(order).slice(0, 10) },
   ], [dueText]);
+  const canReadCustomers = session.hasPermission('relations:read');
+  const displayCustomer = (name?: string) => canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : '');
   const rows = React.useMemo(() => {
     const needle = q.toLowerCase();
     return family.filter(order => {
@@ -256,9 +258,9 @@ export function OrderListPage() {
       if (!needle) return true;
       const po = (order as MistOrder & { governance?: OrderGovernanceFields }).governance?.contract?.poNumber || '';
       const notes = orderIndex.lineNotesByOrderId.get(order.id) || '';
-      return `${order.code} ${order.customer} ${order.season} ${po} ${notes}`.toLowerCase().includes(needle);
+      return `${order.code} ${canReadCustomers ? order.customer : ''} ${order.season} ${po} ${notes}`.toLowerCase().includes(needle);
     });
-  }, [family, approvalFilter, status, q, orderIndex.lineNotesByOrderId]);
+  }, [family, approvalFilter, status, q, orderIndex.lineNotesByOrderId, canReadCustomers]);
   const filtersActive=!!q||status!=='all'||approvalFilter!=='all';
   const clearFilters=()=>{setFilterDraft(DEFAULT_ORDER_LIST_FILTERS);writeOrderListFilters(filterScopeKey,DEFAULT_ORDER_LIST_FILTERS);};
   const pageFilterKey = `${filterScopeKey}\0${tab}\0${q}\0${status}\0${customerId || ''}\0${approvalFilter}`;
@@ -288,7 +290,7 @@ export function OrderListPage() {
   const sortedRows = React.useMemo(() => sortTableRows(rows, orderSortCols, sort), [rows, orderSortCols, sort]);
   // 8-column min grid width: 176+82+118+148+96+48+120+16 = 804px + gap(7*14=98px) + padding(36px) = 938px <= 940px
   const cols: Column<MistOrder>[] = [
-    { key: 'id', header: '订单', width: 'minmax(176px,2fr)', sortValue: orderSortCols[0].sortValue, render: order => <ObjectCell thumb={<OrderProductThumb orderId={order.id} category={order.type}/>} name={<Mono>{order.code}</Mono>} meta={<>{`${order.customer} · ${order.season}`}{teamsOf('order', order.id).length ? <span className="mist-team-origin">{` · ${teamsOf('order', order.id).join(locale === 'en-US' ? ', ' : '、')}`}</span> : null}</>} /> },
+    { key: 'id', header: '订单', width: 'minmax(176px,2fr)', sortValue: orderSortCols[0].sortValue, render: order => <ObjectCell thumb={<OrderProductThumb orderId={order.id} category={order.type}/>} name={<Mono>{order.code}</Mono>} meta={<>{`${displayCustomer(order.customer)} · ${order.season}`}{teamsOf('order', order.id).length ? <span className="mist-team-origin">{` · ${teamsOf('order', order.id).join(locale === 'en-US' ? ', ' : '、')}`}</span> : null}</>} /> },
     { key: 'qty', header: '数量', width: '82px', align: 'right', hideOnMobile: true, sortValue: orderSortCols[1].sortValue, render: order => { const hasQty = !!orderIndex.unitTotalsByOrderId.get(order.id)?.length; const label = quantityLabel(order); return <>{hasQty ? <span className="mist-num" style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis' }} title={label}>{label}</span> : <span className="mist-muted">{label}</span>}<span className="mist-cell-sub">{order.lines} {countUnit(order.lines, '个条目', 'line item', 'line items')}</span></>; } },
     { key: 'amt', header: '金额', width: '118px', align: 'right', sortValue: orderSortCols[2].sortValue, render: order => internalUnpriced(order) ? <span className="mist-muted">{uiText('内部供给')}</span> : <><b className="mist-cell-strong mist-num">{fmt(order.amount, 2)}</b><span className="mist-cell-sub">{order.currency}</span></> },
     { key: 'prog', header: '条目阶段', width: 'minmax(148px,1.5fr)', hideOnMobile: true, render: order => { if (!state) return null;if(orderLocked(order))return <span className="mist-muted">—</span>; const flags = orderLineFlags(state, order), shown = flags.tracks.slice(0, 2); const notes = [flags.business && ui`待业务动作 ${flags.business}`, flags.nok && `QC NOK ${flags.nok}`, flags.toShip && ui`待出运 ${flags.toShip}`, flags.toDeliver && ui`待内部交付 ${flags.toDeliver}`].filter(Boolean) as string[];
@@ -301,8 +303,8 @@ export function OrderListPage() {
   if(!state)return <MistPage><PageHeader eyebrow={uiText('订单履约 · 订单')} title={uiText('订单管理')} actions={<>{canWrite&&<Button icon={Upload} disabled>{uiText('批量导入')}</Button>}<Button icon={Download} disabled>{uiText('导出')}</Button>{canWrite&&<Button variant="primary" icon={Plus} disabled>{uiText('新建订单')}</Button>}</>}/>{error&&<FailureNotice title={uiText('订单资料未读取')} detail={error} retry={()=>void refresh()}/>}<Card><EmptyState title={uiText(loading?'正在读取订单资料':'订单资料未读取')}/></Card></MistPage>;
   if(route.section==='internal-deliveries')return <InternalDeliveryInbox/>;
   return <MistPage>
-    <PageHeader description={customerId ? orderIndex.customerNameById.get(customerId) : undefined} preserveDescription eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
-      actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv(`订单台账-${businessToday()}.csv`, ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], sortedRows.map(order => [order.code, order.customer, order.season, quantityLabel(order), internalUnpriced(order) ? uiText('内部供给') : order.currency, internalUnpriced(order) ? '' : order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
+    <PageHeader description={customerId ? displayCustomer(orderIndex.customerNameById.get(customerId)) : undefined} preserveDescription eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
+      actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv(`订单台账-${businessToday()}.csv`, ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], sortedRows.map(order => [order.code, displayCustomer(order.customer), order.season, quantityLabel(order), internalUnpriced(order) ? uiText('内部供给') : order.currency, internalUnpriced(order) ? '' : order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
     {error && <FailureNotice title={uiText('订单资料未读取')} detail={error} retry={() => void refresh()} />}
     <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} onBusyChange={b => { createBusyRef.current = b; }} />
     {importOpen && <React.Suspense fallback={<div className="mist-row" role="status" aria-live="polite" style={{ padding: '8px 0' }}><span className="mist-muted">{uiText('正在加载批量导入…')}</span></div>}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} onKeepOpenChange={k => { importKeepOpenRef.current = k; }} /></React.Suspense>}

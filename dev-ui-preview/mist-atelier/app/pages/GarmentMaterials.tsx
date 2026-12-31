@@ -14,6 +14,7 @@ import {useNav} from '../nav';
 import {FileName} from '../runtime/files';
 import {ModuleEditorDialog,type ModuleEditorSpec,type ModuleField,type ModuleValues} from './modules/ModuleWorkbench';
 import {useRevisionLock,validRevision,type RevisionLockSnapshot} from './modules/useRevisionLock';
+import {isDevWritableInScope} from './DevListPage';
 
 const options=(labels:Record<string,string>)=>Object.entries(labels).map(([value,label])=>({value,label}));
 const usageFields:ModuleField[]=[
@@ -76,7 +77,8 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
   };
   const products=(w.state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='trimming');
   const confirmedTasks=(dev.trimTasks ?? []).filter(task=>task.confirmed);
-  const allowed=session.hasPermission('products:write')&&session.hasPermission('products:read'),stop=w.state?materialChangeBlocker(w.state,dev,version):'正在读取';
+  const devWritable=isDevWritableInScope(dev,w.state,w.workspace?.access,session.user?.id||'');
+  const allowed=session.hasPermission('products:write')&&session.hasPermission('products:read')&&devWritable,stop=w.state?materialChangeBlocker(w.state,dev,version):'正在读取';
   const canReadSuppliers=session.hasPermission('suppliers:read');
   const canReadCost=session.hasPermission('sensitive:cost');
   const wsBusy=Boolean(w.saving||w.pending||w.pendingCreate);

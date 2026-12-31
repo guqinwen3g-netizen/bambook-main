@@ -172,8 +172,27 @@ export async function assertCurrentMoqApproval(tx: any, approval: any): Promise<
   const { currentCompanyId } = await import('../auth/requestCompanyContext');
   const storedUser = await loadUserWithRoles(tx, approval.requesterId);
   if (!storedUser || storedUser.status !== 'active' || storedUser.deletedAt != null) fail();
-  const ctxCompanyId = currentCompanyId();
-  const scopedCompanyId = ctxCompanyId !== undefined ? ctxCompanyId : ((approval as any)?.companyId !== undefined ? (approval as any).companyId : (document as any)?.companyId);
+  const rawCtxCompanyId = currentCompanyId();
+  const rawApprovalCompanyId = (approval as any)?.companyId;
+  const rawDocCompanyId = (document as any)?.companyId;
+  if (
+    (typeof rawCtxCompanyId === 'string' && !rawCtxCompanyId.trim())
+    || (typeof rawApprovalCompanyId === 'string' && !rawApprovalCompanyId.trim())
+    || (typeof rawDocCompanyId === 'string' && !rawDocCompanyId.trim())
+  ) {
+    throw Object.assign(new Error('当前公司上下文或 MOQ 审批所属公司标识无效'), { code: 'FORBIDDEN', statusCode: 403, status: 403 });
+  }
+  const normCtx = typeof rawCtxCompanyId === 'string' ? rawCtxCompanyId.trim() : rawCtxCompanyId;
+  const normApproval = typeof rawApprovalCompanyId === 'string' ? rawApprovalCompanyId.trim() : rawApprovalCompanyId;
+  const normDoc = typeof rawDocCompanyId === 'string' ? rawDocCompanyId.trim() : rawDocCompanyId;
+  if (
+    (normCtx !== undefined && normApproval !== undefined && normCtx !== normApproval)
+    || (normCtx !== undefined && normDoc !== undefined && normCtx !== normDoc)
+    || (normApproval !== undefined && normDoc !== undefined && normApproval !== normDoc)
+  ) {
+    throw Object.assign(new Error('当前公司上下文与 MOQ 审批所属公司不一致'), { code: 'FORBIDDEN', statusCode: 403, status: 403 });
+  }
+  const scopedCompanyId = normCtx !== undefined ? normCtx : (normApproval !== undefined ? normApproval : normDoc);
   const actor = await buildLoadedAuthTokenPayload(tx, storedUser, scopedCompanyId);
   const configService = createMoqConfigService({ prisma: tx });
   const validation = createMoqValidationService({ prisma: tx, configService, resolutionService: createMoqResolutionService({ prisma: tx, configService }) });
@@ -184,6 +203,6 @@ export async function assertCurrentMoqApproval(tx: any, approval: any): Promise<
     customerRelationId: document.customerRelationId ?? null,
     snapshot: document.moqSnapshot,
     lines,
-  }, { actor });
+  }, { actor, ...(scopedCompanyId !== undefined ? { companyId: scopedCompanyId } : {}) });
   if (check.lines.some(line => line.unresolvedReason) || check.basisHash !== payload.moqBasisHash) fail();
 }

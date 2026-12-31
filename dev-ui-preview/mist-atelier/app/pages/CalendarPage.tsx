@@ -252,13 +252,14 @@ export function CalendarPage() {
     for (const q of state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId && state && !isQuotationWriteOutOfScope(q, state, access, me)) ids.add(q.customerId);
     return ids;
   }, [isRestrictedScope, manageableCustomerIds, collabOpps, state, isDevWritable, access, me]);
+  const canReadCustomers = typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const targets: Array<{value:string;label:string;target:MistTarget}>= [
     ...(state?.devs.filter(dev=>isDevWritable(dev)).map(dev=>({value:`development:${dev.id}`,label:`${dev.code} · ${dev.name}`,target:{view:'development/detail',id:dev.id,versionId:dev.currentVersionId||undefined}}))||[]),
-    ...(state?.orders.filter(order=>isOrderWritableInScope(order,state,access,me)).map(order=>({value:`order:${order.id}`,label:`${order.code} · ${order.customer}`,target:{view:'orders/detail',id:order.id}}))||[]),
-    ...(activeCustomers(state).filter(c=>!allowedCustomerIds||allowedCustomerIds.has(c.id)).map(c=>({value:`customer:${c.id}`,label:ui`客户 · ${c.name}`,target:{view:'crm',id:c.id,customerId:c.id} as MistTarget}))),
+    ...(state?.orders.filter(order=>isOrderWritableInScope(order,state,access,me)).map(order=>({value:`order:${order.id}`,label:canReadCustomers&&order.customer?`${order.code} · ${order.customer}`:order.code,target:{view:'orders/detail',id:order.id}}))||[]),
+    ...(canReadCustomers ? activeCustomers(state).filter(c=>!allowedCustomerIds||allowedCustomerIds.has(c.id)).map(c=>({value:`customer:${c.id}`,label:ui`客户 · ${c.name}`,target:{view:'crm',id:c.id,customerId:c.id} as MistTarget})) : []),
     ...(state?.market.suppliers.map(x=>({value:`supplier:${x.id}`,label:ui`供应商 · ${x.name}`,target:{view:'suppliers',id:x.id} as MistTarget}))||[]),
     ...(state?.market.quotations.filter(q=>!state||!isQuotationWriteOutOfScope(q,state,access,me)).map(q=>({value:`quotation:${q.id}`,label:ui`报价 · ${q.code}`,target:{view:'quotations',id:q.id,detail:'full'} as MistTarget}))||[]),
-    ...(state?.fulfillment.shipments.filter(x=>x.state!=='cancelled'&&(!allowedCustomerIds||(x.customerId&&allowedCustomerIds.has(x.customerId))||(x.lines??[]).some(l=>isOrderWritableInScope(state?.orders.find(o=>o.id===l.orderId),state,access,me)))).map(x=>({value:`shipment:${x.id}`,label:ui`出运 · ${x.code} · ${x.customer}`,target:{view:'shipments',id:x.id} as MistTarget}))||[]),
+    ...(state?.fulfillment.shipments.filter(x=>x.state!=='cancelled'&&(!allowedCustomerIds||(x.customerId&&allowedCustomerIds.has(x.customerId))||(x.lines??[]).some(l=>isOrderWritableInScope(state?.orders.find(o=>o.id===l.orderId),state,access,me)))).map(x=>({value:`shipment:${x.id}`,label:canReadCustomers&&x.customer?ui`出运 · ${x.code} · ${x.customer}`:ui`出运 · ${x.code}`,target:{view:'shipments',id:x.id} as MistTarget}))||[]),
   ].filter(choice => canOpenTarget(choice.target));
   const open = (event?: MistCalendarEvent, trigger?: HTMLElement | null) => {
     if(locked.current||submitLock.current||activeEditing!==undefined||loading||saving||hasPending||!state)return;

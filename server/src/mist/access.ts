@@ -190,6 +190,23 @@ function redactNonPlainObject(value: object): string {
   }
   return '[RedactedObject]';
 }
+export function collectPureSupplierRelationIds(state: { market?: { relations?: ReadonlyArray<{ id: string; customerId?: string | null; supplierId?: string | null; category?: string | null }> } } | null | undefined): Set<string> {
+  return new Set(
+    (state?.market?.relations ?? [])
+      .filter(rel => !rel.customerId && (Boolean(rel.supplierId) || rel.category === 'Supplier'))
+      .map(rel => rel.id),
+  );
+}
+export function isPureSupplierRisk(
+  risk: { source?: { kind?: string; id?: string; label?: string }; signalKey?: string } | null | undefined,
+  pureSupplierRelationIds?: ReadonlySet<string> | null,
+): boolean {
+  if (!risk) return false;
+  return risk.source?.kind === 'supplier'
+    || (risk.source?.kind === 'relation' && (!risk.source.id ? risk.source.label === '已隐藏' : Boolean(pureSupplierRelationIds?.has(risk.source.id))))
+    || (typeof risk.signalKey === 'string' && /^(?:cert-expired:|supplier-paused:|supplier-blocked:|supplier-)/.test(risk.signalKey));
+}
+
 export const MAX_PROPOSAL_UNWRAP_DEPTH = 8;
 const MAX_MASK_RECURSION_DEPTH = 64;
 const MAX_MASK_NODE_VISITS = 20000;
@@ -3916,32 +3933,80 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         })),
       };
     }
-    if (next.fulfillment?.samples?.some(smp => Boolean((smp as any).materialPlan))) {
+    if (next.drafts?.length) {
+      next.drafts = next.drafts.map(draft => {
+        if (!draft?.values || typeof draft.values !== 'object') return draft;
+        const vals = draft.values as Record<string, any>;
+        const nextValues: Record<string, any> = {
+          ...vals,
+          ...(Array.isArray(vals.factories) ? { factories: [] } : {}),
+          ...(typeof vals.factory === 'string' && vals.factory ? { factory: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+          ...(typeof vals.factoryId === 'string' ? { factoryId: '' } : {}),
+          ...(typeof vals.supplier === 'string' && vals.supplier ? { supplier: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+          ...(typeof vals.supplierId === 'string' ? { supplierId: '' } : {}),
+          ...(Array.isArray(vals.stages)
+            ? {
+                stages: vals.stages.map((st: any) =>
+                  !st || typeof st !== 'object'
+                    ? st
+                    : {
+                        ...st,
+                        ...('factoryId' in st ? { factoryId: '' } : {}),
+                        ...(typeof st.factory === 'string' && st.factory ? { factory: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                        ...('supplierId' in st ? { supplierId: '' } : {}),
+                        ...(typeof st.supplier === 'string' && st.supplier ? { supplier: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                      },
+                ),
+              }
+            : {}),
+        };
+        return { ...draft, values: nextValues as any };
+      });
+    }
+    if (next.fulfillment?.samples?.length) {
+      const cleanSamplePlanNode = (node: any): any => {
+        if (Array.isArray(node)) return node.map(cleanSamplePlanNode);
+        if (!node || typeof node !== 'object') return typeof node === 'string' ? redactSupStr(node) : node;
+        const copy: Record<string, any> = {};
+        for (const [k, v] of Object.entries(node)) {
+          if (k === 'supplierId' || k === 'factoryId') copy[k] = '';
+          else if ((k === 'supplier' || k === 'factory' || k === 'supplierName' || k === 'factoryName') && typeof v === 'string' && v) copy[k] = PROCUREMENT_PRICE_MASKED_TEXT;
+          else copy[k] = cleanSamplePlanNode(v);
+        }
+        return copy;
+      };
       next.fulfillment = {
         ...next.fulfillment,
         samples: next.fulfillment.samples.map(smp => {
-          const rawPlan = (smp as any).materialPlan;
-          if (typeof rawPlan !== 'string' || !rawPlan) return smp;
-          try {
-            const parsed = JSON.parse(rawPlan);
-            if (parsed && typeof parsed === 'object') {
-              const cleanNode = (node: any): any => {
-                if (Array.isArray(node)) return node.map(cleanNode);
-                if (!node || typeof node !== 'object') return typeof node === 'string' ? redactSupStr(node) : node;
-                const copy: Record<string, any> = {};
-                for (const [k, v] of Object.entries(node)) {
-                  if (k === 'supplierId') copy[k] = '';
-                  else if (k === 'supplier' && typeof v === 'string') copy[k] = PROCUREMENT_PRICE_MASKED_TEXT;
-                  else copy[k] = cleanNode(v);
-                }
-                return copy;
-              };
-              return { ...smp, materialPlan: JSON.stringify(cleanNode(parsed)) };
-            }
-          } catch {
-            // fall through to string redaction
+          let out: any = smp;
+          if (out.manualLinks && typeof out.manualLinks === 'object' && 'supplierId' in out.manualLinks) {
+            out = { ...out, manualLinks: { ...out.manualLinks, supplierId: '' } };
           }
-          return { ...smp, materialPlan: redactSupStr(rawPlan)! };
+          if (out.incoming && typeof out.incoming === 'object' && out.incoming.providerKind === 'supplier') {
+            out = {
+              ...out,
+              incoming: {
+                ...out.incoming,
+                ...('providerId' in out.incoming ? { providerId: '' } : {}),
+                providerName: out.incoming.providerName ? PROCUREMENT_PRICE_MASKED_TEXT : '',
+                contact: '',
+              },
+            };
+          }
+          const rawPlan = out.materialPlan;
+          if (Array.isArray(rawPlan) || (rawPlan && typeof rawPlan === 'object')) {
+            out = { ...out, materialPlan: cleanSamplePlanNode(rawPlan) };
+          } else if (typeof rawPlan === 'string' && rawPlan) {
+            let maskedPlan: string;
+            try {
+              const parsed = JSON.parse(rawPlan);
+              maskedPlan = parsed && typeof parsed === 'object' ? JSON.stringify(cleanSamplePlanNode(parsed)) : redactSupStr(rawPlan)!;
+            } catch {
+              maskedPlan = redactSupStr(rawPlan)!;
+            }
+            out = { ...out, materialPlan: maskedPlan };
+          }
+          return out;
         }),
       };
     }
@@ -5080,6 +5145,49 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     next.notifications = next.notifications.map(n => isQuotationCostNotice(n)
       ? { ...n, title: maskQuotationCostText(n.title), ...(n.detail ? { detail: maskQuotationCostText(n.detail) } : {}) }
       : n);
+  }
+  if (!hasScope(actor, 'relations:read')) {
+    const canReadDevCustomer = hasScope(actor, 'products:read');
+    if (!canReadDevCustomer && next.drafts?.length) {
+      next.drafts = next.drafts.map(draft => {
+        if (!draft?.values || typeof draft.values !== 'object') return draft;
+        const vals = draft.values as Record<string, any>;
+        const hasCustomer = typeof vals.customer === 'string' && Boolean(vals.customer);
+        const hasCustomerId = typeof vals.customerId === 'string' && Boolean(vals.customerId);
+        if (!hasCustomer && !hasCustomerId) return draft;
+        return {
+          ...draft,
+          values: {
+            ...vals,
+            ...(hasCustomer ? { customer: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+            ...(hasCustomerId ? { customerId: '' } : {}),
+          } as any,
+        };
+      });
+    }
+    if (next.fulfillment?.samples?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        samples: next.fulfillment.samples.map(smp => {
+          let out: any = smp;
+          if (out.manualLinks && typeof out.manualLinks === 'object' && 'customerId' in out.manualLinks) {
+            out = { ...out, manualLinks: { ...out.manualLinks, customerId: '' } };
+          }
+          if (!canReadDevCustomer && out.incoming && typeof out.incoming === 'object' && out.incoming.providerKind !== 'supplier') {
+            out = {
+              ...out,
+              incoming: {
+                ...out.incoming,
+                ...('providerId' in out.incoming ? { providerId: '' } : {}),
+                providerName: out.incoming.providerName ? PROCUREMENT_PRICE_MASKED_TEXT : '',
+                contact: '',
+              },
+            };
+          }
+          return out;
+        }),
+      };
+    }
   }
   if (!hasScope(actor, 'relations:read') && next.market?.quotations?.some(q => q.costingSnapshots?.some(s => Boolean(s.historyEvidence?.source?.customerNameAtCapture)))) {
     next.market = {

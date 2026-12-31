@@ -245,7 +245,7 @@ function useSections(locale: InterfaceLocale, canTeamDashboard: boolean): NavSec
 /** 侧栏数字、模块页「待我处理」、首页合计共用同一口径（见 runtime/workQueue）。 */
 function useMyWorkOptions(): MistWorkOptions {
   const session = useMistSession(), { workspace } = useMistWorkspace(), reviews = useOptionalMistReviews();
-  return { canRead: view => session.canAccessView(view as View), can: permission => session.hasPermission(permission), me: session.user?.id ?? '', reviews: reviews?.readError ? [] : reviews?.rows, today: platformBusinessDate(businessNow()), now: businessNow().toISOString(), workspaceId: workspace?.id, financialDisposals: workspace?.financialDisposals };
+  return { canRead: view => session.canAccessView(view as View), can: permission => session.hasPermission(permission), canReadSuppliers: session.hasPermission('suppliers:read'), canReadCustomers: session.hasPermission('relations:read'), me: session.user?.id ?? '', reviews: reviews?.readError ? [] : reviews?.rows, today: platformBusinessDate(businessNow()), now: businessNow().toISOString(), workspaceId: workspace?.id, financialDisposals: workspace?.financialDisposals };
 }
 function CountedSidebar({ sections, ...rest }: React.ComponentProps<typeof MistSidebarPresentation>) {
   useInterfaceLanguage();
@@ -2378,7 +2378,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     if (!palette) return [];
     const canView = (view: string) => session.canAccessView(view as View);
     return [
-      ...(state ? workspaceSearchRecords(state, canView, { canCreateDevelopment }).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, preserveLabel: true, preserveHint: true, icon: own(SEARCH_ICONS, r.group), run: () => go(r.view, r.id, r.target) })) : []),
+      ...(state ? workspaceSearchRecords(state, canView, { canCreateDevelopment, canReadCustomers: session.hasPermission('relations:read'), canReadSuppliers: session.hasPermission('suppliers:read') }).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, preserveLabel: true, preserveHint: true, icon: own(SEARCH_ICONS, r.group), run: () => go(r.view, r.id, r.target) })) : []),
       ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : item.id === 'dashboard' ? { keywords: '全景看板 业务全景 团队 团队在手 周报 督办 dashboard team' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
       ...(canTeamDashboard ? [{ id: 'go-dashboard-team', group: '跳转', label: '团队看板', hint: '业务全景', keywords: '团队 团队在手 周报 督办 业务全景 team nudge', icon: Users, run: () => go('dashboard', undefined, { section: 'team' }) }] : []),
       ...(canMes && mesModule ? [{ id: 'go-' + mesModule.id, group: '跳转', label: productName(mesModule), hint: '数据与工具', keywords: '历史加工记录 加工履行记录 委外加工 MES processing history', icon: mesModule.icon, run: () => navigateModule(mesModule.id) }] : []),

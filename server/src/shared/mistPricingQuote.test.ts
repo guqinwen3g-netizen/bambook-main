@@ -34,6 +34,9 @@ describe('pricing on a quotation line', () => {
   it('shows the applied pricing basis in the exact review, preserving each round after repricing', () => {
     const f = fixture();
     const q = f.state.market.quotations.find(quote => quote.status === 'Draft' && quote.currency !== 'CNY' && !quote.approval)!;
+    // 演示种子该草稿客户默认处于往来冻结；本用例仅验证定价试算审批依据，先解除演示冻结。
+    const heldRel = f.state.market.relations.find(r => r.customerId === q.customerId && r.hold);
+    if (heldRel) delete heldRel.hold;
     const [line] = q.lines;
     const family = line.family === 'fabric' ? 'fabric' : 'garment';
     f.run({type:'platform.pricingParams.set', payload:{family, profitMargin:25, commissionRate:1.5,

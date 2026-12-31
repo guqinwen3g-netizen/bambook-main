@@ -12,6 +12,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { isRevisionConflictError } from './modules/useRevisionLock';
+import { isOrderWritableInScope } from './modules/PricingPage';
 
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
 type Governed = MistOrder & { governance?: OrderGovernanceFields };
@@ -72,7 +73,9 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
   const expectedRevisionRef = React.useRef<number | undefined>(undefined);
   const mountedRef = React.useRef(true);
   const prevTargetRef = React.useRef({ workspaceId, sessionScope, orderId: order.id });
-  const hasWritePermission = session?.hasPermission('orders:write') !== false;
+  const orderInScope = isOrderWritableInScope(order, state, workspace?.access, session?.user?.id || '');
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const hasWritePermission = session?.hasPermission('orders:write') !== false && orderInScope;
   const hadWritePermissionRef = React.useRef(hasWritePermission);
   if (hasWritePermission) hadWritePermissionRef.current = true;
   const revokedWriteMidSession = hadWritePermissionRef.current && !hasWritePermission;
@@ -195,7 +198,7 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
             <div className="mist-col">{openLines(state, order).map(row => <div key={row.line.id} className="mist-row mist-module-actions"><span>{row.line.name} · {row.line.style}</span><span className="mist-note">{ui`未出运 ${row.left} ${row.line.unit}`}</span><span className="mist-spacer" /><Button size="sm" disabled={working || busy} onClick={() => { unsaved.release(); expectedRevisionRef.current = undefined; setFailedAfterSubmit(false); setOpen(false); go('orders/detail', order.id, { orderLineId: row.line.id }); }}>{uiText('去结案')}</Button></div>)}</div></>
           : <Banner variant="notice" tone="warn" title={uiText("取消须经订单审批人批准")}>{uiText("审批期间暂停新的采购、生产与出运。")}</Banner>}
       {changePending && <Banner variant="notice" tone="warn" title={uiText("有待审批的变更")}>{uiText("请先处理变更审批，再申请取消。")}</Banner>}
-      {activeMode === 'cancel' && <KeyValue items={[{ label: '订单', value: `${order.code} · ${order.customer}` }, { label: '交期', value: order.due }]} />}
+      {activeMode === 'cancel' && <KeyValue items={[{ label: '订单', value: `${order.code} · ${canReadCustomers ? order.customer : uiText('已隐藏')}` }, { label: '交期', value: order.due }]} />}
       {activeMode === 'cancel' && !blockers.length && <OrderChangeImpactList state={state} order={order} lines={[]} go={go} note={uiText("批准取消后，下列采购、生产、出运各生成一条“订单已取消，请处理”待办；不会自动改动这些记录。")} />}
       <fieldset className="mist-form-lock" disabled={working || busy || !canTerminate}><Field label={uiText(activeMode === 'void' ? '作废原因' : '取消原因')} required full><TextArea aria-label={uiText(activeMode === 'void' ? '作废原因' : '取消原因')} disabled={working || busy || !canTerminate} value={reason} onChange={e => setReason(e.target.value)} /></Field></fieldset>
     </Dialog>

@@ -51,6 +51,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   const workspaceCtx = useOptionalMistWorkspace();
   const sessionCtx = useOptionalMistSession();
   const canReadSuppliers = !sessionCtx || sessionCtx.hasPermission('suppliers:read');
+  const canReadCustomers = !sessionCtx || sessionCtx.hasPermission('relations:read');
   const maskSupplier = (name?: string) => (canReadSuppliers ? (name || '—') : uiText('已隐藏'));
   const workspaceId = workspaceCtx?.workspace?.id ?? '';
   const sessionScope = `${sessionCtx?.sessionKey ?? ''}\0${sessionCtx?.user?.id ?? ''}`;
@@ -145,7 +146,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     ledgerError = err instanceof Error ? err.message : '数量缺失或无效';
   }
   const ledgerCurrency = ledger?.currency ?? fallbackCurrency;
-  const recoveries = co?.recoveries ?? [], suppliers = (state.market?.suppliers ?? []).map(row => ({ value: row.id, label: row.name + (row.status === 'active' ? '' : locale === 'en-US' ? ` (${uiText(row.status === 'paused' ? '已暂停' : '已停用')})` : '（' + (row.status === 'paused' ? '已暂停' : '已停用') + '）'), preserveLabel: true }));
+  const recoveries = co?.recoveries ?? [], suppliers = canReadSuppliers ? (state.market?.suppliers ?? []).map(row => ({ value: row.id, label: row.name + (row.status === 'active' ? '' : locale === 'en-US' ? ` (${uiText(row.status === 'paused' ? '已暂停' : '已停用')})` : '（' + (row.status === 'paused' ? '已暂停' : '已停用') + '）'), preserveLabel: true })) : [];
   const defaultSupplier = claimDefaultSupplierId(state, claim);
   const approved = claim.dispositions.filter(d => ['approved', 'Executed'].includes(d.state) && !d.supersededById).length;
   const customerMoney=claim.dispositions.some(row=>['Allowance','ReturnRefund'].includes(row.kind)&&!row.supersededById);
@@ -161,12 +162,15 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     ...(hasRecovery ? [{ label: '工厂补偿', done: ledger ? !ledger.recoveryOpen : false, note: ledger ? uiText(ledger.recoveryOpen ? '还在等工厂' : '已落实或已批准放弃') : '—' }] : []),
   ];
 
-  const notify = () => openLockedEditor('write', submit => ({
+  const notify = () => {
+    if (!canReadSuppliers) return;
+    openLockedEditor('write', submit => ({
     title: '记录通知',
     fields: [f('supplierId', '相关工厂', 'select', { options: suppliers }), f('factoryChannel', '联系渠道', 'choice', { options: CONTACT_CHANNELS }), f('note', '备注', 'textarea', { required: false })],
     initialValues: { supplierId: notice?.supplierId ?? defaultSupplier, factoryChannel: '', note: '' }, submitLabel: '记录并通知',
-    submit: v => submit({ type: 'platform.claim.notify', payload: { id: claim.id, supplierId: s(v, 'supplierId'), factoryChannel: s(v, 'factoryChannel'), note: s(v, 'note') } }),
+    submit: v => { if (!canReadSuppliers) throw new Error('需要供应商档案查看权限'); return submit({ type: 'platform.claim.notify', payload: { id: claim.id, supplierId: s(v, 'supplierId'), factoryChannel: s(v, 'factoryChannel'), note: s(v, 'note') } }); },
   }));
+  };
   const verify = () => openLockedEditor('qc', submit => ({
     title: '记录质检核实',
     fields: [
@@ -180,12 +184,15 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     submitLabel: '保存核实结论',
     submit: v => submit({ type: 'platform.claim.verify', payload: { id: claim.id, result: s(v, 'result') as ClaimVerifyResult, scope: s(v, 'scope'), affectedQuantity: n(v, 'affectedQuantity'), unit: s(v, 'unit'), goodsLocation: s(v, 'goodsLocation') as ClaimGoodsLocation, mitigation: s(v, 'mitigation'), factoryResponse: s(v, 'factoryResponse'), safety: v.safety === true || v.safety === 'true', fileIds: [] } }),
   }));
-  const openRecovery = () => openLockedEditor('write', submit => ({
+  const openRecovery = () => {
+    if (!canReadSuppliers) return;
+    openLockedEditor('write', submit => ({
     title: '向工厂追偿',
     fields: [f('supplierId', '追偿工厂', 'select', { options: suppliers }), f('currency', '币种', 'choice', { options: CURRENCIES, strict: true }), f('requested', '追偿金额', 'number', { min: 0.01, step: '0.01' }), f('basis', '追偿依据', 'textarea')],
     initialValues: { supplierId: notice?.supplierId ?? defaultSupplier, currency: ledgerCurrency || 'USD', requested: '', basis: check ? '质检核实：' + CLAIM_RESULT_LABEL[check.result] + ' · ' + check.scope : '' }, submitLabel: '提出追偿',
-    submit: v => submit({ type: 'platform.claim.recovery.open', payload: { claimId: claim.id, supplierId: s(v, 'supplierId'), currency: s(v, 'currency'), requested: n(v, 'requested'), basis: s(v, 'basis') } }),
+    submit: v => { if (!canReadSuppliers) throw new Error('需要供应商档案查看权限'); return submit({ type: 'platform.claim.recovery.open', payload: { claimId: claim.id, supplierId: s(v, 'supplierId'), currency: s(v, 'currency'), requested: n(v, 'requested'), basis: s(v, 'basis') } }); },
   }));
+  };
   const agree = (r: ClaimRecovery) => openLockedEditor('write', submit => {
     const canReduceRecovery = can.approve && !!actorId && r.createdById !== actorId;
     return {
@@ -265,7 +272,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
       }
     });
     openLockedEditor('finance', submit => ({title:cash?'对应工厂到账':'落实补偿',description:`${maskSupplier(r.supplierName)} · ${uiText('待落实')} ${money(left,r.currency)}`,preserveDescription:true,
-      fields:cash?[f('receiptId','对应到账','select',{options:[{value:'',label:eligibleReceipts.length?'请选择':'暂无可对应到账'},...eligibleReceipts.map(({row,limit})=>({value:row.id,label:row.code+' · '+row.payer+' · '+money(limit,row.currency),preserveLabel:true}))]}),f('amount','本次对应金额','number',{min:0.01,max:left,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,max:left,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
+      fields:cash?[f('receiptId','对应到账','select',{options:[{value:'',label:eligibleReceipts.length?'请选择':'暂无可对应到账'},...eligibleReceipts.map(({row,limit})=>({value:row.id,label:row.code+' · '+((canReadCustomers&&canReadSuppliers)?row.payer:uiText('已隐藏'))+' · '+money(limit,row.currency),preserveLabel:true}))]}),f('amount','本次对应金额','number',{min:0.01,max:left,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,max:left,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
       initialValues:(cash?{receiptId:'',amount:'',payerBasis:''}:{amount:'',date:platformBusinessDate(businessNow()),reference:''}) as ModuleValues,submitLabel:cash?'确认对应':'确认落实',
       submit:v=>cash?submit({type:'platform.claim.recovery.receipt.allocate',payload:{id:r.id,receiptId:s(v,'receiptId'),amount:n(v,'amount'),...(s(v,'payerBasis')?{payerBasis:s(v,'payerBasis')}: {})}}):submit({type:'platform.claim.recovery.settle',payload:{id:r.id,amount:n(v,'amount'),date:s(v,'date'),reference:s(v,'reference')}}),
     }));

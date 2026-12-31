@@ -77,12 +77,25 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
       ackRevisionRef.current = undefined;
     }
   }, [workspaceScopeKey, order.id, renderedRevision]);
+  const latestWsScopeRef = React.useRef(workspaceScopeKey);
+  const latestOrderIdRef = React.useRef(order.id);
+  const latestRenderedRef = React.useRef<number | undefined>(renderedRevision);
+  latestWsScopeRef.current = workspaceScopeKey;
+  latestOrderIdRef.current = order.id;
+  latestRenderedRef.current = renderedRevision;
   const readLiveRevision = (): number | undefined => {
     const g = validRevision(optionalWorkspace?.getLiveRevision?.());
-    const p = renderedRevisionRef.current;
+    const p = activeWsScopeRef.current === latestWsScopeRef.current
+      ? (renderedRevisionRef.current !== undefined && latestRenderedRef.current !== undefined
+        ? Math.max(renderedRevisionRef.current, latestRenderedRef.current)
+        : (latestRenderedRef.current ?? renderedRevisionRef.current))
+      : latestRenderedRef.current;
     return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
   };
   const captureRevision = (): number | undefined => {
+    if (activeWsScopeRef.current !== latestWsScopeRef.current) {
+      return validRevision(optionalWorkspace?.getLiveRevision?.()) ?? latestRenderedRef.current;
+    }
     const live = readLiveRevision();
     const consumed = consumedRevisionRef.current;
     const activeConsumed = consumed !== undefined && live !== undefined && live > consumed ? undefined : consumed;
@@ -93,6 +106,7 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
   };
   const resolveSubmitRevision = (openedRevision: number | undefined): number | undefined => {
     if (openedRevision === undefined) return undefined;
+    if (activeWsScopeRef.current !== latestWsScopeRef.current) return openedRevision;
     const consumed = consumedRevisionRef.current;
     if (consumed !== undefined && openedRevision <= consumed) return undefined;
     return openedRevision;
@@ -167,13 +181,18 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
         if (
           aliveRef.current &&
           activeWsScopeRef.current === boundWsScope &&
+          activeWsScopeRef.current === latestWsScopeRef.current &&
           activeOrderIdRef.current === boundOrderId &&
+          activeOrderIdRef.current === latestOrderIdRef.current &&
           epochRef.current === boundEpoch &&
           isRevisionConflictError(err)
         ) {
           consumedRevisionRef.current = undefined;
           const refreshed = readLiveRevision();
-          if (refreshed !== undefined) openedRevisionRef.current = refreshed;
+          if (refreshed !== undefined) {
+            renderedRevisionRef.current = refreshed;
+            openedRevisionRef.current = refreshed;
+          }
         }
         throw err;
       } finally {
@@ -202,13 +221,18 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
         if (
           aliveRef.current &&
           activeWsScopeRef.current === boundWsScope &&
+          activeWsScopeRef.current === latestWsScopeRef.current &&
           activeOrderIdRef.current === boundOrderId &&
+          activeOrderIdRef.current === latestOrderIdRef.current &&
           epochRef.current === boundEpoch &&
           isRevisionConflictError(err)
         ) {
           consumedRevisionRef.current = undefined;
           const refreshed = readLiveRevision();
-          if (refreshed !== undefined) openedRevisionRef.current = refreshed;
+          if (refreshed !== undefined) {
+            renderedRevisionRef.current = refreshed;
+            openedRevisionRef.current = refreshed;
+          }
         }
         throw err;
       } finally {

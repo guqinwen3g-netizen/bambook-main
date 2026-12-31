@@ -46,7 +46,9 @@ export function SearchPage() {
   React.useEffect(() => { setDraft(query); setGroup('all'); setExpanded(null); }, [query, scopeKey]);
   const state = workspace.state;
   const canCreateDevelopment = Boolean(session.hasPermission?.('products:write'));
-  const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View), { canCreateDevelopment }), query) : [], [state, query, session, canCreateDevelopment, locale, enLoaded]);
+  const canReadCustomers = typeof session.hasPermission === 'function' ? session.hasPermission('relations:read') : true;
+  const canReadSuppliers = typeof session.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true;
+  const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View), { canCreateDevelopment, canReadCustomers, canReadSuppliers }), query) : [], [state, query, session, canCreateDevelopment, canReadCustomers, canReadSuppliers, locale, enLoaded]);
   const groups = [...new Set(hits.map(h => h.group))];
   const shown = group === 'all' ? groups : groups.filter(g => g === group);
   const submit = (e?: React.FormEvent) => { e?.preventDefault(); go('search', undefined, { section: draft.trim() || undefined }); };
