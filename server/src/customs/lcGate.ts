@@ -368,11 +368,14 @@ export async function evaluateLcGateForOrder(params: {
   //   shipmentMutationService 的 `toMutationError` 兜底 `String(e?.message ?? e)` 进响应体
   //   （§9 B22 那一族），而"三个接入点共用一份失败语义"的承诺也就只剩两个点成立 ——
   //   这条是 2026-09-21 R4-T4 独立复核抓到的，文本棘轮（LEAK_RE 只认 `message: X.message` 形状）咬不住。
+  const LC_GATE_MAX_COUNT = 200;
   let lcs: LcRecordLite[];
   try {
     lcs = await prisma.letterOfCredit.findMany({
       where: { orderId, deletedAt: null },
       select: { id: true, lcNumber: true, status: true, amount: true, currency: true, expiryDate: true, shipmentDeadline: true },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: LC_GATE_MAX_COUNT + 1,
     });
   } catch (e: any) {
     logger.error('[LcGate] 信用证条款查询异常（fail-closed 阻断，原文只进日志）', { orderId, stage, error: e?.message ?? String(e) });
@@ -380,6 +383,14 @@ export async function evaluateLcGateForOrder(params: {
       eligible: false, gate: LC_GATE, blockingReasons: ['LC_QUERY_FAILED'], lc: null, queryFailed: true,
       notices: [],
       message: `信用证条款无法核对（订单 ${orderId} 的 L/C 查询失败），已按 fail-closed 保持阻断`,
+    };
+  }
+  if (lcs.length > LC_GATE_MAX_COUNT) {
+    logger.error('[LcGate] 单笔订单信用证数量超过单次核验上限，按 fail-closed 保持阻断', { orderId, stage, limit: LC_GATE_MAX_COUNT });
+    return {
+      eligible: false, gate: LC_GATE, blockingReasons: ['LC_QUERY_FAILED'], lc: null, queryFailed: true,
+      notices: [],
+      message: `信用证条款无法核对（订单 ${orderId} 关联信用证超过 ${LC_GATE_MAX_COUNT} 条上限），已按 fail-closed 保持阻断`,
     };
   }
   // ★ 0 张证必须显式判：`perLc` 为空时 `flatMap` 出空数组 ⇒ 会被误判成"没有原因 = 合格"，

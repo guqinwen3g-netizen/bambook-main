@@ -7,7 +7,7 @@ import { ui, uiText, useInterfaceLanguage } from '../../../../../services/interf
 import { businessNow } from '../../runtime/businessClock';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { BackLink, Banner, Button, EmptyState, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Skeleton, Tabs } from '../../../../../components/mist';
-import { setComposeIntent } from '../../runtime/composeIntent';
+import { composeIntentScope, setComposeIntent } from '../../runtime/composeIntent';
 import { lookbookSnapshot, marketBusinessDate, type MarketCampaign, type MarketLead, type MarketLookbook, type MarketProduct } from '../../../../../server/src/shared/mistMarket';
 import { CampaignWorkbench, leadOverdue } from './MarketingPage';
 import { ActionBar, businessWhen, DetailBlock } from './pageKit';
@@ -295,7 +295,7 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
       })();
     }, reason: !can ? '需要营销写权限' : !prepared ? '请先准备画册' : false },
     { label: currentFile ? '下载 PDF' : '下载历史 PDF', icon: Download, onClick: () => { if (file) void op.execute(() => w.downloadFile(file)); }, hidden: !file },
-    { label: '用邮箱发送', icon: Send, primary: !!currentFile, sensitive: false, onClick: () => { if (!current || !currentFile) return; setComposeIntent({ to: contact?.email || '', subject: `${row.name}${customer ? ' · ' + customer.name : ''}`, fileIds: [current.fileId], links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, `${w.session.user?.id || ''}:${w.workspace?.id || ''}`); w.go('emails'); }, reason: row.status === 'Draft' ? '请先准备画册' : !currentFile ? '请先生成本版画册 PDF' : !w.session.hasPermission('emails:write') || !canOpenEmails ? '需要邮件权限' : false },
+    { label: '用邮箱发送', icon: Send, primary: !!currentFile, sensitive: false, onClick: () => { if (!current || !currentFile) return; setComposeIntent({ to: contact?.email || '', subject: `${row.name}${customer ? ' · ' + customer.name : ''}`, fileIds: [current.fileId], links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, composeIntentScope(w.session, w.workspace?.id)); w.go('emails'); }, reason: row.status === 'Draft' ? '请先准备画册' : !currentFile ? '请先生成本版画册 PDF' : !w.session.hasPermission('emails:write') || !canOpenEmails ? '需要邮件权限' : false },
   ]} /></>;
 }
 

@@ -298,11 +298,23 @@ function collectKnownSupplierNames(state: MistState): string[] {
     const t = raw.trim();
     if (t.length >= 2 && !activeCustomerNames.has(t)) names.add(t);
   };
-  for (const s of state.market?.suppliers || []) add(s?.name);
+  for (const s of state.market?.suppliers || []) {
+    add(s?.name);
+    if (typeof s?.address === 'string' && s.address.trim().length >= 6) add(s.address);
+  }
+  for (const w of state.fulfillment?.warehouses || []) {
+    if (w && (w.custodian === 'supplier' || Boolean(w.supplierId))) {
+      add(w.name);
+      if (typeof w.address === 'string' && w.address.trim().length >= 6) add(w.address);
+    }
+  }
   for (const r of state.market?.relations || []) {
     if (r && (r.supplierId || r.category === 'Supplier') && !r.customerId) {
       add(r.name);
       for (const a of r.aliases || []) add(a);
+    } else if (r && r.customerId && r.supplierRelationSource) {
+      add(r.supplierRelationSource.supplierName);
+      for (const a of r.supplierRelationSource.relation?.aliases || []) add(a);
     }
   }
   return [...names].sort((a, b) => b.length - a.length);
@@ -1948,31 +1960,124 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
       };
     }
   }
-  if(type==='stock'&&actor&&!canReadProcurementPrice(actor)&&row.otherReceipt?.unitCost!==undefined){
-    const {unitCost:_uc,currency:_cc,...restOther}=row.otherReceipt;
-    return{...row,otherReceipt:restOther};
-  }
-  if(type==='stock_movement'&&actor){
-    const stripFinanceReviews=!(hasScope(actor,'invoices:read')&&hasScope(actor,'vouchers:read'))&&Boolean(row.quarantineDisposition?.financeReviews);
-    const maskSupplier=!hasScope(actor,'suppliers:read')&&Boolean(row.materialDelivery&&typeof row.materialDelivery==='object');
-    if(stripFinanceReviews||maskSupplier){
-      let next=row;
-      if(stripFinanceReviews){
-        const {financeReviews:_fr,...restDisp}=next.quarantineDisposition;
-        next={...next,quarantineDisposition:restDisp};
+  if(type==='stock'&&actor){
+    const maskPrice=!canReadProcurementPrice(actor)&&row.otherReceipt?.unitCost!==undefined;
+    const maskSupplier=!hasScope(actor,'suppliers:read');
+    if(maskPrice||maskSupplier){
+      const redactSup=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
+      let next:any={...row};
+      if(maskPrice){
+        const {unitCost:_uc,currency:_cc,...restOther}=next.otherReceipt;
+        next={...next,otherReceipt:restOther};
       }
       if(maskSupplier){
-        next={
-          ...next,
-          materialDelivery:{
-            ...next.materialDelivery,
-            supplierId:'',
-            ...(typeof next.materialDelivery.supplier==='string'?{supplier:'已隐藏'}:{}),
-          },
-        };
+        if(typeof next.location==='string')next={...next,location:redactSup(next.location)};
+        if(typeof next.note==='string')next={...next,note:redactSup(next.note)};
+        if(Array.isArray(next.positions)){
+          next={...next,positions:next.positions.map((pos:any)=>pos&&typeof pos==='object'&&typeof pos.location==='string'?{...pos,location:redactSup(pos.location)}:pos)};
+        }
+        if(next.otherReceipt&&typeof next.otherReceipt==='object'){
+          next={
+            ...next,
+            otherReceipt:{
+              ...next.otherReceipt,
+              ...(typeof next.otherReceipt.source==='string'?{source:redactSup(next.otherReceipt.source)}:{}),
+              ...(typeof next.otherReceipt.evidence==='string'?{evidence:redactSup(next.otherReceipt.evidence)}:{}),
+            },
+          };
+        }
       }
       return next;
     }
+  }
+  if(type==='stock_movement'&&actor){
+    const stripFinanceReviews=!(hasScope(actor,'invoices:read')&&hasScope(actor,'vouchers:read'))&&Boolean(row.quarantineDisposition?.financeReviews);
+    const maskProcPrice=!canReadProcurementPrice(actor)&&Boolean(row.quarantineDisposition&&(row.quarantineDisposition.recoveryDecision||row.quarantineDisposition.recoveryHistory?.length));
+    const maskSupplier=!hasScope(actor,'suppliers:read');
+    if(stripFinanceReviews||maskProcPrice||maskSupplier){
+      const redactSup=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
+      let next:any={...row};
+      if(next.quarantineDisposition&&typeof next.quarantineDisposition==='object'&&(stripFinanceReviews||maskProcPrice||maskSupplier)){
+        let qd:any={...next.quarantineDisposition};
+        if(stripFinanceReviews){
+          const {financeReviews:_fr,...restDisp}=qd;
+          qd=restDisp;
+        }
+        if(maskProcPrice){
+          if(qd.recoveryDecision&&typeof qd.recoveryDecision==='object'){
+            qd={...qd,recoveryDecision:{...qd.recoveryDecision,amount:0,amountMasked:true}};
+          }
+          if(Array.isArray(qd.recoveryHistory)){
+            qd={...qd,recoveryHistory:qd.recoveryHistory.map((item:any)=>item&&typeof item==='object'?{...item,amount:0,amountMasked:true}:item)};
+          }
+        }
+        if(maskSupplier){
+          if(typeof qd.evidence==='string')qd={...qd,evidence:redactSup(qd.evidence)};
+          if(qd.recoveryDecision&&typeof qd.recoveryDecision==='object'&&typeof qd.recoveryDecision.reason==='string'){
+            qd={...qd,recoveryDecision:{...qd.recoveryDecision,reason:redactSup(qd.recoveryDecision.reason)}};
+          }
+          if(Array.isArray(qd.recoveryHistory)){
+            qd={
+              ...qd,
+              recoveryHistory:qd.recoveryHistory.map((item:any)=>item&&typeof item==='object'?{
+                ...item,
+                ...(typeof item.reason==='string'?{reason:redactSup(item.reason)}:{}),
+                ...(typeof item.revokeReason==='string'?{revokeReason:redactSup(item.revokeReason)}:{}),
+              }:item),
+            };
+          }
+          if(Array.isArray(qd.financeReviews)){
+            qd={
+              ...qd,
+              financeReviews:qd.financeReviews.map((fr:any)=>fr&&typeof fr==='object'?{
+                ...fr,
+                ...(typeof fr.evidence==='string'?{evidence:redactSup(fr.evidence)}:{}),
+                ...(fr.reversed&&typeof fr.reversed==='object'&&typeof fr.reversed.reason==='string'?{reversed:{...fr.reversed,reason:redactSup(fr.reversed.reason)}}:{}),
+                ...(typeof fr.note==='string'?{note:redactSup(fr.note)}:{}),
+              }:fr),
+            };
+          }
+        }
+        next={...next,quarantineDisposition:qd};
+      }
+      if(maskSupplier){
+        if(typeof next.location==='string')next={...next,location:redactSup(next.location)};
+        if(typeof next.sourceLocation==='string')next={...next,sourceLocation:redactSup(next.sourceLocation)};
+        if(typeof next.note==='string')next={...next,note:redactSup(next.note)};
+        if(next.materialDelivery&&typeof next.materialDelivery==='object'){
+          next={
+            ...next,
+            materialDelivery:{
+              ...next.materialDelivery,
+              supplierId:'',
+              ...(typeof next.materialDelivery.supplier==='string'?{supplier:'已隐藏'}:{}),
+            },
+          };
+        }
+      }
+      return next;
+    }
+  }
+  if((type==='stock_transfer'||type==='stock_count')&&actor&&!hasScope(actor,'suppliers:read')){
+    const redactSup=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
+    if(type==='stock_transfer'){
+      return{
+        ...row,
+        ...(typeof row.fromLocation==='string'?{fromLocation:redactSup(row.fromLocation)}:{}),
+        ...(typeof row.toLocation==='string'?{toLocation:redactSup(row.toLocation)}:{}),
+        ...(typeof row.note==='string'?{note:redactSup(row.note)}:{}),
+      };
+    }
+    return{
+      ...row,
+      ...(typeof row.note==='string'?{note:redactSup(row.note)}:{}),
+      ...(Array.isArray(row.lines)
+        ? {lines:row.lines.map((line:any)=>line&&typeof line==='object'&&typeof line.location==='string'?{...line,location:redactSup(line.location)}:line)}
+        : {}),
+      ...(row.decision&&typeof row.decision==='object'&&typeof row.decision.note==='string'
+        ? {decision:{...row.decision,note:redactSup(row.decision.note)}}
+        : {}),
+    };
   }
   if(type==='order'&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
   if(type==='customer_statement'){const{snapshot:_snapshot,...rest}=row;return rest;}

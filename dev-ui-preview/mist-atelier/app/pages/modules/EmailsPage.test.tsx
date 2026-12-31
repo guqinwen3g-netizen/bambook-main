@@ -1247,7 +1247,7 @@ it('W96-R2: guards email.purge with sync lock and scopeEpochRef, preserves targe
   expect(store.run).toHaveBeenCalledWith({ type: 'email.purge', payload: { ids: ['m-trash-1'] } });
 
   // Switch workspace with a preset compose intent for ws-2 -> target compose intent opens cleanly and late purge resolves safely
-  setComposeIntent({ to: 'next@example.com', subject: '目标租户预置草稿' }, 'sales:ws-2');
+  setComposeIntent({ to: 'next@example.com', subject: '目标租户预置草稿' }, 'sales:ws-2:s');
   store.workspace = { id: 'ws-2' };
   render();
   await act(async () => { resolvePurge({ result: {} }); });
@@ -1883,7 +1883,7 @@ it('W138-R2: covers openEdit guardAll, omitted revision after committed save wit
   store.workspace = { id: 'ws-1', revision: 11 };
   store.run.mockReset();
   store.mail.mockReset();
-  setComposeIntent({ to: 'buyer@partner.test', subject: '带后置登记', afterSent: { type: 'email.flag', payload: { id: 'm-r2', flag: 'starred', value: true } } }, 'sales:ws-1');
+  setComposeIntent({ to: 'buyer@partner.test', subject: '带后置登记', afterSent: { type: 'email.flag', payload: { id: 'm-r2', flag: 'starred', value: true } } }, 'sales:ws-1:s');
   render();
   expect(host.querySelector('.mist-mail-composer')).not.toBeNull();
   store.workspace = { id: 'ws-1', revision: 19 };

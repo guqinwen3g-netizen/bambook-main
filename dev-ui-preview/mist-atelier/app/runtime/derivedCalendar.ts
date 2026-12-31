@@ -1,6 +1,93 @@
 import { ui } from '../../../../services/interfaceLanguage';
 import { isCalendarDay, shiftCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
-import type { MistCalendarEvent, MistState } from '../../../../server/src/shared/mistWorkspace';
+import type { MistCalendarEvent, MistState, MistTarget } from '../../../../server/src/shared/mistWorkspace';
+import type { View } from '../../../../types';
+import { canOpenMistView } from '../routeAccess';
+import { isRiskSourceHidden } from './riskPrivacy';
+
+export type CalendarTargetVisibilityContext = {
+  state?: MistState | null;
+  hiddenSections?: ReadonlySet<string>;
+  canAccessView?: (view: View) => boolean;
+  hasPermission?: (permission: string) => boolean;
+  platformOperator?: boolean;
+  platformCompany?: boolean;
+  canReadCustomers?: boolean;
+  canReadSuppliers?: boolean;
+};
+
+const CALENDAR_TARGET_SCOPE: Partial<Record<string, { perms?: readonly string[]; hiddenKey?: string }>> = {
+  development: { perms: ['products:read'], hiddenKey: 'products' },
+  products: { perms: ['products:read'], hiddenKey: 'products' },
+  samples: { perms: ['products:read'], hiddenKey: 'products' },
+  orders: { perms: ['orders:read'], hiddenKey: 'orders' },
+  'production-board': { perms: ['production:read'], hiddenKey: 'production' },
+  procurement: { perms: ['procurement:read'], hiddenKey: 'procurement' },
+  'qc-workbench': { perms: ['qc:read'], hiddenKey: 'qc' },
+  inventory: { perms: ['inventory:read'], hiddenKey: 'inventory' },
+  shipments: { perms: ['shipments:read'], hiddenKey: 'shipments' },
+  customs: { perms: ['customs:read'], hiddenKey: 'customs' },
+  'document-center': { perms: ['customs:read'], hiddenKey: 'customs' },
+  crm: { perms: ['crm:read', 'relations:read'], hiddenKey: 'crm' },
+  relations: { perms: ['relations:read'], hiddenKey: 'relations' },
+  suppliers: { perms: ['suppliers:read'], hiddenKey: 'suppliers' },
+  quotations: { perms: ['quotations:read'], hiddenKey: 'quotations' },
+  marketing: { perms: ['marketing:read'], hiddenKey: 'marketing' },
+  seasons: { perms: ['seasons:read'], hiddenKey: 'seasons' },
+  invoices: { perms: ['invoices:read'], hiddenKey: 'receivables' },
+  bom: { perms: ['bom:read'], hiddenKey: 'bom' },
+  pricing: { perms: ['pricing:read'], hiddenKey: 'pricing' },
+  claims: { perms: ['aftersales:read'], hiddenKey: 'claims' },
+  risks: { perms: ['risk:read'], hiddenKey: 'risks' },
+  emails: { perms: ['emails:read'], hiddenKey: 'email' },
+  hr: { perms: ['hr:read'], hiddenKey: 'employees' },
+  reports: { perms: ['reports:read'], hiddenKey: 'reportSchedules' },
+  assistant: { perms: ['ai:chat'], hiddenKey: 'assistant' },
+};
+
+/** 统一判定首页与日历的业务目标是否对当前账号可见且可打开（对齐 MIST_READ_SECTIONS、hidden 分区与风险来源门禁）。 */
+export function canOpenCalendarTarget(
+  target: MistTarget | undefined,
+  ctx: CalendarTargetVisibilityContext,
+): boolean {
+  if (!target) return true;
+  const hasPerm = typeof ctx.hasPermission === 'function' ? ctx.hasPermission : () => true;
+  if (
+    !canOpenMistView(
+      target,
+      {
+        canAccessView: view => !ctx.canAccessView || ctx.canAccessView(view),
+        platformOperator: Boolean(ctx.platformOperator),
+        platformCompany: Boolean(ctx.platformCompany),
+        hasPermission: hasPerm,
+      },
+      false,
+    )
+  ) {
+    return false;
+  }
+  const base = target.view.split('/')[0];
+  const hiddenSections = ctx.hiddenSections;
+  const canReadCustomers = ctx.canReadCustomers ?? hasPerm('relations:read');
+  const canReadSuppliers = ctx.canReadSuppliers ?? hasPerm('suppliers:read');
+  if (base === 'payment-vouchers') {
+    if (target.section === 'payables') {
+      return !hiddenSections?.has('payables') && hasPerm('invoices:read') && hasPerm('vouchers:read');
+    }
+    return !hiddenSections?.has('receipts') && hasPerm('invoices:read') && hasPerm('vouchers:read');
+  }
+  const rule = CALENDAR_TARGET_SCOPE[base];
+  if (rule?.hiddenKey && hiddenSections?.has(rule.hiddenKey)) return false;
+  if (rule?.perms?.some(perm => !hasPerm(perm))) return false;
+  if (base === 'risks') {
+    if (target.id) {
+      const riskRow = ctx.state?.platform?.risks?.find(r => r.id === target.id);
+      if (riskRow && isRiskSourceHidden(ctx.state, riskRow.source, { canReadCustomers, canReadSuppliers }, riskRow.signalKey)) return false;
+      if (!riskRow && (isRiskSourceHidden(ctx.state, undefined, { canReadCustomers, canReadSuppliers }, target.id) || !canReadCustomers || !canReadSuppliers)) return false;
+    }
+  }
+  return true;
+}
 
 export const MAX_REPEAT_OCCURRENCES = 2000;
 export type ExpandRepeatsOptions = {
@@ -14,11 +101,19 @@ export type ExpandRepeatsResult = {
   truncated: boolean;
   truncatedEventIds: string[];
 };
+export type DerivedCalendarOptions = {
+  canReadSeasons?: boolean;
+};
+
 /**
  * mar45：季节里程碑与展会日期按读取时派生进日历与「今日安排」，不另存日程，季节或展会改期后自动同步。
  * 派生项 id 以 `derived:` 开头，只读，点开回到季节或展会。
  */
-export function derivedCalendarEvents(state: MistState | null | undefined): MistCalendarEvent[] {
+export function derivedCalendarEvents(
+  state: MistState | null | undefined,
+  options?: DerivedCalendarOptions,
+): MistCalendarEvent[] {
+  if (options?.canReadSeasons === false) return [];
   const m = state?.market; if (!m) return [];
   const out: MistCalendarEvent[] = [];
   for (const season of m.seasons || []) for (const [i, ms] of (season.milestones || []).entries()) if (ms.date) out.push({ id: `derived:season:${season.id}:${i}`, title: `${season.name} · ${ms.label}`, date: ms.date, time: '00:00', note: '', target: { view: 'seasons', id: season.id } } as MistCalendarEvent);
@@ -74,8 +169,8 @@ export function expandRepeats(events: MistCalendarEvent[], options?: ExpandRepea
 export const calendarSourceId = (id: string) => id.split('@')[0];
 /** 个人日程只给本人与参与人。 */
 export const calendarVisibleTo = (event: MistCalendarEvent, me: string) => !event.ownerId || event.ownerId === me || !!event.participants?.some(p => p.id === me);
-export function calendarWithDerivedMeta(state: MistState | null | undefined, options?: ExpandRepeatsOptions): ExpandRepeatsResult {
+export function calendarWithDerivedMeta(state: MistState | null | undefined, options?: ExpandRepeatsOptions & DerivedCalendarOptions): ExpandRepeatsResult {
   const expanded = expandRepeatsWithMeta(state?.calendar || [], options);
-  return { events: [...expanded.events, ...derivedCalendarEvents(state)], truncated: expanded.truncated, truncatedEventIds: expanded.truncatedEventIds };
+  return { events: [...expanded.events, ...derivedCalendarEvents(state, options)], truncated: expanded.truncated, truncatedEventIds: expanded.truncatedEventIds };
 }
-export const calendarWithDerived = (state: MistState | null | undefined, options?: ExpandRepeatsOptions) => calendarWithDerivedMeta(state, options).events;
+export const calendarWithDerived = (state: MistState | null | undefined, options?: ExpandRepeatsOptions & DerivedCalendarOptions) => calendarWithDerivedMeta(state, options).events;

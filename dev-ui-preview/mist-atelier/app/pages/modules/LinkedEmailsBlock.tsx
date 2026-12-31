@@ -8,7 +8,7 @@ import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { useNav } from '../../nav';
 import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
-import { setComposeIntent } from '../../runtime/composeIntent';
+import { composeIntentScope, setComposeIntent } from '../../runtime/composeIntent';
 import { safeBusinessDate } from '../../runtime/businessClock';
 import { DetailBlock } from './pageKit';
 
@@ -45,7 +45,7 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
     .filter((item, index, list) => list.findIndex(x => x.kind === item.kind && x.id === item.id) === index)
     .filter(item => !!emailLinkTarget(state, item));
   const openCompose = () => {
-    setComposeIntent({ to: defaultTo, subject: defaultSubject, links: composeLinks }, `${session.user?.id || ''}:${workspace?.id || ''}`);
+    setComposeIntent({ to: defaultTo, subject: defaultSubject, links: composeLinks }, composeIntentScope(session, workspace?.id));
     go('emails');
   };
   const sep = interfaceLocale() === 'en-US' ? ', ' : '、';

@@ -151,22 +151,54 @@ export function createHRRouter(options: HRRouterOptions) {
     res.status(410).json({ ok: false, error: 'FEATURE_RETIRED', message: '当前版本不提供项目和项目任务功能。' });
   });
 
+  const actorRoleMatchesCompany = (role: unknown, actorCompanyId: string): string => {
+    if (typeof role !== 'string') return '';
+    const trimmed = role.trim();
+    if (!trimmed) return '';
+    const at = trimmed.indexOf('@');
+    if (at >= 0) {
+      const code = trimmed.slice(0, at);
+      const suffix = trimmed.slice(at + 1);
+      return actorCompanyId && suffix === actorCompanyId ? code : '';
+    }
+    return trimmed;
+  };
   const isGlobalTeamAdmin = (actor: ReturnType<typeof extractActorFromRequest>): boolean => {
-    if (!requireAuth || !actor) return true;
+    if (!requireAuth && !actor) return true;
+    if (!actor) return false;
+    if ((actor as { actorKind?: string }).actorKind === 'agent') return false;
+    if ((actor as { platformOnly?: boolean }).platformOnly === true) return false;
+    if ((actor as { authorizationLoaded?: boolean }).authorizationLoaded === false) return false;
+    if (actor.companyId === null || (typeof actor.companyId === 'string' && !actor.companyId.trim())) return false;
+    const actorCompanyId = typeof actor.companyId === 'string' ? actor.companyId.trim() : '';
+    const rawCtx = currentCompanyId();
+    if (rawCtx === null) return false;
+    if (typeof rawCtx === 'string') {
+      const ctxCompanyId = rawCtx.trim();
+      if (!ctxCompanyId || actorCompanyId !== ctxCompanyId) return false;
+    }
+    const ceiling = (actor as { permissionCeiling?: unknown }).permissionCeiling;
+    if (Array.isArray(ceiling) && !ceiling.includes('*') && !ceiling.includes('users:admin')) return false;
     if (actor.globalBusinessScope === true) return true;
-    if (actor.roles?.some(r => r === 'owner' || r === 'admin' || (r as string) === SYSTEM_ROLE_IDS.SUPER_ADMIN || (r as string) === SYSTEM_ROLE_IDS.ADMIN)) return true;
-    if (hasScope(actor, 'users:admin') || actor.permissions?.includes('*')) return true;
-    return (actor.roleIds ?? []).some(id => getDataScopeRule(id, 'orders').kind === 'all');
+    const roleTokens = [...(actor.roles ?? []), ...(actor.roleIds ?? [])];
+    if (roleTokens.some(r => {
+      const code = actorRoleMatchesCompany(r, actorCompanyId);
+      return code === 'owner' || code === 'admin' || code === SYSTEM_ROLE_IDS.SUPER_ADMIN || code === SYSTEM_ROLE_IDS.ADMIN;
+    })) return true;
+    if (hasScope(actor, 'users:admin') || (!Array.isArray(ceiling) && actor.permissions?.includes('*'))) return true;
+    return false;
   };
   const managedDepartmentIdsOf = async (actor: NonNullable<ReturnType<typeof extractActorFromRequest>>, dbClient: any): Promise<Set<string>> => {
+    if (actor.companyId === null || (typeof actor.companyId === 'string' && !actor.companyId.trim())) return new Set();
     const allowed = new Set(
       (actor.departmentIds ?? []).filter(
         (d): d is string => typeof d === 'string' && d.trim().length > 0 && d.trim() !== 'company',
       ),
     );
     if (allowed.size === 0 || typeof dbClient.department?.findMany !== 'function') return allowed;
+    const actorCompanyId = typeof actor.companyId === 'string' ? actor.companyId.trim() : '';
     const rows: Array<{ id: string; parentId: string | null }> = await dbClient.department.findMany({
-      where: { status: 'active' },
+      where: { status: 'active', ...(actorCompanyId ? { companyId: actorCompanyId } : {}) },
       select: { id: true, parentId: true },
       take: 2000,
     });

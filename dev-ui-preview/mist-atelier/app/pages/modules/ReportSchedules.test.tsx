@@ -156,7 +156,7 @@ describe('W118 ReportSchedules', () => {
       expect(seam.go).toHaveBeenCalledWith('emails');
     }, { timeout: 5000 });
     expect(seam.uploadFile).toHaveBeenCalledOnce();
-    const intent = takeComposeIntent('u-1:ws-rs');
+    const intent = takeComposeIntent('u-1:ws-rs:sess-rs');
     expect(intent).toBeTruthy();
     expect(intent!.subject).toBe('Customer sales · 2026-11-16');
     expect(intent!.body).toBe('Attached is the Customer sales as of 2026-11-18.\n');

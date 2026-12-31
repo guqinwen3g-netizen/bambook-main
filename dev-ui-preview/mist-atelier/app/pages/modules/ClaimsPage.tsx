@@ -120,7 +120,7 @@ export function ClaimsPage() {
   const hostRef = React.useRef<HTMLDivElement>(null);
   const rawWs = useMistWorkspace();
   const w = usePlatform(), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null), [forceDialog, setForceDialog] = useRouteDraft(false), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false); const actionLock = React.useRef(false);
-  type ClaimEditorPerm = 'write' | 'qc' | 'approve' | 'finance' | 'refund' | 'replacement' | 'repair_qc';
+  type ClaimEditorPerm = 'write' | 'write_suppliers' | 'qc' | 'approve' | 'finance' | 'refund' | 'replacement' | 'repair_qc';
   const [editorPerm, setEditorPerm] = React.useState<ClaimEditorPerm | null>(null);
   const editorPermRef = React.useRef<ClaimEditorPerm | null>(null);
   const openEditor = React.useCallback((spec: ModuleEditorSpec, perm?: ClaimEditorPerm) => {
@@ -138,7 +138,12 @@ export function ClaimsPage() {
     setEditor(spec);
   }, [setEditor, setForceDialog]);
   const closeEditor = React.useCallback(() => { editorPermRef.current = null; setEditorPerm(null); setEditor(null); setForceDialog(false); }, [setEditor, setForceDialog]);
-  const openCoordinationEditor = React.useCallback((spec: ModuleEditorSpec, perm: 'write' | 'qc' | 'finance' | 'approve' = 'write') => openEditor(spec, perm), [openEditor]);
+  const openCoordinationEditor = React.useCallback((spec: ModuleEditorSpec, perm: 'write' | 'qc' | 'finance' | 'approve' = 'write') => {
+    const resolvedPerm: ClaimEditorPerm = (spec as { requiresSuppliersRead?: boolean }).requiresSuppliersRead && perm === 'write'
+      ? 'write_suppliers'
+      : perm;
+    openEditor(spec, resolvedPerm);
+  }, [openEditor]);
   const openReplacementEditor = React.useCallback((spec: ModuleEditorSpec) => openEditor(spec, 'replacement'), [openEditor]);
   const openCreditEditor = React.useCallback((spec: ModuleEditorSpec) => openEditor(spec, 'write'), [openEditor]);
   const openRepairEditor = React.useCallback((spec: ModuleEditorSpec) => openEditor(spec, 'repair_qc'), [openEditor]);
@@ -195,6 +200,7 @@ export function ClaimsPage() {
     }
   }, [w.route.id]);
   const can = w.session.hasPermission('aftersales:write'), canApprove = w.session.hasPermission('aftersales:approve'), finance = w.session.hasPermission('invoices:reconcile'), canRefund = finance && w.session.hasPermission('vouchers:write'), inventory = w.session.hasPermission('inventory:write'), read = w.session.hasPermission('aftersales:read'), canPayables = w.session.canAccessView(View.PaymentVouchers);
+  const canReadSuppliers = w.session.hasPermission('suppliers:read');
   const canOrders = w.session.canAccessView?.(View.Orders) !== false;
   const canOrderWrite = w.session.hasPermission('orders:write');
   const canQcInspect = w.session.hasPermission('qc:inspect');
@@ -203,6 +209,7 @@ export function ClaimsPage() {
   const canInventoryView = w.session.canAccessView?.(View.Inventory) !== false;
   const isPermAllowed = React.useCallback((req: ClaimEditorPerm | null): boolean => {
     if (req === 'write') return can;
+    if (req === 'write_suppliers') return can && canReadSuppliers;
     if (req === 'qc') return canVerifyAny;
     if (req === 'approve') return canApprove;
     if (req === 'finance') return finance;
@@ -210,7 +217,7 @@ export function ClaimsPage() {
     if (req === 'replacement') return can && canOrderWrite;
     if (req === 'repair_qc') return canRepairQc;
     return false;
-  }, [can, canApprove, finance, canRefund, canOrderWrite, canRepairQc, canVerifyAny]);
+  }, [can, canReadSuppliers, canApprove, finance, canRefund, canOrderWrite, canRepairQc, canVerifyAny]);
   const permAllowedRef = React.useRef(isPermAllowed);
   permAllowedRef.current = isPermAllowed;
   const ownSubmitRef = React.useRef(false);
@@ -251,10 +258,11 @@ export function ClaimsPage() {
   );
   React.useEffect(() => {
     if (!editor || busy || ownSubmitRef.current) return;
-    if (!isPermAllowed(editorPerm ?? editorPermRef.current)) {
+    const needsSuppliers = Boolean((editor as { requiresSuppliersRead?: boolean }).requiresSuppliersRead);
+    if (!isPermAllowed(editorPerm ?? editorPermRef.current) || (needsSuppliers && !canReadSuppliers)) {
       closeEditor();
     }
-  }, [editor, editorPerm, busy, isPermAllowed, closeEditor]);
+  }, [editor, editorPerm, busy, isPermAllowed, canReadSuppliers, closeEditor]);
   const rows = w.platform?.claims ?? [];
   const attachments = React.useMemo(() => [{ value: '', label: '暂不关联附件' }, ...(w.state?.files ?? []).map(file => ({ value: file.id, label: file.name, preserveLabel: true }))], [w.state?.files, w.state?.files.length]);
   const evidence = React.useMemo(() => platformField('fileId', '事实附件', 'select', { required: false, options: attachments }), [attachments]);

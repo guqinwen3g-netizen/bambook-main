@@ -2683,6 +2683,8 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             if (latest.result === 'reject' || latest.scopeRevision !== scopeRevision(root, t))
                 fail('不通过的QC报告不能确认采用');
             const note=text(p.note,'需求方确认依据');
+            if ((t.businessConfirmation || t.businessContinued) && (Array.isArray(t.businessHistory) ? t.businessHistory.length : 0) >= 200)
+                fail('该 QC 任务业务确认历史已达上限（最多 200 条），请新建检验任务', 'LIMIT_EXCEEDED');
             archiveQcBusiness(root,t,ctx,'confirmation_changed');
             delete t.businessContinued;
             t.businessConfirmation = { result: p.result, note, reportId:latest.id,actor: ctx.actorName,...(ctx.actorId?{actorId:ctx.actorId}:{}), at: ctx.now };
@@ -2700,6 +2702,8 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
                 assertMistOrderOpen(root, t.source.orderId);
                 if (t.source.productionId) liveBranch(root, t.source.productionId);
             }
+            if (t.businessContinued && (Array.isArray(t.businessHistory) ? t.businessHistory.length : 0) >= 200)
+                fail('该 QC 任务业务确认历史已达上限（最多 200 条），请新建检验任务', 'LIMIT_EXCEEDED');
             if(t.businessContinued)archiveQcBusiness(root,t,ctx,'continuation_changed');
             t.state = 'reported';
             t.businessContinued = { reportId: latest.id, actor: ctx.actorName,...(ctx.actorId?{actorId:ctx.actorId}:{}), at: ctx.now, note };

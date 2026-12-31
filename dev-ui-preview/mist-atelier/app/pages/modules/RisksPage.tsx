@@ -23,6 +23,7 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
 import { isQuotationWriteOutOfScope } from './QuotationsPage';
+import { collectHiddenCounterpartyNames, isRiskSourceHidden, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 type Tab = 'signals' | 'ledger';
 type LedgerFilter = 'open' | 'escalated' | 'closed' | 'all';
@@ -43,48 +44,23 @@ export type RiskDisplayVisibility = {
 };
 
 export function collectHiddenRiskNames(state: MistState | null, vis: RiskDisplayVisibility): string[] {
-  if (!state || (vis.canReadCustomers && vis.canReadSuppliers)) return [];
-  const names: string[] = [];
-  if (!vis.canReadCustomers) {
-    for (const c of state.customers || []) if (c?.name) names.push(c.name.trim());
-    for (const o of state.orders || []) if (o?.customer) names.push(o.customer.trim());
-    for (const inv of state.invoices || []) if (inv?.customer) names.push(inv.customer.trim());
-    for (const rel of state.market?.relations || []) if (rel?.customerId && rel.name) names.push(rel.name.trim());
-  }
-  if (!vis.canReadSuppliers) {
-    for (const s of state.market?.suppliers || []) if (s?.name) names.push(s.name.trim());
-    for (const p of state.fulfillment?.purchases || []) if (p?.supplier) names.push(p.supplier.trim());
-    for (const rel of state.market?.relations || []) if ((rel?.supplierId || rel?.category === 'Supplier') && rel.name) names.push(rel.name.trim());
-  }
-  return [...new Set(names.filter(n => n.length >= 2))].sort((a, b) => b.length - a.length);
+  return collectHiddenCounterpartyNames(state, vis);
 }
 
-const replaceHiddenRiskNames = (raw: string, names: readonly string[], hidden: string): string => {
-  if (!raw || !names.length) return raw;
-  let out = raw;
-  for (const name of names) {
-    if (name && out.includes(name)) out = out.split(name).join(hidden);
-  }
-  return out;
-};
+const replaceHiddenRiskNames = (raw: string, names: readonly string[], hidden: string): string =>
+  replaceHiddenCounterpartyNames(raw, names, hidden);
 
 export function maskRiskSourceView(
   src: { kind: RiskSourceKind; id: string; label: string } | null | undefined,
   state: MistState | null,
   vis: RiskDisplayVisibility,
   hiddenNames: readonly string[],
+  signalKey?: string,
 ): { kind: RiskSourceKind; id: string; label: string } | null {
   if (!src) return null;
   if (vis.canReadCustomers && vis.canReadSuppliers) return src;
   const hidden = uiText('已隐藏');
-  if (src.kind === 'customer' && !vis.canReadCustomers) return { ...src, label: hidden };
-  if (src.kind === 'supplier' && !vis.canReadSuppliers) return { ...src, label: hidden };
-  if (src.kind === 'relation') {
-    const rel = state?.market?.relations?.find(x => x.id === src.id);
-    if ((!vis.canReadCustomers && (!rel || Boolean(rel.customerId))) || (!vis.canReadSuppliers && (!rel || Boolean(rel.supplierId) || rel.category === 'Supplier'))) {
-      return { ...src, label: hidden };
-    }
-  }
+  if (isRiskSourceHidden(state, src, vis, signalKey)) return { ...src, label: hidden };
   if ((src.kind === 'order' || src.kind === 'invoice') && !vis.canReadCustomers) {
     const sepIdx = src.label.indexOf(' · ');
     const base = sepIdx >= 0 ? `${src.label.slice(0, sepIdx)} · ${hidden}` : replaceHiddenRiskNames(src.label, hiddenNames, hidden);
@@ -101,13 +77,12 @@ export function sanitizeRiskSignalForDisplay(
 ): RiskSignal {
   if (vis.canReadCustomers && vis.canReadSuppliers) return s;
   const hidden = uiText('已隐藏');
-  const maskedSource = maskRiskSourceView(s.source, state, vis, hiddenNames) ?? s.source;
+  const maskedSource = maskRiskSourceView(s.source, state, vis, hiddenNames, s.key) ?? s.source;
+  const sourceHidden = isRiskSourceHidden(state, s.source, vis, s.key);
   const maskLead = (text: string) => {
     let out = replaceHiddenRiskNames(text, hiddenNames, hidden);
-    if (((s.source.kind === 'customer' || s.source.kind === 'relation') && !vis.canReadCustomers) || (s.source.kind === 'supplier' && !vis.canReadSuppliers)) {
-      if (s.source.label && s.source.label !== hidden && out.includes(s.source.label)) {
-        out = out.split(s.source.label).join(hidden);
-      }
+    if (sourceHidden && s.source.label && s.source.label !== hidden && out.includes(s.source.label)) {
+      out = out.split(s.source.label).join(hidden);
     }
     return out;
   };
@@ -128,7 +103,7 @@ export function sanitizeRiskRecordForDisplay(
   if (vis.canReadCustomers && vis.canReadSuppliers) return r;
   const hidden = uiText('已隐藏');
   const rawSrc = riskSource(state, r);
-  const srcHiddenLabel = rawSrc && (((rawSrc.kind === 'customer' || rawSrc.kind === 'relation') && !vis.canReadCustomers) || (rawSrc.kind === 'supplier' && !vis.canReadSuppliers))
+  const srcHiddenLabel = rawSrc && isRiskSourceHidden(state, rawSrc, vis, r.signalKey)
     ? rawSrc.label
     : '';
   const maskStr = (raw: string) => {
@@ -249,6 +224,12 @@ export function RisksPage() {
     if (kind === 'production') return (state?.productions ?? []).some(prod => prod.id === id);
     return false;
   }, [readAllowedCustomerIds, state?.orders, state?.market?.relations, state?.invoices, state?.productions]);
+  const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const riskDisplayVis = React.useMemo<RiskDisplayVisibility>(
+    () => ({ canReadCustomers, canReadSuppliers }),
+    [canReadCustomers, canReadSuppliers],
+  );
   const risks = React.useMemo(() => {
     const raw = state?.platform?.risks ?? EMPTY_RISKS;
     if (!readAllowedCustomerIds) return raw;
@@ -384,18 +365,12 @@ export function RisksPage() {
     }
     return riskHandleBlocker(state, r, meId, { all: canAll, orders: canOrders, customers: canCustomers });
   };
-  const canReadCustomers = session.hasPermission('relations:read');
-  const canReadSuppliers = session.hasPermission('suppliers:read');
-  const riskDisplayVis = React.useMemo<RiskDisplayVisibility>(
-    () => ({ canReadCustomers, canReadSuppliers }),
-    [canReadCustomers, canReadSuppliers],
-  );
   const hiddenRiskNames = React.useMemo(
     () => collectHiddenRiskNames(state, riskDisplayVis),
     [state, riskDisplayVis],
   );
   const displayRiskSource = React.useCallback(
-    (r: RiskRecord) => maskRiskSourceView(riskSource(state, r), state, riskDisplayVis, hiddenRiskNames),
+    (r: RiskRecord) => maskRiskSourceView(riskSource(state, r), state, riskDisplayVis, hiddenRiskNames, r.signalKey),
     [state, riskDisplayVis, hiddenRiskNames],
   );
   const displayRisks = React.useMemo(
@@ -529,9 +504,15 @@ export function RisksPage() {
   const selSignalMasked = Boolean(rawSelSignal && selSignal && (rawSelSignal.title !== selSignal.title || rawSelSignal.basis !== selSignal.basis || rawSelSignal.source.label !== selSignal.source.label));
   const selRiskPlanMasked = Boolean(rawSelRisk && selRisk && (rawSelRisk.plan || '') !== (selRisk.plan || ''));
   const canOpenView = (view: View) => (session.canAccessView ? session.canAccessView(view) : true);
-  const canOpenSource = (kind: RiskSourceKind) => canOpenView(RISK_SOURCE_VIEW[kind]);
+  const canOpenSource = (kind: RiskSourceKind, id?: string, signalKey?: string) => {
+    if (!canOpenView(RISK_SOURCE_VIEW[kind])) return false;
+    if (isRiskSourceHidden(state, id ? { kind, id } : { kind }, riskDisplayVis, signalKey)) return false;
+    if (kind === 'customer' || kind === 'relation') return canReadCustomers;
+    if (kind === 'supplier') return canReadSuppliers;
+    return true;
+  };
   const canShipments = canOpenView(View.Shipments);
-  const detail = selSignal ? <SignalDetail s={selSignal} risk={openByKey.get(selSignal.key)} registerReason={handleReason(selSignal.source.kind, selSignal.source.id)} locked={locked} onRegister={() => setDialog(registerSpec(selSignal, lock.capture(), selSignalMasked))} onOpenRisk={openRisk} onSource={canOpenSource(selSignal.source.kind) ? () => openRiskSource(go, selSignal.source.kind, selSignal.source.id) : undefined} />
+  const detail = selSignal ? <SignalDetail s={selSignal} risk={openByKey.get(selSignal.key)} registerReason={handleReason(selSignal.source.kind, selSignal.source.id)} locked={locked} onRegister={() => setDialog(registerSpec(selSignal, lock.capture(), selSignalMasked))} onOpenRisk={openRisk} onSource={canOpenSource(selSignal.source.kind, selSignal.source.id, selSignal.key) ? () => openRiskSource(go, selSignal.source.kind, selSignal.source.id) : undefined} />
     : selRisk ? <RiskDetail r={selRisk} state={state} day={day} me={me} meId={meId} locked={locked} writeReason={riskReason(selRisk)} displaySource={displayRiskSource(selRisk)} hiddenNames={hiddenRiskNames}
       onAck={() => setDialog(ackSpec(selRisk, lock.capture()))} onPlan={() => setDialog(planSpec(selRisk, lock.capture(), selRiskPlanMasked))} onEscalate={a => setDialog(escalateSpec(selRisk, a, lock.capture()))} onWithdraw={() => setDialog(withdrawSpec(selRisk, lock.capture()))} onClose={() => setDialog(closeSpec(selRisk, lock.capture()))} onSource={(k, id) => openRiskSource(go, k, id)} canSource={canOpenSource} onApprovals={canOpenMistView('approvals', { canAccessView: session.canAccessView ?? (() => true), platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission }, false) ? () => go('approvals') : undefined} onShipment={canShipments ? (id => go('shipments', id || undefined)) : undefined} /> : null;
   const placeholder = <EmptyState icon={tab === 'signals' ? ShieldAlert : ShieldCheck} title={uiText(tab === 'signals' ? '预警详情' : '风险详情')} description={uiText(tab === 'signals' ? '选择一条预警，查看依据与原记录；需要统筹处理时登记为风险。' : '选择一条风险，查看处置进度、升级审批与关闭依据。')} />;
@@ -598,7 +579,7 @@ function SignalDetail({ s, risk, registerReason, locked, onRegister, onOpenRisk,
   </DetailBody>;
 }
 
-function RiskDetail({ r, state, day, me, meId, locked, writeReason, displaySource, hiddenNames = [], onAck, onPlan, onEscalate, onWithdraw, onClose, onSource, canSource, onApprovals, onShipment }: { r: RiskRecord; state: MistState | null; day: string; me: string; meId: string; locked: boolean; writeReason: string | false; displaySource?: { kind: RiskSourceKind; id: string; label: string } | null; hiddenNames?: readonly string[]; onAck: () => void; onPlan: () => void; onEscalate: (action?: RiskRequestAction) => void; onWithdraw: () => void; onClose: () => void; onSource: (k: RiskSourceKind, id: string) => void; canSource?: (k: RiskSourceKind) => boolean; onApprovals?: () => void; onShipment?: (shipmentId?: string) => void }) {
+function RiskDetail({ r, state, day, me, meId, locked, writeReason, displaySource, hiddenNames = [], onAck, onPlan, onEscalate, onWithdraw, onClose, onSource, canSource, onApprovals, onShipment }: { r: RiskRecord; state: MistState | null; day: string; me: string; meId: string; locked: boolean; writeReason: string | false; displaySource?: { kind: RiskSourceKind; id: string; label: string } | null; hiddenNames?: readonly string[]; onAck: () => void; onPlan: () => void; onEscalate: (action?: RiskRequestAction) => void; onWithdraw: () => void; onClose: () => void; onSource: (k: RiskSourceKind, id: string) => void; canSource?: (k: RiskSourceKind, id?: string, signalKey?: string) => boolean; onApprovals?: () => void; onShipment?: (shipmentId?: string) => void }) {
   const rawSrc = riskSource(state, r);
   const src = displaySource !== undefined ? displaySource : rawSrc, esc = pendingEscalation(r), done = r.state === 'Resolved';
   const level = riskEffectiveLevel(state, r, day), high = isHighRisk(level), raised = level !== r.level;
@@ -636,7 +617,7 @@ function RiskDetail({ r, state, day, me, meId, locked, writeReason, displaySourc
         : { label: '关闭风险', icon: ShieldCheck, guideKey: 'risks.close', sensitive: false, onClick: onClose, primary: r.state === 'InProgress' && !esc, hidden: r.state === 'Open', reason: writeReason || (esc ? '审批申请尚未答复' : false) },
     ]} />}
     <DetailBlock title={uiText("进度")}><Checklist items={steps.map(s => ({ label: s.label, done: s.done, note: s.note, noteTone: s.noteTone }))} /></DetailBlock>
-    <DetailBlock title={uiText("事实与依据")} aside={src && (!canSource || canSource(src.kind)) && <Button variant="quiet" icon={ArrowUpRight} data-ai-sensitive="false" onClick={() => onSource(src.kind, src.id)}>{uiText("打开原记录")}</Button>}><p className="mist-sub" style={{ whiteSpace: 'pre-line' }}>{r.basis}</p></DetailBlock>
+    <DetailBlock title={uiText("事实与依据")} aside={src && (!canSource || canSource(src.kind, src.id, r.signalKey)) && <Button variant="quiet" icon={ArrowUpRight} data-ai-sensitive="false" onClick={() => onSource(src.kind, src.id)}>{uiText("打开原记录")}</Button>}><p className="mist-sub" style={{ whiteSpace: 'pre-line' }}>{r.basis}</p></DetailBlock>
     {r.plan && <DetailBlock title={uiText("处置方案")}><p className="mist-sub" style={{ whiteSpace: 'pre-line' }}>{r.plan}</p></DetailBlock>}
     {r.release && <DetailBlock title={uiText("带风险放行")} aside={onShipment && <Button variant="quiet" icon={ArrowUpRight} data-ai-sensitive="false" onClick={() => onShipment(r.release!.shipmentId)}>{uiText(r.release.shipmentId ? '打开出运单' : '前往出运办理')}</Button>}><p className="mist-sub">{r.release.approvedBy} · {shortWhen(r.release.at)}{uiText(" 批准：")}{r.release.note}</p><p className="mist-note">{uiText("放行只记在本风险上，原记录的冻结、出运等仍在原模块办理；风险继续跟进到关闭。")}</p></DetailBlock>}
     {decided.length > 0 && <DetailBlock title={uiText("审批记录")}><div className="mist-col" style={{ gap: 0 }}>{decided.map(e => <div key={e.id} className="mist-col mist-quote-line" style={{ gap: 4, padding: '8px 0' }}>

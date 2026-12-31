@@ -6,6 +6,8 @@ import type {
 } from "../../../../../server/src/shared/mistMarket";
 import { activeQuoteCostSnapshots } from "../../../../../server/src/shared/mistQuotationCosting";
 import { developmentDomain } from "../../../../../server/src/shared/mistDevelopmentDomain";
+import { uiText } from "../../../../../services/interfaceLanguage";
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from "../../runtime/riskPrivacy";
 export type HistoryRow = {
   key: string;
   quote: MarketQuotation;
@@ -64,8 +66,11 @@ export function quotationHistoryRows(
   line: MarketQuoteLine,
   filter: HistoryFilter,
   canReadCustomers = true,
+  canReadSuppliers = true,
 ): HistoryRow[] {
   const needle = filter.query.trim().toLowerCase();
+  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const mask = (v?: string) => (v && hiddenNames.length ? replaceHiddenCounterpartyNames(v, hiddenNames) : (v || ""));
   return state.market.quotations
     .filter(
       (x) =>
@@ -82,7 +87,7 @@ export function quotationHistoryRows(
     .filter(
       (r) =>
         (filter.source === "all" || sameHistorySource(line, r.line)) &&
-        (filter.customer === "all" || r.quote.customerId === q.customerId) &&
+        (!canReadCustomers || filter.customer === "all" || r.quote.customerId === q.customerId) &&
         (filter.base === "all" || historyBase(q, line, r.quote, r.line)) &&
         (!needle ||
           [
@@ -90,11 +95,11 @@ export function quotationHistoryRows(
             canReadCustomers
               ? (state.customers.find((x) => x.id === r.quote.customerId)?.name || "")
               : "",
-            r.line.name,
+            mask(r.line.name),
             r.line.style,
-            r.line.specification,
-            r.quote.deliveryTerms,
-            r.quote.paymentTerms,
+            mask(r.line.specification),
+            mask(r.quote.deliveryTerms),
+            mask(r.quote.paymentTerms),
           ]
             .join(" ")
             .toLowerCase()
@@ -115,7 +120,11 @@ export function quotationHistoryFacts(
   q: MarketQuotation,
   line: MarketQuoteLine,
   r: HistoryRow,
+  options?: { canReadCustomers?: boolean; hiddenNames?: readonly string[] },
 ): HistoryFact[] {
+  const canReadCustomers = options?.canReadCustomers !== false;
+  const hiddenNames = options?.hiddenNames ?? [];
+  const mask = (v: string) => (hiddenNames.length ? replaceHiddenCounterpartyNames(v, hiddenNames) : v);
   const other = r.quote,
     l = r.line;
   const fact = (
@@ -142,8 +151,21 @@ export function quotationHistoryFacts(
           ? "一致"
           : "不同",
     );
+  const maskedTextFact = (label: string, a: string, b: string) => {
+    const ma = mask(a);
+    const mb = mask(b);
+    const wasMasked = ma !== a || mb !== b;
+    return fact(
+      label,
+      ma,
+      mb,
+      wasMasked || !text(a) || !text(b) ? "待核对" : text(a) === text(b) ? "一致" : "不同",
+    );
+  };
   return [
-    fact("客户身份", q.customerId, other.customerId),
+    canReadCustomers
+      ? fact("客户身份", q.customerId, other.customerId)
+      : { label: "客户身份", current: uiText("已隐藏"), historical: uiText("已隐藏"), result: "待核对" },
     fact(
       "来源标识",
       line.productId || line.sourceDevId,
@@ -157,12 +179,12 @@ export function quotationHistoryFacts(
     fact("业务类别", historyDomain(state, line), historyDomain(state, l)),
     fact("准确开发版本", line.sourceVersionId, l.sourceVersionId),
     fact("款号 / 编码", line.style, l.style),
-    fact("规格原文", line.specification, l.specification),
+    maskedTextFact("规格原文", line.specification, l.specification),
     fact("币种", q.currency, other.currency),
     fact("计价单位", line.unit, l.unit),
     numeric("数量", line.qty, l.qty, 4),
-    fact("贸易条件原文", q.deliveryTerms, other.deliveryTerms),
-    fact("付款条件原文", q.paymentTerms, other.paymentTerms),
+    maskedTextFact("贸易条件原文", q.deliveryTerms, other.deliveryTerms),
+    maskedTextFact("付款条件原文", q.paymentTerms, other.paymentTerms),
     fact("季节", q.season, other.season),
     fact("有效期", q.validUntil, other.validUntil),
   ];
@@ -189,8 +211,12 @@ export function historyExport(
   q: MarketQuotation,
   line: MarketQuoteLine,
   r: HistoryRow,
-  options?: { includeCost?: boolean },
+  options?: { includeCost?: boolean; canReadCustomers?: boolean; canReadSuppliers?: boolean },
 ) {
+  const canReadCustomers = options?.canReadCustomers !== false;
+  const canReadSuppliers = options?.canReadSuppliers !== false;
+  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const mask = (v: string) => (hiddenNames.length ? replaceHiddenCounterpartyNames(v, hiddenNames) : v);
   const rows: unknown[][] = [
     ["准确报价 ID", q.id, r.quote.id, "不同对象"],
     ["准确条目 ID", line.id, r.line.id, "不同对象"],
@@ -208,7 +234,7 @@ export function historyExport(
       r.line.price + " " + r.quote.currency + "/" + r.line.unit,
       "不换算、不取均价",
     ],
-    ...quotationHistoryFacts(state, q, line, r).map((f) => [
+    ...quotationHistoryFacts(state, q, line, r, { canReadCustomers, hiddenNames }).map((f) => [
       f.label,
       f.current,
       f.historical,
@@ -231,7 +257,7 @@ export function historyExport(
             name + "适用核算快照",
             c?.id || "未记录",
             c?.modelVersion || "",
-            c ? c.input.basis : "条目成本不是实际成本确认",
+            c ? mask(c.input.basis) : "条目成本不是实际成本确认",
           ],
     );
     for (const f of currentHistoryFeedback(quote, l))
@@ -242,10 +268,13 @@ export function historyExport(
         JSON.stringify({
           reasonOrigin: f.input.reasonOrigin,
           reasons: f.input.reasons,
-          evidence: f.input.evidence,
+          evidence: mask(f.input.evidence || ""),
           receivedOn: f.input.receivedOn,
-          lines: f.input.lines,
-          requestedTerms: f.input.requestedTerms,
+          lines: (f.input.lines || []).map((item) => ({
+            ...item,
+            conditions: item.conditions ? mask(item.conditions) : item.conditions,
+          })),
+          requestedTerms: f.input.requestedTerms ? mask(f.input.requestedTerms) : f.input.requestedTerms,
           correctionOfId: f.input.correctionOfId,
         }),
       ]);

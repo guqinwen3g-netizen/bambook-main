@@ -66,7 +66,14 @@ export function NotificationsPage() {
       setError(''); setFailedCommand(null);
     }
   }, [failedCommand, recovered, workspace.workspace?.id, session.user?.id]);
-  const visible = visibleMistNotifications(state, view => session.canAccessView(view as View),workspace.agentTaskNotices?.items);
+  const hiddenSectionKeys = React.useMemo(() => new Set(workspace.workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace.workspace?.access?.hidden]);
+  const visible = visibleMistNotifications(state, view => session.canAccessView(view as View), workspace.agentTaskNotices?.items, {
+    me: session.user?.id ?? '',
+    can: permission => session.hasPermission(permission),
+    canReadCustomers: session.hasPermission('relations:read'),
+    canReadSuppliers: session.hasPermission('suppliers:read'),
+    hiddenSections: hiddenSectionKeys,
+  });
   const unread = visible.filter(n => !n.readAt).length;
   const shown = notificationRows(visible, tab, kind, query);
   const [page, setPage] = React.useState(1);

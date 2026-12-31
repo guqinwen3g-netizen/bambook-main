@@ -2200,6 +2200,11 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(from.closed)throw new MistCommandError('PRECONDITION','卖出账户 '+from.code+' 已销户，不能调整结汇到账分配');
       if(to?.closed)throw new MistCommandError('PRECONDITION','入账账户 '+to.code+' 已销户，不能调整结汇到账分配');
       const links=settlementLinks(state,from,r.date,p.receipts,mistMoneyMinor(r.amount),existing);
+      const netNewLinks=links.filter(l=>!existing.some(x=>x.receiptId===l.receiptId)).length;
+      const existingMinor=existing.reduce((sum,x)=>sum+BigInt(mistMoneyMinor(x.amount)),BigInt(0));
+      const addedMinor=links.reduce((sum,l)=>sum+BigInt(mistMoneyMinor(l.amount)),BigInt(0));
+      const isFullSettle=existingMinor+addedMinor===BigInt(mistMoneyMinor(r.amount));
+      if(netNewLinks>0&&!isFullSettle&&existing.length+netNewLinks>500)throw new MistCommandError('LIMIT_EXCEEDED','单笔结汇关联到账记录已达上限（最多 500 条），请核对并合并归集后再分配');
       for(const l of links){const same=existing.find(x=>x.receiptId===l.receiptId);if(same)same.amount=(mistMoneyMinor(same.amount)+mistMoneyMinor(l.amount))/100;else existing.push(l);}
       r.receipts=existing;
       event(state,context,'fx',r.id,'结汇 '+r.code+' 补登对应到账：'+links.map(l=>state.receipts.find(x=>x.id===l.receiptId)!.code+' '+l.amount+' '+r.currency).join('、'));result={id:r.id};break;

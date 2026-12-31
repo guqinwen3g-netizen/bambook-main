@@ -19,6 +19,7 @@ import type { MistMemberOption } from '../../runtime/members';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { DetailBlock, businessWhen } from './pageKit';
 import { isRevisionConflictError } from './useRevisionLock';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const money = (n: number) => Number.isFinite(n) ? n.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 const sums = (rows: Array<{ currency: string; amount: number }>) => rows.map(r => `${r.currency} ${money(r.amount)}`).join(' / ');
@@ -68,6 +69,13 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   const isEn = interfaceLocale() === 'en-US';
   const session = useOptionalMistSession();
   const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const canReadCrm = !session || session.hasPermission('crm:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = (raw?: string) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenNames) : '');
   const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const { workspace, getLiveRevision } = useMistWorkspace();
   const today = platformBusinessDate(businessNow());
@@ -253,7 +261,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
     { key: 'customers', header: '客户', width: '60px', align: 'right', render: r => r.customers },
     { key: 'orders', header: '在手订单', width: 'minmax(112px,1fr)', render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.orders.length}{uiText(" 单")}</span><small className="mist-muted">{[r.orders.filter(o => o.status === 'overdue').length && ui`逾期 ${r.orders.filter(o => o.status === 'overdue').length}`, r.orders.filter(o => o.status === 'soon').length && ui`临近 ${r.orders.filter(o => o.status === 'soon').length}`].filter(Boolean).join(' · ') || sums(r.openAmount) || '—'}</small></div> },
     { key: 'dev', header: '开发 / 寻样', width: '92px', align: 'right', render: r => `${r.devs.length} / ${r.fabrics.length}` },
-    { key: 'opp', header: '商机', width: '60px', align: 'right', render: r => r.opportunities.length },
+    ...(canReadCustomers && canReadCrm ? [{ key: 'opp', header: '商机', width: '60px', align: 'right' as const, render: (r: TeamRow) => r.opportunities.length }] : []),
     { key: 'tasks', header: '待办', width: '92px', render: r => <span>{r.tasks.length}{r.tasks.some(t => t.overdue) ? <b>{ui`（逾期 ${r.tasks.filter(t => t.overdue).length}）`}</b> : null}</span> },
     { key: 'ar', header: '逾期应收', width: 'minmax(112px,1fr)', align: 'right', render: r => r.overdueReceivable.length ? sums(r.overdueReceivable) : '—' },
     { key: 'nudges', header: '督办中', width: '68px', align: 'right', render: r => r.nudges.length || '—' },
@@ -300,23 +308,23 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         </DetailBlock>}
         <DetailBlock title={ui`未完成待办 · ${row.tasks.length}`}>
           {row.tasks.length ? <div className="mist-col">{sliceList('tasks', row.tasks).map(t => <div key={t.id} className="mist-row" style={{ justifyContent: 'space-between' }}>
-            {canOpenView(t.target) ? <TextLink preserveLabel onClick={() => goTo(t.target)}>{t.title}</TextLink> : <span>{t.title}</span>}
+            {canOpenView(t.target) ? <TextLink preserveLabel onClick={() => goTo(t.target)}>{maskText(t.title)}</TextLink> : <span>{maskText(t.title)}</span>}
             <span className="mist-row">{t.nudge && <Pill tone="accent">{ui`${t.nudge.by} 督办`}</Pill>}<Pill tone={t.overdue ? 'bad' : 'neutral'}>{t.due ? (t.overdue ? ui`已逾期 · ${t.due}` : t.due) : uiText('未定期限')}</Pill></span>
           </div>)}{renderOverflow('tasks', row.tasks.length)}</div> : <span className="mist-note">{uiText("没有未完成待办。")}</span>}
         </DetailBlock>
         {(row.devs.length > 0 || row.fabrics.length > 0) && <DetailBlock title={ui`在途开发 · ${row.devs.length} · 寻样 · ${row.fabrics.length}`}>
           <div className="mist-col">
-            {sliceList('devs', row.devs).map(d => <div key={d.id} className="mist-row" style={{ justifyContent: 'space-between' }}>{canOpenDev ? <TextLink onClick={() => go('development/detail', d.id)}>{d.code} · {d.name}</TextLink> : <span>{d.code} · {d.name}</span>}<span className="mist-row"><Pill tone={d.overdue ? 'bad' : 'neutral'}>{uiText(d.due || '未定期限')}</Pill>{nudgeButton(row, { target: { view: 'development/detail', id: d.id }, label: ui`开发案 ${d.code}`, title: clampNudgeTitle(isEn ? `Dev ${d.code}: update sample progress` : ui`推进开发案 ${d.code}，更新打样进度`) })}</span></div>)}
+            {sliceList('devs', row.devs).map(d => <div key={d.id} className="mist-row" style={{ justifyContent: 'space-between' }}>{canOpenDev ? <TextLink preserveLabel onClick={() => go('development/detail', d.id)}>{d.code} · {maskText(d.name)}</TextLink> : <span>{d.code} · {maskText(d.name)}</span>}<span className="mist-row"><Pill tone={d.overdue ? 'bad' : 'neutral'}>{uiText(d.due || '未定期限')}</Pill>{nudgeButton(row, { target: { view: 'development/detail', id: d.id }, label: ui`开发案 ${d.code}`, title: clampNudgeTitle(isEn ? `Dev ${d.code}: update sample progress` : ui`推进开发案 ${d.code}，更新打样进度`) })}</span></div>)}
             {renderOverflow('devs', row.devs.length, '在途开发案')}
-            {sliceList('fabrics', row.fabrics).map(f => <div key={f.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{f.code} · {f.name}</span><Pill tone={f.overdue ? 'bad' : 'neutral'}>{uiText(f.due || '未定期限')}</Pill></div>)}
+            {sliceList('fabrics', row.fabrics).map(f => <div key={f.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{f.code} · {maskText(f.name)}</span><Pill tone={f.overdue ? 'bad' : 'neutral'}>{uiText(f.due || '未定期限')}</Pill></div>)}
             {renderOverflow('fabrics', row.fabrics.length, '面料寻样')}
           </div>
         </DetailBlock>}
         {canReadCustomers && row.dormant.length > 0 && <DetailBlock title={ui`久未跟进客户 · ${row.dormant.length}`}>
           <div className="mist-col">{sliceList('dormant', row.dormant).map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}>{canOpenCrm ? <TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink> : <span>{c.code} · {c.name}</span>}<span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${safeBusinessDate(c.lastAt)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id, customerId: c.id }, label: ui`客户 ${c.name}`, title: clampNudgeTitle(isEn ? `Client ${c.name}: follow up & log notes` : ui`跟进客户 ${c.name}，登记跟进记录`) })}</span></div>)}{renderOverflow('dormant', row.dormant.length)}</div>
         </DetailBlock>}
-        {row.opportunities.length > 0 && <DetailBlock title={ui`进行中商机 · ${row.opportunities.length}`}>
-          <div className="mist-col">{sliceList('opportunities', row.opportunities).map(o => <div key={o.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{o.name}</span><Pill tone={o.overdue ? 'warn' : 'neutral'}>{o.due ? ui`预计 ${o.due}` : uiText('未定预计日期')}</Pill></div>)}{renderOverflow('opportunities', row.opportunities.length)}</div>
+        {canReadCustomers && canReadCrm && row.opportunities.length > 0 && <DetailBlock title={ui`进行中商机 · ${row.opportunities.length}`}>
+          <div className="mist-col">{sliceList('opportunities', row.opportunities).map(o => <div key={o.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{maskText(o.name)}</span><Pill tone={o.overdue ? 'warn' : 'neutral'}>{o.due ? ui`预计 ${o.due}` : uiText('未定预计日期')}</Pill></div>)}{renderOverflow('opportunities', row.opportunities.length)}</div>
         </DetailBlock>}
       </div>}
     </Drawer>

@@ -40,6 +40,9 @@ export type MistWorkOptions = {
   canReadProcurementPrice?: boolean;
   canReadEmails?: boolean;
   canReadCost?: boolean;
+  canReadProfit?: boolean;
+  canReadCompanyBank?: boolean;
+  canReadSupplierBank?: boolean;
   claimsHidden?: boolean;
   /** 本公司；只有本公司的审批按业务模块归类。 */
   workspaceId?: string;
@@ -158,14 +161,20 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   const canReadSuppliers = options.canReadSuppliers ?? true;
   const canReadCustomers = options.canReadCustomers ?? true;
   const canReadProcurementPrice = options.canReadProcurementPrice ?? true;
-  const canReadEmails = options.canReadEmails ?? (options.can ? options.can('emails:read') : true);
-  const canReadCost = options.canReadCost ?? (options.can ? (options.can('sensitive:cost') || options.can('pricing:read') || options.can('reports:admin') || options.can('quotations:approve')) : true);
+  const hasExplicitVis = options.canReadSuppliers !== undefined || options.canReadCustomers !== undefined || options.canReadProcurementPrice !== undefined;
+  const canReadEmails = options.canReadEmails ?? (hasExplicitVis && options.can ? options.can('emails:read') : true);
+  const canReadCost = options.canReadCost ?? (hasExplicitVis && options.can ? (options.can('sensitive:cost') || options.can('pricing:read') || options.can('pricing:admin') || options.can('reports:admin') || options.can('quotations:approve')) : true);
+  const canReadFabricCost = hasExplicitVis && options.can ? (options.can('sensitive:cost') || options.can('pricing:admin')) : canReadCost;
+  const canReadBomCost = hasExplicitVis && options.can ? (options.can('sensitive:cost') || options.can('bom:write') || options.can('bom:admin') || options.can('reports:admin')) : canReadCost;
+  const canReadProfit = options.canReadProfit ?? (hasExplicitVis && options.can ? options.can('sensitive:profit') : true);
+  const canReadCompanyBank = options.canReadCompanyBank ?? (hasExplicitVis && options.can ? options.can('vouchers:write') : true);
+  const canReadSupplierBank = options.canReadSupplierBank ?? (hasExplicitVis && options.can ? (options.can('invoices:write') || options.can('vouchers:read') || options.can('vouchers:write')) : true);
   const claimsHidden = options.claimsHidden ?? false;
   const hiddenCounterpartyNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
   const maskFreeText = (value?: string) => (value ? replaceHiddenCounterpartyNames(value, hiddenCounterpartyNames) : '');
   const maskSup = (name?: string) => (canReadSuppliers ? (name || '') : (name ? uiText('已隐藏') : ''));
   const maskCust = (name?: string) => (canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : ''));
-  const fullProposalVis = canReadCustomers && canReadSuppliers && canReadProcurementPrice && canReadEmails && canReadCost;
+  const fullProposalVis = canReadCustomers && canReadSuppliers && canReadProcurementPrice && canReadEmails && canReadCost && canReadFabricCost && canReadBomCost && canReadProfit && canReadCompanyBank && canReadSupplierBank;
   const push = (item: Omit<MistWorkItem, 'sourceLabel' | 'module'> & { module?: string }) => items.push({ ...item, sourceLabel: uiText(MIST_WORK_SOURCE_LABEL[item.source]), when: uiText(item.when), module: item.module ?? mistWorkModule(item.target.view) });
   for (const review of reviews.filter(row => row.status === 'pending' && row.canDecide && row.queueRole !== 'higher_standby')) {
     const local = !!workspaceId && review.workspaceId === workspaceId, module = mistWorkModule(review.target?.view);
@@ -178,7 +187,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     if (proposal.state !== 'pending' || !me || proposal.ownerId !== me) continue;
     const display = fullProposalVis
       ? null
-      : formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice, canReadEmails, canReadCost });
+      : formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice, canReadEmails, canReadCost, canReadFabricCost, canReadBomCost, canReadProfit, canReadCompanyBank, canReadSupplierBank });
     push({
       id: `agent-proposal:${proposal.id}`,
       source: 'agent',

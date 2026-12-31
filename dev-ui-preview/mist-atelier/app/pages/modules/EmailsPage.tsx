@@ -14,7 +14,7 @@ import { EMAIL_LINK_LABEL, fillEmailTemplate, emailAddresses, emailLinkTarget, e
 import { useMistWorkspace, type MistMailAction, type MistMailResult } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
-import { takeComposeIntent } from '../../runtime/composeIntent';
+import { composeIntentScope, takeComposeIntent } from '../../runtime/composeIntent';
 import { Events } from './fulfillmentKit';
 import { ActionBar, BUSINESS_TZ, DetailBlock, DetailBody, DetailSurface, shortWhen, todayIso, useCompactLayout, type ReasonedAction } from './pageKit';
 import { FileName } from '../../runtime/files';
@@ -181,7 +181,7 @@ export function EmailsPage() {
   const can = session.hasPermission('emails:write'), canAdmin = session.hasPermission('emails:admin'), locked = saving || hasPending;
   const me = session.user?.id != null ? String(session.user.id) : '';
   const wsId = workspace?.id != null ? String(workspace.id) : '';
-  const intentScope = `${me}:${wsId}`;
+  const intentScope = composeIntentScope(session, wsId);
   const intentScopeRef = React.useRef(intentScope);
   intentScopeRef.current = intentScope;
   const scopeEpochRef = React.useRef(0);
@@ -718,7 +718,18 @@ export function EmailsPage() {
     if (!state || !can || (compose && !justSwitched)) return;
     const intent = takeComposeIntent(intentScope); if (!intent) return;
     const base = blankInput(defaultAccount);
-    openCompose({ input: { ...base, to: intent.to || '', bcc: intent.bcc || '', subject: intent.subject, body: (intent.body || '') + base.body, fileIds: (intent.fileIds || []).filter(id => state.files.some(f => f.id === id)), links: (intent.links || []).filter(item => !!emailLinkTarget(state, item)) }, ...(intent.afterSent ? { afterSent: intent.afterSent } : {}) });
+    openCompose({
+      input: {
+        ...base,
+        to: intent.to || '',
+        bcc: intent.bcc || '',
+        subject: intent.subject,
+        body: (intent.body || '') + base.body,
+        fileIds: (intent.fileIds || []).filter(id => state.files.some(f => f.id === id)),
+        links: (intent.links || []).filter(item => session.hasPermission(EMAIL_LINK_SCOPE[item.kind]) && !!emailLinkTarget(state, item)),
+      },
+      ...(intent.afterSent ? { afterSent: intent.afterSent } : {}),
+    });
   }, [!!state, can, intentScope]);
   const confirmPurge = async () => {
     if (!can || !activeChosen.length || purgeLockRef.current || locked) return;

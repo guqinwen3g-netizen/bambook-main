@@ -264,9 +264,11 @@ describe('Wave CI1 前端权限脱敏、风控与交互闭环回归 (CI1-01..CI1
     expect(csSrc).toContain("const statementScopeKey = `${session.sessionKey}:${w.workspace?.id || ''}:${canReadCustomers ? '1' : '0'}`;");
     expect(csSrc).toContain('if (!canReadCustomers) abortPendingOpens();');
     const hpSrc = fs.readFileSync(path.join(pagesDir, 'HomePage.tsx'), 'utf8');
+    const evSrc = fs.readFileSync(path.join(pagesDir, '../runtime/eventVisibility.ts'), 'utf8');
     expect(hpSrc).toContain('collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers })');
-    expect(hpSrc).toContain('replaceHiddenCounterpartyNames(event.text, hiddenEventNames)');
-    expect(hpSrc).toContain('canOpenTarget(meta.target)');
+    expect(hpSrc).toContain('visibleWorkspaceEvents(state?.events');
+    expect(evSrc).toContain('replaceHiddenCounterpartyNames(event.text, hiddenNames)');
+    expect(evSrc).toContain('canOpenMistView');
 
     // riskPrivacy 纯函数对双身份双向豁免、大小写不敏感与 signalKey 判定核验 (A-2)
     const state = makeState();
@@ -287,14 +289,14 @@ describe('Wave CI1 前端权限脱敏、风控与交互闭环回归 (CI1-01..CI1
     expect(isRiskSourceHidden(state, { kind: 'relation', id: 'rel-dual' }, { canReadCustomers: true, canReadSuppliers: false })).toBe(false);
     expect(isRiskSourceHidden(state, { kind: 'relation', id: 'rel-dual' }, { canReadCustomers: false, canReadSuppliers: false })).toBe(true);
 
-    // A-1: HomePage 事件映射 fail-closed、无非法 View 名、对齐 MIST_READ_SECTIONS
-    expect(hpSrc).toContain("default:\n        return { blocked: true };");
-    expect(hpSrc).not.toContain("view: 'tax-rebate'");
-    expect(hpSrc).not.toContain("view: 'email-hub'");
-    expect(hpSrc).not.toContain("view: 'customers'");
-    expect(hpSrc).toContain("hiddenKey: 'exportRebate'");
-    expect(hpSrc).toContain("hiddenKey: 'bankAccounts'");
-    expect(hpSrc).toContain("hiddenKey: 'treasury'");
+    // A-1: eventVisibility 事件映射 fail-closed、无非法 View 名、对齐 MIST_READ_SECTIONS
+    expect(evSrc).toContain("default:\n      return { blocked: true };");
+    expect(evSrc).not.toContain("view: 'tax-rebate'");
+    expect(evSrc).not.toContain("view: 'email-hub'");
+    expect(evSrc).not.toContain("view: 'customers'");
+    expect(evSrc).toContain("hiddenKey: 'exportRebate'");
+    expect(evSrc).toContain("hiddenKey: 'bankAccounts'");
+    expect(evSrc).toContain("hiddenKey: 'treasury'");
     // A-3: FinanceMultiAllocate 无同客户侧信道
     const maSrc2 = fs.readFileSync(path.join(pagesDir, 'FinanceMultiAllocate.tsx'), 'utf8');
     expect(maSrc2).toContain('if (payerIsMasked || isCustomerMasked(invoice)) return false;');

@@ -7558,15 +7558,29 @@ export class MistRepository {
         : null;
       const supplierRawNamesBrief = !canReadSupBrief
         ? [
-            ...(row.state.market?.suppliers ?? []).map(s => s?.name),
+            ...(row.state.market?.suppliers ?? []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
             ...(row.state.market?.relations ?? [])
               .filter(r => r && (Boolean(r.supplierId) || r.category === 'Supplier'))
               .flatMap(r => [r.name, ...(Array.isArray(r.aliases) ? r.aliases : [])]),
-            ...(row.state.fulfillment?.purchases ?? []).map(po => po?.supplier),
+            ...(row.state.fulfillment?.purchases ?? []).flatMap(po => [
+              po?.supplier,
+              po?.transferredTo?.supplier,
+              po?.transferredFrom?.supplier,
+            ]),
             ...(row.state.productions ?? []).map(p => p?.factory),
             ...(row.state.fulfillment?.qcTasks ?? []).map(t => t?.factory),
             ...(row.state.versions ?? []).flatMap(v => [v?.factory, ...(Array.isArray(v?.stages) ? v.stages.map(st => st?.factory) : [])]),
             ...(row.state.devs ?? []).map(d => d?.factory),
+            ...(row.state.fabrics ?? []).flatMap(f => [
+              (f as { supplier?: string })?.supplier,
+              ...((f as { candidates?: Array<{ supplier?: string }> })?.candidates ?? []).map(c => c?.supplier),
+            ]),
+            ...(row.state.rfqs ?? []).flatMap(r => [
+              ...(r?.quotes ?? []).flatMap((q: any) => [q?.supplier, q?.supplierName]),
+              (r?.award as { supplier?: string } | undefined)?.supplier,
+            ]),
+            ...(row.state.orderCosts?.expenses ?? []).map(exp => exp?.vendor),
+            ...(row.state.exportRebate?.claims ?? []).flatMap(c => (c?.lines ?? []).map(l => l?.supplier)),
             ...(row.state.platform?.claims ?? []).flatMap(c => [
               ...(c?.coordination?.notices ?? []).flatMap(n => [n?.supplierName, n?.factoryChannel]),
               ...(c?.coordination?.recoveries ?? []).map(r => r?.supplierName),
@@ -7575,12 +7589,16 @@ export class MistRepository {
               ...(g?.repairDispatches ?? []).map(d => d?.supplierName),
               ...(g?.repairs ?? []).map(r => r?.supplierName),
             ]),
-            ...((row.state.platform as { claimWarehouses?: Array<{ custodian?: string; name?: string }> } | undefined)?.claimWarehouses ?? [])
-              .filter(w => w?.custodian === 'supplier')
-              .map(w => w?.name),
+            ...(row.state.fulfillment?.warehouses ?? [])
+              .filter(w => w?.custodian === 'supplier' || Boolean(w?.supplierId))
+              .flatMap(w => [w?.name, typeof w?.address === 'string' && w.address.trim().length >= 6 ? w.address : '']),
             ...(row.state.payables?.bills ?? []).map(b => (b as { supplierName?: string; supplier?: string })?.supplierName ?? (b as { supplier?: string })?.supplier),
             ...(row.state.payables?.payments ?? []).map(p => (p as { supplierName?: string; supplier?: string })?.supplierName ?? (p as { supplier?: string })?.supplier),
             ...(row.state.payables?.requests ?? []).map(r => (r as { supplierName?: string; supplier?: string })?.supplierName ?? (r as { supplier?: string })?.supplier),
+            ...(row.state.payables?.settlements ?? []).map(s => (s as { supplierName?: string; supplier?: string })?.supplierName ?? (s as { supplier?: string })?.supplier),
+            ...(row.state.payables?.deductions ?? []).map(d => (d as { supplierName?: string; supplier?: string })?.supplierName ?? (d as { supplier?: string })?.supplier),
+            ...(row.state.payables?.plans ?? []).map(p => (p as { supplierName?: string; supplier?: string })?.supplierName ?? (p as { supplier?: string })?.supplier),
+            ...(row.state.payables?.prepaymentMoves ?? []).map(m => (m as { supplierName?: string; supplier?: string })?.supplierName ?? (m as { supplier?: string })?.supplier),
           ]
             .map(v => (typeof v === 'string' ? v.trim() : ''))
             .filter(v => v.length >= 2 && (!visibleCustomerNamesBrief || !visibleCustomerNamesBrief.has(v)))
@@ -10520,19 +10538,28 @@ export class MistRepository {
   }
 
   async previewCreditDocument(prior: TokenPayload, workspaceId: string, creditId: string, versionId: string) {
+    if (isAgentActor(prior)) fail('FORBIDDEN', 'Agent 不能预览贷项凭单', 403);
     identifier(creditId, '贷项编号'); identifier(versionId, '来源版本编号');
-    const snapshot = await this.transact(async db => {
+    const authorizePreview = async (db: any) => {
       const { actor, row } = await this.own(db, prior, workspaceId, 'aftersales:read');
+      if (!hasScope(actor, 'relations:read') || !hasScope(actor, 'invoices:read')) {
+        fail('FORBIDDEN', '预览贷项凭单需要客户与发票查看权限', 403);
+      }
       const scope = scopeOf(row);
       if (scope && !scopedVisibility(row.state, scope).get('platform.credits')?.has(creditId)) fail('CREDIT_DOCUMENT_NOT_FOUND', '该贷项没有所选版本', 404);
+      if (!this.accessView(row, actor).state.platform.credits.some(note => note.id === creditId)) {
+        fail('CREDIT_DOCUMENT_NOT_FOUND', '该贷项没有所选版本', 404);
+      }
+      return { actor, row };
+    };
+    const snapshot = await this.transact(async db => {
+      const { actor, row } = await authorizePreview(db);
       return prepareCreditDocumentSnapshot(row.state, creditId, versionId, this.context(actor, row.state));
     });
     // Chromium PDF 渲染耗时可达数秒，严禁持有 Prisma 交互式事务连接。
     const prepared = await this.creditArchiveBuilder(snapshot, { draft: true });
     await this.transact(async db => {
-      const { row } = await this.own(db, prior, workspaceId, 'aftersales:read');
-      const scope = scopeOf(row);
-      if (scope && !scopedVisibility(row.state, scope).get('platform.credits')?.has(creditId)) fail('CREDIT_DOCUMENT_NOT_FOUND', '该贷项没有所选版本', 404);
+      await authorizePreview(db);
     });
     return { name: prepared.file.name, bytes: Buffer.from(prepared.file.bytes), sha256: prepared.sha256 };
   }

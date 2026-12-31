@@ -29,6 +29,7 @@ import { downloadModuleCsv } from "./ModuleWorkbench";
 import { quotationStageLabel } from "./QuotationsPage";
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import {
   QUOTE_FEEDBACK_KINDS,
   QUOTE_FEEDBACK_REASONS,
@@ -87,9 +88,21 @@ export function QuotationHistoryPage() {
     session.hasPermission("quotations:approve") ||
     session.hasPermission("sensitive:cost");
   const canReadCustomers = session.hasPermission("relations:read");
+  const canReadSuppliers = session.hasPermission("suppliers:read");
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = (raw?: string) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenNames) : "");
+  const effectiveFilter = canReadCustomers ? filter : { ...filter, customer: "all" as const };
+  React.useEffect(() => {
+    if (!canReadCustomers && filter.customer !== "all") {
+      setFilter((prev) => (prev.customer === "all" ? prev : { ...prev, customer: "all" }));
+    }
+  }, [canReadCustomers, filter.customer]);
   const rows =
       allowed && w.state && q && line
-        ? quotationHistoryRows(w.state, q, line, filter, canReadCustomers)
+        ? quotationHistoryRows(w.state, q, line, effectiveFilter, canReadCustomers, canReadSuppliers)
         : [],
     current = rows.find((x) => x.key === picked);
   const name = (id: string) =>
@@ -143,7 +156,7 @@ export function QuotationHistoryPage() {
       </MistPage>
     );
   const facts =
-    current && w.state ? quotationHistoryFacts(w.state, q, line, current) : [];
+    current && w.state ? quotationHistoryFacts(w.state, q, line, current, { canReadCustomers, hiddenNames }) : [];
   const columns: Column<HistoryRow>[] = [
     {
       key: "quote",
@@ -233,10 +246,10 @@ export function QuotationHistoryPage() {
             ]}
           />
           {quote.deliveryEvidence && (
-            <p className="mist-note">{uiText("交付登记：")}{quote.deliveryEvidence}</p>
+            <p className="mist-note">{uiText("交付登记：")}{maskText(quote.deliveryEvidence)}</p>
           )}
           {quote.responseEvidence && (
-            <p className="mist-note">{uiText("主线答复依据：")}{quote.responseEvidence}</p>
+            <p className="mist-note">{uiText("主线答复依据：")}{maskText(quote.responseEvidence)}</p>
           )}
           {costHidden ? (
             <Banner title={uiText("适用专业核算依据")}>{uiText("已隐藏")}</Banner>
@@ -249,11 +262,11 @@ export function QuotationHistoryPage() {
                     {c.modelVersion}{uiText(" · 参考成本 ")}{c.result.cost} {c.input.currency}
                     /{uiUnit(c.input.unit)}
                   </p>
-                  <p>{c.input.basis}</p>
+                  <p>{maskText(c.input.basis)}</p>
                   <p>{uiText("来源日期 ")}{c.input.sourceDate}{uiText(" · 来源有效期")}{uiText(" ")}
-                    {c.input.sourceValidUntil || uiText("未记录")} · {c.input.sourceTerms}
+                    {c.input.sourceValidUntil || uiText("未记录")} · {maskText(c.input.sourceTerms)}
                   </p>
-                  <p>{uiText("策略：")}{profitHidden ? uiText("已隐藏") : c.input.strategyBasis}</p>
+                  <p>{uiText("策略：")}{profitHidden ? uiText("已隐藏") : maskText(c.input.strategyBasis)}</p>
                 </>
               ) : (
                 uiText("仅保留报价条目原成本字段，不将其当作已核实实际成本，也不把失效旧快照接到新行。")
@@ -300,8 +313,8 @@ export function QuotationHistoryPage() {
                   .map((x) => uiText(QUOTE_FEEDBACK_REASONS[x]))
                   .join(locale === "en-US" ? ", " : "、")}
               </span>
-              <p>{f.input.evidence}</p>
-              <p className="mist-note">{f.input.reasonDetail}</p>
+              <p>{maskText(f.input.evidence)}</p>
+              <p className="mist-note">{maskText(f.input.reasonDetail)}</p>
               {f.input.lines
                 .filter((x) => x.lineId === l.id)
                 .map((x) => {
@@ -316,7 +329,7 @@ export function QuotationHistoryPage() {
                       ? `${x.quantity} ${unit}`
                       : x.quantity
                     : uiText("未提出数量");
-                  const conditions = x.conditions || uiText("条目条件未说明");
+                  const conditions = x.conditions ? maskText(x.conditions) : uiText("条目条件未说明");
                   return (
                     <p key={x.lineId}>
                       {uiText("客户提出：")}
@@ -330,7 +343,7 @@ export function QuotationHistoryPage() {
                   );
                 })}
               {f.input.requestedTerms && (
-                <p>{uiText("整体条件：")}{locale === "en-US" ? " " : ""}{f.input.requestedTerms}</p>
+                <p>{uiText("整体条件：")}{locale === "en-US" ? " " : ""}{maskText(f.input.requestedTerms)}</p>
               )}
             </div>
           ))}
@@ -353,7 +366,7 @@ export function QuotationHistoryPage() {
                 downloadModuleCsv(
                   uiText("历史报价条件对照.csv"),
                   [uiText("字段"), uiText("本次"), uiText("历史"), uiText("核对结果 / 边界")],
-                  historyExport(w.state, q, line, current, { includeCost: canReadCost }),
+                  historyExport(w.state, q, line, current, { includeCost: canReadCost, canReadCustomers, canReadSuppliers }),
                 );
             }}
           >{uiText("导出当前对照")}</Button>
@@ -397,15 +410,17 @@ export function QuotationHistoryPage() {
             { value: "all", label: "全部来源（人工核对）" },
           ]}
         />
-        <Select
-          aria-label={uiText("历史客户范围")}
-          value={filter.customer}
-          onChange={(e) => select("customer", e.target.value)}
-          options={[
-            { value: "same", label: "同客户" },
-            { value: "all", label: "本公司全部客户" },
-          ]}
-        />
+        {canReadCustomers && (
+          <Select
+            aria-label={uiText("历史客户范围")}
+            value={filter.customer}
+            onChange={(e) => select("customer", e.target.value)}
+            options={[
+              { value: "same", label: "同客户" },
+              { value: "all", label: "本公司全部客户" },
+            ]}
+          />
+        )}
         <Select
           aria-label={uiText("币种单位范围")}
           value={filter.base}

@@ -39,6 +39,7 @@ import { isOrderWritableInScope } from './PricingPage';
 import { isQuotationWriteOutOfScope } from './QuotationsPage';
 import { isDevWritableInScope } from '../DevListPage';
 import { isRevisionConflictError, maxValidRevision, validRevision } from './useRevisionLock';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 type Shelf = 'fabric' | 'garment' | 'other';
 type SampleTab = Shelf | 'requests';
@@ -1097,13 +1098,17 @@ export function SamplesPage() {
     {syncError && <FailureNotice title={"来源实物同步失败"} detail={syncError} />}
     {basisError && <FailureNotice title={"数量口径未确认"} detail={basisError} />}
     {error && error !== presentedError && <FailureNotice title={state ? "样品操作未完成" : "读取失败"} detail={error} />}
-    {overdueLoans.length > 0 && <div className="mist-section"><Banner tone="warn" title={ui`${overdueLoans.length} 笔借出已超过预计归还日`} actions={<Button onClick={() => {
+    {overdueLoans.length > 0 && (() => {
+      const hiddenLoanNames = collectHiddenCounterpartyNames(state, { canReadCustomers: canLinkCustomers, canReadSuppliers: canLinkSuppliers });
+      const maskLoan = (raw?: string) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenLoanNames) : '');
+      return <div className="mist-section"><Banner tone="warn" title={ui`${overdueLoans.length} 笔借出已超过预计归还日`} actions={<Button onClick={() => {
       const first = overdueLoans[0];
       const applyOverdue = () => { if (requestsTab) go('samples'); changeShelf(shelfOf(first.sample)); setStatusFilter('overdue'); };
       if (requestsTab) guardRequestChildLeave(applyOverdue);
       else applyOverdue();
     }}>{uiText("只看逾期")}</Button>}>
-      {overdueLoans.slice(0, 3).map(({ loan, sample }) => ui`${sample.name} · ${loan.person} · 应还 ${loan.expectedReturn}`).join(locale === 'en-US' ? '; ' : '；')}{uiText(overdueLoans.length > 3 ? ' …' : '')}</Banner></div>}
+      {overdueLoans.slice(0, 3).map(({ loan, sample }) => ui`${maskLoan(sample.name)} · ${maskLoan(loan.person)} · 应还 ${loan.expectedReturn}`).join(locale === 'en-US' ? '; ' : '；')}{uiText(overdueLoans.length > 3 ? ' …' : '')}</Banner></div>;
+    })()}
     <Tabs<SampleTab> value={requestsTab ? 'requests' : shelf} onChange={value => {
       if (value === 'requests') { if (!requestsTab) go('samples', undefined, { section: 'requests' }); return; }
       if (requestsTab) { guardRequestChildLeave(() => { changeShelf(value); go('samples'); }); return; }
@@ -1143,6 +1148,12 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
   const { go } = useNav(), session = useMistSession();
   const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadCustomers = session.hasPermission('relations:read');
+  const hiddenCounterpartyNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskCounterparty = (raw?: string) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : '');
   const canProduction = canOpenView(AppView.ProductionBoard), canProcurement = canOpenView(AppView.Procurement), canShipments = canOpenView(AppView.Shipments), canQcView = canOpenView(AppView.QcWorkbench), canDevelopment = canOpenView(AppView.Development);
   const primary = row.primary, status = rowStatusById.get(row.id) ?? rowStatusFromFacts(row, factsBySampleId);
   const shipment = primary.shipmentId ? sampleIndex.shipmentById.get(primary.shipmentId) : undefined;
@@ -1171,7 +1182,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
   };
   return <DetailBody data-sample-detail={row.id} heading={<div>
       <span className="mist-mono mist-muted">{row.samples.map(sample => sample.code).join(' · ')}</span>
-      <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{row.name}</div>
+      <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{maskCounterparty(row.name)}</div>
     </div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill>{formatSampleCategoryLabel(primary.category)}</Pill><Pill tone={status.tone}>{uiText(status.label)}</Pill>{primary.role && <Pill tone="accent">{uiText(fulfillmentSampleRoleLabel(primary.role))}</Pill>}</div>
     <Facts items={[
@@ -1189,12 +1200,12 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
         {row.samples.length>1&&<div className="mist-row"><span className="mist-mono">{sample.code}</span><span className="mist-spacer"/><small className="mist-muted">{shortWhen(sample.createdAt)}</small></div>}
         <div className="mist-row"><b>{[formatSampleFormLabel(sample.form), sample.color, sample.size].filter(Boolean).join(' · ')}</b><span className="mist-spacer" /><span className="mist-num">{`${sample.available} / ${sample.quantity}${unit ? ` ${unit}` : ''}`}</span></div>
         <span className="mist-note">{uiText("可用 ")}{sample.available}{unit ? ` ${unit}` : ''}{uiText(" · 借出未还 ")}{facts.lent}{unit ? ` ${unit}` : ''} · {sample.available > 0 ? (fulfillmentPositions(sample).length > 1 ? uiText('多个位置') : formatSamplePositionLabel(sample.location)) : uiText('无在库位置')}</span>
-        {facts.overdue.map(loan => <span key={loan.id} className="mist-note"><Icon icon={Undo2} size="xs" />{loan.person}{uiText(" 应于 ")}{loan.expectedReturn}{uiText(" 归还，已逾期")}</span>)}
+        {facts.overdue.map(loan => <span key={loan.id} className="mist-note"><Icon icon={Undo2} size="xs" />{maskCounterparty(loan.person)}{uiText(" 应于 ")}{loan.expectedReturn}{uiText(" 归还，已逾期")}</span>)}
         <ManualSampleLinksView state={state} sample={sample}/>
         <PositionSummary row={sample} />
         {sample.role==='shipping'&&<div className="mist-col" data-sample-quantity-basis={sample.id}>
           <div className="mist-row"><span>{uiText('数量口径')}</span><Pill tone={sample.shippingQuantityBasis?'neutral':'warn'}>{uiText(sample.shippingQuantityBasis?.consumption?'已随货出运':sample.shippingQuantityBasis?.kind==='included'?'大货内随本批出运':sample.shippingQuantityBasis?.kind==='independent'?'独立实物（不占本批大货）':'未确认')}</Pill><span className="mist-spacer"/>{sampleCan&&!sample.shippingQuantityBasis?.consumption&&<Button variant="quiet" disabled={locked} onClick={()=>onBasis(sample)}>{uiText(sample.shippingQuantityBasis?'更正口径':'确认数量口径')}</Button>}</div>
-          {sample.shippingQuantityBasis&&<Timeline events={[...(sample.shippingQuantityBasisHistory||[]),sample.shippingQuantityBasis].map(b=>({who:b.actor,when:businessWhen(b.at),text:<>{uiText(b.kind==='included'?'大货内随本批出运':'独立实物（不占本批大货）')} · {b.independentSource?b.independentSource+' · ':''}{b.evidence}{b.consumption&&<> · {uiText(b.consumption.retrospective?'补记随货':'随货出运')} · {shipment?.code}</>}</>}))}/>}
+          {sample.shippingQuantityBasis&&<Timeline events={[...(sample.shippingQuantityBasisHistory||[]),sample.shippingQuantityBasis].map(b=>({who:b.actor,when:businessWhen(b.at),text:<>{uiText(b.kind==='included'?'大货内随本批出运':'独立实物（不占本批大货）')} · {b.independentSource?maskCounterparty(b.independentSource)+' · ':''}{maskCounterparty(b.evidence)}{b.consumption&&<> · {uiText(b.consumption.retrospective?'补记随货':'随货出运')} · {shipment?.code}</>}</>}))}/>}
         </div>}
         {sampleCan && (() => {
           const scrapBlocker = moveBlocker(sample, 'scrap');
@@ -1218,18 +1229,18 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
             {showEdit && <Button icon={Pencil} disabled={locked} onClick={()=>onEdit(sample)}>{uiText('编辑资料')}</Button>}
           </div> : null;
         })()}
-        {row.samples.length>1&&sample.note&&<p className="mist-sub">{sample.note}</p>}
+        {row.samples.length>1&&sample.note&&<p className="mist-sub">{maskCounterparty(sample.note)}</p>}
       </div>; })}
     </DetailBlock>
     {row.samples.length===1&&<div className="mist-row mist-module-actions">
       {can && isSampleWritable(primary) && <Button icon={Pencil} disabled={locked} onClick={() => onEdit(primary)}>{uiText("编辑资料")}</Button>}
     </div>}
-    {row.samples.length===1&&primary.note && <p className="mist-sub">{primary.note}</p>}
+    {row.samples.length===1&&primary.note && <p className="mist-sub">{maskCounterparty(primary.note)}</p>}
     <DetailBlock title={uiText("实物照片与附件")}>
       {row.samples.map(sample=><div key={sample.id} className="mist-col" data-sample-files={sample.id} role="group" aria-label={sample.code+' · '+uiText('附件')}>{row.samples.length>1&&<span className="mist-mono">{sample.code}</span>}<RecordFiles ids={sample.fileIds} onAttach={can&&isSampleWritable(sample)?ids=>onAttach(sample,ids):undefined}/></div>)}
     </DetailBlock>
     <DetailBlock title={uiText("流转记录")}>
-      {events.length ? <Timeline events={events.map(({ movement, sample }) => { const unit = uiUnit(sample.unit); const moveLabel = Object.hasOwn(MOVE_LABEL, movement.kind) ? MOVE_LABEL[movement.kind] : movement.kind; const sendPurposeLabel = movement.sendPurpose && Object.hasOwn(SAMPLE_SEND_PURPOSES, movement.sendPurpose) ? SAMPLE_SEND_PURPOSES[movement.sendPurpose] : movement.sendPurpose; const line = `${movement.shipmentLink ? uiText(movement.shipmentLink.retrospective ? '补记随货' : '随货出运') + ' · ' + movement.shipmentLink.shipmentCode : uiText(moveLabel)}${row.samples.length > 1 ? ' · ' + formatSampleFormLabel(sample.form) : ''}${movement.quantity ? ` ${movement.quantity}${unit ? `${locale === 'en-US' ? ' ' : ''}${unit}` : ''}` : ''}${sendPurposeLabel && !movement.shipmentLink ? ' · ' + uiText(sendPurposeLabel) : ''}${movement.shipmentLink ? ' · ATD ' + businessWhen(movement.shipmentLink.departureAt) : ''}${movement.person ? ' · ' + movement.person : ''}${movement.location ? ' · ' + movement.location : ''}${movement.destination ? ' · ' + movement.destination : ''}${movement.carrier || movement.trackingNo ? ` · ${[movement.carrier, movement.trackingNo].filter(Boolean).join(' ')}` : ''}${movement.fee ? ` · ${ui`寄样费 ${movement.fee.amount} ${movement.fee.currency}`}` : ''}${movement.expectedReturn ? ` ${ui`· 预计 ${movement.expectedReturn} 归还`}` : ''}${movement.note ? ' · ' + movement.note : ''}${incomingMovementDay(sample, movement) ? ' · ' + uiText('登记') + ' ' + businessWhen(movement.at) : ''}`, link = movement.development; return ({ who: movement.actor, when: incomingMovementDay(sample, movement) || businessWhen(movement.at), text: link && canDevelopment ? <>{line} <TextLink onClick={() => go('development/detail', link.devId, { versionId: link.versionId })}>{uiText("查看开发案 ")}{sampleIndex.devById.get(link.devId)?.code || ''}</TextLink></> : line }); })} />
+      {events.length ? <Timeline events={events.map(({ movement, sample }) => { const unit = uiUnit(sample.unit); const moveLabel = Object.hasOwn(MOVE_LABEL, movement.kind) ? MOVE_LABEL[movement.kind] : movement.kind; const sendPurposeLabel = movement.sendPurpose && Object.hasOwn(SAMPLE_SEND_PURPOSES, movement.sendPurpose) ? SAMPLE_SEND_PURPOSES[movement.sendPurpose] : movement.sendPurpose; const isSupMove = movement.kind === 'returnFactory' || String(movement.kind) === 'incomingTransfer'; const isCustMove = movement.kind === 'send'; const displayPerson = !movement.person ? '' : isSupMove ? (canReadSuppliers ? movement.person : uiText('已隐藏')) : isCustMove ? (canReadCustomers ? movement.person : uiText('已隐藏')) : maskCounterparty(movement.person); const displayDest = !movement.destination ? '' : isSupMove ? (canReadSuppliers ? movement.destination : uiText('已隐藏')) : isCustMove ? (canReadCustomers ? movement.destination : uiText('已隐藏')) : maskCounterparty(movement.destination); const displayNote = movement.note ? maskCounterparty(movement.note) : ''; const line = `${movement.shipmentLink ? uiText(movement.shipmentLink.retrospective ? '补记随货' : '随货出运') + ' · ' + movement.shipmentLink.shipmentCode : uiText(moveLabel)}${row.samples.length > 1 ? ' · ' + formatSampleFormLabel(sample.form) : ''}${movement.quantity ? ` ${movement.quantity}${unit ? `${locale === 'en-US' ? ' ' : ''}${unit}` : ''}` : ''}${sendPurposeLabel && !movement.shipmentLink ? ' · ' + uiText(sendPurposeLabel) : ''}${movement.shipmentLink ? ' · ATD ' + businessWhen(movement.shipmentLink.departureAt) : ''}${displayPerson ? ' · ' + displayPerson : ''}${movement.location ? ' · ' + movement.location : ''}${displayDest ? ' · ' + displayDest : ''}${movement.carrier || movement.trackingNo ? ` · ${[movement.carrier, movement.trackingNo].filter(Boolean).join(' ')}` : ''}${movement.fee ? ` · ${ui`寄样费 ${movement.fee.amount} ${movement.fee.currency}`}` : ''}${movement.expectedReturn ? ` ${ui`· 预计 ${movement.expectedReturn} 归还`}` : ''}${displayNote ? ' · ' + displayNote : ''}${incomingMovementDay(sample, movement) ? ' · ' + uiText('登记') + ' ' + businessWhen(movement.at) : ''}`, link = movement.development; return ({ who: movement.actor, when: incomingMovementDay(sample, movement) || businessWhen(movement.at), text: link && canDevelopment ? <>{line} <TextLink onClick={() => go('development/detail', link.devId, { versionId: link.versionId })}>{uiText("查看开发案 ")}{sampleIndex.devById.get(link.devId)?.code || ''}</TextLink></> : line }); })} />
         : <span className="mist-note">{uiText("还没有流转记录")}</span>}
     </DetailBlock>
   </DetailBody>;

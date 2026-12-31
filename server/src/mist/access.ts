@@ -3687,7 +3687,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     const allSupplierNames = [
       ...new Set(
         [
-          ...(state.market?.suppliers || []).map(s => s?.name),
+          ...(state.market?.suppliers || []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
           ...(state.market?.relations || [])
             .filter(rel => !rel.customerId && (rel.supplierId || rel.category === 'Supplier'))
             .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
@@ -3705,7 +3705,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...(state.exportRebate?.claims || []).flatMap(c => (c.lines || []).map(l => l?.supplier)),
           ...(state.fulfillment?.warehouses || [])
             .filter(w => w.custodian === 'supplier' || Boolean(w.supplierId))
-            .flatMap(w => [w?.name, w?.address]),
+            .flatMap(w => [w?.name, typeof w?.address === 'string' && w.address.trim().length >= 6 ? w.address : '']),
           ...(state.versions || []).flatMap(v => [
             v?.factory,
             ...(v?.stages || []).map(st => st?.factory),
@@ -4126,6 +4126,22 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             }
             out = { ...out, materialPlan: maskedPlan };
           }
+          if (allSupplierNames.length > 0) {
+            if (typeof out.location === 'string' && out.location) {
+              out = { ...out, location: redactSupStr(out.location)! };
+            }
+            if (typeof out.note === 'string' && out.note) {
+              out = { ...out, note: redactSupStr(out.note)! };
+            }
+            if (Array.isArray(out.positions)) {
+              out = {
+                ...out,
+                positions: out.positions.map((pos: any) => (
+                  typeof pos?.location === 'string' ? { ...pos, location: redactSupStr(pos.location)! } : pos
+                )),
+              };
+            }
+          }
           return out;
         }),
       };
@@ -4492,6 +4508,16 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           stock: nextFulfillment.stock.map(st => ({
             ...st,
             ...(typeof st.location === 'string' ? { location: redactSupStr(st.location)! } : {}),
+            ...(typeof (st as { note?: string }).note === 'string' ? { note: redactSupStr((st as { note?: string }).note)! } : {}),
+            ...(st.otherReceipt && typeof st.otherReceipt === 'object'
+              ? {
+                  otherReceipt: {
+                    ...st.otherReceipt,
+                    ...(typeof st.otherReceipt.source === 'string' ? { source: redactSupStr(st.otherReceipt.source)! } : {}),
+                    ...(typeof st.otherReceipt.evidence === 'string' ? { evidence: redactSupStr(st.otherReceipt.evidence)! } : {}),
+                  },
+                }
+              : {}),
             ...(Array.isArray(st.positions)
               ? {
                   positions: st.positions.map(pos => (
@@ -4505,15 +4531,57 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       if (nextFulfillment.stockMovements?.length) {
         nextFulfillment = {
           ...nextFulfillment,
-          stockMovements: nextFulfillment.stockMovements.map(mv => ({
-            ...mv,
-            ...(typeof mv.location === 'string' ? { location: redactSupStr(mv.location)! } : {}),
-            ...(typeof (mv as { sourceLocation?: string }).sourceLocation === 'string'
-              ? { sourceLocation: redactSupStr((mv as { sourceLocation?: string }).sourceLocation)! }
-              : {}),
-            ...(typeof mv.person === 'string' ? { person: redactSupStr(mv.person)! } : {}),
-            ...(typeof mv.note === 'string' ? { note: redactSupStr(mv.note)! } : {}),
-          })),
+          stockMovements: nextFulfillment.stockMovements.map(mv => {
+            const qd = mv.quarantineDisposition;
+            const cleanQd: typeof qd = qd && typeof qd === 'object'
+              ? {
+                  ...qd,
+                  ...(typeof qd.evidence === 'string' ? { evidence: redactSupStr(qd.evidence)! } : {}),
+                  ...(qd.recoveryDecision && typeof qd.recoveryDecision === 'object' && typeof qd.recoveryDecision.reason === 'string'
+                    ? { recoveryDecision: { ...qd.recoveryDecision, reason: redactSupStr(qd.recoveryDecision.reason)! } }
+                    : {}),
+                  ...(Array.isArray(qd.recoveryHistory)
+                    ? {
+                        recoveryHistory: qd.recoveryHistory.map(item => (
+                          item && typeof item === 'object'
+                            ? {
+                                ...item,
+                                ...(typeof item.reason === 'string' ? { reason: redactSupStr(item.reason)! } : {}),
+                                ...(typeof item.revokeReason === 'string' ? { revokeReason: redactSupStr(item.revokeReason)! } : {}),
+                              }
+                            : item
+                        )),
+                      }
+                    : {}),
+                  ...(Array.isArray(qd.financeReviews)
+                    ? {
+                        financeReviews: qd.financeReviews.map(fr => (
+                          fr && typeof fr === 'object'
+                            ? {
+                                ...fr,
+                                ...(typeof fr.evidence === 'string' ? { evidence: redactSupStr(fr.evidence)! } : {}),
+                                ...(fr.reversed && typeof fr.reversed === 'object' && typeof fr.reversed.reason === 'string'
+                                  ? { reversed: { ...fr.reversed, reason: redactSupStr(fr.reversed.reason)! } }
+                                  : {}),
+                                ...(typeof (fr as { note?: string }).note === 'string' ? { note: redactSupStr((fr as { note?: string }).note)! } : {}),
+                              }
+                            : fr
+                        )),
+                      }
+                    : {}),
+                }
+              : undefined;
+            return {
+              ...mv,
+              ...(typeof mv.location === 'string' ? { location: redactSupStr(mv.location)! } : {}),
+              ...(typeof (mv as { sourceLocation?: string }).sourceLocation === 'string'
+                ? { sourceLocation: redactSupStr((mv as { sourceLocation?: string }).sourceLocation)! }
+                : {}),
+              ...(typeof mv.person === 'string' ? { person: redactSupStr(mv.person)! } : {}),
+              ...(typeof mv.note === 'string' ? { note: redactSupStr(mv.note)! } : {}),
+              ...(cleanQd !== undefined ? { quarantineDisposition: cleanQd } : {}),
+            };
+          }),
         };
       }
       if ((nextFulfillment as { stockTransfers?: Array<Record<string, any>> }).stockTransfers?.length) {
@@ -4534,6 +4602,9 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             ...cnt,
             ...(typeof cnt.location === 'string' ? { location: redactSupStr(cnt.location) } : {}),
             ...(typeof cnt.note === 'string' ? { note: redactSupStr(cnt.note) } : {}),
+            ...(cnt.decision && typeof cnt.decision === 'object' && typeof cnt.decision.note === 'string'
+              ? { decision: { ...cnt.decision, note: redactSupStr(cnt.decision.note) } }
+              : {}),
             ...(Array.isArray(cnt.lines)
               ? {
                   lines: cnt.lines.map((ln: Record<string, any>) => (
@@ -5920,7 +5991,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     const activeSupplierNames = !hideRiskSuppliers
       ? new Set(
           [
-            ...(state.market?.suppliers || []).map(s => s?.name),
+            ...(state.market?.suppliers || []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
             ...(state.market?.relations || [])
               .filter(rel => Boolean(rel.supplierId) || rel.category === 'Supplier')
               .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
@@ -5935,7 +6006,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       ? [
           ...new Set(
             [
-              ...(state.market?.suppliers || []).map(s => s?.name),
+              ...(state.market?.suppliers || []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
               ...(state.market?.relations || [])
                 .filter(rel => !rel.customerId && (rel.supplierId || rel.category === 'Supplier'))
                 .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
@@ -6194,7 +6265,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     const devSupplierNames = [
       ...new Set(
         [
-          ...(state.market?.suppliers || []).map(s => s?.name),
+          ...(state.market?.suppliers || []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
           ...(state.fulfillment?.sampleMovements || []).flatMap(m => [
             m?.incomingTransfer?.supplierName,
             m?.referenceTransfer?.supplierName,

@@ -15,8 +15,23 @@ function normalizeScope(scope: string | null | undefined): string {
   const sep = trimmed.indexOf(':');
   if (sep <= 0 || sep >= trimmed.length - 1) return '';
   const userPart = trimmed.slice(0, sep).trim();
-  const workspacePart = trimmed.slice(sep + 1).trim();
-  return userPart && workspacePart ? `${userPart}:${workspacePart}` : '';
+  const rest = trimmed.slice(sep + 1);
+  const sep2 = rest.indexOf(':');
+  const workspacePart = (sep2 >= 0 ? rest.slice(0, sep2) : rest).trim();
+  const sessionPart = sep2 >= 0 ? rest.slice(sep2 + 1).trim() : '';
+  if (!userPart || !workspacePart) return '';
+  return sessionPart ? `${userPart}:${workspacePart}:${sessionPart}` : `${userPart}:${workspacePart}`;
+}
+
+export function composeIntentScope(
+  session: { user?: { id?: string } | null; sessionKey?: string } | null | undefined,
+  workspaceId?: string | null,
+): string {
+  const userId = session?.user?.id != null ? String(session.user.id).trim() : '';
+  const wsId = workspaceId != null ? String(workspaceId).trim() : '';
+  if (!userId || !wsId) return '';
+  const sessionKey = typeof session?.sessionKey === 'string' ? session.sessionKey.trim() : '';
+  return sessionKey ? `${userId}:${wsId}:${sessionKey}` : `${userId}:${wsId}`;
 }
 
 export function setComposeIntent(intent: ComposeIntent, scope: string) {

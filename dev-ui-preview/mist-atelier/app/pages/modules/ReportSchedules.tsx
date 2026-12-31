@@ -12,7 +12,7 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
 import { View } from '../../../../../types';
-import { setComposeIntent } from '../../runtime/composeIntent';
+import { composeIntentScope, setComposeIntent } from '../../runtime/composeIntent';
 import { buildModuleXlsxFile, ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
 import { AGING_BUCKETS, buildCustomerSales, buildOrderMargin, buildOrderProgress, buildReceivableAging, PROGRESS_STATUS } from './PlatformReports';
 import { REBATE_ACCESS_TEXT, rebateAccess } from './RebatePanel';
@@ -61,6 +61,12 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   const canKindRef = React.useRef(canKind);
   canKindRef.current = canKind;
   const me = session.user?.id || '', canEmail = session.hasPermission('emails:write') && (session.canAccessView ? session.canAccessView(View.Emails) : true);
+  const canEmailRef = React.useRef(canEmail);
+  canEmailRef.current = canEmail;
+  const sessionRef = React.useRef(session);
+  sessionRef.current = session;
+  const workspaceRef = React.useRef(workspace);
+  workspaceRef.current = workspace;
   const authKey = `${session.sessionKey || ''}\0${me}`;
   const workspaceId = workspace?.id ?? '';
   const scopeKey = `${authKey}\0${workspaceId}`;
@@ -234,20 +240,46 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       if (!canKindRef.current(kind)) return Promise.reject(new Error('无权管理此报表订阅'));
       return runWithLock({ type: 'report.schedule.save', payload: { ...(s ? { id: s.id } : {}), kind, every: v.every === 'month' ? 'month' : 'week', day: Number(v.every === 'month' ? v.monthday : v.weekday), to: String(v.to ?? ''), note: String(v.note ?? '') } }, token);
     } });
+  const canReadReportScheduleKind = (live: typeof session, kind: ReportScheduleKind): boolean => {
+    if (!live.hasPermission('reports:read')) return false;
+    if (kind === 'orders') return live.hasPermission('orders:read');
+    if (kind === 'aging') return live.hasPermission('invoices:read');
+    if (kind === 'sales') return live.hasPermission('orders:read') || live.hasPermission('invoices:read');
+    if (kind === 'cash') return live.hasPermission('reports:admin') && live.hasPermission('vouchers:read');
+    if (kind === 'margin') return live.hasPermission('reports:admin') && live.hasPermission('sensitive:profit') && live.hasPermission('orders:read');
+    return true;
+  };
   const send = async (s: MistReportSchedule) => {
-    if (sendingLockRef.current || locked || !canEmail || !canKindRef.current(s.kind)) return;
+    if (sendingLockRef.current || locked || !canEmailRef.current || !canKindRef.current(s.kind) || !canReadReportScheduleKind(sessionRef.current, s.kind)) return;
     const lockToken = Symbol('report-schedule-send');
     sendingLockRef.current = lockToken;
     const seq = ++runSeqRef.current;
     const boundScope = scopeRef.current, boundEpoch = scopeEpochRef.current;
-    const targetScope = `${session.user?.id || ''}:${workspace?.id || ''}`;
+    const targetScope = composeIntentScope(sessionRef.current, workspaceRef.current?.id);
+    if (!targetScope) {
+      sendingLockRef.current = null;
+      return;
+    }
+    const TRACKED_PERMS = ['reports:read', 'reports:admin', 'orders:read', 'invoices:read', 'vouchers:read', 'tax:read', 'sensitive:tax_base', 'relations:read', 'sensitive:cost', 'sensitive:profit', 'procurement:read', 'procurement:write'] as const;
+    const startPermSnapshot = TRACKED_PERMS.map(perm => [perm, sessionRef.current.hasPermission(perm)] as const);
+    const hadTaxBase = sessionRef.current.hasPermission('sensitive:tax_base');
+    const hadRelations = sessionRef.current.hasPermission('relations:read');
+    const startHiddenKey = (workspaceRef.current?.access?.hidden ?? []).map(item => item.key).sort().join(',');
+    const permsStillIntact = (live: typeof session) =>
+      canEmailRef.current
+      && canKindRef.current(s.kind)
+      && canReadReportScheduleKind(live, s.kind)
+      && startPermSnapshot.every(([perm, had]) => !had || live.hasPermission(perm))
+      && ((workspaceRef.current?.access?.hidden ?? []).map(item => item.key).sort().join(',') === startHiddenKey);
     setBusy(s.id); setError('');
     try {
-      const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf, workspace?.access?.hidden, session.hasPermission('sensitive:tax_base'), session.hasPermission('relations:read'));
+      const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf, workspaceRef.current?.access?.hidden, hadTaxBase, hadRelations);
       const xlsx = await buildModuleXlsxFile(`${sheet.name}-${period}.xlsx`, [sheet]);
       if (!mountedRef.current || scopeRef.current !== boundScope || scopeEpochRef.current !== boundEpoch || runSeqRef.current !== seq) return;
+      if (!permsStillIntact(sessionRef.current)) return;
       const file = await uploadFile(xlsx);
       if (!mountedRef.current || scopeRef.current !== boundScope || scopeEpochRef.current !== boundEpoch || runSeqRef.current !== seq) return;
+      if (!permsStillIntact(sessionRef.current)) return;
       setComposeIntent({ to: s.to, subject: `${sheet.name} · ${period}`, body: `${s.note ? s.note + '\n\n' : ''}${ui`附件为截至 ${asOf} 的${sheet.name}。`}\n`, fileIds: [file.id], afterSent: { type: 'report.schedule.sent', payload: { id: s.id, period } } }, targetScope);
       go('emails');
     } catch (e) { if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && runSeqRef.current === seq) setError(e instanceof Error ? e.message : uiText('未能生成报表')); } finally { if (sendingLockRef.current === lockToken) sendingLockRef.current = null; if (mountedRef.current && scopeRef.current === boundScope && scopeEpochRef.current === boundEpoch && runSeqRef.current === seq) setBusy(''); }

@@ -18,7 +18,7 @@ import { Avatar, Banner, Button, Card, Checkbox, CardHeader, DataTable, Dialog, 
 import type { MistCommand, MistContact, MistCustomer, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { IMG, STAGES, fmt } from '../data';
 import { rememberMistSource, useNav } from '../nav';
-import { setComposeIntent } from '../runtime/composeIntent';
+import { composeIntentScope, setComposeIntent } from '../runtime/composeIntent';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runtime/members';
@@ -405,7 +405,7 @@ export function CustomerPage() {
   const emailValid = (email?:string):email is string => !!email && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
   const customerEmail = contacts.find(item=>emailValid(item.email))?.email;
   // Mail goes out through the smart mailbox so it stays with the customer; the mailbox opens a draft linked to this customer.
-  const writeMail = (email?: string) => { if (!emailValid(email)) { setFailure('请先为联系人填写有效邮箱'); return; } setComposeIntent({ to: email!, subject: '', links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); };
+  const writeMail = (email?: string) => { if (!emailValid(email)) { setFailure('请先为联系人填写有效邮箱'); return; } setComposeIntent({ to: email!, subject: '', links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, composeIntentScope(session, workspace?.id)); go('emails'); };
   const openNewQuoteForCustomer = (customerId: string) => {
     const key = quoteOriginStorageKey(session.user?.id, workspace?.id);
     try { if (key && typeof sessionStorage !== 'undefined') sessionStorage.removeItem(key); } catch { /* ignore */ }

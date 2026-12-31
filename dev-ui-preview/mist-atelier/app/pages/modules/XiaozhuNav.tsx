@@ -230,9 +230,16 @@ export function XiaozhuProposalList({
     return '';
   };
 
+  const hasPermNav = typeof session?.hasPermission === 'function' ? (perm: string) => session.hasPermission(perm) : null;
+  const hiddenSourceKeys = React.useMemo(() => new Set(workspace?.workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace?.workspace?.access?.hidden]);
+  const sourceCheckOpts = React.useMemo(() => ({
+    canReadCustomers: hasPermNav ? hasPermNav('relations:read') : true,
+    canReadSuppliers: hasPermNav ? hasPermNav('suppliers:read') : true,
+    hiddenKeys: hiddenSourceKeys,
+  }), [hasPermNav, hiddenSourceKeys]);
   const eligible = React.useMemo(
-    () => proposals.filter(p => isBatchConfirmableDraftProposal(p, currentUserId, state)),
-    [proposals, currentUserId, state],
+    () => proposals.filter(p => isBatchConfirmableDraftProposal(p, currentUserId, state, sourceCheckOpts)),
+    [proposals, currentUserId, state, sourceCheckOpts],
   );
   const eligibleIds = React.useMemo(() => new Set(eligible.map(p => p.id)), [eligible]);
   const batchEnabled = eligible.length >= 2 && typeof run === 'function';
@@ -284,7 +291,12 @@ export function XiaozhuProposalList({
             canReadSuppliers: hasPerm ? hasPerm('suppliers:read') : true,
             canReadProcurementPrice: hasPerm ? (hasPerm('procurement:write') || hasPerm('reports:admin')) : true,
             canReadEmails: hasPerm ? hasPerm('emails:read') : true,
-            canReadCost: hasPerm ? (hasPerm('sensitive:cost') || hasPerm('pricing:admin')) : true,
+            canReadCost: hasPerm ? (hasPerm('sensitive:cost') || hasPerm('pricing:read') || hasPerm('pricing:admin') || hasPerm('reports:admin') || hasPerm('quotations:approve')) : true,
+            canReadFabricCost: hasPerm ? (hasPerm('sensitive:cost') || hasPerm('pricing:admin')) : true,
+            canReadBomCost: hasPerm ? (hasPerm('sensitive:cost') || hasPerm('bom:write') || hasPerm('bom:admin') || hasPerm('reports:admin')) : true,
+            canReadProfit: hasPerm ? hasPerm('sensitive:profit') : true,
+            canReadCompanyBank: hasPerm ? hasPerm('vouchers:write') : true,
+            canReadSupplierBank: hasPerm ? (hasPerm('invoices:write') || hasPerm('vouchers:read') || hasPerm('vouchers:write')) : true,
           });
           const sourceLabel = sourceLabelOf(p);
           const itemButton = (

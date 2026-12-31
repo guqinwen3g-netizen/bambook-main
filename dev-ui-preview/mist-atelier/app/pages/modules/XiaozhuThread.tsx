@@ -212,8 +212,13 @@ function ProposalCard({ proposal, state, onOpen, onDecide, onRecover, blocked }:
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const canReadProcurementPrice = !session || typeof session.hasPermission !== 'function' || session.hasPermission('procurement:write') || session.hasPermission('reports:admin');
   const canReadEmails = !session || typeof session.hasPermission !== 'function' || session.hasPermission('emails:read');
-  const canReadCost = !session || typeof session.hasPermission !== 'function' || session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin');
-  const fullVisibility = canReadCustomers && canReadSuppliers && canReadProcurementPrice && canReadEmails && canReadCost;
+  const canReadCost = !session || typeof session.hasPermission !== 'function' || session.hasPermission('sensitive:cost') || session.hasPermission('pricing:read') || session.hasPermission('pricing:admin') || session.hasPermission('reports:admin') || session.hasPermission('quotations:approve');
+  const canReadFabricCost = !session || typeof session.hasPermission !== 'function' || session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin');
+  const canReadBomCost = !session || typeof session.hasPermission !== 'function' || session.hasPermission('sensitive:cost') || session.hasPermission('bom:write') || session.hasPermission('bom:admin') || session.hasPermission('reports:admin');
+  const canReadProfit = !session || typeof session.hasPermission !== 'function' || session.hasPermission('sensitive:profit');
+  const canReadCompanyBank = !session || typeof session.hasPermission !== 'function' || session.hasPermission('vouchers:write');
+  const canReadSupplierBank = !session || typeof session.hasPermission !== 'function' || session.hasPermission('invoices:write') || session.hasPermission('vouchers:read') || session.hasPermission('vouchers:write');
+  const fullVisibility = canReadCustomers && canReadSuppliers && canReadProcurementPrice && canReadEmails && canReadCost && canReadFabricCost && canReadBomCost && canReadProfit && canReadCompanyBank && canReadSupplierBank;
   const risk = agentProposalRisk(proposal, state);
   const mail = mailProposalDetails(proposal, state, { canReadCustomers, canReadSuppliers, canReadEmails });
   const unavailable = !!proposal.taskBlocked || !!proposal.unavailable || !!mail?.reason;
@@ -248,7 +253,7 @@ function ProposalCard({ proposal, state, onOpen, onDecide, onRecover, blocked }:
   const summaryLines = fullVisibility
     ? proposal.summary.slice(0, 5)
     : (() => {
-        const display = formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice, canReadEmails, canReadCost });
+        const display = formatProposalDisplay(proposal, state, { canReadCustomers, canReadSuppliers, canReadProcurementPrice, canReadEmails, canReadCost, canReadFabricCost, canReadBomCost, canReadProfit, canReadCompanyBank, canReadSupplierBank });
         return [display.title, ...display.subtitleLines].filter(Boolean).slice(0, 5);
       })();
   return <div className="mist-xz-card" data-ai-guide="agent-proposal.thread-card" data-ai-guide-label={uiText('需要你确认')}><div className="mist-xz-card-h"><Icon icon={ShieldCheck} size="sm" /><b>{uiText('需要你确认')}</b><Pill tone={RISK_TONE[risk]}>{uiText(AGENT_RISK_LABEL[risk])}</Pill></div>
@@ -322,10 +327,16 @@ export function XiaozhuTurnShell({ children, status }: { children: React.ReactNo
 }
 
 export function XiaozhuThread({ tasks, index, proposals, state: stateProp, currentUserId: userIdProp, ...actions }: { tasks: AgentTaskView[]; index: RecordRef[]; proposals: AgentProposal[]; state?: MistState | null; currentUserId?: string } & ThreadActions) {
-  const workspaceState = useOptionalMistWorkspace()?.state ?? null;
+  const workspaceCtx = useOptionalMistWorkspace();
+  const workspaceState = workspaceCtx?.state ?? null;
   const session = useOptionalMistSession();
   const state = stateProp !== undefined ? stateProp : workspaceState;
   const currentUserId = userIdProp ?? session?.user?.id;
+  const threadSourceOpts = React.useMemo(() => ({
+    canReadCustomers: !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read'),
+    canReadSuppliers: !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read'),
+    hiddenKeys: new Set(workspaceCtx?.workspace?.access?.hidden?.map(section => section.key) ?? []),
+  }), [session, workspaceCtx?.workspace?.access?.hidden]);
   const canOpenTrailRecord = actions.canOpenRecord ?? (
     session?.canAccessView
       ? (view: string, id: string, target?: import('../../nav').RouteTarget) => canOpenMistView(
@@ -378,7 +389,7 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
     const active = COWORK_ACTIVE.includes(t.state), asking = t.state === 'waiting_human' && !!openQuestion;
     const control = actions.controls?.[t.id];
     const pending = t.waitingProposalIds.map(id => proposals.find(p => p.id === id && p.state === 'pending')).filter((p): p is AgentProposal => !!p);
-    const batchablePending = pending.filter(p => isBatchConfirmableDraftProposal(p, currentUserId, state));
+    const batchablePending = pending.filter(p => isBatchConfirmableDraftProposal(p, currentUserId, state, threadSourceOpts));
     const produced = proposals.filter(p => p.taskId === t.id && p.state === 'confirmed' && p.produced && !p.unavailable);
     const request = splitRequest(t.instructions), done = !active && t.state !== 'waiting_human', working = active && !asking && !pending.length;
     const shownResult = t.result || (active ? t.streamingResult : '') || '';

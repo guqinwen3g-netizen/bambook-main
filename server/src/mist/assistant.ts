@@ -2327,6 +2327,59 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   };
 
   const canViewSuppliers = hasScope(actor, 'suppliers:read');
+  let cachedSupplierWarehouseTokens: string[] | null = null;
+  const getSupplierWarehouseTokens = (): string[] => {
+    if (canViewSuppliers) return [];
+    if (cachedSupplierWarehouseTokens) return cachedSupplierWarehouseTokens;
+    cachedSupplierWarehouseTokens = [
+      ...new Set(
+        [
+          ...(state.fulfillment?.warehouses ?? [])
+            .filter(w => w?.custodian === 'supplier' || Boolean(w?.supplierId))
+            .flatMap(w => [w?.name, typeof w?.address === 'string' && w.address.trim().length >= 6 ? w.address : '']),
+          ...(state.market?.suppliers ?? []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
+        ]
+          .map(v => (typeof v === 'string' ? v.trim() : ''))
+          .filter(v => v.length >= 2),
+      ),
+    ];
+    return cachedSupplierWarehouseTokens;
+  };
+  const isSupplierHostedLocation = (loc?: string): boolean => {
+    if (canViewSuppliers || typeof loc !== 'string') return false;
+    const trimmed = loc.trim();
+    if (!trimmed) return false;
+    const lowered = trimmed.toLocaleLowerCase();
+    return getSupplierWarehouseTokens().some(tok => lowered.includes(tok.toLocaleLowerCase()));
+  };
+  const redactSupplierWarehouseText = (text?: string, extraTokens?: readonly (string | undefined)[]): string => {
+    if (typeof text !== 'string' || !text) return text || '';
+    if (canViewSuppliers) return text;
+    const tokens = [
+      ...getSupplierWarehouseTokens(),
+      ...(extraTokens ?? []).map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 2 && v !== '已隐藏'),
+    ].sort((a, b) => b.length - a.length);
+    if (!tokens.length) return text;
+    let out = text;
+    for (const tok of tokens) {
+      if (out.includes(tok)) out = out.split(tok).join('已隐藏');
+      else {
+        const lowerOut = out.toLocaleLowerCase();
+        const lowerTok = tok.toLocaleLowerCase();
+        if (lowerOut.includes(lowerTok)) {
+          const escaped = tok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          out = out.replace(new RegExp(escaped, 'gi'), '已隐藏');
+        }
+      }
+    }
+    return out;
+  };
+  const safeLocationForFact = (loc?: string, extraTokens?: readonly (string | undefined)[]): string => {
+    if (typeof loc !== 'string') return '';
+    if (canViewSuppliers) return loc;
+    if (isSupplierHostedLocation(loc)) return '已隐藏';
+    return redactSupplierWarehouseText(loc, extraTokens);
+  };
   const canViewProcurementPrice = canReadProcurementPrice(actor);
   const canViewProductCost = canReadProductCost(actor);
   let cachedEmailEntityIds: ReadonlySet<string> | null | undefined;
@@ -2391,7 +2444,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       orderCodes: d.orderCode ? [d.orderCode] : [],
       data: {
         order: d.orderCode, production: d.productionCode, line: d.lineName, style: d.style,
-        quantity: d.quantity, unit: d.unit, receiver: d.receiver, location: d.location, date: d.date,
+        quantity: d.quantity, unit: d.unit, receiver: d.receiver, location: safeLocationForFact(d.location), date: d.date,
         accepted: totals.accepted, rejected: totals.rejected, returned: totals.returned, pending: totals.pending,
       },
     };
@@ -2399,6 +2452,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildSampleFact = (s: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['samples'][number]): Fact => {
     const oc = s.source && 'orderId' in s.source ? orderCodeOf((s.source as any).orderId) : undefined;
+    const safeLocation = safeLocationForFact(s.location);
     return {
       source: { id: 'samples:' + s.id, label: `${s.code} ${s.name}`.trim(), view: 'samples', entityId: s.id },
       scope: 'products:read',
@@ -2406,7 +2460,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       orderCodes: oc ? [oc] : [],
       data: {
         sample: s.code, name: s.name, category: s.category, role: s.role,
-        quantity: s.quantity, available: s.available, unit: s.unit, location: s.location,
+        quantity: s.quantity, available: s.available, unit: s.unit, location: safeLocation,
         color: s.color, size: s.size, ...(oc ? { order: oc } : {}),
       },
     };
@@ -2566,13 +2620,16 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     const oc = t.source.kind === 'orderLine' ? orderCodeOf(t.source.orderId) : undefined;
     const latestReport = latestQcReportOf(t);
     const safeFactory = canViewSuppliers ? t.factory : '已隐藏';
+    const safeLocation = !canViewSuppliers && (t.location === t.factory || isSupplierHostedLocation(t.location))
+      ? '已隐藏'
+      : safeLocationForFact(t.location, [t.factory]);
     return {
       source: { id: 'qcTasks:' + t.id, label: t.code, view: 'qc-workbench', entityId: t.id },
       scope: 'qc:read',
       matchKeys: [t.code, ...(canViewSuppliers ? [t.factory] : []), t.assignee, oc].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
       data: {
-        qcTask: t.code, kind: t.kind, domain: t.domain, factory: safeFactory, location: t.location,
+        qcTask: t.code, kind: t.kind, domain: t.domain, factory: safeFactory, location: safeLocation,
         due: t.due, assignee: t.assignee, state: t.state, reportCount: t.reportIds?.length ?? 0,
         ...(latestReport
           ? {
@@ -2594,14 +2651,16 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildStockFact = (st: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['stock'][number]): Fact => {
     const oc = orderCodeOf(st.orderId);
+    const locationHidden = isSupplierHostedLocation(st.location);
+    const safeLocation = locationHidden ? '已隐藏' : st.location;
     return {
       source: { id: 'stock:' + st.id, label: st.batchNumber ? `${st.batchNumber} ${st.name}`.trim() : st.name, view: 'inventory', entityId: st.id },
       scope: 'inventory:read',
-      matchKeys: [st.batchNumber, st.name, st.location, st.dyeLot, oc].filter(Boolean) as string[],
+      matchKeys: [st.batchNumber, st.name, ...(locationHidden ? [] : [st.location]), st.dyeLot, oc].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
       data: {
         name: st.name, batchNumber: st.batchNumber, quantity: st.quantity, available: st.available,
-        ...(st.locked ? { locked: st.locked } : {}), unit: st.unit, location: st.location,
+        ...(st.locked ? { locked: st.locked } : {}), unit: st.unit, location: safeLocation,
         owner: st.owner, ...(st.dyeLot ? { dyeLot: st.dyeLot } : {}), ...(oc ? { order: oc } : {}),
       },
     };

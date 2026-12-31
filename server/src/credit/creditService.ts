@@ -106,30 +106,42 @@ const NET_AR_EXCLUDED_STATUSES = ['Cancelled', 'Void'];
  * 单一真源：crmService.calculateUsedCredit（改额度初始快照）与 recalculateCustomerCredit
  *   （事件驱动重算）共用本函数，杜绝毛额/净额两套口径漂移。
  */
+const CREDIT_INVOICE_SCAN_BATCH = 2000;
+const CREDIT_LIMIT_FIND_TAKE = 500;
+
 export async function computeNetOpenReceivables(db: any, relationId: string): Promise<Prisma.Decimal> {
-  const invoices: Array<{ id: string; amount: any }> = await db.invoice.findMany({
-    where: {
-      deletedAt: null,
-      type: 'Receivable',
-      status: { notIn: NET_AR_EXCLUDED_STATUSES },
-      customerRelationId: relationId,
-    },
-    select: { id: true, amount: true },
-  });
-  if (invoices.length === 0) return new Prisma.Decimal(0);
-
-  // 已核销真源（收款核销 + 贷项票抵扣）—— 此前只算收款 ⇒ 客户拿了折让后授信净额虚高
-  const appliedNumByInvoice = await sumAppliedAmountByInvoice(db, invoices.map((inv: any) => inv.id));
-  const appliedByInvoice = new Map<string, Prisma.Decimal>();
-  for (const [invoiceId, v] of appliedNumByInvoice) {
-    appliedByInvoice.set(invoiceId, new Prisma.Decimal(v));
-  }
-
   let net = new Prisma.Decimal(0);
-  for (const inv of invoices) {
-    const applied = appliedByInvoice.get(inv.id) ?? new Prisma.Decimal(0);
-    net = net.plus(new Prisma.Decimal(inv.amount)).minus(applied);
+  let cursor: string | undefined;
+  let anyInvoice = false;
+  for (;;) {
+    const invoices: Array<{ id: string; amount: any }> = await db.invoice.findMany({
+      where: {
+        deletedAt: null,
+        type: 'Receivable',
+        status: { notIn: NET_AR_EXCLUDED_STATUSES },
+        customerRelationId: relationId,
+      },
+      select: { id: true, amount: true },
+      orderBy: { id: 'asc' },
+      take: CREDIT_INVOICE_SCAN_BATCH,
+      ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+    });
+    if (invoices.length === 0) break;
+    anyInvoice = true;
+
+    // 已核销真源（收款核销 + 贷项票抵扣）—— 此前只算收款 ⇒ 客户拿了折让后授信净额虚高
+    const appliedNumByInvoice = await sumAppliedAmountByInvoice(db, invoices.map((inv: any) => inv.id));
+    for (const inv of invoices) {
+      const appliedVal = appliedNumByInvoice.has(inv.id) ? appliedNumByInvoice.get(inv.id)! : 0;
+      net = net.plus(new Prisma.Decimal(inv.amount)).minus(new Prisma.Decimal(appliedVal));
+    }
+
+    if (invoices.length < CREDIT_INVOICE_SCAN_BATCH) break;
+    const lastId = invoices[invoices.length - 1]?.id;
+    if (!lastId || lastId === cursor) break;
+    cursor = lastId;
   }
+  if (!anyInvoice) return new Prisma.Decimal(0);
   // 核销校验保证单张发票不会超核销，理论上每张净额 ≥0；总 floor 0 防御历史脏数据
   return net.lt(0) ? new Prisma.Decimal(0) : net;
 }
@@ -334,17 +346,28 @@ export function createCreditService(opts: CreditServiceOptions) {
   // ── 内部：查询客户未结清应收发票的最大逾期天数 ──
   // ★ 判据走 shared/openReceivable（含 amount>0 守卫）：不欠钱的票不产生逾期。
   async function maxOverdueDays(db: any, relationId: string, todayMs: number): Promise<number> {
-    const invoices = await db.invoice.findMany({
-      where: openReceivableWhere({ customerRelationId: relationId }),
-      select: { id: true, dueDate: true, issueDate: true, amount: true },
-    });
     let max = 0;
-    for (const inv of invoices) {
-      if (!hasOpenAmount(inv.amount)) continue; // 兜底：mock / 内存行也要挡住
-      const dueMs = effectiveDueMs(inv.dueDate, inv.issueDate);
-      if (dueMs === null) continue;
-      const days = Math.floor((todayMs - dueMs) / DAY_MS);
-      if (days > max) max = days;
+    let cursor: string | undefined;
+    for (;;) {
+      const invoices: Array<{ id: string; dueDate: any; issueDate: any; amount: any }> = await db.invoice.findMany({
+        where: openReceivableWhere({ customerRelationId: relationId }),
+        select: { id: true, dueDate: true, issueDate: true, amount: true },
+        orderBy: { id: 'asc' },
+        take: CREDIT_INVOICE_SCAN_BATCH,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      if (invoices.length === 0) break;
+      for (const inv of invoices) {
+        if (!hasOpenAmount(inv.amount)) continue; // 兜底：mock / 内存行也要挡住
+        const dueMs = effectiveDueMs(inv.dueDate, inv.issueDate);
+        if (dueMs === null) continue;
+        const days = Math.floor((todayMs - dueMs) / DAY_MS);
+        if (days > max) max = days;
+      }
+      if (invoices.length < CREDIT_INVOICE_SCAN_BATCH) break;
+      const lastId = invoices[invoices.length - 1]?.id;
+      if (!lastId || lastId === cursor) break;
+      cursor = lastId;
     }
     return max;
   }
@@ -526,6 +549,8 @@ export function createCreditService(opts: CreditServiceOptions) {
 
     const activeLimits = await prisma.creditLimit.findMany({
       where: { relationId, status: 'Active', deletedAt: null },
+      orderBy: { id: 'asc' },
+      take: CREDIT_LIMIT_FIND_TAKE,
     });
     if (activeLimits.length === 0) {
       const frozen = await prisma.creditLimit.findFirst({
@@ -543,7 +568,11 @@ export function createCreditService(opts: CreditServiceOptions) {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
         }
         const txActive = typeof tx?.creditLimit?.findMany === 'function'
-          ? await tx.creditLimit.findMany({ where: { relationId, status: 'Active', deletedAt: null } })
+          ? await tx.creditLimit.findMany({
+              where: { relationId, status: 'Active', deletedAt: null },
+              orderBy: { id: 'asc' },
+              take: CREDIT_LIMIT_FIND_TAKE,
+            })
           : activeLimits;
         return transitionLimits(tx, txActive, 'Frozen', {
           actorId: input.actorId,
@@ -604,6 +633,8 @@ export function createCreditService(opts: CreditServiceOptions) {
 
     const frozenLimits = await prisma.creditLimit.findMany({
       where: { relationId, status: 'Frozen', deletedAt: null },
+      orderBy: { id: 'asc' },
+      take: CREDIT_LIMIT_FIND_TAKE,
     });
     if (frozenLimits.length === 0) {
       return fail(CREDIT_ERRORS.CREDIT_NOT_FROZEN, `客户 ${relationId} 无 Frozen 信用额度，无需解冻`, 409);
@@ -615,7 +646,11 @@ export function createCreditService(opts: CreditServiceOptions) {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
         }
         const txFrozen = typeof tx?.creditLimit?.findMany === 'function'
-          ? await tx.creditLimit.findMany({ where: { relationId, status: 'Frozen', deletedAt: null } })
+          ? await tx.creditLimit.findMany({
+              where: { relationId, status: 'Frozen', deletedAt: null },
+              orderBy: { id: 'asc' },
+              take: CREDIT_LIMIT_FIND_TAKE,
+            })
           : frozenLimits;
         return transitionLimits(tx, txFrozen, 'Active', {
           actorId: input.actorId,
@@ -659,6 +694,8 @@ export function createCreditService(opts: CreditServiceOptions) {
     }
     const autoFrozen = await prisma.creditLimit.findMany({
       where: { relationId, status: 'Frozen', frozenBy: SYSTEM_CREDIT_ACTOR, deletedAt: null },
+      orderBy: { id: 'asc' },
+      take: CREDIT_LIMIT_FIND_TAKE,
     });
     if (autoFrozen.length === 0) {
       return { thawed: false, thawedIds: [], stillOverdueDays: days };
@@ -669,7 +706,11 @@ export function createCreditService(opts: CreditServiceOptions) {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
       }
       const txAutoFrozen = typeof tx?.creditLimit?.findMany === 'function'
-        ? await tx.creditLimit.findMany({ where: { relationId, status: 'Frozen', frozenBy: SYSTEM_CREDIT_ACTOR, deletedAt: null } })
+        ? await tx.creditLimit.findMany({
+            where: { relationId, status: 'Frozen', frozenBy: SYSTEM_CREDIT_ACTOR, deletedAt: null },
+            orderBy: { id: 'asc' },
+            take: CREDIT_LIMIT_FIND_TAKE,
+          })
         : autoFrozen;
       return transitionLimits(tx, txAutoFrozen, 'Active', {
         actorId: SYSTEM_CREDIT_ACTOR,
@@ -903,22 +944,37 @@ export function createCreditService(opts: CreditServiceOptions) {
   }> {
     const todayMs = localMidnight(params?.today ?? businessNowDate());
     const nowDate = new Date();
-
-    const invoices = await prisma.invoice.findMany({
-      where: openReceivableWhere(), // ★ 含 amount>0 守卫：0 元/负额票不冻结客户
-      select: { id: true, customerRelationId: true, dueDate: true, issueDate: true, amount: true },
-    });
+    const rawCtxScan = currentCompanyId();
+    if (rawCtxScan === null || (typeof rawCtxScan === 'string' && !rawCtxScan.trim())) {
+      throw Object.assign(new Error('当前会话未绑定公司或信用公司上下文无效'), { code: 'FORBIDDEN', statusCode: 403 });
+    }
+    const scanCompanyId = typeof rawCtxScan === 'string' ? rawCtxScan.trim() : undefined;
 
     const byRelation = new Map<string, number>();
-    for (const inv of invoices) {
-      if (!inv.customerRelationId) continue;
-      if (!hasOpenAmount(inv.amount)) continue; // 兜底：mock / 内存行也要挡住
-      const dueMs = effectiveDueMs(inv.dueDate, inv.issueDate);
-      if (dueMs === null) continue;
-      const days = Math.floor((todayMs - dueMs) / DAY_MS);
-      if (days < 1) continue;
-      const cur = byRelation.get(inv.customerRelationId) ?? 0;
-      if (days > cur) byRelation.set(inv.customerRelationId, days);
+    let cursor: string | undefined;
+    for (;;) {
+      const invoices: Array<{ id: string; customerRelationId: string | null; dueDate: any; issueDate: any; amount: any }> = await prisma.invoice.findMany({
+        where: openReceivableWhere(), // ★ 含 amount>0 守卫：0 元/负额票不冻结客户
+        select: { id: true, customerRelationId: true, dueDate: true, issueDate: true, amount: true },
+        orderBy: { id: 'asc' },
+        take: CREDIT_INVOICE_SCAN_BATCH,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      if (invoices.length === 0) break;
+      for (const inv of invoices) {
+        if (!inv.customerRelationId) continue;
+        if (!hasOpenAmount(inv.amount)) continue; // 兜底：mock / 内存行也要挡住
+        const dueMs = effectiveDueMs(inv.dueDate, inv.issueDate);
+        if (dueMs === null) continue;
+        const days = Math.floor((todayMs - dueMs) / DAY_MS);
+        if (days < 1) continue;
+        const cur = byRelation.has(inv.customerRelationId) ? byRelation.get(inv.customerRelationId)! : 0;
+        if (days > cur) byRelation.set(inv.customerRelationId, days);
+      }
+      if (invoices.length < CREDIT_INVOICE_SCAN_BATCH) break;
+      const lastId = invoices[invoices.length - 1]?.id;
+      if (!lastId || lastId === cursor) break;
+      cursor = lastId;
     }
 
     const frozen: Array<{ relationId: string; creditLimitId: string; maxOverdueDays: number }> = [];
@@ -926,6 +982,8 @@ export function createCreditService(opts: CreditServiceOptions) {
       if (maxDays <= OVERDUE_FREEZE_THRESHOLD_DAYS) continue;
       const activeLimits = await prisma.creditLimit.findMany({
         where: { relationId, status: 'Active', deletedAt: null },
+        orderBy: { id: 'asc' },
+        take: CREDIT_LIMIT_FIND_TAKE,
       });
       if (!activeLimits.length) continue;
       const scanTxResult = await prisma.$transaction(async (tx: any) => {
@@ -940,6 +998,8 @@ export function createCreditService(opts: CreditServiceOptions) {
         const liveActiveLimits = typeof tx?.creditLimit?.findMany === 'function'
           ? await tx.creditLimit.findMany({
               where: { relationId, status: 'Active', deletedAt: null },
+              orderBy: { id: 'asc' },
+              take: CREDIT_LIMIT_FIND_TAKE,
             })
           : activeLimits;
         if (!liveActiveLimits.length) return { ids: [] as string[], days: txDays };
@@ -952,6 +1012,7 @@ export function createCreditService(opts: CreditServiceOptions) {
           auditAction: 'credit:60d-overdue-freeze',
           auditSource: 'service:credit:auto-scan',
           markAutoScan: true,
+          ...(scanCompanyId !== undefined ? { companyId: scanCompanyId } : {}),
         });
         return { ids, days: txDays };
       });
@@ -960,12 +1021,17 @@ export function createCreditService(opts: CreditServiceOptions) {
       }
     }
 
-    // lastAutoScanDate 巡检标记：所有评估到逾期发票的客户额度（含未命中阈值的 Active 与已 Frozen）
+    // lastAutoScanDate 巡检标记：所有评估到逾期发票的客户额度（含未命中阈值的 Active 与已 Frozen），按 1000 条分块避免超大 IN
     if (byRelation.size > 0) {
-      await prisma.creditLimit.updateMany({
-        where: { relationId: { in: [...byRelation.keys()] }, deletedAt: null },
-        data: { lastAutoScanDate: nowDate },
-      });
+      const relationKeys = [...byRelation.keys()];
+      const CREDIT_UPDATE_CHUNK = 1000;
+      for (let i = 0; i < relationKeys.length; i += CREDIT_UPDATE_CHUNK) {
+        const chunk = relationKeys.slice(i, i + CREDIT_UPDATE_CHUNK);
+        await prisma.creditLimit.updateMany({
+          where: { relationId: { in: chunk }, deletedAt: null },
+          data: { lastAutoScanDate: nowDate },
+        });
+      }
     }
 
     if (frozen.length > 0) {
@@ -982,21 +1048,38 @@ export function createCreditService(opts: CreditServiceOptions) {
     thawedCount: number;
     thawed: Array<{ relationId: string; creditLimitIds: string[] }>;
   }> {
+    const rawCtxThawScan = currentCompanyId();
+    if (rawCtxThawScan === null || (typeof rawCtxThawScan === 'string' && !rawCtxThawScan.trim())) {
+      throw Object.assign(new Error('当前会话未绑定公司或信用公司上下文无效'), { code: 'FORBIDDEN', statusCode: 403 });
+    }
     const todayMs = localMidnight(params?.today ?? businessNowDate());
-    const autoFrozen = await prisma.creditLimit.findMany({
-      where: { status: 'Frozen', frozenBy: SYSTEM_CREDIT_ACTOR, deletedAt: null },
-      select: { id: true, relationId: true },
-    });
-    const relationIds = [...new Set(autoFrozen.map((cl: any) => cl.relationId as string))];
+    const seenRelationIds = new Set<string>();
     const thawed: Array<{ relationId: string; creditLimitIds: string[] }> = [];
-    for (const relationId of relationIds) {
-      const result = await thawAutoFrozenIfSettled(relationId, todayMs, null);
-      if (result.thawed) thawed.push({ relationId, creditLimitIds: result.thawedIds });
+    let cursor: string | undefined;
+    for (;;) {
+      const autoFrozen: Array<{ id: string; relationId: string }> = await prisma.creditLimit.findMany({
+        where: { status: 'Frozen', frozenBy: SYSTEM_CREDIT_ACTOR, deletedAt: null },
+        select: { id: true, relationId: true },
+        orderBy: { id: 'asc' },
+        take: CREDIT_LIMIT_FIND_TAKE,
+        ...(cursor ? { cursor: { id: cursor }, skip: 1 } : {}),
+      });
+      if (autoFrozen.length === 0) break;
+      for (const cl of autoFrozen) {
+        if (!cl.relationId || seenRelationIds.has(cl.relationId)) continue;
+        seenRelationIds.add(cl.relationId);
+        const result = await thawAutoFrozenIfSettled(cl.relationId, todayMs, null);
+        if (result.thawed) thawed.push({ relationId: cl.relationId, creditLimitIds: result.thawedIds });
+      }
+      if (autoFrozen.length < CREDIT_LIMIT_FIND_TAKE) break;
+      const lastId = autoFrozen[autoFrozen.length - 1]?.id;
+      if (!lastId || lastId === cursor) break;
+      cursor = lastId;
     }
     if (thawed.length > 0) {
       logger.info('[Credit] 自动解冻扫描完成', { thawedCount: thawed.length });
     }
-    return { evaluatedFrozen: relationIds.length, thawedCount: thawed.length, thawed };
+    return { evaluatedFrozen: seenRelationIds.size, thawedCount: thawed.length, thawed };
   }
 
   return {

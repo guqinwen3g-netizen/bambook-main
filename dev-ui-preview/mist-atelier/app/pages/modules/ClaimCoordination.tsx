@@ -31,6 +31,7 @@ const money = (value: number | null, currency: string) => value === null ? uiTex
 const when = businessWhen;
 
 type ClaimCoordinationPerm = 'write' | 'qc' | 'finance' | 'approve';
+export type ClaimCoordinationEditorSpec = ModuleEditorSpec & { requiresSuppliersRead?: boolean };
 type Props = {
   claim: PlatformClaim; state: MistState; actorId?: string; busy: boolean;
   can: { write: boolean; qc: boolean; finance: boolean; approve: boolean };
@@ -52,6 +53,14 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   const sessionCtx = useOptionalMistSession();
   const canReadSuppliers = !sessionCtx || sessionCtx.hasPermission('suppliers:read');
   const canReadCustomers = !sessionCtx || sessionCtx.hasPermission('relations:read');
+  const stateRef = React.useRef(state);
+  stateRef.current = state;
+  const canReadSuppliersRef = React.useRef(canReadSuppliers);
+  canReadSuppliersRef.current = canReadSuppliers;
+  const canReadCustomersRef = React.useRef(canReadCustomers);
+  canReadCustomersRef.current = canReadCustomers;
+  const bankAccountsHiddenRef = React.useRef(Boolean(workspaceCtx?.workspace?.access?.hidden?.some(item => item.key === 'bankAccounts')));
+  bankAccountsHiddenRef.current = Boolean(workspaceCtx?.workspace?.access?.hidden?.some(item => item.key === 'bankAccounts'));
   const maskSupplier = (name?: string) => (canReadSuppliers ? (name || '—') : uiText('已隐藏'));
   const workspaceId = workspaceCtx?.workspace?.id ?? '';
   const sessionScope = `${sessionCtx?.sessionKey ?? ''}\0${sessionCtx?.user?.id ?? ''}`;
@@ -166,10 +175,11 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     if (!canReadSuppliers) return;
     openLockedEditor('write', submit => ({
     title: '记录通知',
+    requiresSuppliersRead: true,
     fields: [f('supplierId', '相关工厂', 'select', { options: suppliers }), f('factoryChannel', '联系渠道', 'choice', { options: CONTACT_CHANNELS }), f('note', '备注', 'textarea', { required: false })],
     initialValues: { supplierId: notice?.supplierId ?? defaultSupplier, factoryChannel: '', note: '' }, submitLabel: '记录并通知',
-    submit: v => { if (!canReadSuppliers) throw new Error('需要供应商档案查看权限'); return submit({ type: 'platform.claim.notify', payload: { id: claim.id, supplierId: s(v, 'supplierId'), factoryChannel: s(v, 'factoryChannel'), note: s(v, 'note') } }); },
-  }));
+    submit: v => { if (!canReadSuppliersRef.current) throw new Error('需要供应商档案查看权限'); return submit({ type: 'platform.claim.notify', payload: { id: claim.id, supplierId: s(v, 'supplierId'), factoryChannel: s(v, 'factoryChannel'), note: s(v, 'note') } }); },
+  }) as ClaimCoordinationEditorSpec);
   };
   const verify = () => openLockedEditor('qc', submit => ({
     title: '记录质检核实',
@@ -188,10 +198,11 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     if (!canReadSuppliers) return;
     openLockedEditor('write', submit => ({
     title: '向工厂追偿',
+    requiresSuppliersRead: true,
     fields: [f('supplierId', '追偿工厂', 'select', { options: suppliers }), f('currency', '币种', 'choice', { options: CURRENCIES, strict: true }), f('requested', '追偿金额', 'number', { min: 0.01, step: '0.01' }), f('basis', '追偿依据', 'textarea')],
     initialValues: { supplierId: notice?.supplierId ?? defaultSupplier, currency: ledgerCurrency || 'USD', requested: '', basis: check ? '质检核实：' + CLAIM_RESULT_LABEL[check.result] + ' · ' + check.scope : '' }, submitLabel: '提出追偿',
-    submit: v => { if (!canReadSuppliers) throw new Error('需要供应商档案查看权限'); return submit({ type: 'platform.claim.recovery.open', payload: { claimId: claim.id, supplierId: s(v, 'supplierId'), currency: s(v, 'currency'), requested: n(v, 'requested'), basis: s(v, 'basis') } }); },
-  }));
+    submit: v => { if (!canReadSuppliersRef.current) throw new Error('需要供应商档案查看权限'); return submit({ type: 'platform.claim.recovery.open', payload: { claimId: claim.id, supplierId: s(v, 'supplierId'), currency: s(v, 'currency'), requested: n(v, 'requested'), basis: s(v, 'basis') } }); },
+  }) as ClaimCoordinationEditorSpec);
   };
   const agree = (r: ClaimRecovery) => openLockedEditor('write', submit => {
     const canReduceRecovery = can.approve && !!actorId && r.createdById !== actorId;
@@ -253,26 +264,37 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     const cash=r.method==='payment'||r.method==='mixed',rem=safeRemainingMinor(r);
     if(rem===null)return;
     const left=rem/100;
-    const today=platformBusinessDate(businessNow());
-    const bankAccountsHidden = Boolean(workspaceCtx?.workspace?.access?.hidden?.some(item => item.key === 'bankAccounts'));
-    const hasVisibleBankAccounts = !bankAccountsHidden || (state.bankAccounts?.length ?? 0) > 0;
-    const eligibleReceipts=state.receipts.flatMap(row=>{
-      if(row.currency!==r.currency||row.date>today||!row.accountId)return [];
-      if(lcReceiptLinkedTo(state,row.id))return [];
-      if(rebateReceiptUsedMinor(state,row.id)>0)return [];
-      if(hasVisibleBankAccounts){
-        const account=state.bankAccounts?.find(item=>item.id===row.accountId);
-        if(!account||account.closed||account.currency!==row.currency)return [];
-      }
-      try{
-        const limit=orderFundingNonCustomerReceiptLimit(state,row.id);
-        return limit>0?[{row,limit}]:[];
-      }catch{
-        return [];
-      }
-    });
+    const receiptOptions = () => {
+      const liveState = stateRef.current;
+      const today = platformBusinessDate(businessNow());
+      const hasVisibleBankAccounts = !bankAccountsHiddenRef.current || (liveState.bankAccounts?.length ?? 0) > 0;
+      const showPayer = canReadCustomersRef.current && canReadSuppliersRef.current;
+      const eligibleReceipts = liveState.receipts.flatMap(row => {
+        if (row.currency !== r.currency || row.date > today || !row.accountId) return [];
+        if (lcReceiptLinkedTo(liveState, row.id)) return [];
+        if (rebateReceiptUsedMinor(liveState, row.id) > 0) return [];
+        if (hasVisibleBankAccounts) {
+          const account = liveState.bankAccounts?.find(item => item.id === row.accountId);
+          if (!account || account.closed || account.currency !== row.currency) return [];
+        }
+        try {
+          const limit = orderFundingNonCustomerReceiptLimit(liveState, row.id);
+          return limit > 0 ? [{ row, limit }] : [];
+        } catch {
+          return [];
+        }
+      });
+      return [
+        { value: '', label: eligibleReceipts.length ? '请选择' : '暂无可对应到账' },
+        ...eligibleReceipts.map(({ row, limit }) => ({
+          value: row.id,
+          label: row.code + ' · ' + (showPayer ? row.payer : uiText('已隐藏')) + ' · ' + money(limit, row.currency),
+          preserveLabel: true,
+        })),
+      ];
+    };
     openLockedEditor('finance', submit => ({title:cash?'对应工厂到账':'落实补偿',description:`${maskSupplier(r.supplierName)} · ${uiText('待落实')} ${money(left,r.currency)}`,preserveDescription:true,
-      fields:cash?[f('receiptId','对应到账','select',{options:[{value:'',label:eligibleReceipts.length?'请选择':'暂无可对应到账'},...eligibleReceipts.map(({row,limit})=>({value:row.id,label:row.code+' · '+((canReadCustomers&&canReadSuppliers)?row.payer:uiText('已隐藏'))+' · '+money(limit,row.currency),preserveLabel:true}))]}),f('amount','本次对应金额','number',{min:0.01,max:left,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,max:left,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
+      fields:cash?[f('receiptId','对应到账','select',{options:receiptOptions(),optionsOf:receiptOptions}),f('amount','本次对应金额','number',{min:0.01,max:left,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,max:left,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
       initialValues:(cash?{receiptId:'',amount:'',payerBasis:''}:{amount:'',date:platformBusinessDate(businessNow()),reference:''}) as ModuleValues,submitLabel:cash?'确认对应':'确认落实',
       submit:v=>cash?submit({type:'platform.claim.recovery.receipt.allocate',payload:{id:r.id,receiptId:s(v,'receiptId'),amount:n(v,'amount'),...(s(v,'payerBasis')?{payerBasis:s(v,'payerBasis')}: {})}}):submit({type:'platform.claim.recovery.settle',payload:{id:r.id,amount:n(v,'amount'),date:s(v,'date'),reference:s(v,'reference')}}),
     }));

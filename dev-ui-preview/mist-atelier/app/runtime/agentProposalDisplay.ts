@@ -107,6 +107,11 @@ export type ProposalDisplayVisibility = {
   canReadProcurementPrice?: boolean;
   canReadEmails?: boolean;
   canReadCost?: boolean;
+  canReadFabricCost?: boolean;
+  canReadBomCost?: boolean;
+  canReadProfit?: boolean;
+  canReadCompanyBank?: boolean;
+  canReadSupplierBank?: boolean;
 };
 
 /** 为提议列表卡片与批量确认二次弹窗生成可区分的业务标题与去重副信息。 */
@@ -120,6 +125,11 @@ export function formatProposalDisplay(
   const canReadProcurementPrice = visibility?.canReadProcurementPrice !== false;
   const canReadEmails = visibility?.canReadEmails !== false;
   const canReadCost = visibility?.canReadCost !== false;
+  const canReadFabricCost = visibility?.canReadFabricCost ?? canReadCost;
+  const canReadBomCost = visibility?.canReadBomCost ?? canReadCost;
+  const canReadProfit = visibility?.canReadProfit !== false;
+  const canReadCompanyBank = visibility?.canReadCompanyBank !== false;
+  const canReadSupplierBank = visibility?.canReadSupplierBank !== false;
   const summaryLines = dedupeProposalSummary(proposal.summary);
   const { type, payload } = proposal.command;
   const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
@@ -160,7 +170,9 @@ export function formatProposalDisplay(
       : '';
     const countSuffix = lines.length > 0 ? ui`（${lines.length} 项）` : '';
     const amountAndCount = amountText ? `${amountText}${countSuffix}` : (lines.length > 0 ? ui`${lines.length} 项` : '');
-    if (!canReadCustomers) suppressSummarySubtitles = true;
+    const internalSupply = governance.internalSupply && typeof governance.internalSupply === 'object' ? governance.internalSupply as Record<string, unknown> : null;
+    const hasInternalMarkup = Boolean(internalSupply && (internalSupply.markupPercent !== undefined || governance.kind === 'internal'));
+    if (!canReadCustomers || (!canReadProfit && hasInternalMarkup)) suppressSummarySubtitles = true;
     const details = [
       customerName,
       poNumber ? `PO#${poNumber}` : '',
@@ -168,7 +180,7 @@ export function formatProposalDisplay(
     ].filter(Boolean);
     if (details.length) {
       derivedTitle = [uiText('创建订单草稿'), ...details].join(' · ');
-    } else if (!canReadCustomers) {
+    } else if (!canReadCustomers || (!canReadProfit && hasInternalMarkup)) {
       derivedTitle = uiText('创建订单草稿');
     }
   } else if (type === 'fulfillment.procurement.save') {
@@ -261,7 +273,7 @@ export function formatProposalDisplay(
     const customerId = str(input.customerId);
     const rawCustomerName = customerId ? state?.customers?.find(c => c.id === customerId)?.name || '' : '';
     if (!canReadCustomers && rawCustomerName) trackHidden(rawCustomerName);
-    if (!canReadCustomers || !canReadCost) suppressSummarySubtitles = true;
+    if (!canReadCustomers || !canReadCost || !canReadProfit) suppressSummarySubtitles = true;
     const customerName = canReadCustomers ? rawCustomerName : '';
     const season = str(input.season);
     const currency = str(input.currency).toUpperCase();
@@ -270,7 +282,7 @@ export function formatProposalDisplay(
     const details = [customerName, season, currency ? `${currency}${countText}` : countText.replace(/^（|）$/g, '')].filter(Boolean);
     if (details.length) {
       derivedTitle = [uiText('保存报价草稿'), ...details].join(' · ');
-    } else if (!canReadCustomers || !canReadCost) {
+    } else if (!canReadCustomers || !canReadCost || !canReadProfit) {
       derivedTitle = uiText('保存报价草稿');
     }
   } else if (type === 'development.saveDraft' || type === 'development.submit') {
@@ -322,16 +334,31 @@ export function formatProposalDisplay(
     } else if (!canReadCustomers || !canReadSuppliers) {
       derivedTitle = devHeading;
     }
+  } else if (type.startsWith('finance.account.') && !canReadCompanyBank) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('维护公司银行账户');
+  } else if (type === 'settings.update' && !canReadCompanyBank && p.companyProfile && typeof p.companyProfile === 'object' && ['bankName', 'bankAccount', 'swift', 'bankAddress'].some(k => (p.companyProfile as Record<string, unknown>)[k] !== undefined)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('维护公司银行账户');
+  } else if (type.startsWith('market.supplier.bank.') && (!canReadSuppliers || !canReadSupplierBank)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('维护供应商银行账户');
   } else if ((type.startsWith('customer.') || type.startsWith('market.customer.') || type.startsWith('crm.')) && !canReadCustomers) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('维护客户档案');
-  } else if (type.startsWith('order.') && !canReadCustomers) {
+  } else if (type.startsWith('order.') && (!canReadCustomers || (!canReadProfit && type === 'order.governance.saveDraft'))) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('办理订单业务');
-  } else if (type.startsWith('market.quotation.') && (!canReadCustomers || !canReadCost)) {
+  } else if (type.startsWith('market.marginFloor.') && (!canReadProfit || !canReadFabricCost)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('维护报价底线');
+  } else if (type.startsWith('market.quotation.') && (!canReadCustomers || !canReadCost || !canReadProfit)) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('办理报价业务');
-  } else if ((type.startsWith('pricing.') || type.startsWith('bom.') || type === 'fabric.cost.save') && !canReadCost) {
+  } else if ((type.startsWith('platform.bom.') || type.startsWith('bom.')) && (!canReadBomCost || !canReadProfit)) {
+    suppressSummarySubtitles = true;
+    derivedTitle = uiText('办理成本与核价业务');
+  } else if ((type.startsWith('pricing.') || type === 'fabric.cost.save' || type.startsWith('platform.pricing.') || type.startsWith('platform.pricingParams.') || type.startsWith('platform.fabricCost.')) && (!canReadFabricCost || !canReadProfit)) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('办理成本与核价业务');
   } else if ((type.startsWith('market.lead.') || type.startsWith('market.lookbook.')) && !canReadCustomers) {
@@ -355,7 +382,7 @@ export function formatProposalDisplay(
   } else if (type.startsWith('rfq.') && (!canReadSuppliers || !canReadProcurementPrice)) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('办理采购询价');
-  } else if (type.startsWith('payable.') && (!canReadSuppliers || !canReadProcurementPrice)) {
+  } else if (type.startsWith('payable.') && (!canReadSuppliers || !canReadProcurementPrice || !canReadSupplierBank)) {
     suppressSummarySubtitles = true;
     derivedTitle = uiText('办理供应商应付');
   } else if (type.startsWith('fulfillment.procurement.') && (!canReadSuppliers || !canReadProcurementPrice)) {

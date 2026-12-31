@@ -27,6 +27,7 @@ import { mistBusinessDate } from '../shared/mistBusinessClock';
 import { createAccountAccessService, invitationSummary, type Delivery } from '../auth/accountAccess';
 import { companyAdministratorIds } from '../auth/companyAdministration';
 import { normalizeGuardPath } from '../auth/normalizeGuardPath';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 
 type AdminRouterOptions = {
   prisma: PrismaClient;
@@ -217,8 +218,43 @@ function isSuperAdminRole(role: { id: string; name?: string | null }): boolean {
   return systemRoleCode(role.id) === SYSTEM_ROLE_IDS.SUPER_ADMIN || SUPER_ADMIN_ROLE_KEYS.has(normalizeRoleCompareKey(role.name ?? ''));
 }
 function actorIsOwner(req: Request): boolean {
-  const roles: unknown[] = (req as any).actor?.roles ?? [];
-  return roles.includes('owner') || roles.includes(SYSTEM_ROLE_IDS.SUPER_ADMIN);
+  const actor = (req as any).actor as {
+    actorKind?: string;
+    companyId?: string | null;
+    platformOnly?: boolean;
+    authorizationLoaded?: boolean;
+    permissionCeiling?: unknown;
+    roles?: unknown[];
+    roleIds?: unknown[];
+  } | undefined;
+  if (!actor) return false;
+  if (actor.actorKind === 'agent') return false;
+  if (actor.platformOnly === true) return false;
+  if (actor.authorizationLoaded === false) return false;
+  if (typeof actor.companyId === 'string' && !actor.companyId.trim()) return false;
+  const actorCompanyId = typeof actor.companyId === 'string' ? actor.companyId.trim() : '';
+  const rawCtx = currentCompanyId();
+  if (rawCtx === null && actorCompanyId) return false;
+  if (typeof rawCtx === 'string') {
+    const ctxCompanyId = rawCtx.trim();
+    if (!ctxCompanyId || actorCompanyId !== ctxCompanyId) return false;
+  }
+  if (Array.isArray(actor.permissionCeiling) && !actor.permissionCeiling.includes('*')) return false;
+  const matchesOwner = (raw: unknown): boolean => {
+    if (typeof raw !== 'string') return false;
+    const trimmed = raw.trim();
+    if (!trimmed) return false;
+    const at = trimmed.indexOf('@');
+    if (at >= 0) {
+      const code = trimmed.slice(0, at);
+      const suffix = trimmed.slice(at + 1);
+      return Boolean(actorCompanyId) && suffix === actorCompanyId && (code === 'owner' || code === SYSTEM_ROLE_IDS.SUPER_ADMIN);
+    }
+    return trimmed === 'owner' || trimmed === SYSTEM_ROLE_IDS.SUPER_ADMIN;
+  };
+  const roles: unknown[] = Array.isArray(actor.roles) ? actor.roles : [];
+  const roleIds: unknown[] = Array.isArray(actor.roleIds) ? actor.roleIds : [];
+  return roles.some(matchesOwner) || roleIds.some(matchesOwner);
 }
 
 /** 系统角色：矩阵内置 ID 或库中标记 isSystem（只能调整权限，不能改名、删除）。 */

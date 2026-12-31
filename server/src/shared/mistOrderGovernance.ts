@@ -274,7 +274,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(command.type==='order.governance.requestCancel')return requestCancel(root,command.payload,context);
  if(command.type==='order.governance.saveDraft'&&!isRecord(command.payload.input))fail('合同资料格式无效');
  if(command.type==='order.governance.saveDraft'&&command.payload.orderPatch!==undefined&&!isRecord(command.payload.orderPatch))fail('订单修改资料格式无效');
- const id=command.type==='order.governance.decide'?command.payload.id:command.payload.orderId,order=getOrder(root,id);if(!order.governance&&command.type==='order.governance.saveDraft')order.governance=createOrderGovernance(context);const g=governance(order);orderGovernancePermission(command);assertOrderWritable(order);
+ const id=command.type==='order.governance.decide'?command.payload.id:command.payload.orderId,order=getOrder(root,id);const initialGov=!order.governance&&command.type==='order.governance.saveDraft'?createOrderGovernance(context):undefined;const g=initialGov??governance(order);orderGovernancePermission(command);assertOrderWritable(order);
  if(command.type==='order.governance.saveDraft'){
   if(g.status==='pending'||g.changeDraft?.status==='pending')fail('审批中订单内容已锁定');const p=command.payload;
   const canEditMarkup=Boolean(context.can?.('sensitive:profit'));
@@ -299,6 +299,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
   const draftAmountMinor=lines.reduce((sum,l)=>sum+BigInt(mistMoneyMinor(lineAmount(l.qty,l.price))),BigInt(0));
   if(draftAmountMinor>BigInt(Number.MAX_SAFE_INTEGER))fail('订单金额超出安全范围');
   const nextOwner=g.status!=='approved'&&p.orderPatch?.ownerId!==undefined&&p.orderPatch.ownerId!==order.ownerId?resolveMember(context,p.orderPatch.ownerId,'订单负责人'):undefined;
+  if(initialGov&&!order.governance)order.governance=initialGov;
   if(g.status==='approved'){
    const reason=text(p.reason||'','变更原因',true);
    // BB-ORD-4：已有履约事实时允许改数量/单价/交期/新增条目，但守住下限、不删有事实的条目、有票/收款/归属/有效信用证不改币种或非信用证付款方式

@@ -3,7 +3,7 @@ import type { ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { businessWhen } from './modules/pageKit';
 import { SetupChecklist } from './SetupChecklist';
 import { memberSelectOptions, workspaceMembers } from '../runtime/members';
-import { calendarVisibleTo, calendarWithDerived } from '../runtime/derivedCalendar';
+import { calendarVisibleTo, calendarWithDerived, canOpenCalendarTarget } from '../runtime/derivedCalendar';
 import { isRecognizedMistInvoice, mistMoneyMinor, MIST_LOGISTICS_DUTY } from '../../../../server/src/shared/mistWorkspacePure';
 import {isInternalDeliveryTask} from '../../../../server/src/shared/mistInternalDelivery';
 import {stableJson} from '../../../../server/src/shared/stableJson';
@@ -23,7 +23,8 @@ import { useMistWorkspace, type MistCommandRecovery } from '../runtime/workspace
 import { useMyDisplayName } from '../runtime/me';
 import {mistActivityTitle} from '../runtime/activityLabels';
 import { visibleMistNotifications } from '../runtime/notificationPreferences';
-import { isRiskSourceHidden, collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { visibleWorkspaceEvents } from '../runtime/eventVisibility';
 import {openMistNotice,opensOriginalAgentTask} from '../runtime/agentTaskNotices';
 import { useOptionalMistReviews } from '../runtime/reviews';
 import { loadWithTransientRetry } from '../runtime/chunkRecovery';
@@ -175,11 +176,6 @@ function safeInvoiceMinor(value: number): number | null {
     return Number.isSafeInteger(rounded) && rounded > 0 ? rounded : null;
   }
 }
-const ADMIN_GOVERNANCE_ENTITY_TYPES = new Set(['workspace', 'teamScope', 'settings', 'company', 'seal', 'hr', 'department', 'role', 'user', 'admin']);
-const ADMIN_GOVERNANCE_EVENT_RE = /^(?:启用|停用|修改)印章|管理业务线|调整小组「|成员交接：|更新公司资料|配置审批资格|新增成员|停用成员|启用成员/;
-function isAdminGovernanceEvent(event: { entityType?: string; text?: string }) {
-  return ADMIN_GOVERNANCE_ENTITY_TYPES.has(event.entityType || '') || ADMIN_GOVERNANCE_EVENT_RE.test(event.text || '');
-}
 
 export function HomePage() {
   const locale = useInterfaceLanguage();
@@ -202,7 +198,10 @@ export function HomePage() {
     if(failedCommand&&recovered&&failedCommand.requestId===recovered.requestId&&failedCommand.workspaceId===recovered.workspaceId&&failedCommand.actorId===recovered.actorId&&recovered.workspaceId===workspace.workspace?.id&&recovered.actorId===me){setError('');setFailedCommand(null);}
   },[failedCommand,recovered,workspace.workspace?.id,me]);
   const [statView,setStatView]=React.useState<'development'|'qc'|'shipping'|'invoices'|null>(null);
-  const hidden = new Set(workspace.workspace?.access?.hidden?.map(section => section.key) ?? []);
+  const hidden = React.useMemo(
+    () => new Set(workspace.workspace?.access?.hidden?.map(section => section.key) ?? []),
+    [workspace.workspace?.access?.hidden],
+  );
   const hiddenStats = { development: hidden.has('products')||!session.hasPermission('products:read'), qc: hidden.has('products')||hidden.has('qc')||!session.hasPermission('products:read')||!session.hasPermission('qc:read'), shipping: hidden.has('shipments')||!session.hasPermission('shipments:read'), invoices: hidden.has('receivables')||!session.hasPermission('invoices:read') };
   React.useEffect(() => { if (statView && hiddenStats[statView]) setStatView(null); }, [statView, hiddenStats.development, hiddenStats.qc, hiddenStats.shipping, hiddenStats.invoices]);
   const scope = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`, activeScope = React.useRef(scope);
@@ -278,8 +277,10 @@ export function HomePage() {
       setProposalId(route.id);
     }
   }, [route.section, route.id, state?.agentProposals, me]);
-  const canOpenTarget = (target: MistTarget) => {
-    if (target.section === 'agent-proposal') return isPendingProposalForMe(target.id);
+  const canOpenTarget = React.useCallback((target: MistTarget) => {
+    if (target.section === 'agent-proposal') {
+      return Boolean(target.id && (state?.agentProposals ?? []).some(p => p.id === target.id && p.state === 'pending' && (!p.ownerId || !me || p.ownerId === me)));
+    }
     return canOpenMistView(
       target,
       {
@@ -290,7 +291,17 @@ export function HomePage() {
       },
       false,
     );
-  };
+  }, [state, me, session]);
+  const canOpenCalendarEventTarget = React.useCallback((target: MistTarget) => canOpenCalendarTarget(target, {
+    state,
+    hiddenSections: hidden,
+    canAccessView: view => !session.canAccessView || session.canAccessView(view),
+    hasPermission: permission => session.hasPermission(permission),
+    platformOperator: session.user?.platformRole === 'platform_admin',
+    platformCompany: Boolean(session.user?.platformCompany),
+    canReadCustomers,
+    canReadSuppliers,
+  }), [state, hidden, session, canReadCustomers, canReadSuppliers]);
   // Agent 提议在首页弹窗确认，不跳转页面；队列行与当前焦点都走这里。
   const openTarget = (target: MistTarget) => { if (busy) return; if (target.section === 'agent-proposal' && target.id) { if (isPendingProposalForMe(target.id)) setProposalId(target.id); return; } if (!canOpenTarget(target)) return; go(target.view, target.id, target); };
   const run = async (work: () => Promise<unknown>, success?: string) => {
@@ -345,7 +356,14 @@ export function HomePage() {
   const statTitles={development:'在途开发案',qc:'待 QC 评审',shipping:'本周出运',invoices:'应收待核销'};
   const statRows:Array<{id:string;label:string;detail:string;target:MistTarget}>=statView==='development'?activeDevs.map(dev=>({id:dev.id,label:dev.code,detail:dev.name,target:{view:'development/detail',id:dev.id}})):statView==='qc'?[...qcTasks.map(task=>({id:task.id,label:task.code,detail:[cleanHomeFactory(task.factory),uiText(task.kind==='production'?'生产检验':'样品评审')].filter(Boolean).join(' · '),target:{view:'qc-workbench',id:task.id}})),...qcVersions.map(version=>({id:version.id,label:`${state?.devs.find(dev=>dev.id===version.devId)?.code||''} · ${version.label}`,detail:cleanHomeFactory(version.factory),target:{view:'development/detail',id:version.devId,versionId:version.id}}))]:statView==='shipping'?weekShipments.map(shipment=>({id:shipment.id,label:shipment.code,detail:`${cleanHomeCustomer(shipment.customer)} · ${shipment.plannedDate||safeBusinessDate(shipment.departedAt)||''}`,target:{view:'shipments',id:shipment.id}})):recognizedOpenInvoices.map(invoice=>{const voucherTarget:MistTarget={view:'payment-vouchers',id:invoice.id};const invoiceTarget:MistTarget={view:'invoices',id:invoice.id};return{id:invoice.id,label:invoice.code,detail:`${cleanHomeCustomer(invoice.customer)} · ${money(invoice.open)} ${invoice.currency}`,target:!canOpenTarget(voucherTarget)&&canOpenTarget(invoiceTarget)?invoiceTarget:voucherTarget};});
   const hour = (businessNow().getUTCHours() + 8) % 24, greeting = hour < 6 ? '夜深了' : hour < 12 ? '上午好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
-  const unread = visibleMistNotifications(state,view=>session.canAccessView(view as View),workspace.agentTaskNotices?.items).filter(notification=>!notification.readAt&&(!canAI||state?.settings.notifications.suggestions!==false||notification.id.startsWith('agent-task:')));
+  const unread = visibleMistNotifications(state, view => session.canAccessView(view as View), workspace.agentTaskNotices?.items, {
+    me: session.user?.id ?? '',
+    can: permission => session.hasPermission(permission),
+    canReadCustomers,
+    canReadSuppliers,
+    hiddenSections: hidden,
+    claimsHidden,
+  }).filter(notification => !notification.readAt && (!canAI || state?.settings.notifications.suggestions !== false || notification.id.startsWith('agent-task:')));
   const brief: Array<{ strong: React.ReactNode; text: React.ReactNode; onClick?: () => void }> = unread.slice(0, 3).map(notification => ({ strong: uiText(notification.title), text: notification.detail,
     onClick: () => {
       const bound=scope;
@@ -357,141 +375,21 @@ export function HomePage() {
       if(opensOriginalAgentTask(notification))void open().catch(failure=>{if(alive.current&&activeScope.current===bound)toast(uiText(failure instanceof Error ? failure.message : String(failure)),'bad');});
       else void run(open);
     } }));
-  const canSeeGovernanceEvents = session.hasPermission('users:admin') || !!session.hasRole?.('owner', 'admin');
   const hiddenEventNames = React.useMemo(
     () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
     [state, canReadCustomers, canReadSuppliers],
   );
-  const eventAccessMeta = (event: { entityType?: string; entityId?: string }): { target?: MistTarget; hiddenKey?: string; blocked?: boolean; governance?: boolean } => {
-    switch (event.entityType) {
-      case 'order':
-        return { target: { view: 'orders/detail', id: event.entityId }, hiddenKey: 'orders' };
-      case 'orderFunding':
-        return { target: { view: 'payment-vouchers', id: event.entityId }, hiddenKey: 'funding', blocked: !session.hasPermission('finance:read') || !session.hasPermission('invoices:read') || !session.hasPermission('vouchers:read') };
-      case 'production':
-        return { target: { view: 'production-board', id: event.entityId }, hiddenKey: 'production' };
-      case 'procurement':
-      case 'purchase':
-      case 'rfq':
-        return { target: { view: 'procurement', id: event.entityId }, hiddenKey: 'procurement' };
-      case 'qc':
-        return { target: { view: 'qc-workbench', id: event.entityId }, hiddenKey: 'qc' };
-      case 'development':
-      case 'product':
-      case 'fabric':
-        return { target: { view: 'development/detail', id: event.entityId }, hiddenKey: 'products' };
-      case 'sample':
-      case 'sampleRequest':
-        return { target: { view: 'samples', id: event.entityId }, hiddenKey: 'products' };
-      case 'shipment':
-      case 'packing':
-      case 'shippingPlan':
-        return { target: { view: 'shipments', id: event.entityId }, hiddenKey: 'shipments' };
-      case 'customs':
-      case 'letterOfCredit':
-        return { target: { view: 'customs', id: event.entityId }, hiddenKey: 'customs' };
-      case 'document':
-        return { target: { view: 'document-center', id: event.entityId }, hiddenKey: 'customs' };
-      case 'inventory':
-      case 'stock':
-        return { target: { view: 'inventory', id: event.entityId }, hiddenKey: 'inventory' };
-      case 'invoice':
-      case 'customerStatement':
-        return { target: { view: 'invoices', id: event.entityId }, hiddenKey: 'receivables' };
-      case 'finance':
-      case 'receipt':
-        return { target: { view: 'payment-vouchers', id: event.entityId }, hiddenKey: 'receipts', blocked: !session.hasPermission('invoices:read') || !session.hasPermission('vouchers:read') };
-      case 'payment':
-        return { target: { view: 'payment-vouchers', id: event.entityId }, hiddenKey: 'payments', blocked: !session.hasPermission('vouchers:read') };
-      case 'bankAccount':
-        return { target: { view: 'payment-vouchers', id: event.entityId }, hiddenKey: 'bankAccounts', blocked: !session.hasPermission('vouchers:write') };
-      case 'fx':
-        return { target: { view: 'payment-vouchers', id: event.entityId }, hiddenKey: 'treasury', blocked: !session.hasPermission('vouchers:read') };
-      case 'payable':
-        return { target: { view: 'payment-vouchers', id: event.entityId, section: 'payables' }, hiddenKey: 'payables', blocked: !session.hasPermission('vouchers:read') && !session.hasPermission('vouchers:write') };
-      case 'rebate':
-        return { target: { view: 'customs', id: event.entityId }, hiddenKey: 'exportRebate', blocked: !session.hasPermission('tax:read') };
-      case 'cost':
-        return { target: { view: 'orders', id: event.entityId }, hiddenKey: 'orderCosts', blocked: !session.hasPermission('invoices:read') || !session.hasPermission('vouchers:read') };
-      case 'bom':
-        return { target: { view: 'bom', id: event.entityId }, hiddenKey: 'bom' };
-      case 'pricing':
-        return { target: { view: 'pricing', id: event.entityId }, hiddenKey: 'pricing' };
-      case 'claim':
-      case 'credit':
-        return { target: { view: 'claims', id: event.entityId }, hiddenKey: 'claims', blocked: claimsHidden };
-      case 'risk': {
-        const riskRow = event.entityId ? (state?.platform?.risks || []).find(r => r.id === event.entityId) : undefined;
-        return {
-          target: { view: 'risks', id: event.entityId },
-          hiddenKey: 'risks',
-          blocked: Boolean(riskRow && isRiskSourceHidden(state, riskRow.source, { canReadCustomers, canReadSuppliers }, riskRow.signalKey)),
-        };
-      }
-      case 'customer':
-        return { target: { view: 'relations', id: event.entityId }, hiddenKey: 'relations', blocked: !canReadCustomers };
-      case 'crm':
-        return { target: { view: 'crm', id: event.entityId }, hiddenKey: 'crm', blocked: !canReadCustomers };
-      case 'supplier':
-        return { target: { view: 'suppliers', id: event.entityId }, hiddenKey: 'suppliers', blocked: !canReadSuppliers };
-      case 'relation':
-      case 'market.relation': {
-        const rel = event.entityId ? (state?.market?.relations || []).find(r => r.id === event.entityId) : undefined;
-        const isSup = Boolean(rel && (rel.supplierId || rel.category === 'Supplier'));
-        const isCust = Boolean(rel && (rel.customerId || rel.category === 'Customer'));
-        const isSupOnly = isSup && !isCust;
-        const blocked = !rel ? (!canReadCustomers || !canReadSuppliers) : isSupOnly ? !canReadSuppliers : isCust && !isSup ? !canReadCustomers : (!canReadCustomers && !canReadSuppliers);
-        return {
-          target: { view: isSupOnly ? 'suppliers' : 'relations', id: event.entityId },
-          hiddenKey: isSupOnly ? 'suppliers' : 'relations',
-          blocked,
-        };
-      }
-      case 'quotation':
-        return { target: { view: 'quotations', id: event.entityId }, hiddenKey: 'quotations' };
-      case 'campaign':
-      case 'lead':
-      case 'lookbook':
-        return { target: { view: 'marketing', id: event.entityId }, hiddenKey: 'marketing' };
-      case 'season':
-      case 'trend':
-      case 'show':
-        return { target: { view: 'seasons', id: event.entityId }, hiddenKey: 'seasons' };
-      case 'email':
-        return { target: { view: 'emails', id: event.entityId }, hiddenKey: 'email' };
-      case 'employee':
-        return { target: { view: 'hr', id: event.entityId }, hiddenKey: 'employees' };
-      case 'assistant':
-        return { target: { view: 'assistant', id: event.entityId }, hiddenKey: 'assistant', blocked: !canAI };
-      case 'approval':
-        return { target: { view: 'approvals', id: event.entityId } };
-      case 'reportSchedule':
-        return { target: { view: 'reports', id: event.entityId }, hiddenKey: 'reportSchedules' };
-      case 'task':
-        return { blocked: !manageable.some(t => t.id === event.entityId) };
-      case 'workspace':
-      case 'teamScope':
-      case 'settings':
-      case 'company':
-      case 'seal':
-      case 'hr':
-      case 'department':
-      case 'role':
-      case 'user':
-      case 'admin':
-        return { governance: true };
-      default:
-        return { blocked: true };
-    }
-  };
   if (!brief.length) {
-    const visibleFallbackEvents = (state?.events ?? []).filter(event => {
-      if (!canSeeGovernanceEvents && isAdminGovernanceEvent(event)) return false;
-      const meta = eventAccessMeta(event);
-      if (meta.governance) return canSeeGovernanceEvents;
-      if (meta.blocked) return false;
-      if (meta.hiddenKey && hidden.has(meta.hiddenKey)) return false;
-      return !meta.target || canOpenTarget(meta.target);
+    const visibleFallbackEvents = visibleWorkspaceEvents(state?.events, {
+      state,
+      hiddenKeys: hidden,
+      canAccessView: view => !session.canAccessView || session.canAccessView(view),
+      hasPermission: permission => session.hasPermission(permission),
+      hasRole: session.hasRole,
+      platformOperator: session.user?.platformRole === 'platform_admin',
+      platformCompany: Boolean(session.user?.platformCompany),
+      manageableTaskIds: new Set(manageable.map(t => t.id)),
+      canAI,
     });
     visibleFallbackEvents.slice().sort((a, b) => b.at.localeCompare(a.at)).slice(0, 3).forEach(event => {
       const targetView = ({ order: 'orders/detail', production: 'production-board', procurement: 'procurement', qc: 'qc-workbench' } as Record<string, string>)[event.entityType] || 'cockpit';
@@ -499,11 +397,10 @@ export function HomePage() {
         mistActivityTitle(state, event.text, { view: targetView, id: event.entityId }),
         hiddenEventNames,
       );
-      const safePromptText = replaceHiddenCounterpartyNames(event.text, hiddenEventNames);
       brief.push({
         strong: event.actor,
         text: titleText,
-        onClick: canAI ? () => openAI(ui`说明这条工作记录：${safePromptText}`) : undefined,
+        onClick: canAI ? () => openAI(ui`说明这条工作记录：${event.text}`) : undefined,
       });
     });
   }
@@ -595,9 +492,12 @@ export function HomePage() {
     if (busy || operation.current) return;
     taskUnsaved.guard(() => setTaskDialog(false));
   };
+  const canReadSeasons = session.canAccessView(View.Seasons) && session.hasPermission('seasons:read') && !hidden.has('seasons');
   const visibleCalendar = React.useMemo(
-    () => calendarWithDerived(state, { rangeEnd: weekEnd }).filter(event => calendarVisibleTo(event, me)),
-    [state, me, weekEnd, locale, englishReady],
+    () => calendarWithDerived(state, { rangeEnd: weekEnd, canReadSeasons })
+      .filter(event => calendarVisibleTo(event, me))
+      .filter(event => !event.target || canOpenCalendarEventTarget(event.target)),
+    [state, me, weekEnd, canReadSeasons, canOpenCalendarEventTarget, locale, englishReady],
   );
   const dayCalendar = React.useMemo(
     () => visibleCalendar.filter(event => event.date === day).slice().sort((a, b) => a.time.localeCompare(b.time)),
@@ -710,7 +610,7 @@ export function HomePage() {
         <Card className="mist-col-4">
           <CardHeader title={uiText(day===today?'今日安排':`${day.slice(5)} 安排`)} tools={canOpenCalendar ? <TextLink iconRight={ArrowUpRight} onClick={() => go('calendar',undefined,{section:day})}>{uiText("日历")}</TextLink> : undefined} />
           <WeekStrip days={days.map(value => ({ ...value, dots: visibleCalendar.filter(event => event.date === value.key).length }))} value={day} onChange={setDay} />
-          <Agenda events={dayCalendar.map(event => ({ time: event.time, title: event.target && canOpenTarget(event.target) ? <TextLink preserveLabel onClick={() => openTarget(event.target!)}>{event.title}</TextLink> : event.title, meta: event.note }))} />
+          <Agenda events={dayCalendar.map(event => { const safeTitle = replaceHiddenCounterpartyNames(event.title, hiddenEventNames); const safeNote = replaceHiddenCounterpartyNames(event.note || '', hiddenEventNames); return { time: event.time, title: event.target && canOpenCalendarEventTarget(event.target) ? <TextLink preserveLabel onClick={() => openTarget(event.target!)}>{safeTitle}</TextLink> : safeTitle, meta: safeNote }; })} />
           {!loading && !dayCalendar.length && <EmptyState compact title={uiText("这一天没有安排")} action={canOpenCalendar ? <TextLink onClick={() => go('calendar',undefined,{section:day})}>{uiText("添加日程")}</TextLink> : undefined} />}
         </Card>
       </section>

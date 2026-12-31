@@ -6,6 +6,7 @@ import { fail } from './errors';
 import { getDataScopeRule, SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import type { MistDataScope } from '../shared/mistDataScope';
 import { memberGroups } from '../shared/mistAccounts';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 
 /**
  * 一家公司 = 一个业务库（公司-部门-小组与数据范围 R1/R2）。
@@ -63,10 +64,40 @@ export async function companyTeams(db: any, companyId: string | null | undefined
   return rows.map(row => ({ id: row.id, name: row.name, ...(row.departmentId !== undefined ? { departmentId: row.departmentId } : {}) }));
 }
 
+function roleTokenForActorCompany(raw: unknown, actorCompanyId: string): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  const at = trimmed.indexOf('@');
+  if (at >= 0) {
+    const code = trimmed.slice(0, at);
+    const suffix = trimmed.slice(at + 1);
+    return actorCompanyId && suffix === actorCompanyId ? code : '';
+  }
+  return trimmed;
+}
+
 export function isGlobalOrgAdmin(actor: TokenPayload): boolean {
-  if (companyWideActor(actor)) return true;
-  if (actor.roles?.some(role => role === 'owner' || role === 'admin' || (role as string) === SYSTEM_ROLE_IDS.SUPER_ADMIN || (role as string) === SYSTEM_ROLE_IDS.ADMIN)) return true;
-  return hasScope(actor, 'users:admin' as any) || Boolean(actor.permissions?.includes('*'));
+  if ((actor as { actorKind?: string }).actorKind === 'agent') return false;
+  if ((actor as { platformOnly?: boolean }).platformOnly === true) return false;
+  if ((actor as { authorizationLoaded?: boolean }).authorizationLoaded === false) return false;
+  if (actor.companyId === null || (typeof actor.companyId === 'string' && !actor.companyId.trim())) return false;
+  const actorCompanyId = typeof actor.companyId === 'string' ? actor.companyId.trim() : '';
+  const rawCtx = currentCompanyId();
+  if (rawCtx === null) return false;
+  if (typeof rawCtx === 'string') {
+    const ctxCompanyId = rawCtx.trim();
+    if (!ctxCompanyId || actorCompanyId !== ctxCompanyId) return false;
+  }
+  const ceiling = (actor as { permissionCeiling?: unknown }).permissionCeiling;
+  if (Array.isArray(ceiling) && !ceiling.includes('*') && !ceiling.includes('users:admin')) return false;
+  if (actor.globalBusinessScope === true) return true;
+  const roleTokens = [...(actor.roles ?? []), ...(actor.roleIds ?? [])];
+  if (roleTokens.some(role => {
+    const code = roleTokenForActorCompany(role, actorCompanyId);
+    return code === 'owner' || code === 'admin' || code === SYSTEM_ROLE_IDS.SUPER_ADMIN || code === SYSTEM_ROLE_IDS.ADMIN;
+  })) return true;
+  return hasScope(actor, 'users:admin' as any) || (!Array.isArray(ceiling) && Boolean(actor.permissions?.includes('*')));
 }
 
 export async function managedDepartmentIds(db: any, companyId: string, actor: TokenPayload): Promise<Set<string>> {
@@ -127,8 +158,25 @@ export async function companyTeamIds(db: any, companyId: string, userId: string)
  * 业务员、业务主管与自定义岗位按行级范围（本人 ∪ 部门领导所辖 ∪ 小组）裁剪。
  */
 export function companyWideActor(actor: TokenPayload) {
-  if (actor.globalBusinessScope === true || actor.roles?.some(role => role === 'owner' || (role as string) === SYSTEM_ROLE_IDS.SUPER_ADMIN)) return true;
-  return (actor.roleIds ?? []).some(id => getDataScopeRule(id, 'orders').kind === 'all');
+  if ((actor as { platformOnly?: boolean }).platformOnly === true) return false;
+  if ((actor as { authorizationLoaded?: boolean }).authorizationLoaded === false) return false;
+  if (actor.companyId === null || (typeof actor.companyId === 'string' && !actor.companyId.trim())) return false;
+  const actorCompanyId = typeof actor.companyId === 'string' ? actor.companyId.trim() : '';
+  const rawCtx = currentCompanyId();
+  if (rawCtx === null) return false;
+  if (typeof rawCtx === 'string') {
+    const ctxCompanyId = rawCtx.trim();
+    if (!ctxCompanyId || actorCompanyId !== ctxCompanyId) return false;
+  }
+  if (actor.globalBusinessScope === true) return true;
+  if ((actor.roles ?? []).some(role => {
+    const code = roleTokenForActorCompany(role, actorCompanyId);
+    return code === 'owner' || code === SYSTEM_ROLE_IDS.SUPER_ADMIN;
+  })) return true;
+  return (actor.roleIds ?? []).some(id => {
+    const code = roleTokenForActorCompany(id, actorCompanyId);
+    return Boolean(code) && getDataScopeRule(code, 'orders').kind === 'all';
+  });
 }
 /**
  * 受限账号的行级范围：本人 + 作为部门负责人所辖部门（含下级部门）的在职成员；本人所在的在用小组。

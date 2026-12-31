@@ -13,6 +13,7 @@ import { BaseDataImportButton } from './BaseDataImport';
 import { businessWhen } from './pageKit';
 import { downloadModuleCsv } from './ModuleWorkbench';
 import { sanitizeExportFilename } from '../../runtime/exportRequests';
+import { visibleWorkspaceEvents } from '../../runtime/eventVisibility';
 import { PlatformErrorNotice, usePlatform } from './platformShared';
 
 /** 关联完整性检查的可见范围：目标集合被读权限隐藏或按行级范围裁剪时不出判定，避免把「不可见」报成「不存在」。 */
@@ -258,6 +259,19 @@ export function DataCenterPage() {
     { id: 'files', name: '附件', count: w.state.files.length, view: '', hidden: false },
   ] : [];
 
+  const visibleRecentEvents = React.useMemo(
+    () =>
+      visibleWorkspaceEvents(w.state?.events, {
+        state: w.state,
+        hiddenKeys: hiddenSections,
+        canAccessView: w.session.canAccessView,
+        hasPermission: perm => w.session.hasPermission(perm),
+        hasRole: w.session.hasRole,
+        platformOperator: w.session.user?.platformRole === 'platform_admin',
+        platformCompany: Boolean(w.session.user?.platformCompany),
+      }).slice(0, 30),
+    [w.state, hiddenKeysKey, w.session],
+  );
   const openingReceivableCount = (w.state?.invoices ?? []).filter(i => isOpeningInvoice(i)).length;
   const openingPayableCount = (w.state?.payables?.bills ?? []).filter(b => Boolean((b as { opening?: unknown }).opening)).length;
   const hasOpeningLedger = hasOpeningLedgerRecords(w.state);
@@ -431,7 +445,7 @@ export function DataCenterPage() {
       <section className="mist-section">
         <Card>
           <CardHeader title={uiText("最近业务记录")} />
-          <DataTable loading={w.loading} ariaLabel={uiText('最近业务记录')} minWidth={560} rows={(w.state?.events ?? []).slice(0, 30)} rowKey={r => r.id} columns={[{ key: 'time', header: '时间', width: '148px', render: r => businessWhen(r.at) }, { key: 'actor', header: '操作人', width: 'minmax(96px, 0.5fr)', render: r => <span>{r.actor}</span> }, { key: 'text', header: '事实', width: 'minmax(240px, 2fr)', render: r => <span>{r.text}</span> }]} empty={<EmptyState title={uiText("尚无业务记录")} description={uiText("完成业务操作后显示。")} compact />} />
+          <DataTable loading={w.loading} ariaLabel={uiText('最近业务记录')} minWidth={560} rows={visibleRecentEvents} rowKey={r => r.id} columns={[{ key: 'time', header: '时间', width: '148px', render: r => businessWhen(r.at) }, { key: 'actor', header: '操作人', width: 'minmax(96px, 0.5fr)', render: r => <span>{r.actor}</span> }, { key: 'text', header: '事实', width: 'minmax(240px, 2fr)', render: r => <span>{r.text}</span> }]} empty={<EmptyState title={uiText("尚无业务记录")} description={uiText("完成业务操作后显示。")} compact />} />
         </Card>
       </section>
     </>}

@@ -940,8 +940,16 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const [exitingSupport, setExitingSupport] = React.useState(false);
   const organization = useOrganizationContext(), teamView = useTeamView(session.user?.id ? `${session.user.companyId ?? 'local'}:${session.user.id}` : undefined, organization.teams);
   const [organizationOpen, setOrganizationOpen] = React.useState(false);
-  const visibleNotifications=visibleMistNotifications(state,view=>session.canAccessView(view as View),workspace.agentTaskNotices?.items);
-  const dailyDigest=mistDailyDigest(state,platformBusinessDate(businessNow()),view=>session.canAccessView(view as View));
+  const hiddenSectionKeys = React.useMemo(() => new Set(workspace.workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace.workspace?.access?.hidden]);
+  const notificationVisOptions = {
+    me: session.user?.id ?? '',
+    can: (permission: string) => session.hasPermission(permission),
+    canReadCustomers: session.hasPermission('relations:read'),
+    canReadSuppliers: session.hasPermission('suppliers:read'),
+    hiddenSections: hiddenSectionKeys,
+  };
+  const visibleNotifications=visibleMistNotifications(state,view=>session.canAccessView(view as View),workspace.agentTaskNotices?.items,notificationVisOptions);
+  const dailyDigest=mistDailyDigest(state,platformBusinessDate(businessNow()),view=>session.canAccessView(view as View),notificationVisOptions);
   const canDevelopment=session.canAccessView('development' as View), canOrders=session.canAccessView('orders' as View), canCustomers=session.canAccessView('crm' as View), canProduction=session.canAccessView('production-board' as View);
   // 已被服务端明确拒绝的操作提示属于原页面；换页后撤下，不让它带着“重新读取”跟到别的页面。
   const dismissRejection = workspace.dismissRejection;

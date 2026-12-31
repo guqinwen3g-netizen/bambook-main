@@ -10,6 +10,7 @@ import { workspaceMembers } from '../../runtime/members';
 import type { useMistWorkspace } from '../../runtime/workspace';
 import { TeamBoard } from './TeamBoard';
 import { AGING_BUCKETS, buildOrderProgress, buildReceivableAging, ORDER_FINISHED_STATES } from './PlatformReports';
+import { isRiskSourceHidden } from '../../runtime/riskPrivacy';
 import { exactSignedMinor } from '../FinanceWorkspace';
 import { PlatformErrorNotice, platformMoney, PlatformSourceOrder, platformToday, usePlatform } from './platformShared';
 
@@ -68,6 +69,8 @@ function DashboardOverview() {
   const canOrders = !hidden.has('orders') && w.session.hasPermission('orders:read');
   const canReceivables = !hidden.has('receivables') && w.session.hasPermission('invoices:read');
   const canRisks = !hidden.has('risks') && w.session.hasPermission('risk:read');
+  const canReadCustomers = w.session.hasPermission('relations:read');
+  const canReadSuppliers = w.session.hasPermission('suppliers:read');
   const canClaims = !hidden.has('claims') && w.session.hasPermission('aftersales:read');
   const canProcurement = !hidden.has('procurement') && w.session.hasPermission('procurement:read');
   const canShipments = !hidden.has('shipments') && w.session.hasPermission('shipments:read');
@@ -76,7 +79,7 @@ function DashboardOverview() {
 
   const active = canOrders ? (w.state?.orders.filter(o => o.governance?.status === 'approved' && !ORDER_FINISHED_STATES.includes(o.state)) ?? []) : [];
   const due = canReceivables ? (w.state?.invoices.filter(i => isOverdueMistInvoice(i, today)) ?? []) : [];
-  const risks = canRisks ? (w.platform?.risks.filter(r => r.state !== 'Resolved') ?? []) : [];
+  const risks = canRisks ? (w.platform?.risks.filter(r => r.state !== 'Resolved' && !isRiskSourceHidden(w.state, r.source, { canReadCustomers, canReadSuppliers }, r.signalKey)) ?? []) : [];
   const openClaims = canClaims ? (w.platform?.claims.filter(c => !['Closed', 'Cancelled'].includes(c.state)).length ?? 0) : 0;
   const openPurchases = canProcurement ? (w.state?.fulfillment.purchases.filter(p => p.state === 'approved' && p.received < p.quantity).length ?? 0) : 0;
   const openShipments = canShipments ? (w.state?.fulfillment.shipments.filter(s => s.state !== 'departed' && s.state !== 'cancelled').length ?? 0) : 0;

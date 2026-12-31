@@ -1,10 +1,10 @@
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
-import { visibleMistNotifications } from './notificationPreferences';
+import { visibleMistNotifications, type NotificationVisibilityOptions } from './notificationPreferences';
 
 /** Only newly created, unread notices visible to this user; preference changes do not replay old notices. */
-export function newAudibleNotices(previous: MistState, next: MistState, canRead: (view: string) => boolean): string[] {
+export function newAudibleNotices(previous: MistState, next: MistState, canRead: (view: string) => boolean, options?: NotificationVisibilityOptions): string[] {
   const existing = new Set(previous.notifications.map(item => item.id));
-  return visibleMistNotifications(next, canRead).filter(item => !item.readAt && !existing.has(item.id)).map(item => item.id);
+  return visibleMistNotifications(next, canRead, [], options).filter(item => !item.readAt && !existing.has(item.id)).map(item => item.id);
 }
 
 const KEY = 'bambook.ui-sound.seen-notices.v1';

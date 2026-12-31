@@ -239,9 +239,21 @@ export function ApprovalsPage() {
     () => (state?.agentProposals ?? []).filter(p => p.state === 'pending' && (!me || !p.ownerId || p.ownerId === me)),
     [state?.agentProposals, me],
   );
+  const hasPerm = typeof session?.hasPermission === 'function' ? (p: string) => session.hasPermission(p) : () => true;
+  const canReadCustomers = hasPerm('relations:read');
+  const canReadSuppliers = hasPerm('suppliers:read');
+  const canReadCompanyBank = hasPerm('vouchers:write');
+  const canReadSupplierBank = hasPerm('invoices:write') || hasPerm('vouchers:read') || hasPerm('vouchers:write');
+  const canReadProcurementPrice = hasPerm('procurement:write') || hasPerm('reports:admin');
+  const canReadProfit = hasPerm('sensitive:profit');
+  const canReadCost = hasPerm('sensitive:cost') || hasPerm('pricing:read') || hasPerm('reports:admin') || hasPerm('quotations:approve') || hasPerm('pricing:admin');
+  const canReadFabricCost = hasPerm('sensitive:cost') || hasPerm('pricing:admin');
+  const canReadBomCost = hasPerm('sensitive:cost') || hasPerm('bom:write') || hasPerm('bom:admin') || hasPerm('reports:admin');
+  const canReadEmails = hasPerm('emails:read');
+  const hiddenSourceKeys = React.useMemo(() => new Set(workspace.workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace.workspace?.access?.hidden]);
   const batchEligibleProposals = React.useMemo(
-    () => pendingProposals.filter(p => isBatchConfirmableDraftProposal(p, me, state)),
-    [pendingProposals, me, state],
+    () => pendingProposals.filter(p => isBatchConfirmableDraftProposal(p, me, state, { canReadCustomers, canReadSuppliers, hiddenKeys: hiddenSourceKeys })),
+    [pendingProposals, me, state, canReadCustomers, canReadSuppliers, hiddenSourceKeys],
   );
   const batchEligibleIds = React.useMemo(() => new Set(batchEligibleProposals.map(p => p.id)), [batchEligibleProposals]);
   const batchEnabled = batchEligibleProposals.length >= 2 && typeof workspace.run === 'function';
@@ -263,14 +275,6 @@ export function ApprovalsPage() {
   const toggleAllProposals = (checked: boolean) => {
     setSelectedProposalIds(checked ? batchEligibleProposals.map(p => p.id) : []);
   };
-  const hasPerm = typeof session?.hasPermission === 'function' ? (p: string) => session.hasPermission(p) : () => true;
-  const canReadCustomers = hasPerm('relations:read');
-  const canReadSuppliers = hasPerm('suppliers:read');
-  const canReadSupplierBank = hasPerm('invoices:write') || hasPerm('vouchers:read') || hasPerm('vouchers:write');
-  const canReadProcurementPrice = hasPerm('procurement:write') || hasPerm('reports:admin');
-  const canReadProfit = hasPerm('sensitive:profit');
-  const canReadCost = hasPerm('sensitive:cost') || hasPerm('pricing:read') || hasPerm('reports:admin') || hasPerm('quotations:approve');
-  const canReadEmails = hasPerm('emails:read');
   /** 服务端只返回我是所有者或审批人的空间；我在本公司提交、但不是审批人的事项从本公司状态补齐（只读）。 */
   const all = React.useMemo<Row[]>(() => {
     const server: Row[] = reviews.rows;
@@ -576,6 +580,11 @@ export function ApprovalsPage() {
               canReadProcurementPrice,
               canReadEmails,
               canReadCost,
+              canReadFabricCost,
+              canReadBomCost,
+              canReadProfit,
+              canReadCompanyBank,
+              canReadSupplierBank,
             });
             return (
               <div key={proposal.id} className="mist-row" style={{ gap: 8, alignItems: 'center', minWidth: 0 }} data-proposal-row={proposal.id}>

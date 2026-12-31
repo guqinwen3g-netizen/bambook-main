@@ -36,7 +36,7 @@ function paint(node: React.ReactNode) {
 beforeEach(() => {
   perms.denied = new Set();
   go.mockReset();
-  takeComposeIntent('sales:ws-le');
+  takeComposeIntent('sales:ws-le:s');
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -63,7 +63,7 @@ describe('LinkedEmailsBlock', () => {
     const composeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '写邮件')!;
     await act(async () => composeBtn.click());
     expect(go).toHaveBeenLastCalledWith('emails');
-    expect(takeComposeIntent('sales:ws-le')).toEqual({
+    expect(takeComposeIntent('sales:ws-le:s')).toEqual({
       to: 'buyer@example.com',
       subject: `${order.code} · ${order.customer}`,
       fileIds: [],
@@ -111,7 +111,7 @@ describe('LinkedEmailsBlock', () => {
 
     const composeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '写邮件')!;
     await act(async () => composeBtn.click());
-    expect(takeComposeIntent('sales:ws-le')?.links).toEqual([{ kind: 'order', id: order.id }]);
+    expect(takeComposeIntent('sales:ws-le:s')?.links).toEqual([{ kind: 'order', id: order.id }]);
 
     try {
       writeDevice('locale', 'en-US');

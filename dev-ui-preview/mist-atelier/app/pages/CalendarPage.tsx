@@ -1,4 +1,4 @@
-import { addCalendarMonths, calendarSourceId, calendarVisibleTo, calendarWithDerivedMeta, isDerivedCalendarEvent } from '../runtime/derivedCalendar';
+import { addCalendarMonths, calendarSourceId, calendarVisibleTo, calendarWithDerivedMeta, canOpenCalendarTarget, isDerivedCalendarEvent } from '../runtime/derivedCalendar';
 import { activeCustomers } from '../runtime/activeCustomers';
 import { workspaceMembers } from '../runtime/members';
 import { interfaceLocale, ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
@@ -21,7 +21,8 @@ import { useImeEnterGuard } from './modules/useImeEnterGuard';
 import { isRevisionConflictError, validRevision } from './modules/useRevisionLock';
 import { isOrderWritableInScope } from './modules/PricingPage';
 import { isQuotationWriteOutOfScope } from './modules/QuotationsPage';
-import type { View } from '../../../../types';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { View } from '../../../../types';
 
 const dayKey = (date: Date) => businessDate(date);
 const utcDayKey = (date: Date) => `${date.getUTCFullYear()}-${String(date.getUTCMonth()+1).padStart(2,'0')}-${String(date.getUTCDate()).padStart(2,'0')}`;
@@ -186,8 +187,35 @@ export function CalendarPage() {
         return `${safeSelected.slice(0, 8)}${String(last).padStart(2, '0')}`;
       })()
     : calendarWeek(safeSelected)[6].key;
-  const calendarResult = calendarWithDerivedMeta(state, { rangeEnd: visibleEnd });
-  const allEvents=calendarResult.events.filter(event=>calendarVisibleTo(event,me)).filter(event=>!mineOnly||event.ownerId===me||!!event.participants?.some(p=>p.id===me)),events=allEvents.filter(event=>event.date===safeSelected).slice().sort((a,b)=>a.time.localeCompare(b.time)||a.title.localeCompare(b.title));
+  const access = workspace?.access;
+  const hiddenSections = React.useMemo(() => new Set(access?.hidden?.map(section => section.key) ?? []), [access?.hidden]);
+  const canReadCustomers = typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const canReadSeasons = (!session.canAccessView || session.canAccessView(View.Seasons))
+    && (typeof session.hasPermission !== 'function' || session.hasPermission('seasons:read'))
+    && !hiddenSections.has('seasons');
+  const hiddenCounterpartyNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskCalendarText = (raw?: string) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : '');
+  const isEventTextMasked = (ev?: Pick<MistCalendarEvent, 'title' | 'note'> | null) =>
+    Boolean(ev && (maskCalendarText(ev.title) !== (ev.title || '') || maskCalendarText(ev.note) !== (ev.note || '')));
+  const canOpenTarget = React.useCallback((target?: MistTarget) => canOpenCalendarTarget(target, {
+    state,
+    hiddenSections,
+    canAccessView: session.canAccessView,
+    hasPermission: typeof session.hasPermission === 'function' ? perm => session.hasPermission(perm) : undefined,
+    platformOperator: session.user?.platformRole === 'platform_admin',
+    platformCompany: Boolean(session.user?.platformCompany),
+    canReadCustomers,
+    canReadSuppliers,
+  }), [state, hiddenSections, session, canReadCustomers, canReadSuppliers]);
+  const calendarResult = calendarWithDerivedMeta(state, { rangeEnd: visibleEnd, canReadSeasons });
+  const allEvents=calendarResult.events
+    .filter(event=>calendarVisibleTo(event,me))
+    .filter(event=>!event.target||canOpenTarget(event.target))
+    .filter(event=>!mineOnly||event.ownerId===me||!!event.participants?.some(p=>p.id===me)),events=allEvents.filter(event=>event.date===safeSelected).slice().sort((a,b)=>a.time.localeCompare(b.time)||a.title.localeCompare(b.title));
   const visibleSourceIds=new Set(allEvents.map(event=>calendarSourceId(event.id)));
   const hasVisibleTruncation=calendarResult.truncatedEventIds.some(id=>visibleSourceIds.has(id));
   const week=calendarWeek(safeSelected).map(day=>({...day,dots:allEvents.filter(event=>event.date===day.key).length}));
@@ -210,23 +238,6 @@ export function CalendarPage() {
       }
     }
   },[activeEditing]);
-  const TARGET_VIEW_SCOPE: Partial<Record<string, string>> = {
-    development: 'products:read',
-    orders: 'orders:read',
-    crm: 'relations:read',
-    suppliers: 'suppliers:read',
-    quotations: 'quotations:read',
-    shipments: 'shipments:read',
-  };
-  const canOpenTarget = (target?: MistTarget) => {
-    if (!target) return true;
-    const base = target.view.split('/')[0];
-    if (session.canAccessView && !session.canAccessView(base as View)) return false;
-    const requiredPerm = TARGET_VIEW_SCOPE[base];
-    if (requiredPerm && typeof session.hasPermission === 'function' && !session.hasPermission(requiredPerm)) return false;
-    return true;
-  };
-  const access = workspace?.access;
   const manageableCustomerIds = access?.manageableCustomerIds;
   const isRestrictedScope = Array.isArray(manageableCustomerIds);
   const inTeamViews = React.useCallback(
@@ -252,7 +263,6 @@ export function CalendarPage() {
     for (const q of state?.market?.quotations ?? []) if (q.approval?.status === 'approved' && q.customerId && state && !isQuotationWriteOutOfScope(q, state, access, me)) ids.add(q.customerId);
     return ids;
   }, [isRestrictedScope, manageableCustomerIds, collabOpps, state, isDevWritable, access, me]);
-  const canReadCustomers = typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const targets: Array<{value:string;label:string;target:MistTarget}>= [
     ...(state?.devs.filter(dev=>isDevWritable(dev)).map(dev=>({value:`development:${dev.id}`,label:`${dev.code} · ${dev.name}`,target:{view:'development/detail',id:dev.id,versionId:dev.currentVersionId||undefined}}))||[]),
     ...(state?.orders.filter(order=>isOrderWritableInScope(order,state,access,me)).map(order=>({value:`order:${order.id}`,label:canReadCustomers&&order.customer?`${order.code} · ${order.customer}`:order.code,target:{view:'orders/detail',id:order.id}}))||[]),
@@ -266,6 +276,7 @@ export function CalendarPage() {
     triggerRef.current = trigger ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     openedCreateRevisionRef.current = event ? undefined : readCalendarLiveRevision();
     const original=event?state?.calendar.find(e=>e.id===calendarSourceId(event.id))||event:undefined;
+    if (original && (isEventTextMasked(original) || (original.target && !canOpenTarget(original.target)))) return;
     const exactMatch=original?.target?targets.find(choice=>matchesCalendarTarget(original.target!,choice.target)):undefined;
     const targetKey=exactMatch?exactMatch.value:(original?.target?'original':'');
     source.current=original?stableJson(original):'';
@@ -277,6 +288,17 @@ export function CalendarPage() {
   const closeEditorImmediate = () => {
     setEditing(undefined);setInitialDraftSnapshot(null);setFailure('');
   };
+  React.useEffect(() => {
+    if (typeof activeEditing !== 'string' || !activeEditing) return;
+    const cur = state?.calendar.find(e => e.id === activeEditing);
+    if (!cur) return;
+    if (isEventTextMasked(cur) || (cur.target && !canOpenTarget(cur.target))) {
+      setDeleteId(null);
+      setEditing(undefined);
+      setInitialDraftSnapshot(null);
+      setFailure('');
+    }
+  }, [activeEditing, state, canReadCustomers, canReadSuppliers, hiddenCounterpartyNames, canOpenTarget]);
   const requestCloseEditor = () => {
     if(!busy&&!locked.current&&!submitLock.current)unsaved.guard(closeEditorImmediate);
   };
@@ -312,10 +334,11 @@ export function CalendarPage() {
   };
   const originalTargetLabel = React.useMemo(()=>{
     if(!originalTarget)return uiText('保留原业务关联');
+    if(!canOpenTarget(originalTarget))return uiText('保留原业务关联');
     const matched=targets.find(choice=>choice.target.view===originalTarget.view&&choice.target.id===originalTarget.id);
     if(matched)return `${uiText('保留原业务关联')} · ${matched.label}`;
     return originalTarget.id?`${uiText('保留原业务关联')} · ${originalTarget.id}`:uiText('保留原业务关联');
-  },[originalTarget,targets]);
+  },[originalTarget,targets,canOpenTarget]);
   const save = async () => {
     if(locked.current||submitLock.current||!state||loading||saving||hasPending||formScope!==scopeKey)return;const invalid=calendarFormError({...form,repeat:extra.repeat,until:extra.until});if(invalid){setFailure(invalid);return;}
     const target=targetLocked?originalTarget:(form.targetKey==='original'?originalTarget:targets.find(choice=>choice.value===form.targetKey)?.target);
@@ -362,7 +385,7 @@ export function CalendarPage() {
     <Card>
       <CardHeader title={parseDay(safeSelected).toLocaleDateString(interfaceLocale(),{timeZone:'UTC',year:'numeric',month:'long',day:'numeric',weekday:'long'})} tools={<span className="mist-muted mist-num">{ui`${events.length} 项安排`}</span>} />
       {mode==='week'?<WeekStrip days={week} value={safeSelected} onChange={d=>{userAdjustedRef.current=true;setSelected(d);}} />:<MonthGrid selected={safeSelected} today={dayKey(businessNow())} counts={allEvents.reduce((m,e)=>m.set(e.date,(m.get(e.date)||0)+1),new Map<string,number>())} onPick={d=>{userAdjustedRef.current=true;setSelected(d);}} />}
-      {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>{const openable=Boolean(event.target&&canOpenTarget(event.target));return {time:event.time,title:isDerivedCalendarEvent(event)?(openable?<TextLink preserveLabel onClick={()=>link(event.target!)}>{event.title}</TextLink>:<span>{event.title}</span>):<TextLink preserveLabel disabled={activeEditing!==undefined||saving||hasPending} onClick={e=>open(event,e.currentTarget)}>{event.title}</TextLink>,meta:<><span>{event.note}</span>{openable&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>};})} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||hasPending||activeEditing!==undefined} onClick={e=>open(undefined,e.currentTarget)}>{uiText("添加日程")}</Button>} />}
+      {loading?<div className="mist-card-body"><Skeleton height={56} /><Skeleton height={56} /></div>:events.length?<Agenda events={events.map(event=>{const original=state?.calendar.find(e=>e.id===calendarSourceId(event.id))||event;const textMasked=isEventTextMasked(original)||isEventTextMasked(event);const openable=Boolean(event.target&&canOpenTarget(event.target));const displayTitle=maskCalendarText(event.title);const displayNote=maskCalendarText(event.note);return {time:event.time,title:isDerivedCalendarEvent(event)?(openable?<TextLink preserveLabel onClick={()=>link(event.target!)}>{displayTitle}</TextLink>:<span>{displayTitle}</span>):textMasked?<span>{displayTitle}</span>:<TextLink preserveLabel disabled={activeEditing!==undefined||saving||hasPending} onClick={e=>open(event,e.currentTarget)}>{displayTitle}</TextLink>,meta:<><span>{displayNote}</span>{openable&&<TextLink iconRight={ArrowUpRight} onClick={()=>link(event.target!)}>{uiText("打开关联业务")}</TextLink>}</>};})} />:<EmptyState icon={CalendarDays} title={uiText("当天暂无日程")} action={<Button disabled={!state||loading||saving||hasPending||activeEditing!==undefined} onClick={e=>open(undefined,e.currentTarget)}>{uiText("添加日程")}</Button>} />}
     </Card>
     {activeEditing!==undefined&&<Card as="section" id="mist-calendar-editor" className="mist-section" aria-label={uiText(activeEditing?'编辑日程':'新建日程')} data-calendar-editor data-ai-guide-form="true">
       <CardHeader title={uiText(activeEditing?'编辑日程':'新建日程')} />

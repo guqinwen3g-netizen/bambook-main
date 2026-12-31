@@ -23,7 +23,7 @@ import { useMistSession } from '../../runtime/auth';
 import { memberSelectOptions, workspaceMembers } from '../../runtime/members';
 import { MIST_BUSINESS_GROUPS, MIST_BUSINESS_GROUP_LABEL } from '../../../../../server/src/shared/mistAccounts';
 import { useNav } from '../../nav';
-import { setComposeIntent } from '../../runtime/composeIntent';
+import { composeIntentScope, setComposeIntent } from '../../runtime/composeIntent';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec , moduleFileIds } from './ModuleWorkbench';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { ActionBar, businessDay, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, shortWhen, useListDetailRoute } from './pageKit';
@@ -385,7 +385,7 @@ function SupplierMail({ s, state }: { s: MarketSupplier; state: MistState }) {
   const emails = new Set(s.contacts.filter(c => c.email).map(c => c.email.toLowerCase()));
   const rows = (state.email?.messages || []).filter(m => m.folder !== 'trash' && (m.links.some(l => l.kind === 'supplier' && l.id === s.id) || emails.has(m.from.address.toLowerCase()) || m.to.some(t => emails.has(t.address.toLowerCase())))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20);
   const primary = s.contacts.find(c => c.primary && c.email) || s.contacts.find(c => c.email);
-  return <DetailBlock title={ui`邮件 · ${rows.length}`} aside={canOpenEmails && session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed) ? <Button variant="quiet" icon={Mail} onClick={() => { setComposeIntent({ to: primary?.email || '', subject: '', links: [{ kind: 'supplier', id: s.id }] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }}>{uiText('写邮件')}</Button> : undefined}>
+  return <DetailBlock title={ui`邮件 · ${rows.length}`} aside={canOpenEmails && session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed) ? <Button variant="quiet" icon={Mail} onClick={() => { setComposeIntent({ to: primary?.email || '', subject: '', links: [{ kind: 'supplier', id: s.id }] }, composeIntentScope(session, workspace?.id)); go('emails'); }}>{uiText('写邮件')}</Button> : undefined}>
     {rows.length ? <div className="mist-col" style={{ gap: 4 }}>{rows.map(m => {
       const label = `${m.subject || '（无主题）'} · ${m.folder === 'sent' ? m.to.map(t => t.name || t.address).join(locale === 'en-US' ? ', ' : '、') : m.from.name || m.from.address} · ${m.at.slice(0, 10)}`;
       return canOpenEmails ? <TextLink key={m.id} onClick={() => go('emails', m.id)}>{label}</TextLink> : <span key={m.id} className="mist-note">{label}</span>;

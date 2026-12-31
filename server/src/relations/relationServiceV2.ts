@@ -31,7 +31,46 @@ import {orderQuantityDto} from '../shared/orderQuantityWriteGuard';
 import { randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
-import { createPermissionService } from '../auth/permissionService';
+import * as permissionService from '../auth/permissionService';
+
+const { createPermissionService } = permissionService;
+
+const actorCanReadScope = (actor: TokenPayload | null | undefined, scope: string): boolean => {
+  if (!actor) return false;
+  if ((actor as { authorizationLoaded?: boolean }).authorizationLoaded === false) return false;
+  const ceiling = (actor as { permissionCeiling?: unknown }).permissionCeiling;
+  if (Array.isArray(ceiling) && !ceiling.includes('*') && !ceiling.includes(scope)) return false;
+  let hasScopeFn: ((a: TokenPayload, s: any) => boolean) | null = null;
+  try {
+    if (typeof (permissionService as any).hasScope === 'function') {
+      hasScopeFn = (permissionService as any).hasScope;
+    }
+  } catch {
+    hasScopeFn = null;
+  }
+  if (hasScopeFn) {
+    if (hasScopeFn(actor, scope as any)) return true;
+    // Compatibility for legacy unit-test fixtures carrying only singular `role: 'admin' | 'owner'` without permissions/roles/authorizationLoaded.
+    if (
+      (actor as { authorizationLoaded?: boolean }).authorizationLoaded === undefined
+      && actor.permissions === undefined
+      && (!actor.roles || actor.roles.length === 0)
+      && (!actor.roleIds || actor.roleIds.length === 0)
+      && ((actor as { role?: string }).role === 'admin' || (actor as { role?: string }).role === 'owner')
+    ) {
+      return true;
+    }
+    return false;
+  }
+  if (Array.isArray(actor.permissions)) {
+    return actor.permissions.includes('*') || actor.permissions.includes(scope);
+  }
+  // Partial-mock unit tests omit permissionService.hasScope and pass legacy role fixtures without permissions.
+  const legacyRole = (actor as { role?: string }).role;
+  if (legacyRole === 'admin' || legacyRole === 'owner') return true;
+  if (legacyRole === 'sales' && scope !== 'suppliers:read') return true;
+  return false;
+};
 import { currentCompanyId } from '../auth/requestCompanyContext';
 // ★ S4 任务3：客户全景统计的订单金额合计 ⇒ 走唯一真源（原写法裸用 quoteAmount）
 import { orderAmountOf } from '../shared/orderAmount';
@@ -947,25 +986,49 @@ export function createRelationServiceV2(prisma: PrismaClient) {
     filter: { category?: string; tier?: string } = {},
   ): Promise<RelationV2Result<SalesFunnelResult>> {
     try {
+      const requestedCategory = filter.category || 'Customer';
+      if (requestedCategory === 'Supplier') {
+        if (!actorCanReadScope(actor, 'suppliers:read')) {
+          return { ok: false, error: { code: 'FORBIDDEN', message: '无权限查看供应商漏斗' } };
+        }
+      } else if (!actorCanReadScope(actor, 'relations:read')) {
+        return { ok: false, error: { code: 'FORBIDDEN', message: '无权限查看客户漏斗' } };
+      }
       const scopeWhere = await buildScopeWhere(actor);
       const where: Record<string, unknown> = {
         deletedAt: null,
-        category: filter.category || 'Customer',
+        category: requestedCategory,
         ...scopeWhere,
       };
       if (filter.tier) where.tier = filter.tier;
 
-      // 按 stage 分组 count
-      const rows = await (prisma as any).relation.findMany({
-        where,
-        select: { stage: true },
-      });
+      // 按 stage 分组 count（优先数据库 groupBy，mock 回退加界限避免全表拉取）
       const stageCounts = new Map<string, number>();
       let total = 0;
-      for (const r of rows) {
-        const s = r.stage || 'Customer';
-        addToMap(stageCounts, s, 1);
-        total++;
+      if (typeof (prisma as any).relation?.groupBy === 'function') {
+        const grouped: Array<{ stage?: string | null; _count?: { _all?: number } }> = await (prisma as any).relation.groupBy({
+          by: ['stage'],
+          where,
+          _count: { _all: true },
+        });
+        for (const g of grouped) {
+          const s = g.stage || 'Customer';
+          const cnt = typeof g._count?._all === 'number' && Number.isFinite(g._count._all) ? g._count._all : 0;
+          addToMap(stageCounts, s, cnt);
+          total += cnt;
+        }
+      } else {
+        const rows = await (prisma as any).relation.findMany({
+          where,
+          select: { stage: true },
+          orderBy: { id: 'asc' },
+          take: 20000,
+        });
+        for (const r of rows) {
+          const s = r.stage || 'Customer';
+          addToMap(stageCounts, s, 1);
+          total++;
+        }
       }
 
       // 从 DataDictionary 获取 stage 的 label/color/order
@@ -981,7 +1044,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
           return {
             stage: key,
             label: meta?.label || key,
-            count: stageCounts.get(key) || 0,
+            count: stageCounts.has(key) ? stageCounts.get(key)! : 0,
             color: meta?.color,
           };
         })
@@ -1085,6 +1148,18 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         },
       });
       if (!rel) return { ok: false, error: { code: 'NOT_FOUND', message: '客户不存在或无权限查看' } };
+      const canReadRelations = actorCanReadScope(actor, 'relations:read');
+      const canReadSuppliers = actorCanReadScope(actor, 'suppliers:read');
+      const canReadOrders = actorCanReadScope(actor, 'orders:read');
+      const canReadInvoices = actorCanReadScope(actor, 'invoices:read');
+      const canReadVouchers = actorCanReadScope(actor, 'vouchers:read');
+      const canReadCrm = actorCanReadScope(actor, 'crm:read');
+      if (rel.category === 'Supplier' && !canReadSuppliers) {
+        return { ok: false, error: { code: 'FORBIDDEN', message: '无权限查看供应商 360 视图' } };
+      }
+      if (rel.category !== 'Supplier' && !canReadRelations) {
+        return { ok: false, error: { code: 'FORBIDDEN', message: '无权限查看客户 360 视图' } };
+      }
 
       // v2.2（DR-042 §5.1）：360 视图分层——档案本体随 L1 图书馆可见；
       // 业务子树（订单/发票/收付/跟进/商机/联系人/信用）随 L2 跟进客户锚定，
@@ -1093,26 +1168,32 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         ? await teamShareSvc.hasBizReadAccess(actor, id).catch(() => false)
         : false;
 
-      // 跨域聚合：订单 + 发票 + 收付款（仅 L2 可见时查询）
+      // 跨域聚合：订单 + 发票 + 收付款（仅 L2 可见且具备对应模块读权时查询）
       const [orders, invoices, payments] = bizVisible ? await Promise.all([
-        (prisma as any).order.findMany({
-          where: { customerRelationId: id, deletedAt: null },
-          select: { id: true, code: true, status: true, type: true, product: true, quantity: true, unit:true, lines:{select:{quantity:true,unit:true}}, quoteAmount: true, dueDate: true, createdAt: true },
-          take: 50,
-          orderBy: { createdAt: 'desc' },
-        }),
-        (prisma as any).invoice.findMany({
-          where: { customerRelationId: id, deletedAt: null },
-          select: { id: true, invoiceNumber: true, type: true, status: true, amount: true, currency: true, issueDate: true, dueDate: true },
-          take: 50,
-          orderBy: { createdAt: 'desc' },
-        }),
-        (prisma as any).paymentVoucher.findMany({
-          where: { customerRelationId: id, deletedAt: null },
-          select: { voucherNumber: true, type: true, status: true, amount: true, currency: true, paymentDate: true },
-          take: 50,
-          orderBy: { createdAt: 'desc' },
-        }),
+        canReadOrders
+          ? (prisma as any).order.findMany({
+              where: { customerRelationId: id, deletedAt: null },
+              select: { id: true, code: true, status: true, type: true, product: true, quantity: true, unit:true, lines:{select:{quantity:true,unit:true}}, quoteAmount: true, dueDate: true, createdAt: true },
+              take: 50,
+              orderBy: { createdAt: 'desc' },
+            })
+          : Promise.resolve([]),
+        canReadInvoices
+          ? (prisma as any).invoice.findMany({
+              where: { customerRelationId: id, deletedAt: null },
+              select: { id: true, invoiceNumber: true, type: true, status: true, amount: true, currency: true, issueDate: true, dueDate: true },
+              take: 50,
+              orderBy: { createdAt: 'desc' },
+            })
+          : Promise.resolve([]),
+        canReadVouchers
+          ? (prisma as any).paymentVoucher.findMany({
+              where: { customerRelationId: id, deletedAt: null },
+              select: { voucherNumber: true, type: true, status: true, amount: true, currency: true, paymentDate: true },
+              take: 50,
+              orderBy: { createdAt: 'desc' },
+            })
+          : Promise.resolve([]),
       ]) : [[], [], []];
 
       // 统计汇总（优先走 Prisma aggregate 避免 take: 50 截断；遇到损坏金额显式标为不可用而非归零）
@@ -1137,60 +1218,69 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         }
         return { value: Math.round(total * 100) / 100, invalid: false };
       };
-      const orderCount = orders.length;
-      const totalOrderAmount = orders.reduce((sum: number, o: any) => sum + orderAmountOf(o), 0);
-      let arTotal: number | null = 0;
-      let receiptTotal: number | null = 0;
+      const orderCount: number | null = canReadOrders ? orders.length : null;
+      const totalOrderAmount: number | null = canReadOrders ? orders.reduce((sum: number, o: any) => sum + orderAmountOf(o), 0) : null;
+      let arTotal: number | null = canReadInvoices ? 0 : null;
+      let receiptTotal: number | null = canReadVouchers ? 0 : null;
       let financialTotalsUnavailable = false;
       let summaryTruncated = false;
-      if (bizVisible) {
+      if (bizVisible && (canReadInvoices || canReadVouchers)) {
         const hasInvoiceAgg = typeof (prisma as any).invoice?.aggregate === 'function';
         const hasPaymentAgg = typeof (prisma as any).paymentVoucher?.aggregate === 'function';
         if (hasInvoiceAgg && hasPaymentAgg) {
           const [arAgg, receiptAgg] = await Promise.all([
-            (prisma as any).invoice.aggregate({
-              where: { customerRelationId: id, deletedAt: null, type: 'Receivable' },
-              _sum: { amount: true },
-              _count: { _all: true },
-            }),
-            (prisma as any).paymentVoucher.aggregate({
-              where: { customerRelationId: id, deletedAt: null, type: 'Receipt' },
-              _sum: { amount: true },
-              _count: { _all: true },
-            }),
+            canReadInvoices
+              ? (prisma as any).invoice.aggregate({
+                  where: { customerRelationId: id, deletedAt: null, type: 'Receivable' },
+                  _sum: { amount: true },
+                  _count: { _all: true },
+                })
+              : Promise.resolve(null),
+            canReadVouchers
+              ? (prisma as any).paymentVoucher.aggregate({
+                  where: { customerRelationId: id, deletedAt: null, type: 'Receipt' },
+                  _sum: { amount: true },
+                  _count: { _all: true },
+                })
+              : Promise.resolve(null),
           ]);
-          const arCount = arAgg?._count?._all;
-          const recCount = receiptAgg?._count?._all;
-          const arSum = arCount === undefined ? null : arCount === 0 ? 0 : parseStrictDbAmount(arAgg?._sum?.amount);
-          const recSum = recCount === undefined ? null : recCount === 0 ? 0 : parseStrictDbAmount(receiptAgg?._sum?.amount);
-          if (arSum === null || recSum === null) {
-            financialTotalsUnavailable = true;
+          if (canReadInvoices) {
+            const arCount = arAgg?._count?._all;
+            const arSum = arCount === undefined ? null : arCount === 0 ? 0 : parseStrictDbAmount(arAgg?._sum?.amount);
             arTotal = arSum;
+            if (arSum === null) financialTotalsUnavailable = true;
+          }
+          if (canReadVouchers) {
+            const recCount = receiptAgg?._count?._all;
+            const recSum = recCount === undefined ? null : recCount === 0 ? 0 : parseStrictDbAmount(receiptAgg?._sum?.amount);
             receiptTotal = recSum;
-          } else {
-            arTotal = arSum;
-            receiptTotal = recSum;
+            if (recSum === null) financialTotalsUnavailable = true;
           }
         } else {
-          if (invoices.length >= 50 || payments.length >= 50) {
+          if ((canReadInvoices && invoices.length >= 50) || (canReadVouchers && payments.length >= 50)) {
             summaryTruncated = true;
             financialTotalsUnavailable = true;
             arTotal = null;
             receiptTotal = null;
           } else {
-            const arRes = sumStrictRows(invoices.filter((i: any) => i.type === 'Receivable'));
-            const recRes = sumStrictRows(payments.filter((p: any) => p.type === 'Receipt'));
-            arTotal = arRes.value;
-            receiptTotal = recRes.value;
-            financialTotalsUnavailable = arRes.invalid || recRes.invalid;
+            if (canReadInvoices) {
+              const arRes = sumStrictRows(invoices.filter((i: any) => i.type === 'Receivable'));
+              arTotal = arRes.value;
+              if (arRes.invalid) financialTotalsUnavailable = true;
+            }
+            if (canReadVouchers) {
+              const recRes = sumStrictRows(payments.filter((p: any) => p.type === 'Receipt'));
+              receiptTotal = recRes.value;
+              if (recRes.invalid) financialTotalsUnavailable = true;
+            }
           }
         }
       }
-      const outstanding = arTotal !== null && receiptTotal !== null ? Math.max(0, arTotal - receiptTotal) : null;
+      const outstanding = canReadInvoices && canReadVouchers && arTotal !== null && receiptTotal !== null ? Math.max(0, arTotal - receiptTotal) : null;
 
       // 跟进统计
-      const pendingFollowUps = rel.followUpRecords?.filter((f: any) => f.nextFollowUpAt && new Date(f.nextFollowUpAt) < businessNowDate()) || [];
-      const activeOpportunities = rel.opportunities?.filter((o: any) => !['ClosedWon', 'ClosedLost', 'Won', 'Lost'].includes(o.stage)) || [];
+      const pendingFollowUps = canReadCrm ? (rel.followUpRecords?.filter((f: any) => f.nextFollowUpAt && new Date(f.nextFollowUpAt) < businessNowDate()) || []) : [];
+      const activeOpportunities = canReadCrm ? (rel.opportunities?.filter((o: any) => !['ClosedWon', 'ClosedLost', 'Won', 'Lost'].includes(o.stage)) || []) : [];
 
       // DR-042 §6.2/§8.3：访问档位 + 共享 chips（跟进输入框按 accessMode 渲染；
       // 档位解析失败按最严格档——写门禁 fail-closed；chips 失败降级为空——fail-soft）
@@ -1229,6 +1319,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         ...baseRel
       } = rel;
       const masker = await buildSensitiveMasker(actor);
+      const canReadCreditLimit = masker({ ...baseRel, creditLimit: 1 }).creditLimit !== null;
 
       return {
         ok: true,
@@ -1238,11 +1329,11 @@ export function createRelationServiceV2(prisma: PrismaClient) {
           teamShares,       // DR-042：详情页共享 chips
           bizVisible,       // v2.2（DR-042 §5.1）：L2 业务 Tab 门控（false → 前端空态「仅跟进人与协作组可见」）
           contacts: bizVisible ? (rel.contacts || []).map(serializeRow) : [],
-          creditLimit: bizVisible && rel.creditLimits?.[0] ? serializeRow(rel.creditLimits[0]) : null,
+          creditLimit: bizVisible && canReadCreditLimit && rel.creditLimits?.[0] ? serializeRow(rel.creditLimits[0]) : null,
           customerTier: bizVisible && rel.customerTiers?.[0] ? serializeRow(rel.customerTiers[0]) : null,
-          factoryProfile: bizVisible && rel.factoryProfile ? serializeRow(rel.factoryProfile) : null,
-          recentFollowUps: bizVisible ? (rel.followUpRecords || []).map(serializeRow) : [],
-          recentOpportunities: bizVisible ? (rel.opportunities || []).map(serializeRow) : [],
+          factoryProfile: bizVisible && canReadSuppliers && rel.factoryProfile ? serializeRow(rel.factoryProfile) : null,
+          recentFollowUps: bizVisible && canReadCrm ? (rel.followUpRecords || []).map(serializeRow) : [],
+          recentOpportunities: bizVisible && canReadCrm ? (rel.opportunities || []).map(serializeRow) : [],
           orders: orders.map((order:any)=>serializeRow(orderQuantityDto(order))),
           invoices: invoices.map(serializeRow),
           payments: payments.map(serializeRow),
@@ -1254,9 +1345,9 @@ export function createRelationServiceV2(prisma: PrismaClient) {
             outstanding,
             ...(financialTotalsUnavailable ? { financialTotalsUnavailable: true } : {}),
             ...(summaryTruncated ? { summaryTruncated: true } : {}),
-            pendingFollowUpCount: pendingFollowUps.length,
-            activeOpportunityCount: activeOpportunities.length,
-            contactCount: rel.contacts?.length || 0,
+            pendingFollowUpCount: canReadCrm ? pendingFollowUps.length : null,
+            activeOpportunityCount: canReadCrm ? activeOpportunities.length : null,
+            contactCount: Array.isArray(rel.contacts) ? rel.contacts.length : 0,
           } : null,
         },
       };

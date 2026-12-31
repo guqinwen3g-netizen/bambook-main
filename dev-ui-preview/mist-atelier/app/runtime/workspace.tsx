@@ -358,6 +358,7 @@ async function fileDigest(file: File): Promise<string> {
 export function MistWorkspaceProvider({ children }: { children: React.ReactNode }) {
   const session = useMistSession();
   const canAccessView = React.useRef(session.canAccessView); canAccessView.current = session.canAccessView;
+  const hasPermissionRef = React.useRef(session.hasPermission); hasPermissionRef.current = session.hasPermission;
   const sessionRefresh = React.useRef(session.refresh); sessionRefresh.current = session.refresh;
   const authRecheckInFlight = React.useRef<Promise<void> | null>(null);
   const lastAuthRecheckAt = React.useRef(0);
@@ -711,7 +712,11 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         // Sound is advisory and must not interrupt workspace synchronization.
         try {
           if (previous && next.revision > previous.revision && canPlayNotificationSound()) {
-            const ids = newAudibleNotices(previous.state, next.state, view => !!canAccessView.current?.(view as Parameters<typeof session.canAccessView>[0]));
+            const ids = newAudibleNotices(previous.state, next.state, view => !!canAccessView.current?.(view as Parameters<typeof session.canAccessView>[0]), {
+              me: bound.userId,
+              can: perm => Boolean(hasPermissionRef.current?.(perm)),
+              hiddenSections: next.access?.hidden?.map(section => section.key),
+            });
             if (markNoticeSounds(JSON.stringify([bound.userId, workspaceId]), ids)) playNotificationSound();
           }
         } catch { /* Do not interfere with data synchronization. */ }

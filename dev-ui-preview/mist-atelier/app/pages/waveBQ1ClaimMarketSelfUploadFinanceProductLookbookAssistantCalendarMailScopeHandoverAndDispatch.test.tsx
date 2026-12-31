@@ -142,7 +142,7 @@ describe('Wave BQ1: ClaimFactFiles & MarketAttachmentEditor self-upload locks, F
       'aftersales:read', 'aftersales:write',
       'products:read', 'products:write',
       'marketing:read', 'marketing:write',
-      'relations:read', 'relations:write',
+      'relations:read', 'relations:write', 'crm:read',
       'orders:read', 'orders:write',
       'invoices:read', 'quotations:read',
       'suppliers:read', 'procurement:read',
