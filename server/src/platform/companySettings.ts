@@ -62,7 +62,9 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
     return state;
   }
   async function findWorkspace(db: any, companyId: string) {
-    const rows = await db.mistWorkspace.findMany({ where: { companyId }, orderBy: { createdAt: 'asc' } });
+    const WORKSPACE_CAP = 200;
+    const rows = await db.mistWorkspace.findMany({ where: { companyId }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: WORKSPACE_CAP + 1 });
+    if (rows.length > WORKSPACE_CAP) fail('WORKSPACE_CAP_EXCEEDED', '公司业务空间数量超出安全上限，请联系管理员核对。', 503);
     return rows.find((row: any) => !row.state?.workspaceArchive) ?? rows.at(-1) ?? null;
   }
   function view(company: any, row: any): CompanySettingsSnapshot {

@@ -92,18 +92,21 @@ export function quotationStage(q: MarketQuotation): QuoteStage {
 }
 const STAGE_ORDER: Record<QuoteStage, number> = { pending: 0, draft: 1, sent: 2, accepted: 3, converted: 4, closed: 5 };
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
-function quotationFlagsWithNext(q: MarketQuotation, day: string, next: MarketQuotation | undefined) {
-  const stage = quotationStage(q), flags: Array<{ key: Exclude<FlagFilter, 'all'>; label: string; tone: Tone }> = [];
+function quotationFlagsWithNext(q: MarketQuotation, day: string, next: MarketQuotation | undefined, canSeeMarginSignal = true) {
+  const stage = quotationStage(q), flags: Array<{ key: Exclude<FlagFilter, 'all'> | 'approvalRequired'; label: string; tone: Tone }> = [];
   const open = stage === 'draft' || stage === 'pending' || stage === 'sent';
   if (open && q.validUntil < day) flags.push({ key: 'overdue', label: '已过有效期', tone: 'bad' });
   else if (open && daysBetween(day, q.validUntil) <= NEAR_DAYS) flags.push({ key: 'expiring', label: ui`${daysBetween(day, q.validUntil)} 天后到期`, tone: 'warn' });
-  if ((stage === 'draft' || stage === 'pending') && quotationNeedsApproval(q) && q.approval?.status !== 'approved') flags.push({ key: 'belowCost', label: '低于成本或成本待核', tone: 'warn' });
+  const allowMarginSignal = canSeeMarginSignal && !q.costMasked && !q.lines.some(l => l.costMasked);
+  if ((stage === 'draft' || stage === 'pending') && quotationNeedsApproval(q) && q.approval?.status !== 'approved') {
+    flags.push(allowMarginSignal ? { key: 'belowCost', label: '低于成本或成本待核', tone: 'warn' } : { key: 'approvalRequired', label: '待业务审批', tone: 'warn' });
+  }
   if (q.approval?.status === 'rejected' && stage === 'draft') flags.push({ key: 'returned', label: '审批退回', tone: 'bad' });
   if (next) flags.push({ key: 'superseded', label: `已有新版本 ${next.code}`, tone: 'neutral' });
   return flags;
 }
-export function quotationFlags(all: MarketQuotation[], q: MarketQuotation, day: string) {
-  return quotationFlagsWithNext(q, day, all.find(x => x.previousId === q.id && x.status !== 'Voided'));
+export function quotationFlags(all: MarketQuotation[], q: MarketQuotation, day: string, canSeeMarginSignal = true) {
+  return quotationFlagsWithNext(q, day, all.find(x => x.previousId === q.id && x.status !== 'Voided'), canSeeMarginSignal);
 }
 const margin = (price: string, cost: string) => quoteLineMarginPercent(price, cost);
 const version = (q: MarketQuotation) => 'V' + (q.revision || 1);
@@ -202,6 +205,10 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   }, [route.id, abortPendingPrints]);
   const day = marketBusinessDate(businessNow());
   const canReadCustomers = session.hasPermission('relations:read');
+  const canSeeMarginSignal = session.hasPermission('sensitive:profit') && session.hasPermission('sensitive:cost');
+  React.useEffect(() => {
+    if (!canSeeMarginSignal && flagFilter === 'belowCost') setFlagFilter('all');
+  }, [canSeeMarginSignal, flagFilter]);
   const all = state?.market.quotations || [];
   const quoteIndex = React.useMemo(() => {
     const quotations = state?.market.quotations || [];
@@ -241,12 +248,12 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       domainById.set(q.id, d);
       if (d === 'fabric') fabricCount++; else garmentCount++;
       stageById.set(q.id, quotationStage(q));
-      flagsById.set(q.id, quotationFlagsWithNext(q, day, nextVersionById.get(q.id)));
+      flagsById.set(q.id, quotationFlagsWithNext(q, day, nextVersionById.get(q.id), canSeeMarginSignal));
       const cname = canReadCustomers ? (customerNameById.get(q.customerId) || '未知客户') : '';
       searchTextById.set(q.id, `${q.code} ${cname} ${q.season} ${q.deliveryTerms} ${q.lines.map(l => l.name + ' ' + l.style).join(' ')}`.toLowerCase());
     }
     return { customerNameById, nextVersionById, domainById, stageById, flagsById, searchTextById, quotationById, garmentCount, fabricCount };
-  }, [state?.market.quotations, state?.customers, state?.market.products, state?.devs, day, canReadCustomers]);
+  }, [state?.market.quotations, state?.customers, state?.market.products, state?.devs, day, canReadCustomers, canSeeMarginSignal]);
   const customerName = (id: string) => canReadCustomers ? (quoteIndex.customerNameById.get(id) || '未知客户') : uiText('已隐藏');
   const routed = route.id ? quoteIndex.quotationById.get(route.id) : undefined;
   const domainOf = (q: MarketQuotation) => quoteIndex.domainById.get(q.id) ?? quotationDomain(state, q);
@@ -462,7 +469,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     <Toolbar>
       <span data-ai-guide="quotations.search" data-ai-guide-label={uiText("搜索报价")} style={{ display: 'inline-flex', maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索报价号、客户、款号或季节")} /></span>
       {customerOnly && <Pill tone="accent">{customerName(customerOnly)} <TextLink onClick={() => setCustomerOnly('')}>{uiText('清除')}</TextLink></Pill>}
-      <span data-ai-guide="quotations.flag-filter" data-ai-guide-label={uiText("提醒")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: ui`${NEAR_DAYS} 天内到期`, preserveLabel: true }, { value: 'overdue', label: '已过有效期' }, { value: 'belowCost', label: '低于成本或成本待核' }, { value: 'returned', label: '审批退回' }, { value: 'superseded', label: '已有新版本' }]} /></span>
+      <span data-ai-guide="quotations.flag-filter" data-ai-guide-label={uiText("提醒")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: ui`${NEAR_DAYS} 天内到期`, preserveLabel: true }, { value: 'overdue', label: '已过有效期' }, ...(canSeeMarginSignal ? [{ value: 'belowCost' as const, label: '低于成本或成本待核' }] : []), { value: 'returned', label: '审批退回' }, { value: 'superseded', label: '已有新版本' }]} /></span>
     </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${customerName(selected.customerId)}` : uiText('报价单详情')} preserveDrawerTitle drawerSub={selected ? `${selected.currency} ${quoteMoney(selected.total)}` : undefined} preserveDrawerSub
       list={<Card><DataTable ariaLabel={ui`${uiText(domain === 'fabric' ? '面料' : '成衣')}报价列表`} loading={loading} rows={pageRows} rowKey={q => q.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
@@ -907,7 +914,8 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode;
 }) {
   const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace(), reviews = useOptionalMistReviews();
-  const stage = quotationStage(q), flags = quotationFlags(all, q, day), versions = quotationVersions(state.market, q), next = all.find(x => x.previousId === q.id && x.status !== 'Voided');
+  const canSeeMarginSignal = session.hasPermission('sensitive:profit') && session.hasPermission('sensitive:cost') && !q.costMasked && !q.lines.some(l => l.costMasked);
+  const stage = quotationStage(q), flags = quotationFlags(all, q, day, canSeeMarginSignal), versions = quotationVersions(state.market, q), next = all.find(x => x.previousId === q.id && x.status !== 'Voided');
   const needsApproval = quotationNeedsApproval(q), approved = q.approval?.status === 'approved', expired = q.validUntil < day;
   const customerOutOfScope = isQuotationWriteOutOfScope(q, state, workspace?.access, me);
   const scopeReason = customerOutOfScope ? ('关联客户不在当前账号可维护范围内' as const) : (false as const);
@@ -916,7 +924,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const canReadCustomers = typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const customerHold = relationHoldReason(state, { customerId: q.customerId }, !canReadCustomers);
   const customerBlockedReason = customerArchived ? '客户已停用，请先恢复客户档案' : customerHold || false;
-  const sendReason = writeReason || (q.approval?.status === 'pending' ? '审批中，等待业务负责人决定' : q.approval?.status === 'rejected' ? '审批已退回，请修订并重提审批' : needsApproval && !approved ? '低于成本、低于最低毛利率或成本待核，须先取得业务审批' : expired ? '已过有效期，请修改有效期后再发送' : customerBlockedReason);
+  const sendReason = writeReason || (q.approval?.status === 'pending' ? '审批中，等待业务负责人决定' : q.approval?.status === 'rejected' ? '审批已退回，请修订并重提审批' : needsApproval && !approved ? (canSeeMarginSignal ? '低于成本、低于最低毛利率或成本待核，须先取得业务审批' : '须先取得业务审批') : expired ? '已过有效期，请修改有效期后再发送' : customerBlockedReason);
   const reviewTask = q.approval?.status === 'pending' && reviews?.loaded && !reviews.readError
     ? reviews.rows.find(r => r.kind === 'quotation' && !r.local && r.status === 'pending' && (!workspace?.id || r.workspaceId === workspace.id) && r.id === q.approval!.id && r.entityId === q.id)
     : undefined;

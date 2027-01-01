@@ -16,7 +16,7 @@ import { DevSampleModeChoice, DevStageChainEditor, emptyStagePlan } from './DevS
 import { devStageChainText, devStagePlanError, type DevStagePlan } from '../../../../server/src/shared/mistDevelopmentStages';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { isServiceSupplier, productionSupplierUnavailableReason, supplierBusinessDay } from '../../../../server/src/shared/mistSupplierStatus';
-import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../server/src/shared/mistRelationHold';
 import { businessNow } from '../runtime/businessClock';
 import { useOptionalMistSession } from '../runtime/auth';
 import { FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, SAMPLE_UNITS, sampleFormUnit, sampleUnitAllowsDecimal, sampleUnitsFor } from '../runtime/tradeOptions';
@@ -196,22 +196,34 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
     const suppliers = state.market?.suppliers || [];
     const day = supplierBusinessDay(businessNow());
     const unavailableNames: string[] = [];
+    let hasArchived = false;
+    let hasOther = false;
     for (const id of selectedIds) {
       const opt = factoryOptions.find(o => o.id === id);
       const sup = suppliers.find(s => s.id === id);
       if (suppliers.length > 0) {
-        const supBlocked = !sup
+        const isArch = Boolean(sup && supplierRelationArchivedReason(state, sup.id));
+        const isOtherBlocked = !sup
           || Boolean(sup.status ? productionSupplierUnavailableReason(sup, day) : (isServiceSupplier(sup) ? '服务商不能作为生产供应商' : ''))
-          || Boolean(relationHoldReason(state, { supplierId: sup.id }));
-        if (supBlocked || opt?.unavailable) {
+          || Boolean(relationHoldReason(state, { supplierId: sup.id }))
+          || Boolean(opt?.unavailable);
+        if (isArch || isOtherBlocked) {
+          if (isArch) hasArchived = true;
+          if (isOtherBlocked) hasOther = true;
           unavailableNames.push(displayFactoryName(sup?.name || opt?.name || id));
         }
       } else if (opt?.unavailable && opt.name !== '供应商档案已不存在') {
+        hasOther = true;
         unavailableNames.push(displayFactoryName(opt.name));
       }
     }
+    const reasonText = hasArchived && !hasOther
+      ? '所选工厂已归档'
+      : hasArchived && hasOther
+        ? '所选工厂已暂停、停用或冻结（含已归档）'
+        : '所选工厂已暂停、停用或冻结';
     return unavailableNames.length
-      ? (canReadSuppliers ? `所选工厂已暂停、停用或冻结（${unavailableNames.join('、')}），请返回「参与工厂」更换` : '所选工厂已暂停、停用或冻结，请返回「参与工厂」更换')
+      ? (canReadSuppliers ? `${reasonText}（${unavailableNames.join('、')}），请返回「参与工厂」更换` : `${reasonText}，请返回「参与工厂」更换`)
       : null;
   };
   const stepError = (index: number) => blocker || unavailableSelected(index) || newRoundError(input, dev, index, id => displayFactoryId(id)), error = stepError(step), last = step === NEW_ROUND_STEPS.length - 1;

@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadTarget, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { buildRiskProjectionContext, calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadTarget, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, projectRiskRowForActor, projectRiskRowWithContext, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { billHasHistoricalVatSpecial, hasTaxAmount, restrictedReviewFileIds, restrictedSensitiveFiles } from './filePrivacy';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
@@ -376,8 +376,14 @@ function collectKnownSupplierNames(state: MistState): string[] {
     for (const d of g?.repairDispatches || []) add((d as any)?.supplierName);
     for (const rp of g?.repairs || []) add((rp as any)?.supplierName);
   }
-  for (const rec of state.fulfillment?.receipts || []) add((rec as any)?.materialDelivery?.supplierName);
-  for (const mv of state.fulfillment?.stockMovements || []) add((mv as any)?.materialDelivery?.supplierName);
+  for (const rec of state.fulfillment?.receipts || []) {
+    add((rec as any)?.materialDelivery?.supplier);
+    add((rec as any)?.materialDelivery?.supplierName);
+  }
+  for (const mv of state.fulfillment?.stockMovements || []) {
+    add((mv as any)?.materialDelivery?.supplier);
+    add((mv as any)?.materialDelivery?.supplierName);
+  }
   for (const c of state.fulfillment?.customs || []) add((c as any)?.broker);
   return [...names].sort((a, b) => b.length - a.length);
 }
@@ -405,7 +411,7 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
   const hiddenSupplierNames = actor && !hasScope(actor, 'suppliers:read') ? collectKnownSupplierNames(state) : undefined;
   const isEmailTargetVisible = (target?: { view?: string; id?: string }): boolean =>
     !(target?.view === 'emails' && target.id && emailScope && !emailScope.entityIds.has(target.id));
-  if (type.flatten) return type.flatten(state, actor).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames));
+  if (type.flatten) return type.flatten(state, actor).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state));
   if (type.type === 'workspace_member') {
     const rawMembers = Array.isArray(state.members) ? state.members : [];
     const groupMap = new Map<string, string[]>();
@@ -506,6 +512,7 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
   const pureCustomerRiskRelationIds = type.type === 'risk' && actor && !hasScope(actor, 'relations:read')
     ? collectPureCustomerRelationIds(state)
     : null;
+  const riskMaskCtx = type.type === 'risk' && actor ? buildRiskProjectionContext(state, actor) : null;
   return value
     .filter(r => r && typeof r === 'object' && typeof r.id === 'string'
       && (!hiddenRebateReceipts || !hiddenRebateReceipts.has(r.id))
@@ -513,7 +520,7 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
       && (!hidePureCustomerRelations || !(r.category === 'Customer' || (Boolean(r.customerId) && !r.supplierId)))
       && (!pureSupplierRiskRelationIds || !isPureSupplierRisk(r, pureSupplierRiskRelationIds))
       && (!pureCustomerRiskRelationIds || !isPureCustomerRisk(r, pureCustomerRiskRelationIds)))
-    .map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames));
+    .map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state, riskMaskCtx));
 }
 /** Only public mail facts are model-visible; request keys and the record-level transport response stay internal. */
 const DOCUMENT_CONTENT_LIMIT = 2_000;
@@ -1402,7 +1409,7 @@ function maskMaterialUsesForActor(uses: unknown, canSuppliers: boolean, canCost:
     };
   });
 }
-function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNames?:readonly string[]){
+function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNames?:readonly string[],state?:MistState,riskMaskCtx?:ReturnType<typeof buildRiskProjectionContext>){
   if(type==='relation'&&actor&&!hasScope(actor,'suppliers:read')){
     const {supplierRelationSource:_srs,...rest}=row;
     return{...rest,supplierId:'',...(row.supplierId?{supplierMasked:true}:{})};
@@ -2084,7 +2091,18 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
                 fileIds:[],
                 ...(next.offlineSend&&typeof next.offlineSend==='object'?{offlineSend:{...next.offlineSend,fileIds:[]}}:{}),
                 ...(next.supplierConfirmation&&typeof next.supplierConfirmation==='object'?{supplierConfirmation:{...next.supplierConfirmation,fileIds:[]}}:{}),
-                ...(Array.isArray(next.documents)?{documents:next.documents.map(({fileId:_fid,...doc}:any)=>doc)}:{}),
+              }
+            : {}),
+          ...(Array.isArray(next.documents)
+            ? {
+                documents:next.documents.map((doc:any)=>{
+                  if(!doc||typeof doc!=='object')return doc;
+                  const base=maskPrice?(({fileId:_fid,...rest}:any)=>rest)(doc):{...doc};
+                  if(maskSupplier&&typeof base.fileName==='string'&&base.fileName){
+                    base.fileName=`${(typeof next.code==='string'&&next.code.trim())||(typeof base.number==='string'&&base.number.trim())||'PO'}${typeof base.revision==='number'&&Number.isFinite(base.revision)&&base.revision>0?`-V${base.revision}`:''}.pdf`;
+                  }
+                  return base;
+                }),
               }
             : {}),
           ...(maskSupplier
@@ -2092,6 +2110,9 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
                 supplier:'已隐藏',
                 supplierId:'',
                 supplierMasked:true,
+                ...(typeof next.description==='string'&&next.description?{description:redactPo(next.description)}:{}),
+                ...(typeof next.destination==='string'&&next.destination?{destination:redactPo(next.destination)}:{}),
+                ...(typeof next.terms==='string'&&next.terms?{terms:redactPo(next.terms)}:{}),
                 ...(typeof next.note==='string'&&next.note?{note:redactPo(next.note)}:{}),
                 ...(next.decision&&typeof next.decision==='object'&&typeof next.decision.note==='string'&&next.decision.note?{decision:{...next.decision,note:redactPo(next.decision.note)}}:{}),
                 ...(next.cancellation&&typeof next.cancellation==='object'&&typeof next.cancellation.reason==='string'&&next.cancellation.reason?{cancellation:{...next.cancellation,reason:redactPo(next.cancellation.reason)}}:{}),
@@ -2136,6 +2157,9 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
                                   supplier:'已隐藏',
                                   supplierId:'',
                                   supplierMasked:true,
+                                  ...(typeof rev.snapshot.description==='string'&&rev.snapshot.description?{description:redactRev(rev.snapshot.description)}:{}),
+                                  ...(typeof rev.snapshot.destination==='string'&&rev.snapshot.destination?{destination:redactRev(rev.snapshot.destination)}:{}),
+                                  ...(typeof rev.snapshot.terms==='string'&&rev.snapshot.terms?{terms:redactRev(rev.snapshot.terms)}:{}),
                                   ...(typeof rev.snapshot.note==='string'&&rev.snapshot.note?{note:redactRev(rev.snapshot.note)}:{}),
                                   ...(rev.snapshot.stageTerms&&typeof rev.snapshot.stageTerms==='object'&&(rev.snapshot.stageTerms.deliverToSupplierId||rev.snapshot.stageTerms.deliverToSupplier)
                                     ? {
@@ -2268,7 +2292,22 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     }
   }
   if(type==='production'&&actor&&!hasScope(actor,'suppliers:read')){
-    return{...row,factory:'已隐藏',...(row.factoryId!==undefined?{factoryId:''}:{})};
+    const prodSupNames=[...new Set([
+      ...(hiddenSupplierNames??[]),
+      typeof row.factory==='string'?row.factory.trim():'',
+    ].filter(Boolean))].sort((a,b)=>b.length-a.length);
+    const redactProd=(s:string)=>prodSupNames.length?redactSupplierTokens(s,prodSupNames):s;
+    return{
+      ...row,
+      factory:'已隐藏',
+      ...(row.factoryId!==undefined?{factoryId:''}:{}),
+      ...(row.supplierId!==undefined?{supplierId:''}:{}),
+      ...(typeof row.risk==='string'&&row.risk?{risk:redactProd(row.risk)}:{}),
+      ...(typeof row.note==='string'&&row.note?{note:redactProd(row.note)}:{}),
+      ...(row.closed&&typeof row.closed==='object'&&typeof row.closed.reason==='string'&&row.closed.reason
+        ? {closed:{...row.closed,reason:redactProd(row.closed.reason)}}
+        : {}),
+    };
   }
   if(type==='qc_task'&&actor){
     const maskSupplier=!hasScope(actor,'suppliers:read');
@@ -2547,6 +2586,10 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
           }
         : {}),
     };
+  }
+  if(type==='risk'&&actor){
+    if (riskMaskCtx && state) return projectRiskRowWithContext(state, row, riskMaskCtx);
+    return projectRiskRowForActor(state ?? ({} as MistState), row, actor);
   }
   if(type==='shipment_document')return documentReadRecord(row);
   if(type==='quotation_document'||type==='order_document')return generatedFileReadRecord(row);
@@ -3912,7 +3955,7 @@ function lookupFilesById(list: MistFileRow[], ids: Set<string>): Map<string, Mis
   return buildFilesById(list);
 }
 /** 对象（含明细、确认、邮件附件等嵌套记录）引用、且当前账号可见的附件；与 bambook_file_text 同一可见范围。 */
-function attachmentsOf(state: MistState, row: unknown, filesById?: Map<string, MistFileRow>) {
+function attachmentsOf(state: MistState, row: unknown, filesById?: Map<string, MistFileRow>, actor?: TokenPayload) {
   const ids = new Set<string>(); let nodes = 0;
   const walk = (value: any, depth: number) => {
     if (!value || typeof value !== 'object' || depth > 6 || ++nodes > 5_000) return;
@@ -3926,11 +3969,36 @@ function attachmentsOf(state: MistState, row: unknown, filesById?: Map<string, M
   if (!ids.size) return {};
   const list = state.files ?? [];
   if (!list.length) return {};
+  const safeNameById = new Map<string, string>();
+  if (actor && !hasScope(actor, 'suppliers:read')) {
+    for (const po of state.fulfillment?.purchases || []) {
+      for (const doc of po?.documents || []) {
+        if (doc?.fileId && ids.has(doc.fileId)) {
+          safeNameById.set(doc.fileId, `${(po.code || (doc as any).number || 'PO').trim()}${typeof doc.revision === 'number' && Number.isFinite(doc.revision) && doc.revision > 0 ? `-V${doc.revision}` : ''}.pdf`);
+        }
+      }
+    }
+  }
+  if (actor && !hasScope(actor, 'relations:read')) {
+    for (const st of state.customerStatements || []) {
+      if (st?.fileId && ids.has(st.fileId)) safeNameById.set(st.fileId, st.statementNo ? `${st.statementNo}.pdf` : '已隐藏');
+    }
+    for (const c of state.platform?.credits || []) {
+      for (const v of c?.printVersions || []) {
+        if (v?.fileId && ids.has(v.fileId)) safeNameById.set(v.fileId, c.code ? `${c.code}-v${v.version}.pdf` : '已隐藏');
+      }
+    }
+    for (const lc of state.letterOfCredits || []) {
+      (lc?.fileIds || []).forEach((fid, idx) => {
+        if (fid && ids.has(fid)) safeNameById.set(fid, lc.code ? `${lc.code}-${idx + 1}.pdf` : '已隐藏');
+      });
+    }
+  }
   const files = filesById ?? lookupFilesById(list, ids);
   const found: Array<{ fileId: string; name: string; mimeType: string; size: number }> = [];
   for (const id of ids) {
     const f = files.get(id);
-    if (f) found.push({ fileId: f.id, name: f.name, mimeType: f.mimeType, size: f.size });
+    if (f) found.push({ fileId: f.id, name: safeNameById.get(f.id) ?? f.name, mimeType: f.mimeType, size: f.size });
   }
   return found.length > ATTACHMENTS_MAX ? { attachments: found.slice(0, ATTACHMENTS_MAX), attachmentsTotal: found.length } : found.length ? { attachments: found } : {};
 }
@@ -3980,7 +4048,7 @@ function productionReadFact(state: MistState, productionId: string, actor?: Toke
 export function agentGet(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown,context:AgentGetContext={}):ReturnType<typeof ref>&AgentCommandSources&{data:Record<string,unknown>;truncated:boolean;readHint?:string;attachments?:Array<{fileId:string;name:string;mimeType:string;size:number}>;attachmentsTotal?:number;reopenSource?:{closureId:string;expectedVersionId:string|null}|null;balance?:Record<string,unknown>;productionFact?:Record<string,unknown>;hold?:RelationHoldSummary} {
   const { type, row } = find(state, actor, typeName, id);
   const rawProductionFact = type.type === 'production' ? (state.fulfillment?.productionFacts ?? []).find(f => f.productionId === row.id) : undefined;
-  const files=attachmentsOf(state, rawProductionFact ? [row, rawProductionFact] : row);
+  const files=attachmentsOf(state, rawProductionFact ? [row, rawProductionFact] : row, undefined, actor);
   // Keep computed IDs outside data and preserve its existing source-fingerprint contract.
   // Computed identity consumes the existing record budget instead of enlarging it.
   const prodFact = type.type === 'production' ? productionReadFact(state, row.id, actor) : undefined;

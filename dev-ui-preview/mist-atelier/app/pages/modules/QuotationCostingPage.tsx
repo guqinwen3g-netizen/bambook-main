@@ -1514,7 +1514,7 @@ export function QuotationCostingPage() {
                 costHidden
                   ? uiText("已隐藏")
                   : r.result.allocation
-                    ? JSON.stringify(r.result.allocation)
+                    ? maskCostText(JSON.stringify(r.result.allocation))
                     : "没有整笔分摊",
                 costHidden
                   ? uiText("已隐藏")

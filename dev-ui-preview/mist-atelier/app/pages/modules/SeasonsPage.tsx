@@ -7,6 +7,14 @@ import { CalendarRange, Download, Flag, Pencil, Plus, RefreshCw, Sparkles, Tent,
 import { Banner, Button, Card, Checklist, DataTable, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Skeleton, Tabs, Timeline, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { marketBusinessDate, type MarketLead, type MarketSeason, type MarketShow, type MarketTrend } from '../../../../../server/src/shared/mistMarket';
+import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
+
+const SEASONS_MONEY_2DP_RE = /^\d{1,12}(\.\d{1,2})?$/;
+function validateSeasonsMoney2(raw: unknown, label: string): string {
+  const trimmed = String(raw ?? '').trim();
+  if (!SEASONS_MONEY_2DP_RE.test(trimmed)) throw new Error(`${label}须为非负有效数字（最多两位小数）`);
+  return trimmed;
+}
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
@@ -191,13 +199,17 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     fields: [{ key: 'name', label: '展会名称', required: true }, { key: 'location', label: '地点', required: true }, { key: 'seasonId', label: '季节', type: 'select', options: seasonOptions },
       { key: 'startDate', label: '开始日期', type: 'date', required: true }, { key: 'endDate', label: '结束日期', type: 'date', required: true }, { key: 'booth', label: '展位' }, { key: 'attendees', label: '参与人' },
       { key: 'cost', label: '费用', required: true, hint: '最多两位小数' }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true, required: true }, { key: 'status', label: '状态', type: 'select', options: (Object.keys(SHOW_STATUS) as MarketShow['status'][]).map(k => ({ value: k, label: SHOW_STATUS[k].label })) }, { key: 'note', label: '备注', type: 'textarea' }],
-    submit: v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); return runWithLock({ type: 'market.show.save', payload: { id: x?.id, input: { name: String(v.name ?? ''), location: String(v.location ?? ''), seasonId: String(v.seasonId ?? ''), startDate: String(v.startDate ?? ''), endDate: String(v.endDate ?? ''), booth: String(v.booth ?? ''), attendees: String(v.attendees ?? ''), cost: String(v.cost ?? ''), currency: String(v.currency ?? '').toUpperCase(), status: String(v.status) as MarketShow['status'], note: String(v.note ?? ''), fileIds: x?.fileIds || [] } } }, snap); },
+    submit: v => {
+      if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限');
+      const cost = validateSeasonsMoney2(v.cost, '费用');
+      return runWithLock({ type: 'market.show.save', payload: { id: x?.id, input: { name: String(v.name ?? ''), location: String(v.location ?? ''), seasonId: String(v.seasonId ?? ''), startDate: String(v.startDate ?? ''), endDate: String(v.endDate ?? ''), booth: String(v.booth ?? ''), attendees: String(v.attendees ?? ''), cost, currency: String(v.currency ?? '').toUpperCase(), status: String(v.status) as MarketShow['status'], note: String(v.note ?? ''), fileIds: x?.fileIds || [] } } }, snap);
+    },
   }; };
   const leadSpec = (show: MarketShow, l?: MarketLead): ModuleEditorSpec => {
     const manageable = workspace?.access?.manageableCustomerIds;
     const archivedCustomerIds = new Set((state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
     const selectableCustomers = canReadCustomers
-      ? (state?.customers || []).filter(c => c.id === l?.customerId || (!archivedCustomerIds.has(c.id) && (!manageable || manageable.includes(c.id))))
+      ? (state?.customers || []).filter(c => c.id === l?.customerId || (!archivedCustomerIds.has(c.id) && !(state && relationHoldReason(state, { customerId: c.id })) && (!manageable || manageable.includes(c.id))))
       : [];
     const customerFieldOptions = canReadCustomers
       ? [{ value: '', label: '尚未关联' }, ...selectableCustomers.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))]
@@ -209,27 +221,64 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     fields: [{ key: 'name', label: '联系人', required: true }, { key: 'company', label: '公司', required: true }, { key: 'email', label: '邮箱' }, { key: 'phone', label: '电话' }, { key: 'demand', label: '采购需求', type: 'textarea', required: true },
       ...(canReadCustomers || l?.customerId ? [{ key: 'customerId', label: '关联现有客户', type: 'select' as const, options: customerFieldOptions }] : []),
       { key: 'followUpDate', label: '下次跟进日期', type: 'date' }, { key: 'estimatedValue', label: '预计金额', required: true }, { key: 'currency', label: '币种', type: 'choice', options: CURRENCIES, strict: true, required: true }, { key: 'note', label: '跟进说明', type: 'textarea' }],
-    submit: v => { if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限'); return runWithLock({ type: 'market.showLead.save', payload: { id: l?.id, input: { name: String(v.name ?? ''), company: String(v.company ?? ''), email: String(v.email ?? ''), phone: String(v.phone ?? ''), demand: String(v.demand ?? ''), customerId: canReadCustomers ? String(v.customerId ?? '') : (l?.customerId || ''), followUpDate: String(v.followUpDate ?? ''), estimatedValue: String(v.estimatedValue ?? ''), actualValue: l?.actualValue || '0', currency: String(v.currency ?? '').toUpperCase(), note: String(v.note ?? ''), source: 'show', parentId: show.id, fileIds: l?.fileIds || [] } } }, snap); },
+    submit: v => {
+      if (!sessionRef.current.hasPermission('seasons:write')) throw new Error('当前账号没有季节与趋势写权限');
+      const estimatedValue = validateSeasonsMoney2(v.estimatedValue, '预计金额');
+      const pickedCustomerId = canReadCustomers ? String(v.customerId ?? '').trim() : (l?.customerId || '');
+      const liveState = liveWorkRef.current.state ?? state;
+      if (canReadCustomers && pickedCustomerId && pickedCustomerId !== (l?.customerId || '') && liveState) {
+        if ((liveState.market?.relations || []).some(rel => rel.customerId === pickedCustomerId && rel.status === 'archived')) {
+          throw new Error('所选客户已停用，不能关联到线索');
+        }
+        const held = relationHoldReason(liveState, { customerId: pickedCustomerId });
+        if (held) throw new Error(held);
+      }
+      return runWithLock({ type: 'market.showLead.save', payload: { id: l?.id, input: { name: String(v.name ?? ''), company: String(v.company ?? ''), email: String(v.email ?? ''), phone: String(v.phone ?? ''), demand: String(v.demand ?? ''), customerId: pickedCustomerId, followUpDate: String(v.followUpDate ?? ''), estimatedValue, actualValue: l?.actualValue || '0', currency: String(v.currency ?? '').toUpperCase(), note: String(v.note ?? ''), source: 'show', parentId: show.id, fileIds: l?.fileIds || [] } } }, snap);
+    },
   }; };
   const convertSpec = (l: MarketLead): ModuleEditorSpec => {
     const manageable = workspace?.access?.manageableCustomerIds;
     const archivedIds = new Set((state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
-    const activeCusts = canReadCustomers ? (state?.customers || []).filter(c => !archivedIds.has(c.id) && (!manageable || manageable.includes(c.id))) : [];
+    const activeCusts = canReadCustomers ? (state?.customers || []).filter(c => !archivedIds.has(c.id) && !(state && relationHoldReason(state, { customerId: c.id })) && (!manageable || manageable.includes(c.id))) : [];
     const same = canReadCustomers ? activeCusts.find(c => c.name.trim().toLowerCase() === l.company.trim().toLowerCase()) : undefined;
     const archivedSame = canReadCustomers && !same ? (state?.customers || []).find(c => archivedIds.has(c.id) && (!manageable || manageable.includes(c.id)) && c.name.trim().toLowerCase() === l.company.trim().toLowerCase()) : undefined;
+    const heldSame = canReadCustomers && !same && !archivedSame ? (state?.customers || []).find(c => Boolean(state && relationHoldReason(state, { customerId: c.id })) && (!manageable || manageable.includes(c.id)) && c.name.trim().toLowerCase() === l.company.trim().toLowerCase()) : undefined;
     const archivedLinked = Boolean(l.customerId && archivedIds.has(l.customerId));
-    const initialCustomerId = canReadCustomers ? ((l.customerId && activeCusts.some(c => c.id === l.customerId)) ? l.customerId : (same?.id || '')) : (l.customerId && !archivedLinked ? l.customerId : '');
+    const heldLinked = l.customerId && state ? relationHoldReason(state, { customerId: l.customerId }, !canReadCustomers) : '';
+    const initialCustomerId = canReadCustomers ? ((l.customerId && activeCusts.some(c => c.id === l.customerId)) ? l.customerId : (same?.id || '')) : (l.customerId && !archivedLinked && !heldLinked ? l.customerId : '');
     const convertIssue = (v: Parameters<NonNullable<ModuleEditorSpec['issue']>>[0]) => {
       const picked = String(v.customerId ?? '').trim();
-      if (!picked) {
-        if (archivedSame) return `已有同名已停用客户「${archivedSame.name}」，请先在关系档案恢复该客户或改选其他在用客户`;
-        if (archivedLinked) return '原关联客户已停用，请先编辑线索取消停用客户关联或改选其他在用客户';
+      const liveState = liveWorkRef.current.state ?? state;
+      const liveCanRead = sessionRef.current.hasPermission('relations:read');
+      const liveManageable = liveWorkRef.current.workspace?.access?.manageableCustomerIds;
+      if (picked && liveState) {
+        if ((liveState.market?.relations || []).some(rel => rel.customerId === picked && rel.status === 'archived')) {
+          return '所选客户已停用，请先在关系档案恢复该客户或改选其他在用客户';
+        }
+        const held = relationHoldReason(liveState, { customerId: picked }, !liveCanRead);
+        if (held) return held;
+      }
+      if (!picked && liveState) {
+        const liveArchivedIds = new Set((liveState.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
+        if (liveCanRead) {
+          const liveVisible = liveState.customers || [];
+          const liveSameActive = liveVisible.find(c => !liveArchivedIds.has(c.id) && !relationHoldReason(liveState, { customerId: c.id }) && (!liveManageable || liveManageable.includes(c.id)) && c.name.trim().toLowerCase() === l.company.trim().toLowerCase());
+          if (!liveSameActive) {
+            const liveArchivedSame = liveVisible.find(c => liveArchivedIds.has(c.id) && (!liveManageable || liveManageable.includes(c.id)) && c.name.trim().toLowerCase() === l.company.trim().toLowerCase());
+            if (liveArchivedSame) return `已有同名已停用客户「${liveArchivedSame.name}」，请先在关系档案恢复该客户或改选其他在用客户`;
+            const liveHeldSame = liveVisible.find(c => Boolean(relationHoldReason(liveState, { customerId: c.id })) && (!liveManageable || liveManageable.includes(c.id)) && c.name.trim().toLowerCase() === l.company.trim().toLowerCase());
+            if (liveHeldSame) return relationHoldReason(liveState, { customerId: liveHeldSame.id }) || `已有同名已冻结客户「${liveHeldSame.name}」，请先解冻后再转入`;
+          }
+        }
+        if (l.customerId && liveArchivedIds.has(l.customerId)) return '原关联客户已停用，请先编辑线索取消停用客户关联或改选其他在用客户';
+        const liveHeldLinked = l.customerId ? relationHoldReason(liveState, { customerId: l.customerId }, !liveCanRead) : '';
+        if (liveHeldLinked) return liveHeldLinked;
       }
       return '';
     };
     const convertCustomerOptions = canReadCustomers
       ? [...(same ? [] : [{ value: '', label: `新建客户：${l.company}` }]), ...activeCusts.map(c => ({ value: c.id, label: `${c.name} · ${c.code}` }))]
-      : [{ value: '', label: `新建客户：${l.company}` }, ...(l.customerId && !archivedLinked ? [{ value: l.customerId, label: uiText('已隐藏') }] : [])];
+      : [{ value: '', label: `新建客户：${l.company}` }, ...(l.customerId && !archivedLinked && !heldLinked ? [{ value: l.customerId, label: uiText('已隐藏') }] : [])];
     const snap = revLock.capture();
     return { title: `把 ${l.name} · ${l.company} 转入 CRM`, submitLabel: '转入 CRM', description: same ? `已有同名客户 ${same.name}，默认关联该客户，不重复建档。` : undefined,
       initialValues: { customerId: initialCustomerId, withOpportunity: true, title: `${l.company} · ${l.demand.slice(0, 24)}`, domain: /面料|米|码|fabric/i.test(l.demand) ? 'fabric' : 'garment', amount: l.estimatedValue || '0', currency: l.currency, expectedDate: Number.isFinite(dayNum(day)) ? new Date(dayNum(day) + 30 * 86400000).toISOString().slice(0, 10) : '' },
@@ -240,10 +289,10 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
       submit: async v => { if (!sessionRef.current.hasPermission('relations:write') || !sessionRef.current.hasPermission('marketing:write')) throw new Error('当前账号没有线索转入 CRM 权限');
         const block = convertIssue(v);
         if (block) throw new Error(block);
-        const opp = v.withOpportunity ? { title: String(v.title ?? '').trim(), domain: String(v.domain) as 'garment' | 'fabric', amount: String(v.amount ?? ''), currency: String(v.currency ?? '').toUpperCase(), expectedDate: String(v.expectedDate ?? '') } : null;
+        const opp = v.withOpportunity ? { title: String(v.title ?? '').trim(), domain: String(v.domain) as 'garment' | 'fabric', amount: validateSeasonsMoney2(v.amount, '预计金额'), currency: String(v.currency ?? '').toUpperCase(), expectedDate: String(v.expectedDate ?? '') } : null;
         if (opp && (!opp.title || !opp.expectedDate)) throw new Error('建立商机须填写商机名称与预计成交日');
         try {
-          await runWithLock({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: String(v.customerId ?? '') || undefined, opportunity: opp } }, snap);
+          await runWithLock({ type: 'market.lead.convertToCrm', payload: { id: l.id, customerId: String(v.customerId ?? '').trim() || undefined, opportunity: opp } }, snap);
         } catch (err) {
           if (isMarketRevisionConflict(err)) {
             liveWorkRef.current.dismissError?.(err instanceof Error ? err.message : '');

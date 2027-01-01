@@ -2,10 +2,10 @@ import React from 'react';
 import {uiText,uiUnit} from '../../../../services/interfaceLanguage';
 import {Banner,Button,Card,CardHeader,Checkbox,DataTable,Dialog,EmptyState,Field,FormGrid,KeyValue,Mono,ObjectCell,Pagination,Pill,Select,TextArea,TextInput,TextLink,type Column} from '../../../../components/mist';
 import type {MistDev,MistState} from '../../../../server/src/shared/mistWorkspace';
-import {developmentDomain,sampleUnitsFor} from '../../../../server/src/shared/mistDevelopmentDomain';
+import {developmentDomain,sampleUnitAllowsDecimal,sampleUnitsFor} from '../../../../server/src/shared/mistDevelopmentDomain';
 import {developmentIncomingSamples,developmentIncomingDispatches,developmentIncomingReadKeys,type DevelopmentIncomingCommand,type DevelopmentIncomingAccess} from '../../../../server/src/shared/mistDevelopmentIncoming';
 import {fulfillmentPositions,sampleLoanRemaining,type FulfillmentSample,type IncomingDelivery} from '../../../../server/src/shared/mistFulfillment';
-import {relationHoldReason} from '../../../../server/src/shared/mistRelationHold';
+import {relationHoldReason,supplierRelationArchivedReason} from '../../../../server/src/shared/mistRelationHold';
 import {productionSupplierUnavailableReason} from '../../../../server/src/shared/mistSupplierStatus';
 import {stableJson} from '../../../../server/src/shared/stableJson';
 import {useMistWorkspace} from '../runtime/workspace';
@@ -87,13 +87,54 @@ function ReadableIncomingSamplesCard({state,dev,access,disabled=false,onEditingC
  const closeDialog=()=>{if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);setFailure('');};
  const requestClose=()=>{if(busy||inFlightEpochRef.current===scopeEpochRef.current)return;unsaved.guard(closeDialog);};
  const source=basis?.state||state,sourceRecords=developmentIncomingSamples(source,dev.id),day=today();
- const tasks=source.versions.filter(v=>{if(!(v.devId===dev.id&&v.task&&!v.minor&&!v.archivedAt&&!v.taskEnd&&(!v.qcDecision||v.qcDecision.kind==='rework')))return false;const supplier=source.market.suppliers.find(s=>s.id===v.factoryId);return Boolean(supplier&&!productionSupplierUnavailableReason(supplier,day)&&!relationHoldReason(source,{supplierId:supplier.id}));});
+ const tasks=source.versions.filter(v=>{if(!(v.devId===dev.id&&v.task&&!v.minor&&!v.archivedAt&&!v.taskEnd&&(!v.qcDecision||v.qcDecision.kind==='rework')))return false;const supplier=source.market.suppliers.find(s=>s.id===v.factoryId);return Boolean(supplier&&!productionSupplierUnavailableReason(supplier,day)&&!relationHoldReason(source,{supplierId:supplier.id})&&!supplierRelationArchivedReason(source,supplier.id));});
  const command:DevelopmentIncomingCommand|null=mode==='receive'?{type:'development.incoming.receive',payload:{devId:dev.id,receivedAt:receipt.date,name:receipt.name,form:receipt.form,quantity:Number(receipt.quantity),unit:receipt.unit,size:receipt.size,color:receipt.color,location:receipt.location,contact:receipt.contact,fileIds:[],note:receipt.note}}:mode==='dispatch'?{type:'development.incoming.dispatch',payload:{devId:dev.id,taskVersionId:parcel.taskId,items:parcel.items.map(item=>({sampleId:item.id,quantity:Number(item.quantity),sourceLocation:item.location})),sentAt:parcel.date,returnExpected:parcel.returnExpected,...(parcel.expectedReturn?{expectedReturn:parcel.expectedReturn}:{}),delivery:parcel.delivery,postage:{amount:Number(parcel.amount),currency:parcel.currency,zeroReason:parcel.zeroReason},note:parcel.note}}:mode==='return'?{type:'development.incoming.return',payload:{devId:dev.id,dispatchId:parcel.dispatchId,items:parcel.items.filter(item=>item.quantity.trim()).map(item=>({loanId:item.id,quantity:Number(item.quantity),location:item.location})),receivedAt:parcel.date,delivery:parcel.delivery,note:parcel.note}}:null;
  const changed=!!(command&&basis&&incomingSourceChanged(basis.state,state,command));
  const submit=async()=>{
   if(!command||!basis||locked||inFlightEpochRef.current===scopeEpochRef.current||!canWrite||(mode==='dispatch'&&!canDispatch))return;setFailure('');
   const invalid=mode==='receive'?!receipt.quantity.trim()?'请填写实际数量':!receipt.form.trim()?'请填写来样形态':!receipt.unit.trim()?'请选择实际单位':'':mode==='dispatch'?!parcel.amount.trim()?'请填写我方邮费':!parcel.items.length||parcel.items.some(i=>!i.id||!i.quantity.trim())?'请选择实物并填写本次数量':'':!parcel.items.some(i=>i.quantity.trim())?'请填写本次退回数量':'';
-  if(invalid){setFailure(invalid);return;}const deliveryMissing=mode!=='receive'&&(!parcel.delivery.recipient.trim()||!parcel.delivery.address.trim()||(parcel.delivery.kind==='courier'?(!parcel.delivery.carrier.trim()||!parcel.delivery.trackingNo.trim()):!parcel.delivery.evidence.trim()));if(mode==='receive'&&(!receipt.name.trim()||!receipt.date)||mode==='dispatch'&&(!parcel.taskId||parcel.items.some(item=>item.location==='__choose__')||!parcel.date)||mode==='return'&&!parcel.date||deliveryMissing){setFailure('请补齐本次来样与交接的必填资料');return;}if(mode==='dispatch'&&Number(parcel.amount)===0&&!parcel.zeroReason.trim()){setFailure('请填写零支出原因');return;}if(changed){setFailure('来样或工厂任务已变化，请重新打开核对');return;}
+  if(invalid){setFailure(invalid);return;}
+  if(mode==='receive'){
+   const rawQty=receipt.quantity.trim();
+   if(!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty)||!(Number(rawQty)>0)){setFailure('实际数量须为正数且最多四位小数');return;}
+   if(receipt.unit&&!sampleUnitAllowsDecimal(receipt.unit)&&!Number.isInteger(Number(rawQty))){setFailure('按件计量的来样数量须为正整数');return;}
+  }else if(mode==='dispatch'){
+   if(!tasks.some(t=>t.id===parcel.taskId)){setFailure('所选工厂任务关联供应商已暂停、停用、归档或冻结，请重新选择');return;}
+   const rawAmount=parcel.amount.trim();
+   if(!/^\d{1,12}(\.\d{1,2})?$/.test(rawAmount)){setFailure('我方邮费须为非负有效数字（最多两位小数）');return;}
+   const sampleQtyTicks=new Map<string,number>();
+   const posQtyTicks=new Map<string,number>();
+   for(const itemRow of parcel.items){
+    const rawQty=itemRow.quantity.trim();
+    if(!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty)||!(Number(rawQty)>0)){setFailure('本次寄送数量须为正数且最多四位小数');return;}
+    const parsedQty=Number(rawQty);
+    const sampleRec=sourceRecords.find(s=>s.id===itemRow.id);
+    if(sampleRec&&!sampleUnitAllowsDecimal(sampleRec.unit)&&!Number.isInteger(parsedQty)){setFailure('按件计量的来样数量须为正整数');return;}
+    const ticks=Math.round(parsedQty*10000);
+    const nextSampleTicks=(sampleQtyTicks.get(itemRow.id)??0)+ticks;
+    sampleQtyTicks.set(itemRow.id,nextSampleTicks);
+    if(sampleRec&&nextSampleTicks>Math.round(sampleRec.available*10000)){setFailure('本次寄送数量不能超过来样当前可用数量');return;}
+    if(sampleRec&&itemRow.location!=='__choose__'){
+     const pos=fulfillmentPositions(sampleRec).find(p=>p.location===itemRow.location);
+     const posKey=`${itemRow.id}\0${itemRow.location}`;
+     const nextPosTicks=(posQtyTicks.get(posKey)??0)+ticks;
+     posQtyTicks.set(posKey,nextPosTicks);
+     if(pos&&nextPosTicks>Math.round(pos.available*10000)){setFailure('本次寄送数量不能超过所选位置当前可用数量');return;}
+    }
+   }
+  }else if(mode==='return'){
+   for(const itemRow of parcel.items){
+    const rawQty=itemRow.quantity.trim();
+    if(!rawQty)continue;
+    if(!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty)||!(Number(rawQty)>0)){setFailure('本次退回数量须为正数且最多四位小数');return;}
+    const parsedQty=Number(rawQty);
+    const loan=source.fulfillment.sampleMovements.find(m=>m.id===itemRow.id);
+    const sampleRec=sourceRecords.find(s=>s.id===loan?.sampleId);
+    if(sampleRec&&!sampleUnitAllowsDecimal(sampleRec.unit)&&!Number.isInteger(parsedQty)){setFailure('按件计量的来样数量须为正整数');return;}
+    if(loan&&Math.round(parsedQty*10000)>Math.round(sampleLoanRemaining(source,loan.id)*10000)){setFailure('本次退回数量不能超过当前未还数量');return;}
+   }
+  }
+  const deliveryMissing=mode!=='receive'&&(!parcel.delivery.recipient.trim()||!parcel.delivery.address.trim()||(parcel.delivery.kind==='courier'?(!parcel.delivery.carrier.trim()||!parcel.delivery.trackingNo.trim()):!parcel.delivery.evidence.trim()));if(mode==='receive'&&(!receipt.name.trim()||!receipt.date)||mode==='dispatch'&&(!parcel.taskId||parcel.items.some(item=>item.location==='__choose__')||!parcel.date)||mode==='return'&&!parcel.date||deliveryMissing){setFailure('请补齐本次来样与交接的必填资料');return;}if(mode==='dispatch'&&Number(parcel.amount)===0&&!parcel.zeroReason.trim()){setFailure('请填写零支出原因');return;}if(changed){setFailure('来样或工厂任务已变化，请重新打开核对');return;}
   const bound=key,boundEpoch=scopeEpochRef.current,boundScope=routeScope;inFlightEpochRef.current=boundEpoch;setBusy(true);
   try{const result=await workspace.run(command,{expectedRevision:basis.revision});if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){if(Array.isArray(result.result.sampleIds))setSelected(String(result.result.sampleIds[0]||''));if(dirtyRef.current)unsavedReleaseRef.current();setMode(null);setInitialSnapshot(null);}}
   catch(e){if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){if(isRevisionConflictError(e)){const refreshed=readLiveRevision();if(refreshed!==undefined)setBasis(cur=>cur?{...cur,revision:refreshed}:cur);}const message=e instanceof Error?e.message:String(e);setFailure(message);workspace.dismissError?.(message);}}

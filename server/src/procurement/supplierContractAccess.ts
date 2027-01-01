@@ -4,6 +4,8 @@ import { CompanyAccessError } from '../auth/companyAccess';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import type { TokenPayload } from '../auth/service';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
+import { isTokenRevoked } from '../auth/sessionRevocation';
+import { isCurrentSessionRevoked } from '../auth/currentSessionRevocation';
 import { preserveAgentIdentity } from '../mist/agentDelegation';
 import { freshOrderLineScope } from '../orders/orderLineWriteAccess';
 import { compareCodePoint, supplierFail, supplierFingerprint, supplierJson, supplierObject, SupplierContractError } from './supplierContractPolicy';
@@ -43,6 +45,19 @@ export async function freshSupplierActor(tx: SupplierContractTx, prior: TokenPay
     const effectiveCompanyId = priorCompanyId !== undefined ? priorCompanyId : contextCompanyId;
     const user = await loadUserWithRoles(tx as PrismaClient, prior.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) return supplierFail('ACCOUNT_DISABLED', '账号已失效，请重新登录。', 401);
+    const issuedAt = typeof prior.credentialIssuedAt === 'number' && Number.isFinite(prior.credentialIssuedAt)
+      ? prior.credentialIssuedAt
+      : typeof (prior as { iat?: unknown }).iat === 'number' && Number.isFinite((prior as { iat?: number }).iat)
+        ? (prior as { iat?: number }).iat
+        : undefined;
+    if ((issuedAt !== undefined || prior.credentialVersion !== undefined) && isTokenRevoked(user.metadata, issuedAt, prior.credentialVersion)) {
+      return supplierFail('SESSION_REVOKED', '登录已失效，请重新登录。', 401);
+    }
+    if (typeof prior.sessionId === 'string' && prior.sessionId && typeof (tx as any).authSessionRevocation?.findUnique === 'function') {
+      if (await isCurrentSessionRevoked(tx as any, prior)) {
+        return supplierFail('SESSION_REVOKED', '登录已失效，请重新登录。', 401);
+      }
+    }
     const matchingPlatformCompany = effectiveCompanyId && prior.platformCompany?.companyId === effectiveCompanyId
       ? prior.platformCompany
       : undefined;

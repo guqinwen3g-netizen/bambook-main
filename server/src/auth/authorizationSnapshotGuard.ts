@@ -41,11 +41,15 @@ export function createAuthorizationSnapshotGuard(options: {
         clearSessionCookie(res);
         return res.status(401).json({ error: 'SESSION_REVOKED', message: '密码已更新，请重新登录。' });
       }
-      const platformRequest = /^\/platform(?:\/|$)/.test(path) && (user as any).platformRole === 'platform_admin';
-      const platformCompany = jwt && !platformRequest ? jwt.platformCompany : undefined;
+      const isAgentJwt = Boolean(jwt && (jwt as { actorKind?: unknown }).actorKind === 'agent');
+      const platformRequest = Boolean(jwt) && !isAgentJwt && /^\/platform(?:\/|$)/.test(path) && (user as any).platformRole === 'platform_admin';
+      const platformCompany = jwt && !isAgentJwt && !platformRequest ? jwt.platformCompany : undefined;
       const requestedCompany = platformRequest || prior.companyId === null || prior.companyId === '' ? null : prior.companyId;
       const loaded = await buildLoadedAuthTokenPayload(options.prisma, user, requestedCompany, platformCompany);
       const current=jwt?withVerifiedSession(loaded,jwt):loaded;
+      if (isAgentJwt || (prior as { actorKind?: unknown }).actorKind === 'agent') {
+        (current as TokenPayload & { actorKind?: 'agent' }).actorKind = 'agent';
+      }
       // Refresh account grants without expanding the verified credential's
       // upper bound. The prior actor came from a signed JWT or configured key
       // binding; request body fields never participate in this decision.

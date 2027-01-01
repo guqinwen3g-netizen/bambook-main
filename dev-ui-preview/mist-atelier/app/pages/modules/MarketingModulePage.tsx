@@ -9,6 +9,14 @@ import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { BackLink, Banner, Button, EmptyState, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Skeleton, Tabs } from '../../../../../components/mist';
 import { composeIntentScope, setComposeIntent } from '../../runtime/composeIntent';
 import { lookbookSnapshot, marketBusinessDate, type MarketCampaign, type MarketLead, type MarketLookbook, type MarketProduct } from '../../../../../server/src/shared/mistMarket';
+import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
+
+const MARKET_MONEY_2DP_RE = /^\d{1,12}(\.\d{1,2})?$/;
+function validateMarketMoney2(raw: string, label: string): string {
+  const trimmed = raw.trim();
+  if (!MARKET_MONEY_2DP_RE.test(trimmed)) throw new Error(`${label}须为非负有效数字（最多两位小数）`);
+  return trimmed;
+}
 import { CampaignWorkbench, leadOverdue } from './MarketingPage';
 import { ActionBar, businessWhen, DetailBlock } from './pageKit';
 import { ModuleEditorDialog, ModuleWorkbench, type ModuleEditorSpec } from './ModuleWorkbench';
@@ -42,12 +50,13 @@ function leadInput(
   source: 'campaign' | 'show',
   parentId: string,
   r?: MarketLead,
+  liveW?: React.MutableRefObject<ReturnType<typeof useMarket>>,
 ): ModuleEditorSpec {
   const canReadCustomers = w.session.hasPermission('relations:read');
   const manageable = w.workspace?.access?.manageableCustomerIds;
   const archivedCustomerIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
   const selectableCustomers = canReadCustomers
-    ? (w.state?.customers || []).filter(c => c.id === r?.customerId || (!archivedCustomerIds.has(c.id) && (!manageable || manageable.includes(c.id))))
+    ? (w.state?.customers || []).filter(c => c.id === r?.customerId || (!archivedCustomerIds.has(c.id) && !(w.state && relationHoldReason(w.state, { customerId: c.id })) && (!manageable || manageable.includes(c.id))))
     : [];
   const customerFieldOptions = canReadCustomers
     ? [{ value: '', label: '尚未关联' }, ...selectableCustomers.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))]
@@ -67,18 +76,31 @@ function leadInput(
       marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
       marketField('note', '跟进说明', { type: 'textarea' }),
     ],
-    submit: v => runCommand({
-      type: source === 'show' ? 'market.showLead.save' : 'market.lead.save',
-      payload: {
-        id: r?.id,
-        input: {
-          name: marketText(v, 'name'), company: marketText(v, 'company'), email: marketText(v, 'email'), phone: marketText(v, 'phone'),
-          demand: marketText(v, 'demand'), customerId: marketText(v, 'customerId'), followUpDate: marketText(v, 'followUpDate'),
-          estimatedValue: marketText(v, 'estimatedValue'), actualValue: r?.actualValue || '0', currency: marketText(v, 'currency'),
-          note: marketText(v, 'note'), source, parentId, fileIds: r?.fileIds || [],
+    submit: v => {
+      const pickedCustomerId = marketText(v, 'customerId').trim();
+      const estimatedValue = validateMarketMoney2(marketText(v, 'estimatedValue'), '预计金额');
+      const liveState = liveW?.current.state ?? w.state;
+      const liveCanReadCustomers = (liveW?.current.session ?? w.session).hasPermission('relations:read');
+      if (pickedCustomerId && pickedCustomerId !== (r?.customerId || '') && liveState) {
+        if ((liveState.market?.relations || []).some(rel => rel.customerId === pickedCustomerId && rel.status === 'archived')) {
+          throw new Error('所选客户已停用，不能关联到线索');
+        }
+        const held = relationHoldReason(liveState, { customerId: pickedCustomerId }, !liveCanReadCustomers);
+        if (held) throw new Error(held);
+      }
+      return runCommand({
+        type: source === 'show' ? 'market.showLead.save' : 'market.lead.save',
+        payload: {
+          id: r?.id,
+          input: {
+            name: marketText(v, 'name'), company: marketText(v, 'company'), email: marketText(v, 'email'), phone: marketText(v, 'phone'),
+            demand: marketText(v, 'demand'), customerId: pickedCustomerId, followUpDate: marketText(v, 'followUpDate'),
+            estimatedValue, actualValue: r?.actualValue || '0', currency: marketText(v, 'currency'),
+            note: marketText(v, 'note'), source, parentId, fileIds: r?.fileIds || [],
+          },
         },
-      },
-    }, snap),
+      }, snap);
+    },
   };
 }
 
@@ -131,16 +153,45 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
     const manageable = w.workspace?.access?.manageableCustomerIds;
     const archivedIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
     const visibleCustomers = canReadCustomers ? (w.state?.customers || []) : [];
-    const activeCusts = visibleCustomers.filter(c => !archivedIds.has(c.id) && (!manageable || manageable.includes(c.id)));
+    const activeCusts = visibleCustomers.filter(c => !archivedIds.has(c.id) && !(w.state && relationHoldReason(w.state, { customerId: c.id })) && (!manageable || manageable.includes(c.id)));
     const same = activeCusts.find(c => c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
     const archivedSame = !same ? visibleCustomers.find(c => archivedIds.has(c.id) && (!manageable || manageable.includes(c.id)) && c.name.trim().toLowerCase() === r.company.trim().toLowerCase()) : undefined;
+    const heldSame = !same && !archivedSame ? visibleCustomers.find(c => Boolean(w.state && relationHoldReason(w.state, { customerId: c.id })) && (!manageable || manageable.includes(c.id)) && c.name.trim().toLowerCase() === r.company.trim().toLowerCase()) : undefined;
     const archivedLinked = Boolean(r.customerId && archivedIds.has(r.customerId));
-    const initialCustomerId = (r.customerId && activeCusts.some(c => c.id === r.customerId)) ? r.customerId : (same?.id || '');
+    const heldLinked = r.customerId && w.state ? relationHoldReason(w.state, { customerId: r.customerId }, !canReadCustomers) : '';
+    const initialCustomerId = canReadCustomers
+      ? ((r.customerId && activeCusts.some(c => c.id === r.customerId)) ? r.customerId : (same?.id || ''))
+      : (r.customerId && !archivedLinked && !heldLinked ? r.customerId : '');
+    const convertCustomerOptions = canReadCustomers
+      ? [...(same ? [] : [{ value: '', label: ui`新建客户：${r.company}`, preserveLabel: true }]), ...activeCusts.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))]
+      : [{ value: '', label: ui`新建客户：${r.company}`, preserveLabel: true }, ...(r.customerId && !archivedLinked && !heldLinked ? [{ value: r.customerId, label: uiText('已隐藏'), preserveLabel: true }] : [])];
     const convertIssue = (v: Parameters<NonNullable<ModuleEditorSpec['issue']>>[0]) => {
-      const picked = marketText(v, 'customerId');
-      if (!picked) {
-        if (archivedSame) return `已有同名已停用客户「${archivedSame.name}」，请先在关系档案恢复该客户或改选其他在用客户`;
-        if (archivedLinked) return '原关联客户已停用，请先编辑线索取消停用客户关联或改选其他在用客户';
+      const picked = marketText(v, 'customerId').trim();
+      const liveState = liveW.current.state ?? w.state;
+      const liveCanRead = liveW.current.session.hasPermission('relations:read');
+      const liveManageable = liveW.current.workspace?.access?.manageableCustomerIds;
+      if (picked && liveState) {
+        if ((liveState.market?.relations || []).some(rel => rel.customerId === picked && rel.status === 'archived')) {
+          return '所选客户已停用，请先在关系档案恢复该客户或改选其他在用客户';
+        }
+        const held = relationHoldReason(liveState, { customerId: picked }, !liveCanRead);
+        if (held) return held;
+      }
+      if (!picked && liveState) {
+        const liveArchivedIds = new Set((liveState.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
+        if (liveCanRead) {
+          const liveVisible = liveState.customers || [];
+          const liveSameActive = liveVisible.find(c => !liveArchivedIds.has(c.id) && !relationHoldReason(liveState, { customerId: c.id }) && (!liveManageable || liveManageable.includes(c.id)) && c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
+          if (!liveSameActive) {
+            const liveArchivedSame = liveVisible.find(c => liveArchivedIds.has(c.id) && (!liveManageable || liveManageable.includes(c.id)) && c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
+            if (liveArchivedSame) return `已有同名已停用客户「${liveArchivedSame.name}」，请先在关系档案恢复该客户或改选其他在用客户`;
+            const liveHeldSame = liveVisible.find(c => Boolean(relationHoldReason(liveState, { customerId: c.id })) && (!liveManageable || liveManageable.includes(c.id)) && c.name.trim().toLowerCase() === r.company.trim().toLowerCase());
+            if (liveHeldSame) return relationHoldReason(liveState, { customerId: liveHeldSame.id }) || `已有同名已冻结客户「${liveHeldSame.name}」，请先解冻后再转入`;
+          }
+        }
+        if (r.customerId && liveArchivedIds.has(r.customerId)) return '原关联客户已停用，请先编辑线索取消停用客户关联或改选其他在用客户';
+        const liveHeldLinked = r.customerId ? relationHoldReason(liveState, { customerId: r.customerId }, !liveCanRead) : '';
+        if (liveHeldLinked) return liveHeldLinked;
       }
       return '';
     };
@@ -151,7 +202,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       description: same ? '默认关联同名客户，不重复建档。' : '选择新建客户时按线索公司与联系人建立档案；不代表成交或收到货款。',
       initialValues: { customerId: initialCustomerId, withOpportunity: false, title: parent?.name ? `${r.company} · ${parent.name}` : r.company, domain: '', amount: r.estimatedValue, currency: r.currency, expectedDate: '' },
       fields: [
-        marketField('customerId', '客户', { type: 'select', options: [...(same ? [] : [{ value: '', label: ui`新建客户：${r.company}`, preserveLabel: true }]), ...activeCusts.map(c => ({ value: c.id, label: c.name, preserveLabel: true }))] }),
+        marketField('customerId', '客户', { type: 'select', options: convertCustomerOptions }),
         marketField('withOpportunity', '同时建立商机', { type: 'checkbox' }),
         marketField('title', '商机名称'),
         marketField('domain', '业务板块', { type: 'select', options: [{ value: '', label: '请选择业务板块' }, { value: 'garment', label: '成衣' }, { value: 'fabric', label: '面料' }] }),
@@ -164,13 +215,14 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
         const block = convertIssue(v);
         if (block) throw new Error(block);
         if (v.withOpportunity && (!marketText(v, 'title').trim() || !['garment', 'fabric'].includes(marketText(v, 'domain')) || !marketText(v, 'expectedDate'))) throw new Error('请填写商机名称、业务板块与预计成交日');
+        const oppAmount = v.withOpportunity ? validateMarketMoney2(marketText(v, 'amount'), '预计金额') : '';
         try {
           return await runCommand({
             type: 'market.lead.convertToCrm',
             payload: {
               id: r.id,
-              customerId: marketText(v, 'customerId') || undefined,
-              opportunity: v.withOpportunity ? { title: marketText(v, 'title'), domain: marketText(v, 'domain') as 'garment' | 'fabric', amount: marketText(v, 'amount'), currency: marketText(v, 'currency'), expectedDate: marketText(v, 'expectedDate') } : null,
+              customerId: marketText(v, 'customerId').trim() || undefined,
+              opportunity: v.withOpportunity ? { title: marketText(v, 'title'), domain: marketText(v, 'domain') as 'garment' | 'fabric', amount: oppAmount, currency: marketText(v, 'currency'), expectedDate: marketText(v, 'expectedDate') } : null,
             },
           }, snap);
         } catch (err) {
@@ -218,8 +270,8 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       </div>}
       rows={rows}
       pageSize={20}
-      headerActions={can && parent ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId))}>{uiText('新建')}</Button> : undefined}
-      rowActions={can ? [{ label: '编辑', disabled: (r: MarketLead) => r.status === 'Converted' || leadWriteOutOfScope(r), disabledReason: (r: MarketLead) => r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : leadWriteOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : undefined, run: (r: MarketLead) => { setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, r)); } }] : []}
+      headerActions={can && parent ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, undefined, liveW))}>{uiText('新建')}</Button> : undefined}
+      rowActions={can ? [{ label: '编辑', disabled: (r: MarketLead) => r.status === 'Converted' || leadWriteOutOfScope(r), disabledReason: (r: MarketLead) => r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : leadWriteOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : undefined, run: (r: MarketLead) => { setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, r, liveW)); } }] : []}
       columns={[
         { key: 'name', header: '联系人', width: 'minmax(180px,1fr)', render: r => <ObjectCell name={r.name} meta={r.company} /> },
         { key: 'demand', header: '需求', width: 'minmax(150px,1fr)', render: r => <span>{r.demand}</span> },
@@ -372,19 +424,23 @@ export function MarketingPage() {
       marketField('productId', '主推产品', { type: 'select', optionsOf: () => productOptions(r?.productIds[0]) }),
       marketField('note', '活动说明', { type: 'textarea' }),
     ],
-    submit: v => runCommand({
-      type: 'market.campaign.save',
-      payload: {
-        id: r?.id,
-        input: {
-          name: marketText(v, 'name'), type: marketText(v, 'type'), seasonId: marketText(v, 'seasonId'), showId: marketText(v, 'showId'),
-          startDate: marketText(v, 'startDate'), endDate: marketText(v, 'endDate'), target: marketText(v, 'target'),
-          budget: marketText(v, 'budget'), actualCost: marketText(v, 'actualCost'), currency: marketText(v, 'currency'),
-          owner: marketText(v, 'owner'), productIds: [...new Set([...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])])],
-          note: marketText(v, 'note'), fileIds: r?.fileIds || [],
+    submit: v => {
+      const budget = validateMarketMoney2(marketText(v, 'budget'), '预算金额');
+      const actualCost = validateMarketMoney2(marketText(v, 'actualCost'), '实际费用');
+      return runCommand({
+        type: 'market.campaign.save',
+        payload: {
+          id: r?.id,
+          input: {
+            name: marketText(v, 'name'), type: marketText(v, 'type'), seasonId: marketText(v, 'seasonId'), showId: marketText(v, 'showId'),
+            startDate: marketText(v, 'startDate'), endDate: marketText(v, 'endDate'), target: marketText(v, 'target'),
+            budget, actualCost, currency: marketText(v, 'currency'),
+            owner: marketText(v, 'owner'), productIds: [...new Set([...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])])],
+            note: marketText(v, 'note'), fileIds: r?.fileIds || [],
+          },
         },
-      },
-    }, snap),
+      }, snap);
+    },
   }; };
   const lookbookInput = (r?: MarketLookbook): ModuleEditorSpec => {
     const snap = revLock.capture();

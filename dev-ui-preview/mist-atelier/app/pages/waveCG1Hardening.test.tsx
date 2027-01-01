@@ -271,7 +271,8 @@ describe('Wave CG1 前端隐私脱敏与权限竞态回归 (CG1-01..CG1-10)', ()
     expect(prodSrc).toContain("canReadRelations ? (r.customerCodes || []).map");
 
     const invSrc = fs.readFileSync(path.join(pagesDir, 'modules/InventoryPage.tsx'), 'utf8');
-    expect(invSrc).toContain('<ModuleWorkbench title="仓库目录" rows={f?.warehouses || []} searchText={row => [row.code, row.name, row.address');
+    expect(invSrc).toContain('<ModuleWorkbench title="仓库目录"');
+    expect(invSrc).toContain('searchText={row => [row.code, isSupplierHostedWarehouse(row) && !canReadSuppliers ? \'\' : row.name, isSupplierHostedWarehouse(row) && !canReadSuppliers ? \'\' : row.address');
 
     const devSrc = fs.readFileSync(path.join(pagesDir, 'DevListPage.tsx'), 'utf8');
     expect(devSrc).toContain("if(!canReadCustomers&&customer!=='all')setCustomer('all')");

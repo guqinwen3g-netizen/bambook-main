@@ -175,15 +175,21 @@ export function createAuthRouter(options: AuthRouterOptions) {
   async function loadCompanyMemberships(userId: string) {
     const prisma: any = options.prisma;
     if (typeof prisma?.companyMember?.findMany !== 'function') return [];
-    return prisma.companyMember.findMany({
+    const COMPANY_MEMBERSHIP_CAP = 200;
+    const rows = await prisma.companyMember.findMany({
       where: { userId, status: 'active' },
       include: { company: true },
-      orderBy: { createdAt: 'asc' },
-    }) as Promise<Array<{
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: COMPANY_MEMBERSHIP_CAP + 1,
+    }) as Array<{
       companyId: string;
       jobTitle: string | null;
       company: { id: string; name: string; slug: string; status: string };
-    }>>;
+    }>;
+    if (rows.length > COMPANY_MEMBERSHIP_CAP) {
+      throw new CompanyAccessError('AUTHORIZATION_UNAVAILABLE', '账号所属公司数量超出安全上限，请联系管理员核对。', 503);
+    }
+    return rows;
   }
 
   router.post('/login', asyncHandler(async (req: Request, res: Response) => {
@@ -344,7 +350,15 @@ export function createAuthRouter(options: AuthRouterOptions) {
 
     // 多租户：确定本次会话进入哪家公司。一个账号可属于多家公司，
     // 多家时先返回公司列表让用户选择；未归属任何公司时保持历史行为（companyId 为空）。
-    const companyMemberships = await loadCompanyMemberships(user.id);
+    let companyMemberships: Awaited<ReturnType<typeof loadCompanyMemberships>>;
+    try {
+      companyMemberships = await loadCompanyMemberships(user.id);
+    } catch (error) {
+      if (error instanceof CompanyAccessError) {
+        return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
+      }
+      throw error;
+    }
     const activeCompanies = companyMemberships.filter((m) => m.company.status === 'active');
     if (!activeCompanies.length && typeof options.prisma.companyMember?.count === 'function'
       && await options.prisma.companyMember.count({ where: { userId: user.id } }) > 0) {
@@ -745,6 +759,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
     try{
       const user=await options.prisma.userAccount.findUnique({where:{id:prior.userId},select:{status:true,deletedAt:true,metadata:true,platformRole:true}});
       if(!user||user.status!=='active'||user.deletedAt!=null||isTokenRevoked(user.metadata,tokenIssuedAtSec(prior as any),prior.credentialVersion)){clearSessionCookie(res);return res.status(401).json({ok:false,error:'SESSION_REVOKED',message:'登录已失效，请重新登录。'});}
+      if(typeof (options.prisma as any).authSessionRevocation?.findUnique==='function'){
+        try{
+          if(await isCurrentSessionRevoked(options.prisma as any,prior,token)){clearSessionCookie(res);return res.status(401).json({ok:false,error:'SESSION_REVOKED',message:'当前设备已退出，请重新登录。'});}
+        }catch{return res.status(503).json({ok:false,error:'SESSION_STATUS_UNAVAILABLE',message:'暂时无法核验当前设备登录状态，请稍后重试。'});}
+      }
       if(hostEntry==='company'&&user.platformRole)return res.status(403).json({ok:false,error:'PLATFORM_ENTRY_ONLY',message:'请从平台管理入口操作。'});
       if(hostEntry==='platform'&&!user.platformRole)return res.status(403).json({ok:false,error:'COMPANY_ENTRY_ONLY',message:'请从公司入口操作。'});
       rows=await loadCompanyMemberships(prior.userId);
@@ -781,6 +800,16 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+    }
+    if (typeof (options.prisma as any).authSessionRevocation?.findUnique === 'function') {
+      try {
+        if (await isCurrentSessionRevoked(options.prisma as any, prior, token)) {
+          clearSessionCookie(res);
+          return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '当前设备已退出，请重新登录。' });
+        }
+      } catch {
+        return res.status(503).json({ ok: false, error: 'SESSION_STATUS_UNAVAILABLE', message: '暂时无法核验当前设备登录状态，请稍后重试。' });
+      }
     }
     const hostEntry = publicEntryForHost(String(req.headers.host ?? ''));
     if (hostEntry === 'platform') {
@@ -935,60 +964,84 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: 'Agent 会话不能修改个人资料。' });
     }
 
+    const data: any = {};
+    const { avatarUrl, displayName } = req.body || {};
+    if (displayName !== undefined) {
+      const parsedName = parseDisplayName(displayName);
+      if (!parsedName.ok) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsedName.reason });
+      data.displayName = parsedName.value;
+    }
+    if (avatarUrl !== undefined) {
+      if (avatarUrl !== null && typeof avatarUrl !== 'string') {
+        return res.status(400).json({ ok: false, error: 'INVALID_AVATAR', message: '请选择有效的系统头像或图片。' });
+      }
+      if (typeof avatarUrl === 'string') {
+        if ((!AVATAR_DATA_URL_RE.test(avatarUrl) && !isAvatarIdentity(avatarUrl)) || avatarUrl.length > 700_000) {
+          return res.status(400).json({ ok: false, error: 'INVALID_AVATAR', message: '请选择系统头像或 512KB 以内的图片。' });
+        }
+      }
+      data.avatarUrl = avatarUrl;
+    }
+
     try {
-      const currentAccount = await options.prisma.userAccount.findUnique({
-        where: { id: payload.userId },
-        include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
-      });
-      if (!currentAccount || currentAccount.status !== 'active' || currentAccount.deletedAt != null) {
+      const requestedCompanyId = payload.companyId === '' ? null : payload.companyId;
+      const runMeUpdate = async (tx: any) => {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${payload.userId} FOR NO KEY UPDATE`;
+        }
+        const currentAccount = await tx.userAccount.findUnique({
+          where: { id: payload.userId },
+          include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
+        });
+        if (!currentAccount || currentAccount.status !== 'active' || currentAccount.deletedAt != null) {
+          return { kind: 'inactive' as const };
+        }
+        if (isTokenRevoked(currentAccount.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
+          return { kind: 'revoked' as const };
+        }
+        const revStore = typeof tx.authSessionRevocation?.findUnique === 'function'
+          ? tx
+          : (typeof (options.prisma as any).authSessionRevocation?.findUnique === 'function' ? options.prisma : null);
+        if (revStore && await isCurrentSessionRevoked(revStore, payload, token)) {
+          return { kind: 'revoked' as const };
+        }
+        if ((currentAccount.metadata as any)?.forceChangePassword === true) {
+          return { kind: 'force_change' as const, reason: (currentAccount.metadata as any)?.forceChangeReason };
+        }
+        if (payload.platformCompany) {
+          await platformCompanyUser(tx, currentAccount, payload.platformCompany, requestedCompanyId ?? null);
+        } else {
+          await validateCompanySession(tx, currentAccount, requestedCompanyId);
+        }
+        const user = await tx.userAccount.update({
+          where: { id: payload.userId },
+          data,
+          include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
+        });
+        const tokenPayload = await buildLoadedAuthTokenPayload(tx, user, requestedCompanyId, payload.platformCompany);
+        const shownUser = tokenPayload.platformCompany ? await platformCompanyUser(tx, user, tokenPayload.platformCompany, tokenPayload.platformCompany.companyId) : user;
+        return { kind: 'ok' as const, user, tokenPayload, shownUser };
+      };
+      const outcome = typeof (options.prisma as any).$transaction === 'function'
+        ? await options.prisma.$transaction(runMeUpdate)
+        : await runMeUpdate(options.prisma);
+      if (outcome.kind === 'inactive') {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
       }
-      if (isTokenRevoked(currentAccount.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
+      if (outcome.kind === 'revoked') {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
-      if ((currentAccount.metadata as any)?.forceChangePassword === true) {
+      if (outcome.kind === 'force_change') {
         return res.status(403).json({
           ok: false,
           error: 'PASSWORD_CHANGE_REQUIRED',
-          message: passwordChangeRequiredMessage((currentAccount.metadata as any)?.forceChangeReason),
+          message: passwordChangeRequiredMessage(outcome.reason),
         });
       }
-      const data: any = {};
-      const { avatarUrl, displayName } = req.body || {};
-      if (displayName !== undefined) {
-        const parsedName = parseDisplayName(displayName);
-        if (!parsedName.ok) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsedName.reason });
-        data.displayName = parsedName.value;
-      }
-      if (avatarUrl !== undefined) {
-        if (avatarUrl !== null && typeof avatarUrl !== 'string') {
-          return res.status(400).json({ ok: false, error: 'INVALID_AVATAR', message: '请选择有效的系统头像或图片。' });
-        }
-        if (typeof avatarUrl === 'string') {
-          if ((!AVATAR_DATA_URL_RE.test(avatarUrl) && !isAvatarIdentity(avatarUrl)) || avatarUrl.length > 700_000) {
-            return res.status(400).json({ ok: false, error: 'INVALID_AVATAR', message: '请选择系统头像或 512KB 以内的图片。' });
-          }
-        }
-        data.avatarUrl = avatarUrl;
-      }
-
-      // 先核验当前公司会话与平台代管边界，确认放行后再落库更新资料，杜绝被拒请求仍改写 displayName/avatarUrl。
-      const requestedCompanyId = payload.companyId === '' ? null : payload.companyId;
-      if (payload.platformCompany) {
-        await platformCompanyUser(options.prisma, currentAccount, payload.platformCompany, requestedCompanyId ?? null);
-      } else {
-        await validateCompanySession(options.prisma, currentAccount, requestedCompanyId);
-      }
-      const user = await options.prisma.userAccount.update({
-        where: { id: payload.userId },
-        data,
-        include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
-      });
-      const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, requestedCompanyId, payload.platformCompany);
+      const { user, tokenPayload, shownUser } = outcome;
       const { roles, permissions, departmentIds, roleIds: newRoleIds } = tokenPayload;
-      const shownUser = tokenPayload.platformCompany ? await platformCompanyUser(options.prisma, user, tokenPayload.platformCompany, tokenPayload.platformCompany.companyId) : user;
       await options.prisma.auditLog.create({
         data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: user.id, action: 'update_profile', targetType: 'UserAccount', targetId: user.id, companyId: tokenPayload.companyId ?? null, ip: req.ip },
       }).catch((err: unknown) => {
@@ -1048,6 +1101,16 @@ export function createAuthRouter(options: AuthRouterOptions) {
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+      }
+      if (typeof (options.prisma as any).authSessionRevocation?.findUnique === 'function') {
+        try {
+          if (await isCurrentSessionRevoked(options.prisma as any, prior, token)) {
+            clearSessionCookie(res);
+            return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '当前设备已退出，请重新登录。' });
+          }
+        } catch {
+          return res.status(503).json({ ok: false, error: 'SESSION_STATUS_UNAVAILABLE', message: '暂时无法核验当前设备登录状态，请稍后重试。' });
+        }
       }
       // Re-authentication boundary: never re-sign stale role/grant claims from
       // the old JWT, even if every current role permission has been revoked.

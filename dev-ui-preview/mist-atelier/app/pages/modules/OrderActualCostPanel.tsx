@@ -605,6 +605,30 @@ function RegisterExpense({ state, asOf, canWrite = true, canReadCustomers = true
       setError('费用金额须大于 0');
       return;
     }
+    let manualPayload: Array<{ orderId: string; amount: string }> | undefined;
+    if (v.basis === 'manual') {
+      const targetMinor = mistMoneyMinor(numericAmount);
+      let sumMinor = 0;
+      manualPayload = [];
+      for (const orderId of scopeOrders) {
+        const raw = String(manual[orderId] ?? '').trim();
+        if (!/^\d{1,12}(\.\d{1,2})?$/.test(raw)) {
+          setError('手工分摊各单金额须为最多两位小数的非负数');
+          return;
+        }
+        const m = mistMoneyMinor(Number(raw));
+        if (!(m >= 0)) {
+          setError('手工分摊各单金额不能为负数');
+          return;
+        }
+        sumMinor += m;
+        manualPayload.push({ orderId, amount: raw });
+      }
+      if (sumMinor !== targetMinor) {
+        setError('手工分摊各单金额合计须与费用总额一致');
+        return;
+      }
+    }
     const token = Symbol('registerExpense');
     const usedRevision = resolveSubmitRevision(revisionBox ? revisionBox.current : openedRevision);
     const wasDirty = dirty;
@@ -613,7 +637,7 @@ function RegisterExpense({ state, asOf, canWrite = true, canReadCustomers = true
     setSubmitting(true);
     setError('');
     try {
-      const cmd = { type: 'cost.expense.register', payload: { ...v, amount: trimmedAmount, ...(v.scope === 'shipment' ? { shipmentId: v.shipmentId } : { orderIds: validPicked }), ...(v.basis === 'manual' ? { manual: scopeOrders.map(orderId => ({ orderId, amount: manual[orderId] ?? '' })) } : {}) } } as MistCommand;
+      const cmd = { type: 'cost.expense.register', payload: { ...v, amount: trimmedAmount, ...(v.scope === 'shipment' ? { shipmentId: v.shipmentId } : { orderIds: validPicked }), ...(manualPayload ? { manual: manualPayload } : {}) } } as MistCommand;
       const receipt = usedRevision === undefined ? await run(cmd) : await run(cmd, { expectedRevision: usedRevision });
       if (live.current) {
         regUnsaved.release();

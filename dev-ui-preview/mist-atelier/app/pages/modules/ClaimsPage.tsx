@@ -340,7 +340,7 @@ export function ClaimsPage() {
       openDialog({ title: '生成履行单据', submitLabel: '确认提交', fields: [], initialValues: {}, submit: () => runWithRevision({ type: 'platform.claim.execute', payload: { id: d.id } }, openRevision) });
       return;
     }
-    openEditor({ title: '生成退货单', fields: [platformField('warehouseId', '收货仓库', 'select', { options: warehouses.map(row => ({ value: row.id, label: row.code + ' · ' + row.name, preserveLabel: true })) })], initialValues: { warehouseId: '' }, submit: v => runWithRevision({ type: 'platform.claim.execute', payload: { id: d.id, warehouseId: platformStr(v, 'warehouseId') } }, openRevision) });
+    openEditor({ title: '生成退货单', fields: [platformField('warehouseId', '收货仓库', 'select', { options: warehouses.map(row => ({ value: row.id, label: row.code + ' · ' + ((row.supplierId || row.custodian === 'supplier') && !canReadSuppliers ? uiText('已隐藏') : row.name), preserveLabel: true })) })], initialValues: { warehouseId: '' }, submit: v => runWithRevision({ type: 'platform.claim.execute', payload: { id: d.id, warehouseId: platformStr(v, 'warehouseId') } }, openRevision) });
   };
   const openPayablesForClaim = (recovery: ClaimRecovery) => {
     if (!w.state) return;
@@ -437,7 +437,20 @@ export function ClaimsPage() {
           platformField('amount', '抵扣金额', 'number', { min: 0.01, max: maxCreditAmount, step: '0.01' }),
         ],
         initialValues: { invoiceId: '', amount: '' },
-        submit: v => runWithRevision({ type: 'platform.credit.apply', payload: { creditId: n.id, invoiceId: platformStr(v, 'invoiceId'), amount: platformNum(v, 'amount') } }, openRevision),
+        submit: v => {
+          const invoiceId = platformStr(v, 'invoiceId');
+          const rawAmount = String(v.amount ?? '').trim();
+          if (!/^\d{1,12}(\.\d{1,2})?$/.test(rawAmount)) throw new Error('抵扣金额须为大于 0 的有效数字（最多两位小数）');
+          const amountMinor = mistMoneyMinor(Number(rawAmount));
+          if (!(amountMinor > 0)) throw new Error('抵扣金额须大于 0');
+          const liveState = stateRef.current ?? w.state;
+          const liveCreditRem = liveState ? platformCreditRemaining(liveState, n.id) : maxCreditAmount;
+          if (amountMinor > mistMoneyMinor(liveCreditRem)) throw new Error('抵扣金额不能超过贷项未结清余额');
+          const targetInvoice = liveState?.invoices.find(i => i.id === invoiceId);
+          if (!targetInvoice || !isRecognizedMistInvoice(targetInvoice) || targetInvoice.open <= 0) throw new Error('请选择有效未收发票');
+          if (amountMinor > mistMoneyMinor(targetInvoice.open)) throw new Error('抵扣金额不能超过发票未收余额');
+          return runWithRevision({ type: 'platform.credit.apply', payload: { creditId: n.id, invoiceId, amount: amountMinor / 100 } }, openRevision);
+        },
       }); }}>{uiText("抵扣发票")}</Button>}
       {canClaimRefund && w.state && canUseCredit && <Button disabled={locked} data-ai-guide="claims.credit-refund" data-ai-guide-label={uiText("登记实际退款")} data-ai-sensitive="false" onClick={() => {
         const openRevision = captureRevBox();
@@ -465,12 +478,19 @@ export function ClaimsPage() {
             return { accountId: nextUsable.length === 1 ? nextUsable[0].id : '' };
           },
           submit: v => {
+            const rawAmount = String(v.amount ?? '').trim();
+            if (!/^\d{1,12}(\.\d{1,2})?$/.test(rawAmount)) throw new Error('退款金额须为大于 0 的有效数字（最多两位小数）');
+            const amountMinor = mistMoneyMinor(Number(rawAmount));
+            if (!(amountMinor > 0)) throw new Error('退款金额须大于 0');
+            const liveState = stateRef.current ?? w.state;
+            const liveCreditRem = liveState ? platformCreditRemaining(liveState, n.id) : maxCreditAmount;
+            if (amountMinor > mistMoneyMinor(liveCreditRem)) throw new Error('退款金额不能超过贷项未结清余额');
             const accountId = platformStr(v, 'accountId');
             return runWithRevision({
               type: 'platform.credit.refund',
               payload: {
                 creditId: n.id,
-                amount: platformNum(v, 'amount'),
+                amount: amountMinor / 100,
                 date: platformStr(v, 'date'),
                 reference: platformStr(v, 'reference'),
                 ...(accountId ? { accountId } : {}),
@@ -480,7 +500,7 @@ export function ClaimsPage() {
         });
       }}>{uiText("登记实际退款")}</Button>}</div></div></Card>;
     })}
-    {(w.platform?.claimGoods ?? []).filter(g => g.claimId === claim.id).map(g => { const receipt = w.state?.fulfillment.returnReceipts.find(row => row.id === g.returnReceiptId), disp = claim.dispositions.find(d => d.id === g.dispositionId), incompatible = !!g.source && !!disp && !allowedClaimReturnDispositions(disp.kind).includes(g.destination as 'Scrap' | 'Repair'), gUnit = uiUnit(g.unit); return <Card key={g.id}><CardHeader title={ui`退回履行 · ${g.quantity} ${gUnit}`.trim()} tools={platformStatus(g.state === 'Ready' && g.destination === 'Repair' ? 'RepairReady' : g.state)} /><div className="mist-card-body">{incompatible && <Banner tone="warn" title={uiText("历史履行记录")}>{uiText("该历史退回去向暂不支持自动完成库存结案，请人工核对处理。")}</Banner>}{g.source ? <><KeyValue items={[{ label: '来源商品', value: g.source.style + ' · ' + g.source.name }, { label: '计划 / 实收', value: `${g.quantity} / ${g.receivedQuantity ?? 0}${gUnit ? ` ${gUnit}` : ''}` }, ...(w.session.hasPermission('inventory:read') ? [{ label: '退货单', value: <Mono>{receipt?.code ?? uiText('退货单缺失')}</Mono> }, { label: '仓库', value: w.state?.fulfillment.warehouses.find(row => row.id === receipt?.warehouseId)?.name ?? '—' }] : [])]} /><div className="mist-row">{inventory && claimWritable && canInventoryView && receipt && <Button onClick={() => w.go('inventory', receipt.id, { section: 'claim:' + claim.id })}>{uiText("退货办理")}</Button>}</div>{w.state && g.destination === 'Repair' && !incompatible && <ClaimRepairWork goods={g} state={w.state} busy={locked} canInspect={domain => claimWritable && w.session.hasPermission('qc:inspect') && w.session.hasPermission(`qc:${domain}_chain:write`)} openEditor={openRepairEditor} command={runSubpanelCommand} />}</> : <Banner title={uiText("历史履行记录")}>{uiText("保留既有签收 / 报废事实；本轮不补造库存流水。")}</Banner>}{g.events.length > 0 && <RecordDisclosure title={uiText('履行记录')}>{g.events.map((event, index) => <p key={index}>{safeBusinessDate(event.at)} · {uiText(platformLabel[event.action as keyof typeof platformLabel] || event.action)} · {event.basis}<PlatformSourceFiles ids={event.fileIds} /></p>)}</RecordDisclosure>}</div></Card>; })}
+    {(w.platform?.claimGoods ?? []).filter(g => g.claimId === claim.id).map(g => { const receipt = w.state?.fulfillment.returnReceipts.find(row => row.id === g.returnReceiptId), returnWh = w.state?.fulfillment.warehouses.find(row => row.id === receipt?.warehouseId), returnWhLabel = returnWh ? ((returnWh.supplierId || returnWh.custodian === 'supplier') && !w.session.hasPermission('suppliers:read') ? uiText('已隐藏') : returnWh.name) : '—', disp = claim.dispositions.find(d => d.id === g.dispositionId), incompatible = !!g.source && !!disp && !allowedClaimReturnDispositions(disp.kind).includes(g.destination as 'Scrap' | 'Repair'), gUnit = uiUnit(g.unit); return <Card key={g.id}><CardHeader title={ui`退回履行 · ${g.quantity} ${gUnit}`.trim()} tools={platformStatus(g.state === 'Ready' && g.destination === 'Repair' ? 'RepairReady' : g.state)} /><div className="mist-card-body">{incompatible && <Banner tone="warn" title={uiText("历史履行记录")}>{uiText("该历史退回去向暂不支持自动完成库存结案，请人工核对处理。")}</Banner>}{g.source ? <><KeyValue items={[{ label: '来源商品', value: g.source.style + ' · ' + g.source.name }, { label: '计划 / 实收', value: `${g.quantity} / ${g.receivedQuantity ?? 0}${gUnit ? ` ${gUnit}` : ''}` }, ...(w.session.hasPermission('inventory:read') ? [{ label: '退货单', value: <Mono>{receipt?.code ?? uiText('退货单缺失')}</Mono> }, { label: '仓库', value: returnWhLabel }] : [])]} /><div className="mist-row">{inventory && claimWritable && canInventoryView && receipt && <Button onClick={() => w.go('inventory', receipt.id, { section: 'claim:' + claim.id })}>{uiText("退货办理")}</Button>}</div>{w.state && g.destination === 'Repair' && !incompatible && <ClaimRepairWork goods={g} state={w.state} busy={locked} canInspect={domain => claimWritable && w.session.hasPermission('qc:inspect') && w.session.hasPermission(`qc:${domain}_chain:write`)} openEditor={openRepairEditor} command={runSubpanelCommand} />}</> : <Banner title={uiText("历史履行记录")}>{uiText("保留既有签收 / 报废事实；本轮不补造库存流水。")}</Banner>}{g.events.length > 0 && <RecordDisclosure title={uiText('履行记录')}>{g.events.map((event, index) => <p key={index}>{safeBusinessDate(event.at)} · {uiText(platformLabel[event.action as keyof typeof platformLabel] || event.action)} · {event.basis}<PlatformSourceFiles ids={event.fileIds} /></p>)}</RecordDisclosure>}</div></Card>; })}
   </>;
   };
   // P2-7：来源发票只列所选订单的有效发票（每个订单一组选项，随订单显示）。

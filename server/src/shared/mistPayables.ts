@@ -35,7 +35,32 @@ import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from '
 import { MistCommandError, MAX_MONEY_MINOR_BIG, isRecord, mistMoneyMinor, purchaseLineAmountMinor, assertAccountUsable, assertFxSoldAccountNonNegative, safeSumMinor } from './mistWorkspacePure';
 import type { MistState, MistContext, MistPayment } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
-import { relationHoldReason } from './mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from './mistRelationHold';
+import { supplierUnavailableReason } from './mistSupplierStatus';
+
+function assertPrepaymentSupplierAvailable(root: MistState, supplierId: string, now: string, supplierName?: string): void {
+  const trimmedId = (supplierId || '').trim();
+  const trimmedName = (supplierName || '').trim().toLowerCase();
+  if (!trimmedId && !trimmedName) return;
+  const matchedSupplier = trimmedId
+    ? (root.market?.suppliers || []).find(item => item.id === trimmedId)
+    : (root.market?.suppliers || []).find(item => (item.name || '').trim().toLowerCase() === trimmedName);
+  const resolvedId = trimmedId || matchedSupplier?.id || '';
+  if (matchedSupplier) {
+    const unavailable = supplierUnavailableReason(matchedSupplier, platformBusinessDate(now));
+    if (unavailable) fail(unavailable, 'PRECONDITION');
+  }
+  if (resolvedId) {
+    const archived = supplierRelationArchivedReason(root, resolvedId);
+    if (archived) fail(archived, 'PRECONDITION');
+    const held = relationHoldReason(root, { supplierId: resolvedId });
+    if (held) fail(held, 'PRECONDITION');
+  } else if (trimmedName) {
+    const rel = (root.market?.relations || []).find(r => (r.supplierId || r.category === 'Supplier') && ((r.name || '').trim().toLowerCase() === trimmedName || (r.aliases || []).some(a => (a || '').trim().toLowerCase() === trimmedName)));
+    if (rel?.status === 'archived') fail('该供应商关系已归档，请先恢复后再操作', 'PRECONDITION');
+    if (rel?.hold) fail(`该供应商往来已冻结（${rel.hold.reason || '暂停新业务'}）`, 'PRECONDITION');
+  }
+}
 
 /** awaitingSettlement：发票先于结算到达，暂挂待关联已确认结算；暂挂期间不形成可付应付。 */
 export type SupplierBillLine = { purchaseId: string; purchaseCode: string; kind: 'material' | 'finished' | 'processing'; amount: number; settlementId?: string; settlementCode?: string; awaitingSettlement?: boolean; linkedAt?: string; linkedBy?: string };
@@ -1586,6 +1611,9 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const po = (root.fulfillment?.purchases || []).find(x => x.id === text(p.purchaseId, '来源合同')) || fail('来源合同不存在', 'NOT_FOUND');
       if (po.state !== 'approved') fail(`${po.code} 尚未批准，不能登记付款计划`, 'PRECONDITION');
       const stage: PaymentPlanStage = p.stage === undefined ? 'prepayment' : (['prepayment', 'progress', 'final'] as const).includes(p.stage) ? p.stage : fail('付款计划类型无效');
+      if (stage === 'prepayment') {
+        assertPrepaymentSupplierAvailable(root, po.supplierId, c.now, po.supplier);
+      }
       const amount = minor(p.amount, PLAN_STAGE_LABEL[stage] + '金额'), trigger = text(p.trigger, '付款触发条件', true, 500), basis = text(p.basis, '合同条款依据', true, 500);
       const due = p.due ? day(p.due, '计划付款日') : '';
       const planned = safeSumMinor(s.plans.filter(x => x.purchaseId === po.id && x.state === 'active').map(x => mistMoneyMinor(x.amount)), '合同付款计划合计');
@@ -1618,6 +1646,7 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
         const po = (root.fulfillment?.purchases || []).find(x => x.id === plan.purchaseId) || fail('来源合同不存在', 'NOT_FOUND');
         if (po.state !== 'approved') fail(`${po.code} 不在已批准状态，不能申请预付款`, 'PRECONDITION');
         if (confirmedSettlements(root, po.id).some(x => x.final)) fail(`${po.code} 已完成最终结算，不能再申请预付款`, 'PRECONDITION');
+        assertPrepaymentSupplierAvailable(root, plan.supplierId || po.supplierId, c.now, plan.supplier || po.supplier);
         const amount = minor(p.amount, '申请金额'), used = planRequestedMinor(root, plan.id);
         if (BigInt(used) + BigInt(amount) > BigInt(mistMoneyMinor(plan.amount))) fail(`${plan.code} 剩余可申请 ${money(mistMoneyMinor(plan.amount) - used, plan.currency)}，本次申请超出`);
         const snapshot = [

@@ -236,12 +236,6 @@ const locationSummary = (row: LedgerRow) => {
   return places.length === 0 ? '无在库位置' : places.length === 1 ? places[0] : '多个位置';
 };
 
-const SAMPLE_FABRIC_SORT_COLUMNS: readonly Pick<Column<LedgerRow>, 'key' | 'sortValue'>[] = [
-  { key: 'archive', sortValue: row => row.name },
-];
-const SAMPLE_PIECE_SORT_COLUMNS: readonly Pick<Column<LedgerRow>, 'key' | 'sortValue'>[] = [
-  { key: 'piece', sortValue: row => row.name },
-];
 const BUILTIN_SAMPLE_CATEGORIES = new Set(['面料', '成衣', '其他']);
 const SAMPLE_LOCATION_SENTINELS = new Set(['无在库位置', '多个位置', '位置未记录']);
 const BUILTIN_SAMPLE_FORMS = new Set([
@@ -497,21 +491,29 @@ export function SamplesPage() {
     return out;
   }, [state, allRows, factsBySampleId]);
   const statusOf = (row: LedgerRow) => rowStatusById.get(row.id) ?? DEFAULT_ROW_STATUS;
+  const hiddenCounterpartyNames = React.useMemo(
+    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers: canLinkCustomers, canReadSuppliers: canLinkSuppliers }) : []),
+    [state, canLinkCustomers, canLinkSuppliers],
+  );
+  const maskSampleText = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : raw || ''),
+    [hiddenCounterpartyNames],
+  );
   const searchTextByRowId = React.useMemo(() => {
     const out = new Map<string, string>();
     for (const row of shelfRows) {
       out.set(row.id, [
-        row.name,
+        maskSampleText(row.name),
         ...row.samples.flatMap(sample => [
-          sample.code, sample.form, sample.size, sample.color, sample.location, sample.note,
-          ...(state ? [sampleIndex.sourceObjectTitleOf(sample.source), sampleIndex.sourceLabelOf(sample.source), ...sampleIndex.manualTermsOf(sample)] : []),
+          sample.code, sample.form, sample.size, sample.color, sample.location, maskSampleText(sample.note),
+          ...(state ? [maskSampleText(sampleIndex.sourceObjectTitleOf(sample.source)), maskSampleText(sampleIndex.sourceLabelOf(sample.source)), ...sampleIndex.manualTermsOf(sample)] : []),
           ...fulfillmentPositions(sample).map(position => position.location),
         ]),
-        state ? sampleIndex.sourceLabelOf(row.primary.source) : '',
+        state ? maskSampleText(sampleIndex.sourceLabelOf(row.primary.source)) : '',
       ].join(' ').toLocaleLowerCase());
     }
     return out;
-  }, [shelfRows, state, sampleIndex]);
+  }, [shelfRows, state, sampleIndex, maskSampleText]);
   const statusCountMap = React.useMemo(() => {
     const out: Record<StatusFilter, number> = { all: shelfRows.length, available: 0, lent: 0, overdue: 0, empty: 0 };
     for (const row of shelfRows) {
@@ -532,9 +534,13 @@ export function SamplesPage() {
       && (!lowerQuery || (searchTextByRowId.get(row.id) ?? '').includes(lowerQuery)),
     );
   }, [shelfRows, form, origin, statusFilter, rowStatusById, query, searchTextByRowId]);
+  const sampleSortColumns = React.useMemo<readonly Pick<Column<LedgerRow>, 'key' | 'sortValue'>[]>(
+    () => [{ key: shelf === 'fabric' ? 'archive' : 'piece', sortValue: row => maskSampleText(row.name) }],
+    [shelf, maskSampleText],
+  );
   const sortedFiltered = React.useMemo(
-    () => sortTableRows(filtered, shelf === 'fabric' ? SAMPLE_FABRIC_SORT_COLUMNS : SAMPLE_PIECE_SORT_COLUMNS, sort),
-    [filtered, shelf, sort],
+    () => sortTableRows(filtered, sampleSortColumns, sort),
+    [filtered, sampleSortColumns, sort],
   );
   const samplePageFilterKey = JSON.stringify([scopeKey, shelf, query, form, origin, statusFilter]);
   const { page: currentPage, pages, start: pageStart, end: pageEnd, setPage } = useTablePagination(sortedFiltered.length, samplePageFilterKey, 10);
@@ -1061,17 +1067,17 @@ export function SamplesPage() {
     const orderCode = source.kind === 'orderLine' ? sampleIndex.orderById.get(source.orderId)?.code || source.orderId : '';
     return branchCode
       ? <div className="mist-col" style={{ gap: 2 }}><span className="mist-cell-sub">{orderCode}</span><span className="mist-cell-sub"><Mono>{branchCode}</Mono></span></div>
-      : <span className="mist-cell-sub">{sampleIndex.sourceLabelOf(source)}</span>;
+      : <span className="mist-cell-sub">{maskSampleText(sampleIndex.sourceLabelOf(source))}</span>;
   };
   const fabricColumns: Column<LedgerRow>[] = [
-    { key: 'archive', header: '面料档案', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={Layers} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono>{row.samples.length > 1 ? <> {ui`· ${row.samples.length}份样品`}</> : null}</>} />, sortValue: SAMPLE_FABRIC_SORT_COLUMNS[0].sortValue },
+    { key: 'archive', header: '面料档案', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={Layers} />} name={maskSampleText(row.name)} meta={<><Mono>{row.primary.code}</Mono>{row.samples.length > 1 ? <> {ui`· ${row.samples.length}份样品`}</> : null}</>} />, sortValue: row => maskSampleText(row.name) },
     { key: 'balance', header: '形态与余额', width: 'minmax(150px,1.2fr)', render: row => <div className="mist-col">{balanceLines(row)}</div> },
     { key: 'source', header: '来源', width: 'minmax(140px,1fr)', hideOnMobile: true, render: row => renderSourceCell(row.primary.source) },
     { key: 'location', header: '位置', width: '110px', hideOnMobile: true, render: row => <span>{formatSamplePositionLabel(locationSummary(row))}</span> },
     { key: 'status', header: '状态', width: '96px', render: row => { const status = statusOf(row); return <Pill tone={status.tone}>{uiText(status.label)}</Pill>; } },
   ];
   const pieceColumns: Column<LedgerRow>[] = [
-    { key: 'piece', header: shelf === 'garment' ? '实物' : '样品', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={shelf === 'garment' ? Shirt : Package} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono> · {formatSampleFormLabel(row.primary.form)}</>} />, sortValue: SAMPLE_PIECE_SORT_COLUMNS[0].sortValue },
+    { key: 'piece', header: shelf === 'garment' ? '实物' : '样品', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={shelf === 'garment' ? Shirt : Package} />} name={maskSampleText(row.name)} meta={<><Mono>{row.primary.code}</Mono> · {formatSampleFormLabel(row.primary.form)}</>} />, sortValue: row => maskSampleText(row.name) },
     { key: 'spec', header: '规格', width: '120px', hideOnMobile: true, render: row => { const spec = [row.primary.size, row.primary.color].filter(Boolean).join(' · '); return spec ? <span>{spec}</span> : uiText('未记录'); } },
     { key: 'source', header: '来源', width: 'minmax(140px,1fr)', hideOnMobile: true, render: row => renderSourceCell(row.primary.source) },
     { key: 'location', header: '位置', width: '110px', hideOnMobile: true, render: row => row.primary.available > 0 ? <span>{formatSamplePositionLabel(locationSummary(row))}</span> : '—' },
@@ -1092,23 +1098,19 @@ export function SamplesPage() {
         {hasOrderLineContext && contextOrder && contextOrderLine && session.canAccessView?.(AppView.Orders) !== false && <Button onClick={() => go('orders/detail', contextOrder.id, { section: contextOrder.type, orderLineId: contextOrderLine.id })}>{uiText("返回来源订单")}</Button>}
         {(hasShipmentContext || hasProductionContext || hasOrderLineContext) && <Button onClick={() => go('samples')}>{uiText("查看全部样品")}</Button>}
         {can && !hasShipmentContext && !hasProductionContext && !hasOrderLineContext && <Button icon={RefreshCw} loading={syncing} disabled={syncing || locked} data-ai-guide="samples.sync" data-ai-guide-label={uiText("同步已返样版本")} data-ai-sensitive="true" onClick={() => void synchronize()}>{uiText("同步已返样版本")}</Button>}
-        {!requestsTab && <Button icon={Download} disabled={!sortedFiltered.length} onClick={() => exportRecords('样品仓库', ['编号', '名称', '来源', '形态', '总量', '可用', '单位', '位置'], sortedFiltered.flatMap(row => row.samples).map(sample => [sample.code, sample.name, state ? sampleIndex.sourceLabelOf(sample.source) : '', sample.form, sample.quantity, sample.available, sample.unit, fulfillmentPositions(sample).map(position => `${position.location || '位置未记录'} ${position.available}${sample.unit}`).join('；')]))}>{uiText("导出")}</Button>}
+        {!requestsTab && <Button icon={Download} disabled={!sortedFiltered.length} onClick={() => exportRecords('样品仓库', ['编号', '名称', '来源', '形态', '总量', '可用', '单位', '位置'], sortedFiltered.flatMap(row => row.samples).map(sample => [sample.code, maskSampleText(sample.name), state ? maskSampleText(sampleIndex.sourceLabelOf(sample.source)) : '', sample.form, sample.quantity, sample.available, sample.unit, fulfillmentPositions(sample).map(position => `${position.location || '位置未记录'} ${position.available}${sample.unit}`).join('；')]))}>{uiText("导出")}</Button>}
         {canCreate && !invalidShipment && <Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="samples.create" data-ai-guide-label={uiText("新建样品")} onClick={() => openEditor('can', buildCreateSpec(workspace?.revision))}>{uiText("新建样品")}</Button>}
       </>} />
     {syncError && <FailureNotice title={"来源实物同步失败"} detail={syncError} />}
     {basisError && <FailureNotice title={"数量口径未确认"} detail={basisError} />}
     {error && error !== presentedError && <FailureNotice title={state ? "样品操作未完成" : "读取失败"} detail={error} />}
-    {overdueLoans.length > 0 && (() => {
-      const hiddenLoanNames = collectHiddenCounterpartyNames(state, { canReadCustomers: canLinkCustomers, canReadSuppliers: canLinkSuppliers });
-      const maskLoan = (raw?: string) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenLoanNames) : '');
-      return <div className="mist-section"><Banner tone="warn" title={ui`${overdueLoans.length} 笔借出已超过预计归还日`} actions={<Button onClick={() => {
+    {overdueLoans.length > 0 && <div className="mist-section"><Banner tone="warn" title={ui`${overdueLoans.length} 笔借出已超过预计归还日`} actions={<Button onClick={() => {
       const first = overdueLoans[0];
       const applyOverdue = () => { if (requestsTab) go('samples'); changeShelf(shelfOf(first.sample)); setStatusFilter('overdue'); };
       if (requestsTab) guardRequestChildLeave(applyOverdue);
       else applyOverdue();
     }}>{uiText("只看逾期")}</Button>}>
-      {overdueLoans.slice(0, 3).map(({ loan, sample }) => ui`${maskLoan(sample.name)} · ${maskLoan(loan.person)} · 应还 ${loan.expectedReturn}`).join(locale === 'en-US' ? '; ' : '；')}{uiText(overdueLoans.length > 3 ? ' …' : '')}</Banner></div>;
-    })()}
+      {overdueLoans.slice(0, 3).map(({ loan, sample }) => ui`${maskSampleText(sample.name)} · ${maskSampleText(loan.person)} · 应还 ${loan.expectedReturn}`).join(locale === 'en-US' ? '; ' : '；')}{uiText(overdueLoans.length > 3 ? ' …' : '')}</Banner></div>}
     <Tabs<SampleTab> value={requestsTab ? 'requests' : shelf} onChange={value => {
       if (value === 'requests') { if (!requestsTab) go('samples', undefined, { section: 'requests' }); return; }
       if (requestsTab) { guardRequestChildLeave(() => { changeShelf(value); go('samples'); }); return; }
@@ -1127,7 +1129,7 @@ export function SamplesPage() {
       <Dropdown label={uiText("形态")} value={form} onChange={setForm} options={[{ value: 'all', label: '全部形态' }, ...forms.map(value => ({ value, label: formatSampleFormLabel(value), preserveLabel: true }))]} />
       <Dropdown label={uiText("来源")} value={origin} onChange={setOrigin} options={[{ value: 'all', label: '全部来源' }, { value: 'version', label: '开发版本' }, { value: 'orderLine', label: '订单条目' }, { value: 'manual', label: '手工登记' }, {value:'developmentIncoming',label:'开发来样'}]} />
     </Toolbar>
-    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.name || '样品详情'} preserveDrawerTitle={!!selected} drawerSub={selected&&selected.samples.length>1?ui`${selected.samples.length}份样品`:selected?.primary.code} preserveDrawerSub={!!selected}
+    <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? maskSampleText(selected.name) : '样品详情'} preserveDrawerTitle={!!selected} drawerSub={selected&&selected.samples.length>1?ui`${selected.samples.length}份样品`:selected?.primary.code} preserveDrawerSub={!!selected}
       list={<Card data-samples-list=""><DataTable ariaLabel={uiText("样品台账")} loading={loading} rows={visible} rowKey={row => row.id} sort={sort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally selectedKey={selected?.id} density="comfy" onRowClick={pick}
         columns={shelf === 'fabric' ? fabricColumns : pieceColumns}
         empty={shelfRows.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的样品")} description={uiText("换个关键词或清除筛选。")} action={<TextLink onClick={() => { setQuery(''); setForm('all'); setOrigin('all'); setStatusFilter('all'); }}>{uiText("清除筛选")}</TextLink>} />
@@ -1186,7 +1188,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
     </div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill>{formatSampleCategoryLabel(primary.category)}</Pill><Pill tone={status.tone}>{uiText(status.label)}</Pill>{primary.role && <Pill tone="accent">{uiText(fulfillmentSampleRoleLabel(primary.role))}</Pill>}</div>
     <Facts items={[
-      { label: '来源', value: <SourceLink source={primary.source} sampleId={primary.id} /> },
+      { label: '来源', value: <SourceLink source={primary.source.kind === 'manual' ? { ...primary.source, description: maskCounterparty(primary.source.description) } : primary.source} sampleId={primary.id} /> },
       ...(prod ? [{ label: '生产单', value: (() => { const factorySuffix = prod.factory ? ` · ${canReadSuppliers && prod.factory !== '已隐藏' ? prod.factory : uiText('已隐藏')}` : ''; return canProduction ? <TextLink preserveLabel onClick={() => go('production-board', undefined, { productionId: prod.id, orderLineId: prod.lineId })}><Mono>{prod.code}</Mono>{factorySuffix}</TextLink> : <span><Mono>{prod.code}</Mono>{factorySuffix}</span>; })() }] : []),
       ...(po ? [{ label: '对应采购', value: canProcurement ? <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> : <Mono>{po.code}</Mono> }] : []),
       ...(primary.source.kind==='developmentIncoming'&&primary.incoming?[{label:'实际收样日',value:primary.incoming.receivedAt}]:[]),

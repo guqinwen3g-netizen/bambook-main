@@ -501,21 +501,22 @@ export function createAdminRouter(options: AdminRouterOptions) {
   // 纵深防御：未选公司的平台会话（platformOnly）或空白公司上下文即使绕过 tenantSurfaceGuard 独立挂载，也禁止访问任何后台接口。
   router.use((req: Request, res: Response, next) => {
     const actor = (req as any).actor;
+    if ((req as any).authSource === 'api-key' || actor?.actorKind === 'agent') {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '后台管理接口仅允许本人登录会话操作。' });
+    }
     if (actor?.platformOnly === true) {
       return res.status(403).json({ ok: false, error: 'COMPANY_SELECTION_REQUIRED', message: '请先选择公司再管理账号。' });
     }
-    if (actor?.actorKind === 'agent') {
-      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '后台管理接口仅允许本人登录会话操作。' });
-    }
+    const invalidCompanyType = actor?.companyId !== undefined && actor?.companyId !== null && typeof actor?.companyId !== 'string';
     const blankCompany = typeof actor?.companyId === 'string' && !actor.companyId.trim();
     const hasPlatformCompany = actor?.platformCompany !== undefined && actor?.platformCompany !== null;
     const enteredCompany = typeof actor?.platformCompany?.companyId === 'string' ? actor.platformCompany.companyId.trim() : '';
     const invalidEntered = hasPlatformCompany && !enteredCompany;
     const splitOrMismatch = hasPlatformCompany && (
       actor?.companyId === null
-      || (typeof actor?.companyId === 'string' && actor.companyId.trim() !== '' && actor.companyId.trim() !== enteredCompany)
+      || (typeof actor?.companyId === 'string' && actor.companyId.trim() !== enteredCompany)
     );
-    if (blankCompany || invalidEntered || splitOrMismatch) {
+    if (invalidCompanyType || blankCompany || invalidEntered || splitOrMismatch) {
       return res.status(403).json({ ok: false, error: 'COMPANY_SELECTION_REQUIRED', message: '公司上下文无效，请重新选择公司。' });
     }
     return next();
@@ -2519,38 +2520,61 @@ export function createAdminRouter(options: AdminRouterOptions) {
               }
             }
           }
+          const ADMIN_ROLE_MEMBER_REVOKE_CAP = 5000;
+          const ADMIN_BATCH_CHUNK = 200;
           if (
             typeof tx.userRole?.findMany === 'function'
             && typeof tx.userAccount?.update === 'function'
           ) {
-            const assigned = await tx.userRole.findMany({ where: { roleId: id }, select: { userId: true } });
+            const assigned = await tx.userRole.findMany({
+              where: { roleId: id },
+              select: { userId: true },
+              orderBy: { id: 'asc' },
+              take: ADMIN_ROLE_MEMBER_REVOKE_CAP + 1,
+            });
+            if (assigned.length > ADMIN_ROLE_MEMBER_REVOKE_CAP) {
+              throw new RoleWriteRejectedError('该岗位关联成员数量超出单次安全变更上限，请联系平台管理员分批处理。', 503, 'ROLE_MEMBER_CAP_EXCEEDED');
+            }
             const affectedIds = [...new Set(assigned.map(r => r.userId).filter(Boolean))].sort();
             if (affectedIds.length) {
-              if (typeof (tx as any).$queryRaw === 'function') {
-                await (tx as any).$queryRaw`
-                  SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${affectedIds}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
-                `;
-              }
-              if (typeof tx.userAccount?.findMany === 'function') {
-                const usersToRevoke = await tx.userAccount.findMany({
-                  where: { id: { in: affectedIds }, deletedAt: null },
-                  select: { id: true, metadata: true },
-                  orderBy: { id: 'asc' },
-                });
-                const byId = new Map(usersToRevoke.map(u => [u.id, u.metadata]));
-                for (const uid of affectedIds) {
-                  if (!byId.has(uid)) continue;
-                  await tx.userAccount.update({
-                    where: { id: uid },
-                    data: { metadata: revokeAllSessions(byId.get(uid)) as any },
+              for (let i = 0; i < affectedIds.length; i += ADMIN_BATCH_CHUNK) {
+                const chunk = affectedIds.slice(i, i + ADMIN_BATCH_CHUNK);
+                if (typeof (tx as any).$queryRaw === 'function') {
+                  await (tx as any).$queryRaw`
+                    SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+                  `;
+                }
+                if (typeof tx.userAccount?.findMany === 'function') {
+                  const usersToRevoke = await tx.userAccount.findMany({
+                    where: { id: { in: chunk }, deletedAt: null },
+                    select: { id: true, metadata: true },
+                    orderBy: { id: 'asc' },
+                    take: chunk.length,
                   });
-                  revokedUserIds.push(uid);
+                  const byId = new Map(usersToRevoke.map(u => [u.id, u.metadata]));
+                  for (const uid of chunk) {
+                    if (!byId.has(uid)) continue;
+                    await tx.userAccount.update({
+                      where: { id: uid },
+                      data: { metadata: revokeAllSessions(byId.get(uid)) as any },
+                    });
+                    revokedUserIds.push(uid);
+                  }
                 }
               }
             }
           }
         } else if (addScopes.length && typeof tx.userRole?.findMany === 'function') {
-          const assigned = await tx.userRole.findMany({ where: { roleId: id }, select: { userId: true } });
+          const ADMIN_ROLE_MEMBER_REVOKE_CAP = 5000;
+          const assigned = await tx.userRole.findMany({
+            where: { roleId: id },
+            select: { userId: true },
+            orderBy: { id: 'asc' },
+            take: ADMIN_ROLE_MEMBER_REVOKE_CAP + 1,
+          });
+          if (assigned.length > ADMIN_ROLE_MEMBER_REVOKE_CAP) {
+            throw new RoleWriteRejectedError('该岗位关联成员数量超出单次安全变更上限，请联系平台管理员分批处理。', 503, 'ROLE_MEMBER_CAP_EXCEEDED');
+          }
           for (const row of assigned) {
             if (row.userId) revokedUserIds.push(row.userId);
           }

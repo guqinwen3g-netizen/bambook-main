@@ -647,6 +647,7 @@ export function FinancePayables() {
     if (picked.some(id => needsLink(id) && !billDraft.links[id])) return setFailure('已有已确认结算或已付预付的合同，票据须关联已确认结算；结算还没确认时，可选“待关联结算”先登记。');
     if (billDraft.invoiceType === 'vat-special' && (!shownTax.trim() || Number.isNaN(cents(shownTax)) || cents(shownTax) < 0)) return setFailure('请填写专票有效税额');
     const tax = shownTax.trim() ? cents(shownTax) : 0; if (Number.isNaN(tax) || tax < 0) return setFailure('税额格式无效。');
+    if (tax >= billTotal) return setFailure('税额须小于价税合计。');
     billUnsaved.release();
     void execute({ type: 'payable.bill.register', payload: { invoiceType:billDraft.invoiceType,supplierId: billDraft.supplierId, invoiceNo: billDraft.invoiceNo, invoiceDate: billDraft.invoiceDate, currency: billCurrency, amount: billTotal / 100, taxAmount: tax / 100, taxRate: billDraft.taxRate, lines: picked.map(id => ({ purchaseId: id, amount: cents(billDraft.lines[id]) / 100, ...(billDraft.links[id] === HELD ? { awaitingSettlement: true } : billDraft.links[id] ? { settlementId: billDraft.links[id] } : {}) })), due: billDraft.due, dueBasis: billDraft.dueBasis, note: billDraft.note, fileIds: billDraft.fileIds || [] } }, r => { clearRevision('bill'); billUnsaved.release(); const held = picked.some(id => billDraft.links[id] === HELD); setBillDraft(null); setBillInitialSnapshot(null); setView('bills'); open(String(r.id)); toast(held ? '票据已登记，待关联结算' : '供应商票据已登记'); }, undefined, () => billUnsaved.restore(), 'bill');
   };

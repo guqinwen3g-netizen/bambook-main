@@ -6210,7 +6210,22 @@ export class MistRepository {
   private async memberDirectory(db: any, row: MistWorkspaceRow, actor: TokenPayload) {
     const ids = candidateIds(row), accounts = new Map<string, { name: string; active: boolean }>();
     if (localMode(actor)) for (const profile of MIST_LOCAL_PROFILES) accounts.set(profile.id, { name: profile.name, active: true });
-    else if (typeof db.userAccount?.findMany === 'function') for (const user of await db.userAccount.findMany({ where: { id: { in: ids } }, select: { id: true, displayName: true, status: true, deletedAt: true } })) accounts.set(user.id, { name: user.displayName || user.id, active: user.status === 'active' && !user.deletedAt });
+    else if (typeof db.userAccount?.findMany === 'function') {
+      const uniqueIds = [...new Set(ids)];
+      const MEMBER_DIR_CAP = 5000;
+      const BATCH_CHUNK = 200;
+      if (uniqueIds.length > MEMBER_DIR_CAP) fail('AUTHORIZATION_UNAVAILABLE', '公司成员目录数量超出安全上限，请联系管理员核对', 503);
+      for (let i = 0; i < uniqueIds.length; i += BATCH_CHUNK) {
+        const chunk = uniqueIds.slice(i, i + BATCH_CHUNK);
+        const rows = await db.userAccount.findMany({
+          where: { id: { in: chunk } },
+          select: { id: true, displayName: true, status: true, deletedAt: true },
+          orderBy: { id: 'asc' },
+          take: chunk.length,
+        });
+        for (const user of rows) accounts.set(user.id, { name: user.displayName || user.id, active: user.status === 'active' && !user.deletedAt });
+      }
+    }
     return buildMemberDirectory({ ownerId: row.ownerId, state: row.state, accounts });
   }
   private transact<T>(run: (db: any) => Promise<T>): Promise<T> { return this.prisma.$transaction(run, { isolationLevel: 'Serializable', maxWait: 5000, timeout: 30000 }); }
@@ -10716,8 +10731,9 @@ export class MistRepository {
       if (version!.snapshot.creditId !== credit!.id || version!.snapshot.sourceVersionId !== source!.id || version!.sourceFingerprint !== creditSourceFingerprint(source!) || version!.snapshotFingerprint !== creditDocumentFingerprint(version!.snapshot) || canonicalCreditDocument(version!.snapshot.sourceLines) !== canonicalCreditDocument(source!.lines)) fail('CREDIT_DOCUMENT_INVALID', '正式CN版本及冻结来源不一致', 422);
       const file = row.state.files.find(item => item.id === version!.fileId);
       if (!file || file.name !== version!.fileName || file.mimeType !== 'application/pdf' || file.size !== version!.bytes) fail('CREDIT_DOCUMENT_INVALID', '正式CN缺少匹配原件', 422);
-      if (!this.accessView(row, actor).state.files.some(item => item.id === file.id)) fail('CREDIT_DOCUMENT_NOT_FOUND', '该贷项没有可读取的已签发原件', 404);
-      return { file, version: version! };
+      const projectedFile = this.accessView(row, actor).state.files.find(item => item.id === file.id);
+      if (!projectedFile) fail('CREDIT_DOCUMENT_NOT_FOUND', '该贷项没有可读取的已签发原件', 404);
+      return { file, version: version!, projectedName: projectedFile.name };
     });
     const initial = await authorizeCreditDownload();
     const bytes = await this.issuedCreditBytes(workspaceId, initial.file, initial.version);
@@ -10725,6 +10741,6 @@ export class MistRepository {
     if (current.file.storageKey !== initial.file.storageKey || current.version.sha256 !== initial.version.sha256) {
       fail('CREDIT_DOCUMENT_INVALID', '正式CN缺少匹配原件', 422);
     }
-    return { name: current.version.fileName, bytes, sha256: current.version.sha256 };
+    return { name: current.projectedName, bytes, sha256: current.version.sha256 };
   }
 }

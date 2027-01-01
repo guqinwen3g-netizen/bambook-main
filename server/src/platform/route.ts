@@ -560,22 +560,29 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', id);
         if (typeof data.seatLimit === 'number' && data.seatLimit < await tx.companyMember.count({ where: { companyId: id, status: 'active', user: { status: 'active', deletedAt: null } } })) throw Object.assign(new Error('席位上限不能少于当前有效成员数。'), { code: 'SEAT_LIMIT_BELOW_USAGE', statusCode: 409 });
-        const company = await tx.company.update({ where: { id }, data });
         const members = data.status !== undefined
-          ? await tx.companyMember.findMany({ where: { companyId: id, status: 'active' }, select: { userId: true } })
+          ? await tx.companyMember.findMany({ where: { companyId: id, status: 'active' }, select: { userId: true }, orderBy: { id: 'asc' }, take: 5001 })
           : [];
+        if (members.length > 5000) {
+          return { ok: false as const, status: 503, error: 'COMPANY_MEMBER_CAP_EXCEEDED', copy: '公司在职成员数量超出批量变更安全上限，请联系管理员分批处理。' };
+        }
+        const company = await tx.company.update({ where: { id }, data });
         const affectedUserIds = [...new Set(members.map(m => m.userId))].sort();
         if (data.status !== undefined && affectedUserIds.length > 0 && typeof (tx as any).userAccount?.findMany === 'function' && typeof (tx as any).userAccount?.update === 'function') {
-          if (typeof (tx as any).$queryRaw === 'function') {
-            await (tx as any).$queryRaw`
-              SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${affectedUserIds}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
-            `;
-          }
-          const accounts = await tx.userAccount.findMany({ where: { id: { in: affectedUserIds }, deletedAt: null }, select: { id: true, metadata: true }, orderBy: { id: 'asc' } });
-          const byId = new Map(accounts.map(a => [a.id, a.metadata]));
-          for (const uid of affectedUserIds) {
-            if (!byId.has(uid)) continue;
-            await tx.userAccount.update({ where: { id: uid }, data: { metadata: revokeAllSessions(byId.get(uid)) as any } });
+          const BATCH_CHUNK = 200;
+          for (let i = 0; i < affectedUserIds.length; i += BATCH_CHUNK) {
+            const chunk = affectedUserIds.slice(i, i + BATCH_CHUNK);
+            if (typeof (tx as any).$queryRaw === 'function') {
+              await (tx as any).$queryRaw`
+                SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+              `;
+            }
+            const accounts = await tx.userAccount.findMany({ where: { id: { in: chunk }, deletedAt: null }, select: { id: true, metadata: true }, orderBy: { id: 'asc' }, take: chunk.length });
+            const byId = new Map(accounts.map(a => [a.id, a.metadata]));
+            for (const uid of chunk) {
+              if (!byId.has(uid)) continue;
+              await tx.userAccount.update({ where: { id: uid }, data: { metadata: revokeAllSessions(byId.get(uid)) as any } });
+            }
           }
         }
         await writeCompanyAudit(tx, admin.userId, 'platform.company.update', id, data);

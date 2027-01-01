@@ -13,7 +13,8 @@ import { useNav } from '../../nav';
 import { activeCustomers } from '../../runtime/activeCustomers';
 import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { CURRENCIES } from '../../runtime/tradeOptions';
-import { SAMPLE_COUNT_UNITS, SAMPLE_MEASURED_UNITS } from '../../../../../server/src/shared/mistDevelopmentDomain';
+import { SAMPLE_COUNT_UNITS, SAMPLE_MEASURED_UNITS, sampleUnitAllowsDecimal } from '../../../../../server/src/shared/mistDevelopmentDomain';
+import { mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 const SAMPLE_UNIT_VALUES = [...new Set([...SAMPLE_MEASURED_UNITS, ...SAMPLE_COUNT_UNITS.fabric, ...SAMPLE_COUNT_UNITS.garment])];
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { emptyOption, field, number, text, today, useEditor } from './fulfillmentKit';
@@ -339,17 +340,24 @@ export function SampleRequests() {
           if (orderChanged && !isSampleOrderOpen(order)) return '关联订单已取消、作废或正在取消审批中';
         }
       }
+      const rawQty = String(v.quantity ?? '').trim();
+      if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty) || !(Number(rawQty) > 0)) return '数量须为正数且最多四位小数';
+      const qtyNum = Number(rawQty);
+      const unitVal = text(v, 'unit');
+      if (unitVal && !sampleUnitAllowsDecimal(unitVal) && !Number.isInteger(qtyNum)) return '按件计量的索样数量须为正整数';
+      const rawFee = String(v.feeAmount ?? '').trim();
+      if (rawFee !== '' && !/^\d{1,12}(\.\d{1,2})?$/.test(rawFee)) return '样品费须为非负有效数字（最多两位小数）';
       return '';
     };
     return { title: r ? `修改索样 ${r.code}` : '新建索样申请', submitLabel: r ? '保存' : '提交',
     sections: [{ id: 'sample', label: '样品', fields: ['customerId', 'orderId', 'description', 'quantity', 'unit', 'neededBy'] }, { id: 'ship', label: '寄送与收费', fields: ['recipient', 'address', 'feeAmount', 'feeCurrency', 'note'] }],
     fields: [{ ...field('customerId', '客户', 'select', true, [emptyOption, ...customerOptions]), optionsOf: () => [emptyOption, ...buildCustomerOptions()] },
       { ...field('orderId', '关联订单', 'select', false, orderOptionsFor(r?.customerId || presetCustomerId)), optionsOf: v => orderOptionsFor(text(v, 'customerId')) },
-      field('description', '样品要求', 'textarea'), { ...field('quantity', '数量', 'number'), min: 0.0001 }, field('unit', '单位', 'select', true, sampleUnits),
+      field('description', '样品要求', 'textarea'), { ...field('quantity', '数量', 'number'), min: 0.0001, step: 'any' }, field('unit', '单位', 'select', true, sampleUnits),
       maskContact ? { ...field('recipient', '收件人', 'text', false), readonly: true } : field('recipient', '收件人'),
       maskContact ? { ...field('address', '寄送地址', 'textarea', false), readonly: true } : field('address', '寄送地址', 'textarea'),
       field('neededBy', '需要日期', 'date'),
-      { ...field('feeAmount', '样品费', 'number', false), min: 0 }, field('feeCurrency', '样品费币种', 'select', false, CURRENCIES.map(c => ({ value: c.value, label: c.label }))), field('note', '备注', 'textarea', false)],
+      { ...field('feeAmount', '样品费', 'number', false), min: 0, step: '0.01' }, field('feeCurrency', '样品费币种', 'select', false, CURRENCIES.map(c => ({ value: c.value, label: c.label }))), field('note', '备注', 'textarea', false)],
     initialValues: r ? { customerId: r.customerId, orderId: r.orderId || '', description: r.description, quantity: r.quantity, unit: r.unit, recipient: maskContact ? (r.recipient ? uiText('已隐藏') : '') : r.recipient, address: maskContact ? (r.address ? uiText('已隐藏') : '') : r.address, neededBy: r.neededBy, feeAmount: r.fee?.amount ?? '', feeCurrency: r.fee?.currency || 'USD', note: r.note }
       : { customerId: presetCustomerId, orderId: '', description: '', quantity: 1, unit: '份', recipient: '', address: '', neededBy: today(), feeAmount: '', feeCurrency: 'USD', note: '' },
     derive: (key, value, values) => {
@@ -367,7 +375,11 @@ export function SampleRequests() {
       const cid = text(v, 'customerId'), oid = text(v, 'orderId');
       if (allowedCustomerIds && cid && !allowedCustomerIds.has(cid)) throw new Error('所选客户不在当前可维护范围内');
       if (oid && (!r || r.orderId !== oid) && state && !isOrderWritableInScope(state.orders.find(o => o.id === oid), state, access, meId)) throw new Error('所选订单不在当前可维护范围内');
-      const err = saveIssue(v); if (err) throw new Error(err); const fee = Number(v.feeAmount) > 0; const saved = await runLocked({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: cid, ...(oid ? { orderId: oid } : {}), description: text(v, 'description'), quantity: number(v, 'quantity'), unit: text(v, 'unit'), recipient: maskContact ? r!.recipient : text(v, 'recipient'), address: maskContact ? r!.address : text(v, 'address'), neededBy: text(v, 'neededBy'), note: text(v, 'note'), ...(fee ? { feeAmount: number(v, 'feeAmount'), feeCurrency: text(v, 'feeCurrency') } : {}) } });
+      const err = saveIssue(v); if (err) throw new Error(err);
+      const rawFee = String(v.feeAmount ?? '').trim();
+      const feeMinor = rawFee ? mistMoneyMinor(Number(rawFee)) : 0;
+      const fee = feeMinor > 0;
+      const saved = await runLocked({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: cid, ...(oid ? { orderId: oid } : {}), description: text(v, 'description'), quantity: Number(String(v.quantity ?? '').trim()), unit: text(v, 'unit'), recipient: maskContact ? r!.recipient : text(v, 'recipient'), address: maskContact ? r!.address : text(v, 'address'), neededBy: text(v, 'neededBy'), note: text(v, 'note'), ...(fee ? { feeAmount: feeMinor / 100, feeCurrency: text(v, 'feeCurrency') } : {}) } });
       const id = String(saved.result.id || ''); if (runLocked.isCurrent() && id) go('samples', id, { section: 'requests' }); } };
   };
   const fulfillSpec = (r: MistSampleRequest, s: MistState): ModuleEditorSpec => {
@@ -379,18 +391,30 @@ export function SampleRequests() {
     const options = samples.map(x => { const unit = uiUnit(x.unit); const avail = unit ? ui`可用 ${x.available} ${unit}` : ui`可用 ${x.available}`; return { value: x.id, label: `${x.code} · ${maskReqText(x.name)}${x.color ? ' · ' + x.color : ''} · ${avail}${fulfillmentPositions(x).length > 1 ? ` · ${uiText('多个位置')}` : ''}`, preserveLabel: true }; });
     // Position indices are form-local, so a real empty location remains selectable.
     const selectedPosition = (v: ModuleValues) => { const id = text(v, 'sampleId'), value = String(v[positionKey(id)] ?? ''); return /^\d+$/.test(value) ? positions.get(id)?.[Number(value)] : undefined; };
+    const fulfillIssue = (v: ModuleValues) => {
+      if (blocker) return blocker;
+      const pos = selectedPosition(v);
+      if (!pos) return '请选择本次实际出库位置';
+      const rawQty = String(v.quantity ?? '').trim();
+      if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty) || !(Number(rawQty) > 0)) return '本次数量须为正数且最多四位小数';
+      const qtyNum = Number(rawQty);
+      if (!sampleUnitAllowsDecimal(r.unit) && !Number.isInteger(qtyNum)) return '按件计量的寄出数量须为正整数';
+      if (Math.round(qtyNum * 10000) > Math.round(pos.available * 10000)) return '所选位置的可用数量不足';
+      return '';
+    };
     return { title: `据单寄出 ${r.code}`, submitLabel: '登记寄出',
-      fields: [field('sampleId', '寄出样品', 'select', true, [emptyOption, ...options]), ...samples.map(sample => { const u = uiUnit(sample.unit); return { ...field(positionKey(sample.id), '本次出库位置', 'select', true, [{ value: '', label: '请选择位置' }, ...positions.get(sample.id)!.map((position, index) => ({ value: String(index), label: `${position.location || uiText('位置未记录')} · ${u ? ui`可用 ${position.available} ${u}` : ui`可用 ${position.available}`}`, preserveLabel: true }))]), when: { key: 'sampleId', values: [sample.id] } }; }), { ...field('quantity', uiUnit(r.unit) ? ui`本次数量（${uiUnit(r.unit)}）` : uiText('本次数量'), 'number'), min: 0.0001 }, field('carrier', '快递公司', 'text', false), field('trackingNo', '运单号', 'text', false), field('complete', '本次寄完', 'checkbox', false)],
+      fields: [field('sampleId', '寄出样品', 'select', true, [emptyOption, ...options]), ...samples.map(sample => { const u = uiUnit(sample.unit); return { ...field(positionKey(sample.id), '本次出库位置', 'select', true, [{ value: '', label: '请选择位置' }, ...positions.get(sample.id)!.map((position, index) => ({ value: String(index), label: `${position.location || uiText('位置未记录')} · ${u ? ui`可用 ${position.available} ${u}` : ui`可用 ${position.available}`}`, preserveLabel: true }))]), when: { key: 'sampleId', values: [sample.id] } }; }), { ...field('quantity', uiUnit(r.unit) ? ui`本次数量（${uiUnit(r.unit)}）` : uiText('本次数量'), 'number'), min: 0.0001, step: 'any' }, field('carrier', '快递公司', 'text', false), field('trackingNo', '运单号', 'text', false), field('complete', '本次寄完', 'checkbox', false)],
       initialValues: { sampleId: '', quantity: left || r.quantity, carrier: '', trackingNo: '', complete: true },
       derive: (key, value) => key === 'sampleId' ? Object.fromEntries(samples.map(sample => [positionKey(sample.id), sample.id === value && positions.get(sample.id)!.length === 1 ? '0' : ''])) : {},
-      issue: v => blocker ? blocker : !selectedPosition(v) ? '请选择本次实际出库位置' : Number(v.quantity) > selectedPosition(v)!.available ? '所选位置的可用数量不足' : '',
+      issue: fulfillIssue,
       submit: async v => {
         if (!sessionRef.current.hasPermission('products:write') || !sessionRef.current.hasPermission('sample:room:write')) throw new Error('当前账号没有样品间寄出权限');
         if (!isSampleRequestWritable(r)) throw new Error('当前索样不在可操作范围内');
         const chosenSample = s.fulfillment.samples.find(x => x.id === text(v, 'sampleId'));
         if (!isPhysicalSampleWritable(chosenSample, s)) throw new Error('所选实物样品不在当前可维护范围内');
-        if (blocker) throw new Error(blocker);
-        await runLocked({ type: 'sample.request.fulfill', payload: { id: r.id, sampleId: text(v, 'sampleId'), sourceLocation: selectedPosition(v)!.location, quantity: number(v, 'quantity'), carrier: text(v, 'carrier'), trackingNo: text(v, 'trackingNo'), complete: v.complete === true } });
+        const issueMsg = fulfillIssue(v);
+        if (issueMsg) throw new Error(issueMsg);
+        await runLocked({ type: 'sample.request.fulfill', payload: { id: r.id, sampleId: text(v, 'sampleId'), sourceLocation: selectedPosition(v)!.location, quantity: Number(String(v.quantity ?? '').trim()), carrier: text(v, 'carrier'), trackingNo: text(v, 'trackingNo'), complete: v.complete === true } });
         if (runLocked.isCurrent()) go('samples', r.id, { section: 'requests' });
       } };
   };

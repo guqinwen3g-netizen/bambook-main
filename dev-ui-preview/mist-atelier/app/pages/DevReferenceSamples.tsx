@@ -4,7 +4,8 @@ import {Banner,Button,Card,CardHeader,Checkbox,DataTable,Dialog,Drawer,EmptyStat
 import type {MistDev,MistState} from '../../../../server/src/shared/mistWorkspace';
 import {developmentReferenceLoanRemaining,type DevelopmentReferenceAccess,type DevelopmentReferenceCommand} from '../../../../server/src/shared/mistDevelopmentSampleReferences';
 import {fulfillmentPositions,type IncomingDelivery} from '../../../../server/src/shared/mistFulfillment';
-import {relationHoldReason} from '../../../../server/src/shared/mistRelationHold';
+import {relationHoldReason,supplierRelationArchivedReason} from '../../../../server/src/shared/mistRelationHold';
+import {sampleUnitAllowsDecimal} from '../../../../server/src/shared/mistDevelopmentDomain';
 import {productionSupplierUnavailableReason} from '../../../../server/src/shared/mistSupplierStatus';
 import {stableJson} from '../../../../server/src/shared/stableJson';
 import {useMistWorkspace} from '../runtime/workspace';
@@ -81,7 +82,7 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
  };
  const closeDialog=()=>{if(dirtyRef.current)unsavedReleaseRef.current();setInitialSnapshot(null);setMode(null);setFailure('');};
  const requestClose=()=>{if(busy||inFlightEpochRef.current===scopeEpochRef.current)return;unsaved.guard(closeDialog);};
- const source=basis?.state||state,sourceDev=source.devs.find(d=>d.id===dev.id)||dev,sourceRefs=sourceDev.sampleReferences||[],available=source.fulfillment.samples.filter(s=>basis?.access.writableSampleIds.includes(s.id)),day=today(),tasks=source.versions.filter(v=>{if(!(v.devId===dev.id&&v.task&&!v.minor&&!v.taskEnd&&!v.archivedAt&&(!v.qcDecision||v.qcDecision.kind==='rework')))return false;const supplier=source.market.suppliers.find(s=>s.id===v.factoryId);return Boolean(supplier&&!productionSupplierUnavailableReason(supplier,day)&&!relationHoldReason(source,{supplierId:supplier.id}));});
+ const source=basis?.state||state,sourceDev=source.devs.find(d=>d.id===dev.id)||dev,sourceRefs=sourceDev.sampleReferences||[],available=source.fulfillment.samples.filter(s=>basis?.access.writableSampleIds.includes(s.id)),day=today(),tasks=source.versions.filter(v=>{if(!(v.devId===dev.id&&v.task&&!v.minor&&!v.taskEnd&&!v.archivedAt&&(!v.qcDecision||v.qcDecision.kind==='rework')))return false;const supplier=source.market.suppliers.find(s=>s.id===v.factoryId);return Boolean(supplier&&!productionSupplierUnavailableReason(supplier,day)&&!relationHoldReason(source,{supplierId:supplier.id})&&!supplierRelationArchivedReason(source,supplier.id));});
  const command:DevelopmentReferenceCommand|null=mode==='add'?{type:'development.reference.add',payload:{devId:dev.id,sampleId:form.sampleId,purpose:form.purpose,fileIds:form.fileIds}}:mode==='remove'?{type:'development.reference.remove',payload:{devId:dev.id,referenceId:form.sampleId,reason:form.reason}}:mode==='dispatch'?{type:'development.reference.dispatch',payload:{devId:dev.id,taskVersionId:form.taskId,items:form.items.map(i=>({referenceId:i.id,quantity:Number(i.quantity),sourceLocation:i.location})),sentAt:form.date,...(form.expected?{expectedReturn:form.expected}:{}),delivery:form.delivery,postage:{amount:Number(form.amount),currency:form.currency,zeroReason:form.zeroReason},note:form.note}}:mode==='return'?{type:'development.reference.return',payload:{devId:dev.id,dispatchId:form.dispatchId,items:form.items.filter(i=>i.quantity.trim()).map(i=>({loanId:i.id,quantity:Number(i.quantity),location:i.location})),receivedAt:form.date,delivery:form.delivery,note:form.note}}:null;
  const changed=!!(command&&basis&&developmentReferenceSourceFingerprint(command,basis.state,basis.access)!==developmentReferenceSourceFingerprint(command,state,access)),ownPending=!!command&&w.pending?.kind==='command'&&w.pending.command?.type===command.type&&(w.pending.command.payload as {devId?:string})?.devId===dev.id;
  const finish=async(recover=false)=>{
@@ -89,9 +90,51 @@ function ReadableReferenceSamplesCard({state,dev,access,disabled=false,onEditing
    if(mode==='add'&&(!form.sampleId||!form.purpose.trim())){setFailure(!form.sampleId?'请选择已有实物':'请填写参考用途');return;}
    if(mode==='remove'&&!form.reason.trim()){setFailure('请填写撤回理由');return;}
    if(mode==='dispatch'&&(!form.taskId||form.items.some(i=>!i.id||!i.quantity.trim()||i.location==='__choose__'))){setFailure(!form.taskId?'请选择准确工厂任务':'请选择实物、位置并填写本次数量');return;}
+   if(mode==='dispatch'&&!tasks.some(t=>t.id===form.taskId)){setFailure('所选工厂任务关联供应商已暂停、停用、归档或冻结，请重新选择');return;}
    if(mode==='return'&&!form.items.some(i=>i.quantity.trim())){setFailure('请填写本次归还数量');return;}
-   if((mode==='dispatch'||mode==='return')&&form.items.some(i=>i.quantity.trim()&&(!Number.isFinite(Number(i.quantity))||Number(i.quantity)<=0))){setFailure('请填写正数数量');return;}
-   if(mode==='dispatch'&&!form.amount.trim()){setFailure('请填写我方邮费');return;}const r=developmentReferenceProposalDetails(command,state,access);if(!r||r.reason){setFailure(r?.reason||'资料无法完整核对');return;}}
+   if(mode==='dispatch'||mode==='return'){
+    const sampleQtyTicks=new Map<string,number>();
+    const posQtyTicks=new Map<string,number>();
+    for(const itemRow of form.items){
+     const rawQty=itemRow.quantity.trim();
+     if(!rawQty)continue;
+     if(!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty)){setFailure('数量须为正数且最多四位小数');return;}
+     const parsedQty=Number(rawQty);
+     if(!Number.isFinite(parsedQty)||parsedQty<=0){setFailure('请填写正数数量');return;}
+     if(mode==='dispatch'){
+      const refRec=sourceRefs.find(x=>x.id===itemRow.id);
+      const sampleRec=refRec&&source.fulfillment.samples.find(x=>x.id===refRec.sampleId);
+      const unit=sampleRec?.unit||'';
+      if(unit&&!sampleUnitAllowsDecimal(unit)&&!Number.isInteger(parsedQty)){setFailure('按件计量的样品数量须为正整数');return;}
+      const ticks=Math.round(parsedQty*10000);
+      if(sampleRec){
+       const nextSampleTicks=(sampleQtyTicks.get(sampleRec.id)??0)+ticks;
+       sampleQtyTicks.set(sampleRec.id,nextSampleTicks);
+       if(nextSampleTicks>Math.round(sampleRec.available*10000)){setFailure('本次寄送数量不能超过实物当前可用数量');return;}
+       if(itemRow.location!=='__choose__'){
+        const pos=fulfillmentPositions(sampleRec).find(p=>p.location===itemRow.location);
+        const posKey=`${sampleRec.id}\0${itemRow.location}`;
+        const nextPosTicks=(posQtyTicks.get(posKey)??0)+ticks;
+        posQtyTicks.set(posKey,nextPosTicks);
+        if(pos&&nextPosTicks>Math.round(pos.available*10000)){setFailure('本次寄送数量不能超过所选位置当前可用数量');return;}
+       }
+      }
+     }else{
+      const loan=source.fulfillment.sampleMovements.find(m=>m.id===itemRow.id);
+      const refRec=sourceRefs.find(x=>x.id===loan?.referenceTransfer?.referenceId);
+      const sampleRec=refRec&&source.fulfillment.samples.find(x=>x.id===refRec.sampleId);
+      const unit=refRec?.snapshots.find(x=>x.id===loan?.referenceTransfer?.snapshotId)?.facts.unit||sampleRec?.unit||'';
+      if(unit&&!sampleUnitAllowsDecimal(unit)&&!Number.isInteger(parsedQty)){setFailure('按件计量的样品数量须为正整数');return;}
+      if(loan&&Math.round(parsedQty*10000)>Math.round(developmentReferenceLoanRemaining(source,loan)*10000)){setFailure('本次归还数量不能超过当前未归还数量');return;}
+     }
+    }
+   }
+   if(mode==='dispatch'){
+    const rawAmount=form.amount.trim();
+    if(!rawAmount){setFailure('请填写我方邮费');return;}
+    if(!/^\d{1,12}(\.\d{1,2})?$/.test(rawAmount)){setFailure('我方邮费须为非负有效数字（最多两位小数）');return;}
+   }
+   const r=developmentReferenceProposalDetails(command,state,access);if(!r||r.reason){setFailure(r?.reason||'资料无法完整核对');return;}}
   const bound=key,boundEpoch=scopeEpochRef.current,boundScope=scope;inFlightEpochRef.current=boundEpoch;setBusy(true);try{const result=recover?await w.recover():await w.run(command,{expectedRevision:basis.revision});if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){if(!result){setFailure('原操作结果尚待核对');return;}if(result.result.referenceId)setSelected(String(result.result.referenceId));if(dirtyRef.current)unsavedReleaseRef.current();setInitialSnapshot(null);setMode(null);}}
   catch(e){if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent()){if(isRevisionConflictError(e)){const refreshed=readLiveRevision();if(refreshed!==undefined)setBasis(cur=>cur?{...cur,revision:refreshed}:cur);}const message=e instanceof Error?e.message:String(e);setFailure(message);w.dismissError?.(message);}}finally{if(inFlightEpochRef.current===boundEpoch)inFlightEpochRef.current=null;if(keyRef.current===bound&&scopeEpochRef.current===boundEpoch&&boundScope.isCurrent())setBusy(false);}
  };

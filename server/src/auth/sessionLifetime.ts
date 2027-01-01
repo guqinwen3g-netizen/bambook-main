@@ -33,7 +33,8 @@ export function withVerifiedSession(authority:TokenPayload,verified:TokenPayload
   const {sessionId:_sid,authTime:_time,remember:_remember,credentialVersion:_version,credentialIssuedAt:_issued,exp:_exp,...current}=authority as TokenPayload&{exp?:number};
   const issued=typeof verified.iat==='number'?verified.iat:verified.credentialIssuedAt;
   const exp=typeof verified.exp==='number'&&Number.isFinite(verified.exp)?verified.exp:undefined;
-  return{...current,...sessionOf(verified,token),...(typeof issued==='number'?{credentialIssuedAt:issued}:{}),...(typeof verified.credentialVersion==='string'?{credentialVersion:verified.credentialVersion}:{}),...(exp!==undefined?{exp}:{})};
+  const isAgent=(verified as {actorKind?:unknown}).actorKind==='agent'||(authority as {actorKind?:unknown}).actorKind==='agent';
+  return{...current,...sessionOf(verified,token),...(typeof issued==='number'?{credentialIssuedAt:issued}:{}),...(typeof verified.credentialVersion==='string'?{credentialVersion:verified.credentialVersion}:{}),...(exp!==undefined?{exp}:{}),...(isAgent?{actorKind:'agent' as const}:{})} as TokenPayload;
 }
 /** 本会话还能再签发多久；≤0 表示已超过 90 天上限，须重新登录。 */
 export function sessionLifetime(claims: SessionClaims, now = Math.floor(Date.now() / 1000)): number {

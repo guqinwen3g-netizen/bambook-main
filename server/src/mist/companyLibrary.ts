@@ -26,14 +26,24 @@ export function singleLibrary(): never { fail('COMPANY_SINGLE_LIBRARY', '一家�
 
 export type CompanyRosterEntry = { userId: string; name: string; joinedAt: string };
 /** 当前公司在职成员名册（公司成员 active 且账号 active、未删除）。缺少公司成员表的隔离适配器失败关闭为空名册。 */
+const COMPANY_ROSTER_CAP = 2000;
+const COMPANY_TEAMS_CAP = 2000;
+const COMPANY_DEPTS_CAP = 2000;
+const COMPANY_TEAM_MEMBERS_CAP = 500;
+const COMPANY_SCOPE_USERS_CAP = 2000;
+const COMPANY_SCOPE_CHUNK = 200;
+
 export async function companyRoster(db: any, companyId: string): Promise<CompanyRosterEntry[]> {
   if (typeof db.companyMember?.findMany !== 'function') return [];
   const rows: any[] = await db.companyMember.findMany({
     where: { companyId, status: 'active', user: { status: 'active', deletedAt: null } },
     select: { userId: true, joinedAt: true, createdAt: true, user: { select: { displayName: true } } },
-    orderBy: { createdAt: 'asc' },
-    take: 2000,
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    take: COMPANY_ROSTER_CAP + 1,
   });
+  if (rows.length > COMPANY_ROSTER_CAP) {
+    fail('AUTHORIZATION_UNAVAILABLE', '公司在职成员名册数量超出安全上限，请联系管理员核对', 503);
+  }
   return rows.map(row => ({ userId: row.userId, name: row.user?.displayName || row.userId, joinedAt: new Date(row.joinedAt ?? row.createdAt ?? 0).toISOString() }));
 }
 /**
@@ -60,7 +70,10 @@ export function applyRoster(state: MistState, roster: CompanyRosterEntry[]) {
 /** 本公司在用的人事小组（小组经部门归属公司）；非公司库（本机演示）没有人事小组。 */
 export async function companyTeams(db: any, companyId: string | null | undefined): Promise<Array<{ id: string; name: string; departmentId?: string | null }>> {
   if (!companyId || typeof db.team?.findMany !== 'function') return [];
-  const rows: any[] = await db.team.findMany({ where: { deletedAt: null, status: 'active', department: { companyId } }, select: { id: true, name: true, departmentId: true }, orderBy: { createdAt: 'asc' }, take: 2000 });
+  const rows: any[] = await db.team.findMany({ where: { deletedAt: null, status: 'active', department: { companyId } }, select: { id: true, name: true, departmentId: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: COMPANY_TEAMS_CAP + 1 });
+  if (rows.length > COMPANY_TEAMS_CAP) {
+    fail('AUTHORIZATION_UNAVAILABLE', '公司人事小组数量超出安全上限，请联系管理员核对', 503);
+  }
   return rows.map(row => ({ id: row.id, name: row.name, ...(row.departmentId !== undefined ? { departmentId: row.departmentId } : {}) }));
 }
 
@@ -110,8 +123,12 @@ export async function managedDepartmentIds(db: any, companyId: string, actor: To
   const rows: Array<{ id: string; parentId: string | null; headId?: string | null }> = await db.department.findMany({
     where: { companyId, status: 'active' },
     select: { id: true, parentId: true, headId: true },
-    take: 2000,
+    orderBy: { id: 'asc' },
+    take: COMPANY_DEPTS_CAP + 1,
   });
+  if (rows.length > COMPANY_DEPTS_CAP) {
+    fail('AUTHORIZATION_UNAVAILABLE', '公司部门数量超出安全上限，请联系管理员核对', 503);
+  }
   for (const d of rows) {
     if (d.headId && d.headId === actor.userId) allowed.add(d.id);
   }
@@ -149,7 +166,10 @@ export async function scopedCompanyTeams(
 /** Own active groups only; used for view metadata even by company-wide roles. */
 export async function companyTeamIds(db: any, companyId: string, userId: string): Promise<string[]> {
   if (typeof db.teamMember?.findMany !== 'function') return [];
-  const rows = await db.teamMember.findMany({ where: { userId, leftAt: null, team: { deletedAt: null, status: 'active', department: { companyId } } }, select: { teamId: true }, take: 500 });
+  const rows = await db.teamMember.findMany({ where: { userId, leftAt: null, team: { deletedAt: null, status: 'active', department: { companyId } } }, select: { teamId: true }, orderBy: [{ teamId: 'asc' }, { id: 'asc' }], take: COMPANY_TEAM_MEMBERS_CAP + 1 });
+  if (rows.length > COMPANY_TEAM_MEMBERS_CAP) {
+    fail('AUTHORIZATION_UNAVAILABLE', '成员所属小组数量超出安全上限，请联系管理员核对', 503);
+  }
   return rows.map((row: {teamId: string}) => row.teamId);
 }
 
@@ -187,21 +207,34 @@ export async function companyDataScope(db: any, row: { companyId?: string | null
   const companyId = row.companyId, userIds = new Set([actor.userId]), teamIds: string[] = [];
   teamIds.push(...await companyTeamIds(db, companyId, actor.userId));
   if (typeof db.department?.findMany === 'function') {
-    const departments: Array<{ id: string; parentId: string | null; headId: string | null }> = await db.department.findMany({ where: { companyId, status: 'active' }, select: { id: true, parentId: true, headId: true }, take: 2000 });
+    const departments: Array<{ id: string; parentId: string | null; headId: string | null }> = await db.department.findMany({ where: { companyId, status: 'active' }, select: { id: true, parentId: true, headId: true }, orderBy: { id: 'asc' }, take: COMPANY_DEPTS_CAP + 1 });
+    if (departments.length > COMPANY_DEPTS_CAP) {
+      fail('AUTHORIZATION_UNAVAILABLE', '公司部门数量超出安全上限，请联系管理员核对', 503);
+    }
     const led = new Set(departments.filter(d => d.headId === actor.userId).map(d => d.id));
     for (let grew = true; grew;) { grew = false; for (const d of departments) if (d.parentId && led.has(d.parentId) && !led.has(d.id)) { led.add(d.id); grew = true; } }
     if (led.size && typeof db.userAccount?.findMany === 'function') {
       const roster = new Set(Array.isArray(row.state.memberIds) ? row.state.memberIds : []);
       const ledIds = [...led];
-      // 公司租户下任职部门以本公司 UserRole.departmentId 为唯一真源；
-      // 仅当账号在本公司尚无任何 UserRole 记录时才保守回退 primaryDeptId（且仍须限定该部门归属本公司）。
-      const where: Prisma.UserAccountWhereInput = {
-        OR: [
-          { primaryDeptId: { in: ledIds }, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
-          { roles: { some: { departmentId: { in: ledIds }, role: { companyId } } } },
-        ],
-      };
-      for (const user of await db.userAccount.findMany({ where, select: { id: true }, take: 2000 })) if (roster.has(user.id)) userIds.add(user.id);
+      let fetchedUsers = 0;
+      for (let i = 0; i < ledIds.length; i += COMPANY_SCOPE_CHUNK) {
+        const chunk = ledIds.slice(i, i + COMPANY_SCOPE_CHUNK);
+        const remaining = COMPANY_SCOPE_USERS_CAP - fetchedUsers;
+        // 公司租户下任职部门以本公司 UserRole.departmentId 为唯一真源；
+        // 仅当账号在本公司尚无任何 UserRole 记录时才保守回退 primaryDeptId（且仍须限定该部门归属本公司）。
+        const where: Prisma.UserAccountWhereInput = {
+          OR: [
+            { primaryDeptId: { in: chunk }, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
+            { roles: { some: { departmentId: { in: chunk }, role: { companyId } } } },
+          ],
+        };
+        const users = await db.userAccount.findMany({ where, select: { id: true }, orderBy: { id: 'asc' }, take: remaining + 1 });
+        fetchedUsers += users.length;
+        if (fetchedUsers > COMPANY_SCOPE_USERS_CAP) {
+          fail('AUTHORIZATION_UNAVAILABLE', '所辖部门成员数量超出安全上限，请联系管理员核对', 503);
+        }
+        for (const user of users) if (roster.has(user.id)) userIds.add(user.id);
+      }
     }
   }
   // 业务线主管（R7，P4）：持主管权限且设置了管理业务线者，本线全部业务可见；

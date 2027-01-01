@@ -1760,6 +1760,292 @@ const RECEIPT_TAX_BASE_DROP_KEYS = new Set([
   'taxLimited',
 ]);
 
+type RiskProjectionContext = {
+  hideRiskSuppliers: boolean;
+  hideRiskCustomers: boolean;
+  hideRiskProfit: boolean;
+  activeCustomerNames: Set<string>;
+  activeSupplierNames: Set<string>;
+  pureSupplierRelationIds: Set<string>;
+  pureCustomerRelationIds: Set<string>;
+  maskRiskText: (
+    riskId: string,
+    text: string,
+    extraSupplierNames?: readonly string[],
+    extraCustomerNames?: readonly string[],
+  ) => string;
+};
+
+export function buildRiskProjectionContext(state: MistState, actor: TokenPayload): RiskProjectionContext | null {
+  const hideRiskSuppliers = !hasScope(actor, 'suppliers:read');
+  const hideRiskCustomers = !hasScope(actor, 'relations:read');
+  const hideRiskProcPrice = !canReadProcurementPrice(actor);
+  const hideRiskQuoteCost = !canReadQuotationCost(actor);
+  const hideRiskProfit = !hasScope(actor, 'sensitive:profit' as PermissionScope);
+  const hideRiskTaxBase = !hasScope(actor, 'sensitive:tax_base' as PermissionScope);
+  const hideRiskFabricCost = !canReadFabricCost(actor);
+  if (!hideRiskSuppliers && !hideRiskCustomers && !hideRiskProcPrice && !hideRiskQuoteCost && !hideRiskProfit && !hideRiskTaxBase && !hideRiskFabricCost) {
+    return null;
+  }
+  const activeCustomerNames = !hideRiskCustomers
+    ? new Set(
+        [
+          ...(state.customers || []).map(c => c?.name),
+          ...(state.market?.relations || [])
+            .filter(rel => Boolean(rel.customerId))
+            .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? rel.supplierRelationSource.customerAliases : (rel.aliases || []))]),
+        ]
+          .map(v => (typeof v === 'string' ? v.trim().toLowerCase() : ''))
+          .filter(Boolean),
+      )
+    : new Set<string>();
+  const activeSupplierNames = !hideRiskSuppliers
+    ? new Set(
+        [
+          ...(state.market?.suppliers || []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
+          ...(state.market?.relations || [])
+            .filter(rel => Boolean(rel.supplierId) || rel.category === 'Supplier')
+            .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
+        ]
+          .map(v => (typeof v === 'string' ? v.trim().toLowerCase() : ''))
+          .filter(Boolean),
+      )
+    : new Set<string>();
+  const pureSupplierRelationIds = collectPureSupplierRelationIds(state);
+  const pureCustomerRelationIds = collectPureCustomerRelationIds(state);
+  const pureSupplierNames = hideRiskSuppliers
+    ? [
+        ...new Set(
+          [
+            ...(state.market?.suppliers || []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
+            ...(state.market?.relations || [])
+              .filter(rel => !rel.customerId && (rel.supplierId || rel.category === 'Supplier'))
+              .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
+            ...(state.market?.relations || [])
+              .filter(rel => Boolean(rel.customerId && rel.supplierRelationSource))
+              .flatMap(rel => [rel.supplierRelationSource!.supplierName, ...(rel.supplierRelationSource!.relation?.aliases || [])]),
+            ...(state.fulfillment?.warehouses || [])
+              .filter(w => Boolean(w && (w.custodian === 'supplier' || w.supplierId)))
+              .flatMap(w => [w.name, typeof w.address === 'string' && w.address.trim().length >= 6 ? w.address : '']),
+            ...(state.fulfillment?.purchases || []).flatMap(p => [
+              p?.supplier,
+              p?.transferredTo?.supplier,
+              p?.transferredFrom?.supplier,
+              p?.stageTerms?.deliverToSupplier,
+              ...(p?.revisionHistory || []).map(rev => rev?.snapshot?.supplier),
+            ]),
+            ...(state.fulfillment?.receipts || []).flatMap(rc => [rc?.materialDelivery?.supplier, (rc?.materialDelivery as any)?.supplierName]),
+            ...(state.fulfillment?.stockMovements || []).flatMap(mv => [mv?.materialDelivery?.supplier, (mv?.materialDelivery as any)?.supplierName]),
+            ...(state.productions || []).map(p => p?.factory),
+            ...(state.fulfillment?.qcTasks || []).flatMap(t => [t?.factory, ...(t?.dispositions || []).map((d: any) => d?.factory)]),
+            ...(state.rfqs || []).flatMap(r => [...(r?.quotes || []).flatMap((q: any) => [q?.supplier, q?.supplierName]), (r?.award as any)?.supplier]),
+            ...(state.fabrics || []).flatMap(fs => [(fs as any)?.supplier, ...((fs as any)?.candidates || []).map((c: any) => c?.supplier)]),
+          ]
+            .map(v => (typeof v === 'string' ? v.trim() : ''))
+            .filter(v => Boolean(v) && !activeCustomerNames.has(v.toLowerCase())),
+        ),
+      ].sort((a, b) => b.length - a.length)
+    : [];
+  const pureCustomerNames = hideRiskCustomers
+    ? [
+        ...new Set(
+          [
+            ...(state.customers || []).map(c => c?.name),
+            ...(state.market?.relations || [])
+              .filter(rel => !rel.supplierId && (rel.customerId || rel.category === 'Customer'))
+              .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
+            ...(state.market?.relations || [])
+              .filter(rel => Boolean(rel.customerId && rel.supplierId))
+              .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? rel.supplierRelationSource.customerAliases : (rel.aliases || []))]),
+            ...(state.orders || []).map(o => o?.customer),
+            ...(state.invoices || []).map(i => i?.customer),
+          ]
+            .map(v => (typeof v === 'string' ? v.trim() : ''))
+            .filter(v => Boolean(v) && !activeSupplierNames.has(v.toLowerCase())),
+        ),
+      ].sort((a, b) => b.length - a.length)
+    : [];
+  const maskRiskText = (
+    riskId: string,
+    text: string,
+    extraSupplierNames: readonly string[] = [],
+    extraCustomerNames: readonly string[] = [],
+  ): string => {
+    if (typeof text !== 'string' || !text) return text;
+    let out = maskReviewTextForActor(state, riskId, 'risk', riskId || undefined, text, actor);
+    if (hideRiskSuppliers && (extraSupplierNames.length > 0 || pureSupplierNames.length > 0)) {
+      const merged = extraSupplierNames.length > 0
+        ? [...new Set([...extraSupplierNames, ...pureSupplierNames])].sort((a, b) => b.length - a.length)
+        : pureSupplierNames;
+      out = replaceKnownSupplierNames(out, merged);
+    }
+    if (hideRiskCustomers && (extraCustomerNames.length > 0 || pureCustomerNames.length > 0)) {
+      const merged = extraCustomerNames.length > 0
+        ? [...new Set([...extraCustomerNames, ...pureCustomerNames])].sort((a, b) => b.length - a.length)
+        : pureCustomerNames;
+      out = replaceKnownPartyNames(out, merged);
+    }
+    return out;
+  };
+  return {
+    hideRiskSuppliers,
+    hideRiskCustomers,
+    hideRiskProfit,
+    activeCustomerNames,
+    activeSupplierNames,
+    pureSupplierRelationIds,
+    pureCustomerRelationIds,
+    maskRiskText,
+  };
+}
+
+export function projectRiskRowWithContext<T extends Record<string, any>>(
+  state: MistState,
+  r: T,
+  ctx: RiskProjectionContext,
+): T {
+  const {
+    hideRiskSuppliers,
+    hideRiskCustomers,
+    hideRiskProfit,
+    activeCustomerNames,
+    activeSupplierNames,
+    pureSupplierRelationIds,
+    pureCustomerRelationIds,
+    maskRiskText,
+  } = ctx;
+  const rawRel = r.source?.kind === 'relation'
+    ? (state.market?.relations || []).find(rel => rel.id === r.source!.id)
+    : undefined;
+  const isPureSupplierRelation = Boolean(rawRel && !rawRel.customerId && (rawRel.supplierId || rawRel.category === 'Supplier'));
+  const isPureCustomerRelation = Boolean(rawRel && !rawRel.supplierId && (rawRel.customerId || rawRel.category === 'Customer'));
+  const isSupplierSource = Boolean(r.source?.kind === 'supplier' || isPureSupplierRelation);
+  const isCustomerSource = Boolean(r.source?.kind === 'customer' || isPureCustomerRelation);
+  const snapshotSupplierNames = hideRiskSuppliers
+    ? [
+        ...new Set(
+          [
+            ...(r.source?.kind === 'supplier' && typeof r.source.label === 'string' ? [r.source.label] : []),
+            ...(isPureSupplierRelation && typeof r.source?.label === 'string' ? [r.source.label] : []),
+            ...(rawRel?.customerId && rawRel.supplierRelationSource
+              ? [rawRel.supplierRelationSource.supplierName, ...(rawRel.supplierRelationSource.relation?.aliases || [])]
+              : []),
+            ...(Array.isArray(r.escalations) ? r.escalations : []).flatMap((esc: any) =>
+              (Array.isArray(esc?.snapshot) ? esc.snapshot : [])
+                .filter((d: any) => (d?.label === '供应商' || d?.label === '工厂' || (isSupplierSource && d?.label === '来源')) && typeof d?.value === 'string')
+                .map((d: any) => d.value),
+            ),
+          ]
+            .map(v => (typeof v === 'string' ? v.trim() : ''))
+            .filter(v => Boolean(v) && !activeCustomerNames.has(v.toLowerCase())),
+        ),
+      ].sort((a, b) => b.length - a.length)
+    : [];
+  const snapshotCustomerNames = hideRiskCustomers
+    ? [
+        ...new Set(
+          [
+            ...(r.source?.kind === 'customer' && typeof r.source.label === 'string' ? [r.source.label] : []),
+            ...(isPureCustomerRelation && typeof r.source?.label === 'string' ? [r.source.label] : []),
+            ...(Array.isArray(r.escalations) ? r.escalations : []).flatMap((esc: any) =>
+              (Array.isArray(esc?.snapshot) ? esc.snapshot : [])
+                .filter((d: any) => (d?.label === '客户' || d?.label === '客户名称' || (isCustomerSource && d?.label === '来源')) && typeof d?.value === 'string')
+                .map((d: any) => d.value),
+            ),
+          ]
+            .map(v => (typeof v === 'string' ? v.trim() : ''))
+            .filter(v => Boolean(v) && !activeSupplierNames.has(v.toLowerCase())),
+        ),
+      ].sort((a, b) => b.length - a.length)
+    : [];
+  const redact = (val: string) => maskRiskText(typeof r.id === 'string' ? r.id : '', val, snapshotSupplierNames, snapshotCustomerNames);
+  const projectDetailRows = (rows: any[]) =>
+    rows
+      .filter(d => !hideRiskProfit || !isSensitiveMarginApprovalDetail(d))
+      .map(d => {
+        if (!d || typeof d !== 'object') return d;
+        if (hideRiskSuppliers && (d.label === '供应商' || d.label === '工厂' || (isSupplierSource && d.label === '来源'))) {
+          return { ...d, value: PROCUREMENT_PRICE_MASKED_TEXT };
+        }
+        if (hideRiskCustomers && (d.label === '客户' || d.label === '客户名称' || (isCustomerSource && d.label === '来源'))) {
+          return { ...d, value: PROCUREMENT_PRICE_MASKED_TEXT };
+        }
+        return typeof d.value === 'string' ? { ...d, value: redact(d.value) } : d;
+      });
+  const hideSource = (hideRiskSuppliers && isSupplierSource) || (hideRiskCustomers && isCustomerSource);
+  const nextSource = r.source && typeof r.source === 'object'
+    ? (hideSource
+        ? { ...r.source, id: '', label: PROCUREMENT_PRICE_MASKED_TEXT }
+        : { ...r.source, ...(typeof r.source.label === 'string' ? { label: redact(r.source.label) } : {}) })
+    : undefined;
+  const shouldClearSignalKey =
+    (hideRiskSuppliers && Boolean(
+      isSupplierSource
+      || (typeof r.signalKey === 'string' && (
+        SUPPLIER_RISK_SIGNAL_RE.test(r.signalKey)
+        || pureSupplierRelationIds.has(r.signalKey.split(':')[1] || '')
+      )),
+    ))
+    || (hideRiskCustomers && Boolean(
+      isCustomerSource
+      || (typeof r.signalKey === 'string' && (
+        CUSTOMER_RISK_SIGNAL_RE.test(r.signalKey)
+        || pureCustomerRelationIds.has(r.signalKey.split(':')[1] || '')
+      )),
+    ));
+  const nextEscalations = Array.isArray(r.escalations) && r.escalations.length > 0
+    ? r.escalations.map((esc: any) => !esc || typeof esc !== 'object' ? esc : ({
+        ...esc,
+        ...(typeof esc.reason === 'string' ? { reason: redact(esc.reason) } : {}),
+        ...(typeof esc.decisionNote === 'string' ? { decisionNote: redact(esc.decisionNote) } : {}),
+        ...(Array.isArray(esc.snapshot) ? { snapshot: projectDetailRows(esc.snapshot) } : {}),
+      }))
+    : r.escalations;
+  const projectSubReview = (obj: any) => {
+    if (!obj || typeof obj !== 'object') return obj;
+    return {
+      ...obj,
+      ...(typeof obj.title === 'string' ? { title: redact(obj.title) } : {}),
+      ...(typeof obj.reason === 'string' ? { reason: redact(obj.reason) } : {}),
+      ...(typeof obj.note === 'string' ? { note: redact(obj.note) } : {}),
+      ...(typeof obj.decisionNote === 'string' ? { decisionNote: redact(obj.decisionNote) } : {}),
+      ...(obj.decision && typeof obj.decision === 'object' && typeof obj.decision.note === 'string'
+        ? { decision: { ...obj.decision, note: redact(obj.decision.note) } }
+        : {}),
+      ...(Array.isArray(obj.details) ? { details: projectDetailRows(obj.details) } : {}),
+      ...(Array.isArray(obj.snapshot) ? { snapshot: projectDetailRows(obj.snapshot) } : {}),
+    };
+  };
+  return {
+    ...r,
+    ...(typeof r.title === 'string' ? { title: redact(r.title) } : {}),
+    ...(typeof r.basis === 'string' ? { basis: redact(r.basis) } : {}),
+    ...(typeof r.resolution === 'string' ? { resolution: redact(r.resolution) } : {}),
+    ...(typeof r.plan === 'string' ? { plan: redact(r.plan) } : {}),
+    ...(nextSource ? { source: nextSource } : {}),
+    ...(shouldClearSignalKey ? { signalKey: '' } : {}),
+    ...(r.release && typeof r.release === 'object'
+      ? { release: { ...r.release, ...(typeof r.release.note === 'string' ? { note: redact(r.release.note) } : {}) } }
+      : {}),
+    ...(r.decision && typeof r.decision === 'object' && typeof r.decision.note === 'string'
+      ? { decision: { ...r.decision, note: redact(r.decision.note) } }
+      : {}),
+    ...(r.approval && typeof r.approval === 'object' ? { approval: projectSubReview(r.approval) } : {}),
+    ...(r.review && typeof r.review === 'object' ? { review: projectSubReview(r.review) } : {}),
+    ...(nextEscalations ? { escalations: nextEscalations } : {}),
+  };
+}
+
+export function projectRiskRowForActor<T extends Record<string, any>>(
+  state: MistState,
+  row: T,
+  actor: TokenPayload,
+): T {
+  const ctx = buildRiskProjectionContext(state, actor);
+  if (!ctx) return row;
+  return projectRiskRowWithContext(state, row, ctx);
+}
+
 export function projectReviewEscalation<T extends { reason: string }>(
   rawState: MistState,
   task: MistReviewTask,
@@ -3707,8 +3993,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             p?.transferredFrom?.supplier,
             ...(p?.revisionHistory || []).map(rev => rev?.snapshot?.supplier),
           ]),
-          ...(state.fulfillment?.receipts || []).map(rc => rc?.materialDelivery?.supplier),
-          ...(state.fulfillment?.stockMovements || []).map(mv => mv?.materialDelivery?.supplier),
+          ...(state.fulfillment?.receipts || []).flatMap(rc => [rc?.materialDelivery?.supplier, (rc?.materialDelivery as any)?.supplierName]),
+          ...(state.fulfillment?.stockMovements || []).flatMap(mv => [mv?.materialDelivery?.supplier, (mv?.materialDelivery as any)?.supplierName]),
           ...(state.rfqs || []).flatMap(r => [
             ...(r?.quotes || []).flatMap((q: any) => [q?.supplier, q?.supplierName]),
             (r?.award as any)?.supplier,
@@ -3849,7 +4135,19 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         purchases: next.fulfillment.purchases.map(p => ({
           ...p,
           supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+          ...(typeof p.description === 'string' ? { description: redactSupStr(p.description)! } : {}),
+          ...(typeof p.destination === 'string' ? { destination: redactSupStr(p.destination)! } : {}),
+          ...(typeof p.terms === 'string' ? { terms: redactSupStr(p.terms)! } : {}),
           ...(typeof p.note === 'string' ? { note: redactSupStr(p.note)! } : {}),
+          ...(p.stageTerms && (p.stageTerms.deliverToSupplierId || p.stageTerms.deliverToSupplier)
+            ? {
+                stageTerms: {
+                  ...p.stageTerms,
+                  ...(p.stageTerms.deliverToSupplierId ? { deliverToSupplierId: '' } : {}),
+                  ...(p.stageTerms.deliverToSupplier ? { deliverToSupplier: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                },
+              }
+            : {}),
           ...(p.decision && typeof p.decision.note === 'string'
             ? { decision: { ...p.decision, note: redactSupStr(p.decision.note)! } }
             : {}),
@@ -3912,7 +4210,19 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                           snapshot: {
                             ...rev.snapshot,
                             supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                            ...(typeof rev.snapshot.description === 'string' ? { description: redactSupStr(rev.snapshot.description)! } : {}),
+                            ...(typeof rev.snapshot.destination === 'string' ? { destination: redactSupStr(rev.snapshot.destination)! } : {}),
+                            ...(typeof rev.snapshot.terms === 'string' ? { terms: redactSupStr(rev.snapshot.terms)! } : {}),
                             ...(typeof rev.snapshot.note === 'string' ? { note: redactSupStr(rev.snapshot.note)! } : {}),
+                            ...(rev.snapshot.stageTerms && (rev.snapshot.stageTerms.deliverToSupplierId || rev.snapshot.stageTerms.deliverToSupplier)
+                              ? {
+                                  stageTerms: {
+                                    ...rev.snapshot.stageTerms,
+                                    ...(rev.snapshot.stageTerms.deliverToSupplierId ? { deliverToSupplierId: '' } : {}),
+                                    ...(rev.snapshot.stageTerms.deliverToSupplier ? { deliverToSupplier: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                                  },
+                                }
+                              : {}),
                           },
                         }
                       : {}),
@@ -3940,19 +4250,58 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             ? {
                 documents: p.documents.map(doc => ({
                   ...doc,
-                  ...(doc.snapshot?.supplier
+                  ...(typeof doc.fileName === 'string' && doc.fileName
+                    ? { fileName: `${(p.code || (doc as any).number || 'PO').trim()}${typeof doc.revision === 'number' && Number.isFinite(doc.revision) && doc.revision > 0 ? `-V${doc.revision}` : ''}.pdf` }
+                    : {}),
+                  ...(doc.snapshot
                     ? {
                         snapshot: {
                           ...doc.snapshot,
-                          supplier: {
-                            ...doc.snapshot.supplier,
-                            name: PROCUREMENT_PRICE_MASKED_TEXT,
-                            code: '',
-                            contact: '',
-                            phone: '',
-                            email: '',
-                            address: '',
-                          },
+                          ...(doc.snapshot.supplier
+                            ? {
+                                supplier: {
+                                  ...doc.snapshot.supplier,
+                                  name: PROCUREMENT_PRICE_MASKED_TEXT,
+                                  code: '',
+                                  contact: '',
+                                  phone: '',
+                                  email: '',
+                                  address: '',
+                                },
+                              }
+                            : {}),
+                          ...(doc.snapshot.contract
+                            ? {
+                                contract: {
+                                  ...doc.snapshot.contract,
+                                  supplierId: '',
+                                  supplier: PROCUREMENT_PRICE_MASKED_TEXT,
+                                  ...(typeof doc.snapshot.contract.description === 'string' ? { description: redactSupStr(doc.snapshot.contract.description)! } : {}),
+                                  ...(typeof doc.snapshot.contract.destination === 'string' ? { destination: redactSupStr(doc.snapshot.contract.destination)! } : {}),
+                                  ...(typeof doc.snapshot.contract.terms === 'string' ? { terms: redactSupStr(doc.snapshot.contract.terms)! } : {}),
+                                  ...(typeof doc.snapshot.contract.note === 'string' ? { note: redactSupStr(doc.snapshot.contract.note)! } : {}),
+                                  ...(doc.snapshot.contract.stageTerms && (doc.snapshot.contract.stageTerms.deliverToSupplierId || doc.snapshot.contract.stageTerms.deliverToSupplier)
+                                    ? {
+                                        stageTerms: {
+                                          ...doc.snapshot.contract.stageTerms,
+                                          ...(doc.snapshot.contract.stageTerms.deliverToSupplierId ? { deliverToSupplierId: '' } : {}),
+                                          ...(doc.snapshot.contract.stageTerms.deliverToSupplier ? { deliverToSupplier: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                                        },
+                                      }
+                                    : {}),
+                                },
+                              }
+                            : {}),
+                          ...(Array.isArray(doc.snapshot.lines)
+                            ? {
+                                lines: doc.snapshot.lines.map(ln => ({
+                                  ...ln,
+                                  ...(typeof ln.description === 'string' ? { description: redactSupStr(ln.description)! } : {}),
+                                  ...(typeof ln.note === 'string' ? { note: redactSupStr(ln.note)! } : {}),
+                                  ...(typeof ln.stageTerms === 'string' ? { stageTerms: redactSupStr(ln.stageTerms)! } : {}),
+                                })),
+                              }
+                            : {}),
                         },
                       }
                     : {}),
@@ -3995,6 +4344,11 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         factory: PROCUREMENT_PRICE_MASKED_TEXT,
         ...('supplierId' in prod ? { supplierId: '' } : {}),
         ...('factoryId' in prod ? { factoryId: '' } : {}),
+        ...(typeof prod.risk === 'string' ? { risk: redactSupStr(prod.risk)! } : {}),
+        ...(typeof (prod as any).note === 'string' ? { note: redactSupStr((prod as any).note)! } : {}),
+        ...(prod.closed && typeof prod.closed.reason === 'string'
+          ? { closed: { ...prod.closed, reason: redactSupStr(prod.closed.reason)! } }
+          : {}),
       }));
     }
     const maskMaterialDelivery = <T extends Record<string, any> | undefined>(md: T): T => {
@@ -4003,6 +4357,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         ...md,
         supplierId: '',
         ...(typeof md.supplier === 'string' ? { supplier: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+        ...(typeof md.supplierName === 'string' ? { supplierName: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
         ...(md.confirmation && typeof md.confirmation.evidence === 'string'
           ? { confirmation: { ...md.confirmation, evidence: redactSupStr(md.confirmation.evidence)! } }
           : {}),
@@ -6381,203 +6736,13 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         : e
     ));
   }
-  // BP2-01 / CI2-04：风险台账（platform.risks）、风险事件（entityType === 'risk'）与风险通知（target.view === 'risks'）读侧投影脱敏，与 projectReviewTask('risk') 保持完全同口径。
-  const hideRiskSuppliers = !hasScope(actor, 'suppliers:read');
-  const hideRiskCustomers = !hasScope(actor, 'relations:read');
-  const hideRiskProcPrice = !canReadProcurementPrice(actor);
-  const hideRiskQuoteCost = !canReadQuotationCost(actor);
-  const hideRiskProfit = !hasScope(actor, 'sensitive:profit' as PermissionScope);
-  const hideRiskTaxBase = !hasScope(actor, 'sensitive:tax_base' as PermissionScope);
-  const hideRiskFabricCost = !canReadFabricCost(actor);
-  if (hideRiskSuppliers || hideRiskCustomers || hideRiskProcPrice || hideRiskQuoteCost || hideRiskProfit || hideRiskTaxBase || hideRiskFabricCost) {
-    const activeCustomerNames = !hideRiskCustomers
-      ? new Set(
-          [
-            ...(state.customers || []).map(c => c?.name),
-            ...(state.market?.relations || [])
-              .filter(rel => Boolean(rel.customerId))
-              .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? rel.supplierRelationSource.customerAliases : (rel.aliases || []))]),
-          ]
-            .map(v => (typeof v === 'string' ? v.trim() : ''))
-            .filter(Boolean),
-        )
-      : new Set<string>();
-    const activeSupplierNames = !hideRiskSuppliers
-      ? new Set(
-          [
-            ...(state.market?.suppliers || []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
-            ...(state.market?.relations || [])
-              .filter(rel => Boolean(rel.supplierId) || rel.category === 'Supplier')
-              .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
-          ]
-            .map(v => (typeof v === 'string' ? v.trim() : ''))
-            .filter(Boolean),
-        )
-      : new Set<string>();
-    const pureSupplierRelationIds = collectPureSupplierRelationIds(state);
-    const pureCustomerRelationIds = collectPureCustomerRelationIds(state);
-    const pureSupplierNames = hideRiskSuppliers
-      ? [
-          ...new Set(
-            [
-              ...(state.market?.suppliers || []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
-              ...(state.market?.relations || [])
-                .filter(rel => !rel.customerId && (rel.supplierId || rel.category === 'Supplier'))
-                .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
-              ...(state.market?.relations || [])
-                .filter(rel => Boolean(rel.customerId && rel.supplierRelationSource))
-                .flatMap(rel => [rel.supplierRelationSource!.supplierName, ...(rel.supplierRelationSource!.relation?.aliases || [])]),
-            ]
-              .map(v => (typeof v === 'string' ? v.trim() : ''))
-              .filter(v => Boolean(v) && !activeCustomerNames.has(v)),
-          ),
-        ].sort((a, b) => b.length - a.length)
-      : [];
-    const pureCustomerNames = hideRiskCustomers
-      ? [
-          ...new Set(
-            [
-              ...(state.customers || []).map(c => c?.name),
-              ...(state.market?.relations || [])
-                .filter(rel => !rel.supplierId && (rel.customerId || rel.category === 'Customer'))
-                .flatMap(rel => [rel.name, ...(rel.aliases || [])]),
-              ...(state.market?.relations || [])
-                .filter(rel => Boolean(rel.customerId && rel.supplierId))
-                .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? rel.supplierRelationSource.customerAliases : (rel.aliases || []))]),
-              ...(state.orders || []).map(o => o?.customer),
-              ...(state.invoices || []).map(i => i?.customer),
-            ]
-              .map(v => (typeof v === 'string' ? v.trim() : ''))
-              .filter(v => Boolean(v) && !activeSupplierNames.has(v)),
-          ),
-        ].sort((a, b) => b.length - a.length)
-      : [];
-    const maskRiskText = (
-      riskId: string,
-      text: string,
-      extraSupplierNames: readonly string[] = [],
-      extraCustomerNames: readonly string[] = [],
-    ): string => {
-      if (typeof text !== 'string' || !text) return text;
-      let out = maskReviewTextForActor(state, riskId, 'risk', riskId || undefined, text, actor);
-      if (hideRiskSuppliers && (extraSupplierNames.length > 0 || pureSupplierNames.length > 0)) {
-        const merged = extraSupplierNames.length > 0
-          ? [...new Set([...extraSupplierNames, ...pureSupplierNames])].sort((a, b) => b.length - a.length)
-          : pureSupplierNames;
-        out = replaceKnownSupplierNames(out, merged);
-      }
-      if (hideRiskCustomers && (extraCustomerNames.length > 0 || pureCustomerNames.length > 0)) {
-        const merged = extraCustomerNames.length > 0
-          ? [...new Set([...extraCustomerNames, ...pureCustomerNames])].sort((a, b) => b.length - a.length)
-          : pureCustomerNames;
-        out = replaceKnownPartyNames(out, merged);
-      }
-      return out;
-    };
+  // BP2-01 / CI2-04 / CN2-05：风险台账（platform.risks）、风险事件（entityType === 'risk'）与风险通知（target.view === 'risks'）读侧投影脱敏，与 projectReviewTask('risk') 及 agentRead 保持完全同口径。
+  const riskMaskCtx = buildRiskProjectionContext(state, actor);
+  if (riskMaskCtx) {
     if (next.platform?.risks?.length) {
       next.platform = {
         ...next.platform,
-        risks: next.platform.risks.map(r => {
-          const rawRel = r.source?.kind === 'relation'
-            ? (state.market?.relations || []).find(rel => rel.id === r.source!.id)
-            : undefined;
-          const isPureSupplierRelation = Boolean(rawRel && !rawRel.customerId && (rawRel.supplierId || rawRel.category === 'Supplier'));
-          const isPureCustomerRelation = Boolean(rawRel && !rawRel.supplierId && (rawRel.customerId || rawRel.category === 'Customer'));
-          const isSupplierSource = Boolean(r.source?.kind === 'supplier' || isPureSupplierRelation);
-          const isCustomerSource = Boolean(r.source?.kind === 'customer' || isPureCustomerRelation);
-          const snapshotSupplierNames = hideRiskSuppliers
-            ? [
-                ...new Set(
-                  [
-                    ...(r.source?.kind === 'supplier' && typeof r.source.label === 'string' ? [r.source.label] : []),
-                    ...(isPureSupplierRelation && typeof r.source?.label === 'string' ? [r.source.label] : []),
-                    ...(rawRel?.customerId && rawRel.supplierRelationSource
-                      ? [rawRel.supplierRelationSource.supplierName, ...(rawRel.supplierRelationSource.relation?.aliases || [])]
-                      : []),
-                    ...(r.escalations || []).flatMap(esc =>
-                      (esc.snapshot || [])
-                        .filter(d => (d.label === '供应商' || d.label === '工厂' || (isSupplierSource && d.label === '来源')) && typeof d.value === 'string')
-                        .map(d => d.value),
-                    ),
-                  ]
-                    .map(v => (typeof v === 'string' ? v.trim() : ''))
-                    .filter(v => Boolean(v) && !activeCustomerNames.has(v)),
-                ),
-              ].sort((a, b) => b.length - a.length)
-            : [];
-          const snapshotCustomerNames = hideRiskCustomers
-            ? [
-                ...new Set(
-                  [
-                    ...(r.source?.kind === 'customer' && typeof r.source.label === 'string' ? [r.source.label] : []),
-                    ...(isPureCustomerRelation && typeof r.source?.label === 'string' ? [r.source.label] : []),
-                    ...(r.escalations || []).flatMap(esc =>
-                      (esc.snapshot || [])
-                        .filter(d => (d.label === '客户' || d.label === '客户名称' || (isCustomerSource && d.label === '来源')) && typeof d.value === 'string')
-                        .map(d => d.value),
-                    ),
-                  ]
-                    .map(v => (typeof v === 'string' ? v.trim() : ''))
-                    .filter(v => Boolean(v) && !activeSupplierNames.has(v)),
-                ),
-              ].sort((a, b) => b.length - a.length)
-            : [];
-          const redact = (val: string) => maskRiskText(r.id, val, snapshotSupplierNames, snapshotCustomerNames);
-          const hideSource = (hideRiskSuppliers && isSupplierSource) || (hideRiskCustomers && isCustomerSource);
-          const nextSource = r.source
-            ? (hideSource
-                ? { ...r.source, id: '', label: PROCUREMENT_PRICE_MASKED_TEXT }
-                : { ...r.source, label: redact(r.source.label) })
-            : undefined;
-          const shouldClearSignalKey =
-            (hideRiskSuppliers && Boolean(
-              isSupplierSource
-              || (typeof r.signalKey === 'string' && (
-                SUPPLIER_RISK_SIGNAL_RE.test(r.signalKey)
-                || pureSupplierRelationIds.has(r.signalKey.split(':')[1] || '')
-              )),
-            ))
-            || (hideRiskCustomers && Boolean(
-              isCustomerSource
-              || (typeof r.signalKey === 'string' && (
-                CUSTOMER_RISK_SIGNAL_RE.test(r.signalKey)
-                || pureCustomerRelationIds.has(r.signalKey.split(':')[1] || '')
-              )),
-            ));
-          const nextEscalations = Array.isArray(r.escalations) && r.escalations.length > 0
-            ? r.escalations.map(esc => ({
-                ...esc,
-                reason: redact(esc.reason),
-                ...(typeof esc.decisionNote === 'string' ? { decisionNote: redact(esc.decisionNote) } : {}),
-                ...(Array.isArray(esc.snapshot)
-                  ? {
-                      snapshot: esc.snapshot
-                        .filter(d => !hideRiskProfit || !isSensitiveMarginApprovalDetail(d))
-                        .map(d => {
-                          if (hideRiskSuppliers && (d.label === '供应商' || d.label === '工厂' || (isSupplierSource && d.label === '来源'))) {
-                            return { ...d, value: PROCUREMENT_PRICE_MASKED_TEXT };
-                          }
-                          if (hideRiskCustomers && (d.label === '客户' || d.label === '客户名称' || (isCustomerSource && d.label === '来源'))) {
-                            return { ...d, value: PROCUREMENT_PRICE_MASKED_TEXT };
-                          }
-                          return typeof d.value === 'string' ? { ...d, value: redact(d.value) } : d;
-                        }),
-                    }
-                  : {}),
-              }))
-            : r.escalations;
-          return {
-            ...r,
-            title: redact(r.title),
-            basis: redact(r.basis),
-            resolution: redact(r.resolution),
-            ...(typeof r.plan === 'string' ? { plan: redact(r.plan) } : {}),
-            ...(nextSource ? { source: nextSource } : {}),
-            ...(shouldClearSignalKey ? { signalKey: '' } : {}),
-            ...(r.release ? { release: { ...r.release, note: redact(r.release.note) } } : {}),
-            ...(nextEscalations ? { escalations: nextEscalations } : {}),
-          };
-        }),
+        risks: next.platform.risks.map(r => projectRiskRowWithContext(state, r, riskMaskCtx)),
       };
     }
     if (next.notifications?.some(n => (n.target as { view?: string } | undefined)?.view === 'risks')) {
@@ -6587,15 +6752,15 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         const riskId = typeof target.id === 'string' ? target.id : '';
         return {
           ...n,
-          title: maskRiskText(riskId, n.title),
-          ...(n.detail ? { detail: maskRiskText(riskId, n.detail) } : {}),
+          title: riskMaskCtx.maskRiskText(riskId, n.title),
+          ...(n.detail ? { detail: riskMaskCtx.maskRiskText(riskId, n.detail) } : {}),
         };
       });
     }
     if (next.events?.some(e => e.entityType === 'risk' && typeof e.text === 'string')) {
       next.events = next.events.map(e => (
         e.entityType === 'risk' && typeof e.text === 'string'
-          ? { ...e, text: maskRiskText(e.entityId || '', e.text) }
+          ? { ...e, text: riskMaskCtx.maskRiskText(e.entityId || '', e.text) }
           : e
       ));
     }
@@ -6640,6 +6805,20 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     if (safeDocFileNameById.size > 0) {
       next.files = next.files.map(file => {
         const safeName = safeDocFileNameById.get(file.id);
+        return safeName && file.name !== safeName ? { ...file, name: safeName } : file;
+      });
+    }
+  }
+  if (!hasScope(actor, 'suppliers:read') && next.files.length > 0) {
+    const safePoFileNameById = new Map<string, string>();
+    for (const po of state.fulfillment?.purchases || []) {
+      for (const doc of po?.documents || []) {
+        if (doc?.fileId) safePoFileNameById.set(doc.fileId, `${(po.code || (doc as any).number || 'PO').trim()}.pdf`);
+      }
+    }
+    if (safePoFileNameById.size > 0) {
+      next.files = next.files.map(file => {
+        const safeName = safePoFileNameById.get(file.id);
         return safeName && file.name !== safeName ? { ...file, name: safeName } : file;
       });
     }

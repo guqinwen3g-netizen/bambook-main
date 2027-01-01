@@ -18,7 +18,7 @@ import {
   type QuoteCostAdvisorResponse,
 } from "../shared/mistQuoteCostAdvisor";
 import { platformBusinessDate } from "../shared/mistPlatform";
-import { canReadQuotationCost } from "./access";
+import { canReadQuotationCost, maskQuotationProfitText } from "./access";
 import { isAgentActor } from "./agentDelegation";
 import { runMistScopedCompletion, type MistAssistantDependencies } from "./assistant";
 import { MistApiError } from "./errors";
@@ -135,6 +135,8 @@ export async function runQuoteCostAdvisor(
       label: history.source.quoteCode + " / " + history.source.line.style,
     });
   const canReadSuppliers = hasScope(actor, "suppliers:read");
+  const canReadRelations = hasScope(actor, "relations:read");
+  const canReadProfit = hasScope(actor, "sensitive:profit" as any);
   const hiddenSupplierTerms = (() => {
     if (canReadSuppliers) return [] as string[];
     const customerNames = new Set(
@@ -144,14 +146,14 @@ export async function runQuoteCostAdvisor(
           .filter((r) => Boolean(r?.customerId))
           .flatMap((r) => [r.name, ...(r.supplierRelationSource ? (r.supplierRelationSource.customerAliases || []) : (r.aliases || []))]),
       ]
-        .map((v) => (typeof v === "string" ? v.trim() : ""))
+        .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
         .filter(Boolean),
     );
     const terms = new Set<string>();
     const add = (raw: unknown) => {
       if (typeof raw !== "string") return;
       const t = raw.trim();
-      if (t.length >= 2 && !customerNames.has(t)) terms.add(t);
+      if (t.length >= 2 && !customerNames.has(t.toLowerCase())) terms.add(t);
     };
     for (const s of workspace.state.market?.suppliers || []) {
       add(s?.name);
@@ -198,9 +200,40 @@ export async function runQuoteCostAdvisor(
     }
     return [...terms].sort((a, b) => b.length - a.length);
   })();
-  const advisorSupRe = (() => {
-    if (!hiddenSupplierTerms.length) return null;
-    const patterns = hiddenSupplierTerms.map((term) => {
+  const hiddenCustomerTerms = (() => {
+    if (canReadRelations) return [] as string[];
+    const activeSupplierNames = canReadSuppliers
+      ? new Set(
+          [
+            ...(workspace.state.market?.suppliers || []).map((s) => (typeof s?.name === "string" ? s.name.trim() : "")),
+            ...(workspace.state.market?.relations || [])
+              .filter((r) => Boolean(r?.supplierId) || r?.category === "Supplier")
+              .flatMap((r) => [r.name, ...(r.aliases || [])]),
+          ]
+            .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+            .filter(Boolean),
+        )
+      : new Set<string>();
+    const terms = new Set<string>();
+    const add = (raw: unknown) => {
+      if (typeof raw !== "string") return;
+      const t = raw.trim();
+      if (t.length >= 2 && !activeSupplierNames.has(t.toLowerCase())) terms.add(t);
+    };
+    for (const c of workspace.state.customers || []) add(c?.name);
+    for (const r of workspace.state.market?.relations || []) {
+      if (!r) continue;
+      if (r.customerId || r.category === "Customer") {
+        add(r.name);
+        const aliases = r.supplierRelationSource ? (r.supplierRelationSource.customerAliases || []) : (r.aliases || []);
+        for (const a of aliases) add(a);
+      }
+    }
+    return [...terms].sort((a, b) => b.length - a.length);
+  })();
+  const buildTermRe = (terms: readonly string[]) => {
+    if (!terms.length) return null;
+    const patterns = terms.map((term) => {
       const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       if (!/^[A-Za-z0-9_-]+$/.test(term)) return escaped;
       return term.length >= 4
@@ -208,11 +241,37 @@ export async function runQuoteCostAdvisor(
         : `(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`;
     });
     return new RegExp(patterns.join("|"), "gi");
-  })();
-  const maskAdvisorSup = (raw: string | undefined): string => {
-    if (!raw || !advisorSupRe) return raw || "";
-    return raw.replace(advisorSupRe, "已隐藏");
   };
+  const advisorSupRe = buildTermRe(hiddenSupplierTerms);
+  const advisorCustRe = buildTermRe(hiddenCustomerTerms);
+  const maskAdvisorText = (raw: string | undefined, opts?: { maskProfit?: boolean }): string => {
+    if (!raw) return raw || "";
+    let out = raw;
+    if (advisorSupRe) out = out.replace(advisorSupRe, "已隐藏");
+    if (advisorCustRe) out = out.replace(advisorCustRe, "已隐藏");
+    if (!canReadProfit && opts?.maskProfit !== false) out = maskQuotationProfitText(out);
+    return out;
+  };
+  const sanitizedHistoryCosting = (() => {
+    if (!history?.source.costing) return history?.source.costing ?? null;
+    const copy = { ...(history.source.costing as Record<string, unknown>) };
+    if (!canReadProfit) delete copy.marginFloor;
+    return {
+      ...copy,
+      basis: maskAdvisorText(history.source.costing.basis),
+    };
+  })();
+  const sanitizedHistoryLine = (() => {
+    if (!history?.source.line) return undefined;
+    const copy = { ...(history.source.line as Record<string, unknown>) };
+    if (!canReadProfit) delete copy.marginFloor;
+    return {
+      ...copy,
+      style: maskAdvisorText(history.source.line.style),
+      name: maskAdvisorText(history.source.line.name),
+      specification: maskAdvisorText(history.source.line.specification),
+    };
+  })();
   const facts = {
     today: platformBusinessDate(new Date().toISOString()),
     policyVersion: QUOTE_COST_ADVISOR_POLICY,
@@ -220,15 +279,15 @@ export async function runQuoteCostAdvisor(
     quote: {
       code: quote.code,
       currency: quote.currency,
-      deliveryTerms: maskAdvisorSup(quote.deliveryTerms),
-      paymentTerms: maskAdvisorSup(quote.paymentTerms),
+      deliveryTerms: maskAdvisorText(quote.deliveryTerms),
+      paymentTerms: maskAdvisorText(quote.paymentTerms),
       validUntil: quote.validUntil,
-      season: quote.season,
+      season: maskAdvisorText(quote.season),
       line: {
         id: line.id,
-        name: maskAdvisorSup(line.name),
-        style: line.style,
-        specification: maskAdvisorSup(line.specification),
+        name: maskAdvisorText(line.name),
+        style: maskAdvisorText(line.style),
+        specification: maskAdvisorText(line.specification),
         qty: line.qty,
         unit: line.unit,
         price: line.price,
@@ -239,7 +298,7 @@ export async function runQuoteCostAdvisor(
     history: history
       ? {
           sourceId: sources[1].id,
-          reason: maskAdvisorSup(history.reason),
+          reason: maskAdvisorText(history.reason),
           source: {
             quotationId: history.source.quotationId,
             lineId: history.source.lineId,
@@ -247,35 +306,26 @@ export async function runQuoteCostAdvisor(
             revision: history.source.revision,
             status: history.source.status,
             currency: history.source.currency,
-            season: history.source.season,
+            season: maskAdvisorText(history.source.season),
             validUntil: history.source.validUntil,
-            deliveryTerms: maskAdvisorSup(history.source.deliveryTerms),
-            paymentTerms: maskAdvisorSup(history.source.paymentTerms),
-            line: {
-              ...history.source.line,
-              name: maskAdvisorSup(history.source.line.name),
-              specification: maskAdvisorSup(history.source.line.specification),
-            },
-            costing: history.source.costing
-              ? {
-                  ...history.source.costing,
-                  basis: maskAdvisorSup(history.source.costing.basis),
-                }
-              : history.source.costing,
+            deliveryTerms: maskAdvisorText(history.source.deliveryTerms),
+            paymentTerms: maskAdvisorText(history.source.paymentTerms),
+            line: sanitizedHistoryLine!,
+            costing: sanitizedHistoryCosting,
             feedback: history.source.feedback.map((f) => ({
               id: f.id,
               kind: f.input.kind,
               receivedOn: f.input.receivedOn,
-              evidence: maskAdvisorSup(f.input.evidence),
+              evidence: maskAdvisorText(f.input.evidence),
               reasonOrigin: f.input.reasonOrigin,
               reasons: f.input.reasons,
-              reasonDetail: maskAdvisorSup(f.input.reasonDetail),
-              requestedTerms: maskAdvisorSup(f.input.requestedTerms),
+              reasonDetail: maskAdvisorText(f.input.reasonDetail),
+              requestedTerms: maskAdvisorText(f.input.requestedTerms),
               lines: f.input.lines
                 .filter((l) => l.lineId === history!.source.lineId)
-                .map((l) => ({ ...l, conditions: maskAdvisorSup(l.conditions) })),
+                .map((l) => ({ ...l, conditions: maskAdvisorText(l.conditions) })),
               correctionOfId: f.input.correctionOfId,
-              correctionReason: maskAdvisorSup(f.input.correctionReason),
+              correctionReason: maskAdvisorText(f.input.correctionReason),
             })),
           },
         }

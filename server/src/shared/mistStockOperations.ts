@@ -111,6 +111,37 @@ const countReviewers = (root: MistState, ctx: Pick<MistContext, 'authority' | 'a
   return [...new Set([...domains].flatMap(d => ctx.authority?.orderReviewerIds?.[d] || []))].filter(id => id && id !== actorId);
 };
 
+function assertSupplierWarehouseAvailable(
+  root: MistState,
+  warehouse: { name: string; custodian?: string; supplierId?: string },
+  now: string,
+  missingMessage: string,
+): void {
+  if (warehouse.custodian !== 'supplier' && !warehouse.supplierId) return;
+  const trimmedWhName = (warehouse.name || '').trim().toLowerCase();
+  const matchedSupplier = warehouse.supplierId
+    ? (root.market?.suppliers || []).find(s => s.id === warehouse.supplierId)
+    : (root.market?.suppliers || []).find(s => (s.name || '').trim().toLowerCase() === trimmedWhName);
+  const matchedRelation = !warehouse.supplierId && !matchedSupplier && trimmedWhName
+    ? (root.market?.relations || []).find(r => (r.supplierId || r.category === 'Supplier') && ((r.name || '').trim().toLowerCase() === trimmedWhName || (r.aliases || []).some(a => (a || '').trim().toLowerCase() === trimmedWhName)))
+    : undefined;
+  const supplierId = warehouse.supplierId || matchedSupplier?.id || matchedRelation?.supplierId || '';
+  if (warehouse.supplierId && !matchedSupplier) fail(missingMessage, 'PRECONDITION');
+  if (matchedSupplier) {
+    const unavailable = supplierUnavailableReason(matchedSupplier, mistBusinessDate(now));
+    if (unavailable) fail(unavailable, 'PRECONDITION');
+  }
+  if (supplierId) {
+    const archived = supplierRelationArchivedReason(root, supplierId);
+    if (archived) fail(archived, 'PRECONDITION');
+    const held = relationHoldReason(root, { supplierId });
+    if (held) fail(held, 'PRECONDITION');
+  } else if (matchedRelation) {
+    if (matchedRelation.status === 'archived') fail('该供应商关系已归档，请先恢复后再操作', 'PRECONDITION');
+    if (matchedRelation.hold) fail(`该供应商往来已冻结（${matchedRelation.hold.reason || '暂停新业务'}）`, 'PRECONDITION');
+  }
+}
+
 export function applyStockOperation(root: MistState, command: StockOperationCommand, ctx: MistContext): MistCommandResult {
   if (!command || typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) fail('请求参数格式无效');
   const actorId = ctx.actorId?.trim() || '';
@@ -125,7 +156,9 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       if (typeof p.reason !== 'string' || !Object.prototype.hasOwnProperty.call(OTHER_RECEIPT_REASONS, p.reason)) fail('请选择入库来源类型');
       const quantity = qty(p.quantity, '入库数量'), unit = text(p.unit, '单位', 20), location = text(p.location, '库位', 200);
       if (stripWarehousePrefix(root, location).warehouseId !== undefined) fail('库位不能包含仓库名称或编号前缀，请使用仓库字段选择归属仓');
-      const warehouseId = p.warehouseId === undefined ? undefined : warehouseOf(root, p.warehouseId).id;
+      const warehouse = p.warehouseId === undefined ? undefined : warehouseOf(root, p.warehouseId);
+      if (warehouse) assertSupplierWarehouseAvailable(root, warehouse, ctx.now, '入库外协仓库关联供应商不存在');
+      const warehouseId = warehouse?.id;
       let unitCost: number | undefined, currency: string | undefined;
       if (p.unitCost !== undefined) { unitCost = qty(p.unitCost, '单位成本', true); currency = text(p.currency, '成本币种', 3).toUpperCase(); if (!/^[A-Z]{3}$/.test(currency)) fail('成本币种须为三位字母'); }
       const rolls = p.rolls === undefined ? undefined : (Array.isArray(p.rolls) && p.rolls.length && p.rolls.length <= 1000 ? (p.rolls as any[]).map((r, i) => ({ roll: text(r?.roll, `第 ${i + 1} 卷卷号`, 60), quantity: qty(r?.quantity, `第 ${i + 1} 卷数量`), ...(r?.weightKg !== undefined && r.weightKg !== null && r.weightKg !== '' ? { weightKg: qty(r.weightKg, `第 ${i + 1} 卷重量`) } : {}) })) : fail('码单格式无效'));
@@ -181,24 +214,8 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
     case 'fulfillment.stock.transfer': {
       const stock = stockOf(root, p.stockId); ordinary(stock);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
       const quantity = qty(p.quantity, '调拨数量'), to = warehouseOf(root, p.toWarehouseId);
-      // CM2-10：向供应商代管/外协仓调拨须先校验供应商未暂停/停用、关系未归档且未冻结；调回公司自管仓与在途点收严格豁免。
-      if (to.custodian === 'supplier' || Boolean(to.supplierId)) {
-        const matchedSupplier = to.supplierId
-          ? (root.market?.suppliers || []).find(s => s.id === to.supplierId)
-          : (root.market?.suppliers || []).find(s => s.name === to.name);
-        const supplierId = to.supplierId || matchedSupplier?.id || '';
-        if (to.supplierId && !matchedSupplier) fail('调入外协仓库关联供应商不存在', 'PRECONDITION');
-        if (matchedSupplier) {
-          const unavailable = supplierUnavailableReason(matchedSupplier, mistBusinessDate(ctx.now));
-          if (unavailable) fail(unavailable, 'PRECONDITION');
-        }
-        if (supplierId) {
-          const archived = supplierRelationArchivedReason(root, supplierId);
-          if (archived) fail(archived, 'PRECONDITION');
-          const held = relationHoldReason(root, { supplierId });
-          if (held) fail(held, 'PRECONDITION');
-        }
-      }
+      // CM2-10 / CN2-10：向供应商代管/外协仓调拨须先校验供应商未暂停/停用、关系未归档且未冻结；调回公司自管仓与在途点收严格豁免。
+      assertSupplierWarehouseAvailable(root, to, ctx.now, '调入外协仓库关联供应商不存在');
       const toLocation = text(p.toLocation, '调入库位', 200), carrier = text(p.carrier, '承运 / 经手', 200), note = text(p.note, '调拨依据');
       if (stripWarehousePrefix(root, toLocation).warehouseId !== undefined) fail('调入库位不能包含仓库名称或编号前缀，请填写纯库位');
       const activePositions = fulfillmentPositions(stock);

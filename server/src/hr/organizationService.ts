@@ -7,6 +7,9 @@ import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 
+const ORG_MEMBER_REVOKE_CAP = 5000;
+const ORG_BATCH_CHUNK = 200;
+
 async function revokeDepartmentUsersInTx(
   tx: Prisma.TransactionClient,
   userIds: Iterable<string>,
@@ -14,24 +17,31 @@ async function revokeDepartmentUsersInTx(
 ): Promise<string[]> {
   const sorted = [...new Set([...userIds].filter((id): id is string => typeof id === 'string' && id.trim().length > 0))].sort();
   if (!sorted.length) return [];
+  if (sorted.length > ORG_MEMBER_REVOKE_CAP) {
+    throw new OrganizationError('部门关联账号数量超出单次安全变更上限，请联系管理员分批处理。', 503, 'ORG_MEMBER_CAP_EXCEEDED');
+  }
   if (typeof (tx as any).userAccount?.findMany === 'function' && typeof (tx as any).userAccount?.update === 'function') {
-    if (!options?.skipLock && typeof (tx as any).$queryRaw === 'function') {
-      await (tx as any).$queryRaw`
-        SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${sorted}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
-      `;
-    }
-    const accounts = await tx.userAccount.findMany({
-      where: { id: { in: sorted } },
-      select: { id: true, metadata: true },
-      orderBy: { id: 'asc' },
-    });
-    const byId = new Map(accounts.map(row => [row.id, row.metadata]));
-    for (const uid of sorted) {
-      if (!byId.has(uid)) continue;
-      await tx.userAccount.update({
-        where: { id: uid },
-        data: { metadata: revokeAllSessions(byId.get(uid)) as any },
+    for (let i = 0; i < sorted.length; i += ORG_BATCH_CHUNK) {
+      const chunk = sorted.slice(i, i + ORG_BATCH_CHUNK);
+      if (!options?.skipLock && typeof (tx as any).$queryRaw === 'function') {
+        await (tx as any).$queryRaw`
+          SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+        `;
+      }
+      const accounts = await tx.userAccount.findMany({
+        where: { id: { in: chunk } },
+        select: { id: true, metadata: true },
+        orderBy: { id: 'asc' },
+        take: chunk.length,
       });
+      const byId = new Map(accounts.map(row => [row.id, row.metadata]));
+      for (const uid of chunk) {
+        if (!byId.has(uid)) continue;
+        await tx.userAccount.update({
+          where: { id: uid },
+          data: { metadata: revokeAllSessions(byId.get(uid)) as any },
+        });
+      }
     }
   }
   return sorted;
@@ -181,8 +191,13 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
             ...(companyId ? { companyMembers: { some: { companyId, status: 'active' } } } : {}),
           },
           select: { id: true },
+          orderBy: { id: 'asc' },
+          take: ORG_MEMBER_REVOKE_CAP + 1,
         });
         if (Array.isArray(deptAccounts)) {
+          if (deptAccounts.length > ORG_MEMBER_REVOKE_CAP) {
+            throw new OrganizationError('部门关联账号数量超出单次安全变更上限，请联系管理员分批处理。', 503, 'ORG_MEMBER_CAP_EXCEEDED');
+          }
           for (const row of deptAccounts) if (row?.id) revokeCandidates.add(row.id);
         }
       }
@@ -190,8 +205,13 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
         const deptRoles = await tx.userRole.findMany({
           where: { departmentId: id },
           select: { userId: true },
+          orderBy: { id: 'asc' },
+          take: ORG_MEMBER_REVOKE_CAP + 1,
         });
         if (Array.isArray(deptRoles)) {
+          if (deptRoles.length > ORG_MEMBER_REVOKE_CAP) {
+            throw new OrganizationError('部门关联岗位成员数量超出单次安全变更上限，请联系管理员分批处理。', 503, 'ORG_MEMBER_CAP_EXCEEDED');
+          }
           for (const row of deptRoles) if (row?.userId) revokeCandidates.add(row.userId);
         }
       }
@@ -199,8 +219,13 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
         const deptEmployees = await tx.employeeProfile.findMany({
           where: { position: { departmentId: id }, deletedAt: null, ...(companyId ? { companyId } : {}) },
           select: { userId: true },
+          orderBy: { id: 'asc' },
+          take: ORG_MEMBER_REVOKE_CAP + 1,
         });
         if (Array.isArray(deptEmployees)) {
+          if (deptEmployees.length > ORG_MEMBER_REVOKE_CAP) {
+            throw new OrganizationError('部门关联员工数量超出单次安全变更上限，请联系管理员分批处理。', 503, 'ORG_MEMBER_CAP_EXCEEDED');
+          }
           for (const row of deptEmployees) if (row?.userId) revokeCandidates.add(row.userId);
         }
       }
@@ -211,10 +236,16 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
         ...revokeCandidates,
       ].filter((uid): uid is string => typeof uid === 'string' && uid.trim().length > 0)),
     ].sort();
+    if (allUserIdsToLock.length > ORG_MEMBER_REVOKE_CAP) {
+      throw new OrganizationError('部门关联账号数量超出单次安全变更上限，请联系管理员分批处理。', 503, 'ORG_MEMBER_CAP_EXCEEDED');
+    }
     if (allUserIdsToLock.length > 0 && typeof (tx as any).$queryRaw === 'function') {
-      await (tx as any).$queryRaw`
-        SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${allUserIdsToLock}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
-      `;
+      for (let i = 0; i < allUserIdsToLock.length; i += ORG_BATCH_CHUNK) {
+        const chunk = allUserIdsToLock.slice(i, i + ORG_BATCH_CHUNK);
+        await (tx as any).$queryRaw`
+          SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+        `;
+      }
     }
 
     let head:{}|{headId:string|null}={};
@@ -338,55 +369,111 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
       await tx.team.updateMany({ where: { departmentId: id, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) }, data: { departmentId: target.id } });
       await tx.jobPosition.updateMany({ where: { departmentId: id, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) }, data: { departmentId: target.id } });
       if (companyId) {
-        const movedRoles = await tx.userRole.findMany({ where: { departmentId: id, role: { companyId } }, select: { userId: true } });
-        const movedUserIds = [...new Set(movedRoles.map(row => row.userId))];
+        const movedRoles = await tx.userRole.findMany({
+          where: { departmentId: id, role: { companyId } },
+          select: { userId: true },
+          orderBy: { id: 'asc' },
+          take: ORG_MEMBER_REVOKE_CAP + 1,
+        });
+        if (movedRoles.length > ORG_MEMBER_REVOKE_CAP) {
+          throw new OrganizationError('部门迁移岗位成员数量超出单次安全变更上限，请联系管理员分批处理。', 503, 'ORG_MEMBER_CAP_EXCEEDED');
+        }
+        const movedUserIds = [...new Set(movedRoles.map(row => row.userId))].sort();
         for (const uid of movedUserIds) affectedUserIds.add(uid);
         if (typeof (tx as any).userAccount?.findMany === 'function') {
           const primaryOnly = await tx.userAccount.findMany({
             where: { deletedAt: null, primaryDeptId: id, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
             select: { id: true },
+            orderBy: { id: 'asc' },
+            take: ORG_MEMBER_REVOKE_CAP + 1,
           });
+          if (primaryOnly.length > ORG_MEMBER_REVOKE_CAP) {
+            throw new OrganizationError('部门迁移账号数量超出单次安全变更上限，请联系管理员分批处理。', 503, 'ORG_MEMBER_CAP_EXCEEDED');
+          }
           for (const row of primaryOnly) affectedUserIds.add(row.id);
         }
         const sortedUserIds = [...affectedUserIds].sort();
+        if (sortedUserIds.length > ORG_MEMBER_REVOKE_CAP) {
+          throw new OrganizationError('部门迁移关联账号数量超出单次安全变更上限，请联系管理员分批处理。', 503, 'ORG_MEMBER_CAP_EXCEEDED');
+        }
         if (sortedUserIds.length > 0 && typeof (tx as any).$queryRaw === 'function') {
-          await (tx as any).$queryRaw`
-            SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${sortedUserIds}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
-          `;
+          for (let i = 0; i < sortedUserIds.length; i += ORG_BATCH_CHUNK) {
+            const chunk = sortedUserIds.slice(i, i + ORG_BATCH_CHUNK);
+            await (tx as any).$queryRaw`
+              SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+            `;
+          }
           usersLocked = true;
         }
         await tx.userRole.updateMany({ where: { departmentId: id, role: { companyId } }, data: { departmentId: target.id } });
         // 部门撤并迁移后同步吊销被迁移人员的原主单审批授权，避免跨业务板块残留显式审批资格。
         if (movedUserIds.length && typeof (tx as any).orderApprovalAuthority?.updateMany === 'function') {
-          await (tx as any).orderApprovalAuthority.updateMany({
-            where: { companyId, userId: { in: movedUserIds }, active: true },
-            data: { active: false },
-          });
+          for (let i = 0; i < movedUserIds.length; i += ORG_BATCH_CHUNK) {
+            const chunk = movedUserIds.slice(i, i + ORG_BATCH_CHUNK);
+            await (tx as any).orderApprovalAuthority.updateMany({
+              where: { companyId, userId: { in: chunk }, active: true },
+              data: { active: false },
+            });
+          }
         }
         // 同步更新单公司账号（及 primaryDeptId 为空或归属本公司账号）的 primaryDeptId；保护多公司账号的他司 primaryDeptId。
-        const primaryDeptTargets: Prisma.UserAccountWhereInput[] = [
-          { primaryDeptId: id, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
-        ];
-        if (movedUserIds.length) {
-          primaryDeptTargets.push(
-            { id: { in: movedUserIds }, primaryDeptId: null },
-            { id: { in: movedUserIds }, primaryDepartment: { companyId } },
-          );
+        if (movedUserIds.length <= ORG_BATCH_CHUNK) {
+          const primaryDeptTargets: Prisma.UserAccountWhereInput[] = [
+            { primaryDeptId: id, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
+          ];
+          if (movedUserIds.length) {
+            primaryDeptTargets.push(
+              { id: { in: movedUserIds }, primaryDeptId: null },
+              { id: { in: movedUserIds }, primaryDepartment: { companyId } },
+            );
+          }
+          await tx.userAccount.updateMany({
+            where: { deletedAt: null, OR: primaryDeptTargets },
+            data: { primaryDeptId: target.id },
+          });
+        } else {
+          await tx.userAccount.updateMany({
+            where: { deletedAt: null, primaryDeptId: id, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
+            data: { primaryDeptId: target.id },
+          });
+          for (let i = 0; i < movedUserIds.length; i += ORG_BATCH_CHUNK) {
+            const chunk = movedUserIds.slice(i, i + ORG_BATCH_CHUNK);
+            await tx.userAccount.updateMany({
+              where: {
+                deletedAt: null,
+                OR: [
+                  { id: { in: chunk }, primaryDeptId: null },
+                  { id: { in: chunk }, primaryDepartment: { companyId } },
+                ],
+              },
+              data: { primaryDeptId: target.id },
+            });
+          }
         }
-        await tx.userAccount.updateMany({
-          where: { deletedAt: null, OR: primaryDeptTargets },
-          data: { primaryDeptId: target.id },
-        });
       } else {
         if (typeof (tx as any).userAccount?.findMany === 'function') {
-          const movedPrimary = await tx.userAccount.findMany({ where: { primaryDeptId: id, deletedAt: null }, select: { id: true } });
+          const movedPrimary = await tx.userAccount.findMany({
+            where: { primaryDeptId: id, deletedAt: null },
+            select: { id: true },
+            orderBy: { id: 'asc' },
+            take: ORG_MEMBER_REVOKE_CAP + 1,
+          });
+          if (movedPrimary.length > ORG_MEMBER_REVOKE_CAP) {
+            throw new OrganizationError('部门迁移账号数量超出单次安全变更上限，请联系管理员分批处理。', 503, 'ORG_MEMBER_CAP_EXCEEDED');
+          }
           for (const row of movedPrimary) affectedUserIds.add(row.id);
         }
         const sortedUserIds = [...affectedUserIds].sort();
+        if (sortedUserIds.length > ORG_MEMBER_REVOKE_CAP) {
+          throw new OrganizationError('部门迁移关联账号数量超出单次安全变更上限，请联系管理员分批处理。', 503, 'ORG_MEMBER_CAP_EXCEEDED');
+        }
         if (sortedUserIds.length > 0 && typeof (tx as any).$queryRaw === 'function') {
-          await (tx as any).$queryRaw`
-            SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${sortedUserIds}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
-          `;
+          for (let i = 0; i < sortedUserIds.length; i += ORG_BATCH_CHUNK) {
+            const chunk = sortedUserIds.slice(i, i + ORG_BATCH_CHUNK);
+            await (tx as any).$queryRaw`
+              SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+            `;
+          }
           usersLocked = true;
         }
         await tx.userAccount.updateMany({ where: { primaryDeptId: id, deletedAt: null }, data: { primaryDeptId: target.id } });

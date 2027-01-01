@@ -194,6 +194,13 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     submitLabel: '保存核实结论',
     submit: v => submit({ type: 'platform.claim.verify', payload: { id: claim.id, result: s(v, 'result') as ClaimVerifyResult, scope: s(v, 'scope'), affectedQuantity: n(v, 'affectedQuantity'), unit: s(v, 'unit'), goodsLocation: s(v, 'goodsLocation') as ClaimGoodsLocation, mitigation: s(v, 'mitigation'), factoryResponse: s(v, 'factoryResponse'), safety: v.safety === true || v.safety === 'true', fileIds: [] } }),
   }));
+  const parseMoneyMinor2 = (v: ModuleValues, key: string, label: string): number => {
+    const raw = String(v[key] ?? '').trim();
+    if (!/^\d{1,12}(\.\d{1,2})?$/.test(raw)) throw new Error(`${label}须为大于 0 的有效数字（最多两位小数）`);
+    const minor = mistMoneyMinor(Number(raw));
+    if (!(minor > 0)) throw new Error(`${label}须大于 0`);
+    return minor;
+  };
   const openRecovery = () => {
     if (!canReadSuppliers) return;
     openLockedEditor('write', submit => ({
@@ -201,11 +208,16 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     requiresSuppliersRead: true,
     fields: [f('supplierId', '追偿工厂', 'select', { options: suppliers }), f('currency', '币种', 'choice', { options: CURRENCIES, strict: true }), f('requested', '追偿金额', 'number', { min: 0.01, step: '0.01' }), f('basis', '追偿依据', 'textarea')],
     initialValues: { supplierId: notice?.supplierId ?? defaultSupplier, currency: ledgerCurrency || 'USD', requested: '', basis: check ? '质检核实：' + CLAIM_RESULT_LABEL[check.result] + ' · ' + check.scope : '' }, submitLabel: '提出追偿',
-    submit: v => { if (!canReadSuppliersRef.current) throw new Error('需要供应商档案查看权限'); return submit({ type: 'platform.claim.recovery.open', payload: { claimId: claim.id, supplierId: s(v, 'supplierId'), currency: s(v, 'currency'), requested: n(v, 'requested'), basis: s(v, 'basis') } }); },
+    submit: v => {
+      if (!canReadSuppliersRef.current) throw new Error('需要供应商档案查看权限');
+      const requestedMinor = parseMoneyMinor2(v, 'requested', '追偿金额');
+      return submit({ type: 'platform.claim.recovery.open', payload: { claimId: claim.id, supplierId: s(v, 'supplierId'), currency: s(v, 'currency'), requested: requestedMinor / 100, basis: s(v, 'basis') } });
+    },
   }) as ClaimCoordinationEditorSpec);
   };
   const agree = (r: ClaimRecovery) => openLockedEditor('write', submit => {
     const canReduceRecovery = can.approve && !!actorId && r.createdById !== actorId;
+    const requestedMinor = mistMoneyMinor(r.requested);
     return {
       title: '工厂确认',
       fields: [
@@ -213,8 +225,12 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
           min: canReduceRecovery ? 0.01 : r.requested,
           step: '0.01',
           validate: val => {
-            const num = Number(val);
-            if (!canReduceRecovery && Number.isFinite(num) && num < r.requested) {
+            const raw = String(val ?? '').trim();
+            if (!raw) return undefined;
+            if (!/^\d{1,12}(\.\d{1,2})?$/.test(raw)) return '金额须为大于 0 的有效数字（最多两位小数）';
+            const minor = mistMoneyMinor(Number(raw));
+            if (!(minor > 0)) return '金额须大于 0';
+            if (!canReduceRecovery && minor < requestedMinor) {
               return '低于提出追偿额的调减须由他人以索赔审批权限确认';
             }
             return undefined;
@@ -224,7 +240,13 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
         f('note', '确认依据', 'textarea'),
       ],
       initialValues: { agreed: '', method: '', note: '' }, submitLabel: '保存',
-      submit: v => submit({ type: 'platform.claim.recovery.agree', payload: { id: r.id, agreed: n(v, 'agreed'), method: s(v, 'method') as ClaimRecoveryMethod, note: s(v, 'note') } }),
+      submit: v => {
+        const agreedMinor = parseMoneyMinor2(v, 'agreed', '工厂同意承担金额');
+        if (!canReduceRecovery && agreedMinor < requestedMinor) {
+          throw new Error('低于提出追偿额的调减须由他人以索赔审批权限确认');
+        }
+        return submit({ type: 'platform.claim.recovery.agree', payload: { id: r.id, agreed: agreedMinor / 100, method: s(v, 'method') as ClaimRecoveryMethod, note: s(v, 'note') } });
+      },
     };
   });
   /** 已在应付中从货款扣的金额（未冲回）；数据异常时返回 null，避免误导显示为 0.00。 */
@@ -296,7 +318,38 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     openLockedEditor('finance', submit => ({title:cash?'对应工厂到账':'落实补偿',description:`${maskSupplier(r.supplierName)} · ${uiText('待落实')} ${money(left,r.currency)}`,preserveDescription:true,
       fields:cash?[f('receiptId','对应到账','select',{options:receiptOptions(),optionsOf:receiptOptions}),f('amount','本次对应金额','number',{min:0.01,max:left,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,max:left,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
       initialValues:(cash?{receiptId:'',amount:'',payerBasis:''}:{amount:'',date:platformBusinessDate(businessNow()),reference:''}) as ModuleValues,submitLabel:cash?'确认对应':'确认落实',
-      submit:v=>cash?submit({type:'platform.claim.recovery.receipt.allocate',payload:{id:r.id,receiptId:s(v,'receiptId'),amount:n(v,'amount'),...(s(v,'payerBasis')?{payerBasis:s(v,'payerBasis')}: {})}}):submit({type:'platform.claim.recovery.settle',payload:{id:r.id,amount:n(v,'amount'),date:s(v,'date'),reference:s(v,'reference')}}),
+      submit:v=>{
+        const amountMinor = parseMoneyMinor2(v, 'amount', cash ? '本次对应金额' : '本次落实金额');
+        const liveState = stateRef.current;
+        const liveClaim = liveState.platform.claims.find(c => c.id === claim.id);
+        const liveRec = liveClaim?.coordination?.recoveries?.find(item => item.id === r.id) ?? r;
+        let liveRem = rem;
+        try {
+          if (typeof liveRec.agreed !== 'number' || !Number.isFinite(liveRec.agreed)) {
+            throw new Error('追偿确认金额无效，请刷新核对');
+          }
+          const liveAgreed = mistMoneyMinor(liveRec.agreed);
+          liveRem = Math.max(0, liveAgreed - recoveryDeductedMinor(liveState, liveRec.id) - recoveryOtherFulfilledMinor(liveRec));
+        } catch (err) {
+          throw err instanceof Error && err.message === '追偿确认金额无效，请刷新核对'
+            ? err
+            : new Error('追偿待落实余额校验失败，请刷新核对');
+        }
+        if (amountMinor > liveRem) throw new Error('本次金额不能超过追偿待落实余额');
+        if (cash) {
+          const receiptId = s(v, 'receiptId');
+          let limitMinor: number;
+          try {
+            const limit = orderFundingNonCustomerReceiptLimit(liveState, receiptId);
+            limitMinor = mistMoneyMinor(limit);
+          } catch {
+            throw new Error('所选到账可用额度不可用，请重新核对');
+          }
+          if (!(limitMinor > 0) || amountMinor > limitMinor) throw new Error('本次对应金额超过所选到账可用额度');
+          return submit({type:'platform.claim.recovery.receipt.allocate',payload:{id:r.id,receiptId,amount:amountMinor/100,...(s(v,'payerBasis')?{payerBasis:s(v,'payerBasis')}: {})}});
+        }
+        return submit({type:'platform.claim.recovery.settle',payload:{id:r.id,amount:amountMinor/100,date:s(v,'date'),reference:s(v,'reference')}});
+      },
     }));
   };
   const reverse=(r:ClaimRecovery,entry:ClaimRecoverySettlement)=>openLockedEditor('finance',submit=>({title:'冲回对应',description:(entry.receiptCode||entry.reference)+' · '+money(entry.amount,entry.currency),preserveDescription:true,fields:[f('reason','冲回原因','textarea')],initialValues:{reason:''},submitLabel:'确认冲回',submit:v=>submit({type:'platform.claim.recovery.settlement.reverse',payload:{id:r.id,settlementId:entry.id,reason:s(v,'reason')}})}));
