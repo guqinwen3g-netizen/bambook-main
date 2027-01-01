@@ -282,6 +282,7 @@ describe('W5/W9 CustomerPage 360, Supplier payables deep-link & Opportunity hand
       createdBy: '顾言',
     });
     const SupplierPage = MARKET_PAGES.suppliers;
+    bridge.perms.add('vouchers:read');
     await mount(<SupplierPage />, { view: 'suppliers', id: supplier.id, detail: 'full' });
     const link = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '应付待办')!;
     expect(link).toBeTruthy();

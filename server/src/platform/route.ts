@@ -10,7 +10,7 @@ import { isTokenRevoked, revokeAllSessions } from '../auth/sessionRevocation';
 import { createCompany, companyRoleId } from './companyProvisioning';
 import { companyAdministratorIds } from '../auth/companyAdministration';
 import { passwordProblem } from '../auth/passwordPolicy';
-import { platformSettingsRouter, readCompanyDefaults, isActivePlatformAdminInTx, MAX_SEAT_LIMIT } from './settings';
+import { platformSettingsRouter, readCompanyDefaults, verifyPlatformAdminInTx, MAX_SEAT_LIMIT, type PlatformAdminActor, type PlatformAdminTxStatus } from './settings';
 import { SYSTEM_ROLE_IDS, SYSTEM_ROLE_META, type SystemRoleId } from '../_shared/rolePermissionMatrix';
 import { logger } from '../lib/logger';
 import { CompanyAccessError } from '../auth/companyAccess';
@@ -63,7 +63,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
   const companySettings = createPlatformCompanySettings(options.prisma);
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
 
-  async function requirePlatformAdmin(req: Request, res: Response, opts?: { deferSessionRevocationToTx?: boolean }): Promise<{ userId: string } | null> {
+  async function requirePlatformAdmin(req: Request, res: Response, opts?: { deferSessionRevocationToTx?: boolean }): Promise<PlatformAdminActor | null> {
     const token = pickRequestToken(req);
     if (!token) {
       res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
@@ -113,7 +113,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '需要平台管理员身份。' });
       return null;
     }
-    return { userId: user.id };
+    return { userId: user.id, payload, rawToken: token };
   }
 
   // 平台动作针对哪家公司就归属哪家公司（targetId 为公司 id），公司后台可见平台对本公司的操作。
@@ -149,13 +149,16 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     const admin=await requirePlatformAdmin(req,res);if(!admin)return;
     if(!UUID_PATTERN.test(req.params.id))return res.status(404).json({ok:false,error:'NOT_FOUND',message:'公司不存在。'});
     const checkInviteMember = async (tx: any) => {
-      if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return { status: 'admin_forbidden' as const };
+      const adminStatus = await lockAndVerifyPlatformAdminInTx(tx, admin);
+      if (adminStatus === 'revoked') return { status: 'session_revoked' as const };
+      if (adminStatus !== 'ok') return { status: 'admin_forbidden' as const };
       const member = await tx.companyMember.findFirst({ where: { companyId: req.params.id, userId: req.params.userId, status: 'active', company: { status: 'active' } }, include: { company: true } });
       return member ? { status: 'ok' as const, member } : { status: 'not_found' as const };
     };
     const check = typeof (options.prisma as any).$transaction === 'function'
       ? await options.prisma.$transaction(checkInviteMember)
       : await checkInviteMember(options.prisma);
+    if (check.status === 'session_revoked') { clearSessionCookie(res); return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' }); }
     if (check.status === 'admin_forbidden') return res.status(403).json({ ok: false, error: 'PLATFORM_ADMIN_INACTIVE', message: '当前平台账号已停用或失效，请重新登录。' });
     if (check.status !== 'ok') return res.status(404).json({ok:false,error:'NOT_FOUND',message:'有效公司成员不存在。'});
     return res.json({ok:true,invitation:await access.deliver(check.member.userId,'invite',admin.userId,check.member.company.name)});
@@ -173,11 +176,11 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
     return claims;
   };
-  const lockAndVerifyPlatformAdminInTx = async (tx: Parameters<typeof isActivePlatformAdminInTx>[0], userId: string): Promise<boolean> => {
+  const lockAndVerifyPlatformAdminInTx = async (tx: Parameters<typeof verifyPlatformAdminInTx>[0], actor: string | PlatformAdminActor, rawToken?: string): Promise<PlatformAdminTxStatus> => {
     if (typeof (tx as any).$executeRaw === 'function') {
       await (tx as any).$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
     }
-    return isActivePlatformAdminInTx(tx, userId);
+    return verifyPlatformAdminInTx(tx, actor, rawToken);
   };
   const managementSession = (res: Response, payload: Parameters<typeof auth.signToken>[0], claims: SessionClaims): string | null => {
     try {
@@ -215,25 +218,10 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     if (!claims) return;
     const acting = await platformCompanyUser(options.prisma, user, platformCompany, company.id);
     let nextClaims = claims;
-    const priorIssuedAt = typeof prior.credentialIssuedAt === 'number' && Number.isFinite(prior.credentialIssuedAt)
-      ? prior.credentialIssuedAt
-      : typeof (prior as any).iat === 'number' && Number.isFinite((prior as any).iat)
-        ? (prior as any).iat
-        : undefined;
     const txCommitSession = async (tx: any): Promise<'ok' | 'admin_forbidden' | 'session_revoked'> => {
-      if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
-      if (typeof tx.userAccount?.findUnique === 'function') {
-        const txUser = await tx.userAccount.findUnique({
-          where: { id: admin.userId },
-          select: { metadata: true },
-        });
-        if (txUser && isTokenRevoked(txUser.metadata, priorIssuedAt, prior.credentialVersion)) {
-          return 'session_revoked';
-        }
-      }
-      if (typeof tx.authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(tx, prior, priorToken)) {
-        return 'session_revoked';
-      }
+      const adminStatus = await lockAndVerifyPlatformAdminInTx(tx, { userId: admin.userId, payload: prior, rawToken: priorToken }, priorToken);
+      if (adminStatus === 'revoked') return 'session_revoked';
+      if (adminStatus !== 'ok') return 'admin_forbidden';
       if (prior.platformCompany && prior.platformCompany.companyId !== company.id) {
         await writeCompanyAudit(tx, admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt, switchedToCompanyId: company.id });
       }
@@ -280,25 +268,10 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     const claims = resolveManagementSession(req, res);
     if (!claims) return;
     let nextClaims = claims;
-    const priorIssuedAt = typeof prior.credentialIssuedAt === 'number' && Number.isFinite(prior.credentialIssuedAt)
-      ? prior.credentialIssuedAt
-      : typeof (prior as any).iat === 'number' && Number.isFinite((prior as any).iat)
-        ? (prior as any).iat
-        : undefined;
     const txExitSession = async (tx: any): Promise<'ok' | 'admin_forbidden' | 'session_revoked'> => {
-      if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
-      if (typeof tx.userAccount?.findUnique === 'function') {
-        const txUser = await tx.userAccount.findUnique({
-          where: { id: admin.userId },
-          select: { metadata: true },
-        });
-        if (txUser && isTokenRevoked(txUser.metadata, priorIssuedAt, prior.credentialVersion)) {
-          return 'session_revoked';
-        }
-      }
-      if (typeof tx.authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(tx, prior, priorToken)) {
-        return 'session_revoked';
-      }
+      const adminStatus = await lockAndVerifyPlatformAdminInTx(tx, { userId: admin.userId, payload: prior, rawToken: priorToken }, priorToken);
+      if (adminStatus === 'revoked') return 'session_revoked';
+      if (adminStatus !== 'ok') return 'admin_forbidden';
       if (prior.platformCompany) {
         await writeCompanyAudit(tx, admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt });
         if (typeof tx.authSessionRevocation?.createMany === 'function') {
@@ -334,14 +307,19 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
   }));
 
   for (const method of ['get', 'patch'] as const) router[method]('/companies/:id/settings', asyncHandler(async (req: Request, res: Response) => {
-    if (!await requirePlatformAdmin(req, res)) return;
+    const admin = await requirePlatformAdmin(req, res);
+    if (!admin) return;
     if (!UUID_PATTERN.test(req.params.id)) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
     try {
-      const prior = auth.verifyToken(pickRequestToken(req)!);
-      const result = method === 'get' ? { snapshot: await companySettings.read(prior, req.params.id) } : await companySettings.update(prior, req.params.id, req.body);
+      const rawToken = admin.rawToken ?? pickRequestToken(req)!;
+      const prior = admin.payload ?? auth.verifyToken(rawToken);
+      const result = method === 'get' ? { snapshot: await companySettings.read(prior, req.params.id) } : await companySettings.update(prior, req.params.id, req.body, rawToken);
       res.json({ ok: true, ...result });
     } catch (error) {
-      if (error instanceof CompanyAccessError) return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
+      if (error instanceof CompanyAccessError) {
+        if (error.status === 401) clearSessionCookie(res);
+        return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
+      }
       throw error;
     }
   }));
@@ -450,7 +428,11 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       const passwordHash = ownerUserId ? null : await auth.hashPassword(password);
 
       const txResult = await options.prisma.$transaction(async (tx) => {
-        if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) {
+        const adminStatus = await lockAndVerifyPlatformAdminInTx(tx, admin);
+        if (adminStatus === 'revoked') {
+          return { ok: false as const, status: 401, error: 'SESSION_REVOKED', copy: '登录已失效，请重新登录。' };
+        }
+        if (adminStatus !== 'ok') {
           return { ok: false as const, status: 403, error: 'PLATFORM_ADMIN_INACTIVE', copy: '当前平台账号已停用或失效，请重新登录。' };
         }
         if (!ownerUserId) {
@@ -502,6 +484,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         return { ok: true as const, created };
       });
       if (!txResult.ok) {
+        if (txResult.status === 401) clearSessionCookie(res);
         return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.copy });
       }
       const result = txResult.created;
@@ -567,7 +550,11 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
     try {
       const txResult = await options.prisma.$transaction(async tx => {
-        if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) {
+        const adminStatus = await lockAndVerifyPlatformAdminInTx(tx, admin);
+        if (adminStatus === 'revoked') {
+          return { ok: false as const, status: 401, error: 'SESSION_REVOKED', copy: '登录已失效，请重新登录。' };
+        }
+        if (adminStatus !== 'ok') {
           return { ok: false as const, status: 403, error: 'PLATFORM_ADMIN_INACTIVE', copy: '当前平台账号已停用或失效，请重新登录。' };
         }
         // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
@@ -595,6 +582,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         return { ok: true as const, updated: company, affectedUserIds };
       });
       if (!txResult.ok) {
+        if (txResult.status === 401) clearSessionCookie(res);
         return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.copy });
       }
       const { updated, affectedUserIds } = txResult;
@@ -681,7 +669,9 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         return res.status(409).json({ ok: false, error: 'ACCOUNT_INACTIVE', message: '该账号未启用。' });
       }
       const joined = await options.prisma.$transaction(async tx => {
-        if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
+        const adminStatus = await lockAndVerifyPlatformAdminInTx(tx, admin);
+        if (adminStatus === 'revoked') return 'session_revoked';
+        if (adminStatus !== 'ok') return 'admin_forbidden';
         // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除 AB-BA 40P01 死锁。
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', companyId);
         await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 FOR NO KEY UPDATE', user.id);
@@ -705,6 +695,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         await writeCompanyAudit(tx, admin.userId, 'platform.company.member.add', companyId, { userId: user.id, email });
         return 'joined';
       });
+      if (joined === 'session_revoked') { clearSessionCookie(res); return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' }); }
       if (joined === 'admin_forbidden') return res.status(403).json({ ok: false, error: 'PLATFORM_ADMIN_INACTIVE', message: '当前平台账号已停用或失效，请重新登录。' });
       if (joined === 'company_not_found') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
       if (joined === 'account_not_found') return res.status(404).json({ ok: false, error: 'ACCOUNT_NOT_FOUND', message: '该邮箱还没有账号，请先创建账号。' });
@@ -728,7 +719,9 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     try {
       const { id: companyId, userId } = req.params;
       const outcome = await options.prisma.$transaction(async tx => {
-        if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
+        const adminStatus = await lockAndVerifyPlatformAdminInTx(tx, admin);
+        if (adminStatus === 'revoked') return 'session_revoked';
+        if (adminStatus !== 'ok') return 'admin_forbidden';
         // 严格遵守全局锁序 Company → Department → Team → UserAccount（均用 FOR NO KEY UPDATE），消除 AB-BA 40P01 死锁。
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', companyId);
         await tx.$queryRawUnsafe('SELECT "id" FROM "Department" WHERE "companyId"=$1::uuid AND "headId"=$2 ORDER BY "id" ASC FOR NO KEY UPDATE', companyId, userId);
@@ -809,6 +802,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         await writeCompanyAudit(tx, admin.userId, 'platform.company.member.remove', companyId, { userId });
         return 'removed';
       });
+      if (outcome === 'session_revoked') { clearSessionCookie(res); return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' }); }
       if (outcome === 'admin_forbidden') return res.status(403).json({ ok: false, error: 'PLATFORM_ADMIN_INACTIVE', message: '当前平台账号已停用或失效，请重新登录。' });
       if (outcome === 'not_found') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '成员关系不存在。' });
       if (outcome === 'already_left') return res.status(409).json({ ok: false, error: 'ALREADY_REMOVED', message: '该成员已移出公司。' });

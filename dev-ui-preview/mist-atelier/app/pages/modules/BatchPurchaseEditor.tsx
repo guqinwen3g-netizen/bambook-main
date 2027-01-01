@@ -35,7 +35,7 @@ import { isDomesticSupplier, procurementCurrencyProblem } from '../../../../../s
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { isRevisionConflictError } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
-import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../../server/src/shared/mistRelationHold';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { OptionInput } from '../OptionInput';
@@ -349,7 +349,7 @@ export function BatchPurchaseEditor({
 
   const suppliers = React.useMemo(
     () => canReadSuppliers
-      ? state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day) && !relationHoldReason(state, { supplierId: s.id })).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))
+      ? state.market.suppliers.filter(s => !productionSupplierUnavailableReason(s, day) && !relationHoldReason(state, { supplierId: s.id }) && !supplierRelationArchivedReason(state, s.id)).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))
       : [],
     [state, state.market.suppliers, day, canReadSuppliers],
   );
@@ -428,7 +428,21 @@ export function BatchPurchaseEditor({
 
   const liveIssue = React.useMemo(() => {
     if (supplierId && relationHoldReason(state, { supplierId }, !canReadSuppliers)) return '供应商往来已冻结';
+    const archived = supplierId ? supplierRelationArchivedReason(state, supplierId, !canReadSuppliers) : '';
+    if (archived) return archived;
     const supplier = state.market.suppliers.find(s => s.id === supplierId);
+    const todayDay = today();
+    if (supplier && productionSupplierUnavailableReason(supplier, todayDay)) return productionSupplierUnavailableReason(supplier, todayDay);
+    if (canDeliverToSupplier && deliverToSupplierId) {
+      const destSup = state.market.suppliers.find(s => s.id === deliverToSupplierId);
+      if (!destSup) return '发往工厂不存在';
+      const destUnavail = productionSupplierUnavailableReason(destSup, todayDay);
+      if (destUnavail) return destUnavail;
+      const destHeld = relationHoldReason(state, { supplierId: deliverToSupplierId }, !canReadSuppliers);
+      if (destHeld) return destHeld;
+      const destArchived = supplierRelationArchivedReason(state, deliverToSupplierId, !canReadSuppliers);
+      if (destArchived) return destArchived;
+    }
     if (supplier && currency) {
       const currencyProblem = procurementCurrencyProblem(canReadSuppliers ? supplier : { ...supplier, name: uiText('该供应商') }, currency);
       if (currencyProblem) return currencyProblem;
@@ -468,9 +482,13 @@ export function BatchPurchaseEditor({
       if (!supplier) throw new Error('请选择供应商');
       const held = relationHoldReason(state, { supplierId: supplier.id }, !canReadSuppliers);
       if (held) throw new Error(held);
+      const archived = supplierRelationArchivedReason(state, supplier.id, !canReadSuppliers);
+      if (archived) throw new Error(archived);
       if (canDeliverToSupplier && deliverToSupplierId) {
         const destHeld = relationHoldReason(state, { supplierId: deliverToSupplierId }, !canReadSuppliers);
         if (destHeld) throw new Error(destHeld);
+        const destArchived = supplierRelationArchivedReason(state, deliverToSupplierId, !canReadSuppliers);
+        if (destArchived) throw new Error(destArchived);
       }
       const currencyProblem = procurementCurrencyProblem(canReadSuppliers ? supplier : { ...supplier, name: uiText('该供应商') }, currency);
       if (currencyProblem) throw new Error(currencyProblem);

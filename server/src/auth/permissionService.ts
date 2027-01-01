@@ -132,6 +132,8 @@ export async function loadEffectivePermissionScopes(
   const companyId = rawCompanyId === undefined
     ? undefined
     : (typeof rawCompanyId === 'string' ? (rawCompanyId.trim() || null) : rawCompanyId);
+  const OVERRIDE_CAP = 500;
+  const LED_DEPT_CAP = 500;
   const scopes = new Set(Array.from(roleScopes).filter(Boolean));
   const overrides = await prisma.userPermissionOverrides.findMany({
     where: {
@@ -139,7 +141,12 @@ export async function loadEffectivePermissionScopes(
       OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
     },
     select: { scope: true },
+    orderBy: { id: 'asc' },
+    take: OVERRIDE_CAP + 1,
   });
+  if (overrides.length > OVERRIDE_CAP) {
+    throw businessError('AUTHORIZATION_UNAVAILABLE', '个人权限配置数量超出安全上限，请联系管理员核对。');
+  }
   for (const grant of overrides) if (grant.scope) scopes.add(grant.scope);
   if (companyId && typeof prisma.companyMember?.findFirst === 'function') {
     const membership = await prisma.companyMember.findFirst({where:{companyId,userId,status:'active'},include:{company:true}});
@@ -147,8 +154,11 @@ export async function loadEffectivePermissionScopes(
   }
   if (companyId && (typeof prisma.department?.findMany === 'function' || typeof prisma.department?.findFirst === 'function')) {
     const ledDepts = typeof prisma.department?.findMany === 'function'
-      ? await prisma.department.findMany({ where: { companyId, headId: userId, status: 'active', parentId: { not: null } }, select: { id: true, metadata: true } })
+      ? await prisma.department.findMany({ where: { companyId, headId: userId, status: 'active', parentId: { not: null } }, select: { id: true, metadata: true }, orderBy: { id: 'asc' }, take: LED_DEPT_CAP + 1 })
       : await prisma.department.findFirst({ where: { companyId, headId: userId, status: 'active', parentId: { not: null } }, select: { id: true, metadata: true } }).then(d => d ? [d] : []);
+    if (ledDepts.length > LED_DEPT_CAP) {
+      throw businessError('AUTHORIZATION_UNAVAILABLE', '主管所辖部门数量超出安全上限，请联系管理员核对。');
+    }
     if (ledDepts.length > 0) {
       // 2026-12-09 用户定案：仅明确标注为业务部门的主管派生 reports:admin（看本部门毛利），未标注或非业务部门主管不派生 reports:admin。
       const isBusinessDept = ledDepts.some(dept => {
@@ -206,21 +216,38 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   async function collectSubtreeDeptIds(rootIds: string[], companyIdInput?: string | null): Promise<string[]> {
     const companyId = resolveScopedCompanyId(companyIdInput);
     if (rootIds.length === 0 || companyId === null) return [];
+    const SUBTREE_DEPT_CAP = 2000;
+    const FRONTIER_CHUNK = 200;
     const seen = new Set<string>(rootIds);
-    let frontier = Array.from(rootIds);
+    if (seen.size > SUBTREE_DEPT_CAP) {
+      throw businessError('AUTHORIZATION_UNAVAILABLE', '组织架构部门范围超出安全上限，请联系管理员核对。');
+    }
+    let fetched = seen.size;
+    let frontier = Array.from(seen);
     // 最大深度 8（组织架构树正常 <5 层；避免脏数据死循环）
     for (let depth = 0; depth < 8 && frontier.length > 0; depth++) {
-      const children = await prisma.department.findMany({
-        where: { parentId: { in: frontier }, status: 'active', ...(companyId ? { companyId } : {}) },
-        select: { id: true },
-      });
-      frontier = [];
-      for (const c of children) {
-        if (!seen.has(c.id)) {
-          seen.add(c.id);
-          frontier.push(c.id);
+      const nextFrontier: string[] = [];
+      for (let i = 0; i < frontier.length; i += FRONTIER_CHUNK) {
+        const chunk = frontier.slice(i, i + FRONTIER_CHUNK);
+        const remaining = SUBTREE_DEPT_CAP - fetched;
+        const children = await prisma.department.findMany({
+          where: { parentId: { in: chunk }, status: 'active', ...(companyId ? { companyId } : {}) },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+          take: remaining + 1,
+        });
+        fetched += children.length;
+        if (fetched > SUBTREE_DEPT_CAP) {
+          throw businessError('AUTHORIZATION_UNAVAILABLE', '组织架构部门范围超出安全上限，请联系管理员核对。');
+        }
+        for (const c of children) {
+          if (!seen.has(c.id)) {
+            seen.add(c.id);
+            nextFrontier.push(c.id);
+          }
         }
       }
+      frontier = nextFrontier;
     }
     return Array.from(seen);
   }
@@ -388,6 +415,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     try {
       const companyId = resolveScopedCompanyId(explicitCompanyId);
       if (companyId === null) return [];
+      const ACTIVE_TEAM_CAP = 200;
       const rows = await teamMember.findMany({
         where: {
           userId,
@@ -395,7 +423,13 @@ export function createPermissionService(opts: PermissionServiceOptions) {
           team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) },
         },
         select: { teamId: true },
+        orderBy: [{ teamId: 'asc' }, { id: 'asc' }],
+        take: ACTIVE_TEAM_CAP + 1,
       });
+      if (Array.isArray(rows) && rows.length > ACTIVE_TEAM_CAP) {
+        logger.warn('[permissionService] resolveActiveTeamIds exceeded cap, failing closed', { userId, cap: ACTIVE_TEAM_CAP });
+        return [];
+      }
       return Array.from(new Set((rows ?? []).map((r: any) => r.teamId).filter(Boolean)));
     } catch (error) {
       logger.warn('[permissionService] resolveActiveTeamIds failed, degrading to empty team set', {
@@ -413,15 +447,37 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     try {
       const companyId = resolveScopedCompanyId(explicitCompanyId);
       if (companyId === null) return [selfUserId];
-      const rows = await teamMember.findMany({
-        where: {
-          teamId: { in: teamIds },
-          leftAt: null,
-          team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) },
-        },
-        select: { userId: true },
-      });
-      return Array.from(new Set([...(rows ?? []).map((r: any) => r.userId), selfUserId].filter(Boolean)));
+      const TEAM_MEMBER_CAP = 2000;
+      const TEAM_CHUNK = 200;
+      const collected = new Set<string>([selfUserId]);
+      let rowCount = 0;
+      for (let i = 0; i < teamIds.length; i += TEAM_CHUNK) {
+        const chunk = teamIds.slice(i, i + TEAM_CHUNK);
+        const rows = await teamMember.findMany({
+          where: {
+            teamId: { in: chunk },
+            leftAt: null,
+            team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) },
+          },
+          select: { userId: true },
+          orderBy: [{ userId: 'asc' }, { id: 'asc' }],
+          take: TEAM_MEMBER_CAP - rowCount + 1,
+        });
+        const list = Array.isArray(rows) ? rows : [];
+        rowCount += list.length;
+        if (rowCount > TEAM_MEMBER_CAP) {
+          logger.warn('[permissionService] resolveTeamMemberIds exceeded cap, failing closed to self', {
+            selfUserId,
+            teamCount: teamIds.length,
+            cap: TEAM_MEMBER_CAP,
+          });
+          return [selfUserId];
+        }
+        for (const r of list) {
+          if (r?.userId) collected.add(r.userId);
+        }
+      }
+      return Array.from(collected).filter(Boolean);
     } catch (error) {
       logger.warn('[permissionService] resolveTeamMemberIds failed, degrading to self', {
         selfUserId,
@@ -515,8 +571,15 @@ export function createPermissionService(opts: PermissionServiceOptions) {
       deptIds = await collectSubtreeDeptIds(Array.from(new Set(deptIds)), companyId);
     }
     // 然后查这些部门的 userId（active 状态，限定当前公司租户；多公司任职以本公司 UserRole.departmentId 为真源，无本公司角色时才保守回退同司 primaryDeptId）
-    const usersInDept = deptIds.length > 0
-      ? await prisma.userAccount.findMany({
+    const DEPT_USER_CAP = 5000;
+    const DEPT_CHUNK = 200;
+    const allowedUserSet = new Set<string>();
+    let fetchedDeptUsers = 0;
+    if (deptIds.length > 0) {
+      for (let i = 0; i < deptIds.length; i += DEPT_CHUNK) {
+        const chunk = deptIds.slice(i, i + DEPT_CHUNK);
+        const remaining = DEPT_USER_CAP - fetchedDeptUsers;
+        const usersInDept = await prisma.userAccount.findMany({
           where: {
             deletedAt: null,
             status: 'active',
@@ -524,21 +587,31 @@ export function createPermissionService(opts: PermissionServiceOptions) {
               ? {
                   companyMembers: { some: { companyId, status: 'active' } },
                   OR: [
-                    { roles: { some: { departmentId: { in: deptIds }, role: { companyId } } } },
-                    { primaryDeptId: { in: deptIds }, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
+                    { roles: { some: { departmentId: { in: chunk }, role: { companyId } } } },
+                    { primaryDeptId: { in: chunk }, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
                   ],
                 }
               : {
                   OR: [
-                    { primaryDeptId: { in: deptIds } },
-                    { roles: { some: { departmentId: { in: deptIds } } } },
+                    { primaryDeptId: { in: chunk } },
+                    { roles: { some: { departmentId: { in: chunk } } } },
                   ],
                 }),
           },
           select: { id: true },
-        })
-      : [];
-    const allowedUserIds = usersInDept.map((u) => u.id);
+          orderBy: { id: 'asc' },
+          take: remaining + 1,
+        });
+        fetchedDeptUsers += usersInDept.length;
+        if (fetchedDeptUsers > DEPT_USER_CAP) {
+          throw businessError('AUTHORIZATION_UNAVAILABLE', '部门成员数量超出安全上限，请缩小数据范围或联系管理员核对。');
+        }
+        for (const u of usersInDept) {
+          allowedUserSet.add(u.id);
+        }
+      }
+    }
+    const allowedUserIds = Array.from(allowedUserSet);
     if (rule.kind === 'department' && rule.own && !allowedUserIds.includes(actor.userId)) {
       allowedUserIds.push(actor.userId);
     }

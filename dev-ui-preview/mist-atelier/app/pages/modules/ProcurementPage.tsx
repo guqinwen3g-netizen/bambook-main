@@ -38,7 +38,7 @@ import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from 
 import { businessWhen } from './pageKit';
 import { LinkedEmailsBlock } from './LinkedEmailsBlock';
 import { usePageFailure } from '../../runtime/errorPresentation';
-import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../../server/src/shared/mistRelationHold';
 import { View as AppView } from '../../../../../types';
 import { BatchPurchaseEditor } from './BatchPurchaseEditor';
 import { InlineReviewBar, matchingPendingReviews } from '../InlineReviewBar';
@@ -302,7 +302,7 @@ export function ProcurementPage() {
     for (const product of state.market.products) {
       if (!productBySku.has(product.sku)) productBySku.set(product.sku, product);
     }
-    hasAvailableSupplier = (state.market.suppliers || []).some(s => !productionSupplierUnavailableReason(s, day));
+    hasAvailableSupplier = (state.market.suppliers || []).some(s => !productionSupplierUnavailableReason(s, day) && !relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers) && !supplierRelationArchivedReason(state, s.id, !canReadSuppliers));
     const purchases = state.fulfillment.purchases || [];
     for (const p of purchases) {
       if (!purchaseById.has(p.id)) purchaseById.set(p.id, p);
@@ -623,8 +623,8 @@ export function ProcurementPage() {
     </PayableDialogRecovery>
   );
   const supplierOptions = (currentId?: string) => (state?.market.suppliers || [])
-    .filter(s => (canReadSuppliers ? (s.id === currentId || (!productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers)))) : s.id === currentId))
-    .map(s => { const reason = productionSupplierUnavailableReason(s, day) || (state ? relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers) : ''); const displayName = canReadSuppliers ? s.name : uiText('已隐藏'); return { value: s.id, label: reason ? `${displayName} · 原供应商（${reason}）` : displayName }; });
+    .filter(s => (canReadSuppliers ? (s.id === currentId || (!productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers)) && !(state && supplierRelationArchivedReason(state, s.id, !canReadSuppliers)))) : s.id === currentId))
+    .map(s => { const reason = productionSupplierUnavailableReason(s, day) || (state ? relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers) : '') || (state ? supplierRelationArchivedReason(state, s.id, !canReadSuppliers) : ''); const displayName = canReadSuppliers ? s.name : uiText('已隐藏'); return { value: s.id, label: reason ? `${displayName} · 原供应商（${reason}）` : displayName }; });
   const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
   const defaultPurchaseDescription = (line: MistOrderLine | undefined): string => {
     if (!line) return '';
@@ -681,7 +681,18 @@ export function ProcurementPage() {
       };
     },
     issue: values => {
-      if (state && values.supplierId && relationHoldReason(state, { supplierId: String(values.supplierId) }, !canReadSuppliersRef.current)) return '供应商往来已冻结';
+      const nextSupId = String(values.supplierId || '');
+      if (state && nextSupId && (!p || nextSupId !== p.supplierId)) {
+        if (relationHoldReason(state, { supplierId: nextSupId }, !canReadSuppliersRef.current)) return '供应商往来已冻结';
+        const archived = supplierRelationArchivedReason(state, nextSupId, !canReadSuppliersRef.current);
+        if (archived) return archived;
+      }
+      const nextDeliverTo = String(values.deliverToSupplierId || '');
+      if (state && nextDeliverTo && (!p || nextDeliverTo !== (p.stageTerms?.deliverToSupplierId || ''))) {
+        if (relationHoldReason(state, { supplierId: nextDeliverTo }, !canReadSuppliersRef.current)) return '发往工厂往来已冻结';
+        const destArchived = supplierRelationArchivedReason(state, nextDeliverTo, !canReadSuppliersRef.current);
+        if (destArchived) return destArchived;
+      }
       const line = state?.orderLines.find(l => 'line:' + l.id === String(values.source || '')), order = state?.orders.find(o => o.id === line?.orderId), choice = String(values.kind || '');
       if (!state || !line || !order || !choice) return '';
       try { const c = parsePurchaseContent(choice, domain); assertGarmentProcurement(order, line, c.kind, c.kind === 'material' ? c.materialKind : undefined, state, p?.id); return ''; }
@@ -696,6 +707,14 @@ export function ProcurementPage() {
       if (source.kind !== 'orderLine') throw new Error('采购必须关联订单条目');
       const supplier = state.market.suppliers.find(s => s.id === text(values, 'supplierId'));
       if (!supplier) throw new Error('请选择当前供应商');
+      if (!p || supplier.id !== p.supplierId) {
+        const unavail = productionSupplierUnavailableReason(supplier, today());
+        if (unavail) throw new Error(unavail);
+        const held = relationHoldReason(state, { supplierId: supplier.id }, !canReadSuppliersRef.current);
+        if (held) throw new Error(held);
+        const archived = supplierRelationArchivedReason(state, supplier.id, !canReadSuppliersRef.current);
+        if (archived) throw new Error(archived);
+      }
       const currencyProblem = procurementCurrencyProblem(supplier, text(values, 'currency'), !canReadSuppliersRef.current);
       if (currencyProblem) throw new Error(currencyProblem);
       const choice = text(values, 'kind');
@@ -707,6 +726,16 @@ export function ProcurementPage() {
       const optional = (key: string) => values[key] === '' || values[key] === undefined ? undefined : number(values, key);
       const kgPerMetre = optional('kgPerMetre'), lossPercent = optional('lossPercent');
       const deliverTo = text(values, 'deliverToSupplierId'), deliverable = kind === 'material' && materialKind === 'greige' || kind === 'processing' && values.intermediate === true;
+      if (deliverable && deliverTo && (!p || deliverTo !== (p.stageTerms?.deliverToSupplierId || ''))) {
+        const destSup = state.market.suppliers.find(s => s.id === deliverTo);
+        if (!destSup) throw new Error('发往工厂不存在');
+        const destUnavail = productionSupplierUnavailableReason(destSup, today());
+        if (destUnavail) throw new Error(destUnavail);
+        const destHeld = relationHoldReason(state, { supplierId: deliverTo }, !canReadSuppliersRef.current);
+        if (destHeld) throw new Error(destHeld);
+        const destArchived = supplierRelationArchivedReason(state, deliverTo, !canReadSuppliersRef.current);
+        if (destArchived) throw new Error(destArchived);
+      }
       const stageTerms = { ...(kgPerMetre !== undefined ? { kgPerMetre } : {}), ...(lossPercent !== undefined ? { lossPercent } : {}), ...(values.intermediate === true ? { intermediate: true } : {}), ...(deliverable && deliverTo ? { deliverToSupplierId: deliverTo } : {}) };
       const command: MistCommand = { type: 'fulfillment.procurement.save', payload: { ...(p ? { id: p.id } : {}), orderId: source.orderId, lineId: source.lineId, kind, ...(kind === 'material' ? { materialKind } : {}), ...(Object.keys(stageTerms).length ? { stageTerms } : {}), ...(kind === 'material' && values.iqcRequired === true ? { iqcRequired: true } : {}), supplierId: supplier.id, supplier: supplier.name, description: text(values, 'description'), quantity: number(values, 'quantity'), unit: text(values, 'unit'), price: number(values, 'price'), currency: text(values, 'currency'), due: text(values, 'due'), terms: text(values, 'terms'), destination: text(values, 'destination'), note: text(values, 'note'), fileIds: p?.fileIds || [] } };
       const epoch = opEpochRef.current;
@@ -911,7 +940,7 @@ export function ProcurementPage() {
     const source=state?purchaseClosureSource(state,p,day):'';
     const prepayRes = state ? safePurchasePrepaymentReadback(state, p.id) : null;
     const prepaid = prepayRes && !prepayRes.error ? prepayRes.data.available : 0;
-    const options = !canReadSuppliers ? [] : (state?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers))).map(s => ({ value: s.id, label: `${s.name} · ${s.type}` }));
+    const options = !canReadSuppliers ? [] : (state?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers)) && !(state && supplierRelationArchivedReason(state, s.id, !canReadSuppliers))).map(s => ({ value: s.id, label: `${s.name} · ${s.type}` }));
     return { title: '转给其他供应商', submitLabel: '确认转移',
       description: `${p.code} · ${maskSupplierName(p.supplier)} · ${p.quantity} ${p.unit}。原合同按“未执行即取消”办理${prepaid > 0 ? `，已付预付 ${prepaid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${p.currency} 由原供应商退回` : ''}${state?.productions.some(j => j.sourcePurchaseId === p.id && !j.closed) ? '，对应生产分支关闭（样品与 QC 记录保留）' : ''}；同时按新供应商报价生成采购草稿，须重新提交审批、线下发出并取得供应商确认。请先取得原供应商同意取消的书面确认。`,
       fields: [field('supplierId', '新供应商', 'select', true, [emptyOption, ...options]), { ...field('price', uiUnit(p.unit) ? ui`新单价（每${uiUnit(p.unit)}）` : uiText('新单价'), 'number'), min: 0.0001 }, choiceField('currency', '币种', CURRENCIES, true, true), field('due', '新供应商交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('reason', '转移原因与原供应商确认依据', 'textarea')],

@@ -6315,7 +6315,13 @@ export class MistRepository {
   private async prepareTaskProposalAccess(db:any,row:MistWorkspaceRow,actor:TokenPayload,taskId?:string){
     const proposals=(row.state.agentProposals??[]).filter(p=>p.taskId&&p.ownerId===actor.userId&&(taskId===undefined||p.taskId===taskId)),access=new Map<string,{visible:boolean;blocked?:string}>();
     TASK_PROPOSAL_ACCESS.set(row,{taskId,map:access});if(!proposals.length)return;
-    const records=await db.mistCommandReceipt.findMany({where:{workspaceId:row.id,actorId:actor.userId,inputHash:TASK_HASH,requestId:{in:[...new Set(proposals.map(p=>TASK_PREFIX+p.taskId))]}}});
+    const reqIds=[...new Set(proposals.map(p=>TASK_PREFIX+p.taskId))];
+    const records:any[]=[];
+    for(let i=0;i<reqIds.length;i+=200){
+      const chunk=reqIds.slice(i,i+200);
+      const found=await db.mistCommandReceipt.findMany({where:{workspaceId:row.id,actorId:actor.userId,inputHash:TASK_HASH,requestId:{in:chunk}},orderBy:{id:'asc'},take:chunk.length});
+      records.push(...found);
+    }
     const tasks=new Map<string,TaskRecord>();for(const r of records)try{const c=readTaskRecord(r,row.id);tasks.set(c.id,c);}catch(e){if(!(e instanceof MistApiError))throw e;}
     const visible=this.accessView(row, actor, scopeOf(row)).state;
     for(const p of proposals){const c=tasks.get(p.taskId!),allowed=!!c&&await this.taskViewSourcesAllowed(db,row,actor,c,visible);if(!allowed){access.set(p.id,{visible:false});continue;}let blocked:string|undefined;
@@ -6742,7 +6748,10 @@ export class MistRepository {
   private async identityOwners(db:any,row:MistWorkspaceRow,actor:TokenPayload){
     const directory=await this.memberDirectory(db,row,actor);
     if(!row.companyId)return directory;
-    const memberships=await db.companyMember.findMany({where:{companyId:row.companyId,status:'active'},select:{userId:true}}),active=new Set(memberships.map((m:any)=>m.userId));
+    const MEMBER_CAP=5000;
+    const memberships=await db.companyMember.findMany({where:{companyId:row.companyId,status:'active'},select:{userId:true},orderBy:{id:'asc'},take:MEMBER_CAP+1});
+    if(memberships.length>MEMBER_CAP)fail('INTERNAL_ERROR','公司成员数量超出单次处理上限，请联系管理员核对',503);
+    const active=new Set(memberships.map((m:any)=>m.userId));
     return directory.map(m=>({...m,active:m.active&&active.has(m.id)}));
   }
   private identityManager(actor:TokenPayload,row:MistWorkspaceRow):TokenPayload{return localMode(actor)&&!companyRow(row)&&isOwner(row,actor)?{...actor,serviceIdentityAdmin:true} as TokenPayload:actor;}
@@ -7969,13 +7978,26 @@ export class MistRepository {
     }
     const tenantCompanyId = row.companyId ?? actor.companyId ?? null;
     if (companyRow(row) && !tenantCompanyId) return [];
+    const BATCH_CHUNK = 200;
+    const OVERRIDE_CAP = 2000;
     let activeIds = candidates;
     if (tenantCompanyId && typeof db.companyMember?.findMany === 'function') {
-      const memberships: Array<{ userId: string }> = await db.companyMember.findMany({
-        where: { companyId: tenantCompanyId, userId: { in: candidates }, status: 'active' },
-        select: { userId: true },
-      });
-      const activeSet = new Set(memberships.map(m => m.userId));
+      const memberships: Array<{ userId: string; company?: { status?: string } | null }> = [];
+      for (let i = 0; i < candidates.length; i += BATCH_CHUNK) {
+        const chunk = candidates.slice(i, i + BATCH_CHUNK);
+        const chunkRows: Array<{ userId: string; company?: { status?: string } | null }> = await db.companyMember.findMany({
+          where: { companyId: tenantCompanyId, userId: { in: chunk }, status: 'active' },
+          include: { company: { select: { status: true } } },
+          orderBy: { id: 'asc' },
+          take: chunk.length,
+        });
+        memberships.push(...chunkRows);
+      }
+      const activeSet = new Set(
+        memberships
+          .filter(m => !m.company || m.company.status === 'active')
+          .map(m => m.userId),
+      );
       activeIds = candidates.filter(id => activeSet.has(id));
     } else if (tenantCompanyId && typeof db.companyMember?.findFirst === 'function') {
       const activeSet = new Set<string>();
@@ -7986,36 +8008,58 @@ export class MistRepository {
     }
     if (!activeIds.length) return [];
     if (typeof db.userAccount?.findMany === 'function') {
-      const users: any[] = await db.userAccount.findMany({
-        where: { id: { in: activeIds }, status: 'active', deletedAt: null },
-        include: {
-          roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
-          primaryDepartment: true,
-        },
-      });
-      const directGranted = new Set<string>();
-      if (typeof db.userPermissionOverrides?.findMany === 'function') {
-        const overrides: Array<{ userId: string }> = await db.userPermissionOverrides.findMany({
-          where: {
-            userId: { in: activeIds },
-            isActive: true,
-            deletedAt: null,
-            scope: MIST_FINANCE_SCOPES.reconcile,
-            ...(tenantCompanyId !== undefined ? { companyId: tenantCompanyId } : {}),
-            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+      const users: any[] = [];
+      for (let i = 0; i < activeIds.length; i += BATCH_CHUNK) {
+        const chunk = activeIds.slice(i, i + BATCH_CHUNK);
+        const chunkUsers: any[] = await db.userAccount.findMany({
+          where: { id: { in: chunk }, status: 'active', deletedAt: null },
+          include: {
+            roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
+            primaryDepartment: true,
           },
-          select: { userId: true },
+          orderBy: { id: 'asc' },
+          take: chunk.length,
         });
-        for (const rowItem of overrides) if (rowItem.userId) directGranted.add(rowItem.userId);
+        users.push(...chunkUsers);
       }
-      const userById = new Map(users.map(u => [u.id, u]));
-      return activeIds.filter(id => {
-        const user = userById.get(id);
-        if (!user || user.status !== 'active' || user.deletedAt || user.platformRole === 'platform_admin') return false;
-        const payload: TokenPayload = { ...buildAuthTokenPayload(user, tenantCompanyId), authorizationLoaded: true };
-        if (tenantCompanyId && payload.companyId !== tenantCompanyId) return false;
-        return directGranted.has(id) || hasScope(payload, MIST_FINANCE_SCOPES.reconcile);
-      });
+      const batchHydrated = users.every(u => Array.isArray(u?.roles) && u.roles.every((ur: any) => Array.isArray(ur?.role?.permissions)));
+      if (batchHydrated) {
+        const directGranted = new Set<string>();
+        let overridesTruncated = false;
+        if (typeof db.userPermissionOverrides?.findMany === 'function') {
+          for (let i = 0; i < activeIds.length; i += BATCH_CHUNK) {
+            const chunk = activeIds.slice(i, i + BATCH_CHUNK);
+            const overrides: Array<{ userId: string }> = await db.userPermissionOverrides.findMany({
+              where: {
+                userId: { in: chunk },
+                isActive: true,
+                deletedAt: null,
+                scope: MIST_FINANCE_SCOPES.reconcile,
+                ...(tenantCompanyId !== undefined ? { companyId: tenantCompanyId } : {}),
+                OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+              },
+              select: { userId: true },
+              orderBy: { id: 'asc' },
+              take: OVERRIDE_CAP,
+            });
+            if (overrides.length >= OVERRIDE_CAP) {
+              overridesTruncated = true;
+              break;
+            }
+            for (const rowItem of overrides) if (rowItem.userId) directGranted.add(rowItem.userId);
+          }
+        }
+        if (!overridesTruncated) {
+          const userById = new Map(users.map(u => [u.id, u]));
+          return activeIds.filter(id => {
+            const user = userById.get(id);
+            if (!user || user.status !== 'active' || user.deletedAt || user.platformRole === 'platform_admin') return false;
+            const payload: TokenPayload = { ...buildAuthTokenPayload(user, tenantCompanyId), authorizationLoaded: true };
+            if (tenantCompanyId && payload.companyId !== tenantCompanyId) return false;
+            return directGranted.has(id) || hasScope(payload, MIST_FINANCE_SCOPES.reconcile);
+          });
+        }
+      }
     }
     const recipients: string[] = [];
     for (const id of activeIds) {
@@ -9548,8 +9592,9 @@ export class MistRepository {
   private reviews(state:MistState):MistReviewTask[]{return this.contract.getMistReviewTasks?.(state)||[];}
   private async signatureReceiptFacts(db:any,row:MistWorkspaceRow):Promise<MistSignatureReceiptFact[]>{
     const signatures = row.state.decisionSignatures || [], requestIds = [...new Set(signatures.map(item => item.requestId).filter(id => typeof id === 'string' && !!id && id === id.trim()))], receipts = new Map<string, any>();
-    for (let offset = 0; offset < requestIds.length; offset += 500) {
-      const found = await db.mistCommandReceipt.findMany({ where: { workspaceId: row.id, requestId: { in: requestIds.slice(offset, offset + 500) } }, select: { requestId: true, actorId: true, expectedRevision: true, result: true } });
+    for (let offset = 0; offset < requestIds.length; offset += 200) {
+      const chunk = requestIds.slice(offset, offset + 200);
+      const found = await db.mistCommandReceipt.findMany({ where: { workspaceId: row.id, requestId: { in: chunk } }, select: { requestId: true, actorId: true, expectedRevision: true, result: true }, orderBy: { id: 'asc' }, take: chunk.length });
       for (const receipt of found) receipts.set(receipt.requestId, receipt);
     }
     return signatures.map(item => signatureReceiptFact(item, receipts.get(item.requestId)));
@@ -9963,10 +10008,10 @@ export class MistRepository {
     return this.execute(prior,workspaceId,{requestId:input.requestId,expectedRevision:input.expectedRevision,command:{type:'review.escalate',payload:{reviewId,reason:input.reason.trim()}}});
   }
   async decideReview(prior:TokenPayload,workspaceId:string,reviewId:string,input:{requestId:string;expectedRevision:number;decision:'approved'|'rejected';note:string;signature?:{svg:string}}){
+    if(isAgentActor(prior))fail('FORBIDDEN','审批决定须由本人登录操作，Agent 不能代替审批',403);
     if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workspaceId))fail('INVALID_INPUT','公司编号无效',400);
     requestIdentifier(input.requestId);revision(input.expectedRevision);identifier(reviewId,'审批编号');
     if(!['approved','rejected'].includes(input.decision)||typeof input.note!=='string'||!input.note.trim()||input.note.length>4000)fail('INVALID_INPUT','请选择审批结论并填写意见',400);
-    if(input.signature!==undefined&&isAgentActor(prior))fail('FORBIDDEN','Agent 不能签字，须本人当场手写签字',403);
     // 签字格式先校验；是否需要签字取决于审批对应的命令，锁内按审批类型核对。签字参与请求摘要。
     const signatureSvg=input.signature===undefined?undefined:plainRecord(input.signature)&&Object.keys(input.signature).every(key=>key==='svg')?normalizeSignatureSvg(input.signature.svg):fail('VALIDATION','签字无效，请重新签字',422);
     const {signature:_signature,...decision}=input;
@@ -9975,6 +10020,7 @@ export class MistRepository {
       let stored:MistStoredFile|undefined;
       try{return await this.writeTransact(workspaceId,async db=>{
         const actor=await this.authorize(db,prior);
+        if(isAgentActor(actor))fail('FORBIDDEN','审批决定须由本人登录操作，Agent 不能代替审批',403);
         await this.lockWorkspace(db, actor, workspaceId);
         const row=await db.mistWorkspace.findFirst({where:{id:workspaceId}});if(row&&!sameTenant(row,actor))fail('NOT_FOUND','审批对象不存在',404);if(!row||archived(row))fail('NOT_FOUND','审批对象不存在',404);if(companyRow(row))await applyCompanyRoster(db, row, row.companyId!);
         this.contract.normalizeMistState?.(row.state,this.context(actor));
@@ -10260,8 +10306,17 @@ export class MistRepository {
   }
   /** 邮件服务读取：按当前账号的读投影返回（只含本人/授权成员可见的邮箱、邮件与附件），并要求邮件编辑权限。 */
   async mailSnapshot(prior: TokenPayload, workspaceId: string, options?: { includeManagedSharedAccounts?: boolean; forSendDeliveryId?: string }) {
+    const allowedAgentStateSync = isAgentActor(prior)
+      && (prior as any).mailStateWorker === true
+      && Boolean((prior as any).agentTaskLease)
+      && (prior as MailSyncActor).mailSyncLease?.kind === 'state';
+    if (isAgentActor(prior) && !allowedAgentStateSync) fail('FORBIDDEN', '邮件读写操作须由本人登录执行', 403);
     return this.transact(async db => {
       const { actor, row } = await this.own(db, prior, workspaceId, 'emails:write');
+      if (isAgentActor(actor) && !allowedAgentStateSync) fail('FORBIDDEN', '邮件读写操作须由本人登录执行', 403);
+      if (allowedAgentStateSync) {
+        await assertReceivingLease(db, actor, (prior as MailSyncActor).mailSyncLease!, row, Date.now(), false);
+      }
       const state = this.accessView(row, actor, scopeOf(row)).state;
       if (options?.forSendDeliveryId) {
         const projSends = state.email?.sends ?? [];
@@ -10297,8 +10352,14 @@ export class MistRepository {
   async mailStateViews(prior:TokenPayload,workspaceId:string) { return this.transact(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'emails:read');const state=this.accessView(row, actor, scopeOf(row)).state;const items=await mailStateViews(db,workspaceId,state,actor);return isAgentActor(prior)?items.map(item=>({...item,canRetry:false})):items;}); }
   async dueMailState(now=Date.now(),take=2,skipKeys?:ReadonlySet<string>) {return this.transact(db=>dueMailState(db,now,take,undefined,skipKeys));}
   async claimMailState(prior:TokenPayload,job:MailStateRecord,now=Date.now()) {
+    const allowedAgentStateClaim = isAgentActor(prior)
+      && (prior as any).mailStateWorker === true
+      && Boolean((prior as any).agentTaskLease)
+      && Boolean(job?.sourceTaskId);
+    if (isAgentActor(prior) && !allowedAgentStateClaim) fail('FORBIDDEN', '邮件状态同步须由本人登录执行', 403);
     return this.connectionTransaction(async db=>{
       const{actor,row}=await this.own(db,prior,job.workspaceId,'emails:write');
+      if (isAgentActor(actor) && !allowedAgentStateClaim) fail('FORBIDDEN', '邮件状态同步须由本人登录执行', 403);
       const state=this.accessView(row, actor, scopeOf(row)).state;
       const m=state.email.messages.find(m=>m.id===job.messageId),a=state.email.accounts.find(a=>a.id===job.accountId);
       if(!m||!a||!m.remote)fail('NOT_FOUND','邮件不存在或无权使用',404);
@@ -10347,8 +10408,10 @@ export class MistRepository {
     });
   }
   async claimMailSync(prior:TokenPayload,workspaceId:string,accountId:string,background=false,job?:ReceivingJob,leaseMs=RECEIVE_LEASE_MS,now=Date.now()):Promise<MailSyncActor> {
+    if (isAgentActor(prior)) fail('FORBIDDEN', '邮件同步操作须由本人登录执行', 403);
     return this.connectionTransaction(async db=>{
       const {actor,row}=await this.own(db,prior,workspaceId,'emails:write');
+      if (isAgentActor(actor)) fail('FORBIDDEN', '邮件同步操作须由本人登录执行', 403);
       const state=this.accessView(row, actor, scopeOf(row)).state;
       const account=state.email?.accounts.find(a=>a.id===accountId);if(!account)fail('NOT_FOUND','邮箱不存在或无权查看',404);
       const lease=await claimReceiving(db,actor,workspaceId,account!,now,background,leaseMs,job);
@@ -10386,8 +10449,10 @@ export class MistRepository {
   async dueMailReceiving(now=Date.now(),take=2,skipKeys?:ReadonlySet<string>){return this.transact(db=>dueReceiving(db,now,take,undefined,skipKeys));}
   async blockMailReceiving(job:ReceivingJob,problem:{code:string;message:string},now=Date.now()){return this.connectionTransaction(db=>blockReceiving(db,job,problem,now));}
   async invalidateMailReceiving(prior:TokenPayload,workspaceId:string,accountId:string,now=Date.now()) {
+    if (isAgentActor(prior)) fail('FORBIDDEN', '断开收件须由本人登录执行', 403);
     return this.connectionTransaction(async db=>{
       const{actor,row}=await this.own(db,prior,workspaceId,'emails:write');
+      if (isAgentActor(actor)) fail('FORBIDDEN', '断开收件须由本人登录执行', 403);
       const state=this.accessView(row, actor, scopeOf(row)).state;
       const visibleAccount=state.email?.accounts.find(a=>a.id===accountId);
       const managedShared=!visibleAccount&&hasScope(actor,'emails:admin')
@@ -10400,6 +10465,12 @@ export class MistRepository {
   }
   /** 邮件服务写回真实收发结果：每次读取最新版本作为基线，经同一命令事务（权限、成员、邮箱归属复核）落库。 */
   async executeMail(prior: TokenPayload, workspaceId: string, command: { type: string; payload: Record<string, unknown> }) {
+    const allowedAgentStateExec = isAgentActor(prior)
+      && (prior as any).mailStateWorker === true
+      && Boolean((prior as any).agentTaskLease)
+      && (prior as MailSyncActor).mailSyncLease?.kind === 'state'
+      && command.type === 'email.server.state';
+    if (isAgentActor(prior) && !allowedAgentStateExec) fail('FORBIDDEN', '邮件执行操作须由本人登录执行', 403);
     if (!EMAIL_SERVER_COMMAND.test(command.type) && command.type !== 'email.draft.save') fail('INVALID_COMMAND', '邮件服务命令无效', 400);
     const lease=(prior as MailSyncActor).mailSyncLease;
     if(command.type==='email.server.sync'&&(!lease||lease.kind==='state'||command.payload.accountId!==lease.accountId)||command.type==='email.server.state'&&(!lease||lease.kind!=='state'||command.payload.operationId!==lease.stateOperationId)||lease&&command.type!==(lease.kind==='state'?'email.server.state':'email.server.sync'))fail('INVALID_COMMAND','收件结果须使用当前同步授权',400);

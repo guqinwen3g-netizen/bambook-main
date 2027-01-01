@@ -2184,7 +2184,9 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       mail: { receivingViews: mailReceivingViewsSpy } as any,
       rateLimits: { agentReadMaxPerMin: 10 },
       authenticate: (req, _res, next) => {
-        (req as any).actor = { ...testActor('owner'), actorKind: 'agent', agentWorkspaceId: wsId };
+        (req as any).actor = req.path.includes('/agent/')
+          ? { ...testActor('owner'), actorKind: 'agent', agentWorkspaceId: wsId }
+          : testActor('owner');
         next();
       },
     }));
@@ -2303,7 +2305,9 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       } as any,
       mail: { receivingViews: receivingSpy } as any,
       authenticate: (req, _res, next) => {
-        (req as any).actor = { ...testActor('owner'), actorKind: 'agent', agentWorkspaceId: wsId };
+        (req as any).actor = req.path.includes('/agent/')
+          ? { ...testActor('owner'), actorKind: 'agent', agentWorkspaceId: wsId }
+          : testActor('owner');
         next();
       },
     }));

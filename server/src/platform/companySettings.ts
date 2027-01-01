@@ -7,7 +7,7 @@ import { isTokenRevoked } from '../auth/sessionRevocation';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { companyAdministratorIds } from '../auth/companyAdministration';
 import { resolveAuditActorId } from '../audit/routeAudit';
-import { isActivePlatformAdminInTx } from './settings';
+import { verifyPlatformAdminInTx } from './settings';
 import { applyMistCommand, createMistState, MistCommandError, type MistCommand, type MistSettings, type MistState } from '../shared/mistWorkspace';
 import { companySlug } from '../mist/companyLibrary';
 import { mistChangeKeys, REVISION_MARKER_HASH, REVISION_MARKER_PREFIX } from '../mist/changeKeys';
@@ -76,7 +76,7 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
       const { company } = await authorize(db, prior, companyId);
       return view(company, await findWorkspace(db, companyId));
     }),
-    update: (prior: TokenPayload, companyId: string, input: { requestId: string; expectedRevision: number; patch: CompanySettingsPatch }) => prisma.$transaction(async db => {
+    update: (prior: TokenPayload, companyId: string, input: { requestId: string; expectedRevision: number; patch: CompanySettingsPatch }, rawToken?: string) => prisma.$transaction(async db => {
       if (!input || Object.keys(input).some(key => !['requestId', 'expectedRevision', 'patch'].includes(key)) || typeof input.requestId !== 'string' || !/^[a-zA-Z0-9_-]{8,120}$/.test(input.requestId) || !Number.isSafeInteger(input.expectedRevision) || input.expectedRevision < 0) fail('VALIDATION_FAILED', '保存请求无效。');
       if (!input.patch || typeof input.patch !== 'object' || Array.isArray(input.patch) || Object.keys(input.patch).some(key => !['workspaceName', 'companyProfile', 'notifications', 'bankChangeReason'].includes(key))) fail('VALIDATION_FAILED', '公司设置字段无效。');
       if (input.patch.workspaceName !== undefined && (typeof input.patch.workspaceName !== 'string' || !input.patch.workspaceName.trim() || input.patch.workspaceName.trim().length > 120)) fail('VALIDATION_FAILED', '公司显示名称须为1至120字。');
@@ -84,7 +84,11 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
       if (typeof (db as any).$executeRaw === 'function') {
         await (db as any).$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
       }
-      if (!await isActivePlatformAdminInTx(db, prior.userId)) {
+      const adminStatus = await verifyPlatformAdminInTx(db, { userId: prior.userId, payload: prior, rawToken }, rawToken);
+      if (adminStatus === 'revoked') {
+        fail('SESSION_REVOKED', '登录已失效，请重新登录。', 401);
+      }
+      if (adminStatus !== 'ok') {
         fail('PLATFORM_ADMIN_INACTIVE', '当前平台账号已停用或失效，请重新登录。', 403);
       }
       const { user, company } = await authorize(db, prior, companyId);

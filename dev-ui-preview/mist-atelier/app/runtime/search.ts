@@ -40,7 +40,7 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
  };
  add('products','数字档案',s.market?.products||[],r=>r.name,r=>r.sku,r=>[r.sku,r.nameEn,r.composition,r.color,r.season,...(canCustomer&&Array.isArray(r.customerCodes)?r.customerCodes.map((c:any)=>c?.code):[])],'products');
  add('suppliers','供应商',canSupplier?(s.market?.suppliers||[]):[],r=>r.name,r=>r.code,r=>[r.type,r.country,r.capabilities],'suppliers');
- add('relations','关系档案',(s.market?.relations||[]).filter(r=>(canSupplier||(!r.supplierId&&r.category!=='Supplier'))&&(canCustomer||(!r.customerId&&r.category!=='Customer'))),r=>r.name,r=>r.category);
+ add('relations','关系档案',(s.market?.relations||[]).filter(r=>(canSupplier||(!r.supplierId&&r.category!=='Supplier'))&&(canCustomer||(!r.customerId&&r.category!=='Customer'))),r=>r.name,r=>r.category,undefined,'relations');
  add('quotations','报价',s.market?.quotations||[],r=>r.code,r=>r.status,undefined,'quotations');
  add('marketing','营销活动',s.market?.campaigns||[],r=>r.name,r=>r.code,undefined,'marketing');
  add('seasons','季节',s.market?.seasons||[],r=>r.name,r=>r.code,undefined,'seasons');
@@ -74,7 +74,7 @@ export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>
   dev:canAccessView('development')&&!isHidden('products'),
   devDraft:canAccessView('development')&&!isHidden('products')&&!!options?.canCreateDevelopment,
   orders:canAccessView('orders')&&!isHidden('orders'),
-  crm:canAccessView('crm')&&canCustomer&&!isHidden('crm'),
+  crm:canAccessView('crm')&&canCustomer&&!isHidden('relations'),
   customer:canCustomer,
  };
  const customerCodeById=new Map<string,string>();

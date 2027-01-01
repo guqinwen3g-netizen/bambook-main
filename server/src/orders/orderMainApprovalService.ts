@@ -65,19 +65,31 @@ async function canApproveOrders(db: any, userId: string, companyId: string | nul
 
 export function createOrderMainApprovalService(prisma: PrismaClient, options: { canApprove?: (db: any, userId: string, companyId: string | null) => Promise<boolean> } = {}) {
   const canApprove = options.canApprove ?? canApproveOrders;
+  const ORDER_APPROVAL_AUTHORITY_CAP = 500;
+  const ORDER_APPROVAL_OWNER_CAP = 500;
   /** 公司会话只认本公司的授权与本公司总经理岗；无公司会话只认无公司归属的历史配置与全局总经理岗。 */
   async function resolveEligibleReviewerIds(tx: any, businessLine: OrderApprovalBusinessLine, companyIdInput?: string | null) {
     const companyId = orderApprovalCompanyScope(companyIdInput);
     const assignments = await tx.orderApprovalAuthority.findMany({
       where: { businessLine, active: true, companyId, user: companyId ? activeCompanyUser(companyId) : { status: 'active', deletedAt: null } },
       select: { userId: true },
+      orderBy: { userId: 'asc' },
+      take: ORDER_APPROVAL_AUTHORITY_CAP + 1,
     });
+    if (assignments.length > ORDER_APPROVAL_AUTHORITY_CAP) {
+      throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_OVERFLOW', 503, '订单审批授权名单数量超出安全上限，请联系管理员核对。');
+    }
     const owners = await tx.userAccount.findMany({
       where: companyId
         ? { ...activeCompanyUser(companyId), roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } }
         : { status: 'active', deletedAt: null, roles: { some: { roleId: { in: [...OWNER_ROLE_IDS] } } } },
       select: { id: true },
+      orderBy: { id: 'asc' },
+      take: ORDER_APPROVAL_OWNER_CAP + 1,
     });
+    if (owners.length > ORDER_APPROVAL_OWNER_CAP) {
+      throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_OVERFLOW', 503, '公司总经理账号数量超出安全上限，请联系管理员核对。');
+    }
     if (!assignments.length) throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_MISSING', 409,
       `尚未配置${businessLine === 'fabric' ? '面料' : '成衣'}订单审批负责人。请先在订单审批资格配置中授权后再提交。`);
     const ids = [...new Set([...assignments.map((x: any) => x.userId), ...owners.map((x: any) => x.id)])].sort();
@@ -180,17 +192,25 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       if (!companyId && typeof tx.company?.count === 'function' && await tx.company.count() > 0) {
         throw new OrderMainApprovalError('FORBIDDEN', 403, '多租户环境必须指定公司上下文后才能调整审批授权名单。');
       }
-      const users = await tx.userAccount.findMany({ where: { id: { in: userIds }, ...(companyId ? activeCompanyUser(companyId) : { status: 'active', deletedAt: null }) }, select: { id: true } });
+      const users = await tx.userAccount.findMany({ where: { id: { in: userIds }, ...(companyId ? activeCompanyUser(companyId) : { status: 'active', deletedAt: null }) }, select: { id: true }, orderBy: { id: 'asc' }, take: userIds.length + 1 });
       if (users.length !== userIds.length) throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_INVALID_USER', 400, companyId ? '授权列表只能选择本公司在职成员。' : '授权列表包含停用、删除或不存在的账号。');
       for (const userId of userIds) if (!await canApprove(tx, userId, companyId)) throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_INVALID_USER', 400, '审批人须持有订单写入权限。');
-      const beforeAssignments = await tx.orderApprovalAuthority.findMany({ where: { businessLine: input.businessLine, active: true, companyId }, select: { userId: true }, orderBy: { userId: 'asc' } });
+      const beforeAssignments = await tx.orderApprovalAuthority.findMany({ where: { businessLine: input.businessLine, active: true, companyId }, select: { userId: true }, orderBy: { userId: 'asc' }, take: ORDER_APPROVAL_AUTHORITY_CAP + 1 });
+      if (beforeAssignments.length > ORDER_APPROVAL_AUTHORITY_CAP) {
+        throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_OVERFLOW', 503, '订单审批授权名单数量超出安全上限，请联系管理员核对。');
+      }
       const beforeUserIds = beforeAssignments.map((row: any) => row.userId);
       await tx.orderApprovalAuthority.updateMany({ where: { businessLine: input.businessLine, companyId }, data: { active: false } });
       if (userIds.length) {
         const existingRows = await tx.orderApprovalAuthority.findMany({
           where: { companyId, businessLine: input.businessLine, userId: { in: userIds } },
           select: { id: true, userId: true },
+          orderBy: { id: 'asc' },
+          take: ORDER_APPROVAL_AUTHORITY_CAP + 1,
         });
+        if (existingRows.length > ORDER_APPROVAL_AUTHORITY_CAP) {
+          throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_OVERFLOW', 503, '订单审批授权记录数量超出安全上限，请联系管理员核对。');
+        }
         const existingByUserId = new Map<string, string>(
           existingRows
             .filter((row: any) => typeof row?.id === 'string' && row.id)
@@ -216,7 +236,10 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
           }
         }
       }
-      const assignments = await tx.orderApprovalAuthority.findMany({ where: { businessLine: input.businessLine, active: true, companyId }, include: { user: { select: { id: true, displayName: true, email: true } } }, orderBy: { userId: 'asc' } });
+      const assignments = await tx.orderApprovalAuthority.findMany({ where: { businessLine: input.businessLine, active: true, companyId }, include: { user: { select: { id: true, displayName: true, email: true } } }, orderBy: { userId: 'asc' }, take: ORDER_APPROVAL_AUTHORITY_CAP + 1 });
+      if (assignments.length > ORDER_APPROVAL_AUTHORITY_CAP) {
+        throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_OVERFLOW', 503, '订单审批授权名单数量超出安全上限，请联系管理员核对。');
+      }
       await writeRouteAuditLog({ prisma: tx, actorId: input.actorId, source: 'admin:order-approval-authorities',
         operation: 'replace_order_approval_authorities', targetType: 'OrderApprovalAuthority', targetId: input.businessLine,
         before: { businessLine: input.businessLine, userIds: beforeUserIds },

@@ -327,6 +327,16 @@ export function customerStatementFileIds(state: MistState): Set<string> {
   return ids;
 }
 
+export function letterOfCreditFileIds(state: MistState): Set<string> {
+  const ids = new Set<string>();
+  for (const lc of state.letterOfCredits || []) {
+    for (const fileId of lc?.fileIds || []) {
+      if (fileId) ids.add(fileId);
+    }
+  }
+  return ids;
+}
+
 export function sensitiveOriginalFileIds(state: MistState): Set<string> {
   return new Set([
     ...taxOriginalFileIds(state),
@@ -344,6 +354,7 @@ export function sensitiveOriginalFileIds(state: MistState): Set<string> {
     ...companyBankArchivePdfFileIds(state),
     ...creditDocumentFileIds(state),
     ...customerStatementFileIds(state),
+    ...letterOfCreditFileIds(state),
     ...sharedMailAllSensitiveAttachmentFileIds(state),
     ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : []),
     ...(state.decisionSignatures || []).flatMap(sig => sig.fileId ? [sig.fileId] : []),
@@ -423,6 +434,10 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   if (!canReadCustomerStatements) {
     for (const fileId of customerStatementFileIds(state)) denied.add(fileId);
   }
+  const canReadLetterOfCreditFiles = !agent && hasScope(actor, 'customs:read');
+  if (!canReadLetterOfCreditFiles) {
+    for (const fileId of letterOfCreditFileIds(state)) denied.add(fileId);
+  }
   const canReadPaymentRequestFiles = !agent && (
     canReadBank
     || hasScope(actor, 'finance:payment_request:create' as PermissionScope)
@@ -494,6 +509,26 @@ function contentRules(state: MistState, actor: TokenPayload, ownerId?: string, c
 export function restrictedSensitiveFiles(state: MistState, actor: TokenPayload, ownerId?: string, context?: FilePrivacyContext, review = false): Set<string> {
   const { denied, restricted } = contentRules(state, actor, ownerId, context, review);
   for (const file of state.files || []) if (restricted(context?.digests.get(file.id) || storedDigest(file), file.size)) denied.add(file.id);
+  return denied;
+}
+/** Review-task attachment filter safe on both raw and already-projected states (never lets an already-stripped orphan ID wipe unrelated visible attachments). */
+export function restrictedReviewFileIds(state: MistState, actor: TokenPayload, ownerId?: string, context?: FilePrivacyContext): Set<string> {
+  const current = context?.current || state;
+  const denied = new Set([...deniedOriginals(state, actor, ownerId, true, false, context), ...deniedOriginals(current, actor, ownerId, true, false, context)]);
+  if (!denied.size) return denied;
+  const metadata = new Map([...(state.files || []), ...(current.files || [])].map(file => [file.id, file]));
+  const hashes = new Set<string>(), sizes = new Set<number>();
+  for (const id of denied) {
+    const file = metadata.get(id), hash = context?.digests.get(id) || storedDigest(file);
+    if (hash) hashes.add(hash);
+    else if (file && file.size > 0) sizes.add(file.size);
+  }
+  if (!hashes.size && !sizes.size) return denied;
+  const knownSizes = new Set([...denied].flatMap(id => (metadata.get(id)?.size || 0) > 0 ? [metadata.get(id)!.size] : []));
+  for (const file of state.files || []) {
+    const hash = context?.digests.get(file.id) || storedDigest(file);
+    if (sizes.has(file.size) || (hash ? hashes.has(hash) : knownSizes.has(file.size))) denied.add(file.id);
+  }
   return denied;
 }
 export function restrictedUploadContent(state: MistState, actor: TokenPayload, ownerId: string | undefined, context: FilePrivacyContext, digest: string, size: number): boolean {

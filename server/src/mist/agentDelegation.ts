@@ -61,7 +61,7 @@ function deny(message: string, status = 401, code = 'AGENT_DELEGATION_INVALID'):
 /** 委托身份可调用的接口；MCP 写入仍由 mode、实时权限与命令门禁限制。 */
 const AGENT_ALLOWED_ROUTES: Array<[string, RegExp]> = [
   ['GET', /^\/workspaces\/?$/],
-  ['GET', /^\/workspaces\/[^/]+\/agent\/(query|objects\/[^/]+\/[^/]+(\/related)?)\/?$/],
+  ['GET', /^\/workspaces\/[^/]+\/agent\/(query|objects\/[^/]+\/[^/]+(\/related)?|files\/[^/]+\/text)\/?$/],
   ['GET', /^\/workspaces\/[^/]+\/email\/(?:receiving|states)\/?$/],
   ['GET', /^\/workspaces\/[^/]+\/agent\/mail-receiving\/?$/],
   ['GET', /^\/workspaces\/[^/]+\/agent-tasks(?:\/[^/]+)?\/?$/],

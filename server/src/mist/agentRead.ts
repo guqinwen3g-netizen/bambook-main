@@ -28,7 +28,7 @@ import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import { calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadTarget, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
-import { billHasHistoricalVatSpecial, hasTaxAmount } from './filePrivacy';
+import { billHasHistoricalVatSpecial, hasTaxAmount, restrictedReviewFileIds, restrictedSensitiveFiles } from './filePrivacy';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
@@ -185,6 +185,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
           }
         }
       }
+      const restrictedFiles = actor ? restrictedReviewFileIds(state, actor) : null;
       return reviewTasks
         .filter(task => task.status === 'pending')
         .flatMap(rawTask => {
@@ -192,6 +193,9 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
           const isReviewer = Boolean(actor && task.reviewerIds.includes(actor.userId) && hasScope(actor, task.requiredPermission as any));
           const isRequester = Boolean(actor && task.requesterId === actor.userId);
           if (actor && !isReviewer && !isRequester && !isWildcardSuperAdmin) return [];
+          const visibleFileIds = task.fileIds?.length
+            ? (restrictedFiles ? task.fileIds.filter(fid => !restrictedFiles.has(fid)) : task.fileIds)
+            : [];
           return [{
             id: task.id,
             kind: task.kind,
@@ -208,7 +212,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
             ...(task.signatureRequired ? { signatureRequired: true } : {}),
             target: task.target,
             details: task.details,
-            ...(task.fileIds?.length ? { fileIds: task.fileIds } : {}),
+            ...(visibleFileIds.length ? { fileIds: visibleFileIds } : {}),
           }];
         });
     },
@@ -374,6 +378,7 @@ function collectKnownSupplierNames(state: MistState): string[] {
   }
   for (const rec of state.fulfillment?.receipts || []) add((rec as any)?.materialDelivery?.supplierName);
   for (const mv of state.fulfillment?.stockMovements || []) add((mv as any)?.materialDelivery?.supplierName);
+  for (const c of state.fulfillment?.customs || []) add((c as any)?.broker);
   return [...names].sort((a, b) => b.length - a.length);
 }
 
@@ -2482,6 +2487,32 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
       ...(row.decision&&typeof row.decision==='object'&&typeof row.decision.note==='string'
         ? {decision:{...row.decision,note:redactSup(row.decision.note)}}
         : {}),
+    };
+  }
+  if(type==='customs'&&actor&&!hasScope(actor,'suppliers:read')){
+    const redactSup=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
+    return{
+      ...row,
+      ...(typeof row.broker==='string'&&row.broker?{broker:'已隐藏'}:{}),
+      ...(typeof row.note==='string'&&row.note?{note:redactSup(row.note)}:{}),
+      ...(typeof row.evidence==='string'&&row.evidence?{evidence:redactSup(row.evidence)}:{}),
+      ...(Array.isArray(row.amendments)
+        ? {
+            amendments:row.amendments.map((am:any)=>am&&typeof am==='object'&&typeof am.reason==='string'&&am.reason
+              ? {...am,reason:redactSup(am.reason)}
+              : am),
+          }
+        : {}),
+    };
+  }
+  if(type==='letter_of_credit'){
+    const isAgent=Boolean(actor&&(actor as{actorKind?:unknown}).actorKind==='agent');
+    const hideFiles=!actor||isAgent||!hasScope(actor,'customs:read');
+    const hideCustomer=!actor||!hasScope(actor,'relations:read');
+    return{
+      ...row,
+      ...(hideFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
+      ...(hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
     };
   }
   if(type==='order'&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};

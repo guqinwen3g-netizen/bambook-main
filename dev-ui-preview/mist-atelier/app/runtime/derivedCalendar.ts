@@ -26,9 +26,7 @@ const CALENDAR_TARGET_SCOPE: Partial<Record<string, { perms?: readonly string[];
   'qc-workbench': { perms: ['qc:read'], hiddenKey: 'qc' },
   inventory: { perms: ['inventory:read'], hiddenKey: 'inventory' },
   shipments: { perms: ['shipments:read'], hiddenKey: 'shipments' },
-  customs: { perms: ['customs:read'], hiddenKey: 'customs' },
   'document-center': { perms: ['customs:read'], hiddenKey: 'customs' },
-  crm: { perms: ['crm:read', 'relations:read'], hiddenKey: 'crm' },
   relations: { perms: ['relations:read'], hiddenKey: 'relations' },
   suppliers: { perms: ['suppliers:read'], hiddenKey: 'suppliers' },
   quotations: { perms: ['quotations:read'], hiddenKey: 'quotations' },
@@ -60,6 +58,7 @@ export function canOpenCalendarTarget(
         platformOperator: Boolean(ctx.platformOperator),
         platformCompany: Boolean(ctx.platformCompany),
         hasPermission: hasPerm,
+        hiddenSections: ctx.hiddenSections,
       },
       false,
     )
@@ -71,10 +70,26 @@ export function canOpenCalendarTarget(
   const canReadCustomers = ctx.canReadCustomers ?? hasPerm('relations:read');
   const canReadSuppliers = ctx.canReadSuppliers ?? hasPerm('suppliers:read');
   if (base === 'payment-vouchers') {
-    if (target.section === 'payables') {
+    if (target.section === 'accounts') {
+      return !hiddenSections?.has('bankAccounts') && hasPerm('vouchers:write');
+    }
+    if (target.section === 'payables' || target.section?.startsWith('payables:')) {
       return !hiddenSections?.has('payables') && hasPerm('invoices:read') && hasPerm('vouchers:read');
     }
     return !hiddenSections?.has('receipts') && hasPerm('invoices:read') && hasPerm('vouchers:read');
+  }
+  if (base === 'customs') {
+    if (target.section === 'rebate') {
+      return !hiddenSections?.has('exportRebate') && hasPerm('tax:read');
+    }
+    return !hiddenSections?.has('customs') && hasPerm('customs:read');
+  }
+  if (base === 'crm') {
+    if (hiddenSections?.has('relations') || !hasPerm('relations:read')) return false;
+    if (target.section === 'opportunities' || target.section === 'followups') {
+      return !hiddenSections?.has('crm') && hasPerm('crm:read');
+    }
+    return true;
   }
   const rule = CALENDAR_TARGET_SCOPE[base];
   if (rule?.hiddenKey && hiddenSections?.has(rule.hiddenKey)) return false;

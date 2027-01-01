@@ -15,6 +15,7 @@ import { useTablePagination } from './modules/pageKit';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
 import { exactSignedMinor } from './FinanceWorkspace';
 import { maskRevalLineRef } from './FinanceBankAccounts';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { fmt } from '../data';
 
 export function supplierStatementFilename(supplierName: string | undefined, currency: string, from: string, to: string, businessDate: string): string {
@@ -60,10 +61,11 @@ function StatementTableSection({ sec, supplierName, from, to, today, scopeKey }:
   </div>;
 }
 
-function VoucherPreviewSection({ lines, error, taxMaskedBlocked = false, month, onMonthChange, today, scopeKey }: {
+function VoucherPreviewSection({ lines, error, taxMaskedBlocked = false, partialScopeBlocked = false, month, onMonthChange, today, scopeKey }: {
   lines: ReturnType<typeof monthlyVouchers>;
   error?: string;
   taxMaskedBlocked?: boolean;
+  partialScopeBlocked?: boolean;
   month: string;
   onMonthChange: (next: string) => void;
   today: string;
@@ -89,17 +91,18 @@ function VoucherPreviewSection({ lines, error, taxMaskedBlocked = false, month, 
   if (!Number.isSafeInteger(debitMinor) || !Number.isSafeInteger(creditMinor)) hasInvalidAmount = true;
   const missingRate = lines.filter(l => l.rate == null).length;
   const balanced = !hasInvalidAmount && debitMinor === creditMinor;
+  const exportBlocked = Boolean(taxMaskedBlocked || partialScopeBlocked);
   return <div className="mist-col">
     <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
       <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => onMonthChange(e.target.value)} /></Field>
       <span className="mist-spacer" />
-      <Button variant="primary" disabled={Boolean(error) || taxMaskedBlocked || !lines.length} title={uiText(error || (taxMaskedBlocked ? '部分票据余额不可完整核对' : !lines.length ? '当月暂无可导出的财务分录' : undefined))} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
+      <Button variant="primary" disabled={Boolean(error) || exportBlocked || !lines.length} title={uiText(error || (exportBlocked ? '部分票据余额不可完整核对' : !lines.length ? '当月暂无可导出的财务分录' : undefined))} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
     </div>
     {!error && taxMaskedBlocked && <div data-voucher-tax-masked><Banner tone="warn" title={uiText('部分票据余额不可完整核对')}>{uiText('计税金额')} · {uiText('已隐藏')}</Banner></div>}
     {error ? <Banner tone="warn" title={uiText(error)} /> : lines.length ? <>
       <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>
         <span className="mist-note">{ui`${month} 共 ${lines.length} 条分录 · 借方合计 ${hasInvalidAmount ? '—' : fmt(debitMinor / 100, 2)} CNY · 贷方合计 ${hasInvalidAmount ? '—' : fmt(creditMinor / 100, 2)} CNY`}</span>
-        {taxMaskedBlocked
+        {exportBlocked
           ? <Pill tone="warn">{uiText('部分可见')}</Pill>
           : <Pill tone={balanced ? 'ok' : 'bad'}>{uiText(hasInvalidAmount ? '存在无效金额' : balanced ? '借贷平衡' : '存在借贷差额')}</Pill>}
         {missingRate > 0 && <Pill tone="warn">{ui`${missingRate} 条外币分录缺当月月末汇率`}</Pill>}
@@ -121,8 +124,13 @@ export function FinanceLedgers() {
   const { state, workspace } = useMistWorkspace(), session = useMistSession(), { route } = useNav();
   const canReadSuppliers = session.hasPermission('suppliers:read' as never);
   const canReadCustomers = session.hasPermission('relations:read' as never);
+  const canReadTaxBase = session.hasPermission('sensitive:tax_base' as never);
+  const canReadExportRebate = session.hasPermission('tax:read' as never) && !workspace?.access?.hidden?.some(s => s.key === 'exportRebate');
   const claimsHidden = !session.hasPermission('aftersales:read' as never) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'claims'));
-  const payablesHidden = Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables'));
+  const payablesHidden = !session.hasPermission('invoices:read' as never) || !session.hasPermission('vouchers:read' as never) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables'));
+  const hasTaxMaskedRecords = (state?.payables?.bills || []).some(b => b.state !== 'void' && !b.opening && Boolean(b.taxMasked))
+    || (state?.exportRebate?.claims || []).some(c => Boolean(c.taxMasked));
+  const taxMaskedBlocked = !canReadTaxBase || hasTaxMaskedRecords;
   const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
   const today = platformBusinessDate(businessNow()), [tab, setTab] = React.useState<Tab>(() => (route.id === 'vouchers' || payablesHidden) ? 'vouchers' : 'outlook');
   const activeTab: Tab = payablesHidden ? 'vouchers' : tab;
@@ -156,35 +164,39 @@ export function FinanceLedgers() {
   const invalidDateRange = Boolean(from && to && from > to);
   const effectiveSupplierId = prevScopeRef.current === scopeKey ? supplierId : '';
   const outlookView = React.useMemo<{ rows: ReturnType<typeof paymentOutlook>; error: string }>(() => {
-    if (!state || payablesHidden || tab !== 'outlook') return { rows: [], error: '' };
+    if (!state || payablesHidden || activeTab !== 'outlook') return { rows: [], error: '' };
     try {
       return { rows: paymentOutlook(state, today), error: '' };
     } catch (err) {
       return { rows: [], error: err instanceof Error ? err.message : '付款计划数据暂不可汇总，请检查应付单据' };
     }
-  }, [state, payablesHidden, tab, today]);
+  }, [state, payablesHidden, activeTab, today]);
   const agingView = React.useMemo<{ rows: ReturnType<typeof payablesAging>; error: string }>(() => {
-    if (!state || payablesHidden || tab !== 'aging') return { rows: [], error: '' };
+    if (!state || payablesHidden || activeTab !== 'aging') return { rows: [], error: '' };
     try {
       return { rows: payablesAging(state, today), error: '' };
     } catch (err) {
       return { rows: [], error: err instanceof Error ? err.message : '应付账龄数据暂不可汇总，请检查应付单据' };
     }
-  }, [state, payablesHidden, tab, today]);
+  }, [state, payablesHidden, activeTab, today]);
   const statementView = React.useMemo<{ sections: ReturnType<typeof supplierStatement>; error: string }>(() => {
-    if (!state || payablesHidden || tab !== 'statement' || !effectiveSupplierId || invalidDateRange) return { sections: [], error: '' };
+    if (!state || payablesHidden || activeTab !== 'statement' || !effectiveSupplierId || invalidDateRange) return { sections: [], error: '' };
     try {
       return { sections: supplierStatement(state, effectiveSupplierId, from, to), error: '' };
     } catch (err) {
       return { sections: [], error: err instanceof Error ? err.message : '供应商对账单暂不可生成，请检查往来单据' };
     }
-  }, [state, payablesHidden, tab, effectiveSupplierId, invalidDateRange, from, to]);
+  }, [state, payablesHidden, activeTab, effectiveSupplierId, invalidDateRange, from, to]);
   const voucherPreview = React.useMemo<{ lines: ReturnType<typeof monthlyVouchers>; error: string }>(() => {
-    if (!state || tab !== 'vouchers') return { lines: [], error: '' };
+    if (!state || activeTab !== 'vouchers') return { lines: [], error: '' };
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return { lines: [], error: '请选择有效月份（YYYY-MM）' };
     try {
       const hidden = uiText('已隐藏');
-      const voucherState = canReadSuppliers && canReadCustomers && !claimsHidden && !payablesHidden
+      const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+      const maskText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames, hidden) : (raw || ''));
+      const hideExportRebate = !canReadTaxBase || !canReadExportRebate;
+      const needsProjection = !canReadSuppliers || !canReadCustomers || claimsHidden || payablesHidden || !canReadTaxBase || !canReadExportRebate || hiddenNames.length > 0;
+      const voucherState = !needsProjection
         ? state
         : (() => {
             const payablePaymentIds = new Set<string>();
@@ -209,90 +221,131 @@ export function FinanceLedgers() {
             const customerRefundIds = new Set(
               (state.platform?.creditApplications || []).map(a => a.paymentId).filter(Boolean) as string[],
             );
+            const rebateReceiptIds = new Set(
+              (state.exportRebate?.claims || []).flatMap(claim =>
+                (claim.receipts || []).filter(entry => !entry.reversed && entry.receiptId).map(entry => entry.receiptId),
+              ),
+            );
             const canShowUnassignedPayee = canReadSuppliers && canReadCustomers && !claimsHidden && !payablesHidden;
-            return {
-              ...state,
-              ...(!canReadCustomers
-                ? {
-                    customers: (state.customers || []).map(c => ({ ...c, name: hidden })),
-                    invoices: (state.invoices || []).map(i => ({ ...i, customer: i.customer ? hidden : i.customer })),
-                  }
-                : {}),
-              receipts: (state.receipts || []).map(r => {
+            const filteredReceipts = (state.receipts || [])
+              .filter(r => (!hideExportRebate || !rebateReceiptIds.has(r.id))
+                && !(claimsHidden && factoryRecoveryReceiptIds.has(r.id) && !customerLinkedReceiptIds.has(r.id)))
+              .map(r => {
                 const hidePayer = !canReadCustomers
                   || (factoryRecoveryReceiptIds.has(r.id) && (!canReadSuppliers || claimsHidden))
                   || (!customerLinkedReceiptIds.has(r.id) && (!canReadSuppliers || claimsHidden || !state.platform));
-                return hidePayer && r.payer ? { ...r, payer: hidden } : r;
-              }),
-              payments: (state.payments || []).map(p => {
-                if (!p.payee) return p;
-                const revHit = /^冲回 (\S+)/.exec(p.ref || '');
-                const isSupplierLinked = payablePaymentIds.has(p.id)
-                  || Boolean(p.reversalOf && payablePaymentIds.has(p.reversalOf))
-                  || Boolean(revHit && supplierPaymentCodes.has(revHit[1]));
+                if (hidePayer && r.payer) return { ...r, payer: hidden };
+                const maskedPayer = r.payer ? maskText(r.payer) : r.payer;
+                return maskedPayer !== r.payer ? { ...r, payer: maskedPayer } : r;
+              });
+            const isPaymentSupplierLinked = (p: (typeof state.payments)[number]) => {
+              const revHit = /^冲回 (\S+)/.exec(p.ref || '');
+              return payablePaymentIds.has(p.id)
+                || Boolean(p.reversalOf && payablePaymentIds.has(p.reversalOf))
+                || Boolean(revHit && supplierPaymentCodes.has(revHit[1]));
+            };
+            const filteredPayments = (state.payments || [])
+              .filter(p => !(claimsHidden && (customerRefundIds.has(p.id) || Boolean(p.reversalOf && customerRefundIds.has(p.reversalOf))))
+                && !(payablesHidden && isPaymentSupplierLinked(p)))
+              .map(p => {
+                const isSupplierLinked = isPaymentSupplierLinked(p);
                 const isCustomerRefund = customerRefundIds.has(p.id)
                   || Boolean(p.reversalOf && customerRefundIds.has(p.reversalOf));
-                const hidePayee = isSupplierLinked
+                const hidePayee = Boolean(p.payee) && (isSupplierLinked
                   ? (!canReadSuppliers || payablesHidden || !state.payables)
                   : isCustomerRefund
                     ? (!canReadCustomers || claimsHidden || !state.platform)
-                    : !canShowUnassignedPayee;
-                return hidePayee ? { ...p, payee: hidden } : p;
-              }),
-              ...((!canReadSuppliers || payablesHidden) && state.payables
+                    : !canShowUnassignedPayee);
+                const nextPayee = hidePayee ? hidden : (p.payee ? maskText(p.payee) : p.payee);
+                const nextRef = p.ref ? maskText(p.ref) : p.ref;
+                return nextPayee !== p.payee || nextRef !== p.ref ? { ...p, payee: nextPayee, ref: nextRef } : p;
+              });
+            const nextPayables = payablesHidden
+              ? undefined
+              : (!canReadSuppliers || claimsHidden || !canReadTaxBase) && state.payables
                 ? {
-                    payables: {
-                      ...state.payables,
-                      bills: (state.payables.bills || []).map(b => ({ ...b, supplier: hidden })),
-                      settlements: (state.payables.settlements || []).map(s => ({ ...s, supplier: hidden })),
-                      deductions: (state.payables.deductions || []).map(d => ({ ...d, supplier: hidden })),
-                      payments: (state.payables.payments || []).map(p => ({ ...p, supplier: hidden })),
-                      prepaymentMoves: (state.payables.prepaymentMoves || []).map(mv => ({ ...mv, supplier: hidden })),
-                    },
+                    ...state.payables,
+                    bills: (state.payables.bills || []).map(b => ({
+                      ...b,
+                      ...(!canReadSuppliers ? { supplier: hidden } : {}),
+                      ...(!canReadTaxBase ? { taxAmount: 0, taxRate: '', taxMasked: true } : {}),
+                    })),
+                    settlements: !canReadSuppliers
+                      ? (state.payables.settlements || []).map(s => ({ ...s, supplier: hidden }))
+                      : state.payables.settlements,
+                    deductions: claimsHidden
+                      ? []
+                      : !canReadSuppliers
+                        ? (state.payables.deductions || []).map(d => ({ ...d, supplier: hidden }))
+                        : state.payables.deductions,
+                    payments: !canReadSuppliers
+                      ? (state.payables.payments || []).map(p => ({ ...p, supplier: hidden }))
+                      : state.payables.payments,
+                    prepaymentMoves: !canReadSuppliers
+                      ? (state.payables.prepaymentMoves || []).map(mv => ({ ...mv, supplier: hidden }))
+                      : state.payables.prepaymentMoves,
                   }
-                : {}),
-              ...((!canReadSuppliers || claimsHidden) && state.platform?.claims
+                : state.payables;
+            const nextPlatform = claimsHidden && state.platform
+              ? { ...state.platform, claims: [], credits: [], creditApplications: [] }
+              : !canReadSuppliers && state.platform?.claims
                 ? {
-                    platform: {
-                      ...state.platform,
-                      claims: state.platform.claims.map(claim => claim.coordination?.recoveries?.length
-                        ? {
-                            ...claim,
-                            coordination: {
-                              ...claim.coordination,
-                              recoveries: claim.coordination.recoveries.map(rec => ({ ...rec, supplierName: rec.supplierName ? hidden : rec.supplierName })),
-                            },
-                          }
-                        : claim),
-                    },
+                    ...state.platform,
+                    claims: state.platform.claims.map(claim => claim.coordination?.recoveries?.length
+                      ? {
+                          ...claim,
+                          coordination: {
+                            ...claim.coordination,
+                            recoveries: claim.coordination.recoveries.map(rec => ({ ...rec, supplierName: rec.supplierName ? hidden : rec.supplierName })),
+                          },
+                        }
+                      : claim),
                   }
-                : {}),
+                : state.platform;
+            return {
+              ...state,
+              ...(!canReadCustomers ? { customers: (state.customers || []).map(c => ({ ...c, name: hidden })) } : {}),
+              invoices: (state.invoices || []).map(i => ({
+                ...i,
+                ...(!canReadCustomers && i.customer ? { customer: hidden } : {}),
+                ...(!canReadTaxBase && i.invoiceKind === 'domestic_vat' ? { taxAmount: 0, vatRate: 0 } : {}),
+                ...(i.writeoffs?.length
+                  ? { writeoffs: i.writeoffs.map(w => w.reason ? { ...w, reason: maskText(w.reason) } : w) }
+                  : {}),
+              })),
+              receipts: filteredReceipts,
+              payments: filteredPayments,
+              payables: nextPayables,
+              exportRebate: hideExportRebate ? undefined : state.exportRebate,
+              platform: nextPlatform,
               ...(state.fxRevaluations?.length
                 ? {
                     fxRevaluations: state.fxRevaluations.map(rv => ({
                       ...rv,
-                      lines: (rv.lines || []).map(l => ({
-                        ...l,
-                        ref: maskRevalLineRef(l, { canReadCustomers, canReadSuppliers, claimsHidden, payablesHidden }),
-                      })),
+                      lines: (rv.lines || [])
+                        .filter(l => !payablesHidden || (l.kind !== 'payable' && l.kind !== 'supplierUnapplied'))
+                        .map(l => ({
+                          ...l,
+                          ref: maskRevalLineRef(l, { canReadCustomers, canReadSuppliers, claimsHidden, payablesHidden }),
+                        })),
                     })),
                   }
                 : {}),
             };
           })();
-      return { lines: monthlyVouchers(voucherState, month), error: '' };
+      const rawLines = monthlyVouchers(voucherState, month);
+      const lines = hiddenNames.length
+        ? rawLines.map(line => ({ ...line, summary: maskText(line.summary) }))
+        : rawLines;
+      return { lines, error: '' };
     } catch (err) {
       return { lines: [], error: err instanceof Error ? err.message : '凭证数据暂不可导出，请检查当月单据' };
     }
-  }, [state, tab, month, canReadSuppliers, canReadCustomers, claimsHidden, payablesHidden]);
+  }, [state, activeTab, month, canReadSuppliers, canReadCustomers, canReadTaxBase, canReadExportRebate, claimsHidden, payablesHidden]);
   if (!session.hasPermission('vouchers:read' as never)) {
     return <Card><CardHeader title={uiText('应付与账务')} /><EmptyState compact title={uiText('当前账号无权查看应付与账务')} /></Card>;
   }
   if (!state) return null;
-  const canReadTaxBase = session.hasPermission('sensitive:tax_base' as never);
-  const hasTaxMaskedRecords = (state.payables?.bills || []).some(b => b.state !== 'void' && !b.opening && Boolean(b.taxMasked))
-    || (state.exportRebate?.claims || []).some(c => Boolean(c.taxMasked));
-  const taxMaskedBlocked = !canReadTaxBase || hasTaxMaskedRecords;
   const outlook = outlookView.rows, aging = agingView.rows, statement = statementView.sections;
   const totals = (items: Array<{ currency: string; amount: number }>) => { const m = new Map<string, number>(); for (const i of items) addToMapRounded(m, i.currency, i.amount, 2); return [...m].map(([c, n]) => `${fmt(n, 2)} ${c}`).join(' / ') || '—'; };
   return <Card>
@@ -317,7 +370,7 @@ export function FinanceLedgers() {
         {!statementView.error && statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={canReadSuppliers ? suppliers.find(([id]) => id === effectiveSupplierId)?.[1] : undefined} from={from} to={to} today={today} scopeKey={`${scopeKey}\0${effectiveSupplierId}`} />)}
         {effectiveSupplierId && !invalidDateRange && !statementView.error && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
-      {activeTab === 'vouchers' && <VoucherPreviewSection lines={voucherPreview.lines} error={voucherPreview.error} taxMaskedBlocked={taxMaskedBlocked} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
+      {activeTab === 'vouchers' && <VoucherPreviewSection lines={voucherPreview.lines} error={voucherPreview.error} taxMaskedBlocked={taxMaskedBlocked} partialScopeBlocked={payablesHidden || claimsHidden || !canReadExportRebate} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
     </div>
   </Card>;
 }

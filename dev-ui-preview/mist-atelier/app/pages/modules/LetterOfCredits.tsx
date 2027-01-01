@@ -5,7 +5,7 @@ import React from 'react';
 import { Ban, FilePen, Landmark, Plus, SearchX, Send, Stamp } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pagination, Pill, TextLink, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistOrder, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { rebateReceiptUsedMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { mistMoneyMinor, rebateReceiptUsedMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { claimRecoveryReceiptUsedMinor } from '../../../../../server/src/shared/mistClaimRecoveryReceipts';
 import { LC_RESULT_LABEL, LC_STATUS_LABEL, lcAlerts, lcAvailableMinor, lcLinkedReceiptIds, lcPresentationSourceProblem, readLetterOfCredits, type LcAmendField, type LcPresentationResult, type LcStatus, type MistLcPresentation, type MistLetterOfCredit } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
@@ -240,15 +240,18 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   const rows = all.filter(lc => !needle || `${lc.code} ${lc.lcNo} ${canReadCustomers ? lc.customer : ''} ${lc.issuingBank} ${lc.advisingBank}`.toLowerCase().includes(needle))
     .sort((a, b) => Number(safeLcStatus(a, day) !== 'active') - Number(safeLcStatus(b, day) !== 'active') || safeLcAlerts(b, day).length - safeLcAlerts(a, day).length || a.expiryDate.localeCompare(b.expiryDate));
   const selected = rows.find(lc => lc.id === picked) || all.find(lc => lc.id === picked);
-  const lcOrders = (state?.orders || []).filter(o =>
+  const allLcOrders = (state?.orders || []).filter(o =>
     o.type === domain
     && o.governance?.contract.paymentMethod === 'LC'
     && o.governance?.contract?.kind !== 'internal'
     && !o.replacementSource
     && o.governance?.status === 'approved'
     && o.governance?.cancellation?.status !== 'pending'
-    && !(state && relationHoldReason(state, { customerId: o.customerId }, !canReadCustomers))
     && (!state || isOrderWritableInScope(o, state, ws.workspace?.access, session?.user?.id || ''))
+  );
+  const lcOrders = allLcOrders.filter(o =>
+    !(state && relationHoldReason(state, { customerId: o.customerId }, !canReadCustomers))
+    && !(state?.market?.relations || []).some(r => r.customerId === o.customerId && r.status === 'archived')
   );
   const ledgerPagination = useTablePagination(rows.length, `${scopeKey}\0${needle}`);
 
@@ -264,7 +267,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       field('lcNo', '信用证号'), field('issuingBank', '开证行'), field('advisingBank', '通知行', 'choice', false, BANKS), field('confirmed', '保兑信用证', 'checkbox', false),
       field('availableBy', '付款期限', 'select', true, [{ value: 'sight', label: '即期' }, { value: 'usance', label: '远期' }]), { ...field('usanceDays', '远期天数', 'number'), min:1, when:{key:'availableBy',values:['usance']} },
       ...lcOrders.map(o => field(`order:${o.id}`, `${o.code}${o.customer ? ` · ${displayCustomer(o.customer)}` : ''} · ${o.currency}`, 'checkbox', false)),
-      choiceField('currency', '币种', CURRENCIES, true, true), field('amount', '信用证金额', 'number'), field('tolerancePct', '金额容差 %', 'number', false),
+      choiceField('currency', '币种', CURRENCIES, true, true), { ...field('amount', '信用证金额', 'number'), min: 0.01, step: '0.01' }, field('tolerancePct', '金额容差 %', 'number', false),
       field('issueDate', '开证日', 'date'), field('latestShipmentDate', '最晚装运日', 'date'), field('expiryDate', '有效期', 'date'), field('expiryPlace', '到期地点', 'choice', false, LC_EXPIRY_PLACES),
       { ...field('presentationDays', '交单期（装运后天数）', 'number', false),min:1 },
       field('partialShipment', '允许分批装运', 'checkbox', false), field('transhipment', '允许转运', 'checkbox', false), field('documentsRequired', '单据要求（46A）', 'textarea', false), field('note', '备注', 'textarea', false),
@@ -296,8 +299,8 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       }
       const rawAmount = num(v, 'amount');
       const parsedAmount = rawAmount === '' ? NaN : Number(rawAmount);
-      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-        throw new Error('信用证金额须为大于 0 的有效数字');
+      if (!/^\d{1,12}(\.\d{1,2})?$/.test(rawAmount) || !Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+        throw new Error('信用证金额须为大于 0 的有效数字（最多两位小数）');
       }
       const rawTolerancePct = num(v, 'tolerancePct');
       if (rawTolerancePct !== '') {
@@ -330,13 +333,13 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     } });
   const amendSpec = (lc: MistLetterOfCredit, openedRevision: RevisionBox): ModuleEditorSpec => ({
     title: '登记修改书', submitLabel: '登记修改', description: lc.lcNo,
-    fields: [field('date', '修改书日期', 'date'), field('amount', `金额（${lc.currency}）`, 'number'), field('tolerancePct', '金额容差 %', 'number'), field('latestShipmentDate', '最晚装运日', 'date'), field('expiryDate', '有效期', 'date'), field('presentationDays', '交单期（天）', 'number'), field('partialShipment', '允许分批装运', 'checkbox', false), field('transhipment', '允许转运', 'checkbox', false), field('documentsRequired', '单据要求', 'textarea', false), field('note', '修改说明', 'textarea', false)],
+    fields: [field('date', '修改书日期', 'date'), { ...field('amount', `金额（${lc.currency}）`, 'number'), min: 0.01, step: '0.01' }, field('tolerancePct', '金额容差 %', 'number'), field('latestShipmentDate', '最晚装运日', 'date'), field('expiryDate', '有效期', 'date'), field('presentationDays', '交单期（天）', 'number'), field('partialShipment', '允许分批装运', 'checkbox', false), field('transhipment', '允许转运', 'checkbox', false), field('documentsRequired', '单据要求', 'textarea', false), field('note', '修改说明', 'textarea', false)],
     initialValues: { date: day, amount: String(lc.amount), tolerancePct: String(lc.tolerancePct), latestShipmentDate: lc.latestShipmentDate, expiryDate: lc.expiryDate, presentationDays: String(lc.presentationDays), partialShipment: lc.partialShipment, transhipment: lc.transhipment, documentsRequired: lc.documentsRequired, note: '' },
     submit: v => {
       const changes: Partial<Record<LcAmendField, unknown>> = {};
       const nextAmountRaw = num(v, 'amount');
       const nextAmount = nextAmountRaw === '' ? NaN : Number(nextAmountRaw);
-      if (!Number.isFinite(nextAmount) || nextAmount <= 0) throw new Error('信用证金额须为大于 0 的有效数字');
+      if (!/^\d{1,12}(\.\d{1,2})?$/.test(nextAmountRaw) || !Number.isFinite(nextAmount) || nextAmount <= 0) throw new Error('信用证金额须为大于 0 的有效数字（最多两位小数）');
       if (nextAmount !== lc.amount) changes.amount = nextAmountRaw;
       const nextTolerance = num(v, 'tolerancePct');
       const nextToleranceNum = Number(nextTolerance);
@@ -366,7 +369,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     const availMinor = safeLcAvailableMinor(lc);
     return {
     title: '登记交单', submitLabel: '登记交单', description: `${lc.lcNo} · 可用余额 ${availMinor === null ? '—' : money(availMinor / 100, lc.currency)}`,
-    fields: [field('shipmentId', '出运', 'select', true, [emptyOption, ...presentable(lc).map(s => ({ value: s.id, label: `${s.code} · ${s.portOfLoading} → ${s.portOfDischarge}`, preserveLabel: true }))]), field('shipmentDate', '装运日（运输单据日）', 'date'), field('presentedAt', '交单日', 'date'), field('amount', `交单金额（${lc.currency}）`, 'number'), field('documents', '提交单据', 'textarea'), field('discrepancies', '已知不符点', 'textarea', false)],
+    fields: [field('shipmentId', '出运', 'select', true, [emptyOption, ...presentable(lc).map(s => ({ value: s.id, label: `${s.code} · ${s.portOfLoading} → ${s.portOfDischarge}`, preserveLabel: true }))]), field('shipmentDate', '装运日（运输单据日）', 'date'), field('presentedAt', '交单日', 'date'), { ...field('amount', `交单金额（${lc.currency}）`, 'number'), min: 0.01, step: '0.01' }, field('documents', '提交单据', 'textarea'), field('discrepancies', '已知不符点', 'textarea', false)],
     initialValues: (() => { const only = presentable(lc).length === 1 ? presentable(lc)[0] : undefined, issued = only ? (state?.fulfillment.documents || []).filter(d => d.shipmentId === only.id && d.status === 'issued') : [];
       return { shipmentId: only?.id || '', shipmentDate: day, presentedAt: day, amount: '', documents: issued.length ? issued.map(d => `${DOCUMENT_TYPE_LABEL[d.type]} ${d.number}`).join('\n') + (lc.documentsRequired ? `\n—\n${lc.documentsRequired}` : '') : lc.documentsRequired, discrepancies: '' }; })(),
     submit: v => {
@@ -374,12 +377,20 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       if (!/^\d{1,12}(\.\d{1,2})?$/.test(rawAmount) || !(Number(rawAmount) > 0)) {
         throw new Error('交单金额须为大于零、最多两位小数的金额');
       }
+      const liveLc = (liveLinkStateRef.current.state ? readLetterOfCredits(liveLinkStateRef.current.state).find(x => x.id === lc.id) : undefined) ?? lc;
+      const liveAvailMinor = safeLcAvailableMinor(liveLc);
+      if (liveAvailMinor === null) {
+        throw new Error('信用证金额数据异常，暂不可登记交单');
+      }
+      if (mistMoneyMinor(Number(rawAmount)) > liveAvailMinor) {
+        throw new Error('交单金额不能超过信用证可用余额');
+      }
       return revLock.runLocked(run, { type: 'lc.present', payload: { id: lc.id, shipmentId: text(v, 'shipmentId'), shipmentDate: text(v, 'shipmentDate'), presentedAt: text(v, 'presentedAt'), amount: rawAmount, documents: text(v, 'documents'), discrepancies: text(v, 'discrepancies') } }, openedRevision);
     } };
   };
   const resultSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({
     title: `登记第 ${p.no} 次交单审单结果`, submitLabel: '登记结果', description: `${p.shipmentCode} · ${money(p.amount, lc.currency)} · 交单日 ${p.presentedAt} · 承付或拒付后不可修改`,
-    fields: [field('result', '银行结论', 'select', true, (['complying', 'discrepant', 'honoured', 'refused'] as const).map(value => ({ value, label: LC_RESULT_LABEL[value] }))), field('date', '银行通知日', 'date'), field('discrepancies', '不符点', 'textarea', false), { ...field('honouredAmount', `承付金额（${lc.currency}）`, 'number', false), hint: '留空按交单金额' }, field('note', '银行通知摘要', 'textarea', false)],
+    fields: [field('result', '银行结论', 'select', true, (['complying', 'discrepant', 'honoured', 'refused'] as const).map(value => ({ value, label: LC_RESULT_LABEL[value] }))), field('date', '银行通知日', 'date'), field('discrepancies', '不符点', 'textarea', false), { ...field('honouredAmount', `承付金额（${lc.currency}）`, 'number', false), min: 0.01, step: '0.01', hint: '留空按交单金额' }, field('note', '银行通知摘要', 'textarea', false)],
     initialValues: { result: p.result === 'pending' ? 'complying' : 'honoured', date: day, discrepancies: p.discrepancies, honouredAmount: '', note: '' },
     submit: v => {
       const nextResult = text(v, 'result') as Exclude<LcPresentationResult, 'pending'>;
@@ -391,6 +402,19 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
         const parsedHonouredAmount = Number(rawHonouredAmount);
         if (nextResult === 'honoured' && !(parsedHonouredAmount > 0)) {
           throw new Error('承付金额须为大于零、最多两位小数的金额');
+        }
+        if (nextResult === 'honoured') {
+          let honouredMinor: number;
+          let presentationMinor: number;
+          try {
+            honouredMinor = mistMoneyMinor(parsedHonouredAmount);
+            presentationMinor = mistMoneyMinor(p.amount);
+          } catch {
+            throw new Error('承付金额或交单金额数据异常');
+          }
+          if (honouredMinor > presentationMinor) {
+            throw new Error('承付金额不能超过交单金额');
+          }
         }
       }
       return revLock.runLocked(run, { type: 'lc.presentation.result', payload: { id: lc.id, presentationId: p.id, result: nextResult, date: text(v, 'date'), discrepancies: text(v, 'discrepancies'), honouredAmount: rawHonouredAmount, note: text(v, 'note') } }, openedRevision);
@@ -439,7 +463,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     : <EmptyState icon={Landmark} title={uiText("选择信用证")} compact />;
   const partials = (state?.partialLettersOfCredit ?? []).filter(lc => lc.orderIds.some(id => state?.orders.some(order => order.id === id && order.type === domain)) && (!needle || `${lc.code} ${lc.lcNo} ${canReadCustomers ? lc.customer : ''}`.toLowerCase().includes(needle)));
   const covered = (o: MistOrder) => [...all, ...partials].filter(lc => !lc.cancelled && lc.orderIds.includes(o.id));
-  const missing = lcOrders.filter(o => !covered(o).length && o.governance?.status === 'approved');
+  const missing = allLcOrders.filter(o => !covered(o).length && o.governance?.status === 'approved');
 
   return <>
     {missing.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`未登记来证 · ${missing.length}`} preserveTitle preserveText>{missing.map(o => o.code).join(locale === 'en-US' ? ', ' : '、')}</Banner></div>}
@@ -452,7 +476,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       </Card>}
       detail={detail} />
     {partials.length > 0 && <div className="mist-section"><Card><CardHeader title={uiText('部分可见信用证')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见信用证')}>{partials.map(lc=><div className="mist-row" data-wrap="" role="listitem" key={lc.id}><Mono preserve>{lc.lcNo}</Mono><span>{displayCustomer(lc.customer)}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>)}</div></Card></div>}
-    <ExportedOrders orders={lcOrders} scopeKey={scopeKey} covered={covered} onOrder={onOrder} canReadCustomers={canReadCustomers} />
+    <ExportedOrders orders={allLcOrders} scopeKey={scopeKey} covered={covered} onOrder={onOrder} canReadCustomers={canReadCustomers} />
   </>;
 }
 

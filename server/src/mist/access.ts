@@ -3729,6 +3729,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...(state.payables?.plans || []).map(p => p?.supplier),
           ...(state.payables?.deductions || []).map(d => d?.supplier),
           ...(state.payables?.prepaymentMoves || []).map(m => m?.supplier),
+          ...(state.fulfillment?.customs || []).map(c => c?.broker),
           ...(((state as any).payments as Array<Record<string, any>> | undefined) || []).flatMap(p => [p?.supplier, p?.payee]),
         ]
           .map(v => (typeof v === 'string' ? v.trim() : ''))
@@ -4033,6 +4034,24 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...(typeof mv.location === 'string' ? { location: redactSupStr(mv.location)! } : {}),
           ...(typeof mv.note === 'string' ? { note: redactSupStr(mv.note)! } : {}),
           ...(mv.materialDelivery ? { materialDelivery: maskMaterialDelivery(mv.materialDelivery) } : {}),
+        })),
+      };
+    }
+    if (next.fulfillment?.customs?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        customs: next.fulfillment.customs.map(c => ({
+          ...c,
+          ...(typeof c.broker === 'string' && c.broker ? { broker: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+          ...(typeof c.note === 'string' && c.note ? { note: redactSupStr(c.note)! } : {}),
+          ...(typeof c.evidence === 'string' && c.evidence ? { evidence: redactSupStr(c.evidence)! } : {}),
+          ...(Array.isArray(c.amendments) && c.amendments.length
+            ? {
+                amendments: c.amendments.map(am => (
+                  typeof am.reason === 'string' && am.reason ? { ...am, reason: redactSupStr(am.reason)! } : am
+                )),
+              }
+            : {}),
         })),
       };
     }
@@ -5001,11 +5020,15 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       }
     }
     if (next.payables) {
-      const stripBills = isAgentOrig || (!canProcPrice && !canBank && !hasScope(actor, 'invoices:reconcile') && !hasScope(actor, 'sensitive:tax_base' as PermissionScope));
+      const canTaxBase = hasScope(actor, 'sensitive:tax_base' as PermissionScope);
+      const stripBills = isAgentOrig || (!canProcPrice && !canBank && !hasScope(actor, 'invoices:reconcile') && !canTaxBase);
+      const stripTaxBillFiles = !stripBills && !canTaxBase && Boolean(next.payables.bills?.some(b =>
+        b.invoiceType === 'vat-special' || hasTaxAmount(b.taxAmount) || billHasHistoricalVatSpecial(b),
+      ));
       const stripSettlements = isAgentOrig || (!canProcPrice && !canBank && !hasScope(actor, 'invoices:reconcile'));
       const stripRequests = isAgentOrig || !(canBank || hasScope(actor, 'finance:payment_request:create' as PermissionScope) || hasScope(actor, 'finance:payment_request:approve' as PermissionScope));
       const stripPayments = isAgentOrig || !canBank;
-      if (stripBills || stripSettlements || stripRequests || stripPayments) {
+      if (stripBills || stripTaxBillFiles || stripSettlements || stripRequests || stripPayments) {
         next.payables = {
           ...next.payables,
           ...(stripBills && next.payables.bills?.length
@@ -5018,7 +5041,21 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                     : {}),
                 })),
               }
-            : {}),
+            : stripTaxBillFiles && next.payables.bills?.length
+              ? {
+                  bills: next.payables.bills.map(b => (
+                    b.invoiceType === 'vat-special' || hasTaxAmount(b.taxAmount) || billHasHistoricalVatSpecial(b)
+                      ? {
+                          ...b,
+                          fileIds: [],
+                          ...(b.invoiceTypeHistory?.length
+                            ? { invoiceTypeHistory: b.invoiceTypeHistory.map(h => ({ ...h, fileIds: [] })) }
+                            : {}),
+                        }
+                      : b
+                  )),
+                }
+              : {}),
           ...(stripSettlements && next.payables.settlements?.length
             ? {
                 settlements: next.payables.settlements.map(s => ({
@@ -5041,6 +5078,15 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     }
     if ((isAgentOrig || !hasScope(actor, 'invoices:read')) && next.customerStatements?.length) {
       next.customerStatements = next.customerStatements.map(st => (st.fileId ? { ...st, fileId: '' } : st));
+    }
+    if ((isAgentOrig || !hasScope(actor, 'sensitive:tax_base' as PermissionScope)) && next.exportRebate?.claims?.some(c => c.fileIds?.length)) {
+      next.exportRebate = {
+        ...next.exportRebate,
+        claims: next.exportRebate.claims.map(c => (c.fileIds?.length ? { ...c, fileIds: [] } : c)),
+      };
+    }
+    if ((isAgentOrig || !hasScope(actor, 'customs:read')) && next.letterOfCredits?.some(lc => lc.fileIds?.length)) {
+      next.letterOfCredits = next.letterOfCredits.map(lc => (lc.fileIds?.length ? { ...lc, fileIds: [] } : lc));
     }
     if ((isAgentOrig || !hasScope(actor, 'aftersales:read')) && next.platform?.credits?.some(c => c.printVersions?.some(v => Boolean(v.fileId)))) {
       next.platform = {
@@ -5735,6 +5781,16 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             }
           : {}),
       }));
+    }
+    if (next.letterOfCredits?.length) {
+      next.letterOfCredits = next.letterOfCredits.map(lc => (
+        lc.customer ? { ...lc, customer: PROCUREMENT_PRICE_MASKED_TEXT } : lc
+      ));
+    }
+    if (next.partialLettersOfCredit?.length) {
+      next.partialLettersOfCredit = next.partialLettersOfCredit.map(lc => (
+        lc.customer ? { ...lc, customer: PROCUREMENT_PRICE_MASKED_TEXT } : lc
+      ));
     }
     if (next.platform?.credits?.length) {
       next.platform = {
@@ -6554,6 +6610,16 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   for (const id of projectSeals(state, next, actor.userId, maintainer, (actor as { actorKind?: unknown }).actorKind === 'agent')) restrictedFiles.add(id);
   // Re-uploading identical bytes does not remove an existing source restriction.
   for (const id of restrictedSensitiveFiles(state, actor, ownerId, privacy)) restrictedFiles.add(id);
+  if (restrictedFiles.size > 0 && next.payables?.requests?.some(r => r.fileIds?.some(fid => restrictedFiles.has(fid)))) {
+    next.payables = {
+      ...next.payables,
+      requests: next.payables.requests.map(r => (
+        r.fileIds?.some(fid => restrictedFiles.has(fid))
+          ? { ...r, fileIds: r.fileIds.filter(fid => !restrictedFiles.has(fid)) }
+          : r
+      )),
+    };
+  }
   const handoffFiles=scope&&hasScope(actor,'orders:read')&&hasScope(actor,'orders:write')?scopedMaterialDeliveryFileIds(state,scope,actor.userId):new Set<string>();
   next.files = visibleFiles(state, next, actor.userId, ownerId,handoffFiles).filter(file => !restrictedFiles.has(file.id));
   if (!hasScope(actor, 'relations:read') && next.files.length > 0) {
@@ -6565,6 +6631,11 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       for (const v of c?.printVersions || []) {
         if (v?.fileId) safeDocFileNameById.set(v.fileId, c.code ? `${c.code}-v${v.version}.pdf` : PROCUREMENT_PRICE_MASKED_TEXT);
       }
+    }
+    for (const lc of state.letterOfCredits || []) {
+      (lc?.fileIds || []).forEach((fid, idx) => {
+        if (fid) safeDocFileNameById.set(fid, lc.code ? `${lc.code}-${idx + 1}.pdf` : PROCUREMENT_PRICE_MASKED_TEXT);
+      });
     }
     if (safeDocFileNameById.size > 0) {
       next.files = next.files.map(file => {

@@ -22,7 +22,7 @@ import type { MistCommand, MistState } from '../../../../../server/src/shared/mi
 import { fulfillmentSourceLabel, type FulfillmentPurchase } from '../../../../../server/src/shared/mistFulfillment';
 import { RFQ_STATE_LABEL, readRfqs, rfqAwardFlags, rfqComparison, rfqCurrentQuotes, type MistRfq, type RfqComparisonRow } from '../../../../../server/src/shared/mistSourcing';
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
-import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../../server/src/shared/mistRelationHold';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import { downloadModuleXlsx, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
 import { composeIntentScope, setComposeIntent } from '../../runtime/composeIntent';
@@ -212,10 +212,10 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const pagination = useTablePagination(rows.length, pageFilterKey);
   const selected = rows.find(r => r.id === (selectedId||picked)) || all.find(r => r.id === (selectedId||picked));
   const available = canReadSuppliers
-    ? (state?.market.suppliers || []).filter(s => !productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, false)))
+    ? (state?.market.suppliers || []).filter(s => !productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, false)) && !(state && supplierRelationArchivedReason(state, s.id, false)))
     : [];
   const preset = presetSupplierId ? state?.market.suppliers.find(s => s.id === presetSupplierId) : undefined;
-  const presetBlocked = preset ? (productionSupplierUnavailableReason(preset, day) || (state ? relationHoldReason(state, { supplierId: preset.id }, !canReadSuppliers) : '')) : '';
+  const presetBlocked = preset ? (productionSupplierUnavailableReason(preset, day) || (state ? relationHoldReason(state, { supplierId: preset.id }, !canReadSuppliers) : '') || (state ? supplierRelationArchivedReason(state, preset.id, !canReadSuppliers) : '')) : '';
 
   const destinationPresets = [
     ...[...new Set((state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name))].map(v => ({ value: v, label: v, preserveLabel: true })),
@@ -341,12 +341,29 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
     const runLocked = captureRun();
     const rest = available.filter(s => !r.supplierIds.includes(s.id)); return { title: '追加邀请供应商', submitLabel: '追加邀请', fields: rest.map(s => field(`s:${s.id}`, `${s.name} · ${s.type}`, 'checkbox', false)), initialValues: Object.fromEntries(rest.map(s => [`s:${s.id}`, false])),
     issue: () => (!canReadSuppliersRef.current ? '当前账号无权选择供应商' : ''),
-    submit: v => { if (!canReadSuppliersRef.current) throw new Error('当前账号无权选择供应商'); return runLocked({ type: 'rfq.invite', payload: { id: r.id, supplierIds: rest.filter(s => v[`s:${s.id}`] === true).map(s => s.id) } }); } }; };
+    submit: v => {
+      if (!canReadSuppliersRef.current) throw new Error('当前账号无权选择供应商');
+      const pickedIds = rest.filter(s => v[`s:${s.id}`] === true).map(s => s.id);
+      const liveState = ws.state ?? state;
+      if (liveState) {
+        for (const sid of pickedIds) {
+          const sup = liveState.market.suppliers.find(x => x.id === sid);
+          if (!sup) throw new Error('所选供应商不存在');
+          const unavail = productionSupplierUnavailableReason(sup, day);
+          if (unavail) throw new Error(unavail);
+          const held = relationHoldReason(liveState, { supplierId: sid }, !canReadSuppliersRef.current);
+          if (held) throw new Error(held);
+          const archived = supplierRelationArchivedReason(liveState, sid, !canReadSuppliersRef.current);
+          if (archived) throw new Error(archived);
+        }
+      }
+      return runLocked({ type: 'rfq.invite', payload: { id: r.id, supplierIds: pickedIds } });
+    } }; };
   const awardSpec = (r: MistRfq, row: RfqComparisonRow): ModuleEditorSpec => {
     const runLocked = captureRun();
     const flags = state ? rfqAwardFlags(state, r, row.quote.id, day) : [];
     const sup = state?.market.suppliers.find(s => s.id === row.quote.supplierId);
-    const liveBlocked = () => !sup ? '供应商不存在' : (productionSupplierUnavailableReason(sup, day) || (state ? relationHoldReason(state, { supplierId: sup.id }, !canReadSuppliersRef.current) : ''));
+    const liveBlocked = () => !sup ? '供应商不存在' : (productionSupplierUnavailableReason(sup, day) || (state ? relationHoldReason(state, { supplierId: sup.id }, !canReadSuppliersRef.current) : '') || (state ? supplierRelationArchivedReason(state, sup.id, !canReadSuppliersRef.current) : ''));
     return { title: ui`定标 ${canReadSuppliers ? row.quote.supplier : uiText('已隐藏')}`, submitLabel: '定标并生成采购草稿', description: ui`${price(row.quote.price)} ${row.quote.currency}/${uiUnit(r.unit)} · 承诺交期 ${row.quote.promisedDue} · ${uiText(row.quote.terms)}${flags.length ? ` · ${flags.map(f => uiText(f)).join(uiText('；'))}` : ''}`, preserveDescription: true,
       issue: () => liveBlocked() || '',
       fields: [field('reason', '定标理由', 'textarea', flags.length > 0)], initialValues: { reason: '' },
@@ -476,7 +493,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
         { key: 'price', header: '单价', align: 'right', render: x => x.quote.declined ? <span className="mist-muted">{uiText("谢绝：")}{x.quote.declineReason}</span> : priceHidden ? <span className="mist-muted">{uiText('已隐藏')}</span> : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{price(x.quote.price)} {x.quote.currency}</span><small className="mist-muted">{uiText(x.cnyUnit !== null && x.quote.currency !== 'CNY' ? `≈ ${price(x.cnyUnit)} CNY` : x.comparable ? '' : '缺汇率，未比价')}</small></div> },
         { key: 'terms', header: '交期 / 条件', render: x => x.quote.declined ? null : <div className="mist-col" style={{ gap: 2 }}><span className={x.late ? 'mist-tone-bad' : undefined}>{x.quote.promisedDue}{uiText(x.late ? '（晚于需求）' : '')}</span><small className={x.moqOver ? 'mist-tone-bad' : 'mist-muted'}>MOQ {x.quote.moq || uiText('无')} · {x.quote.terms}</small><small className={x.valid ? 'mist-muted' : 'mist-tone-bad'}>{uiText("有效至 ")}{x.quote.validUntil}</small></div> },
         { key: 'rank', header: '排名', render: x => priceHidden ? <span className="mist-muted">—</span> : x.lowest ? <Pill tone="ok">{uiText("最低价")}</Pill> : x.rank ? (interfaceLocale() === 'en-US' ? `#${x.rank}` : `第 ${x.rank}`) : <span className="mist-muted">—</span> },
-        ...(canAct && canReadSuppliers && isOpen && !priceHidden ? [{ key: 'act', header: '', align: 'right' as const, render: (x: RfqComparisonRow) => { if (!x.valid) return null; const sup = state.market.suppliers.find(s => s.id === x.quote.supplierId); const awardBlocked = !sup ? '供应商不存在' : (productionSupplierUnavailableReason(sup, day) || relationHoldReason(state, { supplierId: sup.id })); return <Button size="sm" icon={Award} disabled={locked || !!awardBlocked} title={awardBlocked ? uiText(awardBlocked) : undefined} aria-label={ui`定标 ${maskSup(x.quote.supplier)}`} onClick={() => onAward(x)}>{uiText("定标")}</Button>; } }] : []),
+        ...(canAct && canReadSuppliers && isOpen && !priceHidden ? [{ key: 'act', header: '', align: 'right' as const, render: (x: RfqComparisonRow) => { if (!x.valid) return null; const sup = state.market.suppliers.find(s => s.id === x.quote.supplierId); const awardBlocked = !sup ? '供应商不存在' : (productionSupplierUnavailableReason(sup, day) || relationHoldReason(state, { supplierId: sup.id }) || supplierRelationArchivedReason(state, sup.id)); return <Button size="sm" icon={Award} disabled={locked || !!awardBlocked} title={awardBlocked ? uiText(awardBlocked) : undefined} aria-label={ui`定标 ${maskSup(x.quote.supplier)}`} onClick={() => onAward(x)}>{uiText("定标")}</Button>; } }] : []),
       ]} /> : <span className="mist-note">{uiText("还没有报价。")}</span>}
       {displayRows.filter(x=>x.quote.fileIds?.length).map(x=><div key={x.quote.id} className="mist-col" style={{gap:4}}><small className="mist-muted">{maskSup(x.quote.supplier)}</small><RecordFiles ids={x.quote.fileIds}/></div>)}
       {isOpen && pendingSuppliers.length > 0 && <span className="mist-note">{uiText("待报价：")}{pendingSuppliers.join(interfaceLocale() === 'en-US' ? ', ' : '、')}</span>}

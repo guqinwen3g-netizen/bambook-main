@@ -424,18 +424,57 @@ export function buildDailyBriefFacts(
   const canReadTaxBase = hasScope(actor, 'sensitive:tax_base');
   const canReadTax = hasScope(actor, 'tax:read');
   const canReadEmails = hasScope(actor, 'emails:read');
+  const activeCustNameSet = new Set(
+    canReadRelations
+      ? (state.customers ?? []).map(c => (typeof c?.name === 'string' ? c.name.trim().toLowerCase() : '')).filter(Boolean)
+      : [],
+  );
   const hiddenBriefNames = [
     ...new Set([
-      ...(!canReadRelations ? (state.customers ?? []).map(c => c?.name) : []),
-      ...(!canReadSuppliers ? (state.market?.suppliers ?? []).map(s => s?.name) : []),
+      ...(!canReadRelations
+        ? [
+            ...(state.customers ?? []).map(c => c?.name),
+            ...(state.market?.relations ?? [])
+              .filter(r => r && (r.customerId || r.category === 'Customer' || (!r.supplierId && r.category !== 'Supplier')))
+              .flatMap(r => [r.name, ...(r.supplierRelationSource ? (r.supplierRelationSource.customerAliases ?? []) : (r.aliases ?? []))]),
+          ]
+        : []),
+      ...(!canReadSuppliers
+        ? [
+            ...(state.market?.suppliers ?? []).map(s => s?.name),
+            ...(state.market?.relations ?? [])
+              .filter(r => r && (r.supplierId || r.category === 'Supplier') && !r.customerId)
+              .flatMap(r => [r.name, ...(r.aliases ?? [])]),
+            ...(state.market?.relations ?? [])
+              .filter(r => r?.customerId && r.supplierRelationSource)
+              .flatMap(r => [r.supplierRelationSource?.supplierName, ...(r.supplierRelationSource?.relation?.aliases ?? [])]),
+            ...(state.productions ?? []).map(p => p?.factory),
+            ...(state.fulfillment?.qcTasks ?? []).map(t => t?.factory),
+            ...(state.fulfillment?.purchases ?? []).map(p => p?.supplier),
+            ...(state.fulfillment?.customs ?? []).map(c => c?.broker),
+            ...(state.fulfillment?.warehouses ?? [])
+              .filter(w => w && (w.custodian === 'supplier' || Boolean(w.supplierId)))
+              .map(w => w.name),
+          ].filter(v => !(typeof v === 'string' && activeCustNameSet.has(v.trim().toLowerCase())))
+        : []),
       ...(options?.extraHiddenNames ?? []),
-    ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 2)),
+    ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 2 && v !== '已隐藏')),
   ].sort((a, b) => b.length - a.length);
+  const BRIEF_ASCII_TOKEN_RE = /^[A-Za-z0-9_-]+$/;
+  const briefTokenRegexes = hiddenBriefNames.map(token => {
+    const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (BRIEF_ASCII_TOKEN_RE.test(token)) {
+      return token.length < 4
+        ? new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, 'gi')
+        : new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi');
+    }
+    return new RegExp(escaped, 'gi');
+  });
   const redactBriefText = (raw: string): string => {
-    if (!raw || !hiddenBriefNames.length) return raw;
+    if (!raw || !briefTokenRegexes.length) return raw;
     let out = raw;
-    for (const token of hiddenBriefNames) {
-      if (token && out.includes(token)) out = out.split(token).join('已隐藏');
+    for (const re of briefTokenRegexes) {
+      out = out.replace(re, '已隐藏');
     }
     return out;
   };
@@ -812,11 +851,17 @@ export function buildDailyBriefFacts(
     : [];
   if (unreadEmails.length > 0) {
     const first = unreadEmails[0];
+    const firstAcc = first.accountId ? emailAccountById.get(first.accountId) : undefined;
+    const isSharedMailbox = !firstAcc || firstAcc.kind === 'shared' || !firstAcc.ownerId || firstAcc.ownerId !== actor.userId;
+    const canFallbackSender = !isSharedMailbox || (canReadRelations && canReadSuppliers);
+    const fallbackSender = canFallbackSender
+      ? (first.from?.name || first.from?.address || '')
+      : (locale === 'en-US' ? 'Unread email' : '未读邮件');
     addFact(
       'emails',
       'info',
       locale === 'en-US' ? `${unreadEmails.length} unread customer/factory email${unreadEmails.length > 1 ? 's' : ''}` : `${unreadEmails.length} 封未读业务邮件`,
-      cleanText(redactBriefText(first.subject || first.from?.name || first.from?.address || ''), 64),
+      cleanText(redactBriefText(first.subject || fallbackSender), 64),
       { view: 'emails', id: first.id },
     );
   }

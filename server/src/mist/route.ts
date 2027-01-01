@@ -894,7 +894,17 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const serviceKey=req.headers[SERVICE_KEY_HEADER];
     const taskKey=req.headers[TASK_HEADER];
     const controlKey=req.headers[TASK_CONTROL_HEADER];
-    if (header === undefined&&serviceKey===undefined&&taskKey===undefined&&controlKey===undefined) { authenticate(req, res, next); return; }
+    if (header === undefined && serviceKey === undefined && taskKey === undefined && controlKey === undefined) {
+      authenticate(req, res, (err?: unknown) => {
+        if (err) { next(err); return; }
+        if (isAgentActor(actor(req)) && !agentRouteAllowed(req.method, req.path)) {
+          publicError(res, new MistApiError('AGENT_FORBIDDEN', '工作助手委托只能读取业务数据，不能调用此接口', 403));
+          return;
+        }
+        next();
+      });
+      return;
+    }
     void (async () => {
       assertAgentAuthFailAllowed(req);
       let authVerified = false;
@@ -1682,7 +1692,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/market/quotes', run(async (req, res) => {
     const reqActor = actor(req);
     if (!reqActor?.userId) fail('UNAUTHENTICATED', '请先登录', 401);
-    if (!isAgentActor(reqActor) && typeof repository.currentActor === 'function') {
+    if (typeof repository.currentActor === 'function') {
       await repository.currentActor(reqActor);
     }
     const store = options.marketStore;

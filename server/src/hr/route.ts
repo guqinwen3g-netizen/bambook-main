@@ -125,6 +125,31 @@ export function createHRRouter(options: HRRouterOptions) {
   // 统一认证守卫：JWT（走 jwt.verify 验签）优先，API-Key 次之
   router.use(createModuleAuthGuard({ requireAuth, apiKeys }));
 
+  // 纵深防御（CM2-01）：未选公司的平台会话（platformOnly）、Agent 凭据或空白/非法公司上下文禁止访问任何人事实体与团队接口。
+  router.use((req, res, next) => {
+    const actor = (req as any).actor;
+    if ((req as any).authSource === 'api-key') {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '人事管理接口仅允许本人登录会话操作。' });
+    }
+    if (!actor) return next();
+    if (actor.actorKind === 'agent') {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '人事管理接口仅允许本人登录会话操作。' });
+    }
+    if (actor.platformOnly === true) {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '请先选择公司再访问人事管理。' });
+    }
+    const invalidCompanyType = actor.companyId !== undefined && actor.companyId !== null && typeof actor.companyId !== 'string';
+    const blankCompany = actor.companyId === null || (typeof actor.companyId === 'string' && !actor.companyId.trim());
+    const hasPlatformCompany = actor.platformCompany !== undefined && actor.platformCompany !== null;
+    const enteredCompany = typeof actor.platformCompany?.companyId === 'string' ? actor.platformCompany.companyId.trim() : '';
+    const invalidEntered = hasPlatformCompany && !enteredCompany;
+    const splitOrMismatch = hasPlatformCompany && !(typeof actor.companyId === 'string' && actor.companyId.trim() === enteredCompany);
+    if (invalidCompanyType || blankCompany || invalidEntered || splitOrMismatch) {
+      return res.status(403).json({ ok: false, error: 'TENANT_ROUTE_UNAVAILABLE', message: '公司上下文无效，请重新选择公司。' });
+    }
+    return next();
+  });
+
   // W-C 七角色走查收口（族 C 同型 HR 死胡同修复）：
   // 原全局 requireRole('owner','admin') 使 FINANCE（legacy finance∉组）持 hr:read 仍全端点 403。
   // 按矩阵真源改 scope 门：GET → hr:read（FINANCE/ADMIN 持有），写 → hr:write（ADMIN 持有，

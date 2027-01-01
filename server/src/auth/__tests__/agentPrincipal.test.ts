@@ -261,7 +261,7 @@ describe('loadAgentApiKeyActors', () => {
     expect(prisma.userPermissionOverrides.findMany).toHaveBeenCalledWith({ where: {
       userId: 'usr_custom', isActive: true, deletedAt: null,
       OR: [{ expiresAt: null }, { expiresAt: { gt: expect.any(Date) } }],
-    }, select: { scope: true } });
+    }, select: { scope: true }, orderBy: { id: 'asc' }, take: 501 });
   });
 
   it.each(['role', 'personal-grant'] as const)('%s 权限查询失败时不绑定 API Key，也不回退默认矩阵', async phase => {

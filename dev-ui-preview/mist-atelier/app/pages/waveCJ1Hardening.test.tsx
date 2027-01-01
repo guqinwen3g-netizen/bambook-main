@@ -524,9 +524,10 @@ describe('Wave CJ1 Frontend Hardening (CJ1-01..CJ1-10 + TeamBoard)', () => {
   it('CJ1-RedTeam A-1..A-10: covers calendar target/text-mask lock, split fabric/bom cost, supplier bank accountName/verification, pruned risk event fail-closed, search/oracle fix, and mid-upload orders:read revocation', async () => {
     const st = baseState();
 
-    // A-2 & A-3: shared canOpenCalendarTarget enforces crm:read + relations:read, payables/receipts dual perms, and pruned risk fail-closed
-    expect(canOpenCalendarTarget({ view: 'crm', id: 'c-1' }, { state: st, hasPermission: p => p === 'relations:read' })).toBe(false);
-    expect(canOpenCalendarTarget({ view: 'crm', id: 'c-1' }, { state: st, hasPermission: p => p === 'relations:read' || p === 'crm:read' })).toBe(true);
+    // A-2 & A-3: shared canOpenCalendarTarget enforces crm:read + relations:read for followups/opportunities, payables/receipts dual perms, and pruned risk fail-closed
+    expect(canOpenCalendarTarget({ view: 'crm', id: 'c-1', section: 'followups' }, { state: st, hasPermission: p => p === 'relations:read' })).toBe(false);
+    expect(canOpenCalendarTarget({ view: 'crm', id: 'c-1', section: 'followups' }, { state: st, hasPermission: p => p === 'relations:read' || p === 'crm:read' })).toBe(true);
+    expect(canOpenCalendarTarget({ view: 'crm', id: 'c-1' }, { state: st, hasPermission: p => p === 'relations:read' })).toBe(true);
     expect(canOpenCalendarTarget({ view: 'payment-vouchers', section: 'payables', id: 'p-1' }, { state: st, hasPermission: p => p === 'vouchers:read' })).toBe(false);
     expect(canOpenCalendarTarget({ view: 'payment-vouchers', id: 'r-1' }, { state: st, hiddenSections: new Set(['receipts']), hasPermission: () => true })).toBe(false);
     expect(canOpenCalendarTarget({ view: 'risks', id: 'r-pruned-uuid' }, { state: st, canReadCustomers: true, canReadSuppliers: false, hasPermission: () => true })).toBe(false);

@@ -307,7 +307,7 @@ describe('Wave CG1 前端隐私脱敏与权限竞态回归 (CG1-01..CG1-10)', ()
 
     const ledSrc = fs.readFileSync(path.join(pagesDir, 'FinanceLedgers.tsx'), 'utf8');
     expect(ledSrc).toContain("const claimsHidden = !session.hasPermission('aftersales:read' as never)");
-    expect(ledSrc).toContain("const payablesHidden = Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables'))");
+    expect(ledSrc).toContain("const payablesHidden = !session.hasPermission('invoices:read' as never) || !session.hasPermission('vouchers:read' as never) || Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables'))");
     expect(ledSrc).toContain('canReadSuppliers && canReadCustomers && !claimsHidden && !payablesHidden');
     expect(ledSrc).toContain('claimsHidden, payablesHidden]');
   });
@@ -716,7 +716,8 @@ describe('Wave CG1 前端隐私脱敏与权限竞态回归 (CG1-01..CG1-10)', ()
     expect(paySrc).toContain("(!canReadSuppliers || !canReadSupplierBank) ? uiText('已隐藏') : payeeText(");
 
     const ledSrc = fs.readFileSync(path.join(pagesDir, 'FinanceLedgers.tsx'), 'utf8');
-    expect(ledSrc).toContain('(!canReadSuppliers || payablesHidden) && state.payables');
+    expect(ledSrc).toContain('const nextPayables = payablesHidden');
+    expect(ledSrc).toContain('(!canReadSuppliers || claimsHidden || !canReadTaxBase) && state.payables');
 
     const srSrc = fs.readFileSync(path.join(pagesDir, 'modules/SampleRequests.tsx'), 'utf8');
     expect(srSrc).toContain('customerOptions.unshift({ value: r.customerId');

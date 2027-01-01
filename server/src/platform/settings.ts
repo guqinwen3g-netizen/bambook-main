@@ -1,11 +1,13 @@
 import { createAccountAccessService, invitationSummary, type AccountAccessOptions } from '../auth/accountAccess';
 import { Router, type Request, type Response } from 'express';
 import type { PrismaClient, Prisma } from '@prisma/client';
-import { createAuthService } from '../auth/service';
+import { createAuthService, type TokenPayload } from '../auth/service';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { resolveAuditActorId } from '../audit/routeAudit';
-import { revokeAllSessions } from '../auth/sessionRevocation';
+import { isTokenRevoked, revokeAllSessions } from '../auth/sessionRevocation';
+import { isCurrentSessionRevoked } from '../auth/currentSessionRevocation';
+import { clearSessionCookie } from '../auth/sessionLifetime';
 import { DEFAULT_LIST_TAKE, MAX_LIST_TAKE, parseListPagination, slicePaginatedRows } from '../shared/pagination';
 
 const CONFIG_ID = 'platform::company-defaults';
@@ -17,8 +19,32 @@ export async function readCompanyDefaults(db: Pick<Prisma.TransactionClient, 'sy
   const value = row?.value as { plan?: string; seatLimit?: number | null } | null;
   return { plan: value?.plan || COMPANY_DEFAULTS.plan, seatLimit: value?.seatLimit ?? null, version: row?.version ?? 0 };
 }
-export async function isActivePlatformAdminInTx(tx: Prisma.TransactionClient, userId: string): Promise<boolean> {
-  if (typeof tx.userAccount?.findUnique !== 'function') return true;
+export type PlatformAdminActor = {
+  userId: string;
+  payload?: TokenPayload;
+  rawToken?: string;
+};
+export type PlatformAdminTxStatus = 'ok' | 'forbidden' | 'revoked';
+
+export async function verifyPlatformAdminInTx(
+  tx: Prisma.TransactionClient,
+  actor: string | PlatformAdminActor,
+  rawToken?: string,
+): Promise<PlatformAdminTxStatus> {
+  const userId = typeof actor === 'string' ? actor : actor.userId;
+  const payload = typeof actor === 'string' ? undefined : actor.payload;
+  const token = rawToken ?? (typeof actor === 'string' ? undefined : actor.rawToken);
+  if (typeof tx.userAccount?.findUnique !== 'function') {
+    if (
+      payload
+      && (token || payload.sessionId)
+      && typeof (tx as any).authSessionRevocation?.findUnique === 'function'
+      && await isCurrentSessionRevoked(tx as any, payload, token)
+    ) {
+      return 'revoked';
+    }
+    return 'ok';
+  }
   const row = await tx.userAccount.findUnique({
     where: { id: userId },
     select: {
@@ -26,11 +52,12 @@ export async function isActivePlatformAdminInTx(tx: Prisma.TransactionClient, us
       platformRole: true,
       status: true,
       deletedAt: true,
+      metadata: true,
       companyMembers: { select: { id: true }, take: 1 },
       roles: { select: { id: true }, take: 1 },
     },
   });
-  return Boolean(
+  const activeAdmin = Boolean(
     row
     && row.platformRole === 'platform_admin'
     && row.status === 'active'
@@ -38,9 +65,36 @@ export async function isActivePlatformAdminInTx(tx: Prisma.TransactionClient, us
     && (!Array.isArray(row.companyMembers) || row.companyMembers.length === 0)
     && (!Array.isArray(row.roles) || row.roles.length === 0),
   );
+  if (!activeAdmin) return 'forbidden';
+  if (payload) {
+    const issuedAt = typeof payload.credentialIssuedAt === 'number' && Number.isFinite(payload.credentialIssuedAt)
+      ? payload.credentialIssuedAt
+      : typeof (payload as any).iat === 'number' && Number.isFinite((payload as any).iat)
+        ? (payload as any).iat
+        : undefined;
+    if (isTokenRevoked(row!.metadata, issuedAt, payload.credentialVersion)) {
+      return 'revoked';
+    }
+    if (
+      (token || payload.sessionId)
+      && typeof (tx as any).authSessionRevocation?.findUnique === 'function'
+      && await isCurrentSessionRevoked(tx as any, payload, token)
+    ) {
+      return 'revoked';
+    }
+  }
+  return 'ok';
+}
+
+export async function isActivePlatformAdminInTx(
+  tx: Prisma.TransactionClient,
+  actor: string | PlatformAdminActor,
+  rawToken?: string,
+): Promise<boolean> {
+  return (await verifyPlatformAdminInTx(tx, actor, rawToken)) === 'ok';
 }
 /** All routes share the same live platform-identity guard as company provisioning. */
-export function platformSettingsRouter(db: PrismaClient, authorize: (req: Request, res: Response) => Promise<{ userId: string } | null>, options:AccountAccessOptions={}) {
+export function platformSettingsRouter(db: PrismaClient, authorize: (req: Request, res: Response) => Promise<PlatformAdminActor | null>, options:AccountAccessOptions={}) {
   const router = Router();
   const access=createAccountAccessService(db,options);
   router.get('/settings', async (req, res, next) => {
@@ -58,7 +112,8 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 1)`;
         }
-        if (!await isActivePlatformAdminInTx(tx, actor.userId)) return 'forbidden' as const;
+        const adminStatus = await verifyPlatformAdminInTx(tx, actor, actor.rawToken);
+        if (adminStatus !== 'ok') return adminStatus;
         const before = await readCompanyDefaults(tx);
         if (before.version !== version) return null;
         const value = { plan: plan.trim(), seatLimit };
@@ -67,6 +122,7 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
         await tx.auditLog.create({ data: { id: randomUUID(), actorId: auditActorId, action: 'platform.settings.update', targetType: 'SystemConfig', targetId: CONFIG_ID, detail: { before, after: value, ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}) } } });
         return { ...value, version: row.version };
       });
+      if (result === 'revoked') { clearSessionCookie(res); res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' }); return; }
       if (result === 'forbidden') { res.status(403).json({ ok: false, message: '当前平台账号已停用或失效，请重新登录。' }); return; }
       if (!result) { res.status(409).json({ ok: false, message: '设置已被其他管理员修改，请重新读取后再保存。' }); return; }
       res.json({ ok: true, defaults: result });
@@ -103,13 +159,15 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
       const passwordHash = await createAuthService().hashPassword(initialPassword);
       const staff = await db.$transaction(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
-        if (!await isActivePlatformAdminInTx(tx, actor.userId)) return 'forbidden' as const;
+        const adminStatus = await verifyPlatformAdminInTx(tx, actor, actor.rawToken);
+        if (adminStatus !== 'ok') return adminStatus;
         if (await tx.userAccount.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } })) return null;
         const row = await tx.userAccount.create({ data: { id: 'platform_' + randomUUID(), displayName, email, passwordHash, platformRole: 'platform_admin', status: 'active', metadata: { forceChangePassword: true } }, select: { id: true, displayName: true, email: true, status: true, lastLoginAt: true } });
         const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actor.userId);
         await tx.auditLog.create({ data: { id: randomUUID(), actorId: auditActorId, action: 'platform.staff.create', targetType: 'UserAccount', targetId: row.id, detail: { displayName, email, ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}) } } });
         return row;
       });
+      if (staff === 'revoked') { clearSessionCookie(res); res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' }); return; }
       if (staff === 'forbidden') { res.status(403).json({ ok: false, message: '当前平台账号已停用或失效，请重新登录。' }); return; }
       if (!staff) { res.status(409).json({ ok: false, message: '该邮箱已有账号。请使用独立的平台工作邮箱，不能将公司账号转换为平台人员。' }); return; }
       const invitation=await access.deliver(staff.id,'invite',actor.userId);
@@ -122,7 +180,9 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
         if (typeof tx.$executeRaw === 'function') {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
         }
-        if (!await isActivePlatformAdminInTx(tx, actor.userId)) return { status: 'forbidden' as const };
+        const adminStatus = await verifyPlatformAdminInTx(tx, actor, actor.rawToken);
+        if (adminStatus === 'revoked') return { status: 'revoked' as const };
+        if (adminStatus === 'forbidden') return { status: 'forbidden' as const };
         const target = await tx.userAccount.findFirst({
           where: { id: req.params.id, platformRole: 'platform_admin', deletedAt: null, companyMembers: { none: {} }, roles: { none: {} } },
           select: { id: true, status: true },
@@ -131,6 +191,7 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
         if (target.status !== 'active') return { status: 'inactive' as const };
         return { status: 'ok' as const, id: target.id };
       });
+      if (check.status === 'revoked') { clearSessionCookie(res); return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' }); }
       if (check.status === 'forbidden') return res.status(403).json({ ok: false, message: '当前平台账号已停用或失效，请重新登录。' });
       if (check.status === 'missing') return res.status(404).json({ ok: false, message: '平台人员不存在。' });
       if (check.status === 'inactive') return res.status(409).json({ ok: false, message: '该平台账号已停用，无法补发邀请。' });
@@ -145,7 +206,8 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
       if (req.params.id === actor.userId && status !== 'active') { res.status(409).json({ ok: false, message: '不能停用当前登录的平台账号。' }); return; }
       const result = await db.$transaction(async tx => {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
-        if (!await isActivePlatformAdminInTx(tx, actor.userId)) return 'forbidden';
+        const adminStatus = await verifyPlatformAdminInTx(tx, actor, actor.rawToken);
+        if (adminStatus !== 'ok') return adminStatus;
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${req.params.id} FOR NO KEY UPDATE`;
         }
@@ -158,6 +220,7 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
         await tx.auditLog.create({ data: { id: randomUUID(), actorId: auditActorId, action: 'platform.staff.update', targetType: 'UserAccount', targetId: account.id, detail: { before: account.status, after: status, ...(unknownClaim ? { unknownActorClaim: unknownClaim } : {}) } } });
         return 'ok';
       });
+      if (result === 'revoked') { clearSessionCookie(res); res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' }); return; }
       if (result === 'forbidden') { res.status(403).json({ ok: false, message: '当前平台账号已停用或失效，请重新登录。' }); return; }
       if (result === 'missing') { res.status(404).json({ ok: false, message: '平台人员不存在。' }); return; }
       if (result === 'last') { res.status(409).json({ ok: false, message: '至少保留一位启用的平台管理员。' }); return; }

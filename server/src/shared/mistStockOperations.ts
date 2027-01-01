@@ -15,6 +15,8 @@ import {isSampleLoanHold,ordinarySampleLoanReserved,stockSampleLoanQuantity} fro
 import {unresolvedCommercialLoanSource,commercialSampleDepartureBlocker} from './mistCommercialSampleLoan';
 import { mistBusinessDate, nextMonthCode } from './mistBusinessClock';
 import { fabricStageBalance } from './mistFabricStage';
+import { relationHoldReason, supplierRelationArchivedReason } from './mistRelationHold';
+import { supplierUnavailableReason } from './mistSupplierStatus';
 
 export type StockCountLine = { stockId: string; location: string; counted: number };
 export type StockCount = { id: string; code: string; warehouseId?: string; lines: Array<StockCountLine & { book: number; difference: number }>; note: string; state: 'pending' | 'approved' | 'rejected'; requesterId: string; requester: string; at: string; reviewerIds: string[]; decision?: { actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string } };
@@ -179,6 +181,24 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
     case 'fulfillment.stock.transfer': {
       const stock = stockOf(root, p.stockId); ordinary(stock);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
       const quantity = qty(p.quantity, '调拨数量'), to = warehouseOf(root, p.toWarehouseId);
+      // CM2-10：向供应商代管/外协仓调拨须先校验供应商未暂停/停用、关系未归档且未冻结；调回公司自管仓与在途点收严格豁免。
+      if (to.custodian === 'supplier' || Boolean(to.supplierId)) {
+        const matchedSupplier = to.supplierId
+          ? (root.market?.suppliers || []).find(s => s.id === to.supplierId)
+          : (root.market?.suppliers || []).find(s => s.name === to.name);
+        const supplierId = to.supplierId || matchedSupplier?.id || '';
+        if (to.supplierId && !matchedSupplier) fail('调入外协仓库关联供应商不存在', 'PRECONDITION');
+        if (matchedSupplier) {
+          const unavailable = supplierUnavailableReason(matchedSupplier, mistBusinessDate(ctx.now));
+          if (unavailable) fail(unavailable, 'PRECONDITION');
+        }
+        if (supplierId) {
+          const archived = supplierRelationArchivedReason(root, supplierId);
+          if (archived) fail(archived, 'PRECONDITION');
+          const held = relationHoldReason(root, { supplierId });
+          if (held) fail(held, 'PRECONDITION');
+        }
+      }
       const toLocation = text(p.toLocation, '调入库位', 200), carrier = text(p.carrier, '承运 / 经手', 200), note = text(p.note, '调拨依据');
       if (stripWarehousePrefix(root, toLocation).warehouseId !== undefined) fail('调入库位不能包含仓库名称或编号前缀，请填写纯库位');
       const activePositions = fulfillmentPositions(stock);

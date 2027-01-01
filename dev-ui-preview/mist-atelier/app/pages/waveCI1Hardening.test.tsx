@@ -305,6 +305,6 @@ describe('Wave CI1 前端权限脱敏、风控与交互闭环回归 (CI1-01..CI1
     const ledSrc = fs.readFileSync(path.join(pagesDir, 'FinanceLedgers.tsx'), 'utf8');
     expect(ledSrc).toContain("const activeTab: Tab = payablesHidden ? 'vouchers' : tab;");
     const bankSrc = fs.readFileSync(path.join(pagesDir, 'FinanceBankAccounts.tsx'), 'utf8');
-    expect(bankSrc).toContain("(!session.hasPermission('vouchers:read') && !session.hasPermission('vouchers:write'))");
+    expect(bankSrc).toContain("!session.hasPermission('invoices:read') || !session.hasPermission('vouchers:read')");
   });
 });

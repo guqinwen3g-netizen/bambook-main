@@ -7,9 +7,10 @@ import React from 'react';
 import { Plus, Receipt, TrendingUp, Truck, Wallet } from 'lucide-react';
 import { Banner, Button, Card, CardBody, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Facts, Field, FormGrid, Pill, Select, StatCard, StatGrid, TextInput, Toolbar, sortTableRows, useToast, type Column, type DataTableSort } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { FX_BASIS_LABEL, type FxBasis } from '../../../../../server/src/shared/mistFxRates';
 import { ALLOCATION_BASES, EXPENSE_CATEGORIES, activeExpenses, expensePayableBill, orderActualCost, orderExpenses, type AllocationBasis, type ExpenseCategory, type OrderActualCost, type OrderCostLine, type OrderExpense } from '../../../../../server/src/shared/mistOrderCost';
-import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../../server/src/shared/mistRelationHold';
 import { isOrderTerminated } from '../../../../../server/src/shared/mistOrderGovernance';
 import { supplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { downloadModuleCsv, downloadModuleXlsx } from './ModuleWorkbench';
@@ -273,7 +274,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   }, [voidingWritable, voiding, closeBlocked, voidBusy, voidUnsaved.release]);
   if(materialCostBasis===null)return <div className="mist-col"><Banner tone="warn" title={uiText(state.partialExpenses !== undefined ? '当前范围无法核对完整成本' : '内部供料成本依据未读取')}/>{(state.partialExpenses?.length ?? 0)>0 && <Card><CardHeader title={uiText('部分可见费用')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见费用')}>{state.partialExpenses!.map(expense=><div className="mist-col" role="listitem" key={expense.id}><div className="mist-row"><span>{expense.code} · {uiText(EXPENSE_CATEGORIES[expense.category])}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>{expense.shares.map(share=><div className="mist-row" key={share.orderId}><span>{share.orderCode}</span><span className="mist-spacer"/><span>{money(share.amount)} {expense.currency}</span></div>)}</div>)}</div></Card>}</div>;
   if(claimCostBasis===null)return <Banner tone="warn" title={uiText('售后核算依据未读取')}/>;
-  const eligibleSuppliers = canReadSuppliers ? (state.market?.suppliers || []).filter(x => !supplierUnavailableReason(x, asOf) && !relationHoldReason(state, { supplierId: x.id })) : [];
+  const eligibleSuppliers = canReadSuppliers ? (state.market?.suppliers || []).filter(x => !supplierUnavailableReason(x, asOf) && !relationHoldReason(state, { supplierId: x.id }) && !supplierRelationArchivedReason(state, x.id)) : [];
   const purchaseSupplierById = new Map((state.fulfillment?.purchases || []).map(p => [p.id, p.supplier]));
   const sanitizePurchaseCostLine = (line: OrderCostLine): OrderCostLine => {
     if (canReadSuppliers) return line;
@@ -354,6 +355,22 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   };
   const payingIsCny = paying ? paying.currency.trim().toUpperCase() === 'CNY' : true;
   const payDueError = paying && payForm.due && payForm.due < paying.date ? '付款到期日不能早于费用日期' : '';
+  const payTaxError = (() => {
+    if (!paying || !payingIsCny) return '';
+    const raw = payForm.taxAmount.trim();
+    if (!raw) return '';
+    if (!/^\d{1,12}(\.\d{1,2})?$/.test(raw)) return '税额须为非负、最多两位小数的金额';
+    let taxMinor: number;
+    let expenseMinor: number;
+    try {
+      taxMinor = mistMoneyMinor(Number(raw));
+      expenseMinor = mistMoneyMinor(paying.amount);
+    } catch {
+      return '税额须为非负、最多两位小数的金额';
+    }
+    if (taxMinor < 0 || taxMinor >= expenseMinor) return '税额须小于费用含税金额';
+    return '';
+  })();
   const expenseColumns: Column<OrderExpense>[] = [
     { key: 'code', header: '编号', width: 'minmax(112px, 1.05fr)', render: e => <div className="mist-col" style={{ gap: 2 }}><b>{e.code}</b><small className="mist-muted">{e.date}</small></div> },
     { key: 'cat', header: '类别', width: 'minmax(100px, 0.95fr)', render: e => uiText(EXPENSE_CATEGORIES[e.category]) },
@@ -374,6 +391,8 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const doPayable = async () => {
     if (!canWrite || !canReadSuppliers || !paying || !isExpenseWritable(paying) || effectiveBusy || payableBusy || payableLockRef.current) return;
     if (payDueError) { setPayError(payDueError); return; }
+    if (payTaxError) { setPayError(payTaxError); return; }
+    if (!eligibleSuppliers.some(s => s.id === payForm.supplierId)) { setPayError('所选供应商当前不可用，请重新选择'); return; }
     const token = Symbol('doPayable');
     const boundScope = activeScopeRef.current;
     const epoch = epochRef.current;
@@ -384,7 +403,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     setPayableBusy(true);
     setPayError('');
     try {
-      const cmd = { type: 'cost.expense.payable', payload: { id: paying.id, supplierId: payForm.supplierId, invoiceNo: payForm.invoiceNo, due: payForm.due, taxAmount: payingIsCny ? payForm.taxAmount : '' } } as MistCommand;
+      const cmd = { type: 'cost.expense.payable', payload: { id: paying.id, supplierId: payForm.supplierId, invoiceNo: payForm.invoiceNo, due: payForm.due, taxAmount: payingIsCny ? payForm.taxAmount.trim() : '' } } as MistCommand;
       const receipt = usedRevision === undefined ? await run(cmd) : await run(cmd, { expectedRevision: usedRevision });
       if (!live.current || activeScopeRef.current !== boundScope || epoch !== epochRef.current) return;
       payUnsaved.release();
@@ -493,13 +512,13 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
       {voidError && <Banner tone="bad" title={uiText(voidError)} preserveTitle />}
       <fieldset className="mist-form-lock" disabled={effectiveBusy || voidBusy}><Field label={uiText("作废原因")}><TextInput aria-label={uiText("作废原因")} disabled={effectiveBusy || voidBusy} value={reason} onChange={e => setReason(e.target.value)} /></Field></fieldset>
     </Dialog>
-    <Dialog open={!!paying && canReadSuppliers} onClose={requestClosePaying} title={ui`转应付 ${paying?.code ?? ''}`} preserveTitle description={paying ? ui`${uiText(EXPENSE_CATEGORIES[paying.category])} · ${paying.amount} ${paying.currency}。生成应付票据后在「财务管理 › 应付待办」按票申请付款；成本仍按费用台账计，不重复计入。` : undefined} preserveDescription footer={<><Button disabled={closeBlocked || payableBusy} onClick={requestClosePaying}>{uiText("取消")}</Button><Button variant="primary" loading={payableBusy} disabled={effectiveBusy || payableBusy || !payForm.supplierId || !payForm.invoiceNo.trim() || !payForm.due || !!payDueError} onClick={() => void doPayable()}>{uiText("转应付")}</Button></>}>
+    <Dialog open={!!paying && canReadSuppliers} onClose={requestClosePaying} title={ui`转应付 ${paying?.code ?? ''}`} preserveTitle description={paying ? ui`${uiText(EXPENSE_CATEGORIES[paying.category])} · ${paying.amount} ${paying.currency}。生成应付票据后在「财务管理 › 应付待办」按票申请付款；成本仍按费用台账计，不重复计入。` : undefined} preserveDescription footer={<><Button disabled={closeBlocked || payableBusy} onClick={requestClosePaying}>{uiText("取消")}</Button><Button variant="primary" loading={payableBusy} disabled={effectiveBusy || payableBusy || !payForm.supplierId || !payForm.invoiceNo.trim() || !payForm.due || !!payDueError || !!payTaxError} onClick={() => void doPayable()}>{uiText("转应付")}</Button></>}>
       {payError && <Banner tone="bad" title={uiText(payError)} preserveTitle />}
       <fieldset className="mist-form-lock" disabled={effectiveBusy || payableBusy}><FormGrid>
         <Field label={uiText("收款供应商")} required hint={uiText("货代、报关行等须先在供应商管理建档")}><Select aria-label={uiText("收款供应商")} disabled={effectiveBusy || payableBusy} value={payForm.supplierId} onChange={e => setPayForm({ ...payForm, supplierId: e.target.value })} options={[{ value: '', label: '选择供应商' }, ...eligibleSuppliers.map(x => ({ value: x.id, label: `${x.code} · ${canReadSuppliers ? x.name : uiText('已隐藏')}`, preserveLabel: true }))]} /></Field>
         <Field label={uiText("发票号")} required><TextInput aria-label={uiText("发票号")} disabled={effectiveBusy || payableBusy} value={payForm.invoiceNo} onChange={e => setPayForm({ ...payForm, invoiceNo: e.target.value })} /></Field>
         <Field label={uiText("付款到期日")} required error={payDueError ? uiText(payDueError) : undefined}><TextInput aria-label={uiText("付款到期日")} disabled={effectiveBusy || payableBusy} type="date" min={paying?.date} value={payForm.due} onChange={e => setPayForm({ ...payForm, due: e.target.value })} /></Field>
-        <Field label={uiText("税额")} hint={!payingIsCny ? uiText('仅人民币费用可登记增值税税额') : undefined}><TextInput aria-label={uiText("税额")} disabled={effectiveBusy || payableBusy || !payingIsCny} type="number" step="0.01" value={payingIsCny ? payForm.taxAmount : ''} onChange={e => setPayForm({ ...payForm, taxAmount: e.target.value })} /></Field>
+        <Field label={uiText("税额")} error={payTaxError ? uiText(payTaxError) : undefined} hint={!payingIsCny ? uiText('仅人民币费用可登记增值税税额') : undefined}><TextInput aria-label={uiText("税额")} disabled={effectiveBusy || payableBusy || !payingIsCny} type="number" min={0} step="0.01" value={payingIsCny ? payForm.taxAmount : ''} onChange={e => setPayForm({ ...payForm, taxAmount: e.target.value })} /></Field>
       </FormGrid></fieldset>
     </Dialog>
     {voidUnsaved.dialog}

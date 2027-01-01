@@ -2208,12 +2208,15 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildRiskFact = (r: NonNullable<MistWorkspaceEnvelope['state']['platform']>['risks'][number]): Fact => {
     const oc = orderCodeOf(r.orderId);
+    const safeTitle = canViewSuppliers ? r.title : redactSupplierWarehouseText(r.title);
+    const safeBasis = canViewSuppliers ? r.basis : redactSupplierWarehouseText(r.basis);
+    const safeResolution = canViewSuppliers ? r.resolution : redactSupplierWarehouseText(r.resolution);
     return {
-      source: { id: 'risks:' + r.id, label: r.title, view: 'risks', entityId: r.id },
+      source: { id: 'risks:' + r.id, label: safeTitle, view: 'risks', entityId: r.id },
       scope: 'risk:read',
-      matchKeys: [r.title, oc].filter(Boolean) as string[],
+      matchKeys: [safeTitle, oc].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
-      data: { title: r.title, order: oc, state: r.state, level: r.level, basis: r.basis, resolution: r.resolution },
+      data: { title: safeTitle, order: oc, state: r.state, level: r.level, basis: safeBasis, resolution: safeResolution },
     };
   };
 
@@ -2340,7 +2343,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           .filter(rel => Boolean(rel?.customerId))
           .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? (rel.supplierRelationSource.customerAliases || []) : (rel.aliases || []))]),
       ]
-        .map(v => (typeof v === 'string' ? v.trim() : ''))
+        .map(v => (typeof v === 'string' ? v.trim().toLowerCase() : ''))
         .filter(Boolean),
     );
     cachedSupplierWarehouseTokens = [
@@ -2373,9 +2376,15 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
             ...(g?.repairs ?? []).flatMap((r: any) => [r?.factory, r?.supplier]),
           ]),
           ...(state.fulfillment?.customs ?? []).map(cu => (cu as any)?.broker),
+          ...(state.payables?.bills ?? []).map(b => b?.supplier),
+          ...(state.payables?.requests ?? []).map(r => r?.supplier),
+          ...(state.payables?.settlements ?? []).map(st => st?.supplier),
+          ...(state.payables?.payments ?? []).map(p => p?.supplier),
+          ...(state.payables?.plans ?? []).map(pl => pl?.supplier),
+          ...(state.payables?.deductions ?? []).map(d => d?.supplier),
         ]
           .map(v => (typeof v === 'string' ? v.trim() : ''))
-          .filter(v => v.length >= 2 && !activeCustNames.has(v)),
+          .filter(v => v.length >= 2 && !activeCustNames.has(v.toLowerCase())),
       ),
     ];
     return cachedSupplierWarehouseTokens;
@@ -2446,12 +2455,13 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     const oc = orderCodeOf(p.orderId);
     const priceMasked = Boolean((p as { priceMasked?: boolean }).priceMasked) || !canViewProcurementPrice;
     const safeSupplier = canViewSuppliers ? p.supplier : '已隐藏';
+    const safeDescription = canViewSuppliers ? p.description : redactSupplierWarehouseText(p.description, [p.supplier]);
     return {
       source: { id: 'purchases:' + p.id, label: p.code, view: 'procurement', entityId: p.id },
       scope: 'procurement:read',
       matchKeys: [p.code, oc, ...(canViewSuppliers ? [p.supplier] : [])].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
-      data: { purchase: p.code, supplier: safeSupplier, order: oc, description: p.description, quantity: p.quantity, unit: p.unit, ...(priceMasked ? { priceMasked: true } : { price: p.price }), currency: p.currency, due: p.due, received: p.received, state: p.state },
+      data: { purchase: p.code, supplier: safeSupplier, order: oc, description: safeDescription, quantity: p.quantity, unit: p.unit, ...(priceMasked ? { priceMasked: true } : { price: p.price }), currency: p.currency, due: p.due, received: p.received, state: p.state },
     };
   };
 
@@ -2561,7 +2571,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     matchKeys: [r.code, ...(canViewSuppliers ? [r.supplier] : [])].filter(Boolean) as string[],
     orderCodes: [],
     data: {
-      paymentRequest: r.code, supplier: canViewSuppliers ? r.supplier : '已隐藏', purpose: r.purpose, currency: r.currency,
+      paymentRequest: r.code, supplier: canViewSuppliers ? r.supplier : '已隐藏', purpose: canViewSuppliers ? r.purpose : redactSupplierWarehouseText(r.purpose, [r.supplier]), currency: r.currency,
       amount: r.amount, state: r.state, submittedAt: r.submittedAt,
     },
   });
@@ -3257,12 +3267,13 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     if (want('risks') && hasScope(actor, 'risk:read')) {
       for (const r of state.platform?.risks ?? []) {
         if ((!canReadSuppliers && isPureSupplierRisk(r, pureSupplierRiskRelationIds)) || (!canReadRiskCustomers && isPureCustomerRisk(r, pureCustomerRiskRelationIds))) continue;
+        const safeTitle = canViewSuppliers ? r.title : redactSupplierWarehouseText(r.title);
         entries.push({
           id: 'risks:' + r.id,
           view: 'risks',
-          label: () => r.title,
-          matchesKeyExact: target => exactKey(r.title, target) || exactKey(orderCodeOf(r.orderId), target),
-          matchesMessage: () => hitKey(r.title) || hitKey(orderCodeOf(r.orderId)),
+          label: () => safeTitle,
+          matchesKeyExact: target => exactKey(safeTitle, target) || exactKey(orderCodeOf(r.orderId), target),
+          matchesMessage: () => hitKey(safeTitle) || hitKey(orderCodeOf(r.orderId)),
           matchesOrderCodes: codes => {
             const oc = orderCodeOf(r.orderId);
             return Boolean(oc && codes.has(oc));
@@ -3497,15 +3508,16 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     }
     if (want('stock') && hasScope(actor, 'inventory:read')) {
       for (const st of state.fulfillment?.stock ?? []) {
+        const searchableLocation = canViewSuppliers || !isSupplierHostedLocation(st.location) ? safeLocationForFact(st.location) : '';
         entries.push({
           id: 'stock:' + st.id,
           view: 'inventory',
           label: () => (st.batchNumber ? `${st.batchNumber} ${st.name}`.trim() : st.name),
           matchesKeyExact: target =>
-            exactKey(st.batchNumber, target) || exactKey(st.name, target) || exactKey(st.location, target)
+            exactKey(st.batchNumber, target) || exactKey(st.name, target) || (Boolean(searchableLocation) && exactKey(searchableLocation, target))
             || exactKey(st.dyeLot, target) || exactKey(orderCodeOf(st.orderId), target),
           matchesMessage: () =>
-            hitKey(st.batchNumber) || hitKey(st.name) || hitKey(st.location) || hitKey(st.dyeLot) || hitKey(orderCodeOf(st.orderId)),
+            hitKey(st.batchNumber) || hitKey(st.name) || (Boolean(searchableLocation) && hitKey(searchableLocation)) || hitKey(st.dyeLot) || hitKey(orderCodeOf(st.orderId)),
           matchesOrderCodes: codes => {
             const oc = orderCodeOf(st.orderId);
             return Boolean(oc && codes.has(oc));

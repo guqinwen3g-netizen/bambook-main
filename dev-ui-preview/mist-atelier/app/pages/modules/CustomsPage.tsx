@@ -140,7 +140,9 @@ export function CustomsPage() {
   const canVouchers = canOpenView(View.PaymentVouchers), canInvoicesView = canInvoices && canOpenView(View.Invoices), canOrdersView = canOpenView(View.Orders);
   const canRebate = session.hasPermission('tax:write'), canRebateApprove = session.hasPermission('tax:approve'), canTaxRead = session.hasPermission('tax:read'), canReconcile = session.hasPermission('invoices:reconcile');
   const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
   const displayCustomer = (name?: string) => canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : '');
+  const displayBroker = (name?: string) => canReadSuppliers ? (name || '') : (name ? uiText('已隐藏') : '');
   const [dialog, setDialog] = useRouteDraft<CustomsEditorSpec | null>(null);
   const [lcLinkDialog, setLcLinkDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const routeTab: Tab | undefined = route.section === 'declarations' || route.section === 'lc' || route.section === 'rebate' || route.section === 'hs' ? route.section : undefined;
@@ -339,7 +341,7 @@ export function CustomsPage() {
       customsFlagsById.set(c.id, customsFlagsWithContext(state, c, s, !!s && packingShipmentIds.has(s.id)));
       searchTextByCustomsId.set(
         c.id,
-        `${c.code} ${c.declarationNo} ${c.broker} ${c.hsCode} ${c.tradeMode} ${s?.code || ''} ${canReadCustomers ? (s?.customer || '') : ''} ${s?.portOfDischarge || ''}`.toLowerCase(),
+        `${c.code} ${c.declarationNo} ${canReadSuppliers ? c.broker : ''} ${c.hsCode} ${c.tradeMode} ${s?.code || ''} ${canReadCustomers ? (s?.customer || '') : ''} ${s?.portOfDischarge || ''}`.toLowerCase(),
       );
     }
     for (const lc of readLetterOfCredits(state)) {
@@ -360,7 +362,7 @@ export function CustomsPage() {
       shipmentById, orderById, invoiceById, ciDocsByShipmentId, packingShipmentIds, customsShipmentIds,
       exportShipmentIds, customsFlagsById, domainByCustomsId, searchTextByCustomsId, exportCustoms, lcCounts, hsCounts,
     };
-  }, [state, canReadCustomers]);
+  }, [state, canReadCustomers, canReadSuppliers]);
   const shipmentOf = (c: FulfillmentCustoms) => customsIndex.shipmentById.get(c.shipmentId);
   const isExportShipment = (s?: FulfillmentShipment) => !s || !state || customsIndex.exportShipmentIds.has(s.id);
   const contextShipmentId = route.section && !routeTab ? route.section : undefined;
@@ -531,12 +533,15 @@ export function CustomsPage() {
     initialValues: { shipmentId: shipmentId || (hasContext ? route.section || '' : ''), channel: 'general', broker: '', hsCode: '', origin: '中国', tradeMode: '一般贸易', note: '' },
     submit: v => scopedRunner()({ type: 'fulfillment.customs.save', payload: payload(undefined, { shipmentId: text(v, 'shipmentId'), channel: text(v, 'channel') as 'general' | 'express', broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
   const hsField = (c: FulfillmentCustoms) => c.items?.length ? { ...field('hsCode', 'HS 编码（按商品项汇总）', 'text', false), readonly: true } : field('hsCode', 'HS 编码', 'text', false);
-  const editSpec = (c: FulfillmentCustoms): CustomsEditorSpec => ({ requiredPerm: 'customs', title: '编辑报关资料', fields: prepFields.map(f => f.key === 'hsCode' ? hsField(c) : f), initialValues: { broker: c.broker, hsCode: c.hsCode, origin: c.origin, tradeMode: c.tradeMode, note: c.note },
-    submit: v => scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
-  const declareSpec = (c: FulfillmentCustoms, correcting: boolean): CustomsEditorSpec => ({ requiredPerm: 'clear', title: correcting ? '更正申报信息' : '登记已向海关申报', submitLabel: correcting ? '保存更正' : '登记已申报',
-    fields: c.channel === 'express' ? [field('declarationNo', '快件运单号'), field('broker', '快递 / 承运商'), field('declaredAt', '交寄日', 'date'), field('note', '备注', 'textarea', false)] : [field('declarationNo', '报关单号'), field('broker', '报关行'), c.items?.length ? hsField(c) : field('hsCode', 'HS 编码'), field('origin', '原产地'), field('tradeMode', '贸易方式 / 成交方式'), field('declaredAt', '实际申报日', 'date'), field('note', '备注', 'textarea', false)],
-    initialValues: { declarationNo: c.declarationNo, broker: c.broker, hsCode: c.hsCode, origin: c.origin, tradeMode: c.tradeMode, declaredAt: c.declaredAt || day, note: c.note },
-    submit: v => scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'submitted', declarationNo: text(v, 'declarationNo'), broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), declaredAt: text(v, 'declaredAt'), note: text(v, 'note') }) }) });
+  const editSpec = (c: FulfillmentCustoms): CustomsEditorSpec => ({ requiredPerm: 'customs', title: '编辑报关资料', fields: prepFields.map(f => f.key === 'hsCode' ? hsField(c) : f), initialValues: { broker: canReadSuppliers ? c.broker : '', hsCode: c.hsCode, origin: c.origin, tradeMode: c.tradeMode, note: c.note },
+    submit: v => scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { broker: text(v, 'broker') || (!canReadSuppliers ? c.broker : ''), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
+  const declareSpec = (c: FulfillmentCustoms, correcting: boolean): CustomsEditorSpec => {
+    const brokerRequired = canReadSuppliers || !c.broker;
+    return { requiredPerm: 'clear', title: correcting ? '更正申报信息' : '登记已向海关申报', submitLabel: correcting ? '保存更正' : '登记已申报',
+      fields: c.channel === 'express' ? [field('declarationNo', '快件运单号'), field('broker', '快递 / 承运商', 'text', brokerRequired), field('declaredAt', '交寄日', 'date'), field('note', '备注', 'textarea', false)] : [field('declarationNo', '报关单号'), field('broker', '报关行', 'text', brokerRequired), c.items?.length ? hsField(c) : field('hsCode', 'HS 编码'), field('origin', '原产地'), field('tradeMode', '贸易方式 / 成交方式'), field('declaredAt', '实际申报日', 'date'), field('note', '备注', 'textarea', false)],
+      initialValues: { declarationNo: c.declarationNo, broker: canReadSuppliers ? c.broker : '', hsCode: c.hsCode, origin: c.origin, tradeMode: c.tradeMode, declaredAt: c.declaredAt || day, note: c.note },
+      submit: v => scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'submitted', declarationNo: text(v, 'declarationNo'), broker: text(v, 'broker') || (!canReadSuppliers ? c.broker : ''), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), declaredAt: text(v, 'declaredAt'), note: text(v, 'note') }) }) };
+  };
   // sup50：已放行记录不覆盖，改单、退关、补附件各留一条记录。
   const amendSpec = (c: FulfillmentCustoms, kind: 'amend' | 'withdraw' | 'attach'): CustomsEditorSpec => ({ requiredPerm: 'clear', title: ({ amend: '登记改单', withdraw: '登记退关', attach: '补充附件' })[kind], submitLabel: '保存', submitVariant: kind === 'withdraw' ? 'danger' : 'primary',
     fields: [field('reason', ({ amend: '改单内容与海关回执', withdraw: '退关原因', attach: '附件说明' })[kind], 'textarea'), field('files', '附件', 'files', kind === 'attach')], initialValues: { reason: '', files: '' },
@@ -550,7 +555,7 @@ export function CustomsPage() {
   const declarationColumns: Column<FulfillmentCustoms>[] = [
     { key: 'code', header: '报关记录', width: 'minmax(180px,1.5fr)', render: c => { const s = shipmentOf(c); return <div className="mist-col" style={{ gap: 2 }}><span className="mist-mono" style={{ whiteSpace: 'nowrap' }}>{c.declarationNo || c.code}</span><small className="mist-muted">{uiText(c.declarationNo ? c.code : '尚无报关单号')}{s ? ` · ${s.code}` : ''}</small></div>; } },
     { key: 'shipment', header: '出运', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: c => { const s = shipmentOf(c); return <div className="mist-col" style={{ gap: 2 }}><Mono>{s?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{s ? `${displayCustomer(s.customer)} · ${uiText(MODE_LABEL[s.mode])} → ${s.portOfDischarge}` : ''}</small></div>; } },
-    { key: 'hs', header: 'HS / 报关行', width: 'minmax(120px,1fr)', hideOnMobile: true, render: c => <div className="mist-col" style={{ gap: 2 }}><span>{c.hsCode || uiText('待核实')}</span><small className="mist-muted">{c.broker || uiText('未定报关行')}</small></div> },
+    { key: 'hs', header: 'HS / 报关行', width: 'minmax(120px,1fr)', hideOnMobile: true, render: c => <div className="mist-col" style={{ gap: 2 }}><span>{c.hsCode || uiText('待核实')}</span><small className="mist-muted">{displayBroker(c.broker) || uiText('未定报关行')}</small></div> },
     { key: 'date', header: '申报 / 放行', width: '144px', hideOnMobile: true, render: c => <div className="mist-col" style={{ gap: 2 }}><span>{c.declaredAt || uiText('未申报')}</span><small className="mist-muted">{c.clearedAt ? ui`放行 ${c.clearedAt}` : shipmentOf(c)?.plannedDate ? ui`计划出运 ${shipmentOf(c)!.plannedDate}` : ''}</small></div> },
     { key: 'status', header: '状态', width: '148px', render: c => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={CUSTOMS_TONE[c.status]}>{uiText(CUSTOMS_LABEL[c.status])}</Pill>{flagsOf(c).map(flag => <small key={flag.key} className={flag.key === 'unpacked' ? 'mist-muted' : 'mist-tone-bad'}>{uiText(flag.label)}</small>)}</div> },
   ];
@@ -638,7 +643,7 @@ export function CustomsPage() {
       requestGeneratedExport({ filename, rowCount: dataRows.length, run: () => downloadGeneratedBlob(blob, filename) });
       return;
     }
-    exportRecords(uiText('报关台账'), ['记录', '报关单号', '出运', '客户', 'HS编码', '报关行', '原产地', '成交方式', '状态', '申报日', '放行日'].map(uiText), rows.map(c => [c.code, c.declarationNo, shipmentOf(c)?.code || '', displayCustomer(shipmentOf(c)?.customer), c.hsCode, c.broker, c.origin, c.tradeMode, uiText(CUSTOMS_LABEL[c.status]), c.declaredAt, c.clearedAt]));
+    exportRecords(uiText('报关台账'), ['记录', '报关单号', '出运', '客户', 'HS编码', '报关行', '原产地', '成交方式', '状态', '申报日', '放行日'].map(uiText), rows.map(c => [c.code, c.declarationNo, shipmentOf(c)?.code || '', displayCustomer(shipmentOf(c)?.customer), c.hsCode, displayBroker(c.broker), c.origin, c.tradeMode, uiText(CUSTOMS_LABEL[c.status]), c.declaredAt, c.clearedAt]));
   };
 
   const activeDialog = dialog && (saving || (hasDialogPerm(dialog.requiredPerm) && !(tab === 'lc' && !can) && !(tab === 'hs' && (!can || isRowScoped)))) ? dialog : null;
@@ -700,6 +705,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
   const session = useMistSession();
   const canDocumentCenter = session.canAccessView(View.DocumentCenter);
   const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
   const f = state.fulfillment, s = f.shipments.find(row => row.id === c.shipmentId), flags = customsFlags(state, c);
   const packingRows = f.packing.filter(row => row.shipmentId === c.shipmentId), documents = f.documents.filter(row => row.shipmentId === c.shipmentId);
   const closed = !s || s.state === 'departed' || s.state === 'cancelled';
@@ -736,7 +742,7 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
       { label: '运输', value: s ? `${uiText(MODE_LABEL[s.mode])} · ${s.portOfLoading} → ${s.portOfDischarge} · ${s.incoterm}` : '—' },
       ...(c.channel === 'express' ? [{ label: '报关方式', value: uiText('快件 / 邮寄') }] : []),
       { label: c.channel === 'express' ? '快件运单号' : '报关单号', value: c.declarationNo || uiText('未申报') },
-      { label: c.channel === 'express' ? '快递 / 承运商' : '报关行', value: c.broker || uiText('未填写') },
+      { label: c.channel === 'express' ? '快递 / 承运商' : '报关行', value: c.broker ? (canReadSuppliers ? c.broker : uiText('已隐藏')) : uiText('未填写') },
       { label: 'HS 编码', value: c.hsCode || uiText('待核实') },
       { label: '原产地', value: c.origin || uiText('未填写') },
       { label: '贸易方式 / 成交方式', value: c.tradeMode || uiText('未填写') },

@@ -224,16 +224,19 @@ describe('Wave CK2 — Backend 0-DDL Security, Privacy, Bounded Queries & Quotat
     expect(reqAdminSlice).toContain('payload.permissionCeiling');
     expect(reqAdminSlice).toContain('isCurrentSessionRevoked');
 
-    const mgmtSlice = src.slice(src.indexOf("router.post('/companies/:id/management-session'"), src.indexOf("router.post('/management-session/exit'"));
-    expect(mgmtSlice).toContain('isTokenRevoked(txUser.metadata');
-    expect(mgmtSlice).toContain("if (typeof tx.authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(tx, prior, priorToken))");
+    const settingsSrc = readFileSync(resolve(process.cwd(), 'src/platform/settings.ts'), 'utf8');
+    const verifySlice = settingsSrc.slice(settingsSrc.indexOf('export async function verifyPlatformAdminInTx'), settingsSrc.indexOf('export async function isActivePlatformAdminInTx'));
+    expect(verifySlice).toContain('isTokenRevoked(');
+    expect(verifySlice).toContain('isCurrentSessionRevoked(');
 
-    // Part A A-03: /management-session/exit also unconditionally checks isTokenRevoked & isCurrentSessionRevoked in tx
+    const mgmtSlice = src.slice(src.indexOf("router.post('/companies/:id/management-session'"), src.indexOf("router.post('/management-session/exit'"));
+    expect(mgmtSlice).toContain('lockAndVerifyPlatformAdminInTx(');
+
+    // Part A A-03: /management-session/exit also unconditionally verifies admin & revocation in tx before checking prior.platformCompany
     const exitIdx = src.indexOf("router.post('/management-session/exit'");
     const exitSlice = src.slice(exitIdx, exitIdx + 2200);
-    expect(exitSlice).toContain('isTokenRevoked(txUser.metadata');
-    expect(exitSlice).toContain("if (typeof tx.authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(tx, prior, priorToken))");
-    expect(exitSlice.indexOf('isCurrentSessionRevoked(tx, prior, priorToken)')).toBeLessThan(exitSlice.indexOf('if (prior.platformCompany)'));
+    expect(exitSlice).toContain('lockAndVerifyPlatformAdminInTx(');
+    expect(exitSlice.indexOf('lockAndVerifyPlatformAdminInTx(')).toBeLessThan(exitSlice.indexOf('if (prior.platformCompany)'));
   });
 
   it('CK2-06: supplierContractAccess rejects agent/platformOnly/null ALS and caps authorizeSupplierSources ids <= 200', async () => {
