@@ -504,6 +504,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (actor?.platformOnly === true) {
       return res.status(403).json({ ok: false, error: 'COMPANY_SELECTION_REQUIRED', message: '请先选择公司再管理账号。' });
     }
+    if (actor?.actorKind === 'agent') {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '后台管理接口仅允许本人登录会话操作。' });
+    }
     const blankCompany = typeof actor?.companyId === 'string' && !actor.companyId.trim();
     const hasPlatformCompany = actor?.platformCompany !== undefined && actor?.platformCompany !== null;
     const enteredCompany = typeof actor?.platformCompany?.companyId === 'string' ? actor.platformCompany.companyId.trim() : '';

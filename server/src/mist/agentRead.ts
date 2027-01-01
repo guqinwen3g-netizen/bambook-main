@@ -2485,8 +2485,38 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     };
   }
   if(type==='order'&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
-  if(type==='customer_statement'){const{snapshot:_snapshot,...rest}=row;return rest;}
-  if(type==='customer_credit'&&Array.isArray(row.printVersions))return{...row,printVersions:row.printVersions.map(({snapshot:_snapshot,...version}:any)=>version)};
+  if(type==='customer_statement'){
+    const{snapshot:_snapshot,...rest}=row;
+    const isAgent=Boolean(actor&&(actor as{actorKind?:unknown}).actorKind==='agent');
+    const hideFile=!actor||isAgent||!hasScope(actor,'invoices:read');
+    const hideCustomer=!actor||!hasScope(actor,'relations:read');
+    return{
+      ...rest,
+      ...(hideFile&&'fileId' in rest?{fileId:''}:{}),
+      ...(hideCustomer&&typeof rest.fileName==='string'?{fileName:typeof rest.statementNo==='string'&&rest.statementNo?`${rest.statementNo}.pdf`:'已隐藏'}:{}),
+    };
+  }
+  if(type==='customer_credit'){
+    const isAgent=Boolean(actor&&(actor as{actorKind?:unknown}).actorKind==='agent');
+    const hideFile=!actor||isAgent||!hasScope(actor,'aftersales:read');
+    const hideCustomer=!actor||!hasScope(actor,'relations:read');
+    const codeStr=typeof row.code==='string'&&row.code?row.code:'';
+    return{
+      ...row,
+      ...(hideCustomer&&Array.isArray(row.sourceVersions)
+        ? {sourceVersions:row.sourceVersions.map((sv:any)=>sv&&typeof sv==='object'&&typeof sv.customerName==='string'?{...sv,customerName:'已隐藏'}:sv)}
+        : {}),
+      ...(Array.isArray(row.printVersions)
+        ? {
+            printVersions:row.printVersions.map(({snapshot:_snapshot,...version}:any)=>({
+              ...version,
+              ...(hideFile&&'fileId' in version?{fileId:''}:{}),
+              ...(hideCustomer&&typeof version.fileName==='string'?{fileName:codeStr?`${codeStr}-v${version.version ?? 1}.pdf`:'已隐藏'}:{}),
+            })),
+          }
+        : {}),
+    };
+  }
   if(type==='shipment_document')return documentReadRecord(row);
   if(type==='quotation_document'||type==='order_document')return generatedFileReadRecord(row);
   if(type==='todo_task'){

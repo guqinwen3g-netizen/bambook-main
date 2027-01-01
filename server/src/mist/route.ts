@@ -1608,8 +1608,9 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   const aiActor = async (req: Request) => { const a = actor(req); if (!a?.userId || isAgentActor(a)) fail('FORBIDDEN', '当前账号无助手使用权限', 403); return repository.currentActor(a, 'ai:chat'); };
   const platformAdmin = async (req: Request) => {
     const a = actor(req);
+    if (!a?.userId || isAgentActor(a)) fail('FORBIDDEN', '仅平台管理员可配置平台模型', 403);
+    if (Array.isArray(a.permissionCeiling) && !a.permissionCeiling.includes('*')) fail('FORBIDDEN', '受限会话不能配置平台模型', 403);
     if (options.prisma) {
-      if (!a?.userId || isAgentActor(a)) fail('FORBIDDEN', '仅平台管理员可配置平台模型', 403);
       let revoked = false;
       try {
         revoked = await checkSessionRevoked(a, req, pickRequestToken(req));

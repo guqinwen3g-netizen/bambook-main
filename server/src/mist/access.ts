@@ -5039,6 +5039,19 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         };
       }
     }
+    if ((isAgentOrig || !hasScope(actor, 'invoices:read')) && next.customerStatements?.length) {
+      next.customerStatements = next.customerStatements.map(st => (st.fileId ? { ...st, fileId: '' } : st));
+    }
+    if ((isAgentOrig || !hasScope(actor, 'aftersales:read')) && next.platform?.credits?.some(c => c.printVersions?.some(v => Boolean(v.fileId)))) {
+      next.platform = {
+        ...next.platform,
+        credits: next.platform.credits.map(c => (
+          c.printVersions?.some(v => Boolean(v.fileId))
+            ? { ...c, printVersions: c.printVersions.map(v => (v.fileId ? { ...v, fileId: '' } : v)) }
+            : c
+        )),
+      };
+    }
   }
   // 供应商与公司收款账户脱敏：无开票写或凭证读写权限、或 Agent 身份时仅保留账号末 4 位并移除 SWIFT（同步覆盖付款申请冻结账户、公司银行账户/抬头及审批/提议快照）。
   const isAgentPrincipal = (actor as { actorKind?: unknown }).actorKind === 'agent';
@@ -5702,6 +5715,64 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   }
   if (!hasScope(actor, 'relations:read')) {
     const canReadDevCustomer = hasScope(actor, 'products:read');
+    if (next.customerStatements?.length) {
+      next.customerStatements = next.customerStatements.map(st => ({
+        ...st,
+        fileName: st.statementNo ? `${st.statementNo}.pdf` : PROCUREMENT_PRICE_MASKED_TEXT,
+        ...(st.snapshot?.customer
+          ? {
+              snapshot: {
+                ...st.snapshot,
+                customer: {
+                  ...st.snapshot.customer,
+                  name: PROCUREMENT_PRICE_MASKED_TEXT,
+                  code: '',
+                  city: '',
+                  country: '',
+                  terms: '',
+                },
+              },
+            }
+          : {}),
+      }));
+    }
+    if (next.platform?.credits?.length) {
+      next.platform = {
+        ...next.platform,
+        credits: next.platform.credits.map(c => ({
+          ...c,
+          ...(c.sourceVersions?.length
+            ? {
+                sourceVersions: c.sourceVersions.map(sv => ({
+                  ...sv,
+                  ...(typeof (sv as any).customerName === 'string' ? { customerName: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                })),
+              }
+            : {}),
+          ...(c.printVersions?.length
+            ? {
+                printVersions: c.printVersions.map(v => ({
+                  ...v,
+                  fileName: c.code ? `${c.code}-v${v.version}.pdf` : PROCUREMENT_PRICE_MASKED_TEXT,
+                  ...(v.snapshot?.customer
+                    ? {
+                        snapshot: {
+                          ...v.snapshot,
+                          customer: {
+                            ...v.snapshot.customer,
+                            name: PROCUREMENT_PRICE_MASKED_TEXT,
+                            city: '',
+                            country: '',
+                          },
+                        },
+                      }
+                    : {}),
+                })),
+              }
+            : {}),
+        })),
+      };
+    }
     if (!canReadDevCustomer && next.drafts?.length) {
       next.drafts = next.drafts.map(draft => {
         if (!draft?.values || typeof draft.values !== 'object') return draft;
@@ -6485,6 +6556,23 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   for (const id of restrictedSensitiveFiles(state, actor, ownerId, privacy)) restrictedFiles.add(id);
   const handoffFiles=scope&&hasScope(actor,'orders:read')&&hasScope(actor,'orders:write')?scopedMaterialDeliveryFileIds(state,scope,actor.userId):new Set<string>();
   next.files = visibleFiles(state, next, actor.userId, ownerId,handoffFiles).filter(file => !restrictedFiles.has(file.id));
+  if (!hasScope(actor, 'relations:read') && next.files.length > 0) {
+    const safeDocFileNameById = new Map<string, string>();
+    for (const st of state.customerStatements || []) {
+      if (st?.fileId) safeDocFileNameById.set(st.fileId, st.statementNo ? `${st.statementNo}.pdf` : PROCUREMENT_PRICE_MASKED_TEXT);
+    }
+    for (const c of state.platform?.credits || []) {
+      for (const v of c?.printVersions || []) {
+        if (v?.fileId) safeDocFileNameById.set(v.fileId, c.code ? `${c.code}-v${v.version}.pdf` : PROCUREMENT_PRICE_MASKED_TEXT);
+      }
+    }
+    if (safeDocFileNameById.size > 0) {
+      next.files = next.files.map(file => {
+        const safeName = safeDocFileNameById.get(file.id);
+        return safeName && file.name !== safeName ? { ...file, name: safeName } : file;
+      });
+    }
+  }
   if (shouldMaskSharedMail && emailScope && next.files.length > 0) {
     const sharedMailFileIds = new Set<string>();
     for (const m of emailScope.messages) {

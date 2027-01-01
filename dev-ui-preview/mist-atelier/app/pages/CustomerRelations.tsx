@@ -20,6 +20,7 @@ import { CURRENCIES, withCurrent } from '../runtime/tradeOptions';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './modules/useRevisionLock';
 import { isOrderWritableInScope } from './modules/PricingPage';
 import { isQuotationWriteOutOfScope } from './modules/QuotationsPage';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import { View } from '../../../../types';
 
 export function quoteOriginStorageKey(userId: string | null | undefined, workspaceId: string | null | undefined): string | null {
@@ -175,26 +176,35 @@ export function FollowUpPanel({ customer, state, can, canCollaborate, compact, o
     }
   };
   const rows = state.crm.followUps.filter(row => row.customerId === customer.id);
+  const customerArchived = (state.market?.relations || []).some(r => r.customerId === customer.id && r.status === 'archived');
+  const archivedFollowUpHint = '客户已停用，请先恢复客户档案';
+  const isLiveCustomerArchived = () => ((liveWorkRef.current.state ?? state).market?.relations || []).some(r => r.customerId === customer.id && r.status === 'archived');
   const voidSpec = (row: CrmFollowUp, snap: LockSnapshot): ModuleEditorSpec => ({ title: '作废跟进记录', submitLabel: '作废此条', submitVariant: 'danger', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => runWithLock({ type: 'crm.followUp.void', payload: { id: row.id, reason: text(v, 'reason') } }, snap) });
   const nextOpen = rows.filter(row => !row.voided).map(row => state.tasks.find(task => task.id === row.nextTaskId)).filter(task => task && !task.done).sort((a, b) => a!.due.localeCompare(b!.due))[0];
   const spec = (snap: LockSnapshot): ModuleEditorSpec => ({ title: '记录跟进', submitLabel: '保存跟进', description: customer.name, preserveDescription: true,
     fields: [field('method', '方式', 'select', true, Object.entries(CRM_METHOD_LABEL).map(([value, label]) => ({ value, label }))), field('at', '实际时间', 'datetime-local'), field('content', '跟进内容', 'textarea'), { ...field('nextDate', '下次跟进日', 'date', false), hint: '留空表示暂不安排' }, field('link', '关联对象', 'select', false, [{ value: '', label: '不关联' }, ...linkOptions(state, customer.id, true, { access, meId })])],
     initialValues: { method: 'call', at: localNow(), content: '', nextDate: '', link: '' },
-    submit: v => runWithLock({ type: 'crm.followUp.save', payload: { customerId: customer.id, method: text(v, 'method') as CrmFollowUp['method'], content: text(v, 'content'), at: businessInputInstant(text(v, 'at')), nextDate: text(v, 'nextDate'), link: parseLink(text(v, 'link')) } }, snap) });
+    submit: v => {
+      if (isLiveCustomerArchived()) throw new Error(uiText(archivedFollowUpHint));
+      return runWithLock({ type: 'crm.followUp.save', payload: { customerId: customer.id, method: text(v, 'method') as CrmFollowUp['method'], content: text(v, 'content'), at: businessInputInstant(text(v, 'at')), nextDate: text(v, 'nextDate'), link: parseLink(text(v, 'link')) } }, snap);
+    } });
   const workBusy = work.saving || !!work.pending || !!work.pendingCreate;
   React.useEffect(() => { if (!canCollabRecordFollowUp && !workBusy) setDialog(null); }, [canCollabRecordFollowUp, workBusy]);
   React.useEffect(() => {
+    if (customerArchived && !workBusy && dialog?.title === '记录跟进') setDialog(null);
+  }, [customerArchived, workBusy, dialog]);
+  React.useEffect(() => {
     if (openSignal && openSignal !== lastSignal.current) {
       lastSignal.current = openSignal;
-      if (canCollabRecordFollowUp && !workBusy) setDialog(spec(lock.capture()));
+      if (canCollabRecordFollowUp && !workBusy && !customerArchived) setDialog(spec(lock.capture()));
       onOpenSignalConsumed?.();
     }
-  }, [openSignal, canCollabRecordFollowUp, workBusy]);
+  }, [openSignal, canCollabRecordFollowUp, workBusy, customerArchived]);
   const shown = compact ? rows.slice(0, 4) : rows;
   const target = (row: CrmFollowUp) => row.link ? crmLinkTarget(state, customer.id, row.link) : null;
   const canVoidRow = (row: CrmFollowUp) => can || Boolean(canCollabRecordFollowUp && meId && (row as { actorId?: string }).actorId === meId);
   return <Card>
-    <CardHeader title={uiText("跟进记录")} sub={uiText(nextOpen ? `下次跟进 ${nextOpen.due}` : rows.length ? '没有待跟进安排' : undefined)} tools={canCollabRecordFollowUp ? <Button size="sm" icon={MessageSquarePlus} disabled={workBusy} onClick={() => setDialog(spec(lock.capture()))}>{uiText("记录跟进")}</Button> : undefined} />
+    <CardHeader title={uiText("跟进记录")} sub={uiText(nextOpen ? `下次跟进 ${nextOpen.due}` : rows.length ? '没有待跟进安排' : undefined)} tools={canCollabRecordFollowUp ? <Button size="sm" icon={MessageSquarePlus} disabled={workBusy || customerArchived} title={customerArchived ? uiText(archivedFollowUpHint) : undefined} onClick={() => setDialog(spec(lock.capture()))}>{uiText("记录跟进")}</Button> : undefined} />
     {shown.length ? <Timeline events={shown.map(row => { const t = target(row); return { avatar: row.actor?.trim() || undefined, who: `${row.actor} · ${uiText(CRM_METHOD_LABEL[row.method])}`, when: when(row.at), text: <span className="mist-col" style={{ gap: 4 }}><span style={{ whiteSpace: 'pre-wrap', ...(row.voided ? { textDecoration: 'line-through' } : {}) }}>{row.content}</span>{row.voided ? <span className="mist-note">{uiText('已作废：')}{row.voided.reason}</span> : canVoidRow(row) && <span><Button size="sm" variant="quiet" disabled={workBusy} onClick={() => setDialog(voidSpec(row, lock.capture()))}>{uiText('作废此条')}</Button></span>}{(t || row.nextDate || row.collection) && <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{t && row.link && <Pill tone="accent">{uiText(CRM_LINK_LABEL[row.link.kind])} · {t.label}</Pill>}{row.collection && <Pill tone={row.collection.level === 3 ? 'bad' : 'warn'}>{uiText(CRM_COLLECTION_LEVEL_LABEL[row.collection.level])}{row.collection.promisedDate ? (row.collection.promisedAmount?.trim() ? uiText(` · 承诺 ${row.collection.promisedDate} 付 ${row.collection.promisedAmount.trim()} ${row.collection.currency}`) : ` · ${ui`承诺 ${row.collection.promisedDate}`}`) : ''}</Pill>}{row.nextDate && <Pill tone={state.tasks.find(task => task.id === row.nextTaskId)?.done ? 'ok' : 'warn'}><CalendarClock size={12} />{uiText(" 下次 ")}{row.nextDate}</Pill>}</span>}</span> }; })} />
       : <EmptyState compact icon={MessageSquarePlus} title={uiText("还没有跟进记录")} />}
     {compact && rows.length > shown.length && <div style={{ padding: '0 20px 16px' }}><Button variant="quiet" size="sm" onClick={() => go('crm', customer.id, { customerId: customer.id, section: 'followups' })}>{uiText("查看全部 ")}{rows.length}{uiText(" 条")}</Button></div>}
@@ -208,6 +218,10 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
   const canChangeOwner = !!session?.localMode || !!session?.hasPermission('relations:admin');
   const members = workspaceMembers(workspace, state, session?.user);
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [picked, setPicked] = React.useState<string | null>(null);
+  type OppDialogKind = 'create' | 'edit' | 'reopen' | 'stage-won' | 'stage-advance' | 'stage-lost' | null;
+  const [dialogKind, setDialogKind] = React.useState<OppDialogKind>(null);
+  const openOppDialog = (specValue: ModuleEditorSpec, kind: Exclude<OppDialogKind, null>) => { setDialog(specValue); setDialogKind(kind); };
+  const closeOppDialog = () => { setDialog(null); setDialogKind(null); };
   const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspace?.id ?? ''}\0${customer.id}`;
   const renderedRevision = validRevision(workspace?.revision);
   const access = workspace?.access;
@@ -226,7 +240,7 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
   const liveWorkRef = React.useRef(work);
   const canRef = React.useRef(canWriteAnyOpp);
   React.useLayoutEffect(() => { liveWorkRef.current = work; canRef.current = canWriteAnyOpp; }, [work, canWriteAnyOpp]);
-  const lock = useRevisionLock(scopeKey, renderedRevision, () => { setDialog(null); setPicked(null); }, () => {
+  const lock = useRevisionLock(scopeKey, renderedRevision, () => { closeOppDialog(); setPicked(null); }, () => {
     const g = validRevision(liveWorkRef.current.getLiveRevision?.());
     const p = validRevision(liveWorkRef.current.workspace?.revision);
     return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
@@ -247,16 +261,23 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
       throw err;
     }
   };
-  React.useEffect(() => { if (!canWriteAnyOpp && !workBusy) setDialog(null); }, [canWriteAnyOpp, workBusy]);
+  React.useEffect(() => { if (!canWriteAnyOpp && !workBusy) closeOppDialog(); }, [canWriteAnyOpp, workBusy]);
   const rows = state.crm.opportunities.filter(row => row.customerId === customer.id).sort((a, b) => Number(OPEN.includes(b.stage)) - Number(OPEN.includes(a.stage)) || a.expectedDate.localeCompare(b.expectedDate));
   const customerArchived = (state.market?.relations || []).some(r => r.customerId === customer.id && r.status === 'archived');
   const archivedHint = '客户已停用，请先恢复客户档案';
+  const customerHold = relationHoldReason(state, { customerId: customer.id });
   const isLiveCustomerArchived = () => ((liveWorkRef.current.state ?? state).market?.relations || []).some(r => r.customerId === customer.id && r.status === 'archived');
+  const liveCustomerHold = () => relationHoldReason(liveWorkRef.current.state ?? state, { customerId: customer.id });
   React.useEffect(() => {
-    if (customerArchived && !workBusy && dialog && (dialog.title === '新建商机' || String(dialog.title).startsWith('重新打开'))) {
-      setDialog(null);
+    if (workBusy || !dialog || !dialogKind) return;
+    if (customerArchived && dialogKind !== 'stage-lost') {
+      closeOppDialog();
+      return;
     }
-  }, [customerArchived, workBusy, dialog]);
+    if (customerHold && (dialogKind === 'reopen' || dialogKind === 'stage-won')) {
+      closeOppDialog();
+    }
+  }, [customerArchived, customerHold, workBusy, dialog, dialogKind]);
   const selected = rows.find(row => row.id === picked);
   const canWriteSelectedOpp = Boolean(selected && (can || (canCollaborate && isCrmOpportunityWritable(selected, access, meId))));
   const totals = openOpportunityTotals(rows);
@@ -285,13 +306,27 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
       // mar21：一个商机可关联多轮开发、报价与多张订单，逐项勾选。
       ...(['development', 'quotation', 'order'] as const).flatMap(kind => pickOptions(kind, row).filter(o => o.value).map(o => ({ ...field(`${kind}:${o.value}`, o.label, 'checkbox', false) }))), field('note', '说明', 'textarea', false)],
     initialValues: { title: row?.title || '', domain: row?.domain || 'garment', amount: row?.amount || '', currency: row?.currency || customer.currency, expectedDate: row?.expectedDate || '', ownerId: row?.ownerId || (members.some(m => m.id === customer.ownerId) ? customer.ownerId : defaultMemberId(members, session?.user?.id)), ...Object.fromEntries([...(row?.devIds || []).filter(id => visibleDevIds.has(id)).map(id => `development:${id}`), ...(row?.quotationIds || []).filter(id => visibleQuoteIds.has(id)).map(id => `quotation:${id}`), ...(row?.orderIds || []).filter(id => visibleOrderIds.has(id)).map(id => `order:${id}`)].map(k => [k, true])), orderId: row?.orderIds.find(id => visibleOrderIds.has(id)) || '', note: row?.note || '' },
-    submit: async v => { if (!row && isLiveCustomerArchived()) throw new Error(uiText(archivedHint)); const amount = text(v, 'amount'); if (parseMinorUnits(amount) === null) throw new Error(uiText('预计金额须为最多两位小数的非负数')); const pickedIds = (kind: string) => Object.keys(v).filter(k => k.startsWith(kind + ':') && v[k] === true).map(k => k.slice(kind.length + 1)); const defaultOwnerId = row?.ownerId || (members.some(m => m.id === customer.ownerId) ? customer.ownerId : defaultMemberId(members, session?.user?.id)); const receipt = await runWithLock({ type: 'crm.opportunity.save', payload: { ...(row ? { id: row.id } : {}), input: { customerId: customer.id, title: text(v, 'title'), domain: text(v, 'domain') as CrmOpportunity['domain'], amount, currency: text(v, 'currency'), expectedDate: text(v, 'expectedDate'), ownerId: canChangeOwner ? text(v, 'ownerId') : defaultOwnerId, note: text(v, 'note'), ...(canReadLinkKind('development') ? { devIds: pickedIds('development') } : !row ? { devIds: [] } : {}), ...(canReadLinkKind('quotation') ? { quotationIds: pickedIds('quotation') } : !row ? { quotationIds: [] } : {}), ...(canReadLinkKind('order') ? { orderIds: pickedIds('order') } : !row ? { orderIds: [] } : {}) } } }, snap); if (!lock.isCurrent(snap.scope, snap.epoch)) return; const id = (receipt as { result?: { id?: unknown } } | undefined)?.result?.id; if (typeof id === 'string') setPicked(id); } };
+    submit: async v => { if (isLiveCustomerArchived()) throw new Error(uiText(archivedHint)); const amount = text(v, 'amount'); if (parseMinorUnits(amount) === null) throw new Error(uiText('预计金额须为最多两位小数的非负数')); const pickedIds = (kind: string) => Object.keys(v).filter(k => k.startsWith(kind + ':') && v[k] === true).map(k => k.slice(kind.length + 1)); const defaultOwnerId = row?.ownerId || (members.some(m => m.id === customer.ownerId) ? customer.ownerId : defaultMemberId(members, session?.user?.id)); const receipt = await runWithLock({ type: 'crm.opportunity.save', payload: { ...(row ? { id: row.id } : {}), input: { customerId: customer.id, title: text(v, 'title'), domain: text(v, 'domain') as CrmOpportunity['domain'], amount, currency: text(v, 'currency'), expectedDate: text(v, 'expectedDate'), ownerId: canChangeOwner ? text(v, 'ownerId') : defaultOwnerId, note: text(v, 'note'), ...(canReadLinkKind('development') ? { devIds: pickedIds('development') } : !row ? { devIds: [] } : {}), ...(canReadLinkKind('quotation') ? { quotationIds: pickedIds('quotation') } : !row ? { quotationIds: [] } : {}), ...(canReadLinkKind('order') ? { orderIds: pickedIds('order') } : !row ? { orderIds: [] } : {}) } } }, snap); if (!lock.isCurrent(snap.scope, snap.epoch)) return; const id = (receipt as { result?: { id?: unknown } } | undefined)?.result?.id; if (typeof id === 'string') setPicked(id); } };
   };
   const reopenSpec = (row: CrmOpportunity, snap: LockSnapshot): ModuleEditorSpec => ({ title: ui`重新打开 ${row.title}`, preserveTitle: true, submitLabel: '重新打开', fields: [field('stage', '重开阶段', 'select', true, (['intent', 'sampling', 'quoting'] as const).map(value => ({ value, label: CRM_STAGE_LABEL[value] }))), field('note', '重开原因', 'textarea')], initialValues: { stage: 'quoting', note: '' },
-    submit: v => { if (isLiveCustomerArchived()) throw new Error(uiText(archivedHint)); return runWithLock({ type: 'crm.opportunity.reopen', payload: { id: row.id, stage: text(v, 'stage') as 'intent' | 'sampling' | 'quoting', note: text(v, 'note') } }, snap); } });
+    submit: v => {
+      if (isLiveCustomerArchived()) throw new Error(uiText(archivedHint));
+      const hold = liveCustomerHold();
+      if (hold) throw new Error(uiText(hold));
+      return runWithLock({ type: 'crm.opportunity.reopen', payload: { id: row.id, stage: text(v, 'stage') as 'intent' | 'sampling' | 'quoting', note: text(v, 'note') } }, snap);
+    } });
   const stageSpec = (row: CrmOpportunity, stage: CrmStage, snap: LockSnapshot): ModuleEditorSpec => ({ title: `${row.title} · ${stage === 'lost' ? uiText('标记流失') : ui`推进到${uiText(CRM_STAGE_LABEL[stage])}`}`, preserveTitle: true, submitLabel: stage === 'lost' ? '确认流失' : '确认推进', description: stage === 'won' ? '已关联实际订单，确认后商机结束。' : stage === 'lost' ? '流失后商机结束，原因会保留在阶段记录中。' : '阶段变更会留下记录。',
     fields: [{ ...field('note', stage === 'lost' ? '流失原因' : '说明', 'textarea', stage === 'lost' || (stage === 'quoting' && !row.quotationIds.length)), ...(stage === 'quoting' && !row.quotationIds.length ? { hint: '未关联报价时须说明报价依据' } : {}) }], initialValues: { note: '' },
-    submit: v => runWithLock({ type: 'crm.opportunity.stage', payload: { id: row.id, stage, note: text(v, 'note') } }, snap) });
+    submit: v => {
+      if (stage !== 'lost') {
+        if (isLiveCustomerArchived()) throw new Error(uiText(archivedHint));
+        if (stage === 'won') {
+          const hold = liveCustomerHold();
+          if (hold) throw new Error(uiText(hold));
+        }
+      }
+      return runWithLock({ type: 'crm.opportunity.stage', payload: { id: row.id, stage, note: text(v, 'note') } }, snap);
+    } });
   const next = (row: CrmOpportunity): CrmStage | null => row.stage === 'intent' ? 'sampling' : row.stage === 'sampling' ? 'quoting' : row.stage === 'quoting' ? 'won' : null;
   const canOpenView = (view: string) => !session?.canAccessView || session.canAccessView(view.split('/')[0] as View);
   const canDev = session ? session.hasPermission('products:write') && canOpenView(View.Development) : true;
@@ -308,7 +343,7 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
     return undefined;
   };
   return <Card>
-    <CardHeader title={uiText("商机")} sub={uiText(rows.length ? `${rows.filter(row => OPEN.includes(row.stage)).length} 个进行中` : undefined)} tools={canCreateOpp ? <Button size="sm" icon={Plus} disabled={workBusy || customerArchived} title={customerArchived ? uiText(archivedHint) : undefined} onClick={() => setDialog(editSpec(undefined, lock.capture()))}>{uiText("新建商机")}</Button> : undefined} />
+    <CardHeader title={uiText("商机")} sub={uiText(rows.length ? `${rows.filter(row => OPEN.includes(row.stage)).length} 个进行中` : undefined)} tools={canCreateOpp ? <Button size="sm" icon={Plus} disabled={workBusy || customerArchived} title={customerArchived ? uiText(archivedHint) : undefined} onClick={() => openOppDialog(editSpec(undefined, lock.capture()), 'create')}>{uiText("新建商机")}</Button> : undefined} />
     {totals.length > 0 && <div style={{ padding: '0 20px 12px' }}><SummaryBar items={totals.map(t => ({ label: ui`进行中 · ${t.currency}`, value: Number.isFinite(t.amount) ? fmt(t.amount, 2) : '—', unit: t.currency, hint: ui`${t.count} 个商机` }))} /></div>}
     {invalidOpen.length > 0 && <div style={{ padding: '0 20px 12px' }}><Banner variant="status" tone="warn" title={ui`${invalidOpen.length} 个进行中商机金额格式无效，未计入合计`} preserveTitle preserveText>{invalidOpen.map(row => row.title).join(interfaceLocale() === 'en-US' ? ', ' : '、')}</Banner></div>}
     <DataTable ariaLabel={uiText("客户商机")} rows={rows} rowKey={row => row.id} selectedKey={selected?.id} onRowClick={row => setPicked(row.id)} density="comfy"
@@ -320,8 +355,8 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
         { key: 'date', header: '预计成交', width: '96px', hideOnMobile: true, render: row => row.expectedDate },
       ]} />
     <Drawer open={!!selected} onClose={() => setPicked(null)} title={selected ? selected.title : uiText('商机')} preserveTitle sub={selected ? `${customer.name} · ${uiText(CRM_STAGE_LABEL[selected.stage])}` : undefined} preserveSub size="lg">
-      {selected && <OpportunityDetail row={selected} state={state} customer={customer} can={canWriteSelectedOpp} canDev={canDev} canQuote={canQuote} busy={workBusy} customerArchived={customerArchived} next={next(selected)}
-        onEdit={() => setDialog(editSpec(selected, lock.capture()))} onStage={stage => setDialog(stageSpec(selected, stage, lock.capture()))} onReopen={() => setDialog(reopenSpec(selected, lock.capture()))}
+      {selected && <OpportunityDetail row={selected} state={state} customer={customer} can={canWriteSelectedOpp} canDev={canDev} canQuote={canQuote} busy={workBusy} customerArchived={customerArchived} customerHold={customerHold} next={next(selected)}
+        onEdit={() => openOppDialog(editSpec(selected, lock.capture()), 'edit')} onStage={stage => openOppDialog(stageSpec(selected, stage, lock.capture()), stage === 'lost' ? 'stage-lost' : stage === 'won' ? 'stage-won' : 'stage-advance')} onReopen={() => openOppDialog(reopenSpec(selected, lock.capture()), 'reopen')}
         onDevelop={() => go('development/new', undefined, { customerId: customer.id, section: selected.domain })}
         onQuote={() => {
           const approved = approvedVersionFor(selected);
@@ -336,30 +371,36 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
         }}
         onOpen={(view, id) => go(view, id, { customerId: customer.id })} />}
     </Drawer>
-    <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
+    <ModuleEditorDialog spec={dialog} onClose={closeOppDialog} />
   </Card>;
 }
 
-function OpportunityDetail({ row, state, customer, can, canDev, canQuote, busy, customerArchived, next, onEdit, onStage, onReopen, onDevelop, onQuote, onOpen }: { row: CrmOpportunity; state: MistState; customer: MistCustomer; can: boolean; canDev: boolean; canQuote: boolean; busy: boolean; customerArchived?: boolean; next: CrmStage | null; onEdit: () => void; onStage: (stage: CrmStage) => void; onReopen: () => void; onDevelop: () => void; onQuote: () => void; onOpen: (view: string, id: string) => void }) {
+function OpportunityDetail({ row, state, customer, can, canDev, canQuote, busy, customerArchived, customerHold, next, onEdit, onStage, onReopen, onDevelop, onQuote, onOpen }: { row: CrmOpportunity; state: MistState; customer: MistCustomer; can: boolean; canDev: boolean; canQuote: boolean; busy: boolean; customerArchived?: boolean; customerHold?: string; next: CrmStage | null; onEdit: () => void; onStage: (stage: CrmStage) => void; onReopen: () => void; onDevelop: () => void; onQuote: () => void; onOpen: (view: string, id: string) => void }) {
   const session = useOptionalMistSession();
   const canOpenView = (view: string) => !session?.canAccessView || session.canAccessView(view.split('/')[0] as View);
   const open = OPEN.includes(row.stage);
   const archivedHint = '客户已停用，请先恢复客户档案';
+  const tradeBlockedReason = customerArchived ? archivedHint : customerHold || '';
   const links: CrmLink[] = [...row.devIds.map(id => ({ kind: 'development' as const, id })), ...row.quotationIds.map(id => ({ kind: 'quotation' as const, id })), ...row.orderIds.map(id => ({ kind: 'order' as const, id }))];
   const wonReason = next === 'won' && !row.orderIds.length ? '请先在编辑中关联实际订单' : '';
+  const advanceBlockedReason = customerArchived
+    ? archivedHint
+    : next === 'won' && customerHold
+      ? customerHold
+      : wonReason;
   return <div className="mist-col" style={{ gap: 16 }}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STAGE_TONE[row.stage]}>{uiText(CRM_STAGE_LABEL[row.stage])}</Pill><Pill>{uiText(row.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill></div>
     {!open && <Banner variant="status" tone={row.stage === 'won' ? 'ok' : 'neutral'} title={uiText(row.stage === 'won' ? '已下单 · 商机结束' : '已流失 · 商机结束')} preserveText>{row.stage === 'lost' ? `${uiText('流失原因')}${interfaceLocale() === 'en-US' ? ': ' : '：'}${row.lossReason}` : uiText('后续请在关联订单中跟进。')}</Banner>}
-    {can && !open && <div className="mist-row"><Button disabled={busy || !!customerArchived} title={customerArchived ? uiText(archivedHint) : undefined} onClick={onReopen}>{uiText('重新打开')}</Button></div>}
+    {can && !open && <div className="mist-row"><Button disabled={busy || !!tradeBlockedReason} title={tradeBlockedReason ? uiText(tradeBlockedReason) : undefined} onClick={onReopen}>{uiText('重新打开')}</Button></div>}
     {can && open && <div className="mist-col" style={{ gap: 6 }}>
       <div className="mist-row mist-module-actions" style={{ flexWrap: 'wrap' }}>
-        {next && <Button variant="primary" icon={ArrowRight} disabled={busy || !!wonReason} title={uiText(wonReason || undefined)} onClick={() => onStage(next)}>{ui`推进到${uiText(CRM_STAGE_LABEL[next])}`}</Button>}
-        <Button icon={Pencil} disabled={busy} onClick={onEdit}>{uiText("编辑 / 关联")}</Button>
+        {next && <Button variant="primary" icon={ArrowRight} disabled={busy || !!advanceBlockedReason} title={uiText(advanceBlockedReason || undefined)} onClick={() => onStage(next)}>{ui`推进到${uiText(CRM_STAGE_LABEL[next])}`}</Button>}
+        <Button icon={Pencil} disabled={busy || !!customerArchived} title={customerArchived ? uiText(archivedHint) : undefined} onClick={onEdit}>{uiText("编辑 / 关联")}</Button>
         {canDev && <Button icon={FilePlus2} disabled={busy || !!customerArchived} title={customerArchived ? uiText(archivedHint) : undefined} onClick={onDevelop}>{uiText("发起开发")}</Button>}
-        {canQuote && <Button icon={Receipt} disabled={busy || !!customerArchived} title={customerArchived ? uiText(archivedHint) : undefined} onClick={onQuote}>{uiText("发起报价")}</Button>}
+        {canQuote && <Button icon={Receipt} disabled={busy || !!tradeBlockedReason} title={tradeBlockedReason ? uiText(tradeBlockedReason) : undefined} onClick={onQuote}>{uiText("发起报价")}</Button>}
         <Button icon={XCircle} disabled={busy} onClick={() => onStage('lost')}>{uiText("标记流失")}</Button>
       </div>
-      {wonReason && <span className="mist-note">{uiText("推进到已下单：")}{uiText(wonReason)}</span>}
+      {wonReason && !customerArchived && !(next === 'won' && customerHold) && <span className="mist-note">{uiText("推进到已下单：")}{uiText(wonReason)}</span>}
     </div>}
     <Facts items={[{ label: '预计金额', value: (() => { const minor = parseMinorUnits(row.amount); const formatted = minor !== null ? formatMinorUnits(minor) : null; return formatted !== null ? `${formatted} ${row.currency}` : '—'; })() }, { label: '预计成交日', value: row.expectedDate }, { label: '负责人', value: row.owner }, { label: '最后更新', value: when(row.updatedAt) }]} />
     {row.note && <p className="mist-sub" style={{ whiteSpace: 'pre-wrap' }}>{row.note}</p>}

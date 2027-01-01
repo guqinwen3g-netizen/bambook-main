@@ -7,6 +7,7 @@ import { createPermissionService, hasScope } from '../auth/permissionService';
 import type { PermissionScope } from '../_shared/rolePermissionMatrix';
 import { buildScopeWhereFromResolver } from '../auth/dataScopeWhere';
 import { businessError } from '../shared/errorCodes';
+import { preserveAgentIdentity } from '../mist/agentDelegation';
 import { freshOrderLineScope } from './orderLineWriteAccess';
 
 /** Only the authenticated HTTP/Tool caller supplies this context, never body data. */
@@ -39,6 +40,9 @@ export async function loadOrderQueryReadAccess(prisma: PrismaClient, context: Or
     if (context.developmentRead === true) return {actor:null,orderWhere:{},financeWhere:{},can:()=>true,fingerprint:'explicit-development-read'};
     throw businessError('UNAUTHORIZED', '订单查询需要有效的用户会话或已绑定员工的 API Key。');
   }
+  if (context.actor.platformOnly === true) {
+    throw businessError('FORBIDDEN', '请先选择公司再查询订单。');
+  }
   let current: TokenPayload;
   try {
     const user = await loadUserWithRoles(prisma, context.actor.userId);
@@ -63,6 +67,7 @@ export async function loadOrderQueryReadAccess(prisma: PrismaClient, context: Or
     current = matchingPlatformCompany
       ? await buildLoadedAuthTokenPayload(prisma, user, resolvedCompanyId, matchingPlatformCompany)
       : await buildLoadedAuthTokenPayload(prisma, user, resolvedCompanyId);
+    current = preserveAgentIdentity(current, context.actor);
     if (context.actor.permissionCeiling !== undefined) current.permissionCeiling = [...context.actor.permissionCeiling];
   } catch (error: any) {
     if (error?.code === 'ACCOUNT_DISABLED' || error?.code === 'FORBIDDEN' || error instanceof CompanyAccessError) throw error;

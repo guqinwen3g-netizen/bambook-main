@@ -10,6 +10,7 @@ import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { composeIntentScope, setComposeIntent } from '../../runtime/composeIntent';
 import { safeBusinessDate } from '../../runtime/businessClock';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { DetailBlock } from './pageKit';
 
 export type LinkedEmailsBlockProps = {
@@ -39,13 +40,21 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
   const allRows = allLinkedEmailsOf(state, link);
   const rows = allRows.slice(0, 20);
   const truncated = allRows.length > rows.length;
+  const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const maskText = (value: string) => (hiddenNames.length ? replaceHiddenCounterpartyNames(value, hiddenNames) : value);
   const canOpenEmails = !session.canAccessView || session.canAccessView(View.Emails);
   const canCompose = canOpenEmails && session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed);
+  const linkAllowed = (item: EmailLink) =>
+    (item.kind !== 'customer' || canReadCustomers) && (item.kind !== 'supplier' || canReadSuppliers);
   const composeLinks = [link, ...extraLinks]
+    .filter(linkAllowed)
     .filter((item, index, list) => list.findIndex(x => x.kind === item.kind && x.id === item.id) === index)
-    .filter(item => !!emailLinkTarget(state, item));
+    .filter(item => !!emailLinkTarget(state, item, { canReadCustomers, canReadSuppliers }));
   const openCompose = () => {
-    setComposeIntent({ to: defaultTo, subject: defaultSubject, links: composeLinks }, composeIntentScope(session, workspace?.id));
+    const safeTo = (link.kind === 'customer' && !canReadCustomers) || (link.kind === 'supplier' && !canReadSuppliers) ? '' : defaultTo;
+    setComposeIntent({ to: safeTo, subject: maskText(defaultSubject), links: composeLinks }, composeIntentScope(session, workspace?.id));
     go('emails');
   };
   const sep = interfaceLocale() === 'en-US' ? ', ' : '、';
@@ -53,13 +62,15 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
   const body = rows.length ? (
     <div className="mist-col" style={{ gap: 6 }} data-linked-emails={`${link.kind}:${link.id}`}>
       {rows.map(m => {
-        const party = m.folder === 'sent' ? ((m.to || []).map(t => t.name || t.address).join(sep) || '—') : (m.from?.name || m.from?.address || '—');
+        const rawParty = m.folder === 'sent' ? ((m.to || []).map(t => t.name || t.address).join(sep) || '—') : (m.from?.name || m.from?.address || '—');
+        const party = maskText(rawParty);
+        const subjectText = m.subject ? maskText(m.subject) : uiText('（无主题）');
         const dateText = safeBusinessDate(m.at);
         return (
           <div key={m.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
             {m.folder === 'sent' && <Pill tone="neutral">{uiText('已发')}</Pill>}
             {!m.read && m.folder !== 'sent' && <Pill tone="accent">{uiText('未读')}</Pill>}
-            {canOpenEmails ? <TextLink preserveLabel onClick={() => go('emails', m.id)}>{m.subject || uiText('（无主题）')}</TextLink> : <span>{m.subject || uiText('（无主题）')}</span>}
+            {canOpenEmails ? <TextLink preserveLabel onClick={() => go('emails', m.id)}>{subjectText}</TextLink> : <span>{subjectText}</span>}
             <span className="mist-spacer" />
             <small className="mist-muted">{dateText ? `${party} · ${dateText}` : party}</small>
           </div>

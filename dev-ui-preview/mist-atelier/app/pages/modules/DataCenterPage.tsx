@@ -380,7 +380,7 @@ export function DataCenterPage() {
                         </span>
                       : <span style={{ display: 'inline-flex' }} data-ai-guide={`data-center.import.${step.kind}`} data-ai-guide-label={uiText(step.buttonLabel)} data-ai-guide-kind="button" data-disabled={importBusy || undefined}><BaseDataImportButton kind={step.kind} label={uiText(step.buttonLabel)} disabled={importBusy} /></span>
                     : <span className="mist-note">{uiText("无写入权限")}</span>}
-                  {w.session.canAccessView?.(step.view) && <Button variant="quiet" size="sm" onClick={() => w.go(step.view, undefined, step.target)}>{uiText("查看")}<ArrowRight size={14} /></Button>}
+                  {!step.hidden && w.session.canAccessView?.(step.view) && <Button variant="quiet" size="sm" onClick={() => w.go(step.view, undefined, step.target)}>{uiText("查看")}<ArrowRight size={14} /></Button>}
                 </div>,
               },
             ]}

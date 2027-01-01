@@ -81,6 +81,19 @@ function parseDisplayName(raw: unknown): { ok: true; value: string } | { ok: fal
   return { ok: true, value };
 }
 
+function assertDirectHumanFullSession(
+  payload: { actorKind?: unknown; permissionCeiling?: unknown } | null | undefined,
+  res: Response,
+): boolean {
+  const isAgent = payload?.actorKind === 'agent';
+  const restrictedCeiling = Array.isArray(payload?.permissionCeiling) && !payload.permissionCeiling.includes('*');
+  if (isAgent || restrictedCeiling) {
+    res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '该账号安全操作仅限完整权限的本人直接会话执行。' });
+    return false;
+  }
+  return true;
+}
+
 export function createAuthRouter(options: AuthRouterOptions) {
   const router = Router();
   const auth = createAuthService();
@@ -446,6 +459,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
         if (!callerPayload || typeof callerPayload.userId !== 'string' || !callerPayload.userId || (callerPayload as any).kind === 'customer') {
           return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
         }
+        if (!assertDirectHumanFullSession(callerPayload as any, res)) return;
         if (typeof options.prisma.userAccount?.findUnique === 'function') {
           const caller = await options.prisma.userAccount.findUnique({
             where: { id: callerPayload.userId },
@@ -723,6 +737,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
+    if ((prior as any)?.actorKind === 'agent') {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '仅本人登录会话可查看公司列表。' });
+    }
     let rows:Awaited<ReturnType<typeof loadCompanyMemberships>>;
     const hostEntry = publicEntryForHost(String(req.headers.host ?? ''));
     try{
@@ -750,6 +767,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!prior || typeof prior.userId !== 'string' || !prior.userId.trim() || (prior as any).kind === 'customer') {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
+    }
+    if ((prior as any)?.actorKind === 'agent') {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: 'Agent 会话不能切换公司。' });
     }
     const companyId = typeof req.body?.companyId === 'string' ? req.body.companyId.trim() : '';
     if (!companyId) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择公司。' });
@@ -829,6 +849,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
+    if (!assertDirectHumanFullSession(payload as any, res)) return;
     const userId = payload.userId;
     try {
       const applyLogoutAll = async (tx: any) => {
@@ -840,7 +861,15 @@ export function createAuthRouter(options: AuthRouterOptions) {
           return { ok: false as const, status: 401, error: 'UNAUTHORIZED', copy: '账号已被停用或不可用，请联系管理员。' };
         }
         if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
-          return { ok: false as const, status: 401, error: 'SESSION_REVOKED', copy: '登录已失效，请重新登录。' };
+          return { ok: false as const, status: 401, error: 'SESSION_REVOKED', copy: '登录已失效，请重新登录。', clearCookie: true };
+        }
+        try {
+          const revStore = typeof tx?.authSessionRevocation?.findUnique === 'function' ? tx : options.prisma;
+          if (await isCurrentSessionRevoked(revStore, payload, token)) {
+            return { ok: false as const, status: 401, error: 'SESSION_REVOKED', copy: '当前设备已退出，请重新登录。', clearCookie: true };
+          }
+        } catch {
+          return { ok: false as const, status: 503, error: 'SESSION_STATUS_UNAVAILABLE', copy: '暂时无法核验登录状态，请稍后重试。', clearCookie: false };
         }
         const metadata = (user.metadata && typeof user.metadata === 'object' && !Array.isArray(user.metadata)) ? user.metadata as Record<string, unknown> : {};
         const at = new Date().toISOString();
@@ -851,7 +880,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
         ? await options.prisma.$transaction(applyLogoutAll)
         : await applyLogoutAll(options.prisma);
       if (!txResult.ok) {
-        clearSessionCookie(res);
+        if ((txResult as { clearCookie?: boolean }).clearCookie !== false) clearSessionCookie(res);
         return res.status(txResult.status).json({ ok: false, error: txResult.error, message: txResult.copy });
       }
       const { at } = txResult;
@@ -901,6 +930,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
+    }
+    if ((payload as any)?.actorKind === 'agent') {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: 'Agent 会话不能修改个人资料。' });
     }
 
     try {
@@ -1003,6 +1035,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
+    if ((prior as any)?.actorKind === 'agent') {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: 'Agent 会话不能通过此接口续期为本人会话。' });
+    }
     try {
       const user = await loadUserWithRoles(options.prisma, prior.userId);
       if (!user || user.status !== 'active' || user.deletedAt != null) {
@@ -1066,6 +1101,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
+    if (!assertDirectHumanFullSession(payload as any, res)) return;
     const { currentPassword, newPassword } = req.body || {};
     if (typeof currentPassword !== 'string' || !currentPassword || typeof newPassword !== 'string' || !newPassword) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写当前密码和新密码。' });
@@ -1121,6 +1157,14 @@ export function createAuthRouter(options: AuthRouterOptions) {
         }
         if (isTokenRevoked(latest.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
           return { ok: false as const, status: 401, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。', clearCookie: true };
+        }
+        try {
+          const revStore = typeof tx?.authSessionRevocation?.findUnique === 'function' ? tx : options.prisma;
+          if (await isCurrentSessionRevoked(revStore, payload, token)) {
+            return { ok: false as const, status: 401, error: 'SESSION_REVOKED', message: '当前设备已退出，请重新登录。', clearCookie: true };
+          }
+        } catch {
+          return { ok: false as const, status: 503, error: 'SESSION_STATUS_UNAVAILABLE', message: '暂时无法核验登录状态，请稍后重试。', clearCookie: false };
         }
         const latestMeta = (latest.metadata && typeof latest.metadata === 'object' && !Array.isArray(latest.metadata)) ? latest.metadata as Record<string, unknown> : {};
         if (latest.passwordHash !== priorPasswordHash || latestMeta.credentialVersion !== priorCredentialVersion) {
@@ -1194,6 +1238,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
+    if (!assertDirectHumanFullSession(payload as any, res)) return;
     const { currentPassword, newEmail, code } = req.body || {};
     if (typeof currentPassword !== 'string' || !currentPassword || typeof newEmail !== 'string' || !newEmail.trim() || typeof code !== 'string' || !code.trim()) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写当前密码、新邮箱和验证码。' });
@@ -1265,6 +1310,14 @@ export function createAuthRouter(options: AuthRouterOptions) {
         }
         if (isTokenRevoked(latest.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
           return { ok: false as const, status: 401, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。', clearCookie: true };
+        }
+        try {
+          const revStore = typeof tx?.authSessionRevocation?.findUnique === 'function' ? tx : options.prisma;
+          if (await isCurrentSessionRevoked(revStore, payload, token)) {
+            return { ok: false as const, status: 401, error: 'SESSION_REVOKED', message: '当前设备已退出，请重新登录。', clearCookie: true };
+          }
+        } catch {
+          return { ok: false as const, status: 503, error: 'SESSION_STATUS_UNAVAILABLE', message: '暂时无法核验登录状态，请稍后重试。', clearCookie: false };
         }
         const latestMeta = (latest.metadata && typeof latest.metadata === 'object' && !Array.isArray(latest.metadata)) ? latest.metadata as Record<string, unknown> : {};
         if (latestMeta.forceChangePassword === true) {

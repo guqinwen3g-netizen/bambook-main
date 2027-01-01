@@ -560,14 +560,18 @@ export function AssistantPage() {
   const taskText = appendExtraSourceContext(formatTaskQuestion(question, intentSources), extraContextSources);
   const showTaskHistory = canChat && (cowork.available || cowork.tasks.length > 0);
   const currentRole = resolveManualRole(w.session.user);
+  const hiddenSections = React.useMemo(
+    () => new Set((w.workspace?.access?.hidden ?? []).map(s => s.key)),
+    [w.workspace?.access?.hidden],
+  );
   const canOpenRecordTarget = React.useCallback(
     (view: string, id?: string, section?: string) =>
       Boolean(view) && (!w.session?.canAccessView || canOpenMistView(
         { view, id, section },
-        { canAccessView: w.session.canAccessView, platformOperator: w.session.user?.platformRole === 'platform_admin', hasPermission: w.session.hasPermission },
+        { canAccessView: w.session.canAccessView, platformOperator: w.session.user?.platformRole === 'platform_admin', hasPermission: w.session.hasPermission, hiddenSections },
         false,
       )),
-    [w.session?.canAccessView, w.session?.hasPermission, w.session?.user?.platformRole],
+    [w.session?.canAccessView, w.session?.hasPermission, w.session?.user?.platformRole, hiddenSections],
   );
   const index = React.useMemo(() => recordIndex(w.state, ref => canOpenRecordTarget(ref.view, ref.id, ref.section)), [w.state, canOpenRecordTarget]), automationRules = useAutomationRules(w.workspace?.id, showTaskHistory, rulesOpen), meta = useConversationMeta(w.workspace?.id, showTaskHistory), conversations = React.useMemo(() => conversationsOf(cowork.tasks, meta.items), [cowork.tasks, meta.items]), current = conversations.find(c => c.id === conversationId) ?? (openedOrigin?.scope === scope && openedOrigin.conversationId === conversationId ? conversationsOf(cowork.tasks.filter(task => task.conversationId === conversationId))[0] : undefined), visibleTasks = showTaskHistory ? (current?.tasks ?? []) : [], proposals = (w.state?.agentProposals ?? []).filter(p => p.state === 'pending'), voice = useSharedPersonalAgentVoice(scope + ':' + canChat, w.workspace?.id, cowork.track, conversationId), inCall = voiceInCall(voice);
   voiceRef.current = voice;
@@ -679,6 +683,11 @@ export function AssistantPage() {
     }
   }
   const previewTask = taskPreview?.scope === attachmentScope ? visibleTasks.find(task => task.id === taskPreview.taskId) : undefined;
+  const previewTaskId = previewTask?.id ?? '';
+  const loadPreviewAttachment = React.useCallback(
+    (file: { id: string }, options?: { signal?: AbortSignal }) => w.readTaskAttachment(previewTaskId, file as TaskAttachment, options),
+    [w.readTaskAttachment, previewTaskId],
+  );
   const previewFiles = previewTask?.attachments ?? [];
   const previewIndex = previewFiles.findIndex(file => file.id === taskPreview?.fileId);
   const previewFile = previewFiles[previewIndex];
@@ -1554,7 +1563,7 @@ export function AssistantPage() {
                     const streamingEmpty = busy && msgIndex === messages.length - 1 && !m.content;
                     const isActiveStream = busy && msgIndex === messages.length - 1;
                     const hasContent = m.content.trim().length > 0;
-                    const canOpenAssistantView = (view: string, id?: string, section?: string) => !w.session?.canAccessView || canOpenMistView({ view, id, section }, { canAccessView: w.session.canAccessView, platformOperator: w.session.user?.platformRole === 'platform_admin', hasPermission: w.session.hasPermission }, false);
+                    const canOpenAssistantView = (view: string, id?: string, section?: string) => !w.session?.canAccessView || canOpenMistView({ view, id, section }, { canAccessView: w.session.canAccessView, platformOperator: w.session.user?.platformRole === 'platform_admin', hasPermission: w.session.hasPermission, hiddenSections }, false);
                     return <div key={msgKey} className="mist-xz-turn"><XiaozhuTurnShell>{streamingEmpty ? <span className="mist-xz-shimmer" aria-label={uiText("小竹正在回复")}>{uiText('正在思考')}</span> : <XiaozhuResultMarkdown text={m.content} active={isActiveStream} animate={streamedMsgKeysRef.current.has(msgKey)} index={index} onOpen={(view, id, target) => { if (canOpenAssistantView(view, id, target?.section)) w.go(view, id, target); }} />}{m.truncated && <p className="mist-xz-note">{uiText("回复较长，已截断。可缩小问题范围继续询问。")}</p>}{interrupted && <p className="mist-xz-note" role="status">{interrupted.reason === 'stopped' ? uiText('已停止生成') : `${uiText('连接中断')}：${uiText(interrupted.detail || '回复未完成')}`}</p>}
                     <div className="mist-xz-acts">{m.sources?.filter(source => canOpenAssistantView(source.view, source.entityId)).map(source => <Button key={source.id} size="sm" variant="quiet" iconRight={ArrowRight} onClick={() => w.go(source.view, source.entityId)}><span>{source.label}</span></Button>)}{interrupted && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void send({ content: interrupted.question, sourceIds: interrupted.sourceIds })}>{uiText('重试此问题')}</Button>}{canChat && hasContent && <Button size="sm" variant="quiet" icon={FileText} onClick={() => draft(m.content)}>{uiText("保存草稿")}</Button>}</div></XiaozhuTurnShell></div>;
                   })}
@@ -1612,15 +1621,15 @@ export function AssistantPage() {
       })}</div> : <EmptyState title={uiText(cowork.loading ? '正在读取对话' : cowork.hasMore ? '已加载的对话中没有匹配附件' : query.trim() ? '没有匹配的附件' : '此对话暂无附件')} compact />}
         {cowork.hasMore && <XiaozhuMoreHistory loading={cowork.loadingMore} error={cowork.moreError} onLoad={() => void cowork.loadMore()} />}
       </>
-        : w.loading ? <EmptyState title={uiText("正在读取业务记录")} compact /> : data.length ? <div className="mist-chat-picks">{data.map(r => { const on = ids.includes(r.id); const canOpenSource = !w.session?.canAccessView || canOpenMistView({ view: r.view, id: r.entityId }, { canAccessView: w.session.canAccessView, platformOperator: w.session.user?.platformRole === 'platform_admin', hasPermission: w.session.hasPermission }, false); return <div key={r.id} className="mist-chat-pick" data-on={on || undefined}><div className="mist-chat-pick-t"><b>{r.label}</b><span>{r.detail}</span></div>{canOpenSource && <Button size="sm" variant="quiet" onClick={() => w.go(r.view, r.entityId)}>{uiText("打开来源")}</Button>}<Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={`${uiText(on ? '移除来源' : '加入问题')} ${r.label}`} disabled={viewBusy || (!on && selected.length >= 12)} onClick={() => toggle(r)}>{uiText(on ? '移除来源' : '加入问题')}</Button></div>; })}</div> : <EmptyState title={uiText(canReadSource ? '没有匹配的记录' : '无权查看此类记录')} description={uiText(canReadSource ? '调整检索对象或关键词后再试。' : '请切换检索对象，或联系管理员开通查看权限。')} compact />}
+        : w.loading ? <EmptyState title={uiText("正在读取业务记录")} compact /> : data.length ? <div className="mist-chat-picks">{data.map(r => { const on = ids.includes(r.id); const canOpenSource = !w.session?.canAccessView || canOpenMistView({ view: r.view, id: r.entityId }, { canAccessView: w.session.canAccessView, platformOperator: w.session.user?.platformRole === 'platform_admin', hasPermission: w.session.hasPermission, hiddenSections }, false); return <div key={r.id} className="mist-chat-pick" data-on={on || undefined}><div className="mist-chat-pick-t"><b>{r.label}</b><span>{r.detail}</span></div>{canOpenSource && <Button size="sm" variant="quiet" onClick={() => w.go(r.view, r.entityId)}>{uiText("打开来源")}</Button>}<Button size="sm" variant={on ? 'secondary' : 'ai'} aria-pressed={on} aria-label={`${uiText(on ? '移除来源' : '加入问题')} ${r.label}`} disabled={viewBusy || (!on && selected.length >= 12)} onClick={() => toggle(r)}>{uiText(on ? '移除来源' : '加入问题')}</Button></div>; })}</div> : <EmptyState title={uiText(canReadSource ? '没有匹配的记录' : '无权查看此类记录')} description={uiText(canReadSource ? '调整检索对象或关键词后再试。' : '请切换检索对象，或联系管理员开通查看权限。')} compact />}
     </Drawer>
     <Drawer open={drafts} onClose={() => setDrafts(false)} title={uiText("已保存草稿")} sub={uiText("审阅后保存的回复，尚未执行任何业务操作。")} footer={canChat ? <Button icon={FileText} onClick={() => { setDrafts(false); draft(''); }}>{uiText("新建草稿")}</Button> : undefined}>
       {saved.length ? <div className="mist-chat-picks">{saved.map(d => <div key={d.id} className="mist-chat-draft"><b>{d.title}</b><p className="mist-chat-text">{d.content}</p><div className="mist-row" style={{ flexWrap: 'wrap' }}>{d.orderId && <PlatformSourceOrder id={d.orderId} />}<span className="mist-note">{d.createdAt.slice(0, 10)}{uiText(" · 尚未执行")}</span></div></div>)}</div> : <EmptyState title={uiText("尚无草稿")} description={uiText("在小竹的回复下点“保存草稿”即可留存。")} compact />}
     </Drawer>
-    {previewTask && previewFile && <FilePreview key={previewTask.id} files={previewFiles} index={previewIndex} initialPdfPage={taskPreview?.pdfPage}
+    {previewTask && previewFile && <FilePreview key={previewTask.id} cacheScope={`${attachmentScope}|${previewTask.id}`} files={previewFiles} index={previewIndex} initialPdfPage={taskPreview?.pdfPage}
       onIndex={index => setTaskPreview({ scope: attachmentScope, taskId: previewTask.id, fileId: previewFiles[index].id })}
       onClose={() => setTaskPreview(undefined)}
-      load={(file, options) => w.readTaskAttachment(previewTask.id, file as TaskAttachment, options)}
+      load={loadPreviewAttachment}
       onDownload={file => w.downloadTaskAttachment(previewTask.id, file as TaskAttachment)} />}
     <ModuleEditorDialog spec={editor} onClose={() => { draftDialogRevisionRef.current = undefined; setEditor(null); }} />
   </MistPage>;

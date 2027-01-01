@@ -79,7 +79,9 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const today = supplierBusinessDay(businessNow());
   const allSuppliers = w.state?.market?.suppliers ?? [];
   const supplierBlockReason = (row: MarketSupplier) =>
-    productionSupplierUnavailableReason(row, today) || (w.state ? relationHoldReason(w.state, { supplierId: row.id }) : '');
+    productionSupplierUnavailableReason(row, today)
+    || (w.state ? relationHoldReason(w.state, { supplierId: row.id }) : '')
+    || ((w.state?.market?.relations || []).some(r => r.supplierId === row.id && r.status === 'archived') ? '供应商关系档案已归档，请先恢复后再关联' : '');
   const suppliers = allSuppliers.filter(row => !supplierBlockReason(row));
   const devWritable = isDevWritableInScope(dev, w.state, w.workspace?.access, session?.user?.id || '');
   const tasks = dev.trimTasks ?? [], canWrite = session?.hasPermission('products:write') && devWritable && !trimTaskChangeBlocker(dev);
@@ -248,16 +250,16 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
           ] : []),
         ]}/>
         <div className="mist-col">{originals(task.fileIds)}{task.confirmed && originals(task.confirmed.fileIds)}</div>
-        {task.notices.map((notice, index) => <div key={notice.fileId} className="mist-row" style={{ flexWrap: 'wrap' }}>
+        {task.notices.map((notice, index) => <div key={notice.fileId || `${notice.noticeNo}:${index}`} className="mist-row" style={{ flexWrap: 'wrap' }}>
           <span>{notice.noticeNo}</span>
           {index === task.notices.length - 1 && current && <Pill tone="ok">{uiText('当前')}</Pill>}
-          <Button size="sm" variant="quiet" disabled={!getFile(notice.fileId)} onClick={() => download(notice)}>{uiText('通知单')}</Button>
-          <Button size="sm" variant="quiet" loading={packaging === notice.fileId} disabled={!!packaging || !!generating || !notice.snapshot.attachments.length}
+          <Button size="sm" variant="quiet" disabled={!canReadSuppliers || !notice.fileId || !getFile(notice.fileId)} onClick={() => download(notice)}>{uiText('通知单')}</Button>
+          <Button size="sm" variant="quiet" loading={Boolean(packaging) && packaging === notice.fileId} disabled={!canReadSuppliers || !notice.fileId || !!packaging || !!generating || !notice.snapshot.attachments.length}
             onClick={() => void bundle(notice)}>{uiText('附件包 (zip)')}</Button>
         </div>)}
         <div className="mist-row" style={{ flexWrap: 'wrap' }}>
           {canEditRequest && !task.confirmed && <Button size="sm" disabled={actionLocked} onClick={() => request(task)}>{uiText('修改要求')}</Button>}
-          {canWrite && !task.confirmed && !current && <Button size="sm" loading={generating === task.id} disabled={actionLocked} data-ai-sensitive="true" onClick={() => void generate(task)}>{uiText('生成辅料通知单')}</Button>}
+          {canEditRequest && !task.confirmed && !current && <Button size="sm" loading={generating === task.id} disabled={actionLocked} data-ai-sensitive="true" onClick={() => void generate(task)}>{uiText('生成辅料通知单')}</Button>}
           {canWrite && !task.confirmed && current && <Button size="sm" disabled={actionLocked} data-ai-sensitive="false" onClick={() => openConfirmation(task)}>{uiText('确认辅料')}</Button>}
           {canEditRequest && task.confirmed && !task.catalogProductId && <Button size="sm" disabled={actionLocked} onClick={() => catalog(task)}>{uiText('转为辅料档案')}</Button>}
           {product && (canOpenProducts ? <TextLink onClick={() => go('products', product.id, { detail: 'full' })}>{product.sku} · {product.name}</TextLink> : <span className="mist-note">{product.sku} · {product.name}</span>)}

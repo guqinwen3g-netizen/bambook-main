@@ -9791,6 +9791,7 @@ export class MistRepository {
     for (const row of rows.filter((item:MistWorkspaceRow)=>!archived(item)&&sameTenant(item,actor)) as MistWorkspaceRow[]) {
       const rowScope = companyRow(row) ? await companyDataScope(db, row, actor) : null;
       if (rowScope) ROW_SCOPE.set(row, rowScope);
+      const rowVisible = rowScope ? scopedVisibility(row.state, { ...rowScope, actorId: actor.userId }) : null;
       await this.prepareFileAccess(row);
       const denied = restrictedSensitiveFiles(row.state,actor,fileOwner(row),this.filePrivacy(row),true);
       const signatureFacts = await this.signatureReceiptFacts(db,row);
@@ -9810,6 +9811,10 @@ export class MistRepository {
           : {};
         if (task.status !== 'pending') {
           if (!isOwnerRead && !((inFrozen || isPriorPaymentSigner) && hasPerm)) continue;
+          if (!isOwnerRead && rowScope && !this.reviewTaskInScope(row.state, task, rowScope, actor.userId, rowVisible ?? undefined)) {
+            const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task, rosterIds, authorities);
+            if (!effective.reviewerIds.includes(actor.userId)) continue;
+          }
           const rawEsc = row.state.reviewEscalations?.[task.id];
           const escalation = rawEsc && Boolean(rawEsc.escalatedBy)
             && (!rawEsc.submittedAt || rawEsc.submittedAt === task.submittedAt)
@@ -9833,6 +9838,7 @@ export class MistRepository {
         const isFallbackReviewer = effective.fallbackActive && effective.reviewerIds.includes(actor.userId);
         if (!isOwnerRead && !inFrozen && !isFallbackReviewer && !isPriorPaymentSigner) continue;
         const canDecide = hasPerm && effective.reviewerIds.includes(actor.userId);
+        if (!isOwnerRead && !canDecide && rowScope && !this.reviewTaskInScope(row.state, task, rowScope, actor.userId, rowVisible ?? undefined)) continue;
         const effectiveTask = { ...task, reviewerIds: effective.reviewerIds };
         const rawEsc = row.state.reviewEscalations?.[task.id];
         const escalation = rawEsc && isActiveReviewEscalation(effectiveTask, rawEsc, { strictPrimary: true })
@@ -9856,13 +9862,39 @@ export class MistRepository {
     }
     return result;
   });}
+  private reviewTaskInScope(
+    state: MistState,
+    task: MistReviewTask,
+    scope: MistDataScope,
+    actorId: string,
+    precomputedVisible?: ReturnType<typeof scopedVisibility>,
+  ): boolean {
+    const visible = precomputedVisible ?? scopedVisibility(state, { ...scope, actorId });
+    switch (task.kind) {
+      case 'order': return Boolean(visible.get('orders')?.has(task.target?.id || task.entityId));
+      case 'procurement': return Boolean(visible.get('fulfillment.purchases')?.has(task.entityId));
+      case 'procurementAmendment': return Boolean(task.target?.id && visible.get('fulfillment.purchases')?.has(task.target.id));
+      case 'quotation': return Boolean(visible.get('market.quotations')?.has(task.entityId));
+      case 'claim': return Boolean(task.target?.id && visible.get('platform.claims')?.has(task.target.id));
+      case 'payment': return Boolean(visible.get('payables.requests')?.has(task.entityId));
+      case 'risk': return Boolean(task.target?.id && visible.get('platform.risks')?.has(task.target.id));
+      case 'productionIntake': return Boolean(task.target?.id && visible.get('productions')?.has(task.target.id));
+      case 'qcConcession': return Boolean(task.target?.id && visible.get('fulfillment.qcTasks')?.has(task.target.id));
+      case 'stockCount': return Boolean(visible.get('fulfillment.stockCounts')?.has(task.entityId));
+      default: return false;
+    }
+  }
   async reviewFile(prior:TokenPayload,workspaceId:string,reviewId:string,fileId:string){
+    if(isAgentActor(prior))fail('FORBIDDEN','审批附件仅允许本人直接会话查看',403);
     const authorizeReviewFile=()=>this.transact(async db=>{
       const actor=await this.authorize(db,prior),row=await db.mistWorkspace.findFirst({where:{id:workspaceId}});
+      if(isAgentActor(actor))fail('FORBIDDEN','审批附件仅允许本人直接会话查看',403);
       if(row&&!sameTenant(row,actor))fail('NOT_FOUND','审批不存在',404);
       if(!row||archived(row))fail('NOT_FOUND','审批不存在',404);
       const task=this.reviews(row.state).find(t=>t.id===reviewId);
       if(!task)fail('NOT_FOUND','该审批不属于当前账号',404);
+      const rowScope = companyRow(row) ? await companyDataScope(db, row, actor) : null;
+      if (rowScope) ROW_SCOPE.set(row, rowScope);
       const isOwnerRead = !companyRow(row) && row.ownerId === actor.userId;
       const hasPerm = hasScope(actor, task!.requiredPermission as any);
       let allowed = isOwnerRead;
@@ -9870,7 +9902,7 @@ export class MistRepository {
         const isPriorPaymentSigner = this.paymentPriorApprover(row.state, task!, actor.userId);
         if (task!.status === 'pending') {
           if (isPriorPaymentSigner) {
-            allowed = true;
+            allowed = !rowScope || this.reviewTaskInScope(row.state, task!, rowScope, actor.userId);
           } else {
             // 在途待审单附件严禁失权/调离的原冻结审批人继续下载，仅放行实时有效审批人。
             const rosterIds = companyRow(row) ? (await companyRoster(db, row.companyId!)).map(e => e.userId) : candidateIds(row);
@@ -9878,7 +9910,15 @@ export class MistRepository {
             allowed = effective.reviewerIds.includes(actor.userId);
           }
         } else {
-          allowed = task!.reviewerIds.includes(actor.userId) || isPriorPaymentSigner;
+          if (task!.reviewerIds.includes(actor.userId) || isPriorPaymentSigner) {
+            if (!rowScope || this.reviewTaskInScope(row.state, task!, rowScope, actor.userId)) {
+              allowed = true;
+            } else {
+              const rosterIds = companyRow(row) ? (await companyRoster(db, row.companyId!)).map(e => e.userId) : candidateIds(row);
+              const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task!, rosterIds);
+              allowed = effective.reviewerIds.includes(actor.userId);
+            }
+          }
         }
       }
       if (!allowed) fail('NOT_FOUND', '该审批不属于当前账号', 404);
@@ -10053,12 +10093,21 @@ export class MistRepository {
       const tenantCompanyId = actor.companyId ?? null;
       // 生产多租户路径：批量预加载成员、角色权限树与个人覆写，消除 Serializable 事务内 O(N) 串行 SQL。
       if (!localMode(actor) && ids.length > 0 && tenantCompanyId && typeof db.userAccount?.findMany === 'function') {
+        const BATCH_CHUNK = 200;
+        const OVERRIDE_CAP = 2000;
         let activeIds = ids;
         if (typeof db.companyMember?.findMany === 'function') {
-          const memberships: Array<{ userId: string; company?: { status?: string } | null }> = await db.companyMember.findMany({
-            where: { companyId: tenantCompanyId, userId: { in: ids }, status: 'active' },
-            include: { company: { select: { status: true } } },
-          });
+          const memberships: Array<{ userId: string; company?: { status?: string } | null }> = [];
+          for (let i = 0; i < ids.length; i += BATCH_CHUNK) {
+            const chunk = ids.slice(i, i + BATCH_CHUNK);
+            const chunkRows: Array<{ userId: string; company?: { status?: string } | null }> = await db.companyMember.findMany({
+              where: { companyId: tenantCompanyId, userId: { in: chunk }, status: 'active' },
+              include: { company: { select: { status: true } } },
+              orderBy: { id: 'asc' },
+              take: chunk.length,
+            });
+            memberships.push(...chunkRows);
+          }
           const activeSet = new Set(
             memberships
               .filter(m => !m.company || m.company.status === 'active')
@@ -10067,51 +10116,70 @@ export class MistRepository {
           activeIds = ids.filter(id => activeSet.has(id));
         }
         if (!activeIds.length) return { receivers: [] };
-        const users: any[] = await db.userAccount.findMany({
-          where: { id: { in: activeIds }, status: 'active', deletedAt: null },
-          include: {
-            roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
-            primaryDepartment: true,
-          },
-        });
+        const users: any[] = [];
+        for (let i = 0; i < activeIds.length; i += BATCH_CHUNK) {
+          const chunk = activeIds.slice(i, i + BATCH_CHUNK);
+          const chunkUsers: any[] = await db.userAccount.findMany({
+            where: { id: { in: chunk }, status: 'active', deletedAt: null },
+            include: {
+              roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
+              primaryDepartment: true,
+            },
+            orderBy: { id: 'asc' },
+            take: chunk.length,
+          });
+          users.push(...chunkUsers);
+        }
         const batchHydrated = users.every(u => Array.isArray(u?.roles) && u.roles.every((ur: any) => Array.isArray(ur?.role?.permissions)));
         if (batchHydrated) {
           const overridesByUser = new Map<string, string[]>();
+          let overridesTruncated = false;
           if (typeof db.userPermissionOverrides?.findMany === 'function') {
-            const overrides: Array<{ userId: string; scope: string }> = await db.userPermissionOverrides.findMany({
-              where: {
-                userId: { in: activeIds },
-                isActive: true,
-                deletedAt: null,
-                companyId: tenantCompanyId,
-                OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-              },
-              select: { userId: true, scope: true },
-            });
-            for (const item of overrides) {
-              if (!item.userId || !item.scope) continue;
-              const list = overridesByUser.get(item.userId) ?? [];
-              list.push(item.scope);
-              overridesByUser.set(item.userId, list);
+            for (let i = 0; i < activeIds.length; i += BATCH_CHUNK) {
+              const chunk = activeIds.slice(i, i + BATCH_CHUNK);
+              const overrides: Array<{ userId: string; scope: string }> = await db.userPermissionOverrides.findMany({
+                where: {
+                  userId: { in: chunk },
+                  isActive: true,
+                  deletedAt: null,
+                  companyId: tenantCompanyId,
+                  OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+                },
+                select: { userId: true, scope: true },
+                orderBy: { id: 'asc' },
+                take: OVERRIDE_CAP,
+              });
+              if (overrides.length >= OVERRIDE_CAP) {
+                overridesTruncated = true;
+                break;
+              }
+              for (const item of overrides) {
+                if (!item.userId || !item.scope) continue;
+                const list = overridesByUser.get(item.userId) ?? [];
+                list.push(item.scope);
+                overridesByUser.set(item.userId, list);
+              }
             }
           }
-          const userById = new Map(users.map(u => [u.id, u]));
-          for (const id of activeIds) {
-            const user = userById.get(id);
-            if (!user || user.status !== 'active' || user.deletedAt || user.platformRole === 'platform_admin') continue;
-            const payload = buildAuthTokenPayload(user, tenantCompanyId);
-            const scopedUser = companyScopedUser(user, tenantCompanyId);
-            const mergedScopes = [...new Set([...payload.permissions, ...(overridesByUser.get(id) ?? [])])].sort();
-            const subject: TokenPayload = {
-              ...payload,
-              ...departmentAuthorization(scopedUser, payload.roleIds || [], mergedScopes, tenantCompanyId),
-              authorizationLoaded: true,
-            };
-            if (hasScope(subject, 'orders:read') && hasScope(subject, 'orders:write')) {
-              out.push({ id, name: subject.displayName || memberNameOf(id) });
+          if (!overridesTruncated) {
+            const userById = new Map(users.map(u => [u.id, u]));
+            for (const id of activeIds) {
+              const user = userById.get(id);
+              if (!user || user.status !== 'active' || user.deletedAt || user.platformRole === 'platform_admin') continue;
+              const payload = buildAuthTokenPayload(user, tenantCompanyId);
+              const scopedUser = companyScopedUser(user, tenantCompanyId);
+              const mergedScopes = [...new Set([...payload.permissions, ...(overridesByUser.get(id) ?? [])])].sort();
+              const subject: TokenPayload = {
+                ...payload,
+                ...departmentAuthorization(scopedUser, payload.roleIds || [], mergedScopes, tenantCompanyId),
+                authorizationLoaded: true,
+              };
+              if (hasScope(subject, 'orders:read') && hasScope(subject, 'orders:write')) {
+                out.push({ id, name: subject.displayName || memberNameOf(id) });
+              }
             }
+            return { receivers: out };
           }
-          return { receivers: out };
         }
       }
       for (const id of ids) {

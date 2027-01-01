@@ -153,16 +153,49 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
   const singleBreakdownOnly = lines.length === 1 && Boolean((lines[0] as { breakdown?: unknown }).breakdown);
   const partners = (state.orders as Governed[]).filter(o => o.id !== order.id && o.customerId === order.customerId && o.type === order.type && o.currency === order.currency && orderTradeScope(o) === orderTradeScope(order) && open(o) && isOrderWritableInScope(o, state, optionalWorkspace?.workspace?.access, userId) && (canRelationsAdmin || o.ownerId === order.ownerId) && !orderDownstreamFacts(state as never, o.id).length && lines.length + state.orderLines.filter(l => l.orderId === o.id).length <= 200);
   const approved = order.governance?.status === 'approved';
+  const CONTINUOUS_UNITS = new Set(['米', '码', '公斤']);
   const split = (): ModuleEditorSpec => ({ title: `拆分 ${order.code}`, submitLabel: '拆分', description: approved ? '原订单与新订单都需重新提交主单审批。' : undefined,
     sections: [{ id: 'lines', label: '移出的条目', fields: lines.map(l => 'q:' + l.id) }, { id: 'new', label: '新订单', fields: ['due', 'reason'] }],
-    fields: [...lines.map(l => ({ key: 'q:' + l.id, label: `${l.style} · ${l.name}（共 ${l.qty} ${l.unit}）`, type: 'number' as const, min: 0, ...((l as { breakdown?: unknown }).breakdown ? { hint: '分色分码条目只能整条移出' } : {}) })),
+    fields: [...lines.map(l => ({ key: 'q:' + l.id, label: `${l.style} · ${l.name}（共 ${l.qty} ${l.unit}）`, type: 'number' as const, min: 0, max: l.qty, step: CONTINUOUS_UNITS.has(l.unit) ? 'any' : 1, ...((l as { breakdown?: unknown }).breakdown ? { hint: '分色分码条目只能整条移出' } : {}) })),
       { key: 'due', label: '新订单交期', type: 'date', required: true }, { key: 'reason', label: '拆分原因', type: 'textarea', required: true }],
     initialValues: { ...Object.fromEntries(lines.map(l => ['q:' + l.id, ''])), due: order.due, reason: '' },
+    issue: v => {
+      let movedAll = lines.length > 0;
+      let anyMoved = false;
+      for (const l of lines) {
+        const raw = String(v['q:' + l.id] ?? '').trim();
+        if (!raw) { movedAll = false; continue; }
+        if (!/^\d+(?:\.\d{1,4})?$/.test(raw)) return `${l.style} 移出数量最多支持四位小数`;
+        const q = Number(raw);
+        if (!Number.isFinite(q) || q < 0) return `${l.style} 移出数量须为非负有效数字`;
+        if (q > l.qty) return `${l.style} 移出数量不能超过原条目数量（${l.qty} ${l.unit}）`;
+        if (q > 0 && Boolean((l as { breakdown?: unknown }).breakdown) && q < l.qty) return `${l.style} 为分色分码条目，只能整条移出`;
+        if (q > 0 && q < l.qty && !CONTINUOUS_UNITS.has(l.unit) && !Number.isInteger(q)) return `${l.style}（${l.unit}）部分移出数量须为整数`;
+        if (q > 0) anyMoved = true;
+        if (q < l.qty) movedAll = false;
+      }
+      if (anyMoved && movedAll) return '不能将全部条目整单移出，原订单须至少保留部分数量';
+      return '';
+    },
     submit: async v => {
       if (submitLockRef.current) return;
       if (!hasOrderWriteRef.current) throw new Error('当前账号无订单拆分或合并权限');
-      const picks = lines.flatMap(l => { const q = Number(v['q:' + l.id]); return q > 0 ? [{ lineId: l.id, qty: q }] : []; });
+      const picks: Array<{ lineId: string; qty: number }> = [];
+      let movedAll = lines.length > 0;
+      for (const l of lines) {
+        const raw = String(v['q:' + l.id] ?? '').trim();
+        if (!raw) { movedAll = false; continue; }
+        if (!/^\d+(?:\.\d{1,4})?$/.test(raw)) throw new Error(`${l.style} 移出数量最多支持四位小数`);
+        const q = Number(raw);
+        if (!Number.isFinite(q) || q < 0) throw new Error(`${l.style} 移出数量须为非负有效数字`);
+        if (q > l.qty) throw new Error(`${l.style} 移出数量不能超过原条目数量（${l.qty} ${l.unit}）`);
+        if (q > 0 && Boolean((l as { breakdown?: unknown }).breakdown) && q < l.qty) throw new Error(`${l.style} 为分色分码条目，只能整条移出`);
+        if (q > 0 && q < l.qty && !CONTINUOUS_UNITS.has(l.unit) && !Number.isInteger(q)) throw new Error(`${l.style}（${l.unit}）部分移出数量须为整数`);
+        if (q > 0) picks.push({ lineId: l.id, qty: q });
+        if (q < l.qty) movedAll = false;
+      }
       if (!picks.length) throw new Error('请填写至少一个条目的移出数量');
+      if (movedAll) throw new Error('不能将全部条目整单移出，原订单须至少保留部分数量');
       const token = Symbol('order.split');
       const boundWsScope = activeWsScopeRef.current;
       const boundOrderId = activeOrderIdRef.current;

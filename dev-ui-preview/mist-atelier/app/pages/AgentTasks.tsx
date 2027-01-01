@@ -41,7 +41,8 @@ export function AgentTasks(props:TaskPanelProps){
 }
 function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpdate,chatLed}:TaskPanelProps&{workspaceId:string}){
  const w=useMistWorkspace(),session=useMistSession(),nav=useNav(),toast=useToast(),base='/api/mist/workspaces/'+encodeURIComponent(workspaceId)+'/agent-tasks',endpoint=agentConnectionEndpoint(location.origin);
- const canOpenView=(target:string|{view:string;id?:string;section?:string})=>!session?.canAccessView||canOpenMistView(target,{canAccessView:session.canAccessView,platformOperator:session.user?.platformRole==='platform_admin',hasPermission:session.hasPermission},false);
+ const hiddenSections=React.useMemo(()=>new Set((w.workspace?.access?.hidden??[]).map(sec=>sec.key)),[w.workspace?.access?.hidden]);
+ const canOpenView=(target:string|{view:string;id?:string;section?:string})=>!session?.canAccessView||canOpenMistView(target,{canAccessView:session.canAccessView,platformOperator:session.user?.platformRole==='platform_admin',hasPermission:session.hasPermission,hiddenSections},false);
  const [platformAvailable,setPlatformAvailable]=React.useState(false);
  const [page,setPage]=React.useState<AgentTaskPage>({items:[],nextCursor:null}),[identities,setIdentities]=React.useState<AgentIdentityView[]>([]),[loading,setLoading]=React.useState(true),[error,setError]=React.useState('');
  const [plan,setPlan]=React.useState<Plan|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState(''),[uncertain,setUncertain]=React.useState(false),[credential,setCredential]=React.useState<{item:AgentTaskView;token:string}|null>(null),[confirmCloseCredential,setConfirmCloseCredential]=React.useState(false);

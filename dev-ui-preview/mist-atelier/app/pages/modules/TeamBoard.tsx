@@ -242,12 +242,14 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   };
   const nudgeOpen = (r: TeamRow, target: MistTarget) => r.nudges.some(x => x.target?.view === target.view && x.target?.id === target.id);
   const nudgeButton = (r: TeamRow, n: Nudge) => nudgeable(r) ? (nudgeOpen(r, n.target) ? <span className="mist-muted">{uiText("督办中")}</span> : <Button size="sm" icon={BellRing} disabled={busy} aria-label={ui`督办 ${n.label}`} onClick={() => nudge(r, n)}>{uiText("督办")}</Button>) : null;
+  const hiddenSections = React.useMemo(() => new Set((workspace?.access?.hidden ?? []).map(sec => sec.key)), [workspace?.access?.hidden]);
   const canOpenAdmin = !session?.canAccessView || canOpenCompanyAdmin(session.canAccessView);
   const canOpenView = (target: string | { view: string; id?: string; section?: string }) =>
     !session?.canAccessView || canOpenMistView(target, {
       canAccessView: session.canAccessView,
       platformOperator: session.user?.platformRole === 'platform_admin',
       hasPermission: session.hasPermission,
+      hiddenSections,
     }, false);
   const canOpenOrders = canOpenView(View.Orders);
   const canOpenInvoices = canOpenView(View.Invoices);

@@ -1,10 +1,12 @@
 /** 小竹回答里的编号、客户名自动链到对应记录：只匹配当前账号已读到的记录，不猜。 */
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
+import { isRiskSourceHidden } from './riskPrivacy';
 
 export type RecordRef = { text: string; view: string; id: string; section?: string };
 export function recordIndex(
   state: MistState | null | undefined,
   canOpen?: (ref: RecordRef) => boolean,
+  vis?: { canReadCustomers?: boolean; canReadSuppliers?: boolean },
 ): RecordRef[] {
   if (!state) return [];
   const s: any = state, out: RecordRef[] = [], seen = new Set<string>();
@@ -43,10 +45,18 @@ export function recordIndex(
   for (const pl of s.payables?.plans ?? []) add(pl.code, 'payment-vouchers', pl.id, 'payables');
   for (const pay of s.payables?.payments ?? []) add(pay.code, 'payment-vouchers', pay.id, 'payables');
   for (const dd of s.payables?.deductions ?? []) add(dd.code, 'payment-vouchers', dd.billId, 'payables');
-  for (const pm of s.payables?.prepaymentMoves ?? []) add(pm.code, 'procurement', pm.purchaseId ?? pm.id);
+  for (const pm of s.payables?.prepaymentMoves ?? []) {
+    if (canOpen && !canOpen({ text: typeof pm.code === 'string' ? pm.code.trim() : '', view: 'payment-vouchers', id: typeof pm.id === 'string' ? pm.id : '', section: 'payables' })) continue;
+    add(pm.code, 'procurement', pm.purchaseId ?? pm.id);
+  }
   for (const bm of s.platform?.boms ?? []) add(bm.code, 'bom', bm.id);
   for (const cl of s.platform?.claims ?? []) add(cl.code, 'claims', cl.id);
-  for (const rk of s.platform?.risks ?? []) add(rk.code, 'risks', rk.id);
+  const canReadCustomers = vis?.canReadCustomers ?? (!canOpen || canOpen({ text: '____', view: 'crm', id: '_' }));
+  const canReadSuppliers = vis?.canReadSuppliers ?? (!canOpen || canOpen({ text: '____', view: 'suppliers', id: '_' }));
+  for (const rk of s.platform?.risks ?? []) {
+    if (isRiskSourceHidden(state, rk.source, { canReadCustomers, canReadSuppliers }, rk.signalKey)) continue;
+    add(rk.code, 'risks', rk.id);
+  }
   for (const q of s.market?.quotations ?? []) add(q.code, 'quotations', q.id);
   for (const sp of s.market?.suppliers ?? []) { add(sp.code, 'suppliers', sp.id); add(sp.name, 'suppliers', sp.id); }
   return out.sort((a, b) => b.text.length - a.text.length);

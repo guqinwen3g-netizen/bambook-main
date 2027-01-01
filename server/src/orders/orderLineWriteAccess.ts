@@ -5,6 +5,7 @@ import { currentCompanyId } from '../auth/requestCompanyContext';
 import { CompanyAccessError } from '../auth/companyAccess';
 import { hasScope } from '../auth/permissionService';
 import { buildOrderWriteScopeWhere } from './orderService';
+import { isAgentActor } from '../mist/agentDelegation';
 import { businessError, lookupErrorCode, readBusinessErrorMint, type BusinessErrorMint } from '../shared/errorCodes';
 
 /** Current shared Orders actions authorize business work, including Sales.
@@ -31,6 +32,8 @@ export class OrderLineWriteError extends Error {
 
 export function requireOrderLineWriteIdentity(actor: TokenPayload | null | undefined): TokenPayload {
   if (!actor?.userId) throw new OrderLineWriteError('UNAUTHORIZED', '订单行写操作需要有效的用户主体。');
+  if (isAgentActor(actor)) throw new OrderLineWriteError('FORBIDDEN', 'Agent 会话不能直接写入订单行。');
+  if (actor.platformOnly === true) throw new OrderLineWriteError('FORBIDDEN', '请先选择公司再执行订单行写操作。');
   return actor;
 }
 

@@ -341,7 +341,7 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
     session?.canAccessView
       ? (view: string, id: string, target?: import('../../nav').RouteTarget) => canOpenMistView(
           { view, id, section: target?.section },
-          { canAccessView: session.canAccessView, platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission },
+          { canAccessView: session.canAccessView, platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission, hiddenSections: threadSourceOpts.hiddenKeys },
           false,
         )
       : undefined

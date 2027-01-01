@@ -158,8 +158,10 @@ export function CustomerList({ state, actions, createAction, onCreate, createDis
   useInterfaceLanguage();
   const workspace = useOptionalMistWorkspace();
   const session = useOptionalMistSession();
+  const canReadCrm = !session || session.hasPermission('crm:read');
   const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? currentUserId ?? ''}\0${workspace?.workspace?.id ?? ''}`;
   const [view, setView] = React.useState<'customers' | 'opportunities'>('customers');
+  const effectiveView: 'customers' | 'opportunities' = canReadCrm ? view : 'customers';
   const [query, setQuery] = React.useState(''), [country, setCountry] = React.useState('all'), [grade, setGrade] = React.useState('all'), [owner, setOwner] = React.useState('all'), [status, setStatus] = React.useState('active');
   const [page, setPage] = React.useState(1);
   const [sort, setSort] = React.useState<DataTableSort | null>(null);
@@ -219,8 +221,8 @@ export function CustomerList({ state, actions, createAction, onCreate, createDis
     return [{ value: 'all', label: '全部' }, ...(currentUserId ? [{ value: '__mine__', label: '我负责的' }] : []), ...owners.map(([id, name]) => ({ value: id, label: name, preserveLabel: true }))];
   }, [all, currentUserId]);
   const openOpportunityCount = React.useMemo(
-    () => (state.crm?.opportunities || []).filter(o => !['won', 'lost'].includes(o.stage)).length,
-    [state],
+    () => (canReadCrm ? (state.crm?.opportunities || []).filter(o => !['won', 'lost'].includes(o.stage)).length : 0),
+    [state, canReadCrm],
   );
   const columns: Column<Row>[] = [
     { key: 'name', header: '客户', width: 'minmax(200px,2fr)', render: c => <ObjectCell name={c.name} meta={<Mono>{c.code}</Mono>} />, sortValue: CUSTOMER_SORT_COLS[0].sortValue },
@@ -237,9 +239,9 @@ export function CustomerList({ state, actions, createAction, onCreate, createDis
       ? <EmptyState title={uiText('还没有我负责的客户')} action={<Button variant="quiet" onClick={clearFilters}>{uiText('查看全部客户')}</Button>} />
       : <EmptyState title={uiText('没有符合条件的客户')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />;
   return <MistPage>
-    <PageHeader title={uiText('客户管理')} actions={<>{actions}{(all.length > 0 || view !== 'customers') ? createAction : null}{view === 'customers' && <Button icon={Download} onClick={() => downloadModuleCsv(sanitizeExportFilename(`客户清单-${businessToday()}.csv`, '客户清单.csv'), ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], sortedRows.map(c => [c.code, c.name, c.country, c.city, c.industry, c.grade, c.owner, c.currency, c.terms, c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button>}</>} />
-    <Tabs<'customers' | 'opportunities'> value={view} onChange={next => { setView(next); setSort(null); setPage(1); }} options={[{ value: 'customers', label: '客户' }, { value: 'opportunities', label: '商机总览', count: openOpportunityCount || undefined, guideKey: 'crm.tab.opportunities', guideLabel: uiText('商机总览') }]} />
-    {view === 'opportunities' ? <OpportunityBoard state={state} scopeKey={scopeKey} onOpen={onOpen} /> : <>
+    <PageHeader title={uiText('客户管理')} actions={<>{actions}{(all.length > 0 || effectiveView !== 'customers') ? createAction : null}{effectiveView === 'customers' && <Button icon={Download} onClick={() => downloadModuleCsv(sanitizeExportFilename(`客户清单-${businessToday()}.csv`, '客户清单.csv'), ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], sortedRows.map(c => [c.code, c.name, c.country, c.city, c.industry, c.grade, c.owner, c.currency, c.terms, c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button>}</>} />
+    <Tabs<'customers' | 'opportunities'> value={effectiveView} onChange={next => { if (next === 'opportunities' && !canReadCrm) return; setView(next); setSort(null); setPage(1); }} options={[{ value: 'customers', label: '客户' }, ...(canReadCrm ? [{ value: 'opportunities' as const, label: '商机总览', count: openOpportunityCount || undefined, guideKey: 'crm.tab.opportunities', guideLabel: uiText('商机总览') }] : [])]} />
+    {effectiveView === 'opportunities' ? <OpportunityBoard state={state} scopeKey={scopeKey} onOpen={onOpen} /> : <>
     <Toolbar>
       <span data-ai-guide="crm.search" data-ai-guide-label={uiText('搜索客户')} style={{ display: 'inline-flex', maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索客户、编码、城市、行业或品类')} /></span>
       <Dropdown label={uiText('国家')} value={country} onChange={setCountry} options={countryOptions} />

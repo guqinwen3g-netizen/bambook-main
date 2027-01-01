@@ -256,7 +256,9 @@ export function HomePage() {
   const canReadCustomers = session.hasPermission('relations:read');
   const canReadProcurementPrice = session.hasPermission('procurement:write') || session.hasPermission('reports:admin');
   const claimsHidden = hidden.has('claims') || !session.hasPermission('aftersales:read');
-  const workOptions: MistWorkOptions = { canRead: view => session.canAccessView(view as View), can: permission => session.hasPermission(permission), canReadSuppliers, canReadCustomers, canReadProcurementPrice, claimsHidden, me: session.user?.id ?? '', reviews: reviews?.readError ? [] : reviews?.rows, today, now: businessNow().toISOString(), workspaceId: workspace.workspace?.id, financialDisposals: workspace.workspace?.financialDisposals };
+  const payablesHidden = hidden.has('payables')
+    || !((session.hasPermission('invoices:read') && session.hasPermission('vouchers:read')) || session.hasPermission('invoices:reconcile') || session.hasPermission('vouchers:write'));
+  const workOptions: MistWorkOptions = { canRead: view => session.canAccessView(view as View), can: permission => session.hasPermission(permission), canReadSuppliers, canReadCustomers, canReadProcurementPrice, claimsHidden, payablesHidden, me: session.user?.id ?? '', reviews: reviews?.readError ? [] : reviews?.rows, today, now: businessNow().toISOString(), workspaceId: workspace.workspace?.id, financialDisposals: workspace.workspace?.financialDisposals };
   const allTasks = mistMyTasks(state, workOptions);
   const followUpIds = new Set(state?.crm?.followUps.filter(f => !f.voided).map(f => f.nextTaskId));
   const manageable = [...allTasks, ...(state?.tasks ?? []).filter(t => t.done && (t.kind === 'personal' || t.kind === 'crm-follow-up' && followUpIds.has(t.id)) && isMyMistTask(t, workOptions, true))];
@@ -288,10 +290,11 @@ export function HomePage() {
         platformOperator: session.user?.platformRole === 'platform_admin',
         platformCompany: Boolean(session.user?.platformCompany),
         hasPermission: permission => session.hasPermission(permission),
+        hiddenSections: hidden,
       },
       false,
     );
-  }, [state, me, session]);
+  }, [state, me, session, hidden]);
   const canOpenCalendarEventTarget = React.useCallback((target: MistTarget) => canOpenCalendarTarget(target, {
     state,
     hiddenSections: hidden,

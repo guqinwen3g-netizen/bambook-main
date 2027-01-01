@@ -116,7 +116,16 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     // Company job assignments are authoritative after transfers/retirement. The shared
     // account's primary field can still name an older department in this same company.
     if (companyId) {
-      const rows = await prisma.userRole.findMany({ where: { userId: requesterId, role: { companyId } }, select: { departmentId: true } });
+      const REQUESTER_ROLE_CAP = 200;
+      const rows = await prisma.userRole.findMany({
+        where: { userId: requesterId, role: { companyId } },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+        take: REQUESTER_ROLE_CAP,
+        select: { departmentId: true },
+      });
+      if (rows.length >= REQUESTER_ROLE_CAP) {
+        throw noReviewerError(requesterId, DEPT_NONE, '申请人当前公司岗位记录超出安全核验上限', 'REQUESTER_DEPARTMENT_AMBIGUOUS');
+      }
       if (rows.length > 0) {
         const seen = new Set<string>();
         const activeDepts: Array<NonNullable<Awaited<ReturnType<typeof readDepartment>>>> = [];
@@ -180,7 +189,7 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
         userId: { not: requesterId },
         user: candidateUserWhere(),
       },
-      orderBy: { createdAt: 'asc' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
       take: 1,
       select: { userId: true },
     });
@@ -203,7 +212,7 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     const pick = async (where: any) => {
       const rows = await prisma.userRole.findMany({
         where,
-        orderBy: { createdAt: 'asc' },
+        orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: 1,
         select: { userId: true },
       });
@@ -301,7 +310,8 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     }
     const leaders = await prisma.userRole.findMany({
       where: { ...roleWhere(ADMIN_FALLBACK_ROLE_IDS), userId: { not: requesterId }, user: candidateUserWhere() },
-      orderBy: { createdAt: 'asc' },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: 500,
       select: { userId: true },
     });
     for (const leader of leaders) chain.add(leader.userId);
@@ -349,14 +359,21 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
       else {
         const managers = await prisma.userRole.findMany({
           where: { departmentId: current.id, ...roleWhere([SYSTEM_ROLE_IDS.SALES_MANAGER]), user: candidateUserWhere() },
-          orderBy: { createdAt: 'asc' }, select: { userId: true },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+          take: 200,
+          select: { userId: true },
         });
         for (const manager of managers) ids.add(manager.userId);
       }
       cursor = current.parentId;
     }
     // Company business leaders are real candidates even when a department head can handle the request.
-    const leaders = await prisma.userRole.findMany({ where: { ...roleWhere(ADMIN_FALLBACK_ROLE_IDS), user: candidateUserWhere() }, orderBy: { createdAt: 'asc' }, select: { userId: true } });
+    const leaders = await prisma.userRole.findMany({
+      where: { ...roleWhere(ADMIN_FALLBACK_ROLE_IDS), user: candidateUserWhere() },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: 500,
+      select: { userId: true },
+    });
     for (const leader of leaders) ids.add(leader.userId);
     if (!ids.size) throw noReviewerError(requesterId, departmentSnapshotId, '没有符合当前业务资格的部门负责人或公司领导');
     return { reviewerIds: [...ids], departmentSnapshotId };
@@ -375,6 +392,8 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
         const roles = head
           ? await prisma.userRole.findMany({
               where: { userId: head.id, departmentId: dept.id, ...roleWhere(CLAIM_LEADER_ROLE_IDS) },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              take: 1,
               select: { userId: true },
             })
           : [];
@@ -383,16 +402,26 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
         const head = await prisma.userAccount.findFirst({
           where: { id: dept.headId, ...activeUserWhere(), primaryDeptId: dept.id }, select: { id: true },
         });
-        const roles = head ? await prisma.userRole.findMany({ where: { userId: head.id, ...roleWhere(CLAIM_LEADER_ROLE_IDS) }, select: { userId: true } }) : [];
+        const roles = head
+          ? await prisma.userRole.findMany({
+              where: { userId: head.id, ...roleWhere(CLAIM_LEADER_ROLE_IDS) },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+              take: 1,
+              select: { userId: true },
+            })
+          : [];
         if (roles.length) return { reviewerId: head!.id, route: 'CLAIM_GENERAL_LEADER', departmentSnapshotId };
       }
     }
+    const CLAIM_LEADER_CAP = 500;
     const rows = await prisma.userRole.findMany({
       where: { ...roleWhere(CLAIM_LEADER_ROLE_IDS), userId: { not: requesterId }, user: candidateUserWhere() },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: CLAIM_LEADER_CAP,
       select: { userId: true },
     });
     const ids = [...new Set(rows.map(row => row.userId))];
-    if (ids.length === 1) return { reviewerId: ids[0], route: 'CLAIM_GENERAL_LEADER', departmentSnapshotId };
+    if (rows.length < CLAIM_LEADER_CAP && ids.length === 1) return { reviewerId: ids[0], route: 'CLAIM_GENERAL_LEADER', departmentSnapshotId };
     throw noReviewerError(requesterId, departmentSnapshotId, '索赔须配置有效 ADMIN 总领导；多位候选时请明确部门领导后重新提交');
   }
 

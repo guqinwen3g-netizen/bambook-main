@@ -164,6 +164,42 @@ function assertExternalCustomerActive(root:MistState,customerId:string){
  const held=relationHoldReason(root,{customerId});
  if(held)fail(held,'PRECONDITION');
 }
+export function orderChangeIncreasesExposure(root:MistState,order:GovernedOrder,nextSnapshot:OrderGovernanceSnapshot):boolean{
+ if(nextSnapshot.contract.kind!=='external')return false;
+ const base=order.governance?.approvedSnapshot??snapshot(root,order);
+ if(base.contract.kind!=='external')return true;
+ if(nextSnapshot.currency!==base.currency)return true;
+ const baseOver=typeof base.contract.overPercent==='number'&&Number.isFinite(base.contract.overPercent)?base.contract.overPercent:0;
+ const nextOver=typeof nextSnapshot.contract.overPercent==='number'&&Number.isFinite(nextSnapshot.contract.overPercent)?nextSnapshot.contract.overPercent:0;
+ if(nextOver>baseOver)return true;
+ if(!order.replacementSource){
+  const baseMethod=base.contract.paymentMethod;
+  const nextMethod=nextSnapshot.contract.paymentMethod;
+  const isLooserCredit=(m:OrderGovernanceInput['paymentMethod'])=>m==='OA'||m==='OTHER';
+  if(!isLooserCredit(baseMethod)&&isLooserCredit(nextMethod))return true;
+  if(typeof base.contract.preShipmentPercent==='number'&&Number.isFinite(base.contract.preShipmentPercent)){
+   if(typeof nextSnapshot.contract.preShipmentPercent!=='number'||!Number.isFinite(nextSnapshot.contract.preShipmentPercent)||nextSnapshot.contract.preShipmentPercent<base.contract.preShipmentPercent)return true;
+  }
+ }
+ const baseLines=new Map(base.lines.map(l=>[l.id,l]));
+ let baseTotalMinor=BigInt(0);
+ for(const bl of base.lines){
+  baseTotalMinor+=BigInt(mistMoneyMinor(lineAmount(bl.qty,bl.price)));
+ }
+ let nextTotalMinor=BigInt(0);
+ for(const nl of nextSnapshot.lines){
+  const prev=baseLines.get(nl.id);
+  if(!prev)return true;
+  if(nl.unit!==prev.unit)return true;
+  if(tolScaled4(nl.qty)>tolScaled4(prev.qty))return true;
+  if(BigInt(mistMoneyMinor(nl.price))>BigInt(mistMoneyMinor(prev.price)))return true;
+  const nlMinor=BigInt(mistMoneyMinor(lineAmount(nl.qty,nl.price)));
+  const prevMinor=BigInt(mistMoneyMinor(lineAmount(prev.qty,prev.price)));
+  if(nlMinor>prevMinor)return true;
+  nextTotalMinor+=nlMinor;
+ }
+ return nextTotalMinor>baseTotalMinor;
+}
 function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:MistContext,checkCustomerStatus=false){
  assertClosureQuantities(root,s.orderId,s.lines);
  if(s.type==='garment')s.lines.forEach(line=>normalizeGarmentFulfillment(line));
@@ -313,7 +349,9 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(command.type==='order.governance.discardChange'){if(g.changeDraft?.status==='pending')fail('审批中的变更不能直接删除');delete g.changeDraft;event(root,context,order,'放弃尚未生效的变更草稿');return{id,orderId:id};}
  if(command.type==='order.governance.submit'){
   if(g.status==='pending'||g.changeDraft?.status==='pending')fail('订单已有待处理审批');if(g.status==='rejected'||g.changeDraft?.status==='rejected')fail('请先修订退回内容并保存草稿，再重新提交');if(g.status==='approved'&&!g.changeDraft)fail('订单已批准，请先建立变更草稿');
-  const proposal=g.status==='approved'?g.changeDraft:undefined,s=snapshot(root,order,proposal);validateSubmission(root,s,context,!proposal);
+  const proposal=g.status==='approved'?g.changeDraft:undefined,s=snapshot(root,order,proposal);
+  const checkCustomerStatus=!proposal||orderChangeIncreasesExposure(root,order,s);
+  validateSubmission(root,s,context,checkCustomerStatus);
   // BB-ORD-2：主单提交审批时再核一次全部条目来源仍有效（版本未撤销认可 / 未归档，产品档案仍有效）
   if(proposal)assertOrderChangeAllowed(root,order,s.lines,s.currency,s.contract.paymentMethod);
   if(!proposal)for(const line of s.lines)assertOrderLineSource(root,{type:order.type,customerId:order.customerId,internal:s.contract.kind==='internal',allowArchivedForReplacement:isReplacementOriginSource(root,order,line)},line,line.name);const eligible=reviewers(context,order.type);if(!context.actorId||!eligible.length)fail('尚未配置当前业务域的有效订单审批负责人','PRECONDITION');
@@ -329,7 +367,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(!context.actorId||!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  const p=command.payload;if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
  if(!sameCommercialSnapshot(snapshot(root,order,round!.kind==='change'?g.changeDraft:undefined),round!.snapshot))fail('订单内容与提交快照不一致，请重新提交','CONFLICT');
- if(p.decision==='approved'){validateSubmission(root,round!.snapshot,context,round!.kind==='initial');const before=root.orderLines.filter(l=>l.orderId===id).map(snapshotLine),beforeDue=order.due;if(round!.kind==='change')assertOrderChangeAllowed(root,order,round!.snapshot.lines,round!.snapshot.currency,round!.snapshot.contract.paymentMethod);applySnapshot(root,order,round!.snapshot);if(round!.kind==='change')createOrderChangeTasks(root,context,order,before,round!.snapshot.lines,beforeDue);g.contract=structuredClone(round!.snapshot.contract);g.status='approved';g.effectiveVersion++;g.approvedAt=context.now;g.approvedBy=context.actorId;g.approvedSnapshot=structuredClone(round!.snapshot);delete g.changeDraft;if(round!.kind==='initial'){order.state='已批准待履约';order.tone='ok';}}
+ if(p.decision==='approved'){const checkCustomerStatus=round!.kind==='initial'||orderChangeIncreasesExposure(root,order,round!.snapshot);validateSubmission(root,round!.snapshot,context,checkCustomerStatus);const before=root.orderLines.filter(l=>l.orderId===id).map(snapshotLine),beforeDue=order.due;if(round!.kind==='change')assertOrderChangeAllowed(root,order,round!.snapshot.lines,round!.snapshot.currency,round!.snapshot.contract.paymentMethod);applySnapshot(root,order,round!.snapshot);if(round!.kind==='change')createOrderChangeTasks(root,context,order,before,round!.snapshot.lines,beforeDue);g.contract=structuredClone(round!.snapshot.contract);g.status='approved';g.effectiveVersion++;g.approvedAt=context.now;g.approvedBy=context.actorId;g.approvedSnapshot=structuredClone(round!.snapshot);delete g.changeDraft;if(round!.kind==='initial'){order.state='已批准待履约';order.tone='ok';}}
  else if(round!.kind==='change'){if(g.changeDraft)g.changeDraft.status='rejected';}else{g.status='rejected';order.state='主单已退回';order.tone='bad';}
  if(effective.fallbackActive&&!round!.reviewerIds.includes(context.actorId))round!.reviewerIds=[...round!.reviewerIds,context.actorId];
  const isChangeRound=round!.kind==='change',approvalWord=p.decision==='approved'?'通过':'退回';
@@ -422,7 +460,7 @@ function closureReviews(root:MistState):MistReviewTask[]{
 export const overShipReviewEntity=(orderId:string,requestId:string)=>orderId+OVER_MARK+requestId;
 function requestOverShip(root:MistState,p:{orderId:string;lineId:string;quantity:number;reason:string},context:MistContext):MistCommandResult{
  const order=getOrder(root,p.orderId),g=governance(order),line=closableLine(root,order,p.lineId);
- assertOrderWritable(order);if(g.status!=='approved')fail('订单主单尚未批准，不能申请超量出运','PRECONDITION');assertOrderLineOpen(line);
+ assertOrderWritable(order);if(g.status!=='approved')fail('订单主单尚未批准，不能申请超量出运','PRECONDITION');if(g.contract.kind==='external'&&order.customerId)assertExternalCustomerActive(root,order.customerId);assertOrderLineOpen(line);
  if(pendingOverShip(line))fail('该条目已有待审批的超量出运申请','PRECONDITION');
  const quantityScaled=parseOverShipQtyScaled4(p.quantity);
  const reason=text(p.reason,'超量原因',true,500),limit=lineShipLimit(line,g.contract);
@@ -444,7 +482,7 @@ function decideOverShip(root:MistState,p:{id:string;decision:'approved'|'rejecte
  const effective=resolveEffectiveReviewers(r.reviewerIds,reviewers(context,order.type),{excludedIds:[r.requesterId]});
  if(!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
- if(p.decision==='approved'){const g=governance(order);if(g.status!=='approved')fail('订单主单尚未批准，不能通过超量出运申请','PRECONDITION');if(g.changeDraft?.status==='pending')fail('订单有待审批的变更，请先处理变更审批','PRECONDITION');assertOrderLineOpen(line);if(Math.round(line.qty*10000)!==Math.round(r.ordered*10000))fail('订单条目数量在超量申请后已变更，请退回后重新申请','CONFLICT');}
+ if(p.decision==='approved'){const g=governance(order);if(g.status!=='approved')fail('订单主单尚未批准，不能通过超量出运申请','PRECONDITION');if(g.contract.kind==='external'&&order.customerId)assertExternalCustomerActive(root,order.customerId);if(g.changeDraft?.status==='pending')fail('订单有待审批的变更，请先处理变更审批','PRECONDITION');assertOrderLineOpen(line);if(Math.round(line.qty*10000)!==Math.round(r.ordered*10000))fail('订单条目数量在超量申请后已变更，请退回后重新申请','CONFLICT');}
  if(effective.fallbackActive&&!r.reviewerIds.includes(context.actorId))r.reviewerIds=[...r.reviewerIds,context.actorId];
  r.status=p.decision==='approved'?'approved':'rejected';r.decidedBy=context.actorId;r.decidedName=context.actorName;r.decidedAt=context.now;r.note=note;
  event(root,context,order,`超量出运审批${r.status==='approved'?'通过':'退回'}：${line.style} 累计可出 ${r.quantity} ${line.unit}，${note}`);notifyMist(root,context,{title:`${order.code} · ${line.style} 超量出运审批${r.status==='approved'?'通过':'退回'}`,detail:note,target:{view:'orders/detail',id:order.id}},[r.requesterId]);order.updatedAt=context.now;

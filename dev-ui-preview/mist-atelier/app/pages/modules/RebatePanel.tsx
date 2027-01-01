@@ -533,17 +533,55 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     ...(state.allocations || []).map(a => a.receiptId),
   ]);
   const receipts = isRowScoped ? [] : state.receipts.filter(r => r.currency === 'CNY' && r.remaining > 0 && !lcReceiptIds.has(r.id) && !customerReceiptIds.has(r.id));
+  const parseRebateCents = (raw: unknown): number | null => {
+    const s = String(raw ?? '').trim();
+    if (!/^\d{1,12}(?:\.\d{1,2})?$/.test(s)) return null;
+    const [whole, frac = ''] = s.split('.');
+    return Number(whole) * 100 + Number(frac.padEnd(2, '0'));
+  };
   const approveSpec = (openedRevision: RevisionBox): RebateEditorSpec => ({ requiredPerm: 'rebateApprove', title: '登记税务核准', submitLabel: '登记核准', description: `${claim.code} · ${uiText('应退')} ${amount(claim.expected)}`, preserveDescription: true,
-    fields: [field('date', '核准日', 'date'), field('amount', '核准退税额（CNY）', 'number'), field('ref', '审核通知 / 批复文号'), field('reason', '差异原因（核准额不同时必填）', 'textarea', false), signatureField('登记签字')],
+    fields: [field('date', '核准日', 'date'), { ...field('amount', '核准退税额（CNY）', 'number'), min: 0.01, step: '0.01' }, field('ref', '审核通知 / 批复文号'), field('reason', '差异原因（核准额不同时必填）', 'textarea', false), signatureField('登记签字')],
     initialValues: { date: today(), amount: masked ? '' : claim.expected, ref: '', reason: '', signature: '' },
-    submit: v => revLock.runLocked(run, { type: 'rebate.claim.approve', payload: { id: claim.id, date: text(v, 'date'), amount: number(v, 'amount'), ref: text(v, 'ref'), reason: text(v, 'reason') } }, openedRevision, { signature: moduleSignature(v.signature) }) });
+    issue: v => {
+      const raw = String(v.amount ?? '').trim();
+      if (!raw) return '';
+      const cents = parseRebateCents(raw);
+      if (cents === null || cents <= 0) return '核准退税额须为大于 0 且最多两位小数的金额';
+      if (!masked && Number.isFinite(claim.expected) && cents > Math.round(claim.expected * 100)) return `核准退税额不能超过应退额 ${cny(claim.expected)}`;
+      return '';
+    },
+    submit: v => {
+      const cents = parseRebateCents(v.amount);
+      if (cents === null || cents <= 0) throw new Error('核准退税额须为大于 0 且最多两位小数的金额');
+      if (!masked && Number.isFinite(claim.expected) && cents > Math.round(claim.expected * 100)) throw new Error(`核准退税额不能超过应退额 ${cny(claim.expected)}`);
+      const amt = cents / 100;
+      return revLock.runLocked(run, { type: 'rebate.claim.approve', payload: { id: claim.id, date: text(v, 'date'), amount: amt, ref: text(v, 'ref'), reason: text(v, 'reason') } }, openedRevision, { signature: moduleSignature(v.signature) });
+    } });
   const receiveSpec = (openedRevision: RevisionBox): RebateEditorSpec => {
     const receiptOptions = () => [emptyOption, ...receipts.map(r => ({ value: r.id, label: `${r.code} · ${r.date.slice(0, 10)} · ${liveCanShowReceiptPayerRef.current ? r.payer : (r.payer ? uiText(MASKED) : '')} · ${uiText('余')} ${cny(r.remaining)}`, preserveLabel: true }))];
     return { requiredPerm: 'reconcile', title: '退税到账勾稽', submitLabel: '勾稽到账', description: `${claim.code} · ${uiText('待到账')} ${totals ? amount(totals.open) : '—'}`, preserveDescription: true,
-    fields: [{ ...field('receiptId', '到账流水（人民币）', 'select', true, receiptOptions()), optionsOf: receiptOptions }, field('amount', '勾稽金额（CNY）', 'number'),
+    fields: [{ ...field('receiptId', '到账流水（人民币）', 'select', true, receiptOptions()), optionsOf: receiptOptions }, { ...field('amount', '勾稽金额（CNY）', 'number'), min: 0.01, step: '0.01' },
       { ...field('settle', '少收也按本次结清', 'checkbox', false), hint: '税务机关扣抵等原因到账少于核准额时勾选，并写明原因。' }, field('reason', '少收原因', 'textarea', false)],
     initialValues: { receiptId: '', amount: masked || !totals ? '' : totals.open, settle: false, reason: '' },
-    submit: v => revLock.runLocked(run, { type: 'rebate.claim.receive', payload: { id: claim.id, receiptId: text(v, 'receiptId'), amount: number(v, 'amount'), settle: v.settle === true, ...(text(v, 'reason') ? { reason: text(v, 'reason') } : {}) } }, openedRevision) };
+    issue: v => {
+      const raw = String(v.amount ?? '').trim();
+      if (!raw) return '';
+      const cents = parseRebateCents(raw);
+      if (cents === null || cents <= 0) return '勾稽金额须为大于 0 且最多两位小数的金额';
+      if (!masked && totals && cents > Math.round(totals.open * 100)) return `勾稽金额不能超过待到账余额 ${cny(totals.open)}`;
+      const chosen = receipts.find(r => r.id === text(v, 'receiptId'));
+      if (chosen && cents > Math.round(chosen.remaining * 100)) return `勾稽金额不能超过所选流水余额 ${cny(chosen.remaining)}`;
+      return '';
+    },
+    submit: v => {
+      const cents = parseRebateCents(v.amount);
+      if (cents === null || cents <= 0) throw new Error('勾稽金额须为大于 0 且最多两位小数的金额');
+      if (!masked && totals && cents > Math.round(totals.open * 100)) throw new Error(`勾稽金额不能超过待到账余额 ${cny(totals.open)}`);
+      const chosen = receipts.find(r => r.id === text(v, 'receiptId'));
+      if (chosen && cents > Math.round(chosen.remaining * 100)) throw new Error(`勾稽金额不能超过所选流水余额 ${cny(chosen.remaining)}`);
+      const amt = cents / 100;
+      return revLock.runLocked(run, { type: 'rebate.claim.receive', payload: { id: claim.id, receiptId: text(v, 'receiptId'), amount: amt, settle: v.settle === true, ...(text(v, 'reason') ? { reason: text(v, 'reason') } : {}) } }, openedRevision);
+    } };
   };
   const withdrawSpec = (openedRevision: RevisionBox): RebateEditorSpec => ({ requiredPerm: 'rebateWrite', title: '撤回退税申报', submitLabel: '撤回', submitVariant: 'danger', description: `${claim.code} · ${uiText('释放专票与报关单')}`, preserveDescription: true, fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' },
     submit: v => revLock.runLocked(run, { type: 'rebate.claim.withdraw', payload: { id: claim.id, reason: text(v, 'reason') } }, openedRevision) });

@@ -69,16 +69,21 @@ export type FilePreviewProps = {
   load: (file: PreviewFile, options?: { signal?: AbortSignal }) => Promise<Blob>; onDownload?: (file: PreviewFile) => Promise<void> | void;
   /** One-based PDF page for this opening. Omit when switching to a different attachment. */
   initialPdfPage?: number;
+  /** Optional session/workspace cache isolation key; clears blob cache when changed. */
+  cacheScope?: string;
 };
 
 /** 附件预览浮层：大尺寸查看，支持多附件左右切换、图片/PDF 缩放、下载。 */
-export function FilePreview({ files, index, onIndex, onClose, load, onDownload, initialPdfPage }: FilePreviewProps) {
+export function FilePreview({ files, index, onIndex, onClose, load, onDownload, initialPdfPage, cacheScope }: FilePreviewProps) {
   const ref = React.useRef<HTMLDivElement>(null);
   const id = React.useId();
   const file = files[index];
   const open = !!file;
   useModalFocus(open, onClose, ref);
   const cache = React.useRef(new Map<string, Promise<Blob>>());
+  const lastLoadRef = React.useRef(load);
+  const lastCacheScopeRef = React.useRef(cacheScope);
+  const prevReadAttemptRef = React.useRef(0);
   const MAX_BLOB_CACHE_ENTRIES = 8;
   React.useEffect(() => () => { cache.current.clear(); }, []);
   const [blob, setBlob] = React.useState<Blob | null>(null), [error, setError] = React.useState(''), [downloadError, setDownloadError] = React.useState(''), [downloading, setDownloading] = React.useState(false);
@@ -106,7 +111,20 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
   const info = file ? previewKind(file) : { kind: 'unsupported' as PreviewKind };
   const svgTooLarge = Boolean(file && isSvgCandidate(file.name, file.mimeType) && typeof file.size === 'number' && file.size > MAX_SVG_BYTES);
   React.useEffect(() => {
+    const scopeChanged = cacheScope !== undefined
+      ? lastCacheScopeRef.current !== cacheScope
+      : lastLoadRef.current !== load;
+    if (scopeChanged) {
+      cache.current.clear();
+      lastCacheScopeRef.current = cacheScope;
+      lastLoadRef.current = load;
+    }
     if (!file) return; let live = true;
+    const isRetry = prevReadAttemptRef.current !== readAttempt;
+    prevReadAttemptRef.current = readAttempt;
+    if (isRetry) {
+      cache.current.delete(file.id);
+    }
     setBlob(null); setError(''); setDownloadError(''); setZoom('fit'); setRotate(0); setFitScale(1); setPages(0);
     if (info.kind === 'unsupported') return;
     if (svgTooLarge) { setError(uiText('SVG 文件超过 2 MB，请下载原件查看')); return; }
@@ -139,7 +157,7 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
         controller.abort();
       }
     };
-  }, [file?.id, readAttempt, svgTooLarge]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [file?.id, readAttempt, svgTooLarge, cacheScope, cacheScope === undefined ? load : null]); // eslint-disable-line react-hooks/exhaustive-deps
   const many = files.length > 1;
   const go = React.useCallback((d: 1 | -1) => { if (files.length > 1) onIndex((index + d + files.length) % files.length); }, [files.length, index, onIndex]);
   const zoomable = info.kind === 'image' || info.kind === 'pdf';

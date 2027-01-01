@@ -287,7 +287,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     { key: 'name', header: '趋势', width: 'minmax(170px,1.3fr)', render: t => <ObjectCell name={t.name} meta={t.source} /> },
     { key: 'type', header: '类别', width: '72px', render: t => <Pill>{uiText(TREND_TYPE[t.type])}</Pill> },
     { key: 'season', header: '季节', width: '64px', render: t => <Mono><span>{seasonName(t.seasonId)}</span></Mono> },
-    { key: 'links', header: '档案 / 客户', width: '96px', align: 'right', render: t => <span className="mist-num">{t.productIds.length} / {trendCustomers(state, t).length}</span> },
+    { key: 'links', header: '档案 / 客户', width: '96px', align: 'right', render: t => <span className="mist-num">{t.productIds.length} / {trendCustomers(state, t, { canReadCustomers }).length}</span> },
   ];
   const showCols: Column<MarketShow>[] = [
     { key: 'name', header: '展会', width: 'minmax(170px,1.3fr)', render: x => <ObjectCell name={x.name} meta={`${x.location}${x.booth ? ' · ' + x.booth : ''}`} /> },
@@ -310,7 +310,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     return <PreviewSummary openLabel="打开季节详情" onOpen={() => full.open(selSeason.id)} data={{ code: selSeason.code, status: <Pill tone={st.tone}>{uiText(st.label)}</Pill>, title: selSeason.name, description: `${selSeason.startDate} — ${selSeason.endDate}`,
       facts: [{ label: '订单', value: ui`${b.orders.length} 单` }, { label: '开发', value: ui`${b.devs.length} 个` }, { label: '里程碑', value: ui`${selSeason.milestones.length} 个` }, { label: '下一个里程碑', value: next ? `${uiText(next.label)} · ${next.date.slice(5)}` : uiText('无') }] }} />;
   })() : selTrend ? <PreviewSummary openLabel="打开趋势详情" onOpen={() => full.open(selTrend.id)} data={{ code: seasonName(selTrend.seasonId), status: <Pill>{uiText(TREND_TYPE[selTrend.type])}</Pill>, title: selTrend.name, description: selTrend.source,
-      facts: [{ label: '关联面料档案', value: ui`${selTrend.productIds.length} 个` }, { label: '关联客户', value: ui`${trendCustomers(state, selTrend).length} 个` }] }} />
+      facts: [{ label: '关联面料档案', value: ui`${selTrend.productIds.length} 个` }, { label: '关联客户', value: ui`${trendCustomers(state, selTrend, { canReadCustomers }).length} 个` }] }} />
     : selShow ? (() => { const ls = showLeads(selShow), st = SHOW_STATUS[selShow.status] ?? { label: selShow.status || '未知状态', tone: 'neutral' as const }; return <PreviewSummary openLabel="打开展会与线索" onOpen={() => full.open(selShow.id)} data={{ code: seasonName(selShow.seasonId), status: <Pill tone={st.tone}>{uiText(st.label)}</Pill>, title: selShow.name, description: `${selShow.location}${selShow.booth ? ' · ' + selShow.booth : ''}`,
       facts: [{ label: '日期', value: `${selShow.startDate} — ${selShow.endDate}` }, { label: '费用', value: `${selShow.currency} ${selShow.cost}` }, { label: '线索', value: ui`${ls.length} 条` }, { label: '已转入 CRM', value: ui`${ls.filter(l => l.status === 'Converted').length} 条` }] }} />; })() : null;
   if (full.active && detail) return <ListDetailPage backLabel="季节性与趋势" onBack={full.back} after={<ModuleEditorDialog spec={dialog} onClose={closeDialog} />}>{detail}{voidBar}</ListDetailPage>;

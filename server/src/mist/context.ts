@@ -79,10 +79,19 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
       return batchLoaded;
     }
     batchLoaded = (async () => {
-      const memberships: any[] = await db.companyMember.findMany({
-        where: { companyId, userId: { in: ids }, status: 'active' },
-        include: { company: true },
-      });
+      const BATCH_CHUNK = 200;
+      const RELATION_CAP = 2000;
+      const memberships: any[] = [];
+      for (let i = 0; i < ids.length; i += BATCH_CHUNK) {
+        const chunk = ids.slice(i, i + BATCH_CHUNK);
+        const chunkRows: any[] = await db.companyMember.findMany({
+          where: { companyId, userId: { in: chunk }, status: 'active' },
+          include: { company: true },
+          orderBy: { id: 'asc' },
+          take: chunk.length,
+        });
+        memberships.push(...chunkRows);
+      }
       // 若内存测试适配器未实现 include:{company:true}，回退到逐员 loadUserWithRoles + buildLoadedAuthTokenPayload 以保证 100% 口径一致。
       if (memberships.some(m => m?.company === undefined)) return null;
       const activeMembers = new Map<string, any>();
@@ -95,13 +104,20 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
       if (!activeIds.length) {
         return { activeMembers, users: new Map(), overrides: new Map(), ledDepts: new Map(), canSynthesize: true };
       }
-      const userRows: any[] = await db.userAccount.findMany({
-        where: { id: { in: activeIds }, status: 'active', deletedAt: null },
-        include: {
-          roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
-          primaryDepartment: true,
-        },
-      });
+      const userRows: any[] = [];
+      for (let i = 0; i < activeIds.length; i += BATCH_CHUNK) {
+        const chunk = activeIds.slice(i, i + BATCH_CHUNK);
+        const chunkRows: any[] = await db.userAccount.findMany({
+          where: { id: { in: chunk }, status: 'active', deletedAt: null },
+          include: {
+            roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
+            primaryDepartment: true,
+          },
+          orderBy: { id: 'asc' },
+          take: chunk.length,
+        });
+        userRows.push(...chunkRows);
+      }
       if (userRows.some(u => !Array.isArray(u?.roles) || u.roles.some((ur: any) => !Array.isArray(ur?.role?.permissions)))) {
         return null;
       }
@@ -111,31 +127,43 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
       const hasOverrideBatch = typeof db.userPermissionOverrides?.findMany === 'function';
       const hasDeptBatch = typeof db.department?.findMany === 'function';
       if (hasOverrideBatch) {
-        const rows: Array<{ userId: string; scope: string }> = await db.userPermissionOverrides.findMany({
-          where: {
-            userId: { in: activeIds },
-            isActive: true,
-            deletedAt: null,
-            companyId,
-            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
-          },
-          select: { userId: true, scope: true },
-        });
-        for (const r of rows) {
-          if (!r.userId || !r.scope) continue;
-          const list = overrides.get(r.userId);
-          if (list) list.push(r.scope); else overrides.set(r.userId, [r.scope]);
+        for (let i = 0; i < activeIds.length; i += BATCH_CHUNK) {
+          const chunk = activeIds.slice(i, i + BATCH_CHUNK);
+          const rows: Array<{ userId: string; scope: string }> = await db.userPermissionOverrides.findMany({
+            where: {
+              userId: { in: chunk },
+              isActive: true,
+              deletedAt: null,
+              companyId,
+              OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+            },
+            select: { userId: true, scope: true },
+            orderBy: { id: 'asc' },
+            take: RELATION_CAP,
+          });
+          if (rows.length >= RELATION_CAP) return null;
+          for (const r of rows) {
+            if (!r.userId || !r.scope) continue;
+            const list = overrides.get(r.userId);
+            if (list) list.push(r.scope); else overrides.set(r.userId, [r.scope]);
+          }
         }
       }
       if (hasDeptBatch) {
-        const depts: Array<{ id: string; headId: string | null; metadata?: unknown }> = await db.department.findMany({
-          where: { companyId, headId: { in: activeIds }, status: 'active', parentId: { not: null } },
-          select: { id: true, headId: true, metadata: true },
-        });
-        for (const d of depts) {
-          if (!d.headId) continue;
-          const list = ledDepts.get(d.headId);
-          if (list) list.push(d); else ledDepts.set(d.headId, [d]);
+        for (let i = 0; i < activeIds.length; i += BATCH_CHUNK) {
+          const chunk = activeIds.slice(i, i + BATCH_CHUNK);
+          const depts: Array<{ id: string; headId: string | null; metadata?: unknown }> = await db.department.findMany({
+            where: { companyId, headId: { in: chunk }, status: 'active', parentId: { not: null } },
+            select: { id: true, headId: true, metadata: true },
+            orderBy: { id: 'asc' },
+            take: RELATION_CAP,
+          });
+          if (depts.length >= RELATION_CAP) return null;
+          for (const d of depts) {
+            if (!d.headId) continue;
+            const list = ledDepts.get(d.headId);
+            if (list) list.push(d); else ledDepts.set(d.headId, [d]);
+          }
         }
       }
       return { activeMembers, users, overrides, ledDepts, canSynthesize: hasOverrideBatch && hasDeptBatch };

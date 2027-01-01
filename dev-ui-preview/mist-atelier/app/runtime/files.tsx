@@ -29,7 +29,7 @@ export function useFilePreview() {
     return ws.readFile(file as MistFile, options);
   }, [ws]);
   const download = ws?.downloadFile ? (file: PreviewFile) => ws.downloadFile(file as MistFile) : undefined;
-  const node = open ? <FilePreview files={open.files} index={open.index} onIndex={index => setOpen(o => o && { ...o, index })} onClose={() => setOpen(null)} load={load} onDownload={download} /> : null;
+  const node = open ? <FilePreview files={open.files} index={open.index} onIndex={index => setOpen(o => o && { ...o, index })} onClose={() => setOpen(null)} load={load} onDownload={download} cacheScope={previewScope} /> : null;
   return { open: show, node };
 }
 

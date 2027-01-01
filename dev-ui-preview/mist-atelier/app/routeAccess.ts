@@ -20,11 +20,18 @@ export function personalSettingsSection(route: { view: string; section?: string 
 /** Read pages and creation URLs have distinct requirements, including query-driven creation. */
 export function canOpenMistView(
   target: string | { view: string; id?: string; section?: string },
-  context: { canAccessView: (view: View) => boolean; platformOperator: boolean; platformCompany?: boolean; hasPermission?: (scope: string) => boolean },
+  context: {
+    canAccessView: (view: View) => boolean;
+    platformOperator: boolean;
+    platformCompany?: boolean;
+    hasPermission?: (scope: string) => boolean;
+    hiddenSections?: ReadonlySet<string>;
+  },
   referencePreview: boolean,
 ): boolean {
   const view = typeof target === 'string' ? target : target.view;
-  const sourcingCreate = typeof target !== 'string' && view === 'development' && target.section === 'sourcing' && target.id === 'new';
+  const section = typeof target === 'string' ? undefined : target.section;
+  const sourcingCreate = typeof target !== 'string' && view === 'development' && section === 'sourcing' && target.id === 'new';
   const write = view === 'development/new' || sourcingCreate ? 'products:write' : view === 'orders/new' ? 'orders:write' : undefined;
   if (write && !context.hasPermission?.(write)) return false;
   if (COMPANY_ADMIN_VIEWS.has(view)) return canOpenCompanyAdmin(context.canAccessView, context.hasPermission);
@@ -33,7 +40,43 @@ export function canOpenMistView(
   if (view === 'platform-admin') return context.platformOperator;
   if (view === 'states' || view === 'design-system') return referencePreview;
   const base = view.split('/')[0];
-  return REGISTERED_VIEWS.has(base) && context.canAccessView(base as View);
+  if (!REGISTERED_VIEWS.has(base) || !context.canAccessView(base as View)) return false;
+  if (base === 'payment-vouchers' && section === 'payables') {
+    if (context.hiddenSections?.has('payables')) return false;
+    if (
+      context.hasPermission
+      && !((context.hasPermission('invoices:read') && context.hasPermission('vouchers:read'))
+        || context.hasPermission('invoices:reconcile')
+        || context.hasPermission('vouchers:write'))
+    ) return false;
+  }
+  if (base === 'customs' && section === 'rebate') {
+    if (context.hiddenSections?.has('exportRebate')) return false;
+    if (context.hasPermission && !context.hasPermission('tax:read')) return false;
+  }
+  if (base === 'customs' && section === 'lc') {
+    if (context.hiddenSections?.has('customs')) return false;
+    if (context.hasPermission && !context.hasPermission('customs:read')) return false;
+  }
+  if (base === 'crm') {
+    if (context.hiddenSections?.has('relations')) return false;
+    if (context.hasPermission && !context.hasPermission('relations:read')) return false;
+    if (section === 'opportunities' || section === 'followups') {
+      if (context.hiddenSections?.has('crm')) return false;
+      if (context.hasPermission && !context.hasPermission('crm:read')) return false;
+    }
+  }
+  if (base === 'invoices') {
+    if (context.hiddenSections?.has('receivables')) return false;
+    if (context.hasPermission && !context.hasPermission('invoices:read')) return false;
+  }
+  if (base === 'risks') {
+    if (context.hiddenSections?.has('risks')) return false;
+    if (context.hasPermission && !context.hasPermission('risk:read')) return false;
+  }
+  if (base === 'claims' && context.hiddenSections?.has('claims')) return false;
+  if (base === 'suppliers' && context.hasPermission && !context.hasPermission('suppliers:read')) return false;
+  return true;
 }
 
 /** 服务端因未配置审批人而拒绝提交（订单、出运、供应商承诺等）。 */

@@ -115,6 +115,7 @@ export function NotificationsPage() {
             hasPermission: session.hasPermission,
             platformOperator: session.user?.platformRole === 'platform_admin',
             platformCompany: Boolean(session.user?.platformCompany),
+            hiddenSections: hiddenSectionKeys,
           },
           false,
         ),
@@ -127,6 +128,7 @@ export function NotificationsPage() {
         hasPermission: session.hasPermission,
         platformOperator: session.user?.platformRole === 'platform_admin',
         platformCompany: Boolean(session.user?.platformCompany),
+        hiddenSections: hiddenSectionKeys,
       },
       false,
     );

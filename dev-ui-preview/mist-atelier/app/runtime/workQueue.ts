@@ -44,6 +44,7 @@ export type MistWorkOptions = {
   canReadCompanyBank?: boolean;
   canReadSupplierBank?: boolean;
   claimsHidden?: boolean;
+  payablesHidden?: boolean;
   /** 本公司；只有本公司的审批按业务模块归类。 */
   workspaceId?: string;
 };
@@ -260,10 +261,10 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     const decide = disposition && disposition.decision !== 'release' && !disposition.noRecoveryDecision && !disposition.recoveryDecision && can('aftersales:approve');
     if (!inspect && !dispose && !decide) continue;
     const action = inspect ? '待送复检' : decide ? '待追偿决定' : passed ? '待恢复可用' : '待处置';
-    push({ id:'quarantine:'+row.id, source:'material', title:`${f.purchases.find(purchase => purchase.id === stock.purchaseId)?.code || stock.id} · ${uiText(action)}`, meta:[stock.name,`${row.quarantinedQuantity} ${uiUnit(stock.unit)}`].join(' · '), when:action, urgent:!!dispose && failed, at:disposition?.at || row.at,
+    push({ id:'quarantine:'+row.id, source:'material', title:`${f.purchases.find(purchase => purchase.id === stock.purchaseId)?.code || stock.id} · ${uiText(action)}`, meta:[maskFreeText(stock.name),`${row.quarantinedQuantity} ${uiUnit(stock.unit)}`].join(' · '), when:action, urgent:!!dispose && failed, at:disposition?.at || row.at,
       target:{view:'inventory',id:stock.id,detail:'full'} });
   }
-  if (canRead('payment-vouchers') && canRead('procurement') && can('invoices:read') && can('vouchers:read') && can('procurement:read') && can(MIST_FINANCE_SCOPES.reconcile)) {
+  if (!options.payablesHidden && canRead('payment-vouchers') && canRead('procurement') && can('invoices:read') && can('vouchers:read') && can('procurement:read') && can(MIST_FINANCE_SCOPES.reconcile)) {
     let disposals: ReturnType<typeof financialDisposalViews> = [];
     try {
       disposals = options.financialDisposals ?? financialDisposalViews(state, new Set((f.purchases || []).map(row => row.id)));
@@ -292,7 +293,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     if (borrowerId !== me) continue;
     const sample = f.samples.find(sample => sample.id === loan.sampleId);
     if (!sample) continue;
-    push({ id: 'sample-return:' + loan.id, source: 'task', title: sample.name, meta: [`${sampleLoanRemaining(state, loan.id)} ${uiUnit(sample.unit)}`, loan.expectedReturn && `${uiText('应还')} ${loan.expectedReturn}`].filter(Boolean).join(' · '), when: '待归还', urgent: !!loan.expectedReturn && loan.expectedReturn < today,
+    push({ id: 'sample-return:' + loan.id, source: 'task', title: maskFreeText(sample.name), meta: [`${sampleLoanRemaining(state, loan.id)} ${uiUnit(sample.unit)}`, loan.expectedReturn && `${uiText('应还')} ${loan.expectedReturn}`].filter(Boolean).join(' · '), when: '待归还', urgent: !!loan.expectedReturn && loan.expectedReturn < today,
       at: loan.at, due: loan.expectedReturn, target: { view: 'samples', id: sample.id, detail: 'full' } });
   }
   if (canRead('qc-workbench')) for (const task of state.fulfillment.qcTasks) {
@@ -349,8 +350,9 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       target: { view: 'shipments', id: shipment.id, detail: 'full' } });
   }
   if (canRead('payment-vouchers')) {
+    const payablesAllowed = !options.payablesHidden;
     const requests = state.payables?.requests ?? [], since = addDays(today, -FINANCE_RETURN_DAYS);
-    if(me&&canRead('procurement')&&can(PAYMENT_REQUEST_SCOPES.create)&&Array.isArray(state.payables?.bills)&&Array.isArray(f.purchases)){
+    if(payablesAllowed&&me&&canRead('procurement')&&can(PAYMENT_REQUEST_SCOPES.create)&&Array.isArray(state.payables?.bills)&&Array.isArray(f.purchases)){
       const contracts=new Map(f.purchases.map(purchase=>[purchase.id,purchase]));
       let openBills: ReturnType<typeof payableBills> = [];
       try { openBills = payableBills(state, today); } catch { /* ignore malformed payable bills */ }
@@ -380,7 +382,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       }
     }
     const settlementFacts = state.payables?.settlements;
-    if (me && canRead('procurement') && can(SETTLEMENT_SCOPES.submit) && Array.isArray(settlementFacts) && f.purchases && f.receipts) {
+    if (payablesAllowed && me && canRead('procurement') && can(SETTLEMENT_SCOPES.submit) && Array.isArray(settlementFacts) && f.purchases && f.receipts) {
       for (const purchase of f.purchases) {
         if (purchase.state !== 'approved' || purchase.requesterId !== me) continue;
         const heldInvoice=state.payables?.bills.some(bill=>bill.state==='open'&&bill.lines.some(line=>line.purchaseId===purchase.id&&line.awaitingSettlement&&!line.settlementId));
@@ -411,7 +413,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
       }
     }
     // 最终结算后仍有剩余预付（短交、结案）：提醒财务与供应商确认退款或转抵到其他合同。
-    if (can('invoices:reconcile')) for (const settlement of state.payables?.settlements ?? []) {
+    if (payablesAllowed && can('invoices:reconcile')) for (const settlement of state.payables?.settlements ?? []) {
       if (settlement.state !== 'confirmed' || !settlement.final) continue;
       let residual: ReturnType<typeof purchasePrepaymentReadback>;
       try { residual = purchasePrepaymentReadback(state, settlement.purchaseId); } catch { continue; }
@@ -420,7 +422,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
         meta: [maskSup(settlement.supplier), `${settlement.currency} ${residual.residualAfterFinal.toLocaleString('en-US', {minimumFractionDigits:2,maximumFractionDigits:2})}`].filter(Boolean).join(' · '),
         when: '待处理', urgent: false, at: settlement.confirmation?.at || settlement.submittedAt, target: {view:'payment-vouchers',id:settlement.id,section:'payables'} });
     }
-    if (can(SETTLEMENT_SCOPES.confirm)) for (const settlement of state.payables?.settlements ?? []) {
+    if (payablesAllowed && can(SETTLEMENT_SCOPES.confirm)) for (const settlement of state.payables?.settlements ?? []) {
       if (settlement.state !== 'pending') continue;
       const amountText = Number.isFinite(settlement.amount) ? `${settlement.currency} ${settlement.amount.toLocaleString('en-US', {minimumFractionDigits:2,maximumFractionDigits:2})}` : '';
       push({ id: 'settlement:' + settlement.id, source: 'finance', title: `${settlement.code} · ${uiText('待财务复核')}`,
@@ -477,14 +479,14 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     if (canRead('invoices')&&can('invoices:write')) for (const invoice of (state.invoices ?? []).filter(isPendingFinanceMistInvoice))
       push({ id: 'invoice:' + invoice.id, source: 'finance', title: ui`${invoice.code} · 发票待财务确认`, meta: [maskCust(invoice.customer), invoice.order].filter(Boolean).join(' · '), when: '待确认', urgent: false, at: invoice.due || '',
         due: invoice.due || undefined, target: { view: 'invoices', section: 'pending', id: invoice.id } as MistTarget });
-    if (can(MIST_FINANCE_SCOPES.voucher)) for (const request of requests) {
+    if (payablesAllowed && can(MIST_FINANCE_SCOPES.voucher)) for (const request of requests) {
       if (request.state !== 'approved' || !(request.amount > 0) || request.purpose === 'bill' && !can(MIST_FINANCE_SCOPES.reconcile)) continue;
       // Approval returns to the original full request after a reversal; historical payment IDs are not a live balance.
       push({id:'payment-request:'+request.id,source:'finance',title:`${request.code} · ${uiText('待付款')}`,
         meta:[maskSup(request.supplier),`${request.currency} ${request.amount.toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})}`].filter(Boolean).join(' · '),
         when:'待付款',urgent:false,at:request.decision?.at||request.submittedAt,target:{view:'payment-vouchers',id:request.id,section:'payables'}});
     }
-    for (const request of requests.filter(item => item.state === 'rejected' && item.requesterId === me && safeBusinessDate(item.decision?.at) >= since)) {
+    if (payablesAllowed) for (const request of requests.filter(item => item.state === 'rejected' && item.requesterId === me && safeBusinessDate(item.decision?.at) >= since)) {
       const resubmitted = requests.some(other => other.id !== request.id && other.submittedAt > request.submittedAt && other.state !== 'cancelled' && other.supplierId === request.supplierId && other.purpose === request.purpose
         && (other.purchaseId ?? other.settlementId ?? other.planId ?? '') === (request.purchaseId ?? request.settlementId ?? request.planId ?? ''));
       if (resubmitted) continue;

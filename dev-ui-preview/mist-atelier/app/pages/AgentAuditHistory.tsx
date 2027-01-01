@@ -48,9 +48,13 @@ export function AgentAuditHistory(){
   const session=useMistSession(),w=useMistWorkspace();
   if(!w.workspace?.id)return <EmptyState title={uiText('尚未进入公司')}/>;
   const identity=JSON.stringify([session.sessionKey,session.user?.id,w.workspace.id]);
-  return <AuditHistoryView key={identity} workspaceId={w.workspace.id} members={workspaceMembers(w.workspace,w.state,session.user)}/>;
+  const hiddenSections = React.useMemo(
+    () => new Set((w.workspace?.access?.hidden ?? []).map(sec => sec.key)),
+    [w.workspace?.access?.hidden],
+  );
+  return <AuditHistoryView key={identity} workspaceId={w.workspace.id} members={workspaceMembers(w.workspace,w.state,session.user)} hiddenSections={hiddenSections}/>;
 }
-export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;members?:Array<{id:string;name:string}>}){
+export function AuditHistoryView({workspaceId,members=[],hiddenSections}:{workspaceId:string;members?:Array<{id:string;name:string}>;hiddenSections?:ReadonlySet<string>}){
   const nav=useNav();
   const [scope,setScope]=React.useState('mine'),[phase,setPhase]=React.useState(''),[person,setPerson]=React.useState('');
   const [related,setRelated]=React.useState<{key:'proposalId'|'agentSessionId';value:string}|null>(null),[detailReload,setDetailReload]=React.useState(0);
@@ -96,7 +100,7 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
   const open=(row:AgentAuditEntry)=>{inputRequested.current=false;setShowInput(false);setOffset(0);setDetail(null);setDetailError('');setCopyState(null);setSelected(row);};
   const copyOperation=async()=>{if(!selected)return;const id=selected.requestId,serial=listSeq.current;try{await navigator.clipboard.writeText(id);if(alive.current&&serial===listSeq.current)setCopyState({id,ok:true});}catch{if(alive.current&&serial===listSeq.current)setCopyState({id,ok:false});}};
   const session=useMistSession();
-  const canOpenTarget=(target:AgentAuditDetail['targets'][number])=>!session?.canAccessView||canOpenMistView({view:target.view,id:target.id,section:target.section},{canAccessView:session.canAccessView,platformOperator:session.user?.platformRole==='platform_admin',hasPermission:session.hasPermission},false);
+  const canOpenTarget=(target:AgentAuditDetail['targets'][number])=>!session?.canAccessView||canOpenMistView({view:target.view,id:target.id,section:target.section},{canAccessView:session.canAccessView,platformOperator:session.user?.platformRole==='platform_admin',hasPermission:session.hasPermission,hiddenSections},false);
   const openTarget=(target:AgentAuditDetail['targets'][number])=>{if(!canOpenTarget(target))return;setSelected(null);if(target.section)nav?.go(target.view,target.id,{section:target.section});else nav?.go(target.view,target.id);};
   const openableRelatedTargets=(detail?.targets?.slice(1)??[]).filter(canOpenTarget);
   return <div className="mist-col">

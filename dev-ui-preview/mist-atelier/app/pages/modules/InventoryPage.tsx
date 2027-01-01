@@ -614,7 +614,7 @@ export function InventoryPage() {
     const rt = f.returnReceipts.find(row => row.id === goods.returnReceiptId);
     if (!rt) return;
     const snap = revLock.capture();
-    editor.open({ title: '退货收货', fields: [{ ...field('warehouseId', '收货仓库', 'select', true, (f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + row.name, preserveLabel: true }))), readonly: true }, field('quantity', uiUnit(source.unit) ? `本次实收数量（${uiUnit(source.unit)}）` : '本次实收数量', 'number'), field('location', '库位'), field('batchNumber', '退货批号'), field('ownership', '货权', 'select', true, [emptyOption, ...(claim?.dispositions.find(row=>row.id===goods.dispositionId)?.kind==='Repair'?[]:[{ value: 'Owned', label: '我方货权' }]), { value: 'Transferred', label: '客户货权' }]), field('ownershipDate', '货权确认日期', 'date'), { ...field('ownershipEvidence', '货权依据', 'textarea') }, field('receivedAt', '收货日期', 'date'), { ...field('basis', '收货依据', 'textarea'), hint: `${source.style} · 批准 ${source.quantity}${unitSuffix(source.unit)}，已收 ${goods.receivedQuantity || 0}${unitSuffix(source.unit)}` }, field('fileId', '收货凭据', 'select', false, [emptyOption, ...state.files.map(file => ({ value: file.id, label: file.name, preserveLabel: true }))])], initialValues: { warehouseId: rt.warehouseId, quantity: 0, location: '', batchNumber: '', ownership: '', ownershipDate: today(), ownershipEvidence: '', receivedAt: today(), basis: '', fileId: '' }, submit: v => runWithLock({ type: 'fulfillment.claimInventory.receive', payload: { goodsId: goods.id, quantity: number(v, 'quantity'), unit: source.unit, warehouseId: rt.warehouseId, location: text(v, 'location'), batchNumber: text(v, 'batchNumber'), ownership: text(v, 'ownership') as 'Owned' | 'Transferred', ownershipDate: text(v, 'ownershipDate'), ownershipEvidence: text(v, 'ownershipEvidence'), receivedAt: text(v, 'receivedAt'), basis: text(v, 'basis'), fileIds: text(v, 'fileId') ? [text(v, 'fileId')] : [] } }, snap) });
+    editor.open({ title: '退货收货', fields: [{ ...field('warehouseId', '收货仓库', 'select', true, (f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + row.name, preserveLabel: true }))), readonly: true }, { ...field('quantity', uiUnit(source.unit) ? `本次实收数量（${uiUnit(source.unit)}）` : '本次实收数量', 'number'), min: 0.0001, step: 'any' }, field('location', '库位'), field('batchNumber', '退货批号'), field('ownership', '货权', 'select', true, [emptyOption, ...(claim?.dispositions.find(row=>row.id===goods.dispositionId)?.kind==='Repair'?[]:[{ value: 'Owned', label: '我方货权' }]), { value: 'Transferred', label: '客户货权' }]), field('ownershipDate', '货权确认日期', 'date'), { ...field('ownershipEvidence', '货权依据', 'textarea') }, field('receivedAt', '收货日期', 'date'), { ...field('basis', '收货依据', 'textarea'), hint: `${source.style} · 批准 ${source.quantity}${unitSuffix(source.unit)}，已收 ${goods.receivedQuantity || 0}${unitSuffix(source.unit)}` }, field('fileId', '收货凭据', 'select', false, [emptyOption, ...state.files.map(file => ({ value: file.id, label: file.name, preserveLabel: true }))])], initialValues: { warehouseId: rt.warehouseId, quantity: '', location: '', batchNumber: '', ownership: '', ownershipDate: today(), ownershipEvidence: '', receivedAt: today(), basis: '', fileId: '' }, submit: v => runWithLock({ type: 'fulfillment.claimInventory.receive', payload: { goodsId: goods.id, quantity: number(v, 'quantity'), unit: source.unit, warehouseId: rt.warehouseId, location: text(v, 'location'), batchNumber: text(v, 'batchNumber'), ownership: text(v, 'ownership') as 'Owned' | 'Transferred', ownershipDate: text(v, 'ownershipDate'), ownershipEvidence: text(v, 'ownershipEvidence'), receivedAt: text(v, 'receivedAt'), basis: text(v, 'basis'), fileIds: text(v, 'fileId') ? [text(v, 'fileId')] : [] } }, snap) });
   };
   const scrapSpec = (stock: FulfillmentStock): ModuleEditorSpec | null => {
     const record = f?.receivedRecords.find(row => row.stockId === stock.id);
@@ -689,11 +689,11 @@ export function InventoryPage() {
         ...(linked ? [field('targetProductionId', '接收加工单', 'select', true, [emptyOption, ...targets])] : []),
         ...(kind !== 'return' && fulfillmentPositions(stock).length > 1 ? [field('sourceLocation', kind === 'move' ? '移出位置' : '本次出库位置', 'select', true, [{ value: '__choose__', label: '请选择位置' }, ...fulfillmentPositions(stock).map(position => ({ value: position.location, label: `${position.location || uiText('位置未记录')} · ${position.available}${unitSuffix(stock.unit)}`, preserveLabel: true }))])] : []),
         ...(kind === 'return' ? [field('issueId', '原出库', 'select', true, [emptyOption, ...(f?.stockMovements || []).filter(movement => movement.stockId === stock.id && movement.kind === 'issue' && !movement.shipmentLink && !movement.shipmentCorrectionHold && stockIssueRemaining(state!, movement.id) > 0).map(movement => ({ value: movement.id, label: `${movement.person} · ${uiText('可退回')} ${stockIssueRemaining(state!, movement.id)}${unitSuffix(stock.unit)} · ${movement.location} · ${businessWhen(movement.at)} · ${movement.note}`, preserveLabel: true }))])] : []),
-        field('quantity', uiUnit(stock.unit) ? `数量（${uiUnit(stock.unit)}）` : '数量', 'number'),
+        { ...field('quantity', uiUnit(stock.unit) ? `数量（${uiUnit(stock.unit)}）` : '数量', 'number'), min: 0.0001, step: 'any' },
         field('location', kind === 'move' ? '移入位置' : '交接地点'), field('person', linked ? '交接联系人' : kind === 'issue' ? '接收方（工厂 / 出运 / 人员）' : '接收 / 交付方'), field('note', '交接依据', 'textarea'),
         ...(kind === 'issue' ? [confirmField('出库后不能撤销，只能按原出库退回')] : []),
       ],
-      initialValues: { confirm: false, quantity: kind === 'return' ? 0 : kind === 'move' && fulfillmentPositions(stock).length > 1 ? '' : initialQuantity, location: kind === 'return' || stock.location === '多个位置' ? '' : stock.location, person: '', note: '', issueId: '', sourceLocation: '__choose__', targetProductionId: targets.length === 1 ? targets[0].value : '' },
+      initialValues: { confirm: false, quantity: kind === 'return' ? '' : kind === 'move' && fulfillmentPositions(stock).length > 1 ? '' : initialQuantity, location: kind === 'return' || stock.location === '多个位置' ? '' : stock.location, person: '', note: '', issueId: '', sourceLocation: '__choose__', targetProductionId: targets.length === 1 ? targets[0].value : '' },
       submit: v => {
         if (kind === 'issue') confirmed(v);
         const payload = { id: stock.id, quantity: number(v, 'quantity'), location: text(v, 'location'), person: text(v, 'person'), note: text(v, 'note'), ...(text(v, 'sourceLocation') !== '__choose__' ? { sourceLocation: text(v, 'sourceLocation') } : {}) };
@@ -708,9 +708,9 @@ export function InventoryPage() {
     title: '其他入库', submitLabel: '登记入库',
     sections: [{ id: 'source', label: '来源', fields: ['reason', 'lineId', 'source', 'evidence'] }, { id: 'goods', label: '货物', fields: ['name', 'unit', 'quantity', 'warehouseId', 'location', 'dyeLot', 'shade', 'rolls'] }, { id: 'cost', label: '成本', fields: ['unitCost', 'currency'] }],
     fields: [field('reason', '来源类型', 'select', true, [emptyOption, ...Object.entries(OTHER_RECEIPT_REASONS).map(([value, label]) => ({ value, label }))]), field('lineId', '订单条目', 'select', true, lineOptions), field('source', '来源单位 / 单号'), field('evidence', '入库依据', 'textarea'),
-      field('name', '物料名称'), { ...choiceField('unit', '单位', undefined), optionsOf: () => localizedUnitOptions(UNITS) }, field('quantity', '入库数量', 'number'), ...(activeWarehouses.length ? [field('warehouseId', '仓库', 'select', true, [emptyOption, ...activeWarehouses])] : []), field('location', '库位'), { ...field('dyeLot', '缸号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('shade', '色号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: { key: 'lineId', values: fabricLineIds } },
-      field('unitCost', '单位成本', 'number', false), { ...choiceField('currency', '币种', CURRENCIES, false, true) }],
-    initialValues: { reason: '', lineId: '', source: '', evidence: '', name: '', unit: '', quantity: 0, warehouseId: activeWarehouses.length === 1 ? activeWarehouses[0].value : '', location: activeWarehouses.length === 1 ? warehouseName(activeWarehouses[0].value) : '', dyeLot: '', shade: '', rolls: '', unitCost: '', currency: '' },
+      field('name', '物料名称'), { ...choiceField('unit', '单位', undefined), optionsOf: () => localizedUnitOptions(UNITS) }, { ...field('quantity', '入库数量', 'number'), min: 0.0001, step: 'any' }, ...(activeWarehouses.length ? [field('warehouseId', '仓库', 'select', true, [emptyOption, ...activeWarehouses])] : []), field('location', '库位'), { ...field('dyeLot', '缸号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('shade', '色号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: { key: 'lineId', values: fabricLineIds } },
+      { ...field('unitCost', '单位成本', 'number', false), min: 0, step: 'any' }, { ...choiceField('currency', '币种', CURRENCIES, false, true) }],
+    initialValues: { reason: '', lineId: '', source: '', evidence: '', name: '', unit: '', quantity: '', warehouseId: activeWarehouses.length === 1 ? activeWarehouses[0].value : '', location: activeWarehouses.length === 1 ? warehouseName(activeWarehouses[0].value) : '', dyeLot: '', shade: '', rolls: '', unitCost: '', currency: '' },
     derive: (key, value) => key === 'warehouseId' ? { location: warehouseName(String(value || '')) || '' } : {},
     submit: v => {
       const line = state?.orderLines.find(row => row.id === text(v, 'lineId'));
@@ -734,7 +734,7 @@ export function InventoryPage() {
     })];
     return {
     title: '预留库存', submitLabel: '确认预留',
-    fields: [field('lineId', '预留给订单条目', 'select', true, reserveLineOptions), field('quantity', uiUnit(stock.unit) ? `数量（${uiUnit(stock.unit)}）` : '数量', 'number'), field('purpose', '用途 / 单号')],
+    fields: [field('lineId', '预留给订单条目', 'select', true, reserveLineOptions), { ...field('quantity', uiUnit(stock.unit) ? `数量（${uiUnit(stock.unit)}）` : '数量', 'number'), min: 0.0001, step: 'any' }, field('purpose', '用途 / 单号')],
     initialValues: { lineId: '', quantity: freeQuantity(stock), purpose: '' },
     issue: () => reserveLineOptions.length <= 1 ? '当前没有同单位、同货权的可预留订单条目' : '',
     submit: v => { const line = state?.orderLines.find(row => row.id === text(v, 'lineId')); if (!line) throw new Error('请选择订单条目'); return runWithLock({ type: 'fulfillment.stock.reserve', payload: { stockId: stock.id, orderId: line.orderId, lineId: line.id, quantity: number(v, 'quantity'), purpose: text(v, 'purpose') } }, snap); },
@@ -774,11 +774,11 @@ export function InventoryPage() {
     return { title: '仓库调拨', submitLabel: '登记调出',
       fields: [
         ...(positions.length > 1 ? [field('sourceLocation', '调出位置', 'select', true, [emptyOption, ...positions.map(pos => ({ value: pos.location, label: `${pos.location} · ${pos.available}${unitSuffix(stock.unit)}`, preserveLabel: true }))])] : []),
-        field('quantity', uiUnit(stock.unit) ? `数量（${uiUnit(stock.unit)}）` : '数量', 'number'),
+        { ...field('quantity', uiUnit(stock.unit) ? `数量（${uiUnit(stock.unit)}）` : '数量', 'number'), min: 0.0001, step: 'any' },
         { ...field('toWarehouseId', '调入仓库', 'select', true, [emptyOption, ...initialTargets]), optionsOf: v => [emptyOption, ...transferTargetsFor(stock, text(v, 'sourceLocation'))] },
         field('toLocation', '调入库位'), field('carrier', '承运 / 经手'), field('note', '调拨依据', 'textarea'),
       ],
-      initialValues: { sourceLocation: '', quantity: positions.length > 1 ? 0 : freeQuantity(stock), toWarehouseId: initialTargets.length === 1 ? initialTargets[0].value : '', toLocation: '', carrier: '', note: '' },
+      initialValues: { sourceLocation: '', quantity: positions.length > 1 ? '' : (freeQuantity(stock) > 0 ? freeQuantity(stock) : ''), toWarehouseId: initialTargets.length === 1 ? initialTargets[0].value : '', toLocation: '', carrier: '', note: '' },
       derive: (key, value, values) => {
         if (key !== 'sourceLocation') return {};
         const nextTargets = transferTargetsFor(stock, String(value || ''));
@@ -797,7 +797,7 @@ export function InventoryPage() {
     const baseline=state?stockCountSource(state,stock):'';
     const positions = fulfillmentPositions(stock).filter(pos => pos.available > 0);
     return { title: '库存盘点', submitLabel: '提交盘点',
-      fields: [...positions.map((pos, i) => ({ ...field(`count${i}`, `${pos.location || '位置未记录'} 实盘（账面 ${pos.available}${unitSuffix(stock.unit)}）`, 'number') })), field('note', '盘点说明', 'textarea')],
+      fields: [...positions.map((pos, i) => ({ ...field(`count${i}`, `${pos.location || '位置未记录'} 实盘（账面 ${pos.available}${unitSuffix(stock.unit)}）`, 'number'), min: 0, step: 'any' })), field('note', '盘点说明', 'textarea')],
       initialValues: { ...Object.fromEntries(positions.map((pos, i) => [`count${i}`, pos.available])), note: '' },
       submit: v => {
         const checked=liveSource.current,current=checked.state?.fulfillment.stock.find(row=>row.id===stock.id);
