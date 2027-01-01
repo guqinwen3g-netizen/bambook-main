@@ -4,6 +4,7 @@ import { CompanyAccessError } from '../auth/companyAccess';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import type { TokenPayload } from '../auth/service';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
+import { preserveAgentIdentity } from '../mist/agentDelegation';
 import { freshOrderLineScope } from '../orders/orderLineWriteAccess';
 import { compareCodePoint, supplierFail, supplierFingerprint, supplierJson, supplierObject, SupplierContractError } from './supplierContractPolicy';
 
@@ -20,6 +21,12 @@ const normalizeOptCompanyId = (value: unknown): string | null | undefined =>
 /** The legacy auth loader only uses delegates. No token role/name defaults. */
 export async function freshSupplierActor(tx: SupplierContractTx, prior: TokenPayload | null | undefined, mode: SupplierAccessMode): Promise<TokenPayload> {
   if (!prior?.userId) return supplierFail('UNAUTHORIZED', '供应商业务操作需要真实登录账号。', 401);
+  if ((prior as { actorKind?: unknown }).actorKind === 'agent' && (mode === 'config' || mode === 'write' || mode === 'approve')) {
+    return supplierFail('FORBIDDEN', 'Agent 凭据不能执行供应商审批配置或承诺变更操作。', 403);
+  }
+  if ((prior as { platformOnly?: unknown }).platformOnly === true) {
+    return supplierFail('FORBIDDEN', '纯平台态会话不能直接执行公司供应商操作。', 403);
+  }
   try {
     if (typeof prior.companyId === 'string' && !prior.companyId.trim()) {
       return supplierFail('FORBIDDEN', '公司上下文无效，拒绝执行供应商操作。', 403);
@@ -39,9 +46,15 @@ export async function freshSupplierActor(tx: SupplierContractTx, prior: TokenPay
     const matchingPlatformCompany = effectiveCompanyId && prior.platformCompany?.companyId === effectiveCompanyId
       ? prior.platformCompany
       : undefined;
-    const current = matchingPlatformCompany
-      ? await buildLoadedAuthTokenPayload(tx as PrismaClient, user, effectiveCompanyId, matchingPlatformCompany)
-      : await buildLoadedAuthTokenPayload(tx as PrismaClient, user, effectiveCompanyId);
+    const current = preserveAgentIdentity(
+      matchingPlatformCompany
+        ? await buildLoadedAuthTokenPayload(tx as PrismaClient, user, effectiveCompanyId, matchingPlatformCompany)
+        : await buildLoadedAuthTokenPayload(tx as PrismaClient, user, effectiveCompanyId),
+      prior,
+    );
+    if ((rawCtxCompanyId === null || mode === 'config' || mode === 'write' || mode === 'approve') && rawCtxCompanyId !== undefined && !current.companyId) {
+      return supplierFail('COMPANY_SELECTION_REQUIRED', '多租户环境下须先选择目标公司再执行该供应商操作。', 401);
+    }
     if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
     if (!hasActualSupplierScope(current, mode === 'config' ? 'dictionary:write' : `procurement:${mode}`)
       || mode === 'config' && !current.roles.some(role => role === 'admin' || role === 'owner'))
@@ -72,6 +85,7 @@ export async function lockSupplierContracts(tx: SupplierContractTx, contracts: A
 export async function authorizeSupplierSources(tx: SupplierContractTx, prior: TokenPayload, requestedIds: string[], options: { mode: SupplierAccessMode; lock?: boolean; formal?: boolean; businessGates?: boolean }) {
   const ids = [...new Set(requestedIds)].sort(compareCodePoint);
   if (!ids.length || ids.some(id => typeof id !== 'string' || !id)) return supplierFail('SOURCE_REQUIRED', '每行须明确准确来源订单条目。');
+  if (ids.length > 200) return supplierFail('TOO_MANY_SOURCES', '单次最多校验 200 条来源订单条目。', 400);
   let actor = await freshSupplierActor(tx, prior, options.mode);
   const before = await tx.orderLine.findMany({ where: { id: { in: ids } } });
   if (before.length !== ids.length) return supplierFail('NOT_FOUND', '来源条目不存在或不在当前业务范围。', 404);
@@ -102,6 +116,8 @@ export async function authorizeSupplierSources(tx: SupplierContractTx, prior: To
           },
         },
         include: { team: { include: { department: true } } },
+        orderBy: { id: 'asc' },
+        take: 500,
       })
     : [];
   for (const line of lines.sort((a, b) => compareCodePoint(a.id, b.id))) {

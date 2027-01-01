@@ -189,6 +189,9 @@ describe('FinanceLedgers export filenames', () => {
 
 describe('W105 FinanceLedgers pagination', () => {
   it('paginates supplier statement and voucher preview at 20 rows, resets on filter change, and clamps 22->20->21 to 1/2', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-07-15T12:00:00Z'));
+    try {
     const makeBill = (i: number, supplierId: string, supplier: string, date: string) => ({
       id: `b-${supplierId}-${i}`,
       code: `AP-${supplierId}-${String(i).padStart(3, '0')}`,
@@ -206,8 +209,9 @@ describe('W105 FinanceLedgers pagination', () => {
       createdAt: `${date}T00:00:00.000Z`,
       actor: '财务',
     } as any);
-    const billsA = Array.from({ length: 42 }, (_, i) => makeBill(i + 1, 'sup-a', '供应商甲', i < 22 ? '2026-06-15' : '2026-05-15'));
-    const billsB = Array.from({ length: 22 }, (_, i) => makeBill(i + 1, 'sup-b', '供应商乙', '2026-06-15'));
+    const yr = 2026;
+    const billsA = Array.from({ length: 42 }, (_, i) => makeBill(i + 1, 'sup-a', '供应商甲', i < 22 ? `${yr}-06-15` : `${yr}-05-15`));
+    const billsB = Array.from({ length: 22 }, (_, i) => makeBill(i + 1, 'sup-b', '供应商乙', `${yr}-06-15`));
     const baseState = bridge.state!;
     bridge.state = { ...baseState, payables: { ...baseState.payables!, bills: [...billsA, ...billsB] } };
 
@@ -228,10 +232,10 @@ describe('W105 FinanceLedgers pagination', () => {
     expect(getAllByRole(stmtTable(), 'row').slice(1)).toHaveLength(2);
     expect(stmtTable().textContent).toContain('3 / 3');
 
-    // Change date filter from -> 2026-06-01 (42 -> 22): must reset to 1/2
+    // Change date filter from -> ${yr}-06-01 (42 -> 22): must reset to 1/2
     const fromInput = getByLabelText(host, '对账起始日') as HTMLInputElement;
     act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(fromInput, '2026-06-01');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(fromInput, `${yr}-06-01`);
       fromInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(getAllByRole(stmtTable(), 'row').slice(1)).toHaveLength(20);
@@ -248,11 +252,11 @@ describe('W105 FinanceLedgers pagination', () => {
     expect(getAllByRole(stmtTable(), 'row').slice(1)).toHaveLength(20);
     expect(stmtTable().textContent).toContain('1 / 2');
 
-    // Voucher preview tab: 21 bills (sup-a in 2026-06) + 22 bills (sup-b in 2026-06) = 43 bills * 2 lines = 86 rows -> 5 pages (20*4 + 6)
+    // Voucher preview tab: 21 bills (sup-a in ${yr}-06) + 22 bills (sup-b in ${yr}-06) = 43 bills * 2 lines = 86 rows -> 5 pages (20*4 + 6)
     act(() => { getByRole(host, 'tab', { name: '凭证导出' }).click(); });
     const monthInput = getByLabelText(host, '凭证月份') as HTMLInputElement;
     act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthInput, '2026-06');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthInput, `${yr}-06`);
       monthInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     const voucherTable = () => getByRole(host, 'table', { name: '凭证分录预览' });
@@ -262,14 +266,14 @@ describe('W105 FinanceLedgers pagination', () => {
     for (let k = 0; k < 4; k++) act(() => { getByRole(voucherTable(), 'button', { name: '下一页' }).click(); });
     expect(getAllByRole(voucherTable(), 'row').slice(1)).toHaveLength(6);
     expect(voucherTable().textContent).toContain('5 / 5');
-    // Switch month to 2026-07 (0 rows) then back to 2026-06 (86 rows -> resets to 1/5)
+    // Switch month to ${yr}-07 (0 rows) then back to ${yr}-06 (86 rows -> resets to 1/5)
     act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthInput, '2026-07');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthInput, `${yr}-07`);
       monthInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(queryByRole(host, 'table', { name: '凭证分录预览' })).toBeNull();
     act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthInput, '2026-06');
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(monthInput, `${yr}-06`);
       monthInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(getAllByRole(voucherTable(), 'row').slice(1)).toHaveLength(20);
@@ -280,6 +284,9 @@ describe('W105 FinanceLedgers pagination', () => {
     act(() => { getByRole(host, 'button', { name: '导出凭证 Excel' }).click(); });
     expect(bridge.xlsx).toHaveBeenCalledTimes(1);
     expect(bridge.xlsx.mock.calls[0][1][0].rows).toHaveLength(86);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('W107: paginates payables aging tab at 20 rows and clamps 22->20->21 to 1/2', () => {

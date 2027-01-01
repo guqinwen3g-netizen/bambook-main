@@ -63,7 +63,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
   const companySettings = createPlatformCompanySettings(options.prisma);
   router.use((_req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
 
-  async function requirePlatformAdmin(req: Request, res: Response): Promise<{ userId: string } | null> {
+  async function requirePlatformAdmin(req: Request, res: Response, opts?: { deferSessionRevocationToTx?: boolean }): Promise<{ userId: string } | null> {
     const token = pickRequestToken(req);
     if (!token) {
       res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
@@ -77,6 +77,14 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       return null;
     }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') { res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请使用有效的平台账号。' }); return null; }
+    if ((payload as { actorKind?: unknown }).actorKind === 'agent') {
+      res.status(403).json({ ok: false, error: 'FORBIDDEN', message: 'Agent 凭据不能访问平台管理接口。' });
+      return null;
+    }
+    if (Array.isArray(payload.permissionCeiling) && !payload.permissionCeiling.includes('*')) {
+      res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '受限会话凭据不能访问平台管理接口。' });
+      return null;
+    }
     const user = await options.prisma.userAccount.findUnique({
       where: { id: payload.userId },
       select: { id: true, platformRole: true, status: true, deletedAt: true, metadata: true, companyMembers: { select: { id: true }, take: 1 }, roles: { select: { id: true }, take: 1 } },
@@ -91,6 +99,11 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         ? (payload as any).iat
         : undefined;
     if (isTokenRevoked(user.metadata, issuedAt, payload.credentialVersion)) {
+      clearSessionCookie(res);
+      res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+      return null;
+    }
+    if (!opts?.deferSessionRevocationToTx && typeof (options.prisma as any).authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(options.prisma as any, payload, token)) {
       clearSessionCookie(res);
       res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       return null;
@@ -179,7 +192,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
   };
   router.post('/companies/:id/management-session', asyncHandler(async (req: Request, res: Response) => {
-    const admin = await requirePlatformAdmin(req, res);
+    const admin = await requirePlatformAdmin(req, res, { deferSessionRevocationToTx: true });
     if (!admin) return;
     const priorToken = pickRequestToken(req)!;
     const prior = auth.verifyToken(priorToken);
@@ -202,9 +215,23 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     if (!claims) return;
     const acting = await platformCompanyUser(options.prisma, user, platformCompany, company.id);
     let nextClaims = claims;
+    const priorIssuedAt = typeof prior.credentialIssuedAt === 'number' && Number.isFinite(prior.credentialIssuedAt)
+      ? prior.credentialIssuedAt
+      : typeof (prior as any).iat === 'number' && Number.isFinite((prior as any).iat)
+        ? (prior as any).iat
+        : undefined;
     const txCommitSession = async (tx: any): Promise<'ok' | 'admin_forbidden' | 'session_revoked'> => {
       if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
-      if (prior.platformCompany && typeof tx.authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(tx, prior, priorToken)) {
+      if (typeof tx.userAccount?.findUnique === 'function') {
+        const txUser = await tx.userAccount.findUnique({
+          where: { id: admin.userId },
+          select: { metadata: true },
+        });
+        if (txUser && isTokenRevoked(txUser.metadata, priorIssuedAt, prior.credentialVersion)) {
+          return 'session_revoked';
+        }
+      }
+      if (typeof tx.authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(tx, prior, priorToken)) {
         return 'session_revoked';
       }
       if (prior.platformCompany && prior.platformCompany.companyId !== company.id) {
@@ -243,7 +270,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
   }));
 
   router.post('/management-session/exit', asyncHandler(async (req: Request, res: Response) => {
-    const admin = await requirePlatformAdmin(req, res);
+    const admin = await requirePlatformAdmin(req, res, { deferSessionRevocationToTx: true });
     if (!admin) return;
     const priorToken = pickRequestToken(req)!;
     const prior = auth.verifyToken(priorToken);
@@ -253,12 +280,26 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     const claims = resolveManagementSession(req, res);
     if (!claims) return;
     let nextClaims = claims;
+    const priorIssuedAt = typeof prior.credentialIssuedAt === 'number' && Number.isFinite(prior.credentialIssuedAt)
+      ? prior.credentialIssuedAt
+      : typeof (prior as any).iat === 'number' && Number.isFinite((prior as any).iat)
+        ? (prior as any).iat
+        : undefined;
     const txExitSession = async (tx: any): Promise<'ok' | 'admin_forbidden' | 'session_revoked'> => {
       if (!await lockAndVerifyPlatformAdminInTx(tx, admin.userId)) return 'admin_forbidden';
-      if (prior.platformCompany) {
-        if (typeof tx.authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(tx, prior, priorToken)) {
+      if (typeof tx.userAccount?.findUnique === 'function') {
+        const txUser = await tx.userAccount.findUnique({
+          where: { id: admin.userId },
+          select: { metadata: true },
+        });
+        if (txUser && isTokenRevoked(txUser.metadata, priorIssuedAt, prior.credentialVersion)) {
           return 'session_revoked';
         }
+      }
+      if (typeof tx.authSessionRevocation?.findUnique === 'function' && await isCurrentSessionRevoked(tx, prior, priorToken)) {
+        return 'session_revoked';
+      }
+      if (prior.platformCompany) {
         await writeCompanyAudit(tx, admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt });
         if (typeof tx.authSessionRevocation?.createMany === 'function') {
           await revokeCurrentSession(tx, prior, priorToken);

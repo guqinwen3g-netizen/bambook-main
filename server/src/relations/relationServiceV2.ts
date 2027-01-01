@@ -485,6 +485,15 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       }
       const limit = Math.min(Math.max(rawLimit, 1), 500);
       const offset = Math.max(rawOffset, 0);
+      const canReadCustomers = actorCanReadScope(actor, 'relations:read');
+      const canReadSuppliers = actorCanReadScope(actor, 'suppliers:read');
+      if (
+        (!canReadCustomers && !canReadSuppliers)
+        || (filter.category === 'Supplier' && !canReadSuppliers)
+        || (Boolean(filter.category) && filter.category !== 'Supplier' && !canReadCustomers)
+      ) {
+        return { ok: true, data: { items: [], total: 0, limit, offset, hasMore: false } };
+      }
       const scopeWhere = await buildScopeWhere(actor);
       const where: Record<string, unknown> = {
         deletedAt: null,
@@ -492,7 +501,13 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       const andParts: Record<string, unknown>[] = [];
       const hasScopeWhere = Object.keys(scopeWhere).length > 0;
       if (hasScopeWhere) andParts.push(scopeWhere);
-      if (filter.category) where.category = filter.category;
+      if (filter.category) {
+        where.category = filter.category;
+      } else if (!canReadSuppliers) {
+        where.category = { not: 'Supplier' };
+      } else if (!canReadCustomers) {
+        where.category = 'Supplier';
+      }
       if (filter.stage) where.stage = filter.stage;
       if (filter.tier) where.tier = filter.tier;
       if (filter.ownerId) where.ownerId = filter.ownerId;
@@ -513,6 +528,8 @@ export function createRelationServiceV2(prisma: PrismaClient) {
             team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) },
           },
           select: { entityId: true },
+          orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }],
+          take: 5000,
         });
         idFilters.push({ id: { in: teamGrantIds.map((g: any) => g.entityId) } });
       }
@@ -617,6 +634,10 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         where: { id, deletedAt: null, ...scopeWhere },
       });
       if (!row) return { ok: false, error: { code: 'NOT_FOUND', message: '客户/实体不存在或无权限查看' } };
+      const requiredScope = row.category === 'Supplier' ? 'suppliers:read' : 'relations:read';
+      if (!actorCanReadScope(actor, requiredScope)) {
+        return { ok: false, error: { code: 'NOT_FOUND', message: '客户/实体不存在或无权限查看' } };
+      }
       // DR-042 §6.2/§8.3：访问档位（前端按档位渲染跟进输入框）+ 共享 chips。
       // 档位解析失败按最严格档（none）——写门禁 fail-closed；chips 失败降级为空——展示元数据 fail-soft。
       let accessMode = 'none';
@@ -1434,9 +1455,13 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       const scopeWhere = await buildScopeWhere(actor);
       const row = await (prisma as any).relation.findFirst({
         where: { id, deletedAt: null, ...scopeWhere },
-        select: { id: true },
+        select: { id: true, category: true },
       });
       if (!row) return { ok: false, error: { code: 'NOT_FOUND', message: '客户/实体不存在或无权限查看' } };
+      const requiredScope = row.category === 'Supplier' ? 'suppliers:read' : 'relations:read';
+      if (!actorCanReadScope(actor, requiredScope)) {
+        return { ok: false, error: { code: 'NOT_FOUND', message: '客户/实体不存在或无权限查看' } };
+      }
       const shares = await teamShareSvc.getEntityTeamShares('relation', id);
       return { ok: true, data: shares };
     } catch (e: any) {

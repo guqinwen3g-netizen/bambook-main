@@ -2331,6 +2331,16 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   const getSupplierWarehouseTokens = (): string[] => {
     if (canViewSuppliers) return [];
     if (cachedSupplierWarehouseTokens) return cachedSupplierWarehouseTokens;
+    const activeCustNames = new Set(
+      [
+        ...(state.customers ?? []).map(c => (typeof c?.name === 'string' ? c.name.trim() : '')),
+        ...(state.market?.relations ?? [])
+          .filter(rel => Boolean(rel?.customerId))
+          .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? (rel.supplierRelationSource.customerAliases || []) : (rel.aliases || []))]),
+      ]
+        .map(v => (typeof v === 'string' ? v.trim() : ''))
+        .filter(Boolean),
+    );
     cachedSupplierWarehouseTokens = [
       ...new Set(
         [
@@ -2338,9 +2348,22 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
             .filter(w => w?.custodian === 'supplier' || Boolean(w?.supplierId))
             .flatMap(w => [w?.name, typeof w?.address === 'string' && w.address.trim().length >= 6 ? w.address : '']),
           ...(state.market?.suppliers ?? []).flatMap(s => [s?.name, typeof s?.address === 'string' && s.address.trim().length >= 6 ? s.address : '']),
+          ...(state.market?.relations ?? []).flatMap(r => {
+            if (r && (r.supplierId || r.category === 'Supplier') && !r.customerId) return [r.name, ...(r.aliases || [])];
+            if (r && r.customerId && r.supplierRelationSource) return [r.supplierRelationSource.supplierName, ...(r.supplierRelationSource.relation?.aliases || [])];
+            return [];
+          }),
+          ...(state.fulfillment?.purchases ?? []).flatMap(p => [(p as any)?.supplier, (p as any)?.transferredTo?.supplier, (p as any)?.transferredFrom?.supplier]),
+          ...(state.fulfillment?.qcTasks ?? []).flatMap(t => [(t as any)?.factory, ...((t as any)?.dispositions ?? []).map((d: any) => d?.factory)]),
+          ...(state.productions ?? []).map(pr => (pr as any)?.factory),
+          ...(state.rfqs ?? []).flatMap(r => [
+            ...((r as any)?.quotes ?? []).flatMap((q: any) => [q?.supplier, q?.supplierName]),
+            (r as any)?.award?.supplier,
+          ]),
+          ...(state.fabrics ?? []).flatMap(fs => [(fs as any)?.supplier, ...((fs as any)?.candidates ?? []).map((c: any) => c?.supplier)]),
         ]
           .map(v => (typeof v === 'string' ? v.trim() : ''))
-          .filter(v => v.length >= 2),
+          .filter(v => v.length >= 2 && !activeCustNames.has(v)),
       ),
     ];
     return cachedSupplierWarehouseTokens;
@@ -2634,11 +2657,21 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         ...(latestReport
           ? {
               latestReport: {
-                report: latestReport.report,
+                report: canViewSuppliers ? latestReport.report : redactSupplierWarehouseText(String(latestReport.report ?? ''), [t.factory]),
                 result: latestReport.result,
                 reviewer: latestReport.reviewer,
                 reviewedAt: latestReport.reviewedAt,
-                ...(latestReport.opinion ? { opinion: String(latestReport.opinion).slice(0, 160) } : {}),
+                ...((latestReport as { location?: string }).location
+                  ? { location: safeLocationForFact((latestReport as { location?: string }).location, [t.factory]) }
+                  : {}),
+                ...(latestReport.opinion
+                  ? {
+                      opinion: (canViewSuppliers
+                        ? String(latestReport.opinion)
+                        : redactSupplierWarehouseText(String(latestReport.opinion), [t.factory])
+                      ).slice(0, 160),
+                    }
+                  : {}),
                 ...(latestReport.aql?.outcome ? { aqlOutcome: latestReport.aql.outcome } : {}),
                 ...(latestReport.fabricInspection?.outcome ? { fabricOutcome: latestReport.fabricInspection.outcome } : {}),
               },

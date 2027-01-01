@@ -309,6 +309,16 @@ export function companyBankArchivePdfFileIds(state: MistState): Set<string> {
   return ids;
 }
 
+export function creditDocumentFileIds(state: MistState): Set<string> {
+  const ids = new Set<string>();
+  for (const c of state.platform?.credits || []) {
+    for (const v of c?.printVersions || []) {
+      if (v?.fileId) ids.add(v.fileId);
+    }
+  }
+  return ids;
+}
+
 export function sensitiveOriginalFileIds(state: MistState): Set<string> {
   return new Set([
     ...taxOriginalFileIds(state),
@@ -324,6 +334,7 @@ export function sensitiveOriginalFileIds(state: MistState): Set<string> {
     ...supplierArchiveFileIds(state),
     ...claimSupplierFileIds(state),
     ...companyBankArchivePdfFileIds(state),
+    ...creditDocumentFileIds(state),
     ...sharedMailAllSensitiveAttachmentFileIds(state),
     ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : []),
     ...(state.decisionSignatures || []).flatMap(sig => sig.fileId ? [sig.fileId] : []),
@@ -394,6 +405,10 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   }
   if (agent) {
     for (const fileId of companyBankArchivePdfFileIds(state)) denied.add(fileId);
+  }
+  const canReadCreditDocs = !agent && hasScope(actor, 'aftersales:read');
+  if (!canReadCreditDocs) {
+    for (const fileId of creditDocumentFileIds(state)) denied.add(fileId);
   }
   const canReadPaymentRequestFiles = !agent && (
     canReadBank

@@ -214,6 +214,8 @@ describe('listRelations 客户列表', () => {
     expect(prisma.teamDataGrant.findMany).toHaveBeenCalledWith({
       where: { teamId: 'team_1', entityType: 'relation', revokedAt: null, team: { deletedAt: null, status: 'active' } },
       select: { entityId: true },
+      orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }],
+      take: 5000,
     });
     expect(where.id).toBeUndefined();
     expect(where.AND).toEqual(
@@ -240,6 +242,8 @@ describe('listRelations 客户列表', () => {
         team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } },
       },
       select: { entityId: true },
+      orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }],
+      take: 5000,
     });
 
     grantFindMany.mockClear();

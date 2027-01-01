@@ -19,6 +19,7 @@ import {
 } from "../shared/mistQuoteCostAdvisor";
 import { platformBusinessDate } from "../shared/mistPlatform";
 import { canReadQuotationCost } from "./access";
+import { isAgentActor } from "./agentDelegation";
 import { runMistScopedCompletion, type MistAssistantDependencies } from "./assistant";
 import { MistApiError } from "./errors";
 import { redactCredentialsDeep } from "./redactCredentials";
@@ -46,6 +47,7 @@ export async function runQuoteCostAdvisor(
   const { workspace, actor } = args;
   if (
     !actor?.userId ||
+    isAgentActor(actor) ||
     (workspace.ownerId !== actor.userId && workspace.access?.role !== "member") ||
     !hasScope(actor, "ai:chat") ||
     !hasScope(actor, "quotations:read") ||
@@ -132,6 +134,85 @@ export async function runQuoteCostAdvisor(
       id: "history:" + history.source.quotationId + ":" + history.source.lineId,
       label: history.source.quoteCode + " / " + history.source.line.style,
     });
+  const canReadSuppliers = hasScope(actor, "suppliers:read");
+  const hiddenSupplierTerms = (() => {
+    if (canReadSuppliers) return [] as string[];
+    const customerNames = new Set(
+      [
+        ...(workspace.state.customers || []).map((c) => (typeof c?.name === "string" ? c.name.trim() : "")),
+        ...(workspace.state.market?.relations || [])
+          .filter((r) => Boolean(r?.customerId))
+          .flatMap((r) => [r.name, ...(r.supplierRelationSource ? (r.supplierRelationSource.customerAliases || []) : (r.aliases || []))]),
+      ]
+        .map((v) => (typeof v === "string" ? v.trim() : ""))
+        .filter(Boolean),
+    );
+    const terms = new Set<string>();
+    const add = (raw: unknown) => {
+      if (typeof raw !== "string") return;
+      const t = raw.trim();
+      if (t.length >= 2 && !customerNames.has(t)) terms.add(t);
+    };
+    for (const s of workspace.state.market?.suppliers || []) {
+      add(s?.name);
+      if (typeof s?.address === "string" && s.address.trim().length >= 6) add(s.address);
+    }
+    for (const w of workspace.state.fulfillment?.warehouses || []) {
+      if (w && (w.custodian === "supplier" || Boolean(w.supplierId))) {
+        add(w.name);
+        if (typeof w.address === "string" && w.address.trim().length >= 6) add(w.address);
+      }
+    }
+    for (const r of workspace.state.market?.relations || []) {
+      if (r && (r.supplierId || r.category === "Supplier") && !r.customerId) {
+        add(r.name);
+        for (const a of r.aliases || []) add(a);
+      } else if (r && r.customerId && r.supplierRelationSource) {
+        add(r.supplierRelationSource.supplierName);
+        for (const a of r.supplierRelationSource.relation?.aliases || []) add(a);
+      }
+    }
+    for (const p of workspace.state.fulfillment?.purchases || []) {
+      add((p as any)?.supplier);
+      add((p as any)?.transferredTo?.supplier);
+      add((p as any)?.transferredFrom?.supplier);
+    }
+    for (const t of workspace.state.fulfillment?.qcTasks || []) {
+      add((t as any)?.factory);
+      for (const d of (t as any)?.dispositions || []) add(d?.factory);
+    }
+    for (const pr of workspace.state.productions || []) add((pr as any)?.factory);
+    for (const r of workspace.state.rfqs || []) {
+      for (const qItem of (r as any)?.quotes || []) {
+        add(qItem?.supplier);
+        add(qItem?.supplierName);
+      }
+      add((r as any)?.award?.supplier);
+    }
+    for (const fs of workspace.state.fabrics || []) {
+      add((fs as any)?.supplier);
+      for (const c of (fs as any)?.candidates || []) add(c?.supplier);
+    }
+    for (const qItem of workspace.state.market?.quotations || []) {
+      for (const snap of qItem?.costingSnapshots || []) add(snap?.supplier?.name);
+    }
+    return [...terms].sort((a, b) => b.length - a.length);
+  })();
+  const advisorSupRe = (() => {
+    if (!hiddenSupplierTerms.length) return null;
+    const patterns = hiddenSupplierTerms.map((term) => {
+      const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (!/^[A-Za-z0-9_-]+$/.test(term)) return escaped;
+      return term.length >= 4
+        ? `(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`
+        : `(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`;
+    });
+    return new RegExp(patterns.join("|"), "gi");
+  })();
+  const maskAdvisorSup = (raw: string | undefined): string => {
+    if (!raw || !advisorSupRe) return raw || "";
+    return raw.replace(advisorSupRe, "已隐藏");
+  };
   const facts = {
     today: platformBusinessDate(new Date().toISOString()),
     policyVersion: QUOTE_COST_ADVISOR_POLICY,
@@ -139,15 +220,15 @@ export async function runQuoteCostAdvisor(
     quote: {
       code: quote.code,
       currency: quote.currency,
-      deliveryTerms: quote.deliveryTerms,
-      paymentTerms: quote.paymentTerms,
+      deliveryTerms: maskAdvisorSup(quote.deliveryTerms),
+      paymentTerms: maskAdvisorSup(quote.paymentTerms),
       validUntil: quote.validUntil,
       season: quote.season,
       line: {
         id: line.id,
-        name: line.name,
+        name: maskAdvisorSup(line.name),
         style: line.style,
-        specification: line.specification,
+        specification: maskAdvisorSup(line.specification),
         qty: line.qty,
         unit: line.unit,
         price: line.price,
@@ -158,7 +239,7 @@ export async function runQuoteCostAdvisor(
     history: history
       ? {
           sourceId: sources[1].id,
-          reason: history.reason,
+          reason: maskAdvisorSup(history.reason),
           source: {
             quotationId: history.source.quotationId,
             lineId: history.source.lineId,
@@ -168,24 +249,33 @@ export async function runQuoteCostAdvisor(
             currency: history.source.currency,
             season: history.source.season,
             validUntil: history.source.validUntil,
-            deliveryTerms: history.source.deliveryTerms,
-            paymentTerms: history.source.paymentTerms,
-            line: history.source.line,
-            costing: history.source.costing,
+            deliveryTerms: maskAdvisorSup(history.source.deliveryTerms),
+            paymentTerms: maskAdvisorSup(history.source.paymentTerms),
+            line: {
+              ...history.source.line,
+              name: maskAdvisorSup(history.source.line.name),
+              specification: maskAdvisorSup(history.source.line.specification),
+            },
+            costing: history.source.costing
+              ? {
+                  ...history.source.costing,
+                  basis: maskAdvisorSup(history.source.costing.basis),
+                }
+              : history.source.costing,
             feedback: history.source.feedback.map((f) => ({
               id: f.id,
               kind: f.input.kind,
               receivedOn: f.input.receivedOn,
-              evidence: f.input.evidence,
+              evidence: maskAdvisorSup(f.input.evidence),
               reasonOrigin: f.input.reasonOrigin,
               reasons: f.input.reasons,
-              reasonDetail: f.input.reasonDetail,
-              requestedTerms: f.input.requestedTerms,
-              lines: f.input.lines.filter(
-                (l) => l.lineId === history!.source.lineId,
-              ),
+              reasonDetail: maskAdvisorSup(f.input.reasonDetail),
+              requestedTerms: maskAdvisorSup(f.input.requestedTerms),
+              lines: f.input.lines
+                .filter((l) => l.lineId === history!.source.lineId)
+                .map((l) => ({ ...l, conditions: maskAdvisorSup(l.conditions) })),
               correctionOfId: f.input.correctionOfId,
-              correctionReason: f.input.correctionReason,
+              correctionReason: maskAdvisorSup(f.input.correctionReason),
             })),
           },
         }

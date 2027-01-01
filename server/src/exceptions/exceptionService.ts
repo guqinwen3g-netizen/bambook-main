@@ -103,7 +103,9 @@ export const DR013_ACTION_TYPE = 'order:dr013-exception';
 
 const EXCEPTION_REASON_MIN = 30; // DR013-C3：exceptionReason ≥30 字（fail-closed）
 const BOSS_REASON_MIN = 30;      // DEV-13-B4：bossFinalBypassReason ≥30 字（复用 approvalKernelRoute 语义）
-const MAX_USES_INT4 = 2147483647;
+const MAX_EXCEPTION_USES = 100;
+const MAX_EXCEPTION_ATTACHMENT_FILES = 50;
+const MAX_EXCEPTION_CONSUMPTIONS = 200;
 const SAFE_APPROVAL_FAILURE_CODES: ReadonlySet<string> = new Set([
   'NO_REVIEWER_RESOLVED',
   'APPROVAL_PENDING_CONTENT_CHANGED',
@@ -349,7 +351,11 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
    * decision dispatcher so its existing retry path can finish the projection. */
   async function syncFromApprovalDecision(input: { approvalRequestId: string }): Promise<ExceptionResult<{ synced: number }>> {
     try {
-      const rows = await prisma.dr013ExceptionRequest.findMany({ where: { approvalRequestId: input.approvalRequestId, deletedAt: null } });
+      const rows = await prisma.dr013ExceptionRequest.findMany({
+        where: { approvalRequestId: input.approvalRequestId, deletedAt: null },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: 200,
+      });
       let synced = 0;
       for (const row of rows) if ((await persistApprovalProjection(row.id, 'callback')).changed) synced++;
       return { ok: true, data: { synced } };
@@ -435,15 +441,28 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
   async function loadCompanyMemberSet(client: any, companyId: string | null | undefined): Promise<Set<string> | null> {
     if (!companyId) return null;
     if (typeof client?.companyMember?.findMany === 'function') {
-      const members = await client.companyMember.findMany({
-        where: { companyId },
-        select: { userId: true },
-      });
-      return new Set(
-        (Array.isArray(members) ? members : [])
-          .map((m: any) => (typeof m?.userId === 'string' ? m.userId : ''))
-          .filter(Boolean),
-      );
+      const PAGE_SIZE = 2000;
+      const MAX_PAGES = 10;
+      const ids = new Set<string>();
+      let cursorId: string | undefined;
+      for (let page = 0; page < MAX_PAGES; page++) {
+        const batch = await client.companyMember.findMany({
+          where: { companyId },
+          select: { id: true, userId: true },
+          orderBy: { id: 'asc' },
+          take: PAGE_SIZE,
+          ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+        });
+        const rows = Array.isArray(batch) ? batch : [];
+        for (const m of rows) {
+          if (typeof m?.userId === 'string' && m.userId) ids.add(m.userId);
+        }
+        if (rows.length < PAGE_SIZE) break;
+        const nextCursor = typeof rows[rows.length - 1]?.id === 'string' ? rows[rows.length - 1].id : '';
+        if (!nextCursor || nextCursor === cursorId) break;
+        cursorId = nextCursor;
+      }
+      return ids;
     }
     return null;
   }
@@ -550,10 +569,14 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       validUntilIso = d.toISOString();
     }
 
-    // 5. 核销次数：INT4 安全整数 ≥1（默认 1=一次性）
+    // 5. 核销次数：安全整数 1~100（默认 1=一次性），并限制附件数量防 JSONB 膨胀
     const uses = maxUses ?? 1;
-    if (!Number.isSafeInteger(uses) || uses < 1 || uses > MAX_USES_INT4) {
-      return fail(EXCEPTION_ERRORS.INVALID_MAX_USES, `maxUses 必须为 1~${MAX_USES_INT4} 的安全整数（当前 ${String(maxUses)}）`, 400);
+    if (!Number.isSafeInteger(uses) || uses < 1 || uses > MAX_EXCEPTION_USES) {
+      return fail(EXCEPTION_ERRORS.INVALID_MAX_USES, `maxUses 必须为 1~${MAX_EXCEPTION_USES} 的安全整数（当前 ${String(maxUses)}）`, 400);
+    }
+    const normalizedAttachmentFiles = Array.isArray(attachments) ? attachments : attachments ? [attachments] : [];
+    if (normalizedAttachmentFiles.length > MAX_EXCEPTION_ATTACHMENT_FILES) {
+      return fail('INVALID_INPUT', `例外附件数量不能超过 ${MAX_EXCEPTION_ATTACHMENT_FILES} 份`, 400);
     }
 
     // 6. 审批单创建（DR-007 组织归属路由；NO_REVIEWER_RESOLVED 原样透传为 409）
@@ -687,7 +710,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
           status: EXCEPTION_STATUS.PENDING,
           notes: notes ?? null,
           attachments: {
-            files: Array.isArray(attachments) ? attachments : attachments ? [attachments] : [],
+            files: normalizedAttachmentFiles,
             scope,
             ...(companyId ? { _scopeCompanyId: companyId } : {}),
           } as any,
@@ -819,12 +842,28 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     if (safeFilter.status) {
       const approvalStatus = safeFilter.status === EXCEPTION_STATUS.REVIEWER_APPROVED || safeFilter.status === EXCEPTION_STATUS.BOSS_FINAL_BYPASS ? 'approved'
         : safeFilter.status === EXCEPTION_STATUS.REVIEWER_REJECTED ? 'rejected' : safeFilter.status === EXCEPTION_STATUS.CANCELLED ? 'cancelled' : undefined;
+      const approvalTenantWhere = companyId && memberSet !== null
+        ? { requesterId: { in: [...memberSet] } }
+        : {};
       if (safeFilter.status === EXCEPTION_STATUS.PENDING) {
-        const decided = await prisma.approvalRequest.findMany({ where: { actionType: DR013_ACTION_TYPE, status: { in: ['approved', 'rejected', 'cancelled'] } }, select: { id: true }, take: 5000 });
+        const decided = await prisma.approvalRequest.findMany({
+          where: { actionType: DR013_ACTION_TYPE, status: { in: ['approved', 'rejected', 'cancelled'] }, ...approvalTenantWhere },
+          select: { id: true },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 2000,
+        });
         where.AND = [{ status: EXCEPTION_STATUS.PENDING }, { OR: [{ approvalRequestId: null }, { approvalRequestId: { notIn: decided.map(row => row.id) } }] }];
       } else if (approvalStatus) {
         const approvals = await prisma.approvalRequest.findMany({
-          where: { actionType: DR013_ACTION_TYPE, status: approvalStatus, ...(approvalStatus === 'approved' ? { bossFinalBypassBy: safeFilter.status === EXCEPTION_STATUS.BOSS_FINAL_BYPASS ? { not: null } : null } : {}) }, select: { id: true }, take: 5000,
+          where: {
+            actionType: DR013_ACTION_TYPE,
+            status: approvalStatus,
+            ...approvalTenantWhere,
+            ...(approvalStatus === 'approved' ? { bossFinalBypassBy: safeFilter.status === EXCEPTION_STATUS.BOSS_FINAL_BYPASS ? { not: null } : null } : {}),
+          },
+          select: { id: true },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+          take: 2000,
         });
         where.OR = [{ status: safeFilter.status }, { status: EXCEPTION_STATUS.PENDING, approvalRequestId: { in: approvals.map(row => row.id) } }];
       } else where.status = safeFilter.status;
@@ -1056,6 +1095,9 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         const currentDenial = denied(current, currentScope, evaluatedAt);
         if (currentDenial) return currentDenial;
         const scope = currentScope!;
+        if (scope.consumptions.length >= MAX_EXCEPTION_CONSUMPTIONS) {
+          return fail('LIMIT_EXCEEDED', `例外 ${current.exceptionNumber} 核销记录已达上限（最多 ${MAX_EXCEPTION_CONSUMPTIONS} 条）`, 400);
+        }
         const nextScope: ExceptionScope = {
           ...scope,
           usedCount: scope.usedCount + 1,

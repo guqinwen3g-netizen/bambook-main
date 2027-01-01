@@ -132,7 +132,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     expect(toolSchema.required).toEqual(['workspaceId', 'type', 'id']);
     expect(taskSchema.required).toEqual(['type', 'id']);
 
-    const quote = workspace.state.market.quotations.find((row: any) => row.code === 'QT-26-002');
+    const quote = workspace.state.market.quotations.find((row: any) => Boolean(row.convertedOrderId));
     const args = { workspaceId: workspace.id, type: 'order', id: quote.convertedOrderId };
     const unfiltered = (await tool('bambook_related', args)).structuredContent.object;
     const filtered = (await tool('bambook_related', { ...args, relatedType: 'quotation' })).structuredContent.object;
@@ -153,7 +153,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     expect(taskMcpTools().find(entry => entry.name === 'bambook_get')!.inputSchema.properties).toMatchObject({ orderId: schema.properties.orderId, lineSourceHash: schema.properties.lineSourceHash });
 
     const state = structuredClone(workspace.state);
-    const quote = state.market.quotations.find((row: any) => row.code === 'QT-26-002');
+    const quote = state.market.quotations.find((row: any) => Boolean(row.convertedOrderId));
     const target = state.orders.find((order: any) => order.id === quote.convertedOrderId);
     const first = state.orders.find((order: any) => order.id !== target.id);
     const last = quote.lines[0];
@@ -200,7 +200,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     const app = createMistServer(undefined, { local });
     const { workspace, tool } = await as(app, 'local-operator', 'read');
     const state = structuredClone(workspace.state);
-    const quote = state.market.quotations.find((row: any) => row.code === 'QT-26-002');
+    const quote = state.market.quotations.find((row: any) => Boolean(row.convertedOrderId));
     const template = quote.lines[0];
     quote.lines = Array.from({ length: 80 }, (_, index) => ({
       ...template, id: randomUUID(), name: `row ${index + 1} ` + 'synthetic specification '.repeat(40),

@@ -34,7 +34,7 @@ it.each([true,false])('does not expose zero quotation stages or creation before 
 
 describe('报价管理', () => {
   it('blocks accepting an overdue sent offer while keeping customer feedback available',async()=>{
-    const q=code('QT-26-005');q.validUntil='2026-10-13';await mount(q.id);
+    const q=code('QT-26-005');for(const relation of state.market.relations)if(relation.customerId===q.customerId)delete relation.hold;q.validUntil='2026-10-13';await mount(q.id);
     expect(button('客户接受')?.disabled).toBe(true);expect(host.textContent).toContain('报价已过有效期，请新建版本后重新确认');
     expect(button('客户未接受')?.disabled).toBe(false);expect(button('查看客户反馈')?.disabled).toBe(false);
     expect(button('查看客户反馈')?.closest('.mist-row')).not.toBeNull();
@@ -103,16 +103,19 @@ describe('报价管理', () => {
     expect(bridge.current.run).toHaveBeenCalledWith({ type: 'market.quotation.save', payload: { id: undefined, input: expect.objectContaining({ previousId: near.id, customerId: near.customerId, validUntil: '2026-11-30', lines: [expect.objectContaining({ productId: near.lines[0].productId, qty: '1200', price: '29.80' })] }) } });
     expect(near.status).toBe('Sent');
   });
-  it('冻结客户不能基于原报价新建版本', async () => {
+  it('冻结客户不能基于原报价新建版本或接受报价', async () => {
     const near = code('QT-26-005');
     await mount(near.id);
     const reviseBtn = button('新建版本')!;
     expect(reviseBtn.disabled).toBe(true);
+    expect(button('客户接受')!.disabled).toBe(true);
     expect(host.textContent).toContain('往来已冻结');
     expect(bridge.current.run).not.toHaveBeenCalled();
   });
   it('已过有效期的已发送报价才能标记失效；未到期时说明原因', async () => {
-    await mount(code('QT-26-005').id);
+    const near = code('QT-26-005');
+    for (const relation of state.market.relations) if (relation.customerId === near.customerId) delete relation.hold;
+    await mount(near.id);
     expect(button('标记已失效')!.disabled).toBe(true);
     expect(host.textContent).toContain('有效期至 2026-10-18，到期后才能标记');
     await click('客户接受');

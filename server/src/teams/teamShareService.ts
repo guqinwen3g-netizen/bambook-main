@@ -272,6 +272,35 @@ export function createTeamShareService(prisma: PrismaClient) {
     return grantedRelationIds.includes(relationId);                   // 组共享（read / read+followup 均可读）
   }
 
+  async function loadBoundedRelationIds(where: Record<string, unknown>): Promise<string[]> {
+    const PAGE_SIZE = 2000;
+    const MAX_PAGES = 5;
+    const out: string[] = [];
+    const seen = new Set<string>();
+    let cursorId: string | undefined;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const batch = await prisma.relation.findMany({
+        where,
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: PAGE_SIZE,
+        ...(cursorId ? { cursor: { id: cursorId }, skip: 1 } : {}),
+      });
+      const rows = Array.isArray(batch) ? batch : [];
+      for (const r of rows) {
+        if (typeof r?.id === 'string' && r.id && !seen.has(r.id)) {
+          seen.add(r.id);
+          out.push(r.id);
+        }
+      }
+      if (rows.length < PAGE_SIZE) break;
+      const nextCursor = typeof rows[rows.length - 1]?.id === 'string' ? rows[rows.length - 1].id : '';
+      if (!nextCursor || nextCursor === cursorId) break;
+      cursorId = nextCursor;
+    }
+    return out;
+  }
+
   /**
    * v2.2 L2 可见客户 ID 集（DR-042 §5.1）：followedBy ∪ teamGranted。
    * 消费点：orderServiceV2 列表/详情的 customerRelationId IN 子句。
@@ -281,15 +310,10 @@ export function createTeamShareService(prisma: PrismaClient) {
     const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
     const effCompanyId = effectiveCompanyId(companyId);
     if (isUnboundCompanyId(effCompanyId)) return [];
-    const ids = new Set<string>();
-    const rels = await prisma.relation.findMany({
-      where: {
-        deletedAt: null,
-        OR: [{ ownerId: actor.userId }, { salesRepIds: { has: actor.userId } }],
-      },
-      select: { id: true },
-    });
-    for (const r of rels) ids.add(r.id);
+    const ids = new Set<string>(await loadBoundedRelationIds({
+      deletedAt: null,
+      OR: [{ ownerId: actor.userId }, { salesRepIds: { has: actor.userId } }],
+    }));
     for (const id of await getActiveGrantedRelationIds(actor.userId, { ...options, companyId })) ids.add(id);
     return Array.from(ids);
   }
@@ -306,14 +330,10 @@ export function createTeamShareService(prisma: PrismaClient) {
     const resolver = await permSvc.getDataScopeResolver(actor, 'relations');
     const writeKind = resolveWriteKind(resolver.rule);
     if (writeKind === 'self') {
-      const rels = await prisma.relation.findMany({
-        where: {
-          deletedAt: null,
-          OR: [{ ownerId: actor.userId }, { salesRepIds: { has: actor.userId } }],
-        },
-        select: { id: true },
+      return loadBoundedRelationIds({
+        deletedAt: null,
+        OR: [{ ownerId: actor.userId }, { salesRepIds: { has: actor.userId } }],
       });
-      return rels.map(r => r.id);
     }
     const userIds = Array.from(new Set([...(resolver.allowedUserIds ?? []), actor.userId]));
     const deptIds = resolver.allowedDepartmentIds ?? [];
@@ -322,11 +342,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       ...userIds.map(uid => ({ salesRepIds: { has: uid } })),
     ];
     if (deptIds.length > 0) orClauses.push({ departmentId: { in: deptIds } });
-    const rels = await prisma.relation.findMany({
-      where: { deletedAt: null, OR: orClauses },
-      select: { id: true },
-    });
-    return rels.map(r => r.id);
+    return loadBoundedRelationIds({ deletedAt: null, OR: orClauses });
   }
 
   // ══════════════════════════════════════════════════════════════
@@ -335,6 +351,8 @@ export function createTeamShareService(prisma: PrismaClient) {
 
   function hasManagerRole(actor: TokenPayload): boolean {
     if (!actor || (actor as { platformOnly?: boolean }).platformOnly === true) return false;
+    if ((actor as { actorKind?: unknown }).actorKind === 'agent') return false;
+    if ((actor as { authorizationLoaded?: boolean }).authorizationLoaded === false) return false;
     const companyId = effectiveCompanyId(actor.companyId);
     if (isUnboundCompanyId(companyId)) return false;
     // 自定义管理员/销售主管角色（无内置 roleId 编码）须显式持有管理类权限（admin:users:write 或 relations:admin），
@@ -344,6 +362,7 @@ export function createTeamShareService(prisma: PrismaClient) {
     const ceilingAllows = (scope: string) => !ceiling || ceiling.includes(scope) || ceiling.includes('*');
     const allows = (scope: string) => (perms.includes(scope) || perms.includes('*')) && ceilingAllows(scope);
     if (allows('admin:users:write') || allows('relations:admin')) return true;
+    // 已加载授权状态或存在显式权限集合时禁止退回 legacy role 兜底，仅未加载授权的历史夹具保留兼容。
     if (actor.authorizationLoaded === true || perms.length > 0) return false;
     if (!ceilingAllows('admin:users:write') && !ceilingAllows('relations:admin')) return false;
     const legacy = (actor.roles || []).some(r => MANAGER_LEGACY_ROLES.has(r as string));
@@ -388,6 +407,8 @@ export function createTeamShareService(prisma: PrismaClient) {
   /** §6.1 组管理资格：组长（本组）/ 销售主管 / admin / 超管 */
   async function canManageTeam(actor: TokenPayload, teamId: string, db: any = prisma): Promise<boolean> {
     if (!actor || (actor as { platformOnly?: boolean }).platformOnly === true) return false;
+    if ((actor as { actorKind?: unknown }).actorKind === 'agent') return false;
+    if ((actor as { authorizationLoaded?: boolean }).authorizationLoaded === false) return false;
     if (hasManagerRole(actor)) return true;
     const ceiling = Array.isArray(actor.permissionCeiling) ? actor.permissionCeiling : null;
     if (ceiling && !ceiling.includes('*') && !ceiling.includes('relations:write') && !ceiling.includes('relations:admin') && !ceiling.includes('admin:users:write')) {
@@ -846,7 +867,8 @@ export function createTeamShareService(prisma: PrismaClient) {
         team: { deletedAt: null, status: 'active', ...(cleanCompanyId ? { department: { companyId: cleanCompanyId } } : {}) },
       },
       include: { team: { select: { id: true, name: true } } },
-      orderBy: { grantedAt: 'desc' },
+      orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }],
+      take: 2000,
     });
     return grants.map(g => ({
       grantId: g.id,

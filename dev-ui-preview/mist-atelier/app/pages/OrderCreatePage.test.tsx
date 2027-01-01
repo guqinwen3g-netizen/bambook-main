@@ -445,12 +445,12 @@ it('W83-Fix-B: preserves dirty draft when source label changes during background
       ),
     );
   paint();
-  input('季节 / 批次', 'SS29');
-  expect((getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement).value).toBe('SS29');
+  input('季节 / 批次', 'SS99');
+  expect((getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement).value).toBe('SS99');
   s.versions[0] = { ...s.versions[0], label: 'V1-已修订' } as any;
   store.state = { ...s };
   paint();
-  expect((getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement).value).toBe('SS29');
+  expect((getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement).value).toBe('SS99');
 });
 
 it('W83-Fix-B: validates due >= orderDate, garment integer qty, deposit/preShipment 0-100, and tolerance 0-10', async () => {

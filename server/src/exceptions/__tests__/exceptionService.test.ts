@@ -252,15 +252,15 @@ describe('createExceptionRequest 必填校验（DR013-C3 fail-closed）', () => 
     if (!garbage.ok) expect(garbage.error.code).toBe(EXCEPTION_ERRORS.INVALID_VALID_UNTIL);
   });
 
-  it('maxUses=0 / 越界 INT4 / 非安全整数 → 400 INVALID_MAX_USES；2147483647 → 通过', async () => {
+  it('maxUses=0 / 越界上限(>100) / 非安全整数 → 400 INVALID_MAX_USES；100 → 通过', async () => {
     const { prisma } = makePrisma();
     const { service } = makeService(prisma);
-    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2147483648, Number.MAX_SAFE_INTEGER + 1]) {
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 101, 2147483648, Number.MAX_SAFE_INTEGER + 1]) {
       const r = await service.createExceptionRequest({ ...baseCreateInput, maxUses: bad });
       expect(r.ok, `maxUses=${String(bad)} 必须被拒绝`).toBe(false);
       if (!r.ok) expect(r.error.code).toBe(EXCEPTION_ERRORS.INVALID_MAX_USES);
     }
-    const ok = await service.createExceptionRequest({ ...baseCreateInput, maxUses: 2147483647 });
+    const ok = await service.createExceptionRequest({ ...baseCreateInput, maxUses: 100 });
     expect(ok.ok).toBe(true);
   });
 });

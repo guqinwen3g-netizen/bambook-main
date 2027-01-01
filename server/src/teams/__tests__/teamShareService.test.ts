@@ -665,7 +665,7 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     (prisma.relation as any).findMany = vi.fn().mockResolvedValue([]);
     const svc = createTeamShareService(prisma);
 
-    const actorCoA = { userId: 'user_mgr', roles: ['manager'], roleIds: [], departmentIds: ['dept_1'], permissions: [], companyId: 'co-a' } as any;
+    const actorCoA = { userId: 'user_mgr', roles: ['manager'], roleIds: [], departmentIds: ['dept_1'], permissions: ['relations:admin'], authorizationLoaded: true, companyId: 'co-a' } as any;
     const actorGlobal = { userId: 'user_mgr', roles: ['manager'], roleIds: [], departmentIds: ['dept_1'], permissions: [] } as any;
 
     // 预热 co-a 与 global 两个桶（无 ALS）

@@ -24,7 +24,13 @@ export function createSupplierApprovalAuthorityRouter(options: { prisma: PrismaC
     windowMs: 60_000,
     maxTrackedKeys: 2_000,
   });
-  const actorOf = (req: Request) => extractActorFromRequest(req) ?? supplierFail('UNAUTHORIZED', '请使用真实账号登录供应商公司。', 401);
+  const actorOf = (req: Request) => {
+    const actor = extractActorFromRequest(req) ?? supplierFail('UNAUTHORIZED', '请使用真实账号登录供应商公司。', 401);
+    if ((actor as { actorKind?: unknown }).actorKind === 'agent') {
+      return supplierFail('FORBIDDEN', 'Agent 凭据不能读写供应商审批名单。', 403);
+    }
+    return actor;
+  };
   const kindOf = (req: Request): SupplierContractKind => req.params.kind === 'purchase' || req.params.kind === 'processing' ? req.params.kind : supplierFail('INVALID_CONTRACT_KIND', '请选择采购或加工合同。');
   const familyOf = (req: Request): 'fabric' | 'garment' => req.params.family === 'fabric' || req.params.family === 'garment' ? req.params.family : supplierFail('INVALID_INPUT', '请选择准确业务域。');
   const run = (work: (req: Request, res: Response) => Promise<unknown>): RequestHandler => async (req, res) => {

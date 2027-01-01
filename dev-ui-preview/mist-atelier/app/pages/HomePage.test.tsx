@@ -87,7 +87,7 @@ describe('original Mist Home workspace functionality', () => {
   });
   it('opens the exact approved claim from both the returned notification and undated business task',async()=>{
     let state=seam.value.state;state.tasks=[];state.notifications=[];state.settings.notifications.qc=false;state.settings.notifications.shipping=false;
-    let sequence=0;const original=state.invoices[0],actor={...ctx(),actorId:'sales',authority:{supplier:{},claimReviewerId:'leader'},consumeBusinessNumber:(prefix:string)=>prefix+'-2026-'+String(++sequence).padStart(5,'0')};
+    let sequence=0;const original=state.invoices[0],actorCtx=ctx(),year=actorCtx.now.slice(0,4),actor={...actorCtx,actorId:'sales',authority:{supplier:{},claimReviewerId:'leader'},consumeBusinessNumber:(prefix:string)=>`${prefix}-${year}-${String(++sequence).padStart(5,'0')}`};
     const apply=(command:MistCommand,context=actor)=>{const next=applyMistCommand(state,command,context);state=next.state;return next.result;};
     const claimId=apply({type:'platform.claim.create',payload:{orderId:original.orderId,invoiceId:original.id,problem:'独立审批回程验收',fileIds:[]}}).id!;
     const dispositionId=apply({type:'platform.claim.disposition',payload:{claimId,kind:'Allowance',amount:15,quantity:0,unit:'',returnDisposition:'',basis:'仅折让审批回程验收，尚未执行',fileIds:[]}}).id!;

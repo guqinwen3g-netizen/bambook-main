@@ -1110,9 +1110,12 @@ function replaceKnownPartyNames(value: string, names: readonly string[]): string
   if (!unique.length) return value;
   const patterns = unique.map(name => {
     const escaped = name.replace(REGEX_META_RE, '\\$&');
-    return ASCII_TOKEN_NAME_RE.test(name) ? `(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])` : escaped;
+    if (!ASCII_TOKEN_NAME_RE.test(name)) return escaped;
+    return name.length >= 4
+      ? `(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`
+      : `(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`;
   });
-  return value.replace(new RegExp(patterns.join('|'), 'g'), PROCUREMENT_PRICE_MASKED_TEXT);
+  return value.replace(new RegExp(patterns.join('|'), 'gi'), PROCUREMENT_PRICE_MASKED_TEXT);
 }
 function replaceKnownSupplierNames(value: string, names: readonly string[]): string {
   if (typeof value !== 'string' || !value) return value;
@@ -3577,26 +3580,6 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         return e;
       });
     }
-    if (next.market?.quotations?.some(q => q.costingSnapshots?.some(s => Boolean(s.supplier) || Boolean((s.input as any)?.supplierId)))) {
-      next.market = {
-        ...next.market,
-        quotations: next.market.quotations.map(q => (
-          q.costingSnapshots?.some(s => Boolean(s.supplier) || Boolean((s.input as any)?.supplierId))
-            ? {
-                ...q,
-                costingSnapshots: q.costingSnapshots.map(s => {
-                  const hasSupplier = Boolean(s.supplier);
-                  const rawInput = s.input as Record<string, any> | undefined;
-                  const hasInputSupplierId = Boolean(rawInput && typeof rawInput === 'object' && 'supplierId' in rawInput && rawInput.supplierId);
-                  if (!hasSupplier && !hasInputSupplierId) return s;
-                  const nextInput = hasInputSupplierId ? (({ supplierId: _sid, ...rest }) => rest)(rawInput!) : s.input;
-                  return { ...s, supplier: null, input: nextInput as typeof s.input };
-                }),
-              }
-            : q
-        )),
-      };
-    }
     if (next.market?.relations?.length) {
       const hiddenSupplierRelationIds = new Set<string>();
       const hiddenSupplierIds = new Set<string>();
@@ -4191,24 +4174,280 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         })),
       };
     }
-    if (next.fulfillment?.qcTasks?.length) {
+    if (next.market?.quotations?.some(q => q.costingSnapshots?.length)) {
+      next.market = {
+        ...next.market,
+        quotations: next.market.quotations.map(q => (
+          q.costingSnapshots?.length
+            ? {
+                ...q,
+                costingSnapshots: q.costingSnapshots.map(s => {
+                  const ownSupName = typeof s.supplier?.name === 'string' && s.supplier.name.trim().length >= 2 ? s.supplier.name.trim() : '';
+                  const redactSnap = (raw: unknown): string | undefined => {
+                    if (typeof raw !== 'string') return undefined;
+                    let out = redactSupStr(raw) ?? raw;
+                    if (ownSupName) out = replaceKnownPartyNames(out, [ownSupName]);
+                    return out;
+                  };
+                  const rawInput = s.input as Record<string, any> | undefined;
+                  let nextInput: any = s.input;
+                  if (rawInput && typeof rawInput === 'object') {
+                    const { supplierId: _sid, ...restInput } = rawInput;
+                    nextInput = {
+                      ...restInput,
+                      ...(typeof restInput.basis === 'string' ? { basis: redactSnap(restInput.basis) } : {}),
+                      ...(typeof restInput.sourceTerms === 'string' ? { sourceTerms: redactSnap(restInput.sourceTerms) } : {}),
+                      ...(typeof restInput.strategyBasis === 'string' ? { strategyBasis: redactSnap(restInput.strategyBasis) } : {}),
+                      ...(typeof restInput.sourceSpecification === 'string' ? { sourceSpecification: redactSnap(restInput.sourceSpecification) } : {}),
+                      ...(restInput.conversion && typeof restInput.conversion === 'object' && typeof restInput.conversion.basis === 'string'
+                        ? { conversion: { ...restInput.conversion, basis: redactSnap(restInput.conversion.basis) } }
+                        : {}),
+                      ...(Array.isArray(restInput.components)
+                        ? {
+                            components: restInput.components.map((c: any) => !c || typeof c !== 'object' ? c : {
+                              ...c,
+                              ...(typeof c.description === 'string' ? { description: redactSnap(c.description) } : {}),
+                              ...(typeof c.basis === 'string' ? { basis: redactSnap(c.basis) } : {}),
+                            }),
+                          }
+                        : {}),
+                    };
+                  }
+                  const rawResult = s.result as Record<string, any> | undefined;
+                  const nextResult = rawResult && typeof rawResult === 'object' && Array.isArray(rawResult.components)
+                    ? {
+                        ...rawResult,
+                        components: rawResult.components.map((c: any) => !c || typeof c !== 'object' ? c : {
+                          ...c,
+                          ...(typeof c.description === 'string' ? { description: redactSnap(c.description) } : {}),
+                          ...(typeof c.basis === 'string' ? { basis: redactSnap(c.basis) } : {}),
+                        }),
+                      }
+                    : s.result;
+                  const rawTarget = (s as any).target as Record<string, any> | undefined;
+                  const nextTarget = rawTarget && typeof rawTarget === 'object'
+                    ? {
+                        ...rawTarget,
+                        ...(typeof rawTarget.deliveryTerms === 'string' ? { deliveryTerms: redactSnap(rawTarget.deliveryTerms) } : {}),
+                        ...(typeof rawTarget.paymentTerms === 'string' ? { paymentTerms: redactSnap(rawTarget.paymentTerms) } : {}),
+                        ...(rawTarget.line && typeof rawTarget.line === 'object'
+                          ? {
+                              line: {
+                                ...rawTarget.line,
+                                ...(typeof rawTarget.line.name === 'string' ? { name: redactSnap(rawTarget.line.name) } : {}),
+                                ...(typeof rawTarget.line.specification === 'string' ? { specification: redactSnap(rawTarget.line.specification) } : {}),
+                              },
+                            }
+                          : {}),
+                      }
+                    : (s as any).target;
+                  const rawHist = s.historyEvidence as Record<string, any> | undefined;
+                  const nextHist = rawHist && typeof rawHist === 'object'
+                    ? {
+                        ...rawHist,
+                        ...(typeof rawHist.reason === 'string' ? { reason: redactSnap(rawHist.reason) } : {}),
+                        ...(rawHist.source && typeof rawHist.source === 'object'
+                          ? {
+                              source: {
+                                ...rawHist.source,
+                                ...(typeof rawHist.source.deliveryTerms === 'string' ? { deliveryTerms: redactSnap(rawHist.source.deliveryTerms) } : {}),
+                                ...(typeof rawHist.source.paymentTerms === 'string' ? { paymentTerms: redactSnap(rawHist.source.paymentTerms) } : {}),
+                                ...(typeof rawHist.source.deliveryEvidence === 'string' ? { deliveryEvidence: redactSnap(rawHist.source.deliveryEvidence) } : {}),
+                                ...(typeof rawHist.source.responseEvidence === 'string' ? { responseEvidence: redactSnap(rawHist.source.responseEvidence) } : {}),
+                                ...(rawHist.source.line && typeof rawHist.source.line === 'object'
+                                  ? {
+                                      line: {
+                                        ...rawHist.source.line,
+                                        ...(typeof rawHist.source.line.name === 'string' ? { name: redactSnap(rawHist.source.line.name) } : {}),
+                                        ...(typeof rawHist.source.line.specification === 'string' ? { specification: redactSnap(rawHist.source.line.specification) } : {}),
+                                        ...(rawHist.source.line.skipped && typeof rawHist.source.line.skipped === 'object' && typeof rawHist.source.line.skipped.reason === 'string'
+                                          ? { skipped: { ...rawHist.source.line.skipped, reason: redactSnap(rawHist.source.line.skipped.reason) } }
+                                          : {}),
+                                      },
+                                    }
+                                  : {}),
+                                ...(rawHist.source.costing && typeof rawHist.source.costing === 'object' && typeof rawHist.source.costing.basis === 'string'
+                                  ? { costing: { ...rawHist.source.costing, basis: redactSnap(rawHist.source.costing.basis) } }
+                                  : {}),
+                                ...(Array.isArray(rawHist.source.feedback)
+                                  ? {
+                                      feedback: rawHist.source.feedback.map((fb: any) => !fb || typeof fb !== 'object' ? fb : {
+                                        ...fb,
+                                        ...(fb.input && typeof fb.input === 'object'
+                                          ? {
+                                              input: {
+                                                ...fb.input,
+                                                ...(typeof fb.input.evidence === 'string' ? { evidence: redactSnap(fb.input.evidence) } : {}),
+                                                ...(typeof fb.input.reasonDetail === 'string' ? { reasonDetail: redactSnap(fb.input.reasonDetail) } : {}),
+                                                ...(typeof fb.input.requestedTerms === 'string' ? { requestedTerms: redactSnap(fb.input.requestedTerms) } : {}),
+                                                ...(typeof fb.input.correctionReason === 'string' ? { correctionReason: redactSnap(fb.input.correctionReason) } : {}),
+                                                ...(typeof fb.input.nextAction === 'string' ? { nextAction: redactSnap(fb.input.nextAction) } : {}),
+                                                ...(Array.isArray(fb.input.lines)
+                                                  ? {
+                                                      lines: fb.input.lines.map((fl: any) => fl && typeof fl === 'object' && typeof fl.conditions === 'string'
+                                                        ? { ...fl, conditions: redactSnap(fl.conditions) }
+                                                        : fl),
+                                                    }
+                                                  : {}),
+                                              },
+                                            }
+                                          : {}),
+                                        ...(fb.target && typeof fb.target === 'object' && Array.isArray(fb.target.lines)
+                                          ? {
+                                              target: {
+                                                ...fb.target,
+                                                lines: fb.target.lines.map((tl: any) => !tl || typeof tl !== 'object' ? tl : {
+                                                  ...tl,
+                                                  ...(typeof tl.name === 'string' ? { name: redactSnap(tl.name) } : {}),
+                                                  ...(typeof tl.specification === 'string' ? { specification: redactSnap(tl.specification) } : {}),
+                                                }),
+                                              },
+                                            }
+                                          : {}),
+                                      }),
+                                    }
+                                  : {}),
+                              },
+                            }
+                          : {}),
+                      }
+                    : s.historyEvidence;
+                  const nextFiles = Array.isArray(s.files)
+                    ? s.files.map((f: any) => f && typeof f === 'object' && typeof f.name === 'string' ? { ...f, name: redactSnap(f.name) } : f)
+                    : s.files;
+                  return {
+                    ...s,
+                    supplier: null,
+                    input: nextInput as typeof s.input,
+                    result: nextResult as typeof s.result,
+                    ...((s as any).target !== undefined ? { target: nextTarget } : {}),
+                    ...(s.historyEvidence !== undefined ? { historyEvidence: nextHist as typeof s.historyEvidence } : {}),
+                    ...(s.files !== undefined ? { files: nextFiles as typeof s.files } : {}),
+                  };
+                }),
+              }
+            : q
+        )),
+      };
+    }
+    const maskQcReportRecord = (rep: any, redact: (raw: unknown) => string | undefined) => ({
+      ...rep,
+      ...(typeof rep?.location === 'string' ? { location: redact(rep.location) } : {}),
+      ...(typeof rep?.report === 'string' ? { report: redact(rep.report) } : {}),
+      ...(typeof rep?.opinion === 'string' ? { opinion: redact(rep.opinion) } : {}),
+      ...(typeof rep?.summary === 'string' ? { summary: redact(rep.summary) } : {}),
+      ...(typeof rep?.note === 'string' ? { note: redact(rep.note) } : {}),
+      ...(rep?.aql && typeof rep.aql === 'object' && typeof rep.aql.defects === 'string'
+        ? { aql: { ...rep.aql, defects: redact(rep.aql.defects) } }
+        : {}),
+      ...(rep?.garmentChecks && typeof rep.garmentChecks === 'object' && typeof rep.garmentChecks.note === 'string'
+        ? { garmentChecks: { ...rep.garmentChecks, note: redact(rep.garmentChecks.note) } }
+        : {}),
+      ...(rep?.fabricInspection && typeof rep.fabricInspection === 'object' && rep.fabricInspection.lab && typeof rep.fabricInspection.lab === 'object'
+        ? {
+            fabricInspection: {
+              ...rep.fabricInspection,
+              lab: {
+                ...rep.fabricInspection.lab,
+                ...(typeof rep.fabricInspection.lab.shade === 'string' ? { shade: redact(rep.fabricInspection.lab.shade) } : {}),
+                ...(typeof rep.fabricInspection.lab.colourfastness === 'string' ? { colourfastness: redact(rep.fabricInspection.lab.colourfastness) } : {}),
+              },
+            },
+          }
+        : {}),
+      ...(Array.isArray(rep?.sizeChecks)
+        ? {
+            sizeChecks: rep.sizeChecks.map((sc: any) => !sc || typeof sc !== 'object' ? sc : {
+              ...sc,
+              ...(typeof sc.evidence === 'string' ? { evidence: redact(sc.evidence) } : {}),
+            }),
+          }
+        : {}),
+      ...(Array.isArray(rep?.defects)
+        ? {
+            defects: rep.defects.map((df: any) => !df || typeof df !== 'object' ? df : {
+              ...df,
+              ...(typeof df.location === 'string' ? { location: redact(df.location) } : {}),
+              ...(typeof df.note === 'string' ? { note: redact(df.note) } : {}),
+              ...(typeof df.description === 'string' ? { description: redact(df.description) } : {}),
+            }),
+          }
+        : {}),
+    });
+    if (next.fulfillment?.qcTasks?.length || next.fulfillment?.qcReports?.length) {
+      const taskFactoriesById = new Map<string, string[]>();
+      for (const rawTask of state.fulfillment?.qcTasks || []) {
+        if (!rawTask?.id) continue;
+        const factories: string[] = [];
+        if (typeof rawTask.factory === 'string' && rawTask.factory.trim().length >= 2) factories.push(rawTask.factory.trim());
+        for (const d of rawTask.dispositions || []) {
+          if (typeof (d as any)?.factory === 'string' && (d as any).factory.trim().length >= 2) factories.push((d as any).factory.trim());
+        }
+        if (factories.length) taskFactoriesById.set(rawTask.id, [...new Set(factories)]);
+      }
       next.fulfillment = {
         ...next.fulfillment,
-        qcTasks: next.fulfillment.qcTasks.map(t => ({
-          ...t,
-          factory: PROCUREMENT_PRICE_MASKED_TEXT,
-          ...('contact' in t && typeof (t as any).contact === 'string' ? { contact: '' } : {}),
-          ...('location' in t && typeof (t as any).location === 'string' ? { location: redactSupStr((t as any).location) } : {}),
-          ...(t.dispositions?.length
-            ? {
-                dispositions: t.dispositions.map(d => ({
-                  ...d,
-                  ...(typeof (d as any).factory === 'string' ? { factory: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
-                  ...(typeof d.note === 'string' ? { note: redactSupStr(d.note)! } : {}),
-                })),
-              }
-            : {}),
-        })),
+        ...(next.fulfillment.qcTasks?.length
+          ? {
+              qcTasks: next.fulfillment.qcTasks.map(t => {
+                const taskFactories = taskFactoriesById.get(t.id) || [];
+                const redactTask = (raw: unknown): string | undefined => {
+                  if (typeof raw !== 'string') return undefined;
+                  let out = redactSupStr(raw) ?? raw;
+                  if (taskFactories.length) out = replaceKnownPartyNames(out, taskFactories);
+                  return out;
+                };
+                return {
+                  ...t,
+                  factory: PROCUREMENT_PRICE_MASKED_TEXT,
+                  ...('contact' in t && typeof (t as any).contact === 'string' ? { contact: '' } : {}),
+                  ...('location' in t && typeof (t as any).location === 'string' ? { location: redactTask((t as any).location) } : {}),
+                  ...((t as any).businessConfirmation && typeof (t as any).businessConfirmation === 'object' && typeof (t as any).businessConfirmation.note === 'string'
+                    ? { businessConfirmation: { ...(t as any).businessConfirmation, note: redactTask((t as any).businessConfirmation.note) } }
+                    : {}),
+                  ...((t as any).businessContinued && typeof (t as any).businessContinued === 'object' && typeof (t as any).businessContinued.note === 'string'
+                    ? { businessContinued: { ...(t as any).businessContinued, note: redactTask((t as any).businessContinued.note) } }
+                    : {}),
+                  ...(Array.isArray((t as any).businessHistory)
+                    ? {
+                        businessHistory: (t as any).businessHistory.map((h: any) => !h || typeof h !== 'object' ? h : {
+                          ...h,
+                          ...(h.confirmation && typeof h.confirmation === 'object' && typeof h.confirmation.note === 'string'
+                            ? { confirmation: { ...h.confirmation, note: redactTask(h.confirmation.note) } }
+                            : {}),
+                          ...(h.continued && typeof h.continued === 'object' && typeof h.continued.note === 'string'
+                            ? { continued: { ...h.continued, note: redactTask(h.continued.note) } }
+                            : {}),
+                        }),
+                      }
+                    : {}),
+                  ...(t.dispositions?.length
+                    ? {
+                        dispositions: t.dispositions.map(d => ({
+                          ...d,
+                          ...(typeof (d as any).factory === 'string' ? { factory: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+                          ...(typeof d.note === 'string' ? { note: redactTask(d.note)! } : {}),
+                        })),
+                      }
+                    : {}),
+                };
+              }),
+            }
+          : {}),
+        ...(next.fulfillment.qcReports?.length
+          ? {
+              qcReports: next.fulfillment.qcReports.map((rep: any) => {
+                const linkedFactories = typeof rep?.taskId === 'string' ? (taskFactoriesById.get(rep.taskId) || []) : [];
+                const redactRep = (raw: unknown): string | undefined => {
+                  if (typeof raw !== 'string') return undefined;
+                  let out = redactSupStr(raw) ?? raw;
+                  if (linkedFactories.length) out = replaceKnownPartyNames(out, linkedFactories);
+                  return out;
+                };
+                return maskQcReportRecord(rep, redactRep);
+              }),
+            }
+          : {}),
       };
     }
     if (next.payables) {
@@ -4220,6 +4459,22 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                 ...b,
                 supplier: PROCUREMENT_PRICE_MASKED_TEXT,
                 ...(typeof b.note === 'string' ? { note: redactSupStr(b.note)! } : {}),
+                ...(typeof (b as any).reason === 'string' ? { reason: redactSupStr((b as any).reason)! } : {}),
+                ...((b as any).voided && typeof (b as any).voided === 'object' && typeof (b as any).voided.reason === 'string'
+                  ? { voided: { ...(b as any).voided, reason: redactSupStr((b as any).voided.reason)! } }
+                  : {}),
+                ...((b as any).reversed && typeof (b as any).reversed === 'object' && typeof (b as any).reversed.reason === 'string'
+                  ? { reversed: { ...(b as any).reversed, reason: redactSupStr((b as any).reversed.reason)! } }
+                  : {}),
+                ...(Array.isArray((b as any).invoiceTypeHistory)
+                  ? {
+                      invoiceTypeHistory: (b as any).invoiceTypeHistory.map((h: any) =>
+                        h && typeof h === 'object' && typeof h.reason === 'string'
+                          ? { ...h, reason: redactSupStr(h.reason)! }
+                          : h,
+                      ),
+                    }
+                  : {}),
               })),
             }
           : {}),
@@ -4229,6 +4484,12 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                 ...s,
                 supplier: PROCUREMENT_PRICE_MASKED_TEXT,
                 ...(typeof s.note === 'string' ? { note: redactSupStr(s.note) } : {}),
+                ...((s as any).confirmation && typeof (s as any).confirmation === 'object' && typeof (s as any).confirmation.note === 'string'
+                  ? { confirmation: { ...(s as any).confirmation, note: redactSupStr((s as any).confirmation.note)! } }
+                  : {}),
+                ...((s as any).reversed && typeof (s as any).reversed === 'object' && typeof (s as any).reversed.reason === 'string'
+                  ? { reversed: { ...(s as any).reversed, reason: redactSupStr((s as any).reversed.reason)! } }
+                  : {}),
               })),
             }
           : {}),
@@ -4248,6 +4509,25 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                     }
                   : {}),
                 ...(typeof r.reason === 'string' ? { reason: redactSupStr(r.reason)! } : {}),
+                ...(typeof (r as any).note === 'string' ? { note: redactSupStr((r as any).note)! } : {}),
+                ...((r as any).decision && typeof (r as any).decision === 'object' && typeof (r as any).decision.note === 'string'
+                  ? { decision: { ...(r as any).decision, note: redactSupStr((r as any).decision.note)! } }
+                  : {}),
+                ...((r as any).reversed && typeof (r as any).reversed === 'object' && typeof (r as any).reversed.reason === 'string'
+                  ? { reversed: { ...(r as any).reversed, reason: redactSupStr((r as any).reversed.reason)! } }
+                  : {}),
+                ...((r as any).cancelled && typeof (r as any).cancelled === 'object' && typeof (r as any).cancelled.reason === 'string'
+                  ? { cancelled: { ...(r as any).cancelled, reason: redactSupStr((r as any).cancelled.reason)! } }
+                  : {}),
+                ...(Array.isArray((r as any).approvals)
+                  ? {
+                      approvals: (r as any).approvals.map((a: any) =>
+                        a && typeof a === 'object' && typeof a.note === 'string'
+                          ? { ...a, note: redactSupStr(a.note)! }
+                          : a,
+                      ),
+                    }
+                  : {}),
               })),
             }
           : {}),
@@ -4257,6 +4537,10 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                 ...p,
                 supplier: PROCUREMENT_PRICE_MASKED_TEXT,
                 ...(typeof p.note === 'string' ? { note: redactSupStr(p.note) } : {}),
+                ...(typeof (p as any).reason === 'string' ? { reason: redactSupStr((p as any).reason)! } : {}),
+                ...((p as any).reversed && typeof (p as any).reversed === 'object' && typeof (p as any).reversed.reason === 'string'
+                  ? { reversed: { ...(p as any).reversed, reason: redactSupStr((p as any).reversed.reason)! } }
+                  : {}),
               })),
             }
           : {}),
@@ -4266,6 +4550,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                 ...p,
                 supplier: PROCUREMENT_PRICE_MASKED_TEXT,
                 ...(typeof p.note === 'string' ? { note: redactSupStr(p.note) } : {}),
+                ...(typeof (p as any).reason === 'string' ? { reason: redactSupStr((p as any).reason)! } : {}),
               })),
             }
           : {}),
@@ -4275,6 +4560,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                 ...d,
                 supplier: PROCUREMENT_PRICE_MASKED_TEXT,
                 ...(typeof d.note === 'string' ? { note: redactSupStr(d.note)! } : {}),
+                ...(typeof (d as any).reason === 'string' ? { reason: redactSupStr((d as any).reason)! } : {}),
                 ...(d.reversed && typeof d.reversed.reason === 'string'
                   ? { reversed: { ...d.reversed, reason: redactSupStr(d.reversed.reason)! } }
                   : {}),
@@ -4287,6 +4573,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                 ...m,
                 supplier: PROCUREMENT_PRICE_MASKED_TEXT,
                 ...(typeof m.reason === 'string' ? { reason: redactSupStr(m.reason)! } : {}),
+                ...(typeof (m as any).note === 'string' ? { note: redactSupStr((m as any).note)! } : {}),
                 ...(m.reversed && typeof m.reversed.reason === 'string'
                   ? { reversed: { ...m.reversed, reason: redactSupStr(m.reversed.reason)! } }
                   : {}),

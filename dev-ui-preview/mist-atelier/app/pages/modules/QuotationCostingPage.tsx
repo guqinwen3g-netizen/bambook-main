@@ -244,7 +244,9 @@ function Snapshot({
                 ? supplierHidden
                   ? uiText("已隐藏")
                   : r.supplier.code + " · " + r.supplier.name
-                : uiText("拆解路径，无成品报价基数"),
+                : r.input.mode === "supplier"
+                  ? uiText("已隐藏")
+                  : uiText("拆解路径，无成品报价基数"),
             },
             {
               label: "报价条款快照",

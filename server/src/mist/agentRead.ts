@@ -133,6 +133,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
         actor && ceilingAllowsSuperAdmin && actor.permissions?.includes('*'),
       );
       let reviewTasks: MistReviewTask[];
+      const hiddenSupNames = actor && !hasScope(actor, 'suppliers:read') ? collectKnownSupplierNames(state) : undefined;
       const normalizedState = {
         ...state,
         orders: Array.isArray(state.orders) ? state.orders : [],
@@ -149,7 +150,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
         },
         market: {
           ...(state.market ?? {}),
-          quotations: Array.isArray(state.market?.quotations) ? state.market.quotations.map(q => quotationReadRecord(q, actor)) : [],
+          quotations: Array.isArray(state.market?.quotations) ? state.market.quotations.map(q => quotationReadRecord(q, actor, hiddenSupNames)) : [],
         },
         platform: {
           ...(state.platform ?? {}),
@@ -159,7 +160,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
         payables: state.payables
           ? {
               ...state.payables,
-              requests: Array.isArray(state.payables.requests) ? state.payables.requests.map(r => paymentRequestReadRecord(r, actor)) : [],
+              requests: Array.isArray(state.payables.requests) ? state.payables.requests.map(r => paymentRequestReadRecord(r, actor, hiddenSupNames)) : [],
             }
           : undefined,
       } as MistState;
@@ -290,7 +291,14 @@ function deny(code: string, message: string, status = 400): never { throw new Mi
 
 function collectKnownSupplierNames(state: MistState): string[] {
   const activeCustomerNames = new Set(
-    (state.customers || []).map(c => (typeof c?.name === 'string' ? c.name.trim() : '')).filter(Boolean),
+    [
+      ...(state.customers || []).map(c => (typeof c?.name === 'string' ? c.name.trim() : '')),
+      ...(state.market?.relations || [])
+        .filter(rel => Boolean(rel?.customerId))
+        .flatMap(rel => [rel.name, ...(rel.supplierRelationSource ? (rel.supplierRelationSource.customerAliases || []) : (rel.aliases || []))]),
+    ]
+      .map(v => (typeof v === 'string' ? v.trim() : ''))
+      .filter(Boolean),
   );
   const names = new Set<string>();
   const add = (raw: unknown) => {
@@ -317,15 +325,73 @@ function collectKnownSupplierNames(state: MistState): string[] {
       for (const a of r.supplierRelationSource.relation?.aliases || []) add(a);
     }
   }
+  for (const p of state.fulfillment?.purchases || []) {
+    add((p as any)?.supplier);
+    add((p as any)?.transferredTo?.supplier);
+    add((p as any)?.transferredFrom?.supplier);
+    for (const rev of (p as any)?.revisionHistory || []) add(rev?.snapshot?.supplier);
+  }
+  for (const t of state.fulfillment?.qcTasks || []) {
+    add((t as any)?.factory);
+    for (const d of (t as any)?.dispositions || []) add(d?.factory);
+  }
+  for (const pr of state.productions || []) add((pr as any)?.factory);
+  for (const r of state.rfqs || []) {
+    for (const q of (r as any)?.quotes || []) {
+      add(q?.supplier);
+      add(q?.supplierName);
+    }
+    add((r as any)?.award?.supplier);
+  }
+  for (const fs of state.fabrics || []) {
+    add((fs as any)?.supplier);
+    for (const c of (fs as any)?.candidates || []) add(c?.supplier);
+  }
+  for (const qItem of state.market?.quotations || []) {
+    for (const snap of (qItem as any)?.costingSnapshots || []) add(snap?.supplier?.name);
+  }
+  for (const v of (state as any).versions || []) add(v?.factory);
+  for (const d of state.devs || []) {
+    add((d as any)?.factory);
+    for (const tt of (d as any)?.trimTasks || []) {
+      add(tt?.supplierName);
+      add(tt?.supplier);
+    }
+  }
+  const pb = state.payables;
+  if (pb) {
+    for (const list of [pb.bills, pb.settlements, pb.requests, pb.payments, pb.plans, pb.deductions, pb.prepaymentMoves]) {
+      for (const item of list || []) add((item as any)?.supplier);
+    }
+  }
+  for (const c of state.platform?.claims || []) {
+    for (const n of c?.coordination?.notices || []) add((n as any)?.supplierName);
+    for (const rec of c?.coordination?.recoveries || []) add((rec as any)?.supplierName);
+  }
+  for (const g of state.platform?.claimGoods || []) {
+    for (const d of g?.repairDispatches || []) add((d as any)?.supplierName);
+    for (const rp of g?.repairs || []) add((rp as any)?.supplierName);
+  }
+  for (const rec of state.fulfillment?.receipts || []) add((rec as any)?.materialDelivery?.supplierName);
+  for (const mv of state.fulfillment?.stockMovements || []) add((mv as any)?.materialDelivery?.supplierName);
   return [...names].sort((a, b) => b.length - a.length);
 }
 
+const SUPPLIER_TOKEN_ASCII_RE = /^[A-Za-z0-9_-]+$/;
+const SUPPLIER_TOKEN_META_RE = /[.*+?^${}()|[\]\\]/g;
 function redactSupplierTokens(text: string, supplierNames: readonly string[]): string {
-  let out = text;
-  for (const name of supplierNames) {
-    if (name && out.includes(name)) out = out.split(name).join('已隐藏');
-  }
-  return out;
+  if (!text || !supplierNames.length) return text;
+  const unique = [...new Set(supplierNames.map(n => (typeof n === 'string' ? n.trim() : '')).filter(n => n.length >= 2))]
+    .sort((a, b) => b.length - a.length);
+  if (!unique.length) return text;
+  const patterns = unique.map(name => {
+    const escaped = name.replace(SUPPLIER_TOKEN_META_RE, '\\$&');
+    if (!SUPPLIER_TOKEN_ASCII_RE.test(name)) return escaped;
+    return name.length >= 4
+      ? `(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`
+      : `(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`;
+  });
+  return text.replace(new RegExp(patterns.join('|'), 'gi'), '已隐藏');
 }
 
 function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
@@ -763,6 +829,10 @@ function paymentRequestReadRecord(row:any,actor?:TokenPayload,hiddenSupplierName
         ...next,
         ...('supplier' in next?{supplier:'已隐藏'}:{}),
         ...('supplierId' in next?{supplierId:''}:{}),
+        ...(typeof next.note==='string'&&next.note?{note:maskSnapshotSupplier(next.note)}:{}),
+        ...(next.reversed&&typeof next.reversed==='object'&&typeof next.reversed.reason==='string'&&next.reversed.reason
+          ? {reversed:{...next.reversed,reason:maskSnapshotSupplier(next.reversed.reason)}}
+          : {}),
         ...(typeof next.reason==='string'&&next.reason?{reason:maskSnapshotSupplier(next.reason)}:{}),
         ...(next.decision&&typeof next.decision==='object'&&typeof next.decision.note==='string'&&next.decision.note
           ? {decision:{...next.decision,note:maskSnapshotSupplier(next.decision.note)}}
@@ -979,16 +1049,149 @@ function stripCostingSnapshotProfit(snapshot: any, hideCustomerName = false) {
   }
   return next;
 }
-function stripCostingSnapshotSupplier(snapshot: any) {
+function stripCostingSnapshotSupplier(snapshot: any, hiddenSupplierNames?: readonly string[]) {
   if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return snapshot;
-  const hasSupplier = Boolean(snapshot.supplier);
+  const supNames = [...new Set([
+    ...(hiddenSupplierNames ?? []),
+    typeof snapshot.supplier?.name === 'string' ? snapshot.supplier.name.trim() : '',
+  ].filter(Boolean))].sort((a, b) => b.length - a.length);
+  const redact = (s: string) => (supNames.length ? redactSupplierTokens(s, supNames) : s);
   const rawInput = snapshot.input && typeof snapshot.input === 'object' && !Array.isArray(snapshot.input) ? snapshot.input : undefined;
-  const hasInputSupplierId = Boolean(rawInput && 'supplierId' in rawInput && rawInput.supplierId);
-  if (!hasSupplier && !hasInputSupplierId) return snapshot;
-  const nextInput = hasInputSupplierId ? (({ supplierId: _sid, ...rest }: any) => rest)(rawInput) : snapshot.input;
-  return { ...snapshot, supplier: null, input: nextInput };
+  let nextInput = snapshot.input;
+  if (rawInput) {
+    const { supplierId: _sid, ...restInput } = rawInput;
+    nextInput = {
+      ...restInput,
+      ...(typeof restInput.basis === 'string' ? { basis: redact(restInput.basis) } : {}),
+      ...(typeof restInput.sourceTerms === 'string' ? { sourceTerms: redact(restInput.sourceTerms) } : {}),
+      ...(typeof restInput.strategyBasis === 'string' ? { strategyBasis: redact(restInput.strategyBasis) } : {}),
+      ...(typeof restInput.sourceSpecification === 'string' ? { sourceSpecification: redact(restInput.sourceSpecification) } : {}),
+      ...(restInput.conversion && typeof restInput.conversion === 'object' && typeof restInput.conversion.basis === 'string'
+        ? { conversion: { ...restInput.conversion, basis: redact(restInput.conversion.basis) } }
+        : {}),
+      ...(Array.isArray(restInput.components)
+        ? {
+            components: restInput.components.map((c: any) => !c || typeof c !== 'object' ? c : {
+              ...c,
+              ...(typeof c.description === 'string' ? { description: redact(c.description) } : {}),
+              ...(typeof c.basis === 'string' ? { basis: redact(c.basis) } : {}),
+            }),
+          }
+        : {}),
+    };
+  }
+  const nextResult = snapshot.result && typeof snapshot.result === 'object' && Array.isArray(snapshot.result.components)
+    ? {
+        ...snapshot.result,
+        components: snapshot.result.components.map((c: any) => !c || typeof c !== 'object' ? c : {
+          ...c,
+          ...(typeof c.description === 'string' ? { description: redact(c.description) } : {}),
+          ...(typeof c.basis === 'string' ? { basis: redact(c.basis) } : {}),
+        }),
+      }
+    : snapshot.result;
+  const rawTarget = snapshot.target && typeof snapshot.target === 'object' ? snapshot.target : undefined;
+  const nextTarget = rawTarget
+    ? {
+        ...rawTarget,
+        ...(typeof rawTarget.deliveryTerms === 'string' ? { deliveryTerms: redact(rawTarget.deliveryTerms) } : {}),
+        ...(typeof rawTarget.paymentTerms === 'string' ? { paymentTerms: redact(rawTarget.paymentTerms) } : {}),
+        ...(rawTarget.line && typeof rawTarget.line === 'object'
+          ? {
+              line: {
+                ...rawTarget.line,
+                ...(typeof rawTarget.line.name === 'string' ? { name: redact(rawTarget.line.name) } : {}),
+                ...(typeof rawTarget.line.specification === 'string' ? { specification: redact(rawTarget.line.specification) } : {}),
+              },
+            }
+          : {}),
+      }
+    : snapshot.target;
+  const rawHist = snapshot.historyEvidence && typeof snapshot.historyEvidence === 'object' ? snapshot.historyEvidence : undefined;
+  const nextHist = rawHist
+    ? {
+        ...rawHist,
+        ...(typeof rawHist.reason === 'string' ? { reason: redact(rawHist.reason) } : {}),
+        ...(rawHist.source && typeof rawHist.source === 'object'
+          ? {
+              source: {
+                ...rawHist.source,
+                ...(typeof rawHist.source.deliveryTerms === 'string' ? { deliveryTerms: redact(rawHist.source.deliveryTerms) } : {}),
+                ...(typeof rawHist.source.paymentTerms === 'string' ? { paymentTerms: redact(rawHist.source.paymentTerms) } : {}),
+                ...(typeof rawHist.source.deliveryEvidence === 'string' ? { deliveryEvidence: redact(rawHist.source.deliveryEvidence) } : {}),
+                ...(typeof rawHist.source.responseEvidence === 'string' ? { responseEvidence: redact(rawHist.source.responseEvidence) } : {}),
+                ...(rawHist.source.line && typeof rawHist.source.line === 'object'
+                  ? {
+                      line: {
+                        ...rawHist.source.line,
+                        ...(typeof rawHist.source.line.name === 'string' ? { name: redact(rawHist.source.line.name) } : {}),
+                        ...(typeof rawHist.source.line.specification === 'string' ? { specification: redact(rawHist.source.line.specification) } : {}),
+                        ...(rawHist.source.line.skipped && typeof rawHist.source.line.skipped === 'object' && typeof rawHist.source.line.skipped.reason === 'string'
+                          ? { skipped: { ...rawHist.source.line.skipped, reason: redact(rawHist.source.line.skipped.reason) } }
+                          : {}),
+                      },
+                    }
+                  : {}),
+                ...(rawHist.source.costing && typeof rawHist.source.costing === 'object' && typeof rawHist.source.costing.basis === 'string'
+                  ? { costing: { ...rawHist.source.costing, basis: redact(rawHist.source.costing.basis) } }
+                  : {}),
+                ...(Array.isArray(rawHist.source.feedback)
+                  ? {
+                      feedback: rawHist.source.feedback.map((fb: any) => !fb || typeof fb !== 'object' ? fb : {
+                        ...fb,
+                        ...(fb.input && typeof fb.input === 'object'
+                          ? {
+                              input: {
+                                ...fb.input,
+                                ...(typeof fb.input.evidence === 'string' ? { evidence: redact(fb.input.evidence) } : {}),
+                                ...(typeof fb.input.reasonDetail === 'string' ? { reasonDetail: redact(fb.input.reasonDetail) } : {}),
+                                ...(typeof fb.input.requestedTerms === 'string' ? { requestedTerms: redact(fb.input.requestedTerms) } : {}),
+                                ...(typeof fb.input.correctionReason === 'string' ? { correctionReason: redact(fb.input.correctionReason) } : {}),
+                                ...(typeof fb.input.nextAction === 'string' ? { nextAction: redact(fb.input.nextAction) } : {}),
+                                ...(Array.isArray(fb.input.lines)
+                                  ? {
+                                      lines: fb.input.lines.map((fl: any) => fl && typeof fl === 'object' && typeof fl.conditions === 'string'
+                                        ? { ...fl, conditions: redact(fl.conditions) }
+                                        : fl),
+                                    }
+                                  : {}),
+                              },
+                            }
+                          : {}),
+                        ...(fb.target && typeof fb.target === 'object' && Array.isArray(fb.target.lines)
+                          ? {
+                              target: {
+                                ...fb.target,
+                                lines: fb.target.lines.map((tl: any) => !tl || typeof tl !== 'object' ? tl : {
+                                  ...tl,
+                                  ...(typeof tl.name === 'string' ? { name: redact(tl.name) } : {}),
+                                  ...(typeof tl.specification === 'string' ? { specification: redact(tl.specification) } : {}),
+                                }),
+                              },
+                            }
+                          : {}),
+                      }),
+                    }
+                  : {}),
+              },
+            }
+          : {}),
+      }
+    : snapshot.historyEvidence;
+  const nextFiles = Array.isArray(snapshot.files)
+    ? snapshot.files.map((f: any) => f && typeof f === 'object' && typeof f.name === 'string' ? { ...f, name: redact(f.name) } : f)
+    : snapshot.files;
+  return {
+    ...snapshot,
+    supplier: null,
+    input: nextInput,
+    result: nextResult,
+    ...(snapshot.target !== undefined ? { target: nextTarget } : {}),
+    ...(snapshot.historyEvidence !== undefined ? { historyEvidence: nextHist } : {}),
+    ...(snapshot.files !== undefined ? { files: nextFiles } : {}),
+  };
 }
-function quotationReadRecord(row: any, actor?: TokenPayload) {
+function quotationReadRecord(row: any, actor?: TokenPayload, hiddenSupplierNames?: readonly string[]) {
   let base = Array.isArray(row.documents)
     ? { ...row, documents: row.documents.map(({ snapshot: _snapshot, ...document }: any) => document) }
     : row;
@@ -1110,7 +1313,7 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
       ...(needsSnapshotMask
         ? {
             costingSnapshots: base.costingSnapshots.map((s: any) => {
-              let next = hideSupplier ? stripCostingSnapshotSupplier(s) : s;
+              let next = hideSupplier ? stripCostingSnapshotSupplier(s, hiddenSupplierNames) : s;
               if (hideCustomerName && next?.historyEvidence?.source?.customerNameAtCapture) {
                 next = { ...next, historyEvidence: { ...next.historyEvidence, source: { ...next.historyEvidence.source, customerNameAtCapture: '' } } };
               }
@@ -1142,7 +1345,7 @@ function quotationReadRecord(row: any, actor?: TokenPayload) {
       ? { lines: base.lines.map(stripLineMarginFloor) }
       : {}),
     ...(Array.isArray(base.costingSnapshots)
-      ? { costingSnapshots: base.costingSnapshots.map((s: any) => { const next = stripCostingSnapshotProfit(s, hideCustomerName); return hideSupplier ? stripCostingSnapshotSupplier(next) : next; }) }
+      ? { costingSnapshots: base.costingSnapshots.map((s: any) => { const next = stripCostingSnapshotProfit(s, hideCustomerName); return hideSupplier ? stripCostingSnapshotSupplier(next, hiddenSupplierNames) : next; }) }
       : {}),
     ...(Array.isArray(base.feedback)
       ? {
@@ -1243,12 +1446,18 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     if(!canSup||!canCust){
       const next={...row};
       if(!canSup){
+        const redactSample=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
         if('supplierId' in next)next.supplierId='';
         if('factoryId' in next)next.factoryId='';
         if(typeof next.supplierName==='string'&&next.supplierName)next.supplierName='已隐藏';
         if(typeof next.factoryName==='string'&&next.factoryName)next.factoryName='已隐藏';
         if(typeof next.supplier==='string'&&next.supplier)next.supplier='已隐藏';
         if(typeof next.factory==='string'&&next.factory)next.factory='已隐藏';
+        if(typeof next.location==='string'&&next.location)next.location=redactSample(next.location);
+        if(typeof next.note==='string'&&next.note)next.note=redactSample(next.note);
+        if(Array.isArray(next.positions)){
+          next.positions=next.positions.map((pos:any)=>pos&&typeof pos==='object'&&typeof pos.location==='string'?{...pos,location:redactSample(pos.location)}:pos);
+        }
       }
       if(row.manualLinks&&typeof row.manualLinks==='object'){
         next.manualLinks={
@@ -1271,7 +1480,9 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
         }
       }
       if(!canSup&&row.materialPlan){
+        const redactSample=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
         const cleanPlanNode=(node:any):any=>{
+          if(typeof node==='string')return redactSample(node);
           if(Array.isArray(node))return node.map(cleanPlanNode);
           if(!node||typeof node!=='object')return node;
           const copy:Record<string,any>={};
@@ -1428,7 +1639,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
   if(type==='fabric_cost_material')return fabricCostMaterialReadRecord(row,actor);
   if(type==='fabric_cost_snapshot')return fabricCostSnapshotReadRecord(row,actor);
   if(type==='bom')return projectBomRecord(row,actor);
-  if(type==='quotation')return quotationReadRecord(row,actor);
+  if(type==='quotation')return quotationReadRecord(row,actor,hiddenSupplierNames);
   if(type==='product'&&actor){
     const canCost=canReadProductCost(actor)&&!row.costMasked;
     const canSuppliers=hasScope(actor,'suppliers:read');
@@ -1547,8 +1758,14 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
       ||(maskTax&&taxDocument);
     const maskSupplier=!hasScope(actor,'suppliers:read');
     if(maskTax||stripFiles||maskSupplier){
+      const billSupNames=maskSupplier?[...new Set([...(hiddenSupplierNames??[]),typeof row.supplier==='string'?row.supplier.trim():''].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
+      const redactBill=(s:string)=>billSupNames.length?redactSupplierTokens(s,billSupNames):s;
       return{
         ...row,
+        ...(maskSupplier&&typeof row.note==='string'&&row.note?{note:redactBill(row.note)}:{}),
+        ...(maskSupplier&&typeof row.reason==='string'&&row.reason?{reason:redactBill(row.reason)}:{}),
+        ...(maskSupplier&&row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactBill(row.reversed.reason)}}:{}),
+        ...(maskSupplier&&row.voided&&typeof row.voided==='object'&&typeof row.voided.reason==='string'&&row.voided.reason?{voided:{...row.voided,reason:redactBill(row.voided.reason)}}:{}),
         ...(maskTax
           ? {
               taxAmount:0,
@@ -1563,10 +1780,11 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
             }
           : {}),
         ...(stripFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
-        ...(Array.isArray(row.invoiceTypeHistory)&&((maskTax&&taxDocument)||stripFiles)
+        ...(Array.isArray(row.invoiceTypeHistory)&&((maskTax&&taxDocument)||stripFiles||maskSupplier)
           ? {
               invoiceTypeHistory:row.invoiceTypeHistory.map((entry:any)=>!entry||typeof entry!=='object'?entry:{
                 ...entry,
+                ...(maskSupplier&&typeof entry.reason==='string'&&entry.reason?{reason:redactBill(entry.reason)}:{}),
                 ...(maskTax&&taxDocument?{reason:''}:{}),
                 ...(stripFiles&&Array.isArray(entry.fileIds)?{fileIds:[]}:{}),
               }),
@@ -1583,31 +1801,66 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     const stripFiles=isAgent||(!canProcPrice&&!canReadBank&&!hasScope(actor,'invoices:reconcile'));
     const maskSupplier=!hasScope(actor,'suppliers:read');
     if(stripFiles||maskSupplier){
+      const stSupNames=maskSupplier?[...new Set([...(hiddenSupplierNames??[]),typeof row.supplier==='string'?row.supplier.trim():''].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
+      const redactSt=(s:string)=>stSupNames.length?redactSupplierTokens(s,stSupNames):s;
       return{
         ...row,
         ...(stripFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
-        ...(stripFiles&&row.confirmation&&typeof row.confirmation==='object'&&Array.isArray(row.confirmation.deductionFileIds)
-          ? {confirmation:{...row.confirmation,deductionFileIds:[]}}
+        ...(row.confirmation&&typeof row.confirmation==='object'&&(stripFiles||maskSupplier)
+          ? {
+              confirmation:{
+                ...row.confirmation,
+                ...(stripFiles&&Array.isArray(row.confirmation.deductionFileIds)?{deductionFileIds:[]}:{}),
+                ...(maskSupplier&&typeof row.confirmation.note==='string'&&row.confirmation.note?{note:redactSt(row.confirmation.note)}:{}),
+              },
+            }
           : {}),
-        ...(maskSupplier?{supplier:'已隐藏',...('supplierId' in row?{supplierId:''}:{})}:{}),
+        ...(maskSupplier
+          ? {
+              supplier:'已隐藏',
+              ...('supplierId' in row?{supplierId:''}:{}),
+              ...(typeof row.note==='string'&&row.note?{note:redactSt(row.note)}:{}),
+              ...(typeof row.reason==='string'&&row.reason?{reason:redactSt(row.reason)}:{}),
+              ...(row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactSt(row.reversed.reason)}}:{}),
+            }
+          : {}),
       };
     }
   }
-  if(type==='supplier_payment'&&actor){
+  if((type==='supplier_payment'||type==='payable_payment')&&actor){
     const isAgent=isAgentActor(actor)||(actor as {actorKind?:string}).actorKind==='agent';
     const canReadBank=hasScope(actor,'invoices:write')||hasScope(actor,'vouchers:read')||hasScope(actor,'vouchers:write');
     const stripFiles=isAgent||!canReadBank;
     const maskSupplier=!hasScope(actor,'suppliers:read');
     if(stripFiles||maskSupplier){
+      const spSupNames=maskSupplier?[...new Set([...(hiddenSupplierNames??[]),typeof row.supplier==='string'?row.supplier.trim():''].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
+      const redactSp=(s:string)=>spSupNames.length?redactSupplierTokens(s,spSupNames):s;
       return{
         ...row,
         ...(stripFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
-        ...(maskSupplier?{supplier:'已隐藏',...('supplierId' in row?{supplierId:''}:{})}:{}),
+        ...(maskSupplier
+          ? {
+              supplier:'已隐藏',
+              ...('supplierId' in row?{supplierId:''}:{}),
+              ...(typeof row.note==='string'&&row.note?{note:redactSp(row.note)}:{}),
+              ...(typeof row.reason==='string'&&row.reason?{reason:redactSp(row.reason)}:{}),
+              ...(row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactSp(row.reversed.reason)}}:{}),
+            }
+          : {}),
       };
     }
   }
   if((type==='payment_plan'||type==='payable_deduction'||type==='prepayment_move')&&actor&&!hasScope(actor,'suppliers:read')){
-    return{...row,supplier:'已隐藏',...('supplierId' in row?{supplierId:''}:{})};
+    const paySupNames=[...new Set([...(hiddenSupplierNames??[]),typeof row.supplier==='string'?row.supplier.trim():''].filter(Boolean))].sort((a,b)=>b.length-a.length);
+    const redactPay=(s:string)=>paySupNames.length?redactSupplierTokens(s,paySupNames):s;
+    return{
+      ...row,
+      supplier:'已隐藏',
+      ...('supplierId' in row?{supplierId:''}:{}),
+      ...(typeof row.note==='string'&&row.note?{note:redactPay(row.note)}:{}),
+      ...(typeof row.reason==='string'&&row.reason?{reason:redactPay(row.reason)}:{}),
+      ...(row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactPay(row.reversed.reason)}}:{}),
+    };
   }
   if(type==='claim'&&actor&&!hasScope(actor,'suppliers:read')){
     const coord=row.coordination&&typeof row.coordination==='object'?row.coordination:null;
@@ -1809,6 +2062,14 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
       const maskPrice=!canReadProcurementPrice(actor)||Boolean(next.priceMasked);
       const maskSupplier=!hasScope(actor,'suppliers:read');
       if(maskPrice||maskSupplier){
+        const poSupNames=maskSupplier?[...new Set([
+          ...(hiddenSupplierNames??[]),
+          typeof next.supplier==='string'?next.supplier.trim():'',
+          typeof next.transferredTo?.supplier==='string'?next.transferredTo.supplier.trim():'',
+          typeof next.transferredFrom?.supplier==='string'?next.transferredFrom.supplier.trim():'',
+          typeof next.stageTerms?.deliverToSupplier==='string'?next.stageTerms.deliverToSupplier.trim():'',
+        ].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
+        const redactPo=(s:string)=>poSupNames.length?redactSupplierTokens(s,poSupNames):s;
         next={
           ...next,
           ...(maskPrice
@@ -1826,8 +2087,14 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
                 supplier:'已隐藏',
                 supplierId:'',
                 supplierMasked:true,
-                ...(next.transferredTo&&typeof next.transferredTo==='object'?{transferredTo:{...next.transferredTo,supplierId:'',supplier:'已隐藏'}}:{}),
-                ...(next.transferredFrom&&typeof next.transferredFrom==='object'?{transferredFrom:{...next.transferredFrom,supplierId:'',supplier:'已隐藏'}}:{}),
+                ...(typeof next.note==='string'&&next.note?{note:redactPo(next.note)}:{}),
+                ...(next.decision&&typeof next.decision==='object'&&typeof next.decision.note==='string'&&next.decision.note?{decision:{...next.decision,note:redactPo(next.decision.note)}}:{}),
+                ...(next.cancellation&&typeof next.cancellation==='object'&&typeof next.cancellation.reason==='string'&&next.cancellation.reason?{cancellation:{...next.cancellation,reason:redactPo(next.cancellation.reason)}}:{}),
+                ...(next.transferredTo&&typeof next.transferredTo==='object'?{transferredTo:{...next.transferredTo,supplierId:'',supplier:'已隐藏',...(typeof next.transferredTo.reason==='string'&&next.transferredTo.reason?{reason:redactPo(next.transferredTo.reason)}:{})}}:{}),
+                ...(next.transferredFrom&&typeof next.transferredFrom==='object'?{transferredFrom:{...next.transferredFrom,supplierId:'',supplier:'已隐藏',...(typeof next.transferredFrom.reason==='string'&&next.transferredFrom.reason?{reason:redactPo(next.transferredFrom.reason)}:{})}}:{}),
+                ...(Array.isArray(next.dueChanges)?{dueChanges:next.dueChanges.map((dc:any)=>dc&&typeof dc==='object'&&typeof dc.reason==='string'&&dc.reason?{...dc,reason:redactPo(dc.reason)}:dc)}:{}),
+                ...(next.offlineSend&&typeof next.offlineSend==='object'?{offlineSend:{...next.offlineSend,...(maskPrice?{fileIds:[]}:{}),...(typeof next.offlineSend.evidence==='string'&&next.offlineSend.evidence?{evidence:redactPo(next.offlineSend.evidence)}:{})}}:{}),
+                ...(next.supplierConfirmation&&typeof next.supplierConfirmation==='object'?{supplierConfirmation:{...next.supplierConfirmation,...(maskPrice?{fileIds:[]}:{}),...(typeof next.supplierConfirmation.evidence==='string'&&next.supplierConfirmation.evidence?{evidence:redactPo(next.supplierConfirmation.evidence)}:{})}}:{}),
                 ...(next.stageTerms&&typeof next.stageTerms==='object'&&(next.stageTerms.deliverToSupplierId||next.stageTerms.deliverToSupplier)
                   ? {
                       stageTerms:{
@@ -1842,42 +2109,68 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
           ...(Array.isArray(next.revisionHistory)
             ? {
                 revisionHistory:next.revisionHistory.map((rev:any)=>{
-                  if(!rev||typeof rev!=='object'||!rev.snapshot||typeof rev.snapshot!=='object')return rev;
+                  if(!rev||typeof rev!=='object')return rev;
+                  const revSup=typeof rev.snapshot?.supplier==='string'?rev.snapshot.supplier.trim():'';
+                  const redactRev=(s:string)=>revSup?redactSupplierTokens(redactPo(s),[revSup]):redactPo(s);
                   return{
                     ...rev,
-                    snapshot:{
-                      ...rev.snapshot,
-                      ...(maskPrice?{price:0,priceMasked:true,fileIds:[]}:{}),
-                      ...(maskSupplier
-                        ? {
-                            supplier:'已隐藏',
-                            supplierId:'',
-                            supplierMasked:true,
-                            ...(rev.snapshot.stageTerms&&typeof rev.snapshot.stageTerms==='object'&&(rev.snapshot.stageTerms.deliverToSupplierId||rev.snapshot.stageTerms.deliverToSupplier)
+                    ...(maskSupplier
+                      ? {
+                          ...(typeof rev.note==='string'&&rev.note?{note:redactRev(rev.note)}:{}),
+                          ...(typeof rev.evidence==='string'&&rev.evidence?{evidence:redactRev(rev.evidence)}:{}),
+                          ...(typeof rev.reason==='string'&&rev.reason?{reason:redactRev(rev.reason)}:{}),
+                        }
+                      : {}),
+                    ...(rev.snapshot&&typeof rev.snapshot==='object'
+                      ? {
+                          snapshot:{
+                            ...rev.snapshot,
+                            ...(maskPrice?{price:0,priceMasked:true,fileIds:[]}:{}),
+                            ...(maskSupplier
                               ? {
-                                  stageTerms:{
-                                    ...rev.snapshot.stageTerms,
-                                    ...(rev.snapshot.stageTerms.deliverToSupplierId?{deliverToSupplierId:''}:{}),
-                                    ...(rev.snapshot.stageTerms.deliverToSupplier?{deliverToSupplier:'已隐藏'}:{}),
-                                  },
+                                  supplier:'已隐藏',
+                                  supplierId:'',
+                                  supplierMasked:true,
+                                  ...(typeof rev.snapshot.note==='string'&&rev.snapshot.note?{note:redactRev(rev.snapshot.note)}:{}),
+                                  ...(rev.snapshot.stageTerms&&typeof rev.snapshot.stageTerms==='object'&&(rev.snapshot.stageTerms.deliverToSupplierId||rev.snapshot.stageTerms.deliverToSupplier)
+                                    ? {
+                                        stageTerms:{
+                                          ...rev.snapshot.stageTerms,
+                                          ...(rev.snapshot.stageTerms.deliverToSupplierId?{deliverToSupplierId:''}:{}),
+                                          ...(rev.snapshot.stageTerms.deliverToSupplier?{deliverToSupplier:'已隐藏'}:{}),
+                                        },
+                                      }
+                                    : {}),
                                 }
                               : {}),
-                          }
-                        : {}),
-                    },
+                          },
+                        }
+                      : {}),
                   };
                 }),
               }
             : {}),
-          ...(maskPrice&&Array.isArray(next.amendments)
+          ...((maskPrice||maskSupplier)&&Array.isArray(next.amendments)
             ? {
                 amendments:next.amendments.map((am:any)=>{
                   if(!am||typeof am!=='object')return am;
                   return{
                     ...am,
-                    fileIds:[],
-                    ...(am.from&&typeof am.from==='object'?{from:{...am.from,price:0}}:{}),
-                    ...(am.to&&typeof am.to==='object'?{to:{...am.to,price:0}}:{}),
+                    ...(maskPrice
+                      ? {
+                          fileIds:[],
+                          ...(am.from&&typeof am.from==='object'?{from:{...am.from,price:0}}:{}),
+                          ...(am.to&&typeof am.to==='object'?{to:{...am.to,price:0}}:{}),
+                        }
+                      : {}),
+                    ...(maskSupplier
+                      ? {
+                          ...(typeof am.reason==='string'&&am.reason?{reason:redactPo(am.reason)}:{}),
+                          ...(typeof am.evidence==='string'&&am.evidence?{evidence:redactPo(am.evidence)}:{}),
+                          ...(typeof am.note==='string'&&am.note?{note:redactPo(am.note)}:{}),
+                          ...(am.decision&&typeof am.decision==='object'&&typeof am.decision.note==='string'&&am.decision.note?{decision:{...am.decision,note:redactPo(am.decision.note)}}:{}),
+                        }
+                      : {}),
                   };
                 }),
               }
@@ -1891,15 +2184,28 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     const maskPrice=!canReadProcurementPrice(actor);
     const maskSupplier=!hasScope(actor,'suppliers:read');
     if(maskPrice||maskSupplier){
+      const rfqSupNames=maskSupplier?[...new Set([
+        ...(hiddenSupplierNames??[]),
+        ...(Array.isArray(row.quotes)?row.quotes.flatMap((q:any)=>[typeof q?.supplier==='string'?q.supplier.trim():'',typeof q?.supplierName==='string'?q.supplierName.trim():'']):[]),
+        typeof row.award?.supplier==='string'?row.award.supplier.trim():'',
+      ].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
+      const redactRfq=(s:string)=>rfqSupNames.length?redactSupplierTokens(s,rfqSupNames):s;
       return{
         ...row,
         ...(maskSupplier&&Array.isArray(row.supplierIds)?{supplierIds:[]}:{}),
         ...(Array.isArray(row.quotes)
           ? {
-              quotes:row.quotes.map((q:any)=>!q||typeof q!=='object'?q:{
-                ...q,
-                ...(maskPrice?{price:0,priceMasked:true,fileIds:[],...(q.note?{note:maskProcurementPriceText(q.note)}:{})}:{}),
-                ...(maskSupplier?{supplier:'已隐藏',supplierId:'',supplierMasked:true}:{}),
+              quotes:row.quotes.map((q:any)=>{
+                if(!q||typeof q!=='object')return q;
+                let noteVal=typeof q.note==='string'?q.note:undefined;
+                if(noteVal&&maskPrice)noteVal=maskProcurementPriceText(noteVal);
+                if(noteVal&&maskSupplier)noteVal=redactRfq(noteVal);
+                return{
+                  ...q,
+                  ...(maskPrice?{price:0,priceMasked:true,fileIds:[]}:{}),
+                  ...(maskSupplier?{supplier:'已隐藏',...(typeof q.supplierName==='string'?{supplierName:'已隐藏'}:{}),supplierId:'',supplierMasked:true}:{}),
+                  ...(noteVal!==undefined?{note:noteVal}:{}),
+                };
               }),
             }
           : {}),
@@ -1908,7 +2214,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
               award:{
                 ...row.award,
                 ...(maskPrice?{price:0,priceMasked:true}:{}),
-                ...(maskSupplier?{supplier:'已隐藏',supplierId:'',supplierMasked:true}:{}),
+                ...(maskSupplier?{supplier:'已隐藏',supplierId:'',supplierMasked:true,...(typeof row.award.reason==='string'&&row.award.reason?{reason:redactRfq(row.award.reason)}:{})}:{}),
               },
             }
           : {}),
@@ -1919,17 +2225,37 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     const maskPrice=!canReadProcurementPrice(actor);
     const maskSupplier=!hasScope(actor,'suppliers:read');
     if(maskPrice||maskSupplier){
+      const fsSupNames=maskSupplier?[...new Set([
+        ...(hiddenSupplierNames??[]),
+        typeof row.supplier==='string'?row.supplier.trim():'',
+        ...(Array.isArray(row.candidates)?row.candidates.map((c:any)=>typeof c?.supplier==='string'?c.supplier.trim():''):[]),
+      ].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
+      const redactFs=(s:string)=>fsSupNames.length?redactSupplierTokens(s,fsSupNames):s;
+      let answerVal=typeof row.answer==='string'?row.answer:undefined;
+      if(answerVal&&maskPrice)answerVal=maskProcurementPriceText(answerVal);
+      if(answerVal&&maskSupplier)answerVal=redactFs(answerVal);
+      let subVal=typeof row.sub==='string'?row.sub:undefined;
+      if(subVal&&maskPrice)subVal=maskProcurementPriceText(subVal);
+      if(subVal&&maskSupplier)subVal=redactFs(subVal);
       return{
         ...row,
-        ...(maskPrice&&row.answer?{answer:maskProcurementPriceText(row.answer)}:{}),
-        ...(maskPrice&&row.sub?{sub:maskProcurementPriceText(row.sub)}:{}),
+        ...(maskSupplier?{...(typeof row.supplier==='string'&&row.supplier?{supplier:'已隐藏'}:{}),...('supplierId' in row?{supplierId:''}:{})}:{}),
+        ...(answerVal!==undefined?{answer:answerVal}:{}),
+        ...(subVal!==undefined?{sub:subVal}:{}),
         ...(maskPrice&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
         ...(Array.isArray(row.candidates)
           ? {
-              candidates:row.candidates.map((c:any)=>!c||typeof c!=='object'?c:{
-                ...c,
-                ...(maskPrice?{price:'',priceMasked:true,...(c.note?{note:maskProcurementPriceText(c.note)}:{})}:{}),
-                ...(maskSupplier?{supplier:'已隐藏',supplierId:'',supplierMasked:true}:{}),
+              candidates:row.candidates.map((c:any)=>{
+                if(!c||typeof c!=='object')return c;
+                let noteVal=typeof c.note==='string'?c.note:undefined;
+                if(noteVal&&maskPrice)noteVal=maskProcurementPriceText(noteVal);
+                if(noteVal&&maskSupplier)noteVal=redactFs(noteVal);
+                return{
+                  ...c,
+                  ...(maskPrice?{price:'',priceMasked:true}:{}),
+                  ...(maskSupplier?{supplier:'已隐藏',supplierId:'',supplierMasked:true}:{}),
+                  ...(noteVal!==undefined?{note:noteVal}:{}),
+                };
               }),
             }
           : {}),
@@ -1943,22 +2269,101 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     const maskSupplier=!hasScope(actor,'suppliers:read');
     const maskProcPrice=!canReadProcurementPrice(actor);
     if(maskSupplier||(maskProcPrice&&Array.isArray(row.dispositions))){
+      const qcSupNames=maskSupplier?[...new Set([
+        ...(hiddenSupplierNames??[]),
+        typeof row.factory==='string'?row.factory.trim():'',
+        ...(Array.isArray(row.dispositions)?row.dispositions.map((d:any)=>typeof d?.factory==='string'?d.factory.trim():''):[]),
+      ].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
+      const redactQc=(s:string)=>qcSupNames.length?redactSupplierTokens(s,qcSupNames):s;
       return{
         ...row,
-        ...(maskSupplier?{factory:'已隐藏',contact:''}:{}),
+        ...(maskSupplier
+          ? {
+              factory:'已隐藏',
+              contact:'',
+              ...(typeof row.location==='string'&&row.location?{location:row.location===row.factory?'已隐藏':redactQc(row.location)}:{}),
+              ...(row.businessConfirmation&&typeof row.businessConfirmation==='object'&&typeof row.businessConfirmation.note==='string'
+                ? {businessConfirmation:{...row.businessConfirmation,note:redactQc(row.businessConfirmation.note)}}
+                : {}),
+              ...(row.businessContinued&&typeof row.businessContinued==='object'&&typeof row.businessContinued.note==='string'
+                ? {businessContinued:{...row.businessContinued,note:redactQc(row.businessContinued.note)}}
+                : {}),
+              ...(Array.isArray(row.businessHistory)
+                ? {
+                    businessHistory:row.businessHistory.map((h:any)=>!h||typeof h!=='object'?h:{
+                      ...h,
+                      ...(h.confirmation&&typeof h.confirmation==='object'&&typeof h.confirmation.note==='string'
+                        ? {confirmation:{...h.confirmation,note:redactQc(h.confirmation.note)}}
+                        : {}),
+                      ...(h.continued&&typeof h.continued==='object'&&typeof h.continued.note==='string'
+                        ? {continued:{...h.continued,note:redactQc(h.continued.note)}}
+                        : {}),
+                    }),
+                  }
+                : {}),
+            }
+          : {}),
         ...(Array.isArray(row.dispositions)&&(maskProcPrice||maskSupplier)
           ? {
               dispositions:row.dispositions.map((d:any)=>{
                 if(!d||typeof d!=='object')return d;
                 let nextDisp=d;
                 if(maskProcPrice&&nextDisp.kind==='chargeback')nextDisp={...nextDisp,amount:0,amountMasked:true,fileIds:[]};
-                if(maskSupplier&&typeof nextDisp.factory==='string')nextDisp={...nextDisp,factory:'已隐藏'};
+                if(maskSupplier){
+                  nextDisp={
+                    ...nextDisp,
+                    ...(typeof nextDisp.factory==='string'?{factory:'已隐藏'}:{}),
+                    ...(typeof nextDisp.note==='string'&&nextDisp.note?{note:redactQc(nextDisp.note)}:{}),
+                  };
+                }
                 return nextDisp;
               }),
             }
           : {}),
       };
     }
+  }
+  if(type==='qc_report'&&actor&&!hasScope(actor,'suppliers:read')){
+    const redactRep=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
+    return{
+      ...row,
+      ...(typeof row.location==='string'&&row.location?{location:redactRep(row.location)}:{}),
+      ...(typeof row.report==='string'&&row.report?{report:redactRep(row.report)}:{}),
+      ...(typeof row.opinion==='string'&&row.opinion?{opinion:redactRep(row.opinion)}:{}),
+      ...(typeof row.summary==='string'&&row.summary?{summary:redactRep(row.summary)}:{}),
+      ...(typeof row.note==='string'&&row.note?{note:redactRep(row.note)}:{}),
+      ...(row.aql&&typeof row.aql==='object'&&typeof row.aql.defects==='string'
+        ? {aql:{...row.aql,defects:redactRep(row.aql.defects)}}
+        : {}),
+      ...(row.garmentChecks&&typeof row.garmentChecks==='object'&&typeof row.garmentChecks.note==='string'
+        ? {garmentChecks:{...row.garmentChecks,note:redactRep(row.garmentChecks.note)}}
+        : {}),
+      ...(row.fabricInspection&&typeof row.fabricInspection==='object'&&row.fabricInspection.lab&&typeof row.fabricInspection.lab==='object'
+        ? {
+            fabricInspection:{
+              ...row.fabricInspection,
+              lab:{
+                ...row.fabricInspection.lab,
+                ...(typeof row.fabricInspection.lab.shade==='string'?{shade:redactRep(row.fabricInspection.lab.shade)}:{}),
+                ...(typeof row.fabricInspection.lab.colourfastness==='string'?{colourfastness:redactRep(row.fabricInspection.lab.colourfastness)}:{}),
+              },
+            },
+          }
+        : {}),
+      ...(Array.isArray(row.sizeChecks)
+        ? {sizeChecks:row.sizeChecks.map((sc:any)=>sc&&typeof sc==='object'&&typeof sc.evidence==='string'?{...sc,evidence:redactRep(sc.evidence)}:sc)}
+        : {}),
+      ...(Array.isArray(row.defects)
+        ? {
+            defects:row.defects.map((df:any)=>!df||typeof df!=='object'?df:{
+              ...df,
+              ...(typeof df.location==='string'?{location:redactRep(df.location)}:{}),
+              ...(typeof df.note==='string'?{note:redactRep(df.note)}:{}),
+              ...(typeof df.description==='string'?{description:redactRep(df.description)}:{}),
+            }),
+          }
+        : {}),
+    };
   }
   if(type==='stock'&&actor){
     const maskPrice=!canReadProcurementPrice(actor)&&row.otherReceipt?.unitCost!==undefined;

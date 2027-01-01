@@ -10564,6 +10564,7 @@ export class MistRepository {
     return { name: prepared.file.name, bytes: Buffer.from(prepared.file.bytes), sha256: prepared.sha256 };
   }
   async downloadCreditDocument(prior: TokenPayload, workspaceId: string, creditId: string, versionId: string) {
+    if (isAgentActor(prior)) fail('FORBIDDEN', 'Agent 不能下载贷项凭单原件', 403);
     identifier(creditId, '贷项编号'); identifier(versionId, '已签版本编号');
     const authorizeCreditDownload = () => this.transact(async db => {
       const { row, actor } = await this.own(db, prior, workspaceId, 'aftersales:read');
