@@ -49,9 +49,13 @@ export async function loadIdentitiesByIds(db:any,workspaceId:string,ids:Iterable
   const unique=[...new Set([...ids].filter((id):id is string=>typeof id==='string'&&uuid(id)))];
   const map=new Map<string,AgentIdentity>();
   if(!unique.length)return map;
-  const rows=await db.mistCommandReceipt.findMany({where:{workspaceId,inputHash:SERVICE_HASH,requestId:{in:unique.map(id=>SERVICE_PREFIX+id)}}});
-  for(const row of rows){
-    try{const identity=read(row,workspaceId);map.set(identity.id,identity);}catch{/* 忽略无效记录 */}
+  if(unique.length>2000)fail('AUTHORIZATION_UNAVAILABLE','Agent身份查询数量超过上限',503);
+  for(let offset=0;offset<unique.length;offset+=200){
+    const chunk=unique.slice(offset,offset+200);
+    const rows=await db.mistCommandReceipt.findMany({where:{workspaceId,inputHash:SERVICE_HASH,requestId:{in:chunk.map(id=>SERVICE_PREFIX+id)}},orderBy:{id:'asc'},take:chunk.length});
+    for(const row of rows){
+      try{const identity=read(row,workspaceId);map.set(identity.id,identity);}catch{/* 忽略无效记录 */}
+    }
   }
   return map;
 }

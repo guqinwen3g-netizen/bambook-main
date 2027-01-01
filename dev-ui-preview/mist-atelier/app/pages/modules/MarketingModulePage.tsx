@@ -442,20 +442,36 @@ export function MarketingPage() {
       }, snap);
     },
   }; };
+  const lookbookCustomerProblem = (customerId: string, liveState?: typeof w.state, liveCanRead = canReadCustomers): string => {
+    if (!customerId || !liveState) return '';
+    if ((liveState.market?.relations || []).some(rel => rel.customerId === customerId && rel.status === 'archived')) {
+      return '所选客户已停用，不能关联或准备画册';
+    }
+    const held = relationHoldReason(liveState, { customerId }, !liveCanRead);
+    if (held) return held;
+    if (liveCanRead && !(liveState.customers || []).some(c => c.id === customerId)) {
+      return '所选客户已不可用';
+    }
+    return '';
+  };
   const lookbookInput = (r?: MarketLookbook): ModuleEditorSpec => {
     const snap = revLock.capture();
-    const archivedIds = new Set((w.state?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
-    const manageableIds = w.workspace?.access?.manageableCustomerIds;
-    const allowedCustomerIds = Array.isArray(manageableIds) ? (() => {
-      const ids = new Set(manageableIds);
-      for (const o of w.state?.crm?.opportunities || []) if (o.customerId) ids.add(o.customerId);
-      for (const o of w.state?.orders || []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
-      for (const q of w.state?.market?.quotations || []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
-      return ids;
-    })() : null;
-    const rawActiveCusts = (w.state?.customers || []).filter(c => c.id === r?.customerId || (!archivedIds.has(c.id) && (!allowedCustomerIds || allowedCustomerIds.has(c.id))));
     const lookbookCustomerOptions = () => {
+      const liveState = liveW.current.state;
       const liveCanRead = liveW.current.session.hasPermission('relations:read');
+      const archivedIds = new Set((liveState?.market?.relations || []).filter(rel => rel.status === 'archived' && rel.customerId).map(rel => rel.customerId));
+      const manageableIds = liveW.current.workspace?.access?.manageableCustomerIds;
+      const allowedCustomerIds = Array.isArray(manageableIds) ? (() => {
+        const ids = new Set(manageableIds);
+        for (const o of liveState?.crm?.opportunities || []) if (o.customerId) ids.add(o.customerId);
+        for (const o of liveState?.orders || []) if ((!o.governance || o.governance.status === 'approved') && o.customerId) ids.add(o.customerId);
+        for (const q of liveState?.market?.quotations || []) if (q.approval?.status === 'approved' && q.customerId) ids.add(q.customerId);
+        return ids;
+      })() : null;
+      const rawActiveCusts = (liveState?.customers || []).filter(c =>
+        c.id === r?.customerId
+        || (!archivedIds.has(c.id) && !(liveState && relationHoldReason(liveState, { customerId: c.id }, !liveCanRead)) && (!allowedCustomerIds || allowedCustomerIds.has(c.id))),
+      );
       const liveCusts = liveCanRead ? rawActiveCusts : rawActiveCusts.filter(c => c.id === r?.customerId);
       return [{ value: '', label: '通用资料' }, ...liveCusts.map(c => ({ value: c.id, label: liveCanRead ? c.name : uiText('已隐藏'), preserveLabel: true }))];
     };
@@ -468,17 +484,26 @@ export function MarketingPage() {
       marketField('productId', '产品', { type: 'select', optionsOf: () => productOptions(r?.productIds[0]), required: true }),
       marketField('note', '介绍与说明', { type: 'textarea' }),
     ],
-    submit: v => runCommand({
-      type: 'market.lookbook.save',
-      payload: {
-        id: r?.id,
-        input: {
-          name: marketText(v, 'name'), customerId: marketText(v, 'customerId'),
-          productIds: [...new Set([...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])])],
-          note: marketText(v, 'note'), fileIds: r?.fileIds || [],
+    submit: v => {
+      const pickedCustomerId = marketText(v, 'customerId').trim();
+      const liveState = liveW.current.state;
+      const liveCanRead = liveW.current.session.hasPermission('relations:read');
+      if (pickedCustomerId && pickedCustomerId !== (r?.customerId || '') && liveState) {
+        const custErr = lookbookCustomerProblem(pickedCustomerId, liveState, liveCanRead);
+        if (custErr) throw new Error(custErr);
+      }
+      return runCommand({
+        type: 'market.lookbook.save',
+        payload: {
+          id: r?.id,
+          input: {
+            name: marketText(v, 'name'), customerId: pickedCustomerId,
+            productIds: [...new Set([...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])])],
+            note: marketText(v, 'note'), fileIds: r?.fileIds || [],
+          },
         },
-      },
-    }, snap),
+      }, snap);
+    },
   }; };
   if (editor) return <MarketActionEditor spec={editor} onClose={() => setEditor(null)} />;
   if (leadParent && w.state) return <LeadList key={leadParent} source="campaign" parentId={leadParent} onBack={() => w.go('marketing', leadParent, { section: 'campaigns' })} />;
@@ -507,7 +532,7 @@ export function MarketingPage() {
     rowActions={[
       ...(can ? [
         { label: '编辑', disabled: (r: MarketLookbook) => r.status !== 'Draft', disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可编辑' : undefined, run: (r: MarketLookbook) => { setEditor(lookbookInput(r)); } },
-        { label: '准备资料', sensitive: true, disabled: (r: MarketLookbook) => r.status !== 'Draft' || !r.productIds.length || r.productIds.some(id => { const p = w.market.products.find(x => x.id === id); return !p || p.status !== 'active'; }), disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可准备资料' : !r.productIds.length ? '准备画册至少选择一个产品' : r.productIds.some(id => { const p = w.market.products.find(x => x.id === id); return !p || p.status !== 'active'; }) ? '画册包含已归档或不存在的产品，请先编辑移除' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }, snap); } },
+        { label: '准备资料', sensitive: true, disabled: (r: MarketLookbook) => r.status !== 'Draft' || !r.productIds.length || r.productIds.some(id => { const p = w.market.products.find(x => x.id === id); return !p || p.status !== 'active'; }) || Boolean(lookbookCustomerProblem(r.customerId, w.state, canReadCustomers)), disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可准备资料' : !r.productIds.length ? '准备画册至少选择一个产品' : r.productIds.some(id => { const p = w.market.products.find(x => x.id === id); return !p || p.status !== 'active'; }) ? '画册包含已归档或不存在的产品，请先编辑移除' : lookbookCustomerProblem(r.customerId, w.state, canReadCustomers) || undefined, run: (r: MarketLookbook) => { const custErr = lookbookCustomerProblem(r.customerId, liveW.current.state, liveW.current.session.hasPermission('relations:read')); if (custErr) throw new Error(custErr); const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }, snap); } },
         { label: '退回草稿', disabled: (r: MarketLookbook) => r.status !== 'Prepared', disabledReason: (r: MarketLookbook) => r.status !== 'Prepared' ? '仅已准备画册可退回草稿' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Draft' } }, snap); } },
         { label: '归档', disabled: (r: MarketLookbook) => r.status === 'Archived', disabledReason: (r: MarketLookbook) => r.status === 'Archived' ? '画册已归档' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); setArchiveDialog({ title: `归档画册 ${r.name}，归档后不能再修改`, submitLabel: '归档', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }, snap) }); } },
       ] : []),

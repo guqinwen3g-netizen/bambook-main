@@ -519,11 +519,12 @@ it('W145: captures opened expectedRevision across background bumps, merges signa
   await act(async () => getByRole(host, 'button', { name: '登记退税率' }).click());
   const addSpec = opened.at(-1)!;
   render(4, 'ws-a', 'filed');
+  const validRateValues = (spec: ModuleEditorSpec) => ({ ...spec.initialValues, hsCode: '6109.10', basis: '公告' });
   run.mockRejectedValueOnce(new Error('冲突'));
-  await expect(addSpec.submit(addSpec.initialValues)).rejects.toThrow('冲突');
+  await expect(addSpec.submit(validRateValues(addSpec))).rejects.toThrow('冲突');
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.save' }), { expectedRevision: 0 });
   run.mockResolvedValueOnce({ revision: 6 });
-  await addSpec.submit(addSpec.initialValues);
+  await addSpec.submit(validRateValues(addSpec));
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.save' }), { expectedRevision: 0 });
 
   // RebateRatesCard prop regresses to 2 while ack is 6 -> void sends expectedRevision: 6, missing receipt sets consumed=6
@@ -537,14 +538,14 @@ it('W145: captures opened expectedRevision across background bumps, merges signa
   render(6, 'ws-a', 'filed');
   await act(async () => getByRole(host, 'button', { name: '登记退税率' }).click());
   run.mockResolvedValueOnce({});
-  await opened.at(-1)!.submit(opened.at(-1)!.initialValues);
+  await opened.at(-1)!.submit(validRateValues(opened.at(-1)!));
   expect(run.mock.calls.at(-1)).toHaveLength(1);
 
   // Strictly greater revision (7 > 6) clears consumedRevisionRef on RebateRatesCard
   render(7, 'ws-a', 'filed');
   await act(async () => getByRole(host, 'button', { name: '登记退税率' }).click());
   run.mockResolvedValueOnce({ revision: 8 });
-  await opened.at(-1)!.submit(opened.at(-1)!.initialValues);
+  await opened.at(-1)!.submit(validRateValues(opened.at(-1)!));
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.save' }), { expectedRevision: 7 });
 
   // 2) RebateClaimBlock: approve merges signature + expectedRevision: 0 across bump, monotonic advance, consumedRevisionRef
@@ -614,14 +615,14 @@ it('W145 B1: advances from receipt 11 to external WorkspaceContext revision 14 w
   renderWithCtx(10);
   await act(async () => getByRole(host, 'button', { name: '登记退税率' }).click());
   run.mockResolvedValueOnce({ revision: 11 });
-  await opened.at(-1)!.submit(opened.at(-1)!.initialValues);
+  await opened.at(-1)!.submit({ ...opened.at(-1)!.initialValues, hsCode: '6109.10', basis: '公告' });
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.save' }), { expectedRevision: 10 });
 
   // External push advances context to 14 -> must clear ackRevisionRef (11) and send 14
   renderWithCtx(14);
   await act(async () => getByRole(host, 'button', { name: '登记退税率' }).click());
   run.mockResolvedValueOnce({ revision: 15 });
-  await opened.at(-1)!.submit(opened.at(-1)!.initialValues);
+  await opened.at(-1)!.submit({ ...opened.at(-1)!.initialValues, hsCode: '6109.10', basis: '公告' });
   expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'rebate.rate.save' }), { expectedRevision: 14 });
 
   // Same check for RebateClaimBlock via context only

@@ -267,6 +267,17 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
   const held = customerChanged && w.state && header.customerId
     ? (customerArchived ? '客户已停用，请先恢复客户档案' : relationHoldReason(w.state, { customerId: header.customerId }) ? '客户往来已冻结' : '')
     : '';
+  const validateManualLineCosts = () => {
+    if (!canReadQuotationCost) return;
+    lines.forEach((l, idx) => {
+      if (l.costMasked || archiveCost(l) !== null) return;
+      const raw = l.cost.trim();
+      if (!raw) return;
+      if (!/^\d{1,12}(?:\.\d{1,4})?$/.test(raw) || !Number.isFinite(Number(raw)) || Number(raw) < 0) {
+        throw new Error(`第 ${idx + 1} 个条目成本依据单价须为非负有效数字（最多四位小数）`);
+      }
+    });
+  };
   const validate = () => {
     if (held) throw new Error(held);
     if (step === 0 && (!header.customerId || !header.validUntil || !splitIncoterm(header.deliveryTerms).code || !header.paymentTerms.trim())) throw new Error('请填写客户、有效期、贸易术语与付款条件');
@@ -276,6 +287,7 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
       const badUnit = lines.findIndex(l => !!unitIssue(l));
       if (badUnit >= 0) throw new Error(`第 ${badUnit + 1} 个条目计价单位：${unitIssue(lines[badUnit])}`);
       lines.forEach(l => marketLineAmount(l.qty, l.price));
+      validateManualLineCosts();
     }
   };
   const validateAllSteps = () => {
@@ -286,6 +298,7 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
     const badUnit = lines.findIndex(l => !!unitIssue(l));
     if (badUnit >= 0) throw new Error(`第 ${badUnit + 1} 个条目计价单位：${unitIssue(lines[badUnit])}`);
     lines.forEach(l => marketLineAmount(l.qty, l.price));
+    validateManualLineCosts();
   };
   const saveQuotation = async () => {
     if (!canWriteRef.current) throw new Error('当前账号没有编辑报价的权限');

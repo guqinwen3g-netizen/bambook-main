@@ -332,9 +332,9 @@ describe('Wave CL2 — Backend 0-DDL Security, Privacy, Bounded Queries & Exposu
     expect(src).toContain("const safeBroker = canViewSuppliers ? c.broker : (c.broker ? '已隐藏' : '');");
     expect(src).toContain('redactSupplierWarehouseText(String(c.note), [c.broker])');
     expect(src).toContain('...(canViewSuppliers ? [c.broker] : [])');
-    expect(src).toContain('redactSupplierWarehouseText(p.risk, [p.factory])');
-    expect(src).toContain('redactSupplierWarehouseText(hold.reason, [p.factory])');
-    expect(src).toContain('const safeProblem = canViewSuppliers ? problemText : redactSupplierWarehouseText(problemText);');
+    expect(src).toContain('redactScopedFactText(p.risk, [p.factory])');
+    expect(src).toContain('redactScopedFactText(hold.reason, [p.factory])');
+    expect(src).toContain("const safeProblem = redactScopedFactText(String(c.problem ?? ''));");
     expect(src).toContain('matchKeys: [c.code, oc, safeProblem.slice(0, 40)]');
   });
 

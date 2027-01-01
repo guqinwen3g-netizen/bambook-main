@@ -461,7 +461,7 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
       }
     }
   }
-  if (!canProcurementPrice) {
+  if (!canProcurementPrice || !hasScope(actor, 'suppliers:read')) {
     for (const fileId of procurementDocumentFileIds(state)) denied.add(fileId);
   }
   const canProductSourceTerms = hasScope(actor, 'suppliers:read') && (canProcurementPrice || hasScope(actor, 'pricing:read') || hasScope(actor, 'sensitive:cost'));

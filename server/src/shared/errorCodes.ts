@@ -26,6 +26,7 @@ export const GENERIC_ROUTE_ERROR_MESSAGE = '服务器内部错误，请稍后重
 /** 有意透传给业务错误使用的通用码 */
 export const ERROR_CODES: Record<string, ErrorCodeSpec> = {
   UNAUTHORIZED: { status: 401, message: '请先登录后继续。' },
+  SESSION_REVOKED: { status: 401, message: '登录已失效，请重新登录。' },
   INTERNAL_ERROR: { status: 500, message: GENERIC_ROUTE_ERROR_MESSAGE },
   ACCOUNT_DISABLED: { status: 401, message: '当前账号不可用，请重新登录。' },
   SOURCE_CLAIM_CONFLICT: { status: 409, message: '索赔来源与当前财务单据不一致，请先核对关联。' },

@@ -1,6 +1,8 @@
 import { Prisma } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { loadUserWithRoles, buildLoadedAuthTokenPayload } from '../auth/tokenHelpers';
+import { isTokenRevoked } from '../auth/sessionRevocation';
+import { isCurrentSessionRevoked } from '../auth/currentSessionRevocation';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import { CompanyAccessError } from '../auth/companyAccess';
 import { hasScope } from '../auth/permissionService';
@@ -12,7 +14,7 @@ import { businessError, lookupErrorCode, readBusinessErrorMint, type BusinessErr
  * Only a verified server caller supplies prior identity/credential ceiling;
  * actorId, body metadata and the approval's reviewer are never authority. */
 export type OrderLineWriteAction = 'create' | 'update' | 'delete' | 'version';
-export type OrderLineWriteErrorCode = 'UNAUTHORIZED' | 'ACCOUNT_DISABLED' | 'FORBIDDEN'
+export type OrderLineWriteErrorCode = 'UNAUTHORIZED' | 'ACCOUNT_DISABLED' | 'SESSION_REVOKED' | 'FORBIDDEN'
   | 'AUTHORIZATION_UNAVAILABLE' | 'CONFLICT' | 'ORDER_NOT_FOUND' | 'ORDER_LINE_NOT_FOUND';
 
 const orderLineWriteErrorMints = new WeakMap<object, BusinessErrorMint>();
@@ -72,6 +74,19 @@ export async function currentOrderLineWriteActor(tx: any, prior: TokenPayload | 
     const user = await loadUserWithRoles(tx, prior!.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) {
       throw new OrderLineWriteError('ACCOUNT_DISABLED', '账号已失效，请重新登录。');
+    }
+    const issuedAt = typeof prior!.credentialIssuedAt === 'number' && Number.isFinite(prior!.credentialIssuedAt)
+      ? prior!.credentialIssuedAt
+      : typeof (prior as any)?.iat === 'number' && Number.isFinite((prior as any).iat)
+        ? (prior as any).iat
+        : undefined;
+    if ((issuedAt !== undefined || prior!.credentialVersion !== undefined) && isTokenRevoked((user as any).metadata, issuedAt, prior!.credentialVersion)) {
+      throw new OrderLineWriteError('SESSION_REVOKED', '登录已失效，请重新登录。');
+    }
+    if (prior!.sessionId && typeof tx?.authSessionRevocation?.findUnique === 'function') {
+      if (await isCurrentSessionRevoked(tx, prior!)) {
+        throw new OrderLineWriteError('SESSION_REVOKED', '当前设备已退出，请重新登录。');
+      }
     }
     const rawContextCompanyId = currentCompanyId();
     const rawPriorCompanyId = prior!.companyId;

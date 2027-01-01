@@ -26,25 +26,39 @@ export async function listTeamMemberCandidates(prisma: PrismaClient, teamId: str
   const team = await activeTeam(prisma, teamId);
   const rawCompanyId = currentCompanyId();
   const companyId = typeof rawCompanyId === 'string' ? rawCompanyId.trim() : undefined;
-  const [users, assigned, profiles] = await Promise.all([
+  const [users, assigned] = await Promise.all([
     prisma.userAccount.findMany({
       where: { ...(companyId ? { companyMembers: { some: { companyId, status: 'active' } } } : { primaryDeptId: team.departmentId }), status: 'active', deletedAt: null },
       select: { id: true, displayName: true, email: true, status: true, deletedAt: true, platformRole: true, passwordHash: true, metadata: true },
-      orderBy: { displayName: 'asc' },
-      take: 2000,
+      orderBy: [{ displayName: 'asc' }, { id: 'asc' }],
+      take: 2001,
     }),
     prisma.teamMember.findMany({
       where: { ...(companyId ? { teamId } : {}), leftAt: null, team: { deletedAt: null, status: 'active' } },
       select: { userId: true },
-      take: 5000,
+      orderBy: { id: 'asc' },
+      take: 5001,
     }),
-    typeof (prisma as any).employeeProfile?.findMany === 'function'
-      ? (prisma as any).employeeProfile.findMany({
-          where: { ...(companyId ? { companyId } : {}), deletedAt: null },
-          select: { userId: true, employmentStatus: true },
-        })
-      : Promise.resolve([]),
   ]);
+  if (users.length > 2000) throw new OrganizationError('公司成员数量超过单次候选上限，请缩小范围后重试。', 503);
+  if (assigned.length > 5000) throw new OrganizationError('小组成员数量超过单次查询上限，请稍后重试。', 503);
+  const profiles: any[] = [];
+  if (typeof (prisma as any).employeeProfile?.findMany === 'function' && users.length > 0) {
+    const candidateIds = users.map(u => u.id);
+    for (let offset = 0; offset < candidateIds.length; offset += 200) {
+      const chunk = candidateIds.slice(offset, offset + 200);
+      const batch = await (prisma as any).employeeProfile.findMany({
+        where: { ...(companyId ? { companyId } : {}), userId: { in: chunk }, deletedAt: null },
+        select: { userId: true, employmentStatus: true },
+        orderBy: { id: 'asc' },
+        take: chunk.length * 5 + 1,
+      });
+      if (Array.isArray(batch)) {
+        if (batch.length > chunk.length * 5) throw new OrganizationError('员工档案数量超过单次查询上限，请稍后重试。', 503);
+        profiles.push(...batch);
+      }
+    }
+  }
   const assignedIds = new Set(assigned.map(row => row.userId));
   const inactiveUserIds = new Set<string>();
   const profilesByUser = new Map<string, string[]>();
@@ -87,14 +101,20 @@ export async function addExistingTeamMember(prisma: PrismaClient, teamId: string
       const profiles = await (tx as any).employeeProfile.findMany({
         where: { ...(companyId ? { companyId } : {}), userId, deletedAt: null },
         select: { employmentStatus: true },
+        orderBy: { id: 'asc' },
+        take: 51,
       });
+      if (Array.isArray(profiles) && profiles.length > 50) {
+        throw new OrganizationError('员工档案数量异常，请稍后重试。', 503);
+      }
       if (Array.isArray(profiles) && profiles.length > 0 && profiles.every((p: any) => INACTIVE_EMPLOYMENT_STATUSES.has(String(p?.employmentStatus ?? '')))) {
         throw new OrganizationError('离职或停职人员不能加入小组。');
       }
     }
     // R3/R8: company groups may collaborate across departments; job permissions stay unchanged.
     if (!companyId && user!.primaryDeptId !== team.departmentId) throw new OrganizationError('用户所属部门与小组不一致，请先在管理后台调整所属部门。', 409);
-    const memberships = await tx.teamMember.findMany({ where: { userId, leftAt: null, team: { deletedAt: null, status: 'active' } } });
+    const memberships = await tx.teamMember.findMany({ where: { userId, leftAt: null, team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) } }, orderBy: { id: 'asc' }, take: 501 });
+    if (memberships.length > 500) throw new OrganizationError('该成员所属小组数量超过上限，请稍后重试。', 503);
     if (!companyId && memberships.some(row => row.teamId !== teamId)) throw new OrganizationError('该用户已分配小组，请先移出原小组。', 409);
     const existing = memberships.find(row => row.teamId === teamId);
     if (existing) return { member: existing, changed: false };

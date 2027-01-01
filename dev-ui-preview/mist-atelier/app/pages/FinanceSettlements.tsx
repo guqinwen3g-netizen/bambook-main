@@ -148,7 +148,19 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
         {canBill&&<Button size="sm" disabled={busy} aria-label={`${bill.code} · ${uiText('关联结算')}`} onClick={()=>onLinkBill(bill.id)}>{uiText('关联结算')}</Button>}
       </div>)}
     </DetailBlock>}
-    <DetailBlock title={uiText("对应收货记录")}>{receipts.map(r => { const qc = receiptQcStatus(state, r.id); return <div className="mist-row mist-module-actions" key={r.id}><span>{r.date}</span><span className="mist-note">{r.location} · {r.evidence}</span>{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}<span className="mist-spacer" /><span className="mist-num">{uiText("实收 ")}{r.quantity}{r.rejected ? ui` · 拒收 ${r.rejected}` : ''}{fmtUnitSuffix(st.unit)}</span></div>; })}
+    <DetailBlock title={uiText("对应收货记录")}>{receipts.map(r => {
+      const qc = receiptQcStatus(state, r.id);
+      const rawLoc = (r.location || '').trim();
+      const sourcePo = (state.fulfillment.purchases || []).find(p => p.id === (r.purchaseId || st.purchaseId));
+      const transferWh = r.factoryTransferId && sourcePo?.warehouseTransfers
+        ? state.fulfillment.warehouses.find(w => w.id === sourcePo.warehouseTransfers!.find(t => t.id === r.factoryTransferId)?.warehouseId)
+        : undefined;
+      const transferHosted = Boolean(transferWh && (transferWh.supplierId || transferWh.custodian === 'supplier'));
+      const supWhNames = canReadSuppliers ? [] : (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter((n): n is string => Boolean(n && n !== '已隐藏'));
+      const poSupName = sourcePo?.supplier && sourcePo.supplier !== '已隐藏' ? sourcePo.supplier : '';
+      const safeLoc = !canReadSuppliers && rawLoc && (r.destination === 'supplier' || transferHosted || supWhNames.some(n => rawLoc === n || rawLoc.includes(n)) || (poSupName && rawLoc.includes(poSupName))) ? uiText('已隐藏') : r.location;
+      return <div className="mist-row mist-module-actions" key={r.id}><span>{r.date}</span><span className="mist-note">{safeLoc} · {r.evidence}</span>{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}<span className="mist-spacer" /><span className="mist-num">{uiText("实收 ")}{r.quantity}{r.rejected ? ui` · 拒收 ${r.rejected}` : ''}{fmtUnitSuffix(st.unit)}</span></div>;
+    })}
       {!receipts.length && <span className="mist-note">{uiText(st.receiptIds.length ? "收货记录未找到。" : "短交结案：不含新收货，按已结算数量关闭合同。")}</span>}</DetailBlock>
     <DetailBlock title={uiText(st.confirmation?.deductionAmount ? '争议记录' : '争议 / 未确认扣款')}>{st.disputes.map((d, i) => { const decided = st.confirmation?.disputeDecisions?.find(row => row.disputeId === d.id); return <div className="mist-row mist-module-actions" key={d.id || i}><span>{d.description}</span>{decided && <Pill tone={decided.decision === 'adopted' ? 'ok' : 'neutral'}>{uiText(decided.decision === 'adopted' ? '已采纳扣款' : '不采纳')}</Pill>}{decided?.reason && <span className="mist-note">{decided.reason}</span>}<span className="mist-spacer" /><span className="mist-num">{money(d.amount, st.currency)}</span></div>; })}
       {!st.disputes.length && <span className="mist-note">{uiText("没有登记争议或扣款。")}</span>}</DetailBlock>
@@ -275,8 +287,19 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
           {settleableRows.length > 1 && <div className="mist-row" style={{ gap: 8 }}>
             <Button size="sm" variant="quiet" disabled={formLocked} onClick={() => setDraft({ ...draft, receipts: allSettleablePicked ? {} : Object.fromEntries(settleableRows.map(r => [r.receipt.id, true])) })}>{uiText(allSettleablePicked ? '取消全选' : '全选可结算')}</Button>
           </div>}
-          {rows.map(({ receipt: r, settled, pendingReceiver }) => { const qc = receiptQcStatus(state, r.id); return <div className="mist-row mist-module-actions" key={r.id} data-settle-receipt={r.id}>
-          <Checkbox checked={!!draft.receipts[r.id] && !settled && !pendingReceiver} disabled={formLocked || settled || pendingReceiver || r.quantity <= 0} onChange={v => setDraft({ ...draft, receipts: { ...draft.receipts, [r.id]: v } })} label={<span>{r.date} · {r.location} · {uiText(pendingReceiver ? '交付' : '实收')} {pendingReceiver?(directRows.get(r.id)?.quantity??r.quantity):r.quantity}{pendingReceiver&&directRows.has(r.id)&&<span>{ui` · 已点收 ${directRows.get(r.id)!.accepted} · 待点收 ${directRows.get(r.id)!.pending}`}</span>}{r.rejected ? ui` · 拒收 ${r.rejected}` : ''}{fmtUnitSuffix(po.unit)}{settled ? ` · ${uiText('已在结算中')}` : pendingReceiver ? ` · ${uiText('待接收人点收')}` : r.quantity <= 0 ? ` · ${uiText('无实收')}` : ''}{r.evidence?.trim() && <span className="mist-note"> · {r.evidence.trim()}</span>}</span>} />{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}</div>; })}
+          {rows.map(({ receipt: r, settled, pendingReceiver }) => {
+            const qc = receiptQcStatus(state, r.id);
+            const rawLoc = (r.location || '').trim();
+            const transferWh = r.factoryTransferId && po?.warehouseTransfers
+              ? (state?.fulfillment.warehouses || []).find(w => w.id === po.warehouseTransfers!.find(t => t.id === r.factoryTransferId)?.warehouseId)
+              : undefined;
+            const transferHosted = Boolean(transferWh && (transferWh.supplierId || transferWh.custodian === 'supplier'));
+            const supWhNames = canReadSuppliers ? [] : (state?.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter((n): n is string => Boolean(n && n !== '已隐藏'));
+            const poSupName = po?.supplier && po.supplier !== '已隐藏' ? po.supplier : '';
+            const safeLoc = !canReadSuppliers && rawLoc && (r.destination === 'supplier' || transferHosted || supWhNames.some(n => rawLoc === n || rawLoc.includes(n)) || (poSupName && rawLoc.includes(poSupName))) ? uiText('已隐藏') : r.location;
+            return <div className="mist-row mist-module-actions" key={r.id} data-settle-receipt={r.id}>
+          <Checkbox checked={!!draft.receipts[r.id] && !settled && !pendingReceiver} disabled={formLocked || settled || pendingReceiver || r.quantity <= 0} onChange={v => setDraft({ ...draft, receipts: { ...draft.receipts, [r.id]: v } })} label={<span>{r.date} · {safeLoc} · {uiText(pendingReceiver ? '交付' : '实收')} {pendingReceiver?(directRows.get(r.id)?.quantity??r.quantity):r.quantity}{pendingReceiver&&directRows.has(r.id)&&<span>{ui` · 已点收 ${directRows.get(r.id)!.accepted} · 待点收 ${directRows.get(r.id)!.pending}`}</span>}{r.rejected ? ui` · 拒收 ${r.rejected}` : ''}{fmtUnitSuffix(po.unit)}{settled ? ` · ${uiText('已在结算中')}` : pendingReceiver ? ` · ${uiText('待接收人点收')}` : r.quantity <= 0 ? ` · ${uiText('无实收')}` : ''}{r.evidence?.trim() && <span className="mist-note"> · {r.evidence.trim()}</span>}</span>} />{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}</div>;
+          })}
           {!rows.length && <span className="mist-note">{uiText("这张合同还没有实际收货记录；先在采购详情登记收货。")}</span>}
           {settleableRows.length > 0 && !chosen.length && !closing && <span className="mist-note">{uiText("请勾选本次要结算的实际收货记录。")}</span>}</div>
       </FieldGroup>}

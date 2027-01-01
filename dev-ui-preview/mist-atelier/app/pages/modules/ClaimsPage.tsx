@@ -6,6 +6,8 @@ import { Banner, Button, Card, CardHeader, KeyValue, Mono, Pill, UploadZone, use
 import { allowedClaimReturnDispositions, canEditPlatformClaimDraft, getPlatformClaimSourceOptions, platformCreditEffectiveAmount, platformCreditRemaining, type PlatformClaim, type PlatformClaimDisposition, type PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
 import type { ClaimInventoryCommand } from '../../../../../server/src/shared/mistClaimInventory';
 import { isRecognizedMistInvoice, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { sampleUnitAllowsDecimal } from '../../../../../server/src/shared/mistDevelopmentDomain';
+import { parseMoneyMinor } from '../../../../../server/src/shared/mistReconcileMath';
 import { mistInvoiceCustomerId } from '../../../../../server/src/shared/mistOpeningBalance';
 import type { MistInvoice } from '../../../../../server/src/shared/mistWorkspace';
 import { payableBills, billRequestedUnpaidMinor } from '../../../../../server/src/shared/mistPayables';
@@ -220,6 +222,8 @@ export function ClaimsPage() {
   }, [can, canReadSuppliers, canApprove, finance, canRefund, canOrderWrite, canRepairQc, canVerifyAny]);
   const permAllowedRef = React.useRef(isPermAllowed);
   permAllowedRef.current = isPermAllowed;
+  const liveStateRef = React.useRef(w.state);
+  liveStateRef.current = w.state;
   const ownSubmitRef = React.useRef(false);
   const runWithRevision = React.useCallback(
     async (cmd: PlatformCommand | ClaimInventoryCommand, openRevision: number | undefined | RevisionBox, perm?: ClaimEditorPerm, boundScope?: string, boundEpoch?: number) => {
@@ -295,14 +299,20 @@ export function ClaimsPage() {
   };
   const newDisposition = (claim: PlatformClaim, previous?: PlatformClaimDisposition, editing = false) => {
     const openRevision = captureRevBox();
-    const sources = w.state ? getPlatformClaimSourceOptions(w.state, claim.id) : [], key = (source: { lineId: string; productionId: string }) => source.lineId + '|' + (source.productionId || '');
+    const key = (source: { lineId: string; productionId: string }) => source.lineId + '|' + (source.productionId || '');
+    const getLiveSources = () => {
+      const s = liveStateRef.current;
+      return s ? getPlatformClaimSourceOptions(s, claim.id) : [];
+    };
+    const sources = getLiveSources();
     const initial = previous?.sourceLineId
       ? (() => {
           const matched = sources.filter(source => source.lineId === previous.sourceLineId && (previous.sourceProductionId === undefined || (source.productionId || '') === (previous.sourceProductionId || '')));
           return matched.length === 1 ? matched[0] : undefined;
         })()
       : sources.length === 1 ? sources[0] : undefined;
-    const sourceBranchLabel = (source: { productionId: string }) => source.productionId ? (w.state?.productions.find(row => row.id === source.productionId)?.code ?? source.productionId) : uiText('直采成品');
+    const sourceBranchLabel = (source: { productionId: string }) => source.productionId ? (liveStateRef.current?.productions.find(row => row.id === source.productionId)?.code ?? source.productionId) : uiText('直采成品');
+    const sourceSelectOptions = () => [{ value: '', label: '请选择商品' }, ...getLiveSources().map(source => ({ value: key(source), label: source.style + ' · ' + source.name + ' · ' + sourceBranchLabel(source), preserveLabel: true }))];
     const returnDispositionLabel: Record<'Scrap' | 'Repair', string> = { Scrap: '报废', Repair: '返修' };
     editorPermRef.current = 'write';
     openEditor({
@@ -310,7 +320,7 @@ export function ClaimsPage() {
       fields: [
         platformField('kind', '处置方式', 'select', { options: [{ value: 'Allowance', label: '折让' }, { value: 'ReturnRefund', label: '退货退款' }, { value: 'Replace', label: '换货补发' }, { value: 'Repair', label: '返修' }] }),
         platformField('amount', '补偿金额', 'number', { required: true, min: 0.01, step: '0.01', when: { key: 'kind', values: ['Allowance', 'ReturnRefund'] } }),
-        platformField('sourceKey', '来源商品', 'select', { required: true, when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] }, options: [{ value: '', label: '请选择商品' }, ...sources.map(source => ({ value: key(source), label: source.style + ' · ' + source.name + ' · ' + sourceBranchLabel(source), preserveLabel: true }))] }),
+        platformField('sourceKey', '来源商品', 'select', { required: true, when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] }, options: sourceSelectOptions(), optionsOf: sourceSelectOptions }),
         platformField('quantity', '数量', 'number', { required: true, min: 0.0001, step: '0.0001', when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] } }),
         platformField('returnDisposition', '退回去向', 'select', { required: true, when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] }, optionsOf: v => [{ value: '', label: '请选择去向' }, ...allowedClaimReturnDispositions(platformStr(v, 'kind') as PlatformClaimDisposition['kind']).map(value => ({ value, label: returnDispositionLabel[value] }))] }),
         platformField('basis', '处置依据', 'textarea'), evidence,
@@ -326,9 +336,34 @@ export function ClaimsPage() {
         return { returnDisposition: allowed.length === 1 ? allowed[0] : '' };
       },
       submit: v => {
-        const kind = platformStr(v, 'kind') as PlatformClaimDisposition['kind'], selected = sources.find(source => key(source) === platformStr(v, 'sourceKey'));
+        const kind = platformStr(v, 'kind') as PlatformClaimDisposition['kind'], liveSources = getLiveSources(), selected = liveSources.find(source => key(source) === platformStr(v, 'sourceKey'));
         if (kind !== 'Allowance' && !selected) throw new Error('请选择准确来源商品');
-        const fileIds = previous ? [...new Set([...previous.fileIds.slice(1), ...ids(v)])] : ids(v), payload = { kind, amount: ['Allowance', 'ReturnRefund'].includes(kind) ? platformNum(v, 'amount') : 0, quantity: kind === 'Allowance' ? 0 : platformNum(v, 'quantity'), unit: kind === 'Allowance' ? '' : selected!.unit, ...(kind !== 'Allowance' ? { sourceLineId: selected!.lineId, sourceProductionId: selected!.productionId } : {}), returnDisposition: (kind === 'Allowance' ? '' : platformStr(v, 'returnDisposition')) as PlatformClaimDisposition['returnDisposition'], basis: platformStr(v, 'basis'), fileIds };
+        let amountVal = 0;
+        if (['Allowance', 'ReturnRefund'].includes(kind)) {
+          const rawAmt = String(v.amount ?? '').trim();
+          const minor = /^\d{1,12}(?:\.\d{1,2})?$/.test(rawAmt) ? parseMoneyMinor(rawAmt) : null;
+          if (minor === null || minor <= 0) throw new Error('补偿金额须为大于 0 的有效数字（最多两位小数）');
+          amountVal = minor / 100;
+        }
+        let qtyVal = 0;
+        if (kind !== 'Allowance') {
+          const rawQty = String(v.quantity ?? '').trim();
+          if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty)) {
+            throw new Error('数量须为大于 0 的有效数字（最多四位小数）');
+          }
+          const parsedQty = Number(rawQty);
+          if (!Number.isFinite(parsedQty) || parsedQty <= 0) {
+            throw new Error('数量须为大于 0 的有效数字（最多四位小数）');
+          }
+          if (!sampleUnitAllowsDecimal(selected!.unit) && !Number.isInteger(parsedQty)) {
+            throw new Error(`单位「${selected!.unit}」的数量须为正整数`);
+          }
+          if (Number.isFinite(selected!.sourceQuantity) && Math.round(parsedQty * 10000) > Math.round(selected!.sourceQuantity * 10000)) {
+            throw new Error(`数量不能超过来源可索赔数量 ${selected!.sourceQuantity}`);
+          }
+          qtyVal = parsedQty;
+        }
+        const fileIds = previous ? [...new Set([...previous.fileIds.slice(1), ...ids(v)])] : ids(v), payload = { kind, amount: amountVal, quantity: qtyVal, unit: kind === 'Allowance' ? '' : selected!.unit, ...(kind !== 'Allowance' ? { sourceLineId: selected!.lineId, sourceProductionId: selected!.productionId } : {}), returnDisposition: (kind === 'Allowance' ? '' : platformStr(v, 'returnDisposition')) as PlatformClaimDisposition['returnDisposition'], basis: platformStr(v, 'basis'), fileIds };
         return editing ? runWithRevision({ type: 'platform.claim.updateDraft', payload: { id: previous!.id, ...payload } }, openRevision) : runWithRevision({ type: 'platform.claim.disposition', payload: { claimId: claim.id, revisesId: previous?.id, ...payload } }, openRevision);
       },
     });

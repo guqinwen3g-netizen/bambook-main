@@ -1729,10 +1729,6 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       if (request.state !== 'pending') fail('付款申请已处理或已撤回', 'CONFLICT');
       if (!['approved', 'rejected'].includes(p.decision)) fail('审批决定无效');
       if (!c.actorId?.trim() || c.actorId === request.requesterId) fail('当前账号不是本次付款申请的有效审批主管', 'FORBIDDEN');
-      if (p.decision === 'approved') {
-        const held = relationHoldReason(root, { supplierId: request.supplierId });
-        if (held) fail(held, 'PRECONDITION');
-      }
       // 分档规则前提交的申请没有冻结档位：按提交日汇率与当前审批人名单补算，先用局部变量完成校验，全部通过后再一次性落盘。
       const legacyTier = !request.tier ? paymentTier(root, request, platformBusinessDate(request.submittedAt), c) : undefined;
       if (legacyTier && p.decision === 'approved') assertDistinctReviewers(root, legacyTier, c);
@@ -1750,6 +1746,13 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
       const safeEligible = eligible.filter(l => left.filter(o => o !== l).every(o => validCount(o) > 0));
       const level = (safeEligible.length ? safeEligible : eligible).slice().sort((a, b) => validCount(a) - validCount(b))[0];
       if (!level) fail(`当前账号不是本次付款申请的有效审批主管；还差：${left.map(l => PAYMENT_APPROVAL_LABEL[l.level]).join('、')}`, 'FORBIDDEN');
+      if (p.decision === 'approved') {
+        const held = relationHoldReason(root, { supplierId: request.supplierId });
+        if (held) fail(held, 'PRECONDITION');
+        if (request.purpose === 'prepayment') {
+          assertPrepaymentSupplierAvailable(root, request.supplierId, c.now, request.supplier);
+        }
+      }
       const note = text(p.note, '审批意见', true, 4000);
       if (legacyTier) {
         request.tier = legacyTier;
@@ -2278,6 +2281,7 @@ function applyPayablesCommandInner(root: Root, command: PayablesCommand, c: Mist
         event(root, c, id, `登记 ${po.code} 剩余预付退款 ${code}（${fx(major(amount))} ${po.currency} · ${reference}）`);
       } else {
         const target = prepaymentTransferTargets(root, po.id).find(x => x.id === text(p.targetPurchaseId, '转入合同')) || fail('转入合同须为同一供应商、同币种、已批准且未最终结算的在用合同', 'PRECONDITION');
+        assertPrepaymentSupplierAvailable(root, target.supplierId, c.now, target.supplier);
         const targetRoomBig = purchasePrepaymentTransferRoomMinorBig(root, target);
         if (BigInt(amount) > targetRoomBig) {
           const roomDisplay = targetRoomBig > BigInt(0) ? fx(major(toSafeMinor(targetRoomBig, '转入合同可承接预付空间'))) : '0.00';

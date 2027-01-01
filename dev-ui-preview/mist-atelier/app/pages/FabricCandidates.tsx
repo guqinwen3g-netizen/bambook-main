@@ -5,7 +5,7 @@ import { Button, DataTable, Field, Pill, Select, TextInput, TextLink } from '../
 import { uiText } from '../../../../services/interfaceLanguage';
 import type { MistFabricCandidate, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { isServiceSupplier, supplierBusinessDay, supplierUnavailableReason } from '../../../../server/src/shared/mistSupplierStatus';
-import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../server/src/shared/mistRelationHold';
 import { businessNow } from '../runtime/businessClock';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useStableKeys } from './modules/useStableKeys';
@@ -30,7 +30,11 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
   const hasMaskedSaved = saved.some(c => Boolean(c.priceMasked));
   const day = supplierBusinessDay(businessNow());
   const supplierBlocked = (s: NonNullable<MistState['market']>['suppliers'][number]) =>
-    Boolean((s.status ? supplierUnavailableReason(s, day) : '') || (state && relationHoldReason(state, { supplierId: s.id })));
+    Boolean(
+      (s.status ? supplierUnavailableReason(s, day) : '')
+      || (state && relationHoldReason(state, { supplierId: s.id }, !effectiveCanEditSuppliers))
+      || (state && supplierRelationArchivedReason(state, s.id, !effectiveCanEditSuppliers)),
+    );
   const suppliersForRow = (currentSupplierId: string) => (state?.market.suppliers || [])
     .filter(s => !supplierBlocked(s) || (Boolean(currentSupplierId) && s.id === currentSupplierId))
     .map(s => ({ value: s.id, label: supplierBlocked(s) ? `${s.name}（${uiText('当前不可用')}）` : s.name, preserveLabel: true }));

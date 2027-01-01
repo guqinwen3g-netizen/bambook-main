@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadTarget, calendarVisibleTo, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitQuotationCostText, maskQuotationCostText, maskQuotationProfitText, projectReviewTask, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadSupplierBank, canReadTarget, calendarVisibleTo, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskQuotationCostText, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText, projectReviewTask, projectRiskRowForActor, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
@@ -2206,11 +2206,72 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
   };
 
+  const canViewQuotationCostForFact = hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
+  const canViewProcPriceForFact = canReadProcurementPrice(actor);
+  const canViewTaxBase = hasScope(actor, 'sensitive:tax_base');
+  const canViewFabricCost = canReadFabricCost(actor);
+  const canViewBankForFact = canReadSupplierBank(actor) && (actor as { actorKind?: unknown }).actorKind !== 'agent';
+  let cachedHiddenCustomerRegexes: RegExp[] | null = null;
+  const getHiddenCustomerRegexes = (): RegExp[] => {
+    if (cachedHiddenCustomerRegexes !== null) return cachedHiddenCustomerRegexes;
+    cachedHiddenCustomerRegexes = canReadCustomers
+      ? []
+      : [...new Set([
+          ...(state.customers ?? []).map(c => c?.name),
+          ...(state.orders ?? []).map(o => o?.customer),
+          ...(state.invoices ?? []).map(i => i?.customer),
+          ...(state.fulfillment?.shipments ?? []).map(s => s?.customer),
+          ...(state.fulfillment?.shippingPlans ?? []).map(s => s?.customer),
+          ...(state.devs ?? []).map(d => d?.customer),
+          ...(state.platform?.credits ?? []).map(c => (c as any)?.customer),
+          ...(state.customerStatements ?? []).map(st => (st as any)?.customer || st?.snapshot?.customer?.name),
+          ...(state.fulfillment?.stock ?? [])
+            .filter(st => st && (st.ownership === 'Transferred' || Boolean(st.ownerCustomerId)))
+            .map(st => st.owner),
+          ...(state.market?.relations ?? [])
+            .filter(r => r && (r.customerId || r.category === 'Customer' || (!r.supplierId && r.category !== 'Supplier')))
+            .flatMap(r => [r.name, ...(r.supplierRelationSource ? (r.supplierRelationSource.customerAliases ?? []) : (r.aliases ?? []))]),
+        ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 2 && v !== '已隐藏'))]
+          .sort((a, b) => b.length - a.length)
+          .map(token => {
+            const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+            return /^[A-Za-z0-9_-]+$/.test(token)
+              ? (token.length < 4 ? new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, 'gi') : new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi'))
+              : new RegExp(escaped, 'gi');
+          });
+    return cachedHiddenCustomerRegexes;
+  };
+  const redactGeneralFactText = (raw: string, extraSuppliers?: ReadonlyArray<string | undefined>): string => {
+    if (!raw) return raw;
+    let out = raw;
+    if (!canViewSuppliers) out = redactSupplierWarehouseText(out, extraSuppliers);
+    if (!canViewProfit) out = maskInternalSupplyMarkupText(maskQuotationProfitText(out));
+    if (!canViewQuotationCostForFact) out = maskExplicitQuotationCostText(out);
+    if (!canViewFabricCost) out = maskExplicitFabricCostText(out);
+    if (!canViewProcPriceForFact) out = maskExplicitProcurementPriceText(out);
+    if (!canViewTaxBase) out = maskTaxBaseText(maskExplicitTaxBaseText(out));
+    if (!canViewBankForFact) out = maskSupplierBankSummary(out);
+    return out;
+  };
+  const redactHiddenCustomerTerms = (raw: string): string => {
+    if (!raw || canReadCustomers) return raw;
+    const regexes = getHiddenCustomerRegexes();
+    if (!regexes.length) return raw;
+    let out = raw;
+    for (const re of regexes) {
+      out = out.replace(re, '已隐藏');
+    }
+    return out;
+  };
+  const redactScopedFactText = (raw: string, extraSuppliers?: ReadonlyArray<string | undefined>): string =>
+    redactHiddenCustomerTerms(redactGeneralFactText(raw, extraSuppliers));
+
   const buildRiskFact = (r: NonNullable<MistWorkspaceEnvelope['state']['platform']>['risks'][number]): Fact => {
     const oc = orderCodeOf(r.orderId);
-    const safeTitle = canViewSuppliers ? r.title : redactSupplierWarehouseText(r.title);
-    const safeBasis = canViewSuppliers ? r.basis : redactSupplierWarehouseText(r.basis);
-    const safeResolution = canViewSuppliers ? r.resolution : redactSupplierWarehouseText(r.resolution);
+    const projected = projectRiskRowForActor(state, r as any, actor);
+    const safeTitle = String(projected?.title ?? '');
+    const safeBasis = String(projected?.basis ?? '');
+    const safeResolution = String(projected?.resolution ?? '');
     return {
       source: { id: 'risks:' + r.id, label: safeTitle, view: 'risks', entityId: r.id },
       scope: 'risk:read',
@@ -2222,8 +2283,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildClaimFact = (c: NonNullable<MistWorkspaceEnvelope['state']['platform']>['claims'][number]): Fact => {
     const oc = orderCodeOf(c.orderId);
-    const problemText = String(c.problem ?? '');
-    const safeProblem = canViewSuppliers ? problemText : redactSupplierWarehouseText(problemText);
+    const safeProblem = redactScopedFactText(String(c.problem ?? ''));
     return {
       source: { id: 'claims:' + c.id, label: c.code, view: 'claims', entityId: c.id },
       scope: 'aftersales:read',
@@ -2325,7 +2385,9 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       orderCodes: ocs,
       data: {
         quotation: q.code, customer: safeCustomer, status: q.status, currency: q.currency, total: q.total,
-        validUntil: q.validUntil, revision: q.revision, paymentTerms: q.paymentTerms, deliveryTerms: q.deliveryTerms,
+        validUntil: q.validUntil, revision: q.revision,
+        paymentTerms: typeof q.paymentTerms === 'string' ? redactScopedFactText(q.paymentTerms) : q.paymentTerms,
+        deliveryTerms: typeof q.deliveryTerms === 'string' ? redactScopedFactText(q.deliveryTerms) : q.deliveryTerms,
         lineCount: q.lines?.length ?? 0, ...(ocs.length ? { convertedOrders: ocs } : {}),
       },
     };
@@ -2469,8 +2531,8 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     const oc = p.order || orderCodeOf(p.orderId);
     const hold = productionFactOf(p.id)?.hold;
     const safeFactory = canViewSuppliers ? p.factory : '已隐藏';
-    const safeRisk = p.risk ? (canViewSuppliers ? p.risk : redactSupplierWarehouseText(p.risk, [p.factory])) : undefined;
-    const safeHoldReason = hold ? (canViewSuppliers ? hold.reason : redactSupplierWarehouseText(hold.reason, [p.factory])) : undefined;
+    const safeRisk = p.risk ? redactScopedFactText(p.risk, [p.factory]) : undefined;
+    const safeHoldReason = hold ? redactScopedFactText(hold.reason, [p.factory]) : undefined;
     return {
       source: { id: 'productions:' + p.id, label: p.code, view: 'production-board', entityId: p.id },
       scope: 'production:read',
@@ -2538,7 +2600,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         planned: x.plannedDate, booking: x.booking, state: x.state, departedAt: x.departedAt, orders: ocs,
         lines,
         ...(sourcePaths.length ? { sourcePaths } : {}),
-        ...(x.returned ? { returned: { reason: x.returned.reason, at: x.returned.at, actor: x.returned.actor } } : {}),
+        ...(x.returned ? { returned: { reason: redactScopedFactText(String(x.returned.reason ?? '')), at: x.returned.at, actor: x.returned.actor } } : {}),
         ...(returnCount > 0 ? { returnCount } : {}),
         ...(customs.length ? { customs } : {}),
       },
@@ -2593,28 +2655,42 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
   };
 
-  const buildDevelopmentFact = (d: MistWorkspaceEnvelope['state']['devs'][number]): Fact => ({
-    source: { id: 'developments:' + d.id, label: d.code + ' ' + d.name, view: 'development/detail', entityId: d.id },
-    scope: 'products:read',
-    matchKeys: [d.code, d.name].filter(Boolean) as string[],
-    orderCodes: [],
-    data: { development: d.code, name: d.name, customer: canReadCustomers ? d.customer : (d.customer ? '已隐藏' : ''), state: d.state, due: d.due, owner: d.owner },
-  });
+  const buildDevelopmentFact = (d: MistWorkspaceEnvelope['state']['devs'][number]): Fact => {
+    const safeDevName = redactScopedFactText(d.name || '');
+    return {
+      source: { id: 'developments:' + d.id, label: d.code + ' ' + safeDevName, view: 'development/detail', entityId: d.id },
+      scope: 'products:read',
+      matchKeys: [d.code, safeDevName].filter(Boolean) as string[],
+      orderCodes: [],
+      data: { development: d.code, name: safeDevName, customer: canReadCustomers ? d.customer : (d.customer ? '已隐藏' : ''), state: d.state, due: d.due, owner: d.owner },
+    };
+  };
 
+  let cachedEmailAccountsByIdForFact: Map<string, NonNullable<MistWorkspaceEnvelope['state']['email']>['accounts'][number]> | null = null;
+  const getEmailAccountsByIdForFact = () =>
+    cachedEmailAccountsByIdForFact ??= new Map((state.email?.accounts ?? []).map(a => [a.id, a]));
   const buildEmailFact = (m: NonNullable<MistWorkspaceEnvelope['state']['email']>['messages'][number]): Fact => {
     const ocs = [...new Set((m.links ?? [])
       .filter(l => l.kind === 'order')
       .map(l => orderCodeOf(l.id))
       .filter(Boolean) as string[])];
+    const acc = m.accountId ? getEmailAccountsByIdForFact().get(m.accountId) : undefined;
+    const isSharedMailbox = !acc || acc.kind === 'shared' || !acc.ownerId || acc.ownerId !== actor.userId;
+    const maskSharedSender = isSharedMailbox && (!canReadCustomers || !canViewSuppliers);
+    const maskSharedBody = (raw: string) => isSharedMailbox ? redactScopedFactText(maskSharedMailProseForActor(raw, actor)) : raw;
+    const safeSubject = maskSharedBody(m.subject || '');
+    const rawSnippet = String(m.body ?? '').replace(/\s+/g, ' ').trim();
+    const safeSnippet = maskSharedBody(rawSnippet).slice(0, 240);
+    const safeFrom = maskSharedSender ? '已隐藏' : (m.from?.name || m.from?.address);
     return {
-      source: { id: 'emails:' + m.id, label: m.subject || '（无主题邮件）', view: 'emails', entityId: m.id },
+      source: { id: 'emails:' + m.id, label: safeSubject || '（无主题邮件）', view: 'emails', entityId: m.id },
       scope: 'emails:read',
       autoSkip: m.example === true,
-      matchKeys: [m.subject, m.from?.name, m.from?.address, ...ocs].filter(Boolean) as string[],
+      matchKeys: [safeSubject, ...(maskSharedSender ? [] : [m.from?.name, m.from?.address]), ...ocs].filter(Boolean) as string[],
       orderCodes: ocs,
       data: {
-        emailSubject: m.subject, from: m.from?.name || m.from?.address, at: m.at, folder: m.folder,
-        read: m.read, snippet: String(m.body ?? '').replace(/\s+/g, ' ').trim().slice(0, 240),
+        emailSubject: safeSubject, from: safeFrom, at: m.at, folder: m.folder,
+        read: m.read, snippet: safeSnippet,
         ...(m.example ? { example: true } : {}),
         ...(ocs.length ? { orders: ocs } : {}),
       },
@@ -2683,7 +2759,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
         ...(latestReport
           ? {
               latestReport: {
-                report: canViewSuppliers ? latestReport.report : redactSupplierWarehouseText(String(latestReport.report ?? ''), [t.factory]),
+                report: redactScopedFactText(String(latestReport.report ?? ''), [t.factory]),
                 result: latestReport.result,
                 reviewer: latestReport.reviewer,
                 reviewedAt: latestReport.reviewedAt,
@@ -2692,10 +2768,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
                   : {}),
                 ...(latestReport.opinion
                   ? {
-                      opinion: (canViewSuppliers
-                        ? String(latestReport.opinion)
-                        : redactSupplierWarehouseText(String(latestReport.opinion), [t.factory])
-                      ).slice(0, 160),
+                      opinion: redactScopedFactText(String(latestReport.opinion), [t.factory]).slice(0, 160),
                     }
                   : {}),
                 ...(latestReport.aql?.outcome ? { aqlOutcome: latestReport.aql.outcome } : {}),
@@ -2712,6 +2785,8 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     const oc = orderCodeOf(st.orderId);
     const locationHidden = isSupplierHostedLocation(st.location);
     const safeLocation = locationHidden ? '已隐藏' : st.location;
+    const customerOwnedHidden = !canReadCustomers && (st.ownership === 'Transferred' || Boolean(st.ownerCustomerId));
+    const safeOwner = customerOwnedHidden ? '客户货权' : st.owner;
     return {
       source: { id: 'stock:' + st.id, label: st.batchNumber ? `${st.batchNumber} ${st.name}`.trim() : st.name, view: 'inventory', entityId: st.id },
       scope: 'inventory:read',
@@ -2720,12 +2795,11 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       data: {
         name: st.name, batchNumber: st.batchNumber, quantity: st.quantity, available: st.available,
         ...(st.locked ? { locked: st.locked } : {}), unit: st.unit, location: safeLocation,
-        owner: st.owner, ...(st.dyeLot ? { dyeLot: st.dyeLot } : {}), ...(oc ? { order: oc } : {}),
+        owner: safeOwner, ...(st.dyeLot ? { dyeLot: st.dyeLot } : {}), ...(oc ? { order: oc } : {}),
       },
     };
   };
 
-  const canViewTaxBase = hasScope(actor, 'sensitive:tax_base');
   const rebateReceiptIds = canViewTaxBase
     ? new Set<string>()
     : new Set(
@@ -2733,7 +2807,6 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           .flatMap(claim => (claim.receipts ?? []).filter(rec => !rec.reversed).map(rec => rec.receiptId))
           .filter((rid): rid is string => typeof rid === 'string' && Boolean(rid)),
       );
-  const canViewFabricCost = canReadFabricCost(actor);
   const canViewFabricCostSupplier = canViewFabricCost && canViewSuppliers;
   const canViewBomCost = canReadBomCost(actor);
   const buildFabricCostStandardFact = (std: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['platform']>['fabricCostStandards']>[number]): Fact => ({
@@ -2859,14 +2932,16 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
 
   const buildTaskFact = (t: MistWorkspaceEnvelope['state']['tasks'][number]): Fact => {
     const oc = t.target?.view === 'orders/detail' ? orderCodeOf(t.target.id) : undefined;
+    const safeTitle = redactScopedFactText(String(t.title ?? ''));
+    const safeNote = t.note ? redactScopedFactText(String(t.note)).slice(0, 140) : undefined;
     return {
-      source: { id: 'tasks:' + t.id, label: t.title, view: 'cockpit', entityId: t.id },
+      source: { id: 'tasks:' + t.id, label: safeTitle, view: 'cockpit', entityId: t.id },
       scope: 'ai:chat',
-      matchKeys: [t.title, t.kind, oc].filter(Boolean) as string[],
+      matchKeys: [safeTitle, t.kind, oc].filter(Boolean) as string[],
       orderCodes: oc ? [oc] : [],
       data: {
-        task: t.title, due: t.due, done: t.done, kind: t.kind,
-        ...(t.note ? { note: String(t.note).slice(0, 140) } : {}),
+        task: safeTitle, due: t.due, done: t.done, kind: t.kind,
+        ...(safeNote ? { note: safeNote } : {}),
         ...(oc ? { order: oc } : {}),
       },
     };
@@ -2891,15 +2966,19 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
   };
 
-  const buildCalendarFact = (ev: MistWorkspaceEnvelope['state']['calendar'][number]): Fact => ({
-    source: { id: 'calendar:' + ev.id, label: ev.title, view: 'calendar', entityId: ev.id },
-    scope: 'ai:chat',
-    matchKeys: [ev.title, ev.date].filter(Boolean) as string[],
-    orderCodes: [],
-    data: {
-      event: ev.title, date: ev.date, time: ev.time, ...(ev.note ? { note: String(ev.note).slice(0, 140) } : {}),
-    },
-  });
+  const buildCalendarFact = (ev: MistWorkspaceEnvelope['state']['calendar'][number]): Fact => {
+    const safeTitle = redactScopedFactText(String(ev.title ?? ''));
+    const safeNote = ev.note ? redactScopedFactText(String(ev.note)).slice(0, 140) : undefined;
+    return {
+      source: { id: 'calendar:' + ev.id, label: safeTitle, view: 'calendar', entityId: ev.id },
+      scope: 'ai:chat',
+      matchKeys: [safeTitle, ev.date].filter(Boolean) as string[],
+      orderCodes: [],
+      data: {
+        event: safeTitle, date: ev.date, time: ev.time, ...(safeNote ? { note: safeNote } : {}),
+      },
+    };
+  };
 
   // 显式指定 sourceIds：按 ID 前缀精准定位对应实体集合，不构建其余无关集合，同时保持严格的存在性与权限校验顺序。
   if (requested.length) {

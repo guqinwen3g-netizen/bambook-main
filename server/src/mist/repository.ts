@@ -9584,7 +9584,12 @@ export class MistRepository {
     if (!sourceOnly&&(!type || NON_REBASABLE_COMMAND.test(type))) refuse('公司已被他人更新，此操作需基于最新内容重新确认，请刷新后重试');
     if (current - expected > MIST_MAX_REBASE_GAP) refuse('公司已有较多更新，无法自动合并，请刷新后重试');
     const keys: string[][] = [], wanted = Array.from({ length: current - expected }, (_, i) => revisionMarker(expected + 1 + i));
-    const found = new Map<string, any>((await db.mistCommandReceipt.findMany({ where: { workspaceId, requestId: { in: wanted } } })).map((row: any) => [row.requestId, row]));
+    const found = new Map<string, any>();
+    for (let offset = 0; offset < wanted.length; offset += 200) {
+      const chunk = wanted.slice(offset, offset + 200);
+      const batch = await db.mistCommandReceipt.findMany({ where: { workspaceId, requestId: { in: chunk } }, orderBy: { id: 'asc' }, take: chunk.length });
+      for (const row of batch) found.set(row.requestId, row);
+    }
     for (let value = expected + 1; value <= current; value++) {
       const marker = found.get(revisionMarker(value));
       const recorded = marker?.inputHash === REVISION_MARKER_HASH && marker.result?.revision === value && Array.isArray(marker.result.keys) && marker.result.keys.every((key: unknown) => Array.isArray(key) && key.every(part => typeof part === 'string')) ? marker.result.keys as string[][] : null;
@@ -9846,7 +9851,8 @@ export class MistRepository {
     const actor=await this.authorize(db,prior);
     const mine={state:{path:['reviewerIds'],array_contains:[actor.userId]}};
     const member={state:{path:['memberIds'],array_contains:[actor.userId]}};
-    const rows=await db.mistWorkspace.findMany({where:companyLibrary(actor)?{companyId:actor.companyId}:{...this.tenantWhere(actor),OR:[{ownerId:actor.userId},mine,member]},orderBy:{updatedAt:'desc'},take:200});
+    const rows=await db.mistWorkspace.findMany({where:companyLibrary(actor)?{companyId:actor.companyId}:{...this.tenantWhere(actor),OR:[{ownerId:actor.userId},mine,member]},orderBy:[{updatedAt:'desc'},{id:'asc'}],take:201});
+    if(rows.length>200)fail('AUTHORIZATION_UNAVAILABLE','待审批工作区数量超过上限，请稍后重试',503);
     const result = [];
     for (const row of rows.filter((item:MistWorkspaceRow)=>!archived(item)&&sameTenant(item,actor)) as MistWorkspaceRow[]) {
       const rowScope = companyRow(row) ? await companyDataScope(db, row, actor) : null;

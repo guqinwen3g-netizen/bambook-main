@@ -172,7 +172,7 @@ const maskSupplierBankSwiftAndAccountHints = (text: string, accountNo?: string, 
   }
   return out;
 };
-const maskSupplierBankSummary = (text: string, accountNo?: string, swift?: string) =>
+export const maskSupplierBankSummary = (text: string, accountNo?: string, swift?: string) =>
   maskAccountNumbersInText(maskSupplierBankSwiftAndAccountHints(text, accountNo, swift));
 export function isPlainObject(v: unknown): v is Record<string, unknown> {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
@@ -551,7 +551,7 @@ export function maskInternalSupplyMarkupInput(type: string, payload: Record<stri
   const masked = stripInternalSupplyMarkupValue(payload);
   return isPlainObject(masked) ? masked : {};
 }
-const maskInternalSupplyMarkupText = (text: string) => text.replace(INTERNAL_SUPPLY_MARKUP_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
+export const maskInternalSupplyMarkupText = (text: string) => text.replace(INTERNAL_SUPPLY_MARKUP_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
 function stripInternalSupplyMarkupFromContract<T>(contract: T): T {
   if (!isPlainObject(contract)) return contract;
   const supply = contract.internalSupply;
@@ -905,7 +905,7 @@ export function shouldMaskSharedMailForActor(actor: TokenPayload): boolean {
   );
 }
 const SHARED_MAIL_TAX_BASE_TEXT = /(?:应退(?:税额|金额)?|核准退税|退税(?:额|金额|基数|到账)|计税(?:金额|基数|依据)|进项税(?:额)?|销项税(?:额)?|专票税额|增值税(?:额)?|税额)\s*(?:[:：=]|为|是)?\s*(?:(?:CNY|RMB|¥|￥)\s*)?-?\d[\d,]*(?:\.\d+)?(?:\s*(?:CNY|RMB|元))?/gi;
-const maskExplicitTaxBaseText = (text: string) => maskBillTaxBaseText(text).replace(SHARED_MAIL_TAX_BASE_TEXT, TAX_BASE_MASKED_TEXT);
+export const maskExplicitTaxBaseText = (text: string) => maskBillTaxBaseText(text).replace(SHARED_MAIL_TAX_BASE_TEXT, TAX_BASE_MASKED_TEXT);
 export function maskSharedMailProseForActor(value: string, actor: TokenPayload): string {
   if (typeof value !== 'string' || !value) return value;
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
@@ -2141,7 +2141,7 @@ const FABRIC_COST_STANDARD_DROP_KEYS = new Set([
 ]);
 const FABRIC_COST_SNAPSHOT_DROP_KEYS = new Set(['note', 'backingMaterialPrice', 'finishAddonBackingPrices', 'overridePricePerKg', 'pricePerKg']);
 const FABRIC_COST_TEXT_RE = /(?:(?:工费|加工费|织造费|染整费|整理费|原料单价|纱价|坯布价|单米工费|每米工费|边字费)\s*[:：=]?\s*(?:[A-Z]{3}\s*)?[+-]?\d+(?:,\d{3})*(?:\.\d+)?(?:\s*(?:元|CNY|USD|EUR|%|\/米|\/kg|\/公斤))?)/gi;
-function maskExplicitFabricCostText(text: string): string {
+export function maskExplicitFabricCostText(text: string): string {
   return maskFabricCostStandardText(text.replace(FABRIC_COST_TEXT_RE, '[保密核价已隐藏]'));
 }
 export function maskFabricCostText(text: string): string {
@@ -6119,6 +6119,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     if (next.customerStatements?.length) {
       next.customerStatements = next.customerStatements.map(st => ({
         ...st,
+        ...('customerId' in st ? { customerId: '' } : {}),
+        ...(typeof (st as any).customer === 'string' && (st as any).customer ? { customer: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
         fileName: st.statementNo ? `${st.statementNo}.pdf` : PROCUREMENT_PRICE_MASKED_TEXT,
         ...(st.snapshot?.customer
           ? {
@@ -6137,21 +6139,35 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           : {}),
       }));
     }
+    if (Array.isArray((next as any).partialStatements) && (next as any).partialStatements.length) {
+      (next as any).partialStatements = (next as any).partialStatements.map((st: any) => ({
+        ...st,
+        ...('customerId' in st ? { customerId: '' } : {}),
+        ...(typeof st?.customer === 'string' && st.customer ? { customer: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+        ...(typeof st?.fileName === 'string' ? { fileName: st?.statementNo ? `${st.statementNo}.pdf` : PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+      }));
+    }
     if (next.letterOfCredits?.length) {
-      next.letterOfCredits = next.letterOfCredits.map(lc => (
-        lc.customer ? { ...lc, customer: PROCUREMENT_PRICE_MASKED_TEXT } : lc
-      ));
+      next.letterOfCredits = next.letterOfCredits.map(lc => ({
+        ...lc,
+        ...(lc.customer ? { customer: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+        ...('customerId' in lc ? { customerId: '' } : {}),
+      }));
     }
     if (next.partialLettersOfCredit?.length) {
-      next.partialLettersOfCredit = next.partialLettersOfCredit.map(lc => (
-        lc.customer ? { ...lc, customer: PROCUREMENT_PRICE_MASKED_TEXT } : lc
-      ));
+      next.partialLettersOfCredit = next.partialLettersOfCredit.map(lc => ({
+        ...lc,
+        ...(lc.customer ? { customer: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+        ...('customerId' in lc ? { customerId: '' } : {}),
+      }));
     }
     if (next.platform?.credits?.length) {
       next.platform = {
         ...next.platform,
         credits: next.platform.credits.map(c => ({
           ...c,
+          ...(typeof (c as any).customer === 'string' && (c as any).customer ? { customer: PROCUREMENT_PRICE_MASKED_TEXT } : {}),
+          ...('customerId' in c ? { customerId: '' } : {}),
           ...(c.sourceVersions?.length
             ? {
                 sourceVersions: c.sourceVersions.map(sv => ({
@@ -6200,6 +6216,33 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           } as any,
         };
       });
+    }
+    if (next.fulfillment?.stock?.length || next.fulfillment?.receivedRecords?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        ...(next.fulfillment.stock?.length
+          ? {
+              stock: next.fulfillment.stock.map(st => (
+                st.ownership === 'Transferred' || st.ownerCustomerId
+                  ? { ...st, owner: '客户货权', ...('ownerCustomerId' in st ? { ownerCustomerId: '' } : {}) }
+                  : st
+              )),
+            }
+          : {}),
+        ...(next.fulfillment.receivedRecords?.length
+          ? {
+              receivedRecords: next.fulfillment.receivedRecords.map(rec => {
+                const hasSrcCustomer = Boolean(rec.source && typeof rec.source === 'object' && 'customerId' in rec.source && (rec.source as any).customerId);
+                if (!rec.ownerCustomerId && !hasSrcCustomer) return rec;
+                return {
+                  ...rec,
+                  ...(rec.ownerCustomerId ? { ownerCustomerId: '' } : {}),
+                  ...(hasSrcCustomer ? { source: { ...(rec.source as any), customerId: '' } } : {}),
+                };
+              }),
+            }
+          : {}),
+      };
     }
     if (next.fulfillment?.samples?.length) {
       next.fulfillment = {

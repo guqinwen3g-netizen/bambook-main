@@ -224,6 +224,10 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开供应商');
       if(!checked.state||checked.loading||revision===undefined)throw new Error('供应商资料不可用，请重新读取后核对');
       if(s&&(!current||supplierProfileSource(current)!==source))throw new Error('供应商档案已更新，请重新打开后核对');
+      if(s){
+        const archivedReason = supplierRelationArchivedReason(checked.state, s.id);
+        if (archivedReason) throw new Error(archivedReason);
+      }
       // The revision and attachment list belong to the same snapshot whose editable fields were checked.
       const service=isServiceSupplier({type:String(v.type??'')});const r=await runCheckedWithRevision(checked,{type:'market.supplier.save',payload:{id:s?.id,input:{...(s?{code:s.code}:{}),name:String(v.name??''),type:String(v.type??''),country:String(v.country??''),defaultCurrency:String(v.defaultCurrency??''),address:String((service?v.serviceAddress:v.address)??''),capabilities:String((service?v.serviceCapabilities:v.capabilities)??''),capacity:service?0:Number(v.capacity||0),capacityUnit:service?'':String(v.capacityUnit??''),leadDays:service?0:Number(v.leadDays||0),note:String(v.note??''),fileIds:current?.fileIds||[],handlerIds:Object.fromEntries(MIST_BUSINESS_GROUPS.map(g=>[g,String(v['handler:'+g]??'')]))}}},revision,snap);
       const id=String((r.result as{id?:string}).id||'');if(!s&&id&&routeScope.isCurrent()&&revLock.isCurrent(snap.scope,snap.epoch)&&live.current.work.workspace?.id===workspaceId&&live.current.session.user?.id===actorId){setPicked(id);go('suppliers',id);}
@@ -242,6 +246,10 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开认证');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('认证资料不可用，请重新读取后核对');
         if(!current||supplierIdentitySource(current)!==identity||c&&(!cert||supplierCertificateSource(cert)!==source))throw new Error('认证资料已更新，请重新打开后核对');
+        if (!remove) {
+          const archivedReason = supplierRelationArchivedReason(checked.state, s.id);
+          if (archivedReason) throw new Error(archivedReason);
+        }
         return remove&&c?runCheckedWithRevision(checked,{type:'market.supplier.certificate.delete',payload:{supplierId:s.id,id:c.id}},revision,snap):runCheckedWithRevision(checked,{type:'market.supplier.certificate.save',payload:{supplierId:s.id,id:c?.id,name:String(v.name??''),number:String(v.number??''),issuer:String(v.issuer??''),validUntil:String(v.validUntil??''),fileIds:moduleFileIds(v.files)}},revision,snap);
       },
     };
@@ -261,7 +269,24 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开收款账户');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('收款资料不可用，请重新读取后核对');
         if(!source||supplierIdentitySource(source)!==identity||supplierBankSource(active)!==(sources.get(selectedCurrency)||''))throw new Error('收款账户已更新，请重新打开后核对');
-        return runCheckedWithRevision(checked,{type:'market.supplier.bank.save',payload:{supplierId:s.id,currency:selectedCurrency,accountName:String(v.accountName??''),bankName:String(v.bankName??''),accountNo:String(v.accountNo??''),swift:String(v.swift??''),verification:String(v.verification??'')}},revision,snap);
+        const archivedReason = supplierRelationArchivedReason(checked.state, s.id);
+        if (archivedReason) throw new Error(archivedReason);
+        if (source.status === 'blocked' || supplierStatusOn(source, marketBusinessDate(businessNow())) === 'blocked') {
+          throw new Error('该供应商已停用，不能新增或变更收款账户');
+        }
+        const rawAccountNo = String(v.accountNo ?? '').replace(/\s+/g, '');
+        if (!/^[A-Za-z0-9-]{6,40}$/.test(rawAccountNo)) {
+          throw new Error('收款账号须为 6–40 位字母、数字或连字符');
+        }
+        const rawSwift = String(v.swift ?? '').trim().toUpperCase();
+        if (rawSwift && !/^[A-Z0-9]{8}([A-Z0-9]{3})?$/.test(rawSwift)) {
+          throw new Error('SWIFT 代码须为 8 位或 11 位字母数字');
+        }
+        const rawVerification = String(v.verification ?? '').trim();
+        if (rawVerification.length < 6) {
+          throw new Error('核实记录至少填写 6 个字以明确核实方式');
+        }
+        return runCheckedWithRevision(checked,{type:'market.supplier.bank.save',payload:{supplierId:s.id,currency:selectedCurrency,accountName:String(v.accountName??''),bankName:String(v.bankName??''),accountNo:rawAccountNo,swift:rawSwift,verification:rawVerification}},revision,snap);
       } };
   };
   const bankDisableSpec = (s: MarketSupplier, a: NonNullable<MarketSupplier['bankAccounts']>[number]): ModuleEditorSpec & { requiredPerm: 'bank' } => {
@@ -290,6 +315,17 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
     fields: [{ key: 'grade', label: '评级', type: 'select', required: true, options: SUPPLIER_GRADES.map(g => ({ value: g, label: g })) }, { key: 'period', label: '评级周期', required: true, hint: '例如 2026 Q3' }, { key: 'note', label: '评级依据', type: 'textarea', required: true, hint: '准交、品质、响应等事实依据' }],
     submit: v => {
       if (!live.current.session.hasPermission('suppliers:admin')) throw new Error('当前账号没有供应商管理权限');
+      const liveState = live.current.work.state;
+      const liveSupplier = liveState?.market.suppliers.find(row => row.id === s.id);
+      if (liveState) {
+        const archivedReason = supplierRelationArchivedReason(liveState, s.id);
+        if (archivedReason) throw new Error(archivedReason);
+        const heldReason = relationHoldReason(liveState, { supplierId: s.id });
+        if (heldReason) throw new Error(heldReason);
+      }
+      if (liveSupplier && (liveSupplier.status === 'blocked' || supplierStatusOn(liveSupplier, marketBusinessDate(businessNow())) === 'blocked')) {
+        throw new Error('该供应商已停用，不能进行评级');
+      }
       return runWithLock({ type: 'market.supplier.rate', payload: { supplierId: s.id, grade: String(v.grade) as typeof SUPPLIER_GRADES[number], period: String(v.period ?? ''), note: String(v.note ?? '') } }, snap);
     },
   }; };
@@ -450,9 +486,9 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
     {held && <Banner tone="bad" title={uiText('往来已冻结')} preserveTitle preserveText>{`${held}${uiText('。不能新建采购单或邀请报价；')}${canSeeProcurement ? (perf.open.length ? ui`在手业务 ${perf.open.length} 单继续执行。` : uiText('当前没有在手业务。')) : uiText('已有在手业务继续执行。')}`}</Banner>}
     {banner && <Banner tone={banner.tone} title={banner.title} preserveTitle preserveText>{banner.text}</Banner>}
     <ActionBar busy={locked} groupReasons actions={[
-      { label: '编辑档案', icon: Pencil, onClick: onEdit, reason: writeReason },
-      { label: '评级', icon: Award, onClick: onRate, reason: adminReason, guideKey: 'suppliers.rate', guideLabel: '评级' },
-      { label: '登记认证', icon: FileBadge, onClick: () => onCert(), reason: writeReason },
+      { label: '编辑档案', icon: Pencil, onClick: onEdit, reason: writeReason || archived || false },
+      { label: '评级', icon: Award, onClick: onRate, reason: adminReason || archived || held || ((s.status === 'blocked' || now === 'blocked') ? '供应商已停用，不能评级' : false), guideKey: 'suppliers.rate', guideLabel: '评级' },
+      { label: '登记认证', icon: FileBadge, onClick: () => onCert(), reason: writeReason || archived || false },
       { label: '询价比价', icon: Scale, onClick: onRfq, hidden: service || !canReadProcurement, reason: !canProcure ? '需要采购写权限' : held || archived || (now !== 'active' ? '供应商当前不可合作，不能邀请报价' : false), guideKey: 'suppliers.rfq', guideLabel: '询价比价' },
       { label: '暂停合作', icon: Pause, onClick: () => onStatus('paused'), reason: adminReason, hidden: s.status !== 'active' },
       { label: '停用', icon: Ban, danger: true, onClick: () => onStatus('blocked'), reason: adminReason, hidden: s.status === 'blocked' },
@@ -471,18 +507,18 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
       ...MIST_BUSINESS_GROUPS.map(g => ({ label: ui`${uiText(MIST_BUSINESS_GROUP_LABEL[g])}经手人`, value: s.handlers?.[g]?.name || uiText('未指定') })),
     ]} />
     <DetailBlock title={uiText(service?"服务内容":"产能与工艺")}>{s.capabilities?.trim() ? <p className="mist-sub" style={{ margin: 0, overflowWrap: 'anywhere' }}>{s.capabilities}</p> : <span className="mist-muted">{uiText('未填')}</span>}{s.note && <span className="mist-note" style={{ overflowWrap: 'anywhere' }}>{s.note}</span>}</DetailBlock>
-    <DetailBlock title={uiText("收款账户")} aside={canBank ? <Button variant="quiet" icon={Plus} disabled={locked} onClick={() => onBank()}>{uiText("登记")}</Button> : undefined}>
+    <DetailBlock title={uiText("收款账户")} aside={canBank ? <Button variant="quiet" icon={Plus} disabled={locked || Boolean(archived) || s.status === 'blocked' || now === 'blocked'} title={archived ? uiText(archived) : (s.status === 'blocked' || now === 'blocked') ? uiText('供应商已停用，不能新增或变更收款账户') : undefined} onClick={() => onBank()}>{uiText("登记")}</Button> : undefined}>
       {(s.bankAccounts || []).some(a => a.state === 'active') ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={ui`${s.name} 收款账户`} data-supplier-bank>{(s.bankAccounts || []).filter(a => a.state === 'active').map(a => <div key={a.id} role="listitem" className="mist-col mist-quote-line" style={{ gap: 4, padding: '10px 0' }}>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><strong style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{a.accountName}</strong><span className="mist-spacer" /><Pill tone="neutral">{a.currency}</Pill>{Date.parse(day) - Date.parse(businessDay(a.addedAt)) < PAYEE_RECENT_DAYS * 86400000 && <Pill tone="warn">{uiText('近期变更')}</Pill>}</div>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><small className="mist-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{a.bankName} · <Mono preserve>{canReadBankAccount ? a.accountNo : maskBankAccountNo(a.accountNo)}</Mono>{canReadBankAccount && a.swift ? <> · SWIFT <Mono preserve>{a.swift}</Mono></> : null}{uiText(' · ')}{a.addedBy} {businessDay(a.addedAt)}</small><span className="mist-spacer" />
-          {canBank && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" disabled={locked} onClick={() => onBank(a.currency)}>{uiText('变更')}</Button><Button variant="danger" disabled={locked} onClick={() => onBankDisable(a)}>{uiText('停用')}</Button></div>}</div>
+          {canBank && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" disabled={locked || Boolean(archived) || s.status === 'blocked' || now === 'blocked'} title={archived ? uiText(archived) : (s.status === 'blocked' || now === 'blocked') ? uiText('供应商已停用，不能新增或变更收款账户') : undefined} onClick={() => onBank(a.currency)}>{uiText('变更')}</Button><Button variant="danger" disabled={locked} onClick={() => onBankDisable(a)}>{uiText('停用')}</Button></div>}</div>
       </div>)}</div> : <span className="mist-muted">{uiText("未登记收款账户")}</span>}
     </DetailBlock>
-    <DetailBlock title={ui`认证 · ${certs.length}`} aside={can ? <Button variant="quiet" icon={Plus} disabled={locked} onClick={() => onCert()}>{uiText("登记")}</Button> : undefined}>
+    <DetailBlock title={ui`认证 · ${certs.length}`} aside={can ? <Button variant="quiet" icon={Plus} disabled={locked || Boolean(archived)} title={archived ? uiText(archived) : undefined} onClick={() => onCert()}>{uiText("登记")}</Button> : undefined}>
       {certs.length ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={ui`${s.name} 认证`} data-supplier-certs>{[...certs].sort((a, b) => a.validUntil.localeCompare(b.validUntil)).map(c => { const st = certificateState(c, day); return <div key={c.id} role="listitem" className="mist-col mist-quote-line" style={{ gap: 4, padding: '10px 0' }}>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><strong style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{c.name}</strong><span className="mist-spacer" /><Pill tone={st.tone}>{uiText(st.label)}</Pill></div>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><small className="mist-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{[c.number && <Mono preserve key="n">{c.number}</Mono>, c.issuer].filter(Boolean).reduce<React.ReactNode[]>((acc, x, i) => i ? [...acc, ' · ', x] : [x], [])}{!c.number && !c.issuer && uiText('未填证书编号')}{uiText(" · 至 ")}{c.validUntil}</small><span className="mist-spacer" />
-          {can && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" disabled={locked} onClick={() => onCert(c)}>{uiText("更新")}</Button><Button variant="danger" disabled={locked} onClick={() => onDeleteCert(c)}>{uiText("删除")}</Button></div>}</div>
+          {can && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" disabled={locked || Boolean(archived)} title={archived ? uiText(archived) : undefined} onClick={() => onCert(c)}>{uiText("更新")}</Button><Button variant="danger" disabled={locked} onClick={() => onDeleteCert(c)}>{uiText("删除")}</Button></div>}</div>
         <SupplierCertificateFiles ids={c.fileIds||[]} files={state.files}/>
       </div>; })}</div> : <span className="mist-muted">{uiText("未登记认证")}</span>}
     </DetailBlock>

@@ -693,6 +693,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
+    if ((payload as any).actorKind === 'agent') {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: 'Agent 凭证不能访问个人会话信息。' });
+    }
     try {
       const user = await options.prisma.userAccount.findUnique({
         where: { id: payload.userId },
@@ -705,6 +708,16 @@ export function createAuthRouter(options: AuthRouterOptions) {
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+      }
+      if (typeof (options.prisma as any).authSessionRevocation?.findUnique === 'function') {
+        try {
+          if (await isCurrentSessionRevoked(options.prisma as any, payload, token)) {
+            clearSessionCookie(res);
+            return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '当前设备已退出，请重新登录。' });
+          }
+        } catch {
+          return res.status(503).json({ ok: false, error: 'SESSION_STATUS_UNAVAILABLE', message: '暂时无法核验当前设备登录状态，请稍后重试。' });
+        }
       }
       const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, payload.companyId === '' ? null : payload.companyId, payload.platformCompany);
       const { roles, permissions, departmentIds, roleIds: newRoleIds } = tokenPayload;
@@ -1182,6 +1195,16 @@ export function createAuthRouter(options: AuthRouterOptions) {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
+      if (typeof (options.prisma as any).authSessionRevocation?.findUnique === 'function') {
+        try {
+          if (await isCurrentSessionRevoked(options.prisma as any, payload, token)) {
+            clearSessionCookie(res);
+            return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '当前设备已退出，请重新登录。' });
+          }
+        } catch {
+          return res.status(503).json({ ok: false, error: 'SESSION_STATUS_UNAVAILABLE', message: '暂时无法核验当前设备登录状态，请稍后重试。' });
+        }
+      }
       if (!user.passwordHash) {
         return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '未找到该账号。' });
       }
@@ -1319,6 +1342,16 @@ export function createAuthRouter(options: AuthRouterOptions) {
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
+      }
+      if (typeof (options.prisma as any).authSessionRevocation?.findUnique === 'function') {
+        try {
+          if (await isCurrentSessionRevoked(options.prisma as any, payload, token)) {
+            clearSessionCookie(res);
+            return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '当前设备已退出，请重新登录。' });
+          }
+        } catch {
+          return res.status(503).json({ ok: false, error: 'SESSION_STATUS_UNAVAILABLE', message: '暂时无法核验当前设备登录状态，请稍后重试。' });
+        }
       }
       if ((user.metadata as any)?.forceChangePassword === true) {
         return res.status(403).json({ ok: false, error: 'PASSWORD_CHANGE_REQUIRED', message: '请先修改登录密码后再修改绑定邮箱。' });

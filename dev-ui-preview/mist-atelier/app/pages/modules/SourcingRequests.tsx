@@ -70,13 +70,25 @@ export function rfqLedgerRows(state: MistState | undefined, domain: FulfillmentP
 }
 const isRfqPriceMasked = (r: Pick<MistRfq, 'priceMasked'>, canSeePrice: boolean) => Boolean(r.priceMasked || !canSeePrice);
 
+function maskRfqDestination(state: MistState, rawDest: string | undefined, canReadSuppliers: boolean, localized = false): string {
+  const raw = (rawDest || '').trim();
+  if (!raw || canReadSuppliers) return rawDest || '';
+  const supWhNames = (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter((n): n is string => Boolean(n && n !== '已隐藏'));
+  const supNames = (state.market.suppliers || []).map(s => s.name).filter((n): n is string => Boolean(n && n !== '已隐藏'));
+  if (supWhNames.some(n => raw === n || raw.includes(n)) || supNames.some(n => raw.includes(n))) {
+    return localized ? uiText('已隐藏') : '已隐藏';
+  }
+  return rawDest || '';
+}
+
 export function rfqLedgerExport(state: MistState, domain: FulfillmentPurchase['domain'], needle: string, day: string, sourceLineId?: string, canSeePrice = true, canReadSuppliers = true) {
   return {name:'询价台账',headers:['编号','来源','内容','数量','单位','需求交期','交付地点','报价截止','已报家数','受邀家数','最低报价','币种','最低报价供应商','状态','中标供应商','生成采购单'],
     rows:rfqLedgerRows(state,domain,needle,sourceLineId,canReadSuppliers).map(r=>{
       const quotes=rfqCurrentQuotes(r),masked=isRfqPriceMasked(r,canSeePrice),best=masked?undefined:rfqComparison(state,r,day).rows.find(x=>x.lowest);
       const bestSupplier = masked ? '' : !canReadSuppliers ? (best?.quote.supplier ? '已隐藏' : '') : (best?.quote.supplier || '');
       const awardSupplier = !canReadSuppliers ? (r.award?.supplier ? '已隐藏' : '') : (r.award?.supplier || '');
-      return [r.code,rfqSourceLabel(state,r),r.description,r.quantity,r.unit,r.due,r.destination,r.deadline,quotes.filter(q=>!q.declined).length,r.supplierIds.length,masked?'已隐藏':(best?.quote.price??''),masked?'':(best?.quote.currency||''),bestSupplier,RFQ_STATE_LABEL[r.state],awardSupplier,r.award?.purchaseCode||''];
+      const safeDest = maskRfqDestination(state, r.destination, canReadSuppliers, false);
+      return [r.code,rfqSourceLabel(state,r),r.description,r.quantity,r.unit,r.due,safeDest,r.deadline,quotes.filter(q=>!q.declined).length,r.supplierIds.length,masked?'已隐藏':(best?.quote.price??''),masked?'':(best?.quote.currency||''),bestSupplier,RFQ_STATE_LABEL[r.state],awardSupplier,r.award?.purchaseCode||''];
     })};
 }
 
@@ -218,7 +230,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const presetBlocked = preset ? (productionSupplierUnavailableReason(preset, day) || (state ? relationHoldReason(state, { supplierId: preset.id }, !canReadSuppliers) : '') || (state ? supplierRelationArchivedReason(state, preset.id, !canReadSuppliers) : '')) : '';
 
   const destinationPresets = [
-    ...[...new Set((state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name))].map(v => ({ value: v, label: v, preserveLabel: true })),
+    ...[...new Set((state?.fulfillment.warehouses || []).filter(w => w.active && (canReadSuppliers || (!w.supplierId && w.custodian !== 'supplier'))).map(w => w.name))].map(v => ({ value: v, label: v, preserveLabel: true })),
     ...['直送加工厂', '工厂交货'].map(v => ({ value: v, label: v })),
   ];
   const createSpec = (): ModuleEditorSpec => {
@@ -482,7 +494,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
       { label: r.devId ? '来源开发案' : '来源条目', value: label },
       { label: '需求', value: `${r.quantity} ${uiUnit(r.unit)} · ${uiText(purchaseContent(r))}` },
       { label: '需求交期', value: r.due },
-      { label: '交付地点', value: r.destination },
+      { label: '交付地点', value: maskRfqDestination(state, r.destination, canReadSuppliers, true) },
       { label: '报价截止', value: r.deadline },
       { label: '比价口径', value: priceHidden ? uiText('已隐藏') : cmp.basis === 'cny' ? uiText('单价折人民币（月末汇率）') : ui`仅比较 ${r.currency} 报价（缺月末汇率）` },
     ]} />
@@ -498,7 +510,10 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
       {displayRows.filter(x=>x.quote.fileIds?.length).map(x=><div key={x.quote.id} className="mist-col" style={{gap:4}}><small className="mist-muted">{maskSup(x.quote.supplier)}</small><RecordFiles ids={x.quote.fileIds}/></div>)}
       {isOpen && pendingSuppliers.length > 0 && <span className="mist-note">{uiText("待报价：")}{pendingSuppliers.join(interfaceLocale() === 'en-US' ? ', ' : '、')}</span>}
       <ActionBar busy={locked} actions={[
-        { label: '导出比价表', icon: Download, onClick: () => downloadModuleXlsx(`${r.code}-比价.xlsx`, [{ name: '比价', headers: ['供应商', '评级', '单价', '币种', '折人民币', 'MOQ', '承诺交期', '付款条件', '有效期', '排名', '备注'], rows: displayRows.map(x => [canReadSuppliers ? x.quote.supplier : '已隐藏', x.grade, x.quote.declined ? '' : priceHidden ? '已隐藏' : x.quote.price, x.quote.declined || priceHidden ? '' : x.quote.currency, x.quote.declined ? '' : priceHidden ? '已隐藏' : (x.cnyUnit ?? ''), x.quote.moq || '', x.quote.promisedDue, x.quote.terms, x.quote.validUntil, priceHidden ? '—' : x.lowest ? '最低价' : x.rank ?? '', x.quote.declined ? '谢绝：' + x.quote.declineReason : [x.late ? '晚于需求交期' : '', x.moqOver ? 'MOQ 超出需求' : '', x.valid ? '' : '报价已过期'].filter(Boolean).join('；')]) }, { name: '需求', headers: ['项目', '内容'], rows: [['询价单', r.code], ['来源条目', label], ['需求', `${r.quantity} ${r.unit} · ${r.description}`], ['需求交期', r.due], ['交付地点', r.destination], ['报价截止', r.deadline]] }]), reason: !displayRows.length ? '还没有报价' : false },
+        { label: '导出比价表', icon: Download, onClick: () => {
+          const safeDest = maskRfqDestination(state, r.destination, canReadSuppliers, false);
+          return downloadModuleXlsx(`${r.code}-比价.xlsx`, [{ name: '比价', headers: ['供应商', '评级', '单价', '币种', '折人民币', 'MOQ', '承诺交期', '付款条件', '有效期', '排名', '备注'], rows: displayRows.map(x => [canReadSuppliers ? x.quote.supplier : '已隐藏', x.grade, x.quote.declined ? '' : priceHidden ? '已隐藏' : x.quote.price, x.quote.declined || priceHidden ? '' : x.quote.currency, x.quote.declined ? '' : priceHidden ? '已隐藏' : (x.cnyUnit ?? ''), x.quote.moq || '', x.quote.promisedDue, x.quote.terms, x.quote.validUntil, priceHidden ? '—' : x.lowest ? '最低价' : x.rank ?? '', x.quote.declined ? '谢绝：' + x.quote.declineReason : [x.late ? '晚于需求交期' : '', x.moqOver ? 'MOQ 超出需求' : '', x.valid ? '' : '报价已过期'].filter(Boolean).join('；')]) }, { name: '需求', headers: ['项目', '内容'], rows: [['询价单', r.code], ['来源条目', label], ['需求', `${r.quantity} ${r.unit} · ${r.description}`], ['需求交期', r.due], ['交付地点', safeDest], ['报价截止', r.deadline]] }]);
+        }, reason: !displayRows.length ? '还没有报价' : false },
         { label: '用邮箱发询价函', icon: Send, onClick: () => { setComposeIntent({ to: pendingEmails.join(', '), subject: `询价 ${r.code} · ${r.description}`, body: `您好，\n\n请就以下需求报价：\n品名 / 规格：${r.description}\n数量：${r.quantity} ${r.unit}\n需求交期：${r.due}\n交付地点：${r.destination}\n报价币种：${r.currency}\n请于 ${r.deadline} 前回复单价、MOQ、交期与付款条件。${r.note ? '\n\n' + r.note : ''}\n`, links: [{ kind: 'rfq', id: r.id }] }, composeIntentScope(session, workspace?.id)); go('emails'); }, reason: emailReason, hidden: !canAct || !canReadSuppliers || session.canAccessView?.(AppView.Emails) === false, hoverOnly: true },
       ] as ReasonedAction[]} />
     </DetailBlock>

@@ -111,12 +111,18 @@ describe('Wave BX2 backend 0-DDL security, audit FK, credit lock, team fence, an
       },
       employeeProfile: {
         findMany: vi.fn(async ({ where }: any) => {
-          if (where?.userId === 'u-resigned') return [{ userId: 'u-resigned', employmentStatus: 'Resigned' }];
-          if (where?.userId) return [{ userId: where.userId, employmentStatus: 'Regular' }];
-          return [
+          const all = [
             { userId: 'u-regular', employmentStatus: 'Regular' },
             { userId: 'u-resigned', employmentStatus: 'Resigned' },
           ];
+          if (typeof where?.userId === 'string') {
+            if (where.userId === 'u-resigned') return [{ userId: 'u-resigned', employmentStatus: 'Resigned' }];
+            return [{ userId: where.userId, employmentStatus: 'Regular' }];
+          }
+          if (Array.isArray(where?.userId?.in)) {
+            return all.filter(p => where.userId.in.includes(p.userId));
+          }
+          return all;
         }),
       },
       teamDataGrant: {
@@ -146,9 +152,9 @@ describe('Wave BX2 backend 0-DDL security, audit FK, credit lock, team fence, an
     const shareSvc = createTeamShareService(prismaMock);
     const manyIds = Array.from({ length: 2050 }, (_, idx) => `REL-${idx}`);
     await runWithCompanyContext(companyId, () => shareSvc.getMyTeamSharesForEntities('u-regular', 'relation', manyIds));
-    // 1 call in loadUserTeamsUncached + 2 chunked calls (2000 + 50)
+    // CO2-07 chunks entityIds by 200 (2050 -> 11 calls: 10x200 + 50)
     const chunkCalls = grantCalls.filter(c => Array.isArray(c.where?.entityId?.in));
-    expect(chunkCalls).toHaveLength(2);
+    expect(chunkCalls).toHaveLength(11);
     expect(chunkCalls[0].where.team).toEqual({ deletedAt: null, status: 'active', department: { companyId } });
   });
 

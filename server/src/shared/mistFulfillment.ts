@@ -15,7 +15,7 @@ import { aqlOutcome, assertConclusionMatches, fabricOutcome, normalizeAql, norma
 import { DOCUMENT_TYPES, isOwnDocumentType, POST_DEPARTURE_TYPES, type BillOfLadingDetails, type ShipmentDocumentType } from './mistDocumentTypes';
 import type { GeneratedDocRecord } from './mistGeneratedDocument';
 import { applyDocumentGeneration, type DocumentGenerationCommand } from './mistDocumentGeneration';
-import { applyStockOperation, assertStockMovementCapacity, autoIssueForDeparture, issueWarehouseShipment, positionWarehouseId, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockOperationPermission, stripWarehousePrefix, warehouseShipmentIssueBlocker, STOCK_OPERATION_COMMANDS, type StockCount, type StockOperationCommand, type StockTransfer } from './mistStockOperations';
+import { applyStockOperation, assertStockMovementCapacity, assertSupplierWarehouseAvailable, autoIssueForDeparture, issueWarehouseShipment, positionWarehouseId, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockOperationPermission, stripWarehousePrefix, warehouseShipmentIssueBlocker, STOCK_OPERATION_COMMANDS, type StockCount, type StockOperationCommand, type StockTransfer } from './mistStockOperations';
 import { applyQcDispositionCommand, qcConcessionReleases, type QcDisposition, type QcDispositionCommand } from './mistQcDisposition';
 import { activeProductionIntake, applyProductionIntake, type ProductionIntakeCommand, type ProductionIntakeRound, type ProductionObservation } from './mistProductionIntake';
 import {garmentMaterialFingerprint,assertGarmentMaterial,assertGarmentProcurement,garmentFinishedPurchaseProblem,garmentDeliveryQuantityProblem,normalizeInternalSupply,materialDeliveryRequired,isFabricStageMaterial,isFabricIntermediateProcessing,isFabricStageSource,prepareMaterialDelivery,confirmMaterialDelivery,assertMaterialSender,assertMaterialReturnReversal,materialIssueReturnTotals,type MaterialDeliveryLink,type MistMaterialKind,type InternalFabricContext} from './mistInternalFabric';
@@ -3370,6 +3370,7 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
             if (finalSettlement) fail(`该采购合同已提交或完成最终结算 ${finalSettlement.code}，请先撤回或冲回最终结算后再登记发仓`, 'PRECONDITION');
             if (!purchase.offlineSend || !purchase.supplierConfirmation) fail('请先登记批准合同线下发出和供应商确认');
             const warehouse = f.warehouses.find(row => row.id === p.warehouseId && row.active) || fail('请选择启用中的仓库');
+            assertSupplierWarehouseAvailable(root, warehouse, ctx.now, '发往外协仓库关联供应商不存在');
             const quantity = qty(p.quantity, '发往仓库数量'), evidence = text(p.evidence, '发往仓库依据');
             const order = get(root.orders, purchase.orderId, '订单');
             const qtyProblem = garmentDeliveryQuantityProblem(order, purchase.kind, quantity, '发往仓库数量');
@@ -3440,6 +3441,10 @@ function applyFulfillmentCommandInner(root: MistState, f: FulfillmentState, comm
                 materialQualityProof(root, purchase, materialDelivery);
             } else if (p.targetProductionId !== undefined || p.targetPurchaseId !== undefined) fail('仅直送加工方时指定接收加工单');
             if (p.destination !== 'warehouse' && (p.warehouseId !== undefined || p.rolls !== undefined || p.dyeLot !== undefined)) fail('仅入我方仓库时登记仓库、缸号与码单');
+            if (p.destination === 'warehouse' && quantity > 0 && !factoryTransferId && resolvedWarehouseId) {
+                const targetWarehouse = f.warehouses.find(row => row.id === resolvedWarehouseId);
+                if (targetWarehouse && targetWarehouse.active) assertSupplierWarehouseAvailable(root, targetWarehouse, ctx.now, '收货外协仓库关联供应商不存在');
+            }
             const lot = p.destination === 'warehouse' && quantity > 0 ? receiptLot(root, resolvedWarehouseId !== undefined ? { ...p, warehouseId: resolvedWarehouseId } : p, quantity, purchase.unit) : undefined;
             // A processing return is the processed fabric itself, not the service description.
             const stockName = p.destination === 'warehouse' && quantity > 0

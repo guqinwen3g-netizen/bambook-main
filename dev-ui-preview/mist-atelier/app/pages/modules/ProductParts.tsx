@@ -12,7 +12,7 @@ import { useNav } from '../../nav';
 import { businessNow, safeBusinessDate } from '../../runtime/businessClock';
 import { PRODUCT_SPEC_FIELDS, type MarketProduct, type MarketQuotation, type MarketState } from '../../../../../server/src/shared/mistMarket';
 import { developmentInitiator } from '../../../../../server/src/shared/mistDevelopmentDomain';
-import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../../server/src/shared/mistRelationHold';
 import type { MistCommand } from '../../../../../server/src/shared/mistWorkspace';
 import { productionSupplierUnavailableReason, supplierBusinessDay, supplierStatusOn } from '../../../../../server/src/shared/mistSupplierStatus';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
@@ -403,6 +403,10 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
   const canQuote = canWrite && canSeeSourcePrice;
   const canQuoteRef = React.useRef(canQuote);
   canQuoteRef.current = canQuote;
+  const liveStateRef = React.useRef(w.state);
+  React.useLayoutEffect(() => { liveStateRef.current = w.state; }, [w.state]);
+  const liveCanReadSupRef = React.useRef(canReadSuppliers);
+  liveCanReadSupRef.current = canReadSuppliers;
   React.useEffect(()=>{if(!canQuote&&!w.saving)setEditing(null);},[canQuote,w.saving]);
   React.useEffect(()=>{if(!canSeeSourcePrice||!canReadSuppliers)setViewingTerms(null);},[canSeeSourcePrice,canReadSuppliers]);
   const writeLocked = w.saving || !!w.pending || !!w.pendingCreate;
@@ -412,18 +416,71 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
   const spec = (src?: NonNullable<MarketProduct['sources']>[number]): ModuleEditorSpec => {
     const snap = revLock.capture();
     let selfUploaded = 0;
+    const supplierSourceBlocker = (liveState: typeof w.state, sid: string, hideName: boolean) => {
+      if (!liveState || !sid) return '';
+      const sup = liveState.market.suppliers.find(s => s.id === sid);
+      if (!sup) return '所选供应商不可用';
+      const day = supplierBusinessDay(businessNow());
+      const unavail = productionSupplierUnavailableReason(sup, day);
+      if (unavail) return hideName ? '所选供应商当前不可用' : unavail;
+      const arch = supplierRelationArchivedReason(liveState, sid, hideName);
+      if (arch) return arch;
+      const held = relationHoldReason(liveState, { supplierId: sid }, hideName);
+      if (held) return held;
+      return '';
+    };
+    const buildSourceOptions = () => {
+      const liveState = liveStateRef.current ?? w.state;
+      const liveCanRead = liveCanReadSupRef.current;
+      const liveSuppliers = liveState?.market.suppliers || market?.suppliers || [];
+      const liveSources = liveState?.market.products?.find(p => p.id === product.id)?.sources ?? sources;
+      if (!liveCanRead) {
+        return [
+          { value: '', label: '请选择' },
+          ...(src ? [{ value: src.supplierId, label: uiText('已隐藏'), preserveLabel: true }] : []),
+        ];
+      }
+      return [
+        { value: '', label: '请选择' },
+        ...liveSuppliers
+          .filter(s => s.id === src?.supplierId || !supplierSourceBlocker(liveState, s.id, false))
+          .filter(s => !!src || !liveSources.some(x => x.supplierId === s.id))
+          .map(s => ({ value: s.id, label: s.name, preserveLabel: true })),
+      ];
+    };
     return { title: src ? `更新 ${name(src.supplierId)} 报价` : '添加供应来源', submitLabel: '保存',
       onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; },
       initialValues: { supplierId: src?.supplierId || '', supplierCode: src?.supplierCode || '', price: src?.price || '', currency: src?.currency || product.currency, moq: src?.moq || '', leadDays: src?.leadDays || '', note: '',quoteDate:src?.quoteTerms?.date||'',priceUnit:src?.quoteTerms?.unit||product.unit,moqUnit:src?.quoteTerms?.moqUnit||product.unit,conditions:src?.quoteTerms?.conditions||'',quoteFiles:(src?.quoteTerms?.fileIds||[]).join(',') },
-      fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: [{ value: '', label: '请选择' }, ...(market?.suppliers || []).filter(s => !productionSupplierUnavailableReason(s, today) || s.id === src?.supplierId).filter(s => !!src || !sources.some(x => x.supplierId === s.id)).map(s => ({ value: s.id, label: s.name, preserveLabel: true }))] },
-        { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':ui`报价（每${uiUnit(product.unit)}）`, type: 'number', required: true, min: 0.01, step: '0.01' }, { key: 'currency', label: '币种', required: true },
-        { key: 'moq', label: isTrim?'起订量':ui`MOQ（${uiUnit(product.unit)}）`, type: 'number', min: 0, step: '0.01' }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, max: 365, step: 1 }, ...(isTrim?[
+      fields: [{ key: 'supplierId', label: '供应商', type: 'select', required: true, readonly: !!src, options: buildSourceOptions(), optionsOf: buildSourceOptions },
+        { key: 'supplierCode', label: '供应商编码' }, { key: 'price', label: isTrim?'供应报价':ui`报价（每${uiUnit(product.unit)}）`, type: 'number', required: true, min: 0.0001, step: '0.0001' }, { key: 'currency', label: '币种', required: true },
+        { key: 'moq', label: isTrim?'起订量':ui`MOQ（${uiUnit(product.unit)}）`, type: 'number', min: 0, step: '0.0001' }, { key: 'leadDays', label: '交期（天）', type: 'number', min: 0, max: 365, step: 1 }, ...(isTrim?[
           {key:'quoteDate',label:'报价日期',type:'date' as const,required:true},{key:'priceUnit',label:'计价单位',required:true},
           {key:'moqUnit',label:'起订量单位',requiredIf:(v:Record<string,unknown>)=>!!String(v.moq||'')},
           {key:'conditions',label:'适用条件',type:'textarea' as const},{key:'quoteFiles',label:'报价依据附件',type:'files' as const}
         ]:[]),{ key: 'note', label: '说明', type: 'textarea' }],
       submit: async v => {
         if (!canQuoteRef.current) throw new Error('没有维护供应来源报价的权限');
+        const chosenSupplierId = String(v.supplierId ?? '').trim();
+        if (!src || chosenSupplierId !== src.supplierId) {
+          const blocker = supplierSourceBlocker(liveStateRef.current ?? w.state, chosenSupplierId, !liveCanReadSupRef.current);
+          if (blocker) throw new Error(blocker);
+        }
+        const rawPrice = String(v.price ?? '').trim();
+        if (!/^\d{1,12}(\.\d{1,4})?$/.test(rawPrice) || !(Number(rawPrice) > 0)) {
+          throw new Error('供应报价须为大于 0 的有效数字（最多四位小数）');
+        }
+        const rawMoq = String(v.moq ?? '').trim();
+        if (rawMoq !== '' && (!/^\d{1,12}(\.\d{1,4})?$/.test(rawMoq) || !Number.isFinite(Number(rawMoq)))) {
+          throw new Error('起订量须为非负有效数字（最多四位小数）');
+        }
+        const rawLead = String(v.leadDays ?? '').trim();
+        let leadDays = 0;
+        if (rawLead !== '') {
+          if (!/^\d+$/.test(rawLead) || Number(rawLead) < 0 || Number(rawLead) > 365) {
+            throw new Error('交期须为 0 至 365 之间的整数');
+          }
+          leadDays = Number(rawLead);
+        }
         const liveG = validRevision(w.getLiveRevision?.());
         const liveBest = liveG !== undefined && liveRevisionRef.current !== undefined ? Math.max(liveG, liveRevisionRef.current) : (liveG ?? liveRevisionRef.current);
         const liveRev = revLock.resolveRevision(liveBest);
@@ -432,7 +489,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
           selfUploaded = 0;
         }
         try {
-          return await runWithLock({ type: 'market.product.source.save', payload: { ...(isTrim?{quoteTerms:{date:String(v.quoteDate||''),unit:String(v.priceUnit||''),moqUnit:String(v.moqUnit||''),conditions:String(v.conditions||''),fileIds:moduleFileIds(v.quoteFiles)}}:{}), productId: product.id, supplierId: String(v.supplierId ?? ''), supplierCode: String(v.supplierCode ?? ''), price: String(v.price ?? ''), currency: String(v.currency ?? ''), moq: String(v.moq ?? ''), leadDays: Number(v.leadDays) || 0, note: String(v.note ?? '') } }, snap);
+          return await runWithLock({ type: 'market.product.source.save', payload: { ...(isTrim?{quoteTerms:{date:String(v.quoteDate||''),unit:String(v.priceUnit||''),moqUnit:String(v.moqUnit||''),conditions:String(v.conditions||''),fileIds:moduleFileIds(v.quoteFiles)}}:{}), productId: product.id, supplierId: chosenSupplierId, supplierCode: String(v.supplierCode ?? ''), price: rawPrice, currency: String(v.currency ?? ''), moq: rawMoq, leadDays, note: String(v.note ?? '') } }, snap);
         } catch (err) {
           if (isRevisionConflictError(err)) selfUploaded = 0;
           throw err;

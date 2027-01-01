@@ -396,7 +396,7 @@ describe('agentRead Track M extensions', () => {
       { id: 'cs-w32-1', statementNo: 'SOA-2026-0001', customerId: 'cus-1', asOf: '2026-12-01' },
       { id: 'cs-w32-orphan', statementNo: 'SOA-2026-0002', asOf: '2026-12-01' },
     ];
-    const actor = actorWith(['products:read', 'invoices:read']);
+    const actor = actorWith(['products:read', 'invoices:read', 'relations:read']);
 
     const srQuery = agentQuery(state, actor, { type: 'sample_request' });
     expect(srQuery.results).toHaveLength(1);
@@ -739,7 +739,7 @@ describe('agentRead Track M extensions', () => {
       { id: 'ord-other', code: 'DUP-CODE', customer: 'B', status: 'draft', createdAt: '2026-12-19T00:00:00Z' } as any,
       { id: 'DUP-CODE', code: 'UNIQUE-CODE', customer: 'ExactIdWins', status: 'draft', createdAt: '2026-12-19T00:00:00Z' } as any,
     ];
-    const reader = actorWith(['orders:read']);
+    const reader = actorWith(['orders:read', 'relations:read']);
     // Exact id takes priority even when other rows share code === 'DUP-CODE'.
     expect((agentGet(state, reader, 'order', 'DUP-CODE').data as any).customer).toBe('ExactIdWins');
     // Remove exact-id record so only ambiguous alias matches remain.
@@ -879,7 +879,7 @@ describe('agentRead Track M extensions', () => {
       return obj;
     });
     state.orders = rows;
-    const termRes = agentQuery(state, orderReader, { type: 'order', q: 'needle', limit: 2 });
+    const termRes = agentQuery(state, actorWith(['orders:read', 'relations:read']), { type: 'order', q: 'needle', limit: 2 });
     expect(termRes.results).toHaveLength(2);
     expect(termRes.truncated).toBe(true);
     expect((termRes as any).totalApproximate).toBe(true);

@@ -7,7 +7,7 @@ import { FX_DEVIATION_THRESHOLD, FX_REVAL_KIND_LABEL, fxPrevMonth, fxRateDeviati
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
 import type { MistBankAccount, MistCommand, MistFxRecord, MistPayment, MistReceipt, MistState } from '../../../../server/src/shared/mistWorkspace';
-import { mistFinanceCommandPermission, mistFxLockUsage, mistFxRate, mistReceiptSettledMinor } from '../../../../server/src/shared/mistWorkspacePure';
+import { mistFinanceCommandPermission, mistFxLockUsage, mistFxRate, mistMoneyMinor, mistReceiptSettledMinor } from '../../../../server/src/shared/mistWorkspacePure';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { latestClosedMonth } from '../../../../server/src/shared/mistPeriodClose';
 import { useMistWorkspace } from '../runtime/workspace';
@@ -311,7 +311,7 @@ export function BankAccountDialog({ draft, used, openingLocked = false, onClose 
     const opening = Number(form.openingBalance);
     if (!form.name.trim() || !form.bankName.trim() || !form.accountNo.trim()) return setLocal('请填写账户名称、开户行和银行账号。');
     if (!/^[A-Za-z]{3}$/.test(form.currency.trim())) return setLocal('币种请填三位代码，如 USD、CNY。');
-    if (!form.openingBalance.trim() || !Number.isFinite(opening) || !/^-?\d+(\.\d{1,2})?$/.test(form.openingBalance.trim())) return setLocal('期初余额请填最多两位小数的金额（透支可填负数）。');
+    if (!form.openingBalance.trim() || !Number.isFinite(opening) || !/^-?\d{1,12}(\.\d{1,2})?$/.test(form.openingBalance.trim())) return setLocal('期初余额请填最多两位小数的金额（透支可填负数）。');
     setLocal('');
     unsaved.release();
     void execute(
@@ -390,8 +390,15 @@ export const newFxDraft = (kind: 'lock' | 'settlement', state: MistState | null,
   const from = accounts.find(a => a.currency === (lock?.currency || 'USD')) || accounts.find(a => a.currency !== 'CNY') || accounts[0], to = accounts.find(a => a.currency === (lock?.localCurrency || 'CNY') && a.id !== from?.id && (!from || a.currency !== from.currency));
   return { kind, date: platformBusinessDate(businessNow()), bankName: lock?.bankName || from?.bankName || '', currency: lock?.currency || from?.currency || 'USD', amount: '', rate: '', localCurrency: lock?.localCurrency || 'CNY', settleBy: '', ref: '', note: '', fromAccountId: from?.id || '', toAccountId: to?.id || '', localAmount: '', lockId };
 };
-const amountOk = (v: string) => /^\d{1,12}(\.\d{1,2})?$/.test(v.trim()) && Number(v) > 0;
-const linksTotalMinor = (value: Links) => Object.values(value).reduce((sum, raw) => amountOk(raw) ? sum + Math.round(Number(raw) * 100) : sum, 0);
+const parseMoneyMinor = (v: string): number | null => {
+  const s = v.trim();
+  if (!/^\d{1,12}(\.\d{1,2})?$/.test(s)) return null;
+  const [whole, frac = ''] = s.split('.');
+  const minor = Number(whole) * 100 + Number(frac.padEnd(2, '0'));
+  return Number.isSafeInteger(minor) ? minor : null;
+};
+const amountOk = (v: string) => { const m = parseMoneyMinor(v); return m !== null && m > 0; };
+const linksTotalMinor = (value: Links) => Object.values(value).reduce((sum, raw) => { const m = parseMoneyMinor(raw); return m !== null && m > 0 ? sum + m : sum; }, 0);
 const normalizedLinks = (value: Links) => Object.entries(value)
   .filter(([, v]) => v.trim() !== '')
   .sort(([a], [b]) => a.localeCompare(b));
@@ -547,12 +554,15 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
       const visibleLinks: Links = {};
       for (const [id, val] of Object.entries(links)) if (eligibleIds.has(id)) visibleLinks[id] = val;
       const { rows, error } = sellingCny ? { rows: [], error: undefined } : linkRows(visibleLinks); if (error) return setLocal(error);
-      if (linkTotalMinor(rows) > Math.round(Number(form.amount) * 100)) return setLocal('对应到账的分配合计不能超过卖出原币金额。');
+      const sellMinor = parseMoneyMinor(form.amount);
+      if (sellMinor === null || linkTotalMinor(rows) > sellMinor) return setLocal('对应到账的分配合计不能超过卖出原币金额。');
+      const perReceiptErr = receiptLimitError(state, rows);
+      if (perReceiptErr) return setLocal(perReceiptErr);
       const validLockId = lockMatches(form.lockId, from, to, form.date) ? form.lockId : '';
       setLocal('');
       unsaved.release();
       void execute(
-        { type: 'finance.fx.settle', payload: { date: form.date, fromAccountId: from.id, toAccountId: to.id, amount: Number(form.amount), localAmount: Number(form.localAmount), ref: form.ref, note: form.note, ...(validLockId ? { lockId: validLockId } : {}), ...(rows.length ? { receipts: rows } : {}) } },
+        { type: 'finance.fx.settle', payload: { date: form.date, fromAccountId: from.id, toAccountId: to.id, amount: Number(form.amount), localAmount: Number(form.localAmount), ref: form.ref, note: form.note, ...(validLockId ? { lockId: validLockId } : {}), ...(rows.length ? { receipts: rows.map(({ receiptId, amount }) => ({ receiptId, amount })) } : {}) } },
         () => { toast('结汇已登记，两个账户余额已更新'); onClose(); },
         () => { unsaved.restore(); },
       );
@@ -637,12 +647,34 @@ function ReceiptLinksField({ state, accountId, date, value, disabled, onChange }
   </div>;
 }
 /** 已填写的分配行；金额格式不对返回错误文字。 */
-function linkRows(value: Links): { rows: Array<{ receiptId: string; amount: number }>; error?: string } {
-  const rows: Array<{ receiptId: string; amount: number }> = [];
-  for (const [receiptId, v] of Object.entries(value)) { if (!v.trim()) continue; if (!amountOk(v)) return { rows, error: '分配金额请填正数，最多两位小数。' }; rows.push({ receiptId, amount: Number(v) }); }
+function linkRows(value: Links): { rows: Array<{ receiptId: string; amount: number; minor: number }>; error?: string } {
+  const rows: Array<{ receiptId: string; amount: number; minor: number }> = [];
+  for (const [receiptId, v] of Object.entries(value)) {
+    if (!v.trim()) continue;
+    const minor = parseMoneyMinor(v);
+    if (minor === null || minor <= 0) return { rows, error: '分配金额请填正数，最多两位小数。' };
+    rows.push({ receiptId, amount: minor / 100, minor });
+  }
   return { rows };
 }
-const linkTotalMinor = (rows: Array<{ amount: number }>) => rows.reduce((n, r) => n + Math.round(r.amount * 100), 0);
+const linkTotalMinor = (rows: Array<{ minor: number }>) => rows.reduce((n, r) => n + r.minor, 0);
+function receiptLimitError(state: MistState, rows: Array<{ receiptId: string; minor: number }>): string | undefined {
+  for (const row of rows) {
+    const receipt = (state.receipts || []).find(r => r.id === row.receiptId);
+    if (!receipt) return '所选到账流水已不可用，请刷新核对。';
+    let receiptAmountMinor: number;
+    try {
+      receiptAmountMinor = mistMoneyMinor(receipt.amount);
+    } catch {
+      return `到账 ${receipt.code} 金额异常，请刷新核对。`;
+    }
+    const receiptLeftMinor = receiptAmountMinor - mistReceiptSettledMinor(state, receipt.id);
+    if (row.minor > receiptLeftMinor) {
+      return `到账 ${receipt.code} 分配金额不能超过未结汇余额 ${bankMoney(Math.max(0, receiptLeftMinor) / 100, receipt.currency)}。`;
+    }
+  }
+  return undefined;
+}
 
 /** 为已登记的结汇补登对应到账（只追加，合计不超过卖出金额）。 */
 export function FxAllocateDialog({ state, record, onClose }: { state: MistState; record: MistFxRecord; onClose: () => void }) {
@@ -665,9 +697,11 @@ export function FxAllocateDialog({ state, record, onClose }: { state: MistState;
     const { rows, error } = linkRows(links); if (error) return setLocal(error);
     if (!rows.length) return setLocal('请至少填写一笔到账的分配金额。');
     if (linkTotalMinor(rows) > left) return setLocal(ui`分配合计不能超过未对应金额 ${bankMoney(left / 100, record.currency)}。`);
+    const perReceiptErr = receiptLimitError(state, rows);
+    if (perReceiptErr) return setLocal(perReceiptErr);
     setLocal('');
     unsaved.release();
-    void execute({ type: 'finance.fx.allocate', payload: { id: record.id, receipts: rows } }, () => { toast(ui`${record.code} 已补登对应到账`); onClose(); }, () => unsaved.restore());
+    void execute({ type: 'finance.fx.allocate', payload: { id: record.id, receipts: rows.map(({ receiptId, amount }) => ({ receiptId, amount })) } }, () => { toast(ui`${record.code} 已补登对应到账`); onClose(); }, () => unsaved.restore());
   };
   return <><Dialog open onClose={requestClose} width={680} title={uiText("补登对应到账")} description={ui`${record.code} · ${record.date} · 卖出 ${bankMoney(record.amount, record.currency)} @${record.rate}；未对应到账 ${bankMoney(left / 100, record.currency)}。`} preserveDescription
     footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite} onClick={submit}>{uiText("保存")}</Button></>}>
@@ -734,7 +768,13 @@ export function FxPeriodRatesCard() {
     fields: [{ key: 'month', label: '月份', type: 'month', required: true }, { key: 'currency', label: '币种', type: 'select', required: true, options: (currencies.length ? currencies : ['USD', 'EUR']).map(c => ({ value: c, label: c })) },
       { key: 'rate', label: '汇率（1 单位外币兑人民币）', type: 'text', required: true, hint: '最多 6 位小数，如 7.1234' }, { key: 'source', label: '依据', type: 'choice', options: FX_RATE_SOURCES, required: true }],
     initialValues: { month: lastMonth, currency: currencies[0] || 'USD', rate: '', source: '' },
-    submit: v => revLock.runLocked(run, { type: 'fxrate.period.save', payload: { month: String(v.month || ''), currency: String(v.currency || ''), rate: String(v.rate || '').trim(), source: String(v.source || '') } }, openedRevision, getLiveRevision) });
+    submit: v => {
+      const rate = String(v.rate || '').trim();
+      if (!/^\d{1,6}(\.\d{1,6})?$/.test(rate) || !(Number(rate) > 0)) {
+        throw new Error('月末汇率须为大于 0 的有效数字，最多 6 位小数');
+      }
+      return revLock.runLocked(run, { type: 'fxrate.period.save', payload: { month: String(v.month || ''), currency: String(v.currency || ''), rate, source: String(v.source || '') } }, openedRevision, getLiveRevision);
+    } });
   const voidSpec = (r: FxPeriodRate, openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `作废 ${r.month} ${r.currency} 月末汇率`, submitLabel: '作废此条', description: '作废后保留记录，可重新登记正确汇率。', fields: [{ key: 'reason', label: '作废原因', type: 'textarea', required: true }], initialValues: { reason: '' },
     submit: v => revLock.runLocked(run, { type: 'fxrate.period.void', payload: { id: r.id, reason: String(v.reason || '') } }, openedRevision, getLiveRevision) });
   // 市场参考不参与记账；这里只把两侧摆在一起，偏离超过阈值时提示，由财务决定是否作废重登。

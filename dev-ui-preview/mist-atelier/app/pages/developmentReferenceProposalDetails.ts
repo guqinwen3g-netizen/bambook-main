@@ -6,6 +6,7 @@ import {fulfillmentPositions,sampleLoanRemaining,type FulfillmentSample} from '.
 import {normalizeDevelopmentDelivery,normalizeDevelopmentPostage,type IncomingPostage} from '../../../../server/src/shared/mistDevelopmentIncoming';
 import {sampleUnitAllowsDecimal} from '../../../../server/src/shared/mistDevelopmentDomain';
 import {productionSupplierUnavailableReason} from '../../../../server/src/shared/mistSupplierStatus';
+import {relationHoldReason,supplierRelationArchivedReason} from '../../../../server/src/shared/mistRelationHold';
 import {platformBusinessDate} from '../../../../server/src/shared/mistPlatform';
 import {safeBusinessDate} from '../runtime/businessClock';
 import {isCalendarDay} from '../../../../server/src/shared/mistBusinessClock';
@@ -46,6 +47,8 @@ export function developmentReferenceProposalDetails(command:AgentProposalCommand
    if(dev.closure||!keys(p,['devId','taskVersionId','items','sentAt','expectedReturn','delivery','postage','note'])||!isCalendarDay(p.sentAt)||p.sentAt>today||p.expectedReturn&&(!isCalendarDay(p.expectedReturn)||p.expectedReturn<p.sentAt))return unavailable('请核对准确工厂任务与实际寄送日');
    const v=state.versions.find(v=>v.id===p.taskVersionId&&v.devId===dev.id&&dev.versionIds.includes(v.id));if(!v?.task||v.minor||v.taskEnd||v.archivedAt||v.qcDecision&&v.qcDecision.kind!=='rework')return unavailable('工厂任务已结束或不可读取');
    const supplier=state.market.suppliers.find(s=>s.id===v.factoryId);if(!supplier||productionSupplierUnavailableReason(supplier,today))return unavailable('工厂资料不可读取或当前不可用');
+   const supplierArchived=supplierRelationArchivedReason(state,supplier.id,!canReadSuppliers);if(supplierArchived)return unavailable(supplierArchived);
+   const supplierHeld=relationHoldReason(state,{supplierId:supplier.id},!canReadSuppliers);if(supplierHeld)return unavailable(supplierHeld);
    const created=(v.roundId?state.rounds?.find(r=>r.id===v.roundId&&r.devId===dev.id)?.createdAt:undefined)||dev.createdAt;if(created&&Number.isFinite(Date.parse(created))&&p.sentAt<platformBusinessDate(created))return unavailable('寄送日不得早于工厂任务建立日');
    if(!Array.isArray(p.items)||!p.items.length||p.items.length>100||new Set(p.items.map(i=>JSON.stringify([i?.referenceId,i?.sourceLocation]))).size!==p.items.length)return unavailable();
    add('工厂任务',v.label+' · '+(canReadSuppliers?supplier.name:'已隐藏'));add('实际寄送日',p.sentAt);if(typeof p.expectedReturn==='string'&&p.expectedReturn)add('预计归还日',p.expectedReturn);const totals=new Map<string,number>();

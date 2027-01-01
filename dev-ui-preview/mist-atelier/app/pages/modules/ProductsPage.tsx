@@ -9,6 +9,8 @@ import { Plus } from 'lucide-react';
 import { Banner, Button, Dropdown, IdentityHeader, KeyValue, Mono, ObjectCell, ObjectStage, Tabs } from '../../../../../components/mist';
 import { PRODUCT_SPEC_FIELDS, type MarketCommand, type MarketProduct, type MarketSupplier } from '../../../../../server/src/shared/mistMarket';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../../server/src/shared/mistRelationHold';
+import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { PRODUCT_CATEGORY_LABEL, ProductProfile, ProductThumb, useProductImage, productPriceText, productSpecSummary } from './ProductParts';
 import { ModuleWorkbench, type ModuleEditorSpec, type ModuleField } from './ModuleWorkbench';
 import { COMMON_COLORS, CURRENCIES, FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, FINISHES, GARMENT_CATEGORIES, TRIM_SIZES, TRIM_TYPES, UNITS, WEAVES, YARN_COUNTS, localizedUnitOptions, seasonOptions } from '../../runtime/tradeOptions';
@@ -51,10 +53,22 @@ function ProductImage({ row }: { row: MarketProduct }) {
 }
 
 function productInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, costMasked: _costMasked, supplierMasked: _supplierMasked, ...input } = row; return input; }
-function productSupplierOptions(suppliers: MarketSupplier[], currentId?: string) {
+function productSupplierOptions(state: MistState | null | undefined, suppliers: MarketSupplier[], currentId?: string, hideName = false) {
   const day = supplierBusinessDay(businessNow());
-  return suppliers.filter(s => s.id === currentId || !productionSupplierUnavailableReason(s, day)).map(s => {
-    const reason = productionSupplierUnavailableReason(s, day);
+  const blockerOf = (s: MarketSupplier) => {
+    const unavail = productionSupplierUnavailableReason(s, day);
+    if (unavail) return hideName ? '当前不可用' : unavail;
+    return (state ? supplierRelationArchivedReason(state, s.id, hideName) : '')
+      || (state ? relationHoldReason(state, { supplierId: s.id }, hideName) : '');
+  };
+  if (hideName) {
+    const current = currentId ? suppliers.find(s => s.id === currentId) : undefined;
+    if (!current) return [];
+    const reason = blockerOf(current);
+    return [{ value: current.id, label: reason ? ui`${uiText('已隐藏')} · 原供应商（${uiText(reason)}）` : uiText('已隐藏'), preserveLabel: true }];
+  }
+  return suppliers.filter(s => s.id === currentId || !blockerOf(s)).map(s => {
+    const reason = blockerOf(s);
     return {
       value: s.id,
       label: reason ? ui`${s.name} · 原供应商（${uiText(reason)}）` : s.name,
@@ -71,6 +85,8 @@ export function ProductPage() {
   const triggerRouteKeyRef = React.useRef<string | null>(null);
   const prevEditorOpenRef = React.useRef(false);
   const w = useMarket(), [filter, setFilter] = React.useState<'all' | MarketProduct['category']>('all'), [supplierFilter, setSupplierFilter] = React.useState('all'), [seasonFilter, setSeasonFilter] = React.useState('all'), [statusFilter, setStatusFilter] = React.useState<'active' | 'archived' | 'all'>('active'), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
+  const liveWRef = React.useRef(w);
+  React.useLayoutEffect(() => { liveWRef.current = w; }, [w]);
   const routeKey = JSON.stringify(w.route);
   const isFullPageEditor = Boolean(editor && editor.fields.length > 3);
   const openEditor = (spec: ModuleEditorSpec) => {
@@ -272,7 +288,14 @@ export function ProductPage() {
         ...categories.flatMap(category => PRODUCT_SPEC_FIELDS[category].map(f => productSpecField(category, f))),
         marketField('season', '季节编码', { type: 'choice', options: seasonOptions(Number(businessDate(businessNow()).slice(0, 4)), w.market.seasons) }),
         ...(hideSupplier ? [] : [
-          marketField('supplierId', '供应商', { type: 'select', options: [{ value: '', label: '未指定' }, ...productSupplierOptions(w.market.suppliers, row?.supplierId)] }),
+          marketField('supplierId', '供应商', {
+            type: 'select',
+            options: [{ value: '', label: '未指定' }, ...productSupplierOptions(w.state, w.market.suppliers, row?.supplierId, !canReadSuppliers)],
+            optionsOf: () => {
+              const liveHide = !liveWRef.current.session.hasPermission('suppliers:read');
+              return [{ value: '', label: '未指定' }, ...productSupplierOptions(liveWRef.current.state, liveWRef.current.market.suppliers, row?.supplierId, liveHide)];
+            },
+          }),
           marketField('supplierCode', '供应商产品编码'),
         ]),
         marketField('composition', '材质与成分', { type: 'composition' }), marketField('specification', '规格', { type: 'textarea' }),
@@ -287,15 +310,40 @@ export function ProductPage() {
       },
       submit: async values => {
         if (!canRef.current) throw new Error('没有编辑数字档案的权限');
+        const liveState = liveWRef.current.state;
+        const liveSession = liveWRef.current.session;
+        const liveCanReadSup = liveSession.hasPermission('suppliers:read');
+        const liveCanReadCost = liveSession.hasPermission('procurement:write') || liveSession.hasPermission('reports:admin') || liveSession.hasPermission('pricing:read') || liveSession.hasPermission('sensitive:cost');
+        const effectiveHideSup = hideSupplier || !liveCanReadSup;
+        const effectiveHideCost = hideCost || !liveCanReadCost;
+        const nextSupplierId = effectiveHideSup ? '' : marketText(values, 'supplierId').trim();
+        if (!effectiveHideSup && nextSupplierId && nextSupplierId !== (row?.supplierId || '') && liveState) {
+          const sup = liveState.market.suppliers.find(s => s.id === nextSupplierId);
+          if (!sup) throw new Error('所选供应商不可用');
+          const unavail = productionSupplierUnavailableReason(sup, supplierBusinessDay(businessNow()));
+          if (unavail) throw new Error(liveCanReadSup ? unavail : '所选供应商当前不可用');
+          const arch = supplierRelationArchivedReason(liveState, nextSupplierId, !liveCanReadSup);
+          if (arch) throw new Error(arch);
+          const held = relationHoldReason(liveState, { supplierId: nextSupplierId }, !liveCanReadSup);
+          if (held) throw new Error(held);
+        }
+        const rawCost = effectiveHideCost ? '' : marketText(values, 'cost').trim();
+        if (!effectiveHideCost && (!/^\d{1,12}(\.\d{1,4})?$/.test(rawCost) || !Number.isFinite(Number(rawCost)))) {
+          throw new Error('成本单价须为非负有效数字（最多四位小数）');
+        }
+        const rawRefPrice = marketText(values, 'refPrice').trim();
+        if (rawRefPrice !== '' && (!/^\d{1,12}(\.\d{1,4})?$/.test(rawRefPrice) || !Number.isFinite(Number(rawRefPrice)))) {
+          throw new Error('参考价须为非负有效数字（最多四位小数）');
+        }
         const category = marketText(values, 'category') as MarketProduct['category'];
         const specs = Object.fromEntries(PRODUCT_SPEC_FIELDS[category].map(f => [f.key, marketText(values, 'spec_' + f.key)]));
         return runLocked({
           type: 'market.product.save', payload: {
             id: row?.id, input: {
               ...(row ? productInput(row) : { sourceDevId: '', sourceVersionId: '', fileIds: [] }),
-              sku: marketText(values, 'sku'), name: marketText(values, 'name'), category, season: marketText(values, 'season'), supplierId: hideSupplier ? '' : marketText(values, 'supplierId'),
-              supplierCode: hideSupplier ? '' : marketText(values, 'supplierCode'), composition: marketText(values, 'composition'), specification: marketText(values, 'specification'),
-              color: marketText(values, 'color'), unit: lockCostCurrencyUnit && row ? row.unit : marketText(values, 'unit'), cost: hideCost ? '' : marketText(values, 'cost'), currency: lockCostCurrencyUnit && row ? row.currency : marketText(values, 'currency'), note: marketText(values, 'note'), specs, refPrice: marketText(values, 'refPrice'),
+              sku: marketText(values, 'sku'), name: marketText(values, 'name'), category, season: marketText(values, 'season'), supplierId: effectiveHideSup ? '' : nextSupplierId,
+              supplierCode: effectiveHideSup ? '' : marketText(values, 'supplierCode'), composition: marketText(values, 'composition'), specification: marketText(values, 'specification'),
+              color: marketText(values, 'color'), unit: lockCostCurrencyUnit && row ? row.unit : marketText(values, 'unit'), cost: effectiveHideCost ? '' : rawCost, currency: lockCostCurrencyUnit && row ? row.currency : marketText(values, 'currency'), note: marketText(values, 'note'), specs, refPrice: rawRefPrice,
             },
           },
         });

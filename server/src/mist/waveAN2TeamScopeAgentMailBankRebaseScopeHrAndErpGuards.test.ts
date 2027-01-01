@@ -201,7 +201,7 @@ describe('Wave AN2 — teamScope isolation, agent mail/bank ceilings, bankCharge
     expect(procurementDocumentFileIds(state).has('f-qc-cb')).toBe(true);
     expect(sensitiveOriginalFileIds(state).has('f-qc-cb')).toBe(true);
     const qcViewer: any = { ...testActor('u-b'), roles: [], companyId: COMPANY_ID, permissions: ['qc:read', 'orders:read'] };
-    const procWriter: any = { ...testActor('u-b'), roles: [], companyId: COMPANY_ID, permissions: ['qc:read', 'procurement:write'] };
+    const procWriter: any = { ...testActor('u-b'), roles: [], companyId: COMPANY_ID, permissions: ['qc:read', 'procurement:write', 'suppliers:read'] };
     expect(restrictedSensitiveFiles(state, qcViewer).has('f-qc-cb')).toBe(true);
     expect(restrictedSensitiveFiles(state, procWriter).has('f-qc-cb')).toBe(false);
   });

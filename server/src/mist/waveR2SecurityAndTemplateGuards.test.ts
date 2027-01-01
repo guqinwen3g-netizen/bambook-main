@@ -46,8 +46,8 @@ describe('Wave R2 企业入口 CSRF、HR 降职清理、认证/路由入参校�
     const userQuery = userFindMany.mock.calls[0][0];
     expect(userQuery.select).toBeDefined();
     expect(userQuery.select.avatarUrl).toBeUndefined();
-    expect(userQuery.take).toBeLessThanOrEqual(2000);
-    expect(tmFindMany.mock.calls[0][0].take).toBeLessThanOrEqual(5000);
+    expect(userQuery.take).toBeLessThanOrEqual(2001);
+    expect(tmFindMany.mock.calls[0][0].take).toBeLessThanOrEqual(5001);
   });
 
   it('R2 P2-4: /auth/switch-company 拦截非 UUID companyId 返回 400，/auth/change-password 与 /change-email 拦截非字符串密码返回 400', async () => {

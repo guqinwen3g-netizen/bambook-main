@@ -1862,7 +1862,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
       };
     }
   }
-  if((type==='payment_plan'||type==='payable_deduction'||type==='prepayment_move')&&actor&&!hasScope(actor,'suppliers:read')){
+  if((type==='payment_plan'||type==='payable_deduction'||type==='prepayment_move'||type==='payable_reversal')&&actor&&!hasScope(actor,'suppliers:read')){
     const paySupNames=[...new Set([...(hiddenSupplierNames??[]),typeof row.supplier==='string'?row.supplier.trim():''].filter(Boolean))].sort((a,b)=>b.length-a.length);
     const redactPay=(s:string)=>paySupNames.length?redactSupplierTokens(s,paySupNames):s;
     return{
@@ -2412,9 +2412,13 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
   if(type==='stock'&&actor){
     const maskPrice=!canReadProcurementPrice(actor)&&row.otherReceipt?.unitCost!==undefined;
     const maskSupplier=!hasScope(actor,'suppliers:read');
-    if(maskPrice||maskSupplier){
+    const maskCustomer=!hasScope(actor,'relations:read')&&(row.ownership==='Transferred'||Boolean(row.ownerCustomerId));
+    if(maskPrice||maskSupplier||maskCustomer){
       const redactSup=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
       let next:any={...row};
+      if(maskCustomer){
+        next={...next,owner:'客户货权',...('ownerCustomerId' in next?{ownerCustomerId:''}:{})};
+      }
       if(maskPrice){
         const {unitCost:_uc,currency:_cc,...restOther}=next.otherReceipt;
         next={...next,otherReceipt:restOther};
@@ -2552,9 +2556,39 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
       ...row,
       ...(hideFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
       ...(hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+      ...(hideCustomer&&'customerId' in row?{customerId:''}:{}),
     };
   }
-  if(type==='order'&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
+  if(type==='order'){
+    const hideCustomer=Boolean(actor&&!hasScope(actor,'relations:read'));
+    let next:any=Array.isArray(row.documents)
+      ? {
+          ...row,
+          documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>(
+            hideCustomer&&typeof document?.fileName==='string'
+              ? {...document,fileName:`${document.number||row.code||'DOC'}.pdf`}
+              : document
+          )),
+        }
+      : row;
+    if(hideCustomer){
+      next={
+        ...next,
+        ...(typeof next.customer==='string'&&next.customer?{customer:'已隐藏'}:{}),
+        ...('customerId' in next?{customerId:''}:{}),
+      };
+    }
+    return next;
+  }
+  if((type==='invoice'||type==='shipment'||type==='shipping_plan')&&actor&&!hasScope(actor,'relations:read')){
+    return{
+      ...row,
+      ...(typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+      ...('customerId' in row?{customerId:''}:{}),
+      ...(typeof row.consignee==='string'&&row.consignee?{consignee:'已隐藏'}:{}),
+      ...(typeof row.receiver==='string'&&row.receiver?{receiver:'已隐藏'}:{}),
+    };
+  }
   if(type==='customer_statement'){
     const{snapshot:_snapshot,...rest}=row;
     const isAgent=Boolean(actor&&(actor as{actorKind?:unknown}).actorKind==='agent');
@@ -2563,6 +2597,8 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     return{
       ...rest,
       ...(hideFile&&'fileId' in rest?{fileId:''}:{}),
+      ...(hideCustomer&&typeof rest.customer==='string'&&rest.customer?{customer:'已隐藏'}:{}),
+      ...(hideCustomer&&'customerId' in rest?{customerId:''}:{}),
       ...(hideCustomer&&typeof rest.fileName==='string'?{fileName:typeof rest.statementNo==='string'&&rest.statementNo?`${rest.statementNo}.pdf`:'已隐藏'}:{}),
     };
   }
@@ -2573,6 +2609,8 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     const codeStr=typeof row.code==='string'&&row.code?row.code:'';
     return{
       ...row,
+      ...(hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+      ...(hideCustomer&&'customerId' in row?{customerId:''}:{}),
       ...(hideCustomer&&Array.isArray(row.sourceVersions)
         ? {sourceVersions:row.sourceVersions.map((sv:any)=>sv&&typeof sv==='object'&&typeof sv.customerName==='string'?{...sv,customerName:'已隐藏'}:sv)}
         : {}),

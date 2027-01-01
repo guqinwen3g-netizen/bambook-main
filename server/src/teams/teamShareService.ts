@@ -24,6 +24,15 @@ import { currentCompanyId } from '../auth/requestCompanyContext';
 import { resolveAuditActorId } from '../audit/routeAudit';
 import { logger } from '../lib/logger';
 import { parseOptionalExpectedUpdatedAt } from '../shared/expectedUpdatedAt';
+import { businessError } from '../shared/errorCodes';
+
+const TEAM_QUERY_CHUNK_SIZE = 200;
+const TEAM_MEMBERSHIP_CAP = 2000;
+const TEAM_GRANT_CAP = 5000;
+const RELATION_GRANT_CAP = 500;
+function authorizationUnavailableError(message = '小组共享授权查询超过系统上限，请稍后重试。') {
+  return Object.assign(businessError('AUTHORIZATION_UNAVAILABLE', message), { status: 503 });
+}
 
 // ────────────────────────────────────────────────────────────────────
 // 类型与常量
@@ -171,23 +180,39 @@ export function createTeamShareService(prisma: PrismaClient) {
     const memberships = await prisma.teamMember.findMany({
       where: { userId, leftAt: null, team: teamScope },
       select: { teamId: true },
-      take: 2000,
+      orderBy: { id: 'asc' },
+      take: TEAM_MEMBERSHIP_CAP + 1,
     });
+    if (memberships.length > TEAM_MEMBERSHIP_CAP) {
+      throw authorizationUnavailableError('用户所属小组数量超过上限，请稍后重试。');
+    }
     const teamIds = memberships.map(m => m.teamId);
     if (teamIds.length === 0) return { teamIds: [], grantedRelationIds: [] };
 
-    // 生效中的 relation 授权（未撤销 + 组未解散）
-    const grants = await prisma.teamDataGrant.findMany({
-      where: {
-        teamId: { in: teamIds },
-        entityType: 'relation',
-        revokedAt: null,
-        team: teamScope,
-      },
-      select: { entityId: true },
-      take: 5000,
-    });
-    return { teamIds, grantedRelationIds: Array.from(new Set(grants.map(g => g.entityId))) };
+    // 生效中的 relation 授权（未撤销 + 组未解散），按 200 分批查询并在超限时 fail-closed 503
+    const grantedSet = new Set<string>();
+    let totalFetched = 0;
+    for (let offset = 0; offset < teamIds.length; offset += TEAM_QUERY_CHUNK_SIZE) {
+      const teamChunk = teamIds.slice(offset, offset + TEAM_QUERY_CHUNK_SIZE);
+      const remaining = TEAM_GRANT_CAP - totalFetched;
+      const grants = await prisma.teamDataGrant.findMany({
+        where: {
+          teamId: { in: teamChunk },
+          entityType: 'relation',
+          revokedAt: null,
+          team: teamScope,
+        },
+        select: { entityId: true },
+        orderBy: { id: 'asc' },
+        take: remaining + 1,
+      });
+      totalFetched += grants.length;
+      if (totalFetched > TEAM_GRANT_CAP) {
+        throw authorizationUnavailableError('小组数据共享授权数量超过上限，请稍后重试。');
+      }
+      for (const g of grants) grantedSet.add(g.entityId);
+    }
+    return { teamIds, grantedRelationIds: Array.from(grantedSet) };
   }
 
   async function getUserTeams(userId: string, options: { fresh?: boolean; companyId?: string | null } = {}): Promise<{ teamIds: string[]; grantedRelationIds: string[] }> {
@@ -900,31 +925,51 @@ export function createTeamShareService(prisma: PrismaClient) {
     const teamScope = cleanEffCompanyId
       ? { deletedAt: null, status: 'active', department: { companyId: cleanEffCompanyId } }
       : { deletedAt: null, status: 'active' };
-    const CHUNK_SIZE = 2000;
+    const CHUNK_SIZE = TEAM_QUERY_CHUNK_SIZE;
+    let totalGrants = 0;
     for (let offset = 0; offset < uniqueEntityIds.length; offset += CHUNK_SIZE) {
       const chunk = uniqueEntityIds.slice(offset, offset + CHUNK_SIZE);
-      const grants = await prisma.teamDataGrant.findMany({
-        where: {
-          entityType,
-          entityId: { in: chunk },
-          teamId: { in: teamIds },
-          revokedAt: null,
-          team: teamScope,
-        },
-        include: { team: { select: { id: true, name: true } } },
-        orderBy: { grantedAt: 'desc' },
-      });
-      for (const g of grants) {
-        const list = result.get(g.entityId) || [];
-        list.push({
-          grantId: g.id,
-          teamId: g.teamId,
-          teamName: (g as any).team?.name || g.teamId,
-          permission: g.permission as GrantPermission,
-          grantedBy: g.grantedBy,
-          grantedAt: g.grantedAt,
+      for (let tOffset = 0; tOffset < teamIds.length; tOffset += TEAM_QUERY_CHUNK_SIZE) {
+        const teamChunk = teamIds.slice(tOffset, tOffset + TEAM_QUERY_CHUNK_SIZE);
+        const remaining = TEAM_GRANT_CAP - totalGrants;
+        const grants = await prisma.teamDataGrant.findMany({
+          where: {
+            entityType,
+            entityId: { in: chunk },
+            teamId: { in: teamChunk },
+            revokedAt: null,
+            team: teamScope,
+          },
+          include: { team: { select: { id: true, name: true } } },
+          orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }],
+          take: remaining + 1,
         });
-        result.set(g.entityId, list);
+        totalGrants += grants.length;
+        if (totalGrants > TEAM_GRANT_CAP) {
+          throw authorizationUnavailableError('实体小组共享查询超过上限，请缩小查询范围。');
+        }
+        for (const g of grants) {
+          const list = result.get(g.entityId) || [];
+          list.push({
+            grantId: g.id,
+            teamId: g.teamId,
+            teamName: (g as any).team?.name || g.teamId,
+            permission: g.permission as GrantPermission,
+            grantedBy: g.grantedBy,
+            grantedAt: g.grantedAt,
+          });
+          result.set(g.entityId, list);
+        }
+      }
+    }
+    for (const list of result.values()) {
+      if (list.length > 1) {
+        list.sort((a, b) => {
+          const tb = b.grantedAt ? new Date(b.grantedAt).getTime() : 0;
+          const ta = a.grantedAt ? new Date(a.grantedAt).getTime() : 0;
+          if (tb !== ta) return tb - ta;
+          return a.grantId.localeCompare(b.grantId);
+        });
       }
     }
     return result;
@@ -950,19 +995,31 @@ export function createTeamShareService(prisma: PrismaClient) {
     const teamScope = cleanEffCompanyId
       ? { deletedAt: null, status: 'active', department: { companyId: cleanEffCompanyId } }
       : { deletedAt: null, status: 'active' };
-    const grants = await prisma.teamDataGrant.findMany({
-      where: {
-        entityId: relationId,
-        entityType: 'relation',
-        revokedAt: null,
-        team: teamScope,
-        teamId: { in: teams.teamIds },
-      },
-      select: { permission: true },
-      take: 100,
-    });
-    if (!grants.length) return 'none';
-    return grants.some(g => g.permission === 'read+followup') ? 'team-followup' : 'team-read';
+    let totalFetched = 0;
+    let hasRead = false;
+    for (let offset = 0; offset < teams.teamIds.length; offset += TEAM_QUERY_CHUNK_SIZE) {
+      const teamChunk = teams.teamIds.slice(offset, offset + TEAM_QUERY_CHUNK_SIZE);
+      const remaining = RELATION_GRANT_CAP - totalFetched;
+      const grants = await prisma.teamDataGrant.findMany({
+        where: {
+          entityId: relationId,
+          entityType: 'relation',
+          revokedAt: null,
+          team: teamScope,
+          teamId: { in: teamChunk },
+        },
+        select: { permission: true },
+        orderBy: { id: 'asc' },
+        take: remaining + 1,
+      });
+      totalFetched += grants.length;
+      if (totalFetched > RELATION_GRANT_CAP) {
+        throw authorizationUnavailableError('该客户档案的小组共享记录超过上限，请稍后重试。');
+      }
+      if (grants.some(g => g.permission === 'read+followup')) return 'team-followup';
+      if (grants.length > 0) hasRead = true;
+    }
+    return hasRead ? 'team-read' : 'none';
   }
 
   return {

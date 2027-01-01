@@ -35,7 +35,16 @@ import { quotationStage, quotationStageLabel, isQuotationWriteOutOfScope } from 
 import { isOrderWritableInScope } from './modules/PricingPage';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './modules/useRevisionLock';
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
+import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { visibleEntityEvents } from '../runtime/eventVisibility';
+const CUSTOMER_CREDIT_LIMIT_RE = /^\d{1,12}(?:\.\d{1,2})?$/;
+function parseCustomerCreditLimit(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!CUSTOMER_CREDIT_LIMIT_RE.test(trimmed)) return null;
+  const minor = parseMoneyMinor(trimmed);
+  if (minor === null || minor < 0) return null;
+  return minor / 100;
+}
 const CUSTOMER_CHOICES: Partial<Record<string, TradeOption[]>> = { country: COUNTRIES, industry: INDUSTRIES, grade: CUSTOMER_GRADES, terms: CUSTOMER_PAYMENT_TERMS, categories: PRODUCT_CATEGORIES };
 const CUSTOMER_TABS = ['overview', 'quotes', 'orders', 'shipments', 'dev', 'followups', 'opportunities', 'mail', 'contacts', 'files'];
 const QUOTE_TONE: Record<ReturnType<typeof quotationStage>, Tone> = { draft: 'neutral', pending: 'warn', sent: 'accent', accepted: 'ok', closed: 'neutral', converted: 'ok' };
@@ -193,11 +202,11 @@ export function CustomerPage() {
   const routeScope = useRouteScope();
   const actionScope = JSON.stringify([session.sessionKey, session.user?.id, workspace?.id, customer?.id]);
   const activeScope = React.useRef(actionScope);
-  const live = React.useRef({ state, workspace, pending, run, dismissError, go, getLiveRevision });
+  const live = React.useRef({ state, workspace, pending, run, dismissError, go, getLiveRevision, session });
   React.useLayoutEffect(() => {
     activeScope.current = actionScope;
-    live.current = { state, workspace, pending, run, dismissError, go, getLiveRevision };
-  }, [actionScope, state, workspace, pending, run, dismissError, go, getLiveRevision]);
+    live.current = { state, workspace, pending, run, dismissError, go, getLiveRevision, session };
+  }, [actionScope, state, workspace, pending, run, dismissError, go, getLiveRevision, session]);
   const lock = useRevisionLock(actionScope, validRevision(workspace?.revision), () => {
     setCreateSpec(null);
     busyRef.current = null;
@@ -324,19 +333,25 @@ export function CustomerPage() {
     if (!edit.name.trim()) { showFailure(uiText('请填写客户名称')); return; }
     const rawLimit = editCreditLimit.trim();
     if (canCredit && rawLimit === '') {
-      showFailure(uiText('信用额度须为大于或等于 0 的有效数字'));
+      showFailure(uiText('信用额度须为大于或等于 0 的有效数字（最多两位小数）'));
       return;
     }
-    const parsedLimit = rawLimit === '' ? null : Number(rawLimit);
-    if (parsedLimit !== null && (!Number.isFinite(parsedLimit) || parsedLimit < 0)) {
-      showFailure(uiText('信用额度须为大于或等于 0 的有效数字'));
+    const parsedLimit = canCredit ? parseCustomerCreditLimit(rawLimit) : null;
+    if (canCredit && parsedLimit === null) {
+      showFailure(uiText('信用额度须为大于或等于 0 的有效数字（最多两位小数）'));
       return;
     }
     const current = checkedWorkspace(); if (!current) return;
     const source = current.state.customers.find(item => item.id === edit.id);
     if (!source || editOrigin !== customerProfileSource(source)) { showFailure('客户资料已更新，请重新打开后核对。'); return; }
     const { id, owner: _owner, ...rest } = edit;
-    const creditLimit = parsedLimit === null ? source.creditLimit : parsedLimit;
+    const creditLimit = canCredit && parsedLimit !== null ? parsedLimit : source.creditLimit;
+    const liveCanReadCustomers = live.current.session.hasPermission('relations:read');
+    const liveHeld = relationHoldReason(current.state, { customerId: source.id }, !liveCanReadCustomers);
+    if (liveHeld && (creditLimit !== source.creditLimit || (edit.currency !== source.currency && (source.creditLimit > 0 || creditLimit > 0)))) {
+      showFailure(liveHeld);
+      return;
+    }
     const patch = { ...rest, name: edit.name.trim(), creditLimit };
     const wasDirty = profileDirty;
     profileUnsaved.release();
@@ -363,15 +378,20 @@ export function CustomerPage() {
       {key:'ownerId',label:'客户经理',type:'select',required:true,readonly:!canChangeOwner,options:ownerOptions.length?ownerOptions:memberSelectOptions(members)},...(canGrade?[{key:'grade',label:'等级',type:'choice' as const,options:CUSTOMER_GRADES}]:[]),
       {key:'currency',label:'结算币种',type:'select',required:true,options:withCurrent(CURRENCIES,state?.settings.companyProfile?.defaultCurrency||'USD')},
       {key:'terms',label:'付款条款',type:'choice',options:CUSTOMER_PAYMENT_TERMS},{key:'incoterm',label:'贸易术语',type:'incoterm'},{key:'categories',label:'主要品类',type:'choice',options:PRODUCT_CATEGORIES},
-      {key:'since',label:'合作起始日',type:'date'},...(canCredit?[{key:'creditLimit',label:'信用额度（结算币种）',type:'number' as const,required:true,min:0,step:'0.01',validate:(val:unknown)=>{const raw=String(val??'').trim();const num=Number(raw);return raw===''||!Number.isFinite(num)||num<0?'信用额度须为大于或等于 0 的有效数字':undefined;}}]:[]),
+      {key:'since',label:'合作起始日',type:'date'},...(canCredit?[{key:'creditLimit',label:'信用额度（结算币种）',type:'number' as const,required:true,min:0,step:'0.01',validate:(val:unknown)=>parseCustomerCreditLimit(String(val??''))===null?'信用额度须为大于或等于 0 的有效数字（最多两位小数）':undefined}]:[]),
     ],
     submit:async values=>{
       const value=(key:string)=>String(values[key]??'');
-      const rawCredit=value('creditLimit').trim();
-      const creditLimit=canCredit?(rawCredit===''?Number.NaN:Number(rawCredit)):0;
-      if(canCredit&&(!Number.isFinite(creditLimit)||creditLimit<0))throw new Error('信用额度须为大于或等于 0 的有效数字');
-      const chosenOwnerId = canChangeOwner ? value('ownerId') : (selfOwner || value('ownerId'));
-      const receipt=await runWithLock({type:'market.customer.create',payload:{input:{name:value('name'),code:value('code'),country:value('country'),city:value('city'),industry:value('industry'),ownerId:chosenOwnerId,grade:value('grade'),currency:value('currency'),terms:value('terms'),incoterm:value('incoterm'),categories:value('categories'),since:value('since'),creditLimit}}},snap);
+      const liveSession = live.current.session;
+      const liveCanCredit = liveSession.hasPermission(CUSTOMER_CREDIT_SCOPE);
+      const liveCanGrade = liveSession.hasPermission(CUSTOMER_GRADE_SCOPE);
+      const liveCanChangeOwner = liveSession.localMode || liveSession.hasPermission('relations:admin');
+      const parsedCredit=liveCanCredit?parseCustomerCreditLimit(value('creditLimit')):0;
+      if(liveCanCredit&&parsedCredit===null)throw new Error('信用额度须为大于或等于 0 的有效数字（最多两位小数）');
+      const creditLimit=parsedCredit??0;
+      const chosenOwnerId = liveCanChangeOwner ? value('ownerId') : (selfOwner || value('ownerId'));
+      const chosenGrade = liveCanGrade ? value('grade') : '';
+      const receipt=await runWithLock({type:'market.customer.create',payload:{input:{name:value('name'),code:value('code'),country:value('country'),city:value('city'),industry:value('industry'),ownerId:chosenOwnerId,grade:chosenGrade,currency:value('currency'),terms:value('terms'),incoterm:value('incoterm'),categories:value('categories'),since:value('since'),creditLimit}}},snap);
       if(!lock.isCurrent(snap.scope,snap.epoch))return;
       const id=(receipt as {result?:{customerId?:unknown}}|undefined)?.result?.customerId;
       if(typeof id!=='string'||!id)throw new Error('保存回执没有客户编号，请核对原操作结果');
@@ -510,7 +530,7 @@ export function CustomerPage() {
       {failure && <div ref={localFailure}><Banner tone={hasPending ? 'warn' : 'bad'} title={uiText(hasPending ? '结果待核对' : '删除未完成')}>{failure}</Banner></div>}
     </Dialog>
     <Drawer open={!!edit} onClose={closeProfile} title={uiText("编辑客户资料")} size="lg" footer={<><Button disabled={busy} onClick={closeProfile}>{uiText(hasPending ? "关闭" : "取消")}</Button><Button variant="primary" loading={busy} disabled={busy || saving || hasPending} onClick={() => void saveProfile()}>{uiText("保存资料")}</Button></>}>
-      {failure && <div ref={localFailure}><Banner tone={hasPending ? 'warn' : 'bad'} title={uiText(hasPending ? '结果待核对' : '资料未保存')}>{failure}</Banner></div>}<fieldset className="mist-form-lock" disabled={busy || saving || hasPending}><FormGrid>{(['name', 'country', 'city', 'industry', 'grade', 'terms', 'incoterm', 'categories', 'since'] as const).map((key, index) => <Field key={key} label={uiText(['客户名称', '国家', '城市', '行业', '等级', '付款条款', '贸易术语', '主要品类', '合作起始日'][index])} required={key === 'name'} group={key === 'incoterm'}>{key === 'incoterm' ? <IncotermPlaceInput disabled={busy || saving || hasPending} value={edit?.incoterm ?? ''} onChange={incoterm => setEdit(value => value ? { ...value, incoterm } : value)} /> : CUSTOMER_CHOICES[key] ? <OptionInput disabled={busy || saving || hasPending || (key==='grade'&&!canGrade)} ariaLabel={['客户名称', '国家', '城市', '行业', '等级', '付款条款', '贸易术语', '主要品类', '合作起始日'][index]} options={CUSTOMER_CHOICES[key]!} value={edit?.[key] ?? ''} onChange={next => setEdit(value => value ? { ...value, [key]: next } : value)} /> : <TextInput disabled={busy || saving || hasPending} type={key === 'since' ? 'date' : 'text'} value={edit?.[key] ?? ''} onChange={event => setEdit(value => value ? { ...value, [key]: event.target.value } : value)} />}</Field>)}<Field label={uiText("客户经理")}><Select aria-label={uiText("客户经理")} disabled={busy || saving || hasPending || !canChangeOwner} value={edit?.ownerId ?? ''} onChange={event => setEdit(value => value ? { ...value, ownerId: event.target.value } : value)} options={memberSelectOptions(members, { current: { id: edit?.ownerId, name: edit?.owner } })} /></Field><Field label={uiText("结算币种")}><Select disabled={busy || saving || hasPending || (!canCredit&&Number(editCreditLimit)>0)} aria-label={uiText("结算币种")} value={edit?.currency ?? 'USD'} onChange={event => setEdit(value => value ? { ...value, currency: event.target.value } : value)} options={withCurrent(CURRENCIES, edit?.currency || 'USD')} /></Field><Field label={uiText("信用额度（结算币种）")}><TextInput disabled={busy || saving || hasPending} readOnly={!canCredit} type="number" min={0} step="0.01" value={editCreditLimit} onChange={event => setEditCreditLimit(event.target.value)} /></Field></FormGrid></fieldset>
+      {failure && <div ref={localFailure}><Banner tone={hasPending ? 'warn' : 'bad'} title={uiText(hasPending ? '结果待核对' : '资料未保存')}>{failure}</Banner></div>}<fieldset className="mist-form-lock" disabled={busy || saving || hasPending}><FormGrid>{(['name', 'country', 'city', 'industry', 'grade', 'terms', 'incoterm', 'categories', 'since'] as const).map((key, index) => <Field key={key} label={uiText(['客户名称', '国家', '城市', '行业', '等级', '付款条款', '贸易术语', '主要品类', '合作起始日'][index])} required={key === 'name'} group={key === 'incoterm'}>{key === 'incoterm' ? <IncotermPlaceInput disabled={busy || saving || hasPending} value={edit?.incoterm ?? ''} onChange={incoterm => setEdit(value => value ? { ...value, incoterm } : value)} /> : CUSTOMER_CHOICES[key] ? <OptionInput disabled={busy || saving || hasPending || (key==='grade'&&!canGrade)} ariaLabel={['客户名称', '国家', '城市', '行业', '等级', '付款条款', '贸易术语', '主要品类', '合作起始日'][index]} options={CUSTOMER_CHOICES[key]!} value={edit?.[key] ?? ''} onChange={next => setEdit(value => value ? { ...value, [key]: next } : value)} /> : <TextInput disabled={busy || saving || hasPending} type={key === 'since' ? 'date' : 'text'} value={edit?.[key] ?? ''} onChange={event => setEdit(value => value ? { ...value, [key]: event.target.value } : value)} />}</Field>)}<Field label={uiText("客户经理")}><Select aria-label={uiText("客户经理")} disabled={busy || saving || hasPending || !canChangeOwner} value={edit?.ownerId ?? ''} onChange={event => setEdit(value => value ? { ...value, ownerId: event.target.value } : value)} options={memberSelectOptions(members, { current: { id: edit?.ownerId, name: edit?.owner } })} /></Field><Field label={uiText("结算币种")}><Select disabled={busy || saving || hasPending || (!canCredit&&Number(editCreditLimit)>0) || (Boolean(customerHeld)&&(customer.creditLimit>0||Number(editCreditLimit)>0))} aria-label={uiText("结算币种")} value={edit?.currency ?? 'USD'} onChange={event => setEdit(value => value ? { ...value, currency: event.target.value } : value)} options={withCurrent(CURRENCIES, edit?.currency || 'USD')} /></Field><Field label={uiText("信用额度（结算币种）")}><TextInput disabled={busy || saving || hasPending} readOnly={!canCredit || (Boolean(customerHeld) && (editCreditLimit.trim() === String(customer.creditLimit) || Number(editCreditLimit) === customer.creditLimit))} type="number" min={0} step="0.01" value={editCreditLimit} onChange={event => setEditCreditLimit(event.target.value)} /></Field></FormGrid></fieldset>
     </Drawer>
     <Dialog open={frequency} onClose={() => setFrequency(false)} title={uiText("业务动态统计")}><KeyValue items={[{ label: '全部业务动态', value: events.length }, { label: '最近 30 天业务动态', value: events.filter(event => { const t = new Date(event.at).getTime(); return Number.isFinite(t) && businessNow().getTime() - t <= 30 * 86400000; }).length }, { label: '最近业务动态', value: events[0] ? formatEventTime(events[0].at) : uiText('暂无记录') }]} /></Dialog>
     {contactUnsaved.dialog}

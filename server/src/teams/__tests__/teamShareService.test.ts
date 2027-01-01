@@ -723,7 +723,8 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(teamMemberFindMany).toHaveBeenCalledWith({
       where: { userId: 'user_1', leftAt: null, team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } } },
       select: { teamId: true },
-      take: 2000,
+      orderBy: { id: 'asc' },
+      take: 2001,
     });
     expect(grantFindMany).not.toHaveBeenCalled();
   });
@@ -797,7 +798,8 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
         teamId: { in: ['team_1'] },
       },
       select: { permission: true },
-      take: 100,
+      orderBy: { id: 'asc' },
+      take: 501,
     }));
   });
 
@@ -814,7 +816,8 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(teamMemberFindMany).toHaveBeenCalledWith({
       where: { userId: 'user_1', leftAt: null, team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } } },
       select: { teamId: true },
-      take: 2000,
+      orderBy: { id: 'asc' },
+      take: 2001,
     });
     expect(grantFindMany).toHaveBeenCalledWith({
       where: {
@@ -824,7 +827,8 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
         team: { deletedAt: null, status: 'active', department: { companyId: 'co-1' } },
       },
       select: { entityId: true },
-      take: 5000,
+      orderBy: { id: 'asc' },
+      take: 5001,
     });
   });
 });

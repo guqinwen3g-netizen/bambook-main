@@ -268,6 +268,8 @@ export function ProcurementPage() {
   const canReadSuppliers = typeof session?.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true;
   const canReadSuppliersRef = React.useRef(canReadSuppliers);
   canReadSuppliersRef.current = canReadSuppliers;
+  const liveStateRef = React.useRef(state);
+  liveStateRef.current = state;
   const prevCanReadSuppliersRef = React.useRef(canReadSuppliers);
   React.useEffect(() => {
     if (saving) return;
@@ -322,7 +324,9 @@ export function ProcurementPage() {
         if (line) displayName = (productBySku.get(line.style)?.name || line.name) || p.description;
       }
       const groupCount = p.groupId ? (groupCountByGroupId.get(p.groupId) || 1) : 1;
-      const searchText = `${p.code} ${canReadSuppliers ? p.supplier : ''} ${p.description} ${p.destination} ${p.terms} ${lineLabel}`.toLowerCase();
+      const supWhNames = canReadSuppliers ? [] : (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter(Boolean);
+      const destMaskedForSearch = !canReadSuppliers && (supWhNames.some(n => p.destination.includes(n)) || (Boolean(p.supplier) && p.destination.includes(p.supplier)));
+      const searchText = `${p.code} ${canReadSuppliers ? p.supplier : ''} ${p.description} ${destMaskedForSearch ? '' : p.destination} ${p.terms} ${lineLabel}`.toLowerCase();
       purchaseDerivedById.set(p.id, {
         stage,
         flags,
@@ -625,7 +629,7 @@ export function ProcurementPage() {
   const supplierOptions = (currentId?: string) => (state?.market.suppliers || [])
     .filter(s => (canReadSuppliers ? (s.id === currentId || (!productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers)) && !(state && supplierRelationArchivedReason(state, s.id, !canReadSuppliers)))) : s.id === currentId))
     .map(s => { const reason = productionSupplierUnavailableReason(s, day) || (state ? relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers) : '') || (state ? supplierRelationArchivedReason(state, s.id, !canReadSuppliers) : ''); const displayName = canReadSuppliers ? s.name : uiText('已隐藏'); return { value: s.id, label: reason ? `${displayName} · 原供应商（${reason}）` : displayName }; });
-  const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
+  const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active && (canReadSuppliers || !(w.supplierId || w.custodian === 'supplier'))).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
   const defaultPurchaseDescription = (line: MistOrderLine | undefined): string => {
     if (!line) return '';
     const style = (line.style || '').trim();
@@ -756,17 +760,39 @@ export function ProcurementPage() {
     let selfUploaded = 0;
     return { title: '登记供应商线下确认', submitLabel: '登记确认', onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; }, fields: [field('at', '实际确认时间', 'datetime-local'), field('confirmedDue', '确认交期', 'date'), field('evidence', '供应商确认依据', 'textarea'), { ...field('dueChangeReason', '交期变更原因', 'textarea', false), hint: '确认交期与合同不同时填写' }, field('files', '供应商回签 / 确认件', 'files', false)], initialValues: { at: localNow(), confirmedDue: p.due, evidence: '', dueChangeReason: '', files: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.confirm', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), confirmedDue: text(values, 'confirmedDue'), evidence: text(values, 'evidence'), ...(text(values, 'confirmedDue') !== p.due ? { dueChangeReason: text(values, 'dueChangeReason') } : {}), fileIds: moduleFileIds(values.files) } }, advanceUploadLock(snap, selfUploaded)) };
   };
+  const isSupplierHostedWh = (w?: { supplierId?: string; custodian?: string } | null) => Boolean(w && (w.supplierId || w.custodian === 'supplier'));
+  const maskProcWhName = (w?: { name: string; supplierId?: string; custodian?: string } | null) => !w ? '' : (isSupplierHostedWh(w) && !canReadSuppliers ? uiText('已隐藏') : w.name);
+  const maskProcLocation = (loc?: string | null, dest?: string) => {
+    const raw = (loc || '').trim();
+    if (!raw || canReadSuppliers) return raw;
+    if (dest === 'supplier') return uiText('已隐藏');
+    const supWhs = (state?.fulfillment.warehouses || []).filter(isSupplierHostedWh);
+    if (supWhs.some(w => raw === w.name || (w.name && raw.includes(w.name)))) return uiText('已隐藏');
+    return raw;
+  };
   const sendWarehouseSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
-    const warehouses = (state?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({ value: w.id, label: `${w.code} · ${w.name}`, preserveLabel: true }));
+    const liveWarehouseOptions = () => {
+      const liveState = liveStateRef.current;
+      const liveCanReadSup = canReadSuppliersRef.current;
+      return [
+        emptyOption,
+        ...(liveState?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({
+          value: w.id,
+          label: `${w.code} · ${(isSupplierHostedWh(w) && !liveCanReadSup ? uiText('已隐藏') : w.name)}`,
+          preserveLabel: true,
+        })),
+      ];
+    };
+    const initialWarehouses = liveWarehouseOptions().slice(1);
     return {
       title: '发往仓库', submitLabel: '确认发往仓库',
       fields: [
-        field('warehouseId', '目标仓库', 'select', true, [emptyOption, ...warehouses]),
+        { ...field('warehouseId', '目标仓库', 'select', true, [emptyOption, ...initialWarehouses]), optionsOf: liveWarehouseOptions },
         field('quantity', uiUnit(p.unit) ? `发往仓库数量（${uiUnit(p.unit)}）` : '发往仓库数量', 'number'),
         field('evidence', '发往仓库依据', 'textarea'),
       ],
-      initialValues: { warehouseId: warehouses.length === 1 ? warehouses[0].value : '', quantity: Math.max(0, round(p.quantity - p.received)), evidence: '' },
+      initialValues: { warehouseId: initialWarehouses.length === 1 ? initialWarehouses[0].value : '', quantity: Math.max(0, round(p.quantity - p.received)), evidence: '' },
       submit: values => runWithLock({ type: 'fulfillment.procurement.sendWarehouse', payload: { id: p.id, warehouseId: text(values, 'warehouseId'), quantity: number(values, 'quantity'), evidence: text(values, 'evidence') } }, snap),
     };
   };
@@ -777,36 +803,74 @@ export function ProcurementPage() {
     const linked = scopedTargets!==undefined || !!state && materialDeliveryRequired(state, p.id), targets = (scopedTargets??(linked?materialDeliveryTargets(state!,p.id):[])).map(target=>target.blocker?{...target,label:`${target.label} · ${target.blocker}`} : target);
     // Dyed/finished fabric is physical goods: it can enter our warehouse or go straight on; garment processing stays a service handover.
     const fabricProcessing = p.kind === 'processing' && p.domain === 'fabric';
-    const warehouses = (state?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({ value: w.id, label: `${w.code} · ${w.name}`, preserveLabel: true })), inWarehouse = { key: 'destination', values: ['warehouse'] };
+    const liveWarehouseOptions = () => {
+      const liveState = liveStateRef.current;
+      const liveCanReadSup = canReadSuppliersRef.current;
+      return [
+        emptyOption,
+        ...(liveState?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({
+          value: w.id,
+          label: `${w.code} · ${(isSupplierHostedWh(w) && !liveCanReadSup ? uiText('已隐藏') : w.name)}`,
+          preserveLabel: true,
+        })),
+      ];
+    };
+    const livePendingTransferOptions = () => {
+      const liveState = liveStateRef.current;
+      const liveCanReadSup = canReadSuppliersRef.current;
+      const livePurchase = liveState?.fulfillment.purchases.find(x => x.id === p.id) || p;
+      return [
+        emptyOption,
+        ...(livePurchase.warehouseTransfers || []).flatMap(t => {
+          const used = (liveState?.fulfillment.receipts || []).filter(r => r.purchaseId === p.id && !r.reversed && r.factoryTransferId === t.id).reduce((n, r) => round(n + r.quantity + r.rejected), 0);
+          const left = round(t.quantity - used);
+          if (left <= 0) return [];
+          const whObj = liveState?.fulfillment.warehouses.find(w => w.id === t.warehouseId);
+          const wh = whObj ? (isSupplierHostedWh(whObj) && !liveCanReadSup ? uiText('已隐藏') : whObj.name) : t.warehouseId;
+          return [{ value: t.id, label: `${wh} · ${uiText('在途')} ${left} ${uiUnit(p.unit)} · ${t.evidence}`, preserveLabel: true }];
+        }),
+      ];
+    };
+    const warehouses = (state?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({ value: w.id, label: `${w.code} · ${maskProcWhName(w)}`, preserveLabel: true })), inWarehouse = { key: 'destination', values: ['warehouse'] };
     const pendingTransfers = (p.warehouseTransfers || []).flatMap(t => {
       const used = (state?.fulfillment.receipts || []).filter(r => r.purchaseId === p.id && !r.reversed && r.factoryTransferId === t.id).reduce((n, r) => round(n + r.quantity + r.rejected), 0);
       const left = round(t.quantity - used);
       if (left <= 0) return [];
-      const wh = state?.fulfillment.warehouses.find(w => w.id === t.warehouseId)?.name || t.warehouseId;
+      const whObj = state?.fulfillment.warehouses.find(w => w.id === t.warehouseId);
+      const wh = whObj ? maskProcWhName(whObj) : t.warehouseId;
       return [{ value: t.id, label: `${wh} · ${uiText('在途')} ${left} ${uiUnit(p.unit)} · ${t.evidence}`, preserveLabel: true, warehouseId: t.warehouseId, left }];
     });
     const destinations = p.kind === 'processing' && !fabricProcessing ? [{ value: 'supplier', label: '加工服务交付' }, { value: 'warehouse', label: '成品入我方仓库' }] : [{ value: 'warehouse', label: '入我方仓库' }, { value: 'supplier', label: fabricProcessing && !linked ? '加工厂直送客户或指定地点' : p.kind === 'finished' && !linked ? '工厂或指定地点交接' : fabricProcessing ? '直送下一道加工厂' : '供应商直送加工方' }];
+    const safeInitialLocation = (() => {
+      const raw = (p.destination || '').trim();
+      if (!raw || canReadSuppliers) return p.destination;
+      const supWhs = (state?.fulfillment.warehouses || []).filter(isSupplierHostedWh);
+      if (supWhs.some(w => raw === w.name || (w.name && raw.includes(w.name))) || (p.supplier && raw.includes(p.supplier))) return '';
+      return p.destination;
+    })();
     return { title: p.kind === 'processing' ? '登记加工回交' : p.kind === 'finished' && !linked ? '登记成品交接' : '登记收料', submitLabel: '登记本次交付',
       onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; },
       issue:values=>text(values,'destination')==='supplier'?targets.find(target=>target.value===text(values,'targetProductionId'))?.blocker||'':'',
       fields: [field('quantity', uiUnit(p.unit) ? `接收数量（${uiUnit(p.unit)}）` : '接收数量', 'number'), field('rejected', uiUnit(p.unit) ? `拒收数量（${uiUnit(p.unit)}）` : '拒收数量', 'number'), field('destination', '交付路径', 'select', true, destinations), ...(linked ? [field('targetProductionId', '直送加工单', 'select', false, [emptyOption, ...targets])] : []),
-        ...(pendingTransfers.length ? [{ ...field('factoryTransferId', '对应工厂发仓在途', 'select', false, [emptyOption, ...pendingTransfers.map(t => ({ value: t.value, label: t.label, preserveLabel: true }))]), when: inWarehouse }] : []),
-        ...(warehouses.length ? [{ ...field('warehouseId', '入库仓库', 'select', true, [emptyOption, ...warehouses]), when: inWarehouse }] : []), field('location', '实际交接地点'), field('date', '实际交付日', 'date'),
+        ...(pendingTransfers.length ? [{ ...field('factoryTransferId', '对应工厂发仓在途', 'select', false, [emptyOption, ...pendingTransfers.map(t => ({ value: t.value, label: t.label, preserveLabel: true }))]), optionsOf: livePendingTransferOptions, when: inWarehouse }] : []),
+        ...(warehouses.length ? [{ ...field('warehouseId', '入库仓库', 'select', true, [emptyOption, ...warehouses]), optionsOf: liveWarehouseOptions, when: inWarehouse }] : []), field('location', '实际交接地点'), field('date', '实际交付日', 'date'),
         ...(p.domain === 'fabric' ? [{ ...field('dyeLot', '缸号', 'text', false), when: inWarehouse }, { ...field('shade', '色号', 'text', false), when: inWarehouse }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: inWarehouse }] : []),
         field('evidence', '点数与交接依据', 'textarea'), field('files', '送货单 / 码单', 'files', false),
         ...(p.kind === 'material' && p.iqcRequired === true ? [{ ...field('contact', '现场联系人', 'text', false), when: inWarehouse }] : [])],
-      initialValues: { quantity: pendingTransfers.length === 1 ? pendingTransfers[0].left : Math.max(0, round(p.quantity - p.received)), rejected: 0, destination: (p.kind === 'processing' && !fabricProcessing) || (!!p.stageTerms?.deliverToSupplierId && linked && targets.length > 0) ? 'supplier' : 'warehouse', location: p.destination, date: today(), evidence: '', files: '', contact: '', targetProductionId: targets.length === 1 ? targets[0].value : '', factoryTransferId: pendingTransfers.length === 1 ? pendingTransfers[0].value : '', warehouseId: pendingTransfers.length === 1 ? pendingTransfers[0].warehouseId : warehouses.length === 1 ? warehouses[0].value : '', dyeLot: '', shade: '', rolls: '' },
+      initialValues: { quantity: pendingTransfers.length === 1 ? pendingTransfers[0].left : Math.max(0, round(p.quantity - p.received)), rejected: 0, destination: (p.kind === 'processing' && !fabricProcessing) || (!!p.stageTerms?.deliverToSupplierId && linked && targets.length > 0) ? 'supplier' : 'warehouse', location: safeInitialLocation, date: today(), evidence: '', files: '', contact: '', targetProductionId: targets.length === 1 ? targets[0].value : '', factoryTransferId: pendingTransfers.length === 1 ? pendingTransfers[0].value : '', warehouseId: pendingTransfers.length === 1 ? pendingTransfers[0].warehouseId : warehouses.length === 1 ? warehouses[0].value : '', dyeLot: '', shade: '', rolls: '' },
       derive: (key, value, all) => {
         const warehouseName = (id: string) => {
           const found = state?.fulfillment.warehouses.find(w => w.id === id);
-          return found ? found.name : '';
+          if (!found) return '';
+          if (isSupplierHostedWh(found) && !session.hasPermission('suppliers:read')) return '';
+          return found.name;
         };
         if (key === 'factoryTransferId') {
           const transfer = pendingTransfers.find(item => item.value === String(value || ''));
           if (transfer) {
             return {
               warehouseId: transfer.warehouseId,
-              location: warehouseName(transfer.warehouseId) || p.destination || '',
+              location: warehouseName(transfer.warehouseId) || safeInitialLocation || '',
               quantity: transfer.left,
             };
           }
@@ -818,7 +882,7 @@ export function ProcurementPage() {
             return wh ? { location: wh } : {};
           }
           const supLoc = session.hasPermission('suppliers:read') && p.supplier && p.supplier !== '已隐藏' ? p.supplier : '';
-          return { location: supLoc || p.destination || '' };
+          return { location: supLoc || safeInitialLocation || '' };
         }
         if (key === 'warehouseId') {
           const wh = warehouseName(String(value || ''));
@@ -915,7 +979,7 @@ export function ProcurementPage() {
   };
   const reverseReceiptSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => {
     const snap = revLock.capture();
-    return { title: '冲回误登记交付', description: `${r.date} · 实收 ${r.quantity} / 拒收 ${r.rejected} ${p.unit}（${r.location}）。原记录保留并标记已冲回。`, submitLabel: '确认冲回',
+    return { title: '冲回误登记交付', description: `${r.date} · 实收 ${r.quantity} / 拒收 ${r.rejected} ${p.unit}（${maskProcLocation(r.location, r.destination)}）。原记录保留并标记已冲回。`, submitLabel: '确认冲回',
       fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.receive.reverse', payload: { receiptId: r.id, reason: text(values, 'reason') } }, snap) };
   };
   const cancelSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
@@ -1349,7 +1413,14 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       ...(links.fedBy.length ? [{ label: '来料坯布 / 前道', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.fedBy.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {maskSup(x.supplier)}</TextLink>)}</span> }] : []),
       ...(closedBranches.length ? [{ label: '生产分支', value: <span className="mist-row" data-cancelled-branches={p.id} style={{ flexWrap: 'wrap', gap: 6 }}>{closedBranches.map(branch => <span key={branch.id}><Mono preserve>{branch.code}</Mono> · {uiText('生产分支已关闭')}</span>)}</span> }] : []),
       ...(p.iqcRequired ? [{ label: '来料检验', value: uiText('入库前检验，合格后放行') }] : []),
-      { label: '交付地点', value: p.destination || uiText('未填') },
+      { label: '交付地点', value: (() => {
+        const raw = (p.destination || '').trim();
+        if (!raw) return uiText('未填');
+        if (canReadSuppliers) return raw;
+        const supWhNames = (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter(Boolean);
+        const supNames = [...(state.market?.suppliers || []).map(s => s.name), p.supplier].filter((n): n is string => Boolean(n && n !== '已隐藏'));
+        return (supWhNames.some(n => raw === n || raw.includes(n)) || supNames.some(n => raw.includes(n))) ? uiText('已隐藏') : raw;
+      })() },
       { label: '要求交期', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || uiText('未填')}</span> },
       { label: '供应商承诺日', value: p.supplierConfirmation?.confirmedDue || uiText('未确认') },
       { label: processing ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity}${displayUnit ? ` ${displayUnit}` : ''}${p.received > p.quantity ? ` · ${uiText('超出待处理')}` : p.received < p.quantity && p.received > 0 ? ` · ${ui`尚差 ${round(p.quantity - p.received)}`}` : ''}` },
@@ -1415,7 +1486,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     <DetailBlock title={uiText("阶段轨迹")}><Checklist items={track} /></DetailBlock>
     {!!p.warehouseTransfers?.length && <DetailBlock title={uiText('发往仓库在途')}>
       <DataTable ariaLabel={ui`${p.code} 发往仓库在途`} rows={p.warehouseTransfers} rowKey={t => t.id} columns={[
-        { key: 'wh', header: '目标仓库', preserveCell: true, render: t => state.fulfillment.warehouses.find(w => w.id === t.warehouseId)?.name || t.warehouseId },
+        { key: 'wh', header: '目标仓库', preserveCell: true, render: t => { const wh = state.fulfillment.warehouses.find(w => w.id === t.warehouseId); return wh ? ((wh.supplierId || wh.custodian === 'supplier') && !canReadSuppliers ? uiText('已隐藏') : wh.name) : t.warehouseId; } },
         { key: 'qty', header: '发往 / 已收', align: 'right', render: t => { const got = activeReceipts.filter(r => r.factoryTransferId === t.id).reduce((n, r) => round(n + r.quantity + r.rejected), 0); return `${t.quantity} / ${got} ${uiUnit(p.unit)}`.trim(); } },
         { key: 'evidence', header: '依据', hideOnMobile: true, preserveCell: true, render: t => t.evidence },
       ]} />
@@ -1426,7 +1497,10 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
         { key: 'qty', header: '实收 / 拒收', align: 'right', render: receipt => receipt.reversed ? <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6 }}><span className="mist-muted">{`${receipt.quantity} / ${receipt.rejected} ${uiUnit(p.unit)}`.trim()}</span><Pill tone="neutral">{uiText('已冲回')}</Pill></span> : `${receipt.quantity} / ${receipt.rejected} ${uiUnit(p.unit)}`.trim() },
         { key: 'loc', header: '实际地点', hideOnMobile: true, render: receipt => {
           const prefix = uiText(receipt.destination === 'warehouse' ? '入库' : processing ? '加工交付' : p.kind === 'finished' && !materialDeliveryRequired(state, p.id) ? '工厂或指定地点交接' : '直送加工方');
-          const loc = receipt.location?.trim();
+          const rawLoc = receipt.location?.trim() || '';
+          const supWhNames = canReadSuppliers ? [] : (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter(Boolean);
+          const locHidden = !canReadSuppliers && Boolean(rawLoc) && (receipt.destination === 'supplier' || supWhNames.some(n => rawLoc === n || rawLoc.includes(n)));
+          const loc = locHidden ? uiText('已隐藏') : rawLoc;
           return <span>{loc ? `${prefix} · ${loc}` : prefix}</span>;
         } },
         { key: 'evidence', header: '依据', hideOnMobile: true, render: receipt => <RecordDisclosure title="查看依据">{receipt.evidence}{receipt.reversed && <div className="mist-note">{uiText('已冲回')}：{receipt.reversed.actor} · {shortWhen(receipt.reversed.at)} · {receipt.reversed.reason}</div>}</RecordDisclosure> },
@@ -1443,7 +1517,13 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       ]} /> : <span className="mist-note">{uiText("还没有")}{uiText(processing ? '回交' : '交付')}{uiText("记录")}</span>}
     </DetailBlock>
     {disposed.length>0&&<DetailBlock title={uiText('隔离料处置')}><Timeline events={disposed.map(row=>({who:row.quarantineDisposition!.actor,when:shortWhen(row.quarantineDisposition!.at),text:`${row.quarantineDisposition!.decision==='scrap'?'报废':'退供应商'} ${row.quarantinedQuantity} ${p.unit} · ${row.quarantineDisposition!.evidence}${finance?` · ${uiText(row.quarantineDisposition!.financeReviews?.some(r=>!r.reversed)?'财务已核对':'采购结算待核对')}`:''}`}))}/></DetailBlock>}
-    {receipts.some(r => r.postReceiptRejections?.length) && <DetailBlock title={uiText('收货后拒收记录')}><Timeline events={receipts.flatMap(r => (r.postReceiptRejections || []).map(row => ({ who: row.actor, when: shortWhen(row.at), text: `${row.quantity} ${p.unit} · ${row.location} · ${row.evidence}` })))} /></DetailBlock>}
+    {receipts.some(r => r.postReceiptRejections?.length) && <DetailBlock title={uiText('收货后拒收记录')}><Timeline events={receipts.flatMap(r => (r.postReceiptRejections || []).map(row => {
+      const rawLoc = (row.location || '').trim();
+      const supWhNames = canReadSuppliers ? [] : (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter(Boolean);
+      const supNames = canReadSuppliers ? [] : [...(state.market?.suppliers || []).map(s => s.name), p.supplier].filter((n): n is string => Boolean(n && n !== '已隐藏'));
+      const locHidden = !canReadSuppliers && Boolean(rawLoc) && (r.destination === 'supplier' || supWhNames.some(n => rawLoc === n || rawLoc.includes(n)) || supNames.some(n => rawLoc.includes(n)));
+      return { who: row.actor, when: shortWhen(row.at), text: `${row.quantity} ${p.unit} · ${locHidden ? uiText('已隐藏') : row.location} · ${row.evidence}` };
+    }))} /></DetailBlock>}
     {rejectedQty > 0 && <DetailBlock title={uiText("拒收退换")}>{activeReceipts.filter(r => r.rejected > 0).map(r => { const left = round(r.rejected - receiptReturnedQuantity(r)); return <div className="mist-col" key={r.id} data-receipt-returns={r.id} style={{ gap: 4 }}>
       <div className="mist-row mist-module-actions"><span>{r.date}{uiText(" 收货拒收 ")}{r.rejected} {uiText(p.unit)}</span><span className="mist-spacer" />{left > 0 ? <Pill tone="warn">{left} {uiText(p.unit)}{uiText(" 待登记退换")}</Pill> : <Pill tone="ok">{uiText("已登记退换")}</Pill>}{left > 0 && can && !locked && p.state === 'approved' && <Button size="sm" onClick={() => onReturn(r)}>{uiText("登记退货 / 换货")}</Button>}</div>
       {(r.returns || []).map(row => {
@@ -1476,7 +1556,13 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       <RecordFiles key={p.id} ids={p.fileIds} onAttach={can && stage === 'draft' ? onAttach : undefined} />
     </DetailBlock>
     {!!p.revisionHistory?.length && <RecordDisclosure title="审批版本">
-      <Timeline events={p.revisionHistory.slice().reverse().map(revision => ({ who: revision.decision?.actor || p.createdBy, when: businessWhen(revision.decision?.at || revision.submittedAt), text: <><div>{uiText("第 ")}{revision.revision}{uiText(" 版 · ")}{uiText(revision.decision ? status[revision.decision.decision] : '待审批')}</div><div>{maskSup(revision.snapshot.supplier)} · {revision.snapshot.description} · {showPrice ? `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)} × ${formatPurchaseUnitPrice(revision.snapshot.price)} ${revision.snapshot.currency}` : `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)}`}</div><div>{revision.snapshot.terms} · {revision.snapshot.destination} · {revision.snapshot.due}</div>{revision.decision && <div>{revision.decision.note}</div>}<RecordFiles ids={revision.snapshot.fileIds} /></> }))} />
+      <Timeline events={p.revisionHistory.slice().reverse().map(revision => {
+        const rawDest = (revision.snapshot.destination || '').trim();
+        const supWhNames = canReadSuppliers ? [] : (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter(Boolean);
+        const supNames = canReadSuppliers ? [] : [...(state.market?.suppliers || []).map(s => s.name), p.supplier, revision.snapshot.supplier].filter((n): n is string => Boolean(n && n !== '已隐藏'));
+        const safeRevDest = !canReadSuppliers && rawDest && (supWhNames.some(n => rawDest === n || rawDest.includes(n)) || supNames.some(n => rawDest.includes(n))) ? uiText('已隐藏') : revision.snapshot.destination;
+        return { who: revision.decision?.actor || p.createdBy, when: businessWhen(revision.decision?.at || revision.submittedAt), text: <><div>{uiText("第 ")}{revision.revision}{uiText(" 版 · ")}{uiText(revision.decision ? status[revision.decision.decision] : '待审批')}</div><div>{maskSup(revision.snapshot.supplier)} · {revision.snapshot.description} · {showPrice ? `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)} × ${formatPurchaseUnitPrice(revision.snapshot.price)} ${revision.snapshot.currency}` : `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)}`}</div><div>{revision.snapshot.terms} · {safeRevDest} · {revision.snapshot.due}</div>{revision.decision && <div>{revision.decision.note}</div>}<RecordFiles ids={revision.snapshot.fileIds} /></> };
+      })} />
     </RecordDisclosure>}
     {!!p.amendments?.length && <RecordDisclosure title="合同变更">
       <Timeline events={p.amendments.slice().reverse().map(a => ({ who: a.decision?.actor || a.requester, when: shortWhen(a.decision?.at || a.withdrawnAt || a.submittedAt), text: <><div>{uiText(AMENDMENT_STATE[a.state])} · {purchaseAmendmentText(p, a) || uiText('单价变更（已隐藏）')}</div><div>{a.reason}</div>{a.decision && <div>{a.decision.note}</div>}<RecordFiles ids={a.fileIds} /></> }))} />

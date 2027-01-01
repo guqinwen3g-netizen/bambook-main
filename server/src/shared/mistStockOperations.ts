@@ -111,7 +111,7 @@ const countReviewers = (root: MistState, ctx: Pick<MistContext, 'authority' | 'a
   return [...new Set([...domains].flatMap(d => ctx.authority?.orderReviewerIds?.[d] || []))].filter(id => id && id !== actorId);
 };
 
-function assertSupplierWarehouseAvailable(
+export function assertSupplierWarehouseAvailable(
   root: MistState,
   warehouse: { name: string; custodian?: string; supplierId?: string },
   now: string,

@@ -14,7 +14,7 @@ import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
 import { mistCommandPermission, type MistState, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import type { MistDataScope } from '../shared/mistDataScope';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
-import { canReadTarget, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk } from './access';
+import { canReadFabricCost, canReadProcurementPrice, canReadSupplierBank, canReadTarget, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText } from './access';
 import { readableCommand } from './agentAuditRead';
 import { getMistAssistantStatus, resolveAssistantRoleFromActor, type MistAssistantDependencies, type MistAssistantRole } from './assistant';
 import { redactCredentials } from './redactCredentials';
@@ -111,6 +111,7 @@ type DailyBriefFacts = {
   };
   facts: FactEntry[];
   whitelist: Map<string, DailyBriefTarget>;
+  redactOutput?: (raw: string) => string;
 };
 
 const inFlightByKey = new Map<string, Promise<void>>();
@@ -424,6 +425,11 @@ export function buildDailyBriefFacts(
   const canReadTaxBase = hasScope(actor, 'sensitive:tax_base');
   const canReadTax = hasScope(actor, 'tax:read');
   const canReadEmails = hasScope(actor, 'emails:read');
+  const canReadProfit = hasScope(actor, 'sensitive:profit');
+  const canReadProcPrice = canReadProcurementPrice(actor);
+  const canReadQuotationCost = hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
+  const canReadFabCost = canReadFabricCost(actor);
+  const canReadBank = canReadSupplierBank(actor) && (actor as { actorKind?: unknown }).actorKind !== 'agent';
   const activeCustNameSet = new Set(
     canReadRelations
       ? (state.customers ?? []).map(c => (typeof c?.name === 'string' ? c.name.trim().toLowerCase() : '')).filter(Boolean)
@@ -434,6 +440,16 @@ export function buildDailyBriefFacts(
       ...(!canReadRelations
         ? [
             ...(state.customers ?? []).map(c => c?.name),
+            ...(state.orders ?? []).map(o => o?.customer),
+            ...(state.invoices ?? []).map(i => i?.customer),
+            ...(state.fulfillment?.shipments ?? []).map(s => s?.customer),
+            ...(state.fulfillment?.shippingPlans ?? []).map(s => s?.customer),
+            ...(state.devs ?? []).map(d => d?.customer),
+            ...(state.platform?.credits ?? []).map(c => (c as any)?.customer),
+            ...(state.customerStatements ?? []).map(st => (st as any)?.customer || st?.snapshot?.customer?.name),
+            ...(state.fulfillment?.stock ?? [])
+              .filter(st => st && (st.ownership === 'Transferred' || Boolean(st.ownerCustomerId)))
+              .map(st => st.owner),
             ...(state.market?.relations ?? [])
               .filter(r => r && (r.customerId || r.category === 'Customer' || (!r.supplierId && r.category !== 'Supplier')))
               .flatMap(r => [r.name, ...(r.supplierRelationSource ? (r.supplierRelationSource.customerAliases ?? []) : (r.aliases ?? []))]),
@@ -451,6 +467,21 @@ export function buildDailyBriefFacts(
             ...(state.productions ?? []).map(p => p?.factory),
             ...(state.fulfillment?.qcTasks ?? []).map(t => t?.factory),
             ...(state.fulfillment?.purchases ?? []).map(p => p?.supplier),
+            ...[...(state.rfqs ?? []), ...(((state.fulfillment as any)?.rfqs ?? []) as Array<{ quotes?: Array<{ supplier?: string }> }>)].flatMap((r: any) => (r?.quotes ?? []).map((q: any) => q?.supplier)),
+            ...((state as any).fabrics ?? []).map((f: any) => f?.supplier),
+            ...(state.payables?.bills ?? []).map(b => b?.supplier),
+            ...(state.payables?.settlements ?? []).map(s => s?.supplier),
+            ...(state.payables?.requests ?? []).map(r => r?.supplier),
+            ...(state.payables?.payments ?? []).map(p => p?.supplier),
+            ...(state.payables?.plans ?? []).map(p => p?.supplier),
+            ...(state.payables?.deductions ?? []).map(d => d?.supplier),
+            ...(((state.payables as any)?.reversals ?? []) as Array<{ supplier?: string }>).map(r => r?.supplier),
+            ...(state.fulfillment?.receipts ?? []).map(r => r.materialDelivery?.supplier),
+            ...(state.fulfillment?.stockMovements ?? []).map(m => m.materialDelivery?.supplier),
+            ...(state.platform?.claimGoods ?? []).flatMap(g => [
+              ...(g.repairDispatches ?? []).map(d => d.supplierName),
+              ...(g.repairs ?? []).map(rep => rep.supplierName),
+            ]),
             ...(state.fulfillment?.customs ?? []).map(c => c?.broker),
             ...(state.fulfillment?.warehouses ?? [])
               .filter(w => w && (w.custodian === 'supplier' || Boolean(w.supplierId)))
@@ -470,12 +501,21 @@ export function buildDailyBriefFacts(
     }
     return new RegExp(escaped, 'gi');
   });
-  const redactBriefText = (raw: string): string => {
-    if (!raw || !briefTokenRegexes.length) return raw;
+  const redactBriefText = (raw: string, opts?: { sharedMail?: boolean }): string => {
+    if (!raw) return raw;
     let out = raw;
     for (const re of briefTokenRegexes) {
       out = out.replace(re, '已隐藏');
     }
+    if (opts?.sharedMail) {
+      out = maskSharedMailProseForActor(out, actor);
+    }
+    if (!canReadProfit) out = maskInternalSupplyMarkupText(maskQuotationProfitText(out));
+    if (!canReadQuotationCost) out = maskExplicitQuotationCostText(out);
+    if (!canReadFabCost) out = maskExplicitFabricCostText(out);
+    if (!canReadProcPrice) out = maskExplicitProcurementPriceText(out);
+    if (!canReadTaxBase) out = maskTaxBaseText(maskExplicitTaxBaseText(out));
+    if (!canReadBank) out = maskSupplierBankSummary(out);
     return out;
   };
 
@@ -861,7 +901,7 @@ export function buildDailyBriefFacts(
       'emails',
       'info',
       locale === 'en-US' ? `${unreadEmails.length} unread customer/factory email${unreadEmails.length > 1 ? 's' : ''}` : `${unreadEmails.length} 封未读业务邮件`,
-      cleanText(redactBriefText(first.subject || fallbackSender), 64),
+      cleanText(redactBriefText(first.subject || fallbackSender, { sharedMail: isSharedMailbox }), 64),
       { view: 'emails', id: first.id },
     );
   }
@@ -991,6 +1031,7 @@ export function buildDailyBriefFacts(
     },
     facts,
     whitelist,
+    redactOutput: (raw: string) => redactBriefText(raw),
   };
 }
 
@@ -1057,7 +1098,8 @@ function parseAiDailyBriefJson(rawText: string, facts: DailyBriefFacts, nowIso: 
     return null;
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const headline = cleanText(parsed.headline, 140);
+  const redactAi = (raw: string) => (facts.redactOutput ? facts.redactOutput(raw) : raw);
+  const headline = cleanText(redactAi(typeof parsed.headline === 'string' ? parsed.headline : ''), 140);
   if (!headline) return null;
 
   const rawItems = Array.isArray(parsed.items) ? parsed.items : [];
@@ -1065,8 +1107,8 @@ function parseAiDailyBriefJson(rawText: string, facts: DailyBriefFacts, nowIso: 
   for (const entry of rawItems) {
     if (items.length >= 4) break;
     if (!entry || typeof entry !== 'object') continue;
-    const strong = cleanText(entry.strong, 48);
-    const text = cleanText(entry.text, 120);
+    const strong = cleanText(redactAi(typeof entry.strong === 'string' ? entry.strong : ''), 48);
+    const text = cleanText(redactAi(typeof entry.text === 'string' ? entry.text : ''), 120);
     if (!strong && !text) continue;
     const ref = typeof entry.ref === 'string' ? entry.ref.trim() : '';
     const target = ref ? facts.whitelist.get(ref) : undefined;
@@ -1083,7 +1125,7 @@ function parseAiDailyBriefJson(rawText: string, facts: DailyBriefFacts, nowIso: 
   }
   if (!items.length) return null;
 
-  const followUp = cleanText(parsed.followUp, 100);
+  const followUp = cleanText(redactAi(typeof parsed.followUp === 'string' ? parsed.followUp : ''), 100);
   return {
     date: facts.today,
     locale: facts.locale,

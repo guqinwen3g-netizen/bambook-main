@@ -349,10 +349,36 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
   const revLock = useLockedRevision(pageFilterKey, workspaceRevision ?? optionalWorkspace?.workspace?.revision, optionalWorkspace?.getLiveRevision);
   const pagination = useTablePagination(rates.length, pageFilterKey);
   const used = new Set(readRebate(state).claims.filter(c => c.state !== 'withdrawn').flatMap(c => [c.rateId, ...(c.rateIds || [])]));
+  const validateRebateHsCode = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 20 || !/^[\d.\s]+$/.test(trimmed)) return 'HS 编码须为 4–10 位数字（允许点号或空格分隔）';
+    const digits = trimmed.replace(/[.\s]/g, '');
+    if (!/^\d{4,10}$/.test(digits)) return 'HS 编码须为 4–10 位数字';
+    return '';
+  };
+  const validateRebateRate = (raw: string): string => {
+    const trimmed = raw.trim();
+    if (!/^\d{1,2}(?:\.\d{1,2})?$/.test(trimmed)) return '退税率须为 0–17 之间的数字（最多两位小数）';
+    const num = Number(trimmed);
+    if (!Number.isFinite(num) || num < 0 || num > 17) return '退税率须在 0% 到 17% 之间';
+    return '';
+  };
   const addSpec = (openedRevision: RevisionBox): ModuleEditorSpec => ({ title: '登记退税率版本', submitLabel: '登记',
-    fields: [{ ...field('hsCode', 'HS 编码'), hint: '4–10 位数字' }, field('rate', '退税率（%）', 'choice', true, EXPORT_REBATE_RATES), field('effectiveFrom', '生效日（按出口日期）', 'date'), field('basis', '依据（公告文号 / 文库版本）')],
+    fields: [
+      { ...field('hsCode', 'HS 编码'), hint: '4–10 位数字', validate: val => { const err = validateRebateHsCode(String(val ?? '')); return err || undefined; } },
+      { ...field('rate', '退税率（%）', 'choice', true, EXPORT_REBATE_RATES), validate: val => { const err = validateRebateRate(String(val ?? '')); return err || undefined; } },
+      field('effectiveFrom', '生效日（按出口日期）', 'date'),
+      field('basis', '依据（公告文号 / 文库版本）'),
+    ],
     initialValues: { hsCode: '', rate: '13', effectiveFrom: today(), basis: '' },
-    submit: v => revLock.runLocked(run, { type: 'rebate.rate.save', payload: { hsCode: text(v, 'hsCode'), rate: text(v, 'rate'), effectiveFrom: text(v, 'effectiveFrom'), basis: text(v, 'basis') } }, openedRevision) });
+    submit: v => {
+      const hsRaw = text(v, 'hsCode'), rateRaw = text(v, 'rate');
+      const hsErr = validateRebateHsCode(hsRaw);
+      if (hsErr) throw new Error(hsErr);
+      const rateErr = validateRebateRate(rateRaw);
+      if (rateErr) throw new Error(rateErr);
+      return revLock.runLocked(run, { type: 'rebate.rate.save', payload: { hsCode: hsRaw, rate: rateRaw, effectiveFrom: text(v, 'effectiveFrom'), basis: text(v, 'basis') } }, openedRevision);
+    } });
   const voidSpec = (r: RebateRate, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `作废 HS ${r.hsCode} · ${r.rate}%`, submitLabel: '作废此条', submitVariant: 'danger', description: '只能作废尚未被申报使用的版本；作废后保留记录。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' },
     submit: v => revLock.runLocked(run, { type: 'rebate.rate.void', payload: { id: r.id, reason: text(v, 'reason') } }, openedRevision) });
   return <Card>
@@ -386,6 +412,12 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   const claimsHidden = Boolean(access?.hidden?.some(s => s.key === 'claims')) || (!!session && !session.hasPermission('aftersales:read'));
   const liveCanShowReceiptPayerRef = React.useRef(canReadCustomers && canReadSuppliers && !claimsHidden);
   liveCanShowReceiptPayerRef.current = canReadCustomers && canReadSuppliers && !claimsHidden;
+  const liveStateRef = React.useRef(state);
+  liveStateRef.current = state;
+  const liveIsRowScopedRef = React.useRef(isRowScoped);
+  liveIsRowScopedRef.current = isRowScoped;
+  const liveTaxBaseDeniedRef = React.useRef(session ? !session.hasPermission('sensitive:tax_base') : false);
+  liveTaxBaseDeniedRef.current = session ? !session.hasPermission('sensitive:tax_base') : false;
   const maskSupplier = (name: string) => canReadSuppliers ? name : uiText(MASKED);
   const isPurchaseGroupWritable = (purchaseId: string): boolean => {
     if (!isRowScoped) return true;
@@ -558,29 +590,51 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       return revLock.runLocked(run, { type: 'rebate.claim.approve', payload: { id: claim.id, date: text(v, 'date'), amount: amt, ref: text(v, 'ref'), reason: text(v, 'reason') } }, openedRevision, { signature: moduleSignature(v.signature) });
     } });
   const receiveSpec = (openedRevision: RevisionBox): RebateEditorSpec => {
-    const receiptOptions = () => [emptyOption, ...receipts.map(r => ({ value: r.id, label: `${r.code} · ${r.date.slice(0, 10)} · ${liveCanShowReceiptPayerRef.current ? r.payer : (r.payer ? uiText(MASKED) : '')} · ${uiText('余')} ${cny(r.remaining)}`, preserveLabel: true }))];
+    const readLiveReceiveContext = () => {
+      const liveState = liveStateRef.current;
+      const liveClaim = rebateClaimForCustoms(liveState, c.id) ?? claim;
+      const liveTotals = safeRebateClaimTotals(liveClaim);
+      const liveMasked = liveTaxBaseDeniedRef.current || !!liveClaim.taxMasked;
+      const liveLcIds = lcLinkedReceiptIds(liveState);
+      const liveCustomerIds = new Set([
+        ...(liveState.orderFunding?.assignments || []).filter(a => a.state === 'active').map(a => a.receiptId),
+        ...(liveState.allocations || []).map(a => a.receiptId),
+      ]);
+      const liveReceipts = liveIsRowScopedRef.current ? [] : liveState.receipts.filter(r => r.currency === 'CNY' && r.remaining > 0 && !liveLcIds.has(r.id) && !liveCustomerIds.has(r.id));
+      return { liveClaim, liveTotals, liveMasked, liveReceipts };
+    };
+    const receiptOptions = () => {
+      const { liveReceipts } = readLiveReceiveContext();
+      return [emptyOption, ...liveReceipts.map(r => ({ value: r.id, label: `${r.code} · ${r.date.slice(0, 10)} · ${liveCanShowReceiptPayerRef.current ? r.payer : (r.payer ? uiText(MASKED) : '')} · ${uiText('余')} ${cny(r.remaining)}`, preserveLabel: true }))];
+    };
     return { requiredPerm: 'reconcile', title: '退税到账勾稽', submitLabel: '勾稽到账', description: `${claim.code} · ${uiText('待到账')} ${totals ? amount(totals.open) : '—'}`, preserveDescription: true,
     fields: [{ ...field('receiptId', '到账流水（人民币）', 'select', true, receiptOptions()), optionsOf: receiptOptions }, { ...field('amount', '勾稽金额（CNY）', 'number'), min: 0.01, step: '0.01' },
       { ...field('settle', '少收也按本次结清', 'checkbox', false), hint: '税务机关扣抵等原因到账少于核准额时勾选，并写明原因。' }, field('reason', '少收原因', 'textarea', false)],
     initialValues: { receiptId: '', amount: masked || !totals ? '' : totals.open, settle: false, reason: '' },
     issue: v => {
       const raw = String(v.amount ?? '').trim();
+      const pickedReceiptId = text(v, 'receiptId');
+      const { liveTotals, liveMasked, liveReceipts } = readLiveReceiveContext();
+      const chosen = pickedReceiptId ? liveReceipts.find(r => r.id === pickedReceiptId) : undefined;
+      if (pickedReceiptId && !chosen) return '所选到账流水已不可用于退税勾稽，请重新选择';
       if (!raw) return '';
       const cents = parseRebateCents(raw);
       if (cents === null || cents <= 0) return '勾稽金额须为大于 0 且最多两位小数的金额';
-      if (!masked && totals && cents > Math.round(totals.open * 100)) return `勾稽金额不能超过待到账余额 ${cny(totals.open)}`;
-      const chosen = receipts.find(r => r.id === text(v, 'receiptId'));
+      if (!liveMasked && liveTotals && cents > Math.round(liveTotals.open * 100)) return `勾稽金额不能超过待到账余额 ${cny(liveTotals.open)}`;
       if (chosen && cents > Math.round(chosen.remaining * 100)) return `勾稽金额不能超过所选流水余额 ${cny(chosen.remaining)}`;
       return '';
     },
     submit: v => {
       const cents = parseRebateCents(v.amount);
       if (cents === null || cents <= 0) throw new Error('勾稽金额须为大于 0 且最多两位小数的金额');
-      if (!masked && totals && cents > Math.round(totals.open * 100)) throw new Error(`勾稽金额不能超过待到账余额 ${cny(totals.open)}`);
-      const chosen = receipts.find(r => r.id === text(v, 'receiptId'));
+      const pickedReceiptId = text(v, 'receiptId');
+      const { liveClaim, liveTotals, liveMasked, liveReceipts } = readLiveReceiveContext();
+      const chosen = pickedReceiptId ? liveReceipts.find(r => r.id === pickedReceiptId) : undefined;
+      if (pickedReceiptId && !chosen) throw new Error('所选到账流水已不可用于退税勾稽，请重新选择');
+      if (!liveMasked && liveTotals && cents > Math.round(liveTotals.open * 100)) throw new Error(`勾稽金额不能超过待到账余额 ${cny(liveTotals.open)}`);
       if (chosen && cents > Math.round(chosen.remaining * 100)) throw new Error(`勾稽金额不能超过所选流水余额 ${cny(chosen.remaining)}`);
       const amt = cents / 100;
-      return revLock.runLocked(run, { type: 'rebate.claim.receive', payload: { id: claim.id, receiptId: text(v, 'receiptId'), amount: amt, settle: v.settle === true, ...(text(v, 'reason') ? { reason: text(v, 'reason') } : {}) } }, openedRevision);
+      return revLock.runLocked(run, { type: 'rebate.claim.receive', payload: { id: liveClaim.id, receiptId: pickedReceiptId, amount: amt, settle: v.settle === true, ...(text(v, 'reason') ? { reason: text(v, 'reason') } : {}) } }, openedRevision);
     } };
   };
   const withdrawSpec = (openedRevision: RevisionBox): RebateEditorSpec => ({ requiredPerm: 'rebateWrite', title: '撤回退税申报', submitLabel: '撤回', submitVariant: 'danger', description: `${claim.code} · ${uiText('释放专票与报关单')}`, preserveDescription: true, fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' },

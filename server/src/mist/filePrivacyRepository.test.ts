@@ -151,11 +151,11 @@ it('W122: denies procurement p.fileIds, revisionHistory, document snapshot contr
  await expect(repo.upload(actor('owner'),wid,{requestId:'w122-dup-rev',expectedRevision:0},{bytes:revBytes,name:'dup-rev.txt',mimeType:'text/plain'})).rejects.toMatchObject({status:403,message:expect.stringContaining('受权限限制')});
  await expect(repo.upload(actor('owner'),wid,{requestId:'w122-dup-docsnap',expectedRevision:0},{bytes:docSnapBytes,name:'dup-docsnap.txt',mimeType:'text/plain'})).rejects.toMatchObject({status:403,message:expect.stringContaining('受权限限制')});
  await expect(repo.upload(actor('owner'),wid,{requestId:'w122-dup-docsnap-img',expectedRevision:0},{bytes:docSnapPngBytes,name:'dup-docsnap.png',mimeType:'image/png'})).rejects.toMatchObject({status:403,message:expect.stringContaining('受权限限制')});
- // Authorized roles: procurement:write and reports:admin pass all 6 channels (get/download/thumb/fileText/reviewFile/upload)
+ // Authorized roles: procurement:write and reports:admin (with suppliers:read) pass all 6 channels (get/download/thumb/fileText/reviewFile/upload)
  let expectedRev=0;
  for(const scope of ['procurement:write','reports:admin']){
-  auth.users.set('reader',{active:true,permissions:['products:read','procurement:read','qc:read','inventory:read','approvals:write',scope]});
-  auth.users.get('owner')!.permissions=['products:read','products:write','procurement:read','invoices:read','vouchers:read',scope];
+  auth.users.set('reader',{active:true,permissions:['products:read','procurement:read','suppliers:read','qc:read','inventory:read','approvals:write',scope]});
+  auth.users.get('owner')!.permissions=['products:read','products:write','procurement:read','suppliers:read','invoices:read','vouchers:read',scope];
   const view=await repo.get(actor('reader'),wid);
   const listed=view.state.files.map(f=>f.id);
   expect((view.state.fulfillment.purchases[0] as any).documents[0]).toMatchObject({fileName:'PO-W122-V1.pdf',sha256:'b'.repeat(64),bytes:poBytes.length,snapshotFingerprint:'fp-w122'});

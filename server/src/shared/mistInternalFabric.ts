@@ -4,6 +4,9 @@ import type { MistContext, MistState, MistOrder, MistOrderLine, MistCommandResul
 import { resolveMember } from './mistAccounts';
 import { assertOrderApproved, assertOrderWritable, type OrderGovernanceInput, type OrderGovernanceLine } from './mistOrderGovernance';
 import { assertOrderLineOpen } from './mistOrderClosure';
+import { mistBusinessDate } from './mistBusinessClock';
+import { productionSupplierUnavailableReason } from './mistSupplierStatus';
+import { relationHoldReason, supplierRelationArchivedReason } from './mistRelationHold';
 import {
   deliveryContractId,
   hasMaterialAtFactory,
@@ -347,6 +350,30 @@ export function assertMaterialSender(root: MistState, purchaseId: string, ctx: M
   const p = root.fulfillment.purchases.find(p => p.id === purchaseId); if (!p) return fail('来源采购不存在');
   resolveMember(ctx, ctx.actorId, '交付经办人');
 }
+function assertMaterialDeliverySupplierAvailable(root: MistState, supplierId: string | undefined, now: string, supplierName?: string): void {
+  const trimmedId = (supplierId || '').trim();
+  const trimmedName = (supplierName || '').trim().toLowerCase();
+  if (!trimmedId && !trimmedName) return;
+  const suppliers = root.market?.suppliers || [];
+  const matched = trimmedId
+    ? suppliers.find(s => s.id === trimmedId)
+    : suppliers.find(s => (s.name || '').trim().toLowerCase() === trimmedName);
+  const resolvedId = trimmedId || matched?.id || '';
+  if (matched) {
+    const unavailable = productionSupplierUnavailableReason(matched, mistBusinessDate(now));
+    if (unavailable) fail(unavailable, 'PRECONDITION');
+  }
+  if (resolvedId) {
+    const archived = supplierRelationArchivedReason(root, resolvedId);
+    if (archived) fail(archived, 'PRECONDITION');
+    const held = relationHoldReason(root, { supplierId: resolvedId });
+    if (held) fail(held, 'PRECONDITION');
+  } else if (trimmedName) {
+    const rel = (root.market?.relations || []).find(r => (r.supplierId || r.category === 'Supplier') && ((r.name || '').trim().toLowerCase() === trimmedName || (r.aliases || []).some(a => (a || '').trim().toLowerCase() === trimmedName)));
+    if (rel?.status === 'archived') fail('该供应商关系已归档，请先恢复后再操作', 'PRECONDITION');
+    if (rel?.hold) fail(`该供应商往来已冻结（${rel.hold.reason || '暂停新业务'}）`, 'PRECONDITION');
+  }
+}
 export function prepareMaterialDelivery(root: MistState, purchaseId: string, productionId: unknown, quantity: number, ctx: MistContext, targetPurchaseId?: unknown): MaterialDeliveryLink {
   assertMaterialSender(root, purchaseId, ctx);
   const p = root.fulfillment.purchases.find(p => p.id === purchaseId)!, source = lineFor(root, p.orderId, p.lineId);
@@ -357,6 +384,7 @@ export function prepareMaterialDelivery(root: MistState, purchaseId: string, pro
     const contract = root.fulfillment.purchases.find(c => c.id === identity(targetPurchaseId, '接收加工单'));
     if (!isFabricStageSource(p) || !contract || contract.id === p.id || !isFabricIntermediateProcessing(contract) || !readyProcessing(contract) || contract.orderId !== p.orderId || contract.lineId !== p.lineId) return fail('请选择本条目已接单的前道加工单');
     if (feedsInto(root, contract.id, p.id)) return fail('该加工单的成品已交给本单，不能再交回');
+    assertMaterialDeliverySupplierAvailable(root, contract.supplierId, ctx.now, contract.supplier);
     const receiver = resolveMember(ctx, source.order.ownerId, '接收负责人', 'fabric');
     return { contractId: contract.id, orderId: source.order.id, lineId: source.line.id, supplierId: contract.supplierId, supplier: contract.supplier, receiverId: receiver.id, receiver: receiver.name };
   }
@@ -366,6 +394,7 @@ export function prepareMaterialDelivery(root: MistState, purchaseId: string, pro
   const stage = isFabricStageSource(p);
   if (!production || production.closed || !target || target.order.type !== (stage ? 'fabric' : 'garment') || contract?.kind !== 'processing' || contract.state !== 'approved' || !contract.offlineSend || !contract.supplierConfirmation) return fail(stage ? '请选择本条目已接单的面料加工单' : '请选择已接单的成衣加工分支');
   assertOrderApproved(root, target.order.id); assertOrderLineOpen(target.line);
+  assertMaterialDeliverySupplierAvailable(root, contract.supplierId, ctx.now, contract.supplier);
   let allocation: MistInternalFabricAllocation | undefined;
   if (stage) {
     // Greige/yarn goes to the same item's next process; quantities stay in the purchase unit, no conversion.

@@ -1,6 +1,8 @@
 import type { PrismaClient } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { loadUserWithRoles, buildLoadedAuthTokenPayload } from '../auth/tokenHelpers';
+import { isTokenRevoked } from '../auth/sessionRevocation';
+import { isCurrentSessionRevoked } from '../auth/currentSessionRevocation';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import { CompanyAccessError } from '../auth/companyAccess';
 import { createPermissionService, hasScope } from '../auth/permissionService';
@@ -47,6 +49,19 @@ export async function loadOrderQueryReadAccess(prisma: PrismaClient, context: Or
   try {
     const user = await loadUserWithRoles(prisma, context.actor.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) throw businessError('ACCOUNT_DISABLED', '账号已失效，请重新登录。');
+    const issuedAt = typeof context.actor.credentialIssuedAt === 'number' && Number.isFinite(context.actor.credentialIssuedAt)
+      ? context.actor.credentialIssuedAt
+      : typeof (context.actor as any)?.iat === 'number' && Number.isFinite((context.actor as any).iat)
+        ? (context.actor as any).iat
+        : undefined;
+    if ((issuedAt !== undefined || context.actor.credentialVersion !== undefined) && isTokenRevoked((user as any).metadata, issuedAt, context.actor.credentialVersion)) {
+      throw businessError('SESSION_REVOKED', '登录已失效，请重新登录。');
+    }
+    if (context.actor.sessionId && typeof (prisma as any)?.authSessionRevocation?.findUnique === 'function') {
+      if (await isCurrentSessionRevoked(prisma as any, context.actor)) {
+        throw businessError('SESSION_REVOKED', '当前设备已退出，请重新登录。');
+      }
+    }
     const rawContextCompanyId = currentCompanyId();
     const rawActorCompanyId = context.actor.companyId;
     if (rawContextCompanyId === null || (typeof rawContextCompanyId === 'string' && !rawContextCompanyId.trim())) {
@@ -70,7 +85,7 @@ export async function loadOrderQueryReadAccess(prisma: PrismaClient, context: Or
     current = preserveAgentIdentity(current, context.actor);
     if (context.actor.permissionCeiling !== undefined) current.permissionCeiling = [...context.actor.permissionCeiling];
   } catch (error: any) {
-    if (error?.code === 'ACCOUNT_DISABLED' || error?.code === 'FORBIDDEN' || error instanceof CompanyAccessError) throw error;
+    if (error?.code === 'ACCOUNT_DISABLED' || error?.code === 'SESSION_REVOKED' || error?.code === 'FORBIDDEN' || error instanceof CompanyAccessError) throw error;
     throw businessError('AUTHORIZATION_UNAVAILABLE', '暂时无法核验订单读取权限，请稍后重试。');
   }
   const can = (scope: PermissionScope) => hasScope({...current,roles:[]},scope);

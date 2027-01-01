@@ -3,9 +3,9 @@ import {Button,Card,CardHeader,Dialog,Facts,TextLink} from '../../../../componen
 import {TRIMMING_CATEGORIES,trimmingParameterFields} from '../../../../server/src/_shared/trimmingFields';
 import {uiText,uiUnit} from '../../../../services/interfaceLanguage';
 import {MATERIAL_COLORS,MATERIAL_NATURES,MATERIAL_PROVIDERS,materialChangeBlocker,type GarmentMaterialUse,type MaterialUseDetails} from '../../../../server/src/shared/mistGarmentMaterials';
-import {relationHoldReason} from '../../../../server/src/shared/mistRelationHold';
+import {relationHoldReason,supplierRelationArchivedReason} from '../../../../server/src/shared/mistRelationHold';
 import {supplierBusinessDay,supplierUnavailableReason} from '../../../../server/src/shared/mistSupplierStatus';
-import type {MistCommand,MistDev,MistVersion} from '../../../../server/src/shared/mistWorkspace';
+import type {MistCommand,MistDev,MistState,MistVersion} from '../../../../server/src/shared/mistWorkspace';
 import {businessNow} from '../runtime/businessClock';
 import {useMistWorkspace} from '../runtime/workspace';
 import {useMistSession,useOptionalMistSession} from '../runtime/auth';
@@ -81,6 +81,24 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
   const allowed=session.hasPermission('products:write')&&session.hasPermission('products:read')&&devWritable,stop=w.state?materialChangeBlocker(w.state,dev,version):'正在读取';
   const canReadSuppliers=session.hasPermission('suppliers:read');
   const canReadCost=session.hasPermission('sensitive:cost');
+  const liveStateRef=React.useRef<MistState|null|undefined>(w.state);
+  liveStateRef.current=w.state;
+  const liveCanReadSuppliersRef=React.useRef(canReadSuppliers);
+  liveCanReadSuppliersRef.current=canReadSuppliers;
+  const liveCanReadCostRef=React.useRef(canReadCost);
+  liveCanReadCostRef.current=canReadCost;
+  const supplierOfferBlocker=(liveState:MistState|null|undefined,supplierId:string,hideName:boolean):string=>{
+    if(!liveState||!supplierId)return '';
+    const supplier=liveState.market?.suppliers?.find(r=>r.id===supplierId);
+    if(!supplier)return '所选供应商不可用';
+    const unavail=supplierUnavailableReason(supplier,supplierBusinessDay(businessNow()));
+    if(unavail)return hideName?'所选供应商当前不可用':unavail;
+    const archived=supplierRelationArchivedReason(liveState,supplierId,hideName);
+    if(archived)return archived;
+    const held=relationHoldReason(liveState,{supplierId},hideName);
+    if(held)return held;
+    return '';
+  };
   const wsBusy=Boolean(w.saving||w.pending||w.pendingCreate);
   const canEditMaterials=allowed&&!stop;
   const canEditMaterialsRef=React.useRef(canEditMaterials);
@@ -98,12 +116,22 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
       {key:'trimTaskId',label:'已确认辅料',type:'select',required:true,when:{key:'nature',values:['developed']},
         options:confirmedTasks.map(task=>({value:task.id,label:task.code+' · '+task.confirmed!.name,preserveLabel:true}))},
       ...(canReadSuppliers&&canReadCost?products.flatMap(p=>{
-        const today=supplierBusinessDay(businessNow());
-        const sources=(p.sources||[]).filter(s=>s.quoteTerms&&!s.priceMasked&&w.state?.market.suppliers.some(supplier=>supplier.id===s.supplierId&&!supplierUnavailableReason(supplier,today)&&!(w.state&&relationHoldReason(w.state,{supplierId:supplier.id}))));
-        return sources.length?[{key:'quote_'+p.id,label:'供应报价',type:'select' as const,when:[{key:'productId',values:[p.id]},{key:'nature',values:['existing','substitute']}],options:[{value:'',label:'未选报价'},...sources.map(s=>{
-          const name=w.state?.market.suppliers.find(r=>r.id===s.supplierId)?.name;
-          return {value:s.supplierId,label:`${name} · ${s.price} ${s.currency}/${s.quoteTerms!.unit} · ${s.quoteTerms!.date}`,preserveLabel:true};
-        })]}]:[];
+        const eligibleSources=(liveState:MistState|null|undefined,hideName:boolean)=>{
+          const prod=liveState?.market?.products?.find(x=>x.id===p.id)||p;
+          return (prod.sources||[]).filter(s=>s.quoteTerms&&!s.priceMasked&&!supplierOfferBlocker(liveState,s.supplierId,hideName));
+        };
+        const initialSources=eligibleSources(w.state,!canReadSuppliers);
+        const quoteOptions=()=>{
+          const liveState=liveStateRef.current;
+          const liveCanRead=liveCanReadSuppliersRef.current;
+          const liveCanCost=liveCanReadCostRef.current;
+          if(!liveCanRead||!liveCanCost)return [{value:'',label:'未选报价'}];
+          return [{value:'',label:'未选报价'},...eligibleSources(liveState,!liveCanRead).map(s=>{
+            const name=liveState?.market?.suppliers?.find(r=>r.id===s.supplierId)?.name;
+            return {value:s.supplierId,label:`${name} · ${s.price} ${s.currency}/${s.quoteTerms!.unit} · ${s.quoteTerms!.date}`,preserveLabel:true};
+          })];
+        };
+        return initialSources.length?[{key:'quote_'+p.id,label:'供应报价',type:'select' as const,when:[{key:'productId',values:[p.id]},{key:'nature',values:['existing','substitute']}],optionsOf:quoteOptions}]:[];
       }):[]),
     ];
     setEditor({title:use?'修改用法':'选用辅料',submitLabel:'保存用料',initialValues:{productId:'',trimTaskId:'',nature:'existing',position:use?.position||'',perPiece:use?.perPiece||'',unit:use?.unit||'',
@@ -125,6 +153,11 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
         if (use) return runLocked({type:'development.material.edit',payload:{...base,useId:use.id,...usage}},snap);
         if (values.nature==='developed') return runLocked({type:'development.material.addDeveloped',
           payload:{...base,trimTaskId:String(values.trimTaskId||''),...usage}},snap);
+        if (supplier) {
+          if(!liveCanReadSuppliersRef.current||!liveCanReadCostRef.current)throw new Error('当前账号没有查看供应报价权限，不能指定供应报价');
+          const blocked=supplierOfferBlocker(liveStateRef.current,supplier,!liveCanReadSuppliersRef.current);
+          if(blocked)throw new Error(blocked);
+        }
         return runLocked({type:'development.material.add',payload:{...base,productId:id,nature:values.nature as 'existing'|'substitute',
           ...(supplier?{offerSupplierId:supplier}:{}),...usage}},snap);
       }});

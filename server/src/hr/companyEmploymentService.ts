@@ -245,7 +245,8 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         };
         let saved;
         if (creating) {
-          const existingNumbers = await tx.employeeProfile.findMany({ where: { companyId }, select: { employeeNo: true } });
+          const existingNumbers = await tx.employeeProfile.findMany({ where: { companyId }, select: { employeeNo: true }, orderBy: [{ employeeNo: 'desc' }, { id: 'asc' }], take: 10001 });
+          if (existingNumbers.length > 10000) throw new HrError('SERVICE_UNAVAILABLE', '员工工号数量超过单次分配上限，请联系管理员处理。', 503);
           const used = new Set(existingNumbers.map(row => row.employeeNo));
           let next = existingNumbers.length + 1;
           while (used.has('E' + String(next).padStart(4, '0'))) next++;

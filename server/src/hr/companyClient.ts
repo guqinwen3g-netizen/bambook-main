@@ -154,9 +154,27 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
         const needsDeptProjection = !next.select || Boolean(next.select.primaryDeptId || next.select.primaryDepartment);
         if (!needsDeptProjection) return result;
         const rows = Array.isArray(result) ? result : [result];
-        const unloaded = rows.filter((row: any) => row && typeof row.id === 'string' && !row.roles).map((row: any) => row.id);
-        const assignments = unloaded.length ? await db.userRole.findMany({ where: { userId: { in: unloaded }, role: { companyId } }, include: { department: true } }) : [];
-        const project = (row: any) => { const roles = row.roles ?? assignments.filter((r: any) => r.userId === row.id); const department = roles.find((r: any) => r.department?.companyId === companyId)?.department ?? (row.primaryDepartment?.companyId === companyId ? row.primaryDepartment : null); return { ...row, primaryDeptId: department?.id ?? null, ...(row.primaryDepartment !== undefined ? { primaryDepartment: department } : {}) }; };
+        const unloaded = [...new Set(rows.filter((row: any) => row && typeof row.id === 'string' && !row.roles).map((row: any) => row.id))];
+        const COMPANY_USER_ROLE_CAP = 5000;
+        const assignmentsByUser = new Map<string, any[]>();
+        let totalAssignments = 0;
+        for (let offset = 0; offset < unloaded.length; offset += 200) {
+          const chunk = unloaded.slice(offset, offset + 200);
+          const remaining = COMPANY_USER_ROLE_CAP - totalAssignments;
+          const batch = await db.userRole.findMany({ where: { userId: { in: chunk }, role: { companyId } }, include: { department: true }, orderBy: { id: 'asc' }, take: remaining + 1 });
+          if (Array.isArray(batch)) {
+            totalAssignments += batch.length;
+            if (totalAssignments > COMPANY_USER_ROLE_CAP) {
+              throw Object.assign(new Error('公司成员角色投影查询超出上限，请缩小查询范围。'), { code: 'AUTHORIZATION_UNAVAILABLE', status: 503, statusCode: 503 });
+            }
+            for (const item of batch) {
+              const list = assignmentsByUser.get(item.userId) ?? [];
+              list.push(item);
+              assignmentsByUser.set(item.userId, list);
+            }
+          }
+        }
+        const project = (row: any) => { const roles = row.roles ?? assignmentsByUser.get(row.id) ?? []; const department = roles.find((r: any) => r.department?.companyId === companyId)?.department ?? (row.primaryDepartment?.companyId === companyId ? row.primaryDepartment : null); return { ...row, primaryDeptId: department?.id ?? null, ...(row.primaryDepartment !== undefined ? { primaryDepartment: department } : {}) }; };
         return Array.isArray(result) ? result.map(project) : typeof result === 'object' ? project(result) : result;
       };
     } });

@@ -210,9 +210,9 @@ it('W122: blocks p.fileIds, revisionHistory snapshot fileIds and sha256 copies f
  expect(restrictedUploadContent(state,qcReader,'owner',privacy,privacy.digests.get(poCopy.id)!,poCopy.size)).toBe(true);
  expect(restrictedUploadContent(state,qcReader,'owner',privacy,privacy.digests.get(revCopy.id)!,revCopy.size)).toBe(true);
  expect(restrictedUploadContent(state,qcReader,'owner',privacy,privacy.digests.get(receiptPhoto.id)!,receiptPhoto.size)).toBe(false);
- // Authorized roles: procurement:write and reports:admin
+ // Authorized roles: procurement:write / reports:admin together with suppliers:read (CO2-06)
  for(const scope of ['procurement:write','reports:admin']){
-  const allowed={...qcReader,permissions:[...qcReader.permissions,scope]} as TokenPayload;
+  const allowed={...qcReader,permissions:[...qcReader.permissions,'suppliers:read',scope]} as TokenPayload;
   const denied=restrictedSensitiveFiles(state,allowed,'owner',privacy);
   expect(denied.has(poFile.id)).toBe(false);
   expect(denied.has(poCopy.id)).toBe(false);

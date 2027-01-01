@@ -5,6 +5,7 @@ import { developmentCharged, developmentInitiator } from '../../../../server/src
 import { developmentBillingInvoices, developmentBillingStage, developmentFeeSummary, developmentSamplesOf, makingFeeBlocker, unbilledDevelopmentCharges } from '../../../../server/src/shared/mistDevelopmentBilling';
 import type { MistCommand, MistDev, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { isActiveMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import { useNav } from '../nav';
 import { useOptionalMistSession } from '../runtime/auth';
 import { DraftFiles, today } from './modules/fulfillmentKit';
@@ -63,6 +64,18 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
   const devWritable = isDevWritableInScope(dev, state, ws?.workspace?.access, session?.user?.id || '');
   const canWrite = !!session?.hasPermission('products:write') && devWritable;
   const canOpenInvoices = !session?.canAccessView || session.canAccessView(View.Invoices);
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const liveStateRef = React.useRef(ws?.state ?? state);
+  React.useLayoutEffect(() => { liveStateRef.current = ws?.state ?? state; }, [ws?.state, state]);
+  const liveCanReadCustomersRef = React.useRef(canReadCustomers);
+  liveCanReadCustomersRef.current = canReadCustomers;
+  const invoiceCustomerBlocker = (liveState: MistState | null | undefined, hideName: boolean): string => {
+    if (!dev.customerId || !liveState) return '';
+    if ((liveState.market?.relations || []).some(rel => rel.customerId === dev.customerId && rel.status === 'archived')) {
+      return '客户档案已停用，不能开具开发发票';
+    }
+    return relationHoldReason(liveState, { customerId: dev.customerId }, hideName);
+  };
   const hasPending = !!pending || !!ws?.pending || !!ws?.pendingCreate;
   const dirty = canWrite && !hasPending && !!action && (uploading || (initialSnapshot !== null && billingDraftSnapshot(action, form, fileIds) !== initialSnapshot));
   const unsaved = useUnsavedGuard({ dirty });
@@ -239,9 +252,21 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
   const mixed = new Set(chosen.map(row => row.currency)).size > 1;
   const valid = action === 'invoice' ? chosen.length > 0 && !mixed && !!form.date && !!form.number.trim() && fileIds.length > 0
     : action === 'withdraw' || action === 'void' ? !!form.evidence.trim()
-    : amountValid && (action === 'making' ? !!form.sampleId : !!form.description.trim() && (action !== 'charge' || !!form.evidence.trim()));
+    : amountValid && (action === 'making' ? !!form.sampleId : !!form.description.trim() && (action !== 'expense' || !!form.date) && (action !== 'charge' || !!form.evidence.trim()));
   const submit = async () => {
     if (blocked || !canWrite || !valid || lock.current || (action === 'invoice' && summaryDataError)) return;
+    const currentDay = today();
+    if (action !== 'void' && action !== 'withdraw') {
+      const liveDev = liveStateRef.current?.devs?.find(d => d.id === dev.id);
+      if (liveDev?.closure?.kind === 'cancelled') { setFailure('开发案已取消，不能继续登记费用或开票'); return; }
+    }
+    if (action === 'invoice') {
+      const custBlocker = invoiceCustomerBlocker(liveStateRef.current, !liveCanReadCustomersRef.current);
+      if (custBlocker) { setFailure(custBlocker); return; }
+      if (form.date && form.date < currentDay) { setFailure('发票到期日不能早于今天'); return; }
+    } else if (action === 'expense') {
+      if (form.date && form.date > currentDay) { setFailure('费用发生日期不能晚于今天'); return; }
+    }
     let command: MistCommand;
     if (action === 'making') command = { type: 'development.fee.recordMaking', payload: { devId: dev.id, sampleId: form.sampleId, amount: Number(form.amount), currency: form.currency.toUpperCase() } };
     else if (action === 'expense') command = { type: 'development.expense.add', payload: { devId: dev.id, amount: Number(form.amount), currency: form.currency.toUpperCase(), description: form.description, date: form.date, ...(form.version !== '*' ? { versionId: form.version } : {}) } };
@@ -301,6 +326,7 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
   const versionOptions = [{ value: '*', label: '整案' }, ...dev.versionIds.flatMap(id => { const v = state.versions.find(row => row.id === id); return v ? [{ value: id, label: v.label }] : []; })];
   const cancelled = dev.closure?.kind === 'cancelled';
   const cancelledReason = cancelled ? '开发案已取消，不能新增费用或开票' : '';
+  const invoiceCustBlocker = invoiceCustomerBlocker(ws?.state ?? state, !canReadCustomers);
   const chargeBlocker = cancelledReason || (!dev.versionIds.length ? '请先建立开发版本后再登记客户收费' : '');
   return <Card><CardHeader title={uiText('开发费用')} tools={stage ? <Pill tone={stage.tone}>{uiText(stage.label)}</Pill> : <Pill>{uiText('不向客户收费')}</Pill>} />
     <div className="mist-card-body mist-col">
@@ -312,7 +338,7 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
           <div style={billingMetaStyle}><span style={billingAmountStyle}>{money(row.amount, row.currency)}</span><span style={billingPillWrapStyle}><Pill>{uiText(unbilled ? '未开票' : '已开票')}</Pill></span>{canWrite && unbilled && <Button size="sm" variant="quiet" disabled={blocked} onClick={() => { setVoidId(row.id); open('void'); }}>{uiText('作废此条')}</Button>}</div>
         </div>; })}
         {!(dev.billing?.charges || []).length && <span className="mist-note">{uiText('暂无收费项')}</span>}
-        {canWrite && <Button variant="primary" disabled={blocked || cancelled || summaryDataError || !chosen.length || dev.billing?.request?.state === 'pending'} title={uiText(cancelledReason || undefined)} onClick={() => open('invoice')}>{uiText('开具发票')}</Button>}
+        {canWrite && <Button variant="primary" disabled={blocked || cancelled || !!invoiceCustBlocker || summaryDataError || !chosen.length || dev.billing?.request?.state === 'pending'} title={uiText(cancelledReason || invoiceCustBlocker || undefined)} onClick={() => open('invoice')}>{uiText('开具发票')}</Button>}
       </>}
       {invoices.map(invoice => <div className="mist-row" key={invoice.id} style={billingRowStyle}><span style={billingDescStyle}>{canOpenInvoices ? <TextLink onClick={() => go('invoices', invoice.id)}><Mono preserve>{invoice.code}</Mono></TextLink> : <Mono preserve>{invoice.code}</Mono>}</span><div style={billingMetaStyle}><span style={billingAmountStyle}>{money(invoice.amount, invoice.currency)}</span><span style={billingPillWrapStyle}><Pill tone={invoice.voidedAt ? 'bad' : invoice.financeStatus === 'pending' ? 'warn' : invoice.open > 0 ? 'accent' : 'ok'}>{uiText(!isActiveMistInvoice(invoice) ? '已作废' : invoice.financeStatus === 'pending' ? '待财务确认' : invoice.open > 0 ? '待收款' : '已结清')}</Pill></span></div></div>)}
       <RecordDisclosure title="本案支出">
