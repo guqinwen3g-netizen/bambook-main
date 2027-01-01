@@ -27,6 +27,11 @@ import { writeFieldAuditDiff, writeRouteAuditLog, resolveAuditActorId } from '..
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import { todayLocalKey, localDateKey } from '../shared/localDate';
 import { isCalendarDay } from '../shared/mistBusinessClock';
+import { businessError } from '../shared/errorCodes';
+
+const CRM_QUERY_CHUNK_SIZE = 200;
+const CRM_DEMOTE_PRIMARY_CAP = 500;
+const CRM_OVERDUE_FOLLOWUP_CAP = 500;
 
 const auditCompanyField = () => {
   const cid = currentCompanyId();
@@ -200,12 +205,21 @@ async function demoteOtherPrimaries(
   const demoted = await tx.contact.findMany({
     where: { relationId: args.relationId, isPrimary: true, id: { not: args.exceptId }, deletedAt: null },
     select: { id: true },
+    orderBy: { id: 'asc' },
+    take: CRM_DEMOTE_PRIMARY_CAP + 1,
   });
+  if (demoted.length > CRM_DEMOTE_PRIMARY_CAP) {
+    throw businessError('AUTHORIZATION_UNAVAILABLE', '同组织主联系人数量超出核验上限，请稍后重试');
+  }
   if (demoted.length === 0) return;
-  await tx.contact.updateMany({
-    where: { id: { in: demoted.map((d: { id: string }) => d.id) }, deletedAt: null },
-    data: { isPrimary: false, updatedAt: args.ts },
-  });
+  const demotedIds = demoted.map((d: { id: string }) => d.id);
+  for (let offset = 0; offset < demotedIds.length; offset += CRM_QUERY_CHUNK_SIZE) {
+    const chunk = demotedIds.slice(offset, offset + CRM_QUERY_CHUNK_SIZE);
+    await tx.contact.updateMany({
+      where: { id: { in: chunk }, deletedAt: null },
+      data: { isPrimary: false, updatedAt: args.ts },
+    });
+  }
   for (const d of demoted) {
     await writeFieldAuditDiff({
       prisma: tx,
@@ -833,19 +847,26 @@ export function createCrmService(prisma: PrismaClient) {
   async function attachFollowUpContacts<T extends { contactId: string | null }>(rows: T[]): Promise<(T & { contact: { name: string; title: string | null } | null })[]> {
     const contactIds = [...new Set(rows.map(r => r.contactId).filter((id): id is string => !!id))];
     if (contactIds.length === 0) return rows as any;
-    const [contactRows, people] = await Promise.all([
-      prisma.contact.findMany({
-        where: { id: { in: contactIds }, deletedAt: null },
-        select: { id: true, name: true, title: true },
-      }),
-      prisma.relation.findMany({
-        where: { id: { in: contactIds }, isOrganization: false, deletedAt: null },
-        select: { id: true, name: true, role: true },
-      }),
-    ]);
     const byId = new Map<string, { name: string; title: string | null }>();
-    for (const c of contactRows) byId.set(c.id, { name: c.name, title: c.title ?? null });
-    for (const p of people) if (!byId.has(p.id)) byId.set(p.id, { name: p.name, title: p.role ?? null });
+    for (let offset = 0; offset < contactIds.length; offset += CRM_QUERY_CHUNK_SIZE) {
+      const chunk = contactIds.slice(offset, offset + CRM_QUERY_CHUNK_SIZE);
+      const [contactRows, people] = await Promise.all([
+        prisma.contact.findMany({
+          where: { id: { in: chunk }, deletedAt: null },
+          select: { id: true, name: true, title: true },
+          orderBy: { id: 'asc' },
+          take: chunk.length,
+        }),
+        prisma.relation.findMany({
+          where: { id: { in: chunk }, isOrganization: false, deletedAt: null },
+          select: { id: true, name: true, role: true },
+          orderBy: { id: 'asc' },
+          take: chunk.length,
+        }),
+      ]);
+      for (const c of contactRows) byId.set(c.id, { name: c.name, title: c.title ?? null });
+      for (const p of people) if (!byId.has(p.id)) byId.set(p.id, { name: p.name, title: p.role ?? null });
+    }
     return rows.map(row => ({
       ...row,
       contact: row.contactId ? (byId.get(row.contactId) ?? null) : null,
@@ -999,15 +1020,19 @@ export function createCrmService(prisma: PrismaClient) {
     const today = businessNowDate();
     today.setDate(today.getDate() - daysAhead);
     const cutoff = localDateKey(today);
-    return prisma.followUpRecord.findMany({
+    const rows = await prisma.followUpRecord.findMany({
       where: {
         deletedAt: null,
         nextFollowUpAt: { lt: cutoff, not: null },
       },
-      orderBy: { nextFollowUpAt: 'asc' },
-      take: 200,
+      orderBy: [{ nextFollowUpAt: 'asc' }, { id: 'asc' }],
+      take: CRM_OVERDUE_FOLLOWUP_CAP + 1,
       include: { relation: { select: { name: true, category: true } } },
     });
+    if (rows.length > CRM_OVERDUE_FOLLOWUP_CAP) {
+      throw businessError('AUTHORIZATION_UNAVAILABLE', '逾期跟进记录超出核验上限，请缩小范围或联系管理员');
+    }
+    return rows;
   }
 
   // ══════════════════════════════════════════════════════════════

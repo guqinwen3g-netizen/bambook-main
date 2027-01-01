@@ -186,6 +186,37 @@ export function supplierArchiveFileIds(state: MistState): Set<string> {
   }
   return ids;
 }
+export function customerArchiveFileIds(state: MistState): Set<string> {
+  const ids = new Set<string>();
+  for (const r of state.market?.relations || []) {
+    const isCustomer = Boolean(r.customerId) || r.category === 'Customer';
+    if (!isCustomer) continue;
+    if (!r.supplierId) {
+      for (const fid of r.fileIds || []) if (fid) ids.add(fid);
+      for (const sc of r.screenings || []) for (const fid of sc.fileIds || []) if (fid) ids.add(fid);
+      continue;
+    }
+    const origin = r.supplierRelationSource;
+    if (origin) {
+      for (const fid of origin.customerFileIds || []) if (fid) ids.add(fid);
+      const custScreenings = new Set(origin.customerScreeningIds || []);
+      const origSupFiles = new Set(origin.relation?.fileIds || []);
+      const origSupScreenings = new Set((origin.relation?.screenings || []).map(sc => sc.id));
+      for (const fid of r.fileIds || []) {
+        if (fid && !origSupFiles.has(fid)) ids.add(fid);
+      }
+      for (const sc of r.screenings || []) {
+        if (!custScreenings.has(sc.id) && origSupScreenings.has(sc.id)) continue;
+        for (const fid of sc.fileIds || []) if (fid && !origSupFiles.has(fid)) ids.add(fid);
+      }
+      for (const sc of origin.relation?.screenings || []) {
+        if (!custScreenings.has(sc.id)) continue;
+        for (const fid of sc.fileIds || []) if (fid) ids.add(fid);
+      }
+    }
+  }
+  return ids;
+}
 export function claimSupplierFileIds(state: MistState): Set<string> {
   const nonSupplierClaimFiles = new Set<string>();
   for (const claim of state.platform?.claims || []) {
@@ -350,6 +381,7 @@ export function sensitiveOriginalFileIds(state: MistState): Set<string> {
     ...garmentTrimNoticeFileIds(state),
     ...developmentNoticeFileIds(state),
     ...supplierArchiveFileIds(state),
+    ...customerArchiveFileIds(state),
     ...claimSupplierFileIds(state),
     ...companyBankArchivePdfFileIds(state),
     ...creditDocumentFileIds(state),
@@ -370,7 +402,7 @@ function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayl
   if (!email || (!email.messages?.length && !email.drafts?.length && !email.sends?.length)) return denied;
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
   const missingTax = !hasScope(actor, 'sensitive:tax_base');
-  const missingProc = !(hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin'));
+  const missingProc = !(hasScope(actor, 'suppliers:read') && (hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin')));
   const missingCost = !(hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost'));
   const missingFabricCost = !(hasScope(actor, 'sensitive:cost') || hasScope(actor, 'pricing:admin'));
   const missingProfit = !hasScope(actor, 'sensitive:profit');
@@ -477,6 +509,9 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
     for (const fileId of developmentNoticeFileIds(state)) denied.add(fileId);
     for (const fileId of supplierArchiveFileIds(state)) denied.add(fileId);
     for (const fileId of claimSupplierFileIds(state)) denied.add(fileId);
+  }
+  if (!hasScope(actor, 'relations:read')) {
+    for (const fileId of customerArchiveFileIds(state)) denied.add(fileId);
   }
   for (const fileId of sharedMailSensitiveAttachmentFileIds(state, actor)) denied.add(fileId);
   const maintainer = fileMaintainer(actor, ownerId);

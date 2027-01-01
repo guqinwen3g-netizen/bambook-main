@@ -3,8 +3,11 @@ import type { TokenPayload } from '../auth/service';
 import { CompanyAccessError } from '../auth/companyAccess';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
+import { isTokenRevoked } from '../auth/sessionRevocation';
+import { isCurrentSessionRevoked } from '../auth/currentSessionRevocation';
 import { createPermissionService, hasScope } from '../auth/permissionService';
 import { buildScopeWhereFromResolver } from '../auth/dataScopeWhere';
+import { isAgentActor } from '../mist/agentDelegation';
 import { createTeamShareService } from '../teams/teamShareService';
 
 /** DR-042 §5.1/5.3: business subtrees inherit actual customer L2 visibility.
@@ -12,7 +15,7 @@ import { createTeamShareService } from '../teams/teamShareService';
  * DB faults cannot be presented as a successfully empty customer/work queue.
  */
 export class ClaimVisibilityError extends Error {
-  constructor(readonly code: 'NOT_FOUND' | 'VALIDATION_FAILED' | 'DEPENDENCY_CHECK_FAILED' | 'ACCOUNT_DISABLED' | 'FORBIDDEN',
+  constructor(readonly code: 'NOT_FOUND' | 'VALIDATION_FAILED' | 'DEPENDENCY_CHECK_FAILED' | 'ACCOUNT_DISABLED' | 'FORBIDDEN' | 'SESSION_REVOKED',
     message: string) { super(message); this.statusCode = httpStatusOfCode(code); }
   readonly statusCode: number;
 }
@@ -120,6 +123,12 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
   async function context() {
     if (!contextPromise) contextPromise = checked(async () => {
       // Re-read identity, role tree and personal grants. Keep credential ceilings.
+      if (isAgentActor(inputActor)) {
+        throw new ClaimVisibilityError('FORBIDDEN', 'Agent 会话不能访问售后案件');
+      }
+      if (inputActor.platformOnly === true) {
+        throw new ClaimVisibilityError('FORBIDDEN', '请先选择公司再访问售后案件');
+      }
       if (inputActor.companyId === null || (typeof inputActor.companyId === 'string' && !inputActor.companyId.trim())) {
         throw new ClaimVisibilityError('FORBIDDEN', '公司上下文无效，拒绝访问售后案件');
       }
@@ -139,6 +148,23 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
       const normCompanyId = inputCompanyId !== undefined ? inputCompanyId : ctxCompanyId;
       const user = await loadUserWithRoles(prisma, inputActor.userId);
       if (!user || user.status !== 'active' || user.deletedAt != null) throw new ClaimVisibilityError('ACCOUNT_DISABLED', '当前账号不可用');
+      const issuedAt = typeof inputActor.credentialIssuedAt === 'number' && Number.isFinite(inputActor.credentialIssuedAt)
+        ? inputActor.credentialIssuedAt
+        : typeof (inputActor as any)?.iat === 'number' && Number.isFinite((inputActor as any).iat)
+          ? (inputActor as any).iat
+          : undefined;
+      if ((issuedAt !== undefined || inputActor.credentialVersion !== undefined) && isTokenRevoked((user as any).metadata, issuedAt, inputActor.credentialVersion)) {
+        throw new ClaimVisibilityError('SESSION_REVOKED', '登录已失效，请重新登录。');
+      }
+      if (inputActor.sessionId && typeof prisma?.authSessionRevocation?.findUnique === 'function') {
+        let revoked = false;
+        try {
+          revoked = await isCurrentSessionRevoked(prisma, inputActor);
+        } catch {
+          throw unavailable();
+        }
+        if (revoked) throw new ClaimVisibilityError('SESSION_REVOKED', '当前设备已退出，请重新登录。');
+      }
       const matchingPlatformCompany = normCompanyId && inputActor.platformCompany?.companyId === normCompanyId
         ? inputActor.platformCompany
         : undefined;
@@ -147,14 +173,15 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
         : await buildLoadedAuthTokenPayload(prisma, user, normCompanyId);
       if (inputActor.permissionCeiling !== undefined) actor.permissionCeiling = [...inputActor.permissionCeiling];
       // The existing general resolver has compatibility fallbacks on team-query
-      // faults. Observe that exact delegated query instead of inventing a role map.
+      // faults. Observe both teamMember and teamDataGrant queries instead of inventing a role map.
       let resolverFault = false;
       const strictPrisma = new Proxy(prisma, { get(target, key) {
-        if (key !== 'teamMember') return Reflect.get(target, key);
-        if (!target.teamMember) { resolverFault = true; throw unavailable(); }
-        return new Proxy(target.teamMember, { get(delegate, method) {
-          if (method !== 'findMany') return Reflect.get(delegate, method);
-          return async (...args: any[]) => { try { return await delegate.findMany(...args); } catch (error) { resolverFault = true; throw error; } };
+        if (key !== 'teamMember' && key !== 'teamDataGrant') return Reflect.get(target, key);
+        const delegate = Reflect.get(target, key);
+        if (!delegate) { resolverFault = true; throw unavailable(); }
+        return new Proxy(delegate, { get(inner, method) {
+          if (method !== 'findMany' && method !== 'findFirst') return Reflect.get(inner, method);
+          return async (...args: any[]) => { try { return await inner[method](...args); } catch (error) { resolverFault = true; throw error; } };
         } });
       } });
       const permission = createPermissionService({ prisma: strictPrisma });

@@ -472,8 +472,8 @@ describe('W145 Pack A: RelationsPage optimistic locking', () => {
     bridge.current.workspace = { id: 'ws-rel', revision: 10 };
     await repaint(relation.id);
     await click('登记合规筛查');
-    await fillProfile('筛查日期', '2026-10-15');
-    await fillProfile('下次复查日', '2027-10-15');
+    await fillProfile('筛查日期', '2026-10-13');
+    await fillProfile('下次复查日', '2027-10-13');
     await fillProfile('依据（名单来源与查询结果）', '复核');
     await click('登记');
     expect(bridge.current.run.mock.calls.at(-1)).toHaveLength(1);
@@ -482,8 +482,8 @@ describe('W145 Pack A: RelationsPage optimistic locking', () => {
     bridge.current.workspace = { id: 'ws-rel', revision: 11 };
     await repaint(relation.id);
     await click('登记合规筛查');
-    await fillProfile('筛查日期', '2026-10-16');
-    await fillProfile('下次复查日', '2027-10-16');
+    await fillProfile('筛查日期', '2026-10-12');
+    await fillProfile('下次复查日', '2027-10-12');
     await fillProfile('依据（名单来源与查询结果）', '再次复核');
     await click('登记');
     expect(bridge.current.run).toHaveBeenLastCalledWith(

@@ -4,8 +4,11 @@ import {Prisma} from '@prisma/client';
 import type {TokenPayload} from '../auth/service';
 import {currentCompanyId} from '../auth/requestCompanyContext';
 import {loadUserWithRoles,buildLoadedAuthTokenPayload} from '../auth/tokenHelpers';
+import {isTokenRevoked} from '../auth/sessionRevocation';
+import {isCurrentSessionRevoked} from '../auth/currentSessionRevocation';
 import {hasScope} from '../auth/permissionService';
 import {freshOrderLineScope} from '../orders/orderLineWriteAccess';
+import {isAgentActor} from '../mist/agentDelegation';
 import {parseOrderQuantity,normalizeOrderQuantityUnit,summarizeOrderQuantity} from '../shared/orderQuantitySummary';
 import {refreshOrderQuantityHeader} from '../shared/orderQuantityProjection';
 import {businessError} from '../shared/errorCodes';
@@ -52,9 +55,23 @@ export function assertInternalFabricAllocationCapacity(plan:OrderLineQuantityPla
  }
  for(const item of plan.lines)if(scaledQuantity(item.afterQuantity)<(totals.get(item.lineId)??BigInt(0)))throw businessError('CONFLICT','变更后面料供给米数不能低于已分配给成衣条目的累计米数');
 }
+const PLAN_QUERY_CHUNK_SIZE=200;
+const PLAN_ORDER_LINE_CAP=500;
+const PLAN_LINK_CAP=5000;
+function planCapacityUnavailable(message='订单关联记录超出核验上限，请稍后重试。'):never {
+ throw businessError('AUTHORIZATION_UNAVAILABLE',message);
+}
 /** Caller holds the source Order and OrderLine locks used by allocation commands. */
 export async function assertInternalFabricAllocationCapacityInTx(tx:any,plan:OrderLineQuantityPlan):Promise<void>{
- const allocations=await tx.fabricLineAllocation.findMany({where:{fabricOrderId:plan.orderId,fabricOrderLineId:{in:plan.lines.map(line=>line.lineId)},status:'active'},select:{fabricOrderId:true,fabricOrderLineId:true,metres:true,status:true}});
+ const lineIds=[...new Set(plan.lines.map(line=>line.lineId))];
+ const allocations:any[]=[];
+ for(let offset=0;offset<lineIds.length;offset+=PLAN_QUERY_CHUNK_SIZE){
+  const chunk=lineIds.slice(offset,offset+PLAN_QUERY_CHUNK_SIZE);
+  const remaining=PLAN_LINK_CAP-allocations.length;
+  const batch=await tx.fabricLineAllocation.findMany({where:{fabricOrderId:plan.orderId,fabricOrderLineId:{in:chunk},status:'active'},select:{fabricOrderId:true,fabricOrderLineId:true,metres:true,status:true},orderBy:{id:'asc'},take:remaining+1});
+  if(allocations.length+batch.length>PLAN_LINK_CAP)planCapacityUnavailable('内部面料分配记录超出核验上限，请稍后重试。');
+  allocations.push(...batch);
+ }
  assertInternalFabricAllocationCapacity(plan,allocations);
 }
 /** Fail closed unless every shipped shipment has exact per-line quantity facts. */
@@ -83,8 +100,41 @@ export function assertShippedQuantityFacts(orderStatus:string,plan:OrderLineQuan
  for(const item of plan.lines)if(scaledQuantity(item.afterQuantity)<(totals.get(item.lineId)??BigInt(0)))throw businessError('CONFLICT','变更后行数量不能低于同单位实际已出运数量');
 }
 const normalizeOptCompanyId=(value:unknown):string|null|undefined=>value===undefined?undefined:(typeof value==='string'&&value.trim()?value.trim():null);
+async function verifyQuantityPlanActor(
+ tx:any,
+ prior:TokenPayload,
+ scope:'order:change_request:create'|'order:change_request:apply',
+ effectiveCompanyId:string|null|undefined,
+ matchingPlatformCompany:TokenPayload['platformCompany'],
+ ceiling:string[]|undefined,
+ postLock:boolean,
+):Promise<TokenPayload>{
+ const user=await loadUserWithRoles(tx,prior.userId);
+ if(!user||user.deletedAt!=null||user.status!=='active')throw businessError('ACCOUNT_DISABLED',postLock?'锁后账号已失效':'当前账号已失效');
+ const issuedAt=typeof prior.credentialIssuedAt==='number'&&Number.isFinite(prior.credentialIssuedAt)
+  ? prior.credentialIssuedAt
+  : typeof (prior as any)?.iat==='number'&&Number.isFinite((prior as any).iat)
+    ? (prior as any).iat
+    : undefined;
+ if((issuedAt!==undefined||prior.credentialVersion!==undefined)&&isTokenRevoked((user as any).metadata,issuedAt,prior.credentialVersion)){
+  throw businessError('SESSION_REVOKED','登录已失效，请重新登录。');
+ }
+ if(prior.sessionId&&typeof tx?.authSessionRevocation?.findUnique==='function'){
+  let revoked=false;
+  try{revoked=await isCurrentSessionRevoked(tx,prior);}catch{throw businessError('AUTHORIZATION_UNAVAILABLE','暂时无法核验当前设备会话状态，请稍后重试。');}
+  if(revoked)throw businessError('SESSION_REVOKED','当前设备已退出，请重新登录。');
+ }
+ const actor=matchingPlatformCompany
+  ? await buildLoadedAuthTokenPayload(tx,user,effectiveCompanyId,matchingPlatformCompany)
+  : await buildLoadedAuthTokenPayload(tx,user,effectiveCompanyId);
+ if(ceiling!==undefined)actor.permissionCeiling=[...ceiling];
+ if(!hasScope(actor,scope))throw businessError('FORBIDDEN',postLock?'锁后数量计划权限已撤销':'当前账号没有数量计划操作权限');
+ return actor;
+}
 export async function lockAndValidateQuantityPlan(tx:any,orderId:string,raw:unknown,prior:TokenPayload|undefined,scope:'order:change_request:create'|'order:change_request:apply'){
  if(!prior?.userId)throw businessError('UNAUTHORIZED','数量计划需要有效用户登录主体');
+ if(isAgentActor(prior))throw businessError('FORBIDDEN','Agent 会话不能直接执行数量计划操作');
+ if(prior.platformOnly===true)throw businessError('FORBIDDEN','请先选择公司再执行数量计划操作');
  const rawContextCompanyId=currentCompanyId();
  const rawPriorCompanyId=prior.companyId;
  if(rawContextCompanyId===null||rawPriorCompanyId===null||(typeof rawContextCompanyId==='string'&&!rawContextCompanyId.trim())||(typeof rawPriorCompanyId==='string'&&!rawPriorCompanyId.trim()))throw businessError('FORBIDDEN','当前会话或公司上下文标识无效');
@@ -94,26 +144,42 @@ export async function lockAndValidateQuantityPlan(tx:any,orderId:string,raw:unkn
  const effectiveCompanyId=priorCompanyId!==undefined?priorCompanyId:contextCompanyId;
  const matchingPlatformCompany=effectiveCompanyId&&prior.platformCompany?.companyId===effectiveCompanyId?prior.platformCompany:undefined;
  const ceiling=quantityCredentialCeiling(prior);
- const user=await loadUserWithRoles(tx,prior.userId);if(!user||user.deletedAt!=null||user.status!=='active')throw businessError('ACCOUNT_DISABLED','当前账号已失效');
- let actor=matchingPlatformCompany?await buildLoadedAuthTokenPayload(tx,user,effectiveCompanyId,matchingPlatformCompany):await buildLoadedAuthTokenPayload(tx,user,effectiveCompanyId);if(ceiling!==undefined)actor.permissionCeiling=[...ceiling];if(!hasScope(actor,scope))throw businessError('FORBIDDEN','当前账号没有数量计划操作权限');
+ let actor=await verifyQuantityPlanActor(tx,prior,scope,effectiveCompanyId,matchingPlatformCompany,ceiling,false);
  const where=await freshOrderLineScope(tx,actor);let order=await tx.order.findFirst({where:{AND:[{id:orderId,deletedAt:null},where]}});if(!order)throw businessError('NOT_FOUND','订单不存在或不可操作');
- await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Order" WHERE "id"=${orderId} FOR UPDATE`);order=await tx.order.findFirst({where:{AND:[{id:orderId,deletedAt:null},await freshOrderLineScope(tx,actor)]}});if(!order)throw businessError('NOT_FOUND','订单已不在当前范围');
- const latestUser=await loadUserWithRoles(tx,prior.userId);if(!latestUser||latestUser.status!=='active'||latestUser.deletedAt!=null)throw businessError('ACCOUNT_DISABLED','锁后账号已失效');actor=matchingPlatformCompany?await buildLoadedAuthTokenPayload(tx,latestUser,effectiveCompanyId,matchingPlatformCompany):await buildLoadedAuthTokenPayload(tx,latestUser,effectiveCompanyId);if(ceiling!==undefined)actor.permissionCeiling=[...ceiling];if(!hasScope(actor,scope))throw businessError('FORBIDDEN','锁后数量计划权限已撤销');
+ await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Order" WHERE "id"=${orderId} FOR UPDATE`);
+ actor=await verifyQuantityPlanActor(tx,prior,scope,effectiveCompanyId,matchingPlatformCompany,ceiling,true);
+ order=await tx.order.findFirst({where:{AND:[{id:orderId,deletedAt:null},await freshOrderLineScope(tx,actor)]}});if(!order)throw businessError('NOT_FOUND','订单已不在当前范围');
  const p=canonicalQuantityPlan(raw);if(p.orderId!==orderId||p.expectedUpdatedAt!==order.updatedAt?.toString())throw businessError('CONFLICT','数量计划原订单版本已变化，请重新核对');
- await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "OrderLine" WHERE "orderId"=${orderId} ORDER BY "id" FOR UPDATE`);const actual=await tx.orderLine.findMany({where:{orderId},orderBy:{id:'asc'}});if(actual.length!==p.lines.length)throw businessError('CONFLICT','数量计划必须完整绑定当前全部订单行');
+ await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "OrderLine" WHERE "orderId"=${orderId} ORDER BY "id" FOR UPDATE`);const actual=await tx.orderLine.findMany({where:{orderId},orderBy:{id:'asc'},take:PLAN_ORDER_LINE_CAP+1});if(actual.length>PLAN_ORDER_LINE_CAP)planCapacityUnavailable('订单行数量超出核验上限，请稍后重试。');if(actual.length!==p.lines.length)throw businessError('CONFLICT','数量计划必须完整绑定当前全部订单行');
  for(const line of actual){const item=p.lines.find(l=>l.lineId===line.id);if(!item||item.beforeQuantity!==parseOrderQuantity(line.quantity.toString(),{allowZero:true})||item.unit!==normalizeOrderQuantityUnit(line.unit))throw businessError('CONFLICT','数量计划原行数量或单位已变化');if(p.version===2&&(item.beforeUnitPrice!==(line.unitPrice?.toString()??null)||item.beforeNetValue!==(line.netValue?.toString()??null)))throw businessError('CONFLICT','数量金额计划原行价格或金额已变化');}
  let changed=false;
  for(const item of p.lines){const line=actual.find((l:any)=>l.id===item.lineId);if(p.version===2&&item.afterQuantity===item.beforeQuantity&&item.afterNetValue!==item.beforeNetValue)throw businessError('INVALID_INPUT','数量变更计划不能夹带单独行金额变更');if(item.afterQuantity===item.beforeQuantity)continue;changed=true;
  if(p.version===2&&item.afterNetValue===null)throw businessError('INVALID_INPUT','数量变化的行必须明确填写变更后净额');
  if(p.version===1){if(line.netValue!=null&&(line.unitPrice==null||exactQuantityUnitPriceAmount(item.beforeQuantity,line.unitPrice.toString())!==exactPlanAmount(line.netValue.toString())))throw businessError('CONFLICT','实际行金额没有明确一致的单价依据，请在数量金额计划中明确逐行变更后金额');if(line.unitPrice!=null)exactQuantityUnitPriceAmount(item.afterQuantity,line.unitPrice.toString());}}
  if(!changed)throw businessError('INVALID_INPUT','逐行数量计划没有实际数量变化');
- const allocations=await tx.shipmentOrderAllocation.findMany({where:{orderId},select:{shipmentId:true,orderLineId:true,actualQty:true,unit:true,status:true}});
- const directShips=await tx.shipment.findMany({where:{orderId,deletedAt:null},select:{id:true,status:true}});
- const relatedShipIds=[...new Set(allocations.map((row:any)=>row.shipmentId))];
- const relatedShips=relatedShipIds.length?await tx.shipment.findMany({where:{id:{in:relatedShipIds},deletedAt:null},select:{id:true,status:true}}):[];
+ const allocations=await tx.shipmentOrderAllocation.findMany({where:{orderId},select:{shipmentId:true,orderLineId:true,actualQty:true,unit:true,status:true},orderBy:{id:'asc'},take:PLAN_LINK_CAP+1});
+ if(allocations.length>PLAN_LINK_CAP)planCapacityUnavailable('出运分配记录超出核验上限，请稍后重试。');
+ const directShips=await tx.shipment.findMany({where:{orderId,deletedAt:null},select:{id:true,status:true},orderBy:{id:'asc'},take:PLAN_LINK_CAP+1});
+ if(directShips.length>PLAN_LINK_CAP)planCapacityUnavailable('直连运单记录超出核验上限，请稍后重试。');
+ const relatedShipIds=[...new Set(allocations.map((row:any)=>row.shipmentId).filter((id:unknown):id is string=>typeof id==='string'&&id.length>0))];
+ const relatedShips:any[]=[];
+ for(let offset=0;offset<relatedShipIds.length;offset+=PLAN_QUERY_CHUNK_SIZE){
+  const chunk=relatedShipIds.slice(offset,offset+PLAN_QUERY_CHUNK_SIZE);
+  const remaining=PLAN_LINK_CAP-relatedShips.length;
+  const batch=await tx.shipment.findMany({where:{id:{in:chunk},deletedAt:null},select:{id:true,status:true},orderBy:{id:'asc'},take:remaining+1});
+  if(relatedShips.length+batch.length>PLAN_LINK_CAP)planCapacityUnavailable('关联运单记录超出核验上限，请稍后重试。');
+  relatedShips.push(...batch);
+ }
  const shipmentMap=new Map<string,any>();for(const ship of [...directShips,...relatedShips])shipmentMap.set(ship.id,ship);
  const shipments=[...shipmentMap.values()],shippedIds=shipments.filter((ship:any)=>isShipmentShipped(ship.status)).map((ship:any)=>ship.id);
- const shipmentLines=shippedIds.length?await tx.shipmentLine.findMany({where:{shipmentId:{in:shippedIds}},select:{shipmentId:true,orderLineId:true,quantity:true,unit:true}}):[];
+ const shipmentLines:any[]=[];
+ for(let offset=0;offset<shippedIds.length;offset+=PLAN_QUERY_CHUNK_SIZE){
+  const chunk=shippedIds.slice(offset,offset+PLAN_QUERY_CHUNK_SIZE);
+  const remaining=PLAN_LINK_CAP-shipmentLines.length;
+  const batch=await tx.shipmentLine.findMany({where:{shipmentId:{in:chunk}},select:{shipmentId:true,orderLineId:true,quantity:true,unit:true},orderBy:{id:'asc'},take:remaining+1});
+  if(shipmentLines.length+batch.length>PLAN_LINK_CAP)planCapacityUnavailable('运单明细记录超出核验上限，请稍后重试。');
+  shipmentLines.push(...batch);
+ }
  assertShippedQuantityFacts(order.status,p,shipments,allocations,shipmentLines);
  await assertInternalFabricAllocationCapacityInTx(tx,p);
  const proposed=summarizeOrderQuantity({activeOrderLines:p.lines.map(l=>({quantity:l.afterQuantity,unit:l.unit}))});const commercialFacts=quantityPlanCommercialFacts({plan:p,actual,order});return{plan:p,hash:quantityPlanApprovalHash(p,commercialFacts),actual,order,proposed,actor};
@@ -123,6 +189,6 @@ export async function applyExactQuantityPlan(tx:any,validated:Awaited<ReturnType
  await assertInternalFabricAllocationCapacityInTx(tx,validated.plan);
  for(const item of validated.plan.lines){const old=validated.actual.find((l:any)=>l.id===item.lineId);if(item.afterQuantity===item.beforeQuantity&&(validated.plan.version===1||item.afterNetValue===item.beforeNetValue))continue;const data:any={quantity:item.afterQuantity};if(validated.plan.version===2)data.netValue=item.afterNetValue;else if(old.unitPrice!=null)data.netValue=exactQuantityUnitPriceAmount(item.afterQuantity,old.unitPrice.toString());await tx.orderLine.update({where:{id:item.lineId},data});}
  const summary=await refreshOrderQuantityHeader(tx,validated.plan.orderId);
- const actual=await tx.orderLine.findMany({where:{orderId:validated.plan.orderId},select:{netValue:true}});if(actual.every((l:any)=>l.netValue!=null)){const amount=sumExactPlanAmounts(actual.map((l:any)=>l.netValue.toString()));await tx.order.update({where:{id:validated.plan.orderId},data:{totalNet:amount,contractAmount:amount,quoteAmount:amount}});}
+ const actual=await tx.orderLine.findMany({where:{orderId:validated.plan.orderId},select:{netValue:true},orderBy:{id:'asc'},take:PLAN_ORDER_LINE_CAP+1});if(actual.length>PLAN_ORDER_LINE_CAP)planCapacityUnavailable('订单行数量超出核验上限，请稍后重试。');if(actual.every((l:any)=>l.netValue!=null)){const amount=sumExactPlanAmounts(actual.map((l:any)=>l.netValue.toString()));await tx.order.update({where:{id:validated.plan.orderId},data:{totalNet:amount,contractAmount:amount,quoteAmount:amount}});}
  return summary;
 }

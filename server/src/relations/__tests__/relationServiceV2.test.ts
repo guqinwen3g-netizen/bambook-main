@@ -215,7 +215,7 @@ describe('listRelations 客户列表', () => {
       where: { teamId: 'team_1', entityType: 'relation', revokedAt: null, team: { deletedAt: null, status: 'active' } },
       select: { entityId: true },
       orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }],
-      take: 5000,
+      take: 5001,
     });
     expect(where.id).toBeUndefined();
     expect(where.AND).toEqual(
@@ -243,7 +243,7 @@ describe('listRelations 客户列表', () => {
       },
       select: { entityId: true },
       orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }],
-      take: 5000,
+      take: 5001,
     });
 
     grantFindMany.mockClear();

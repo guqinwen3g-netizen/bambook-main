@@ -154,7 +154,12 @@ export function BackfillDialog({ state, plan, busy, inFlight, allowed, isBillWri
     if (!(value > 0)) return setLocal('补登金额必须大于零。');
     if (value > Math.round(plan.available * 100)) return setLocal('补登金额超过计划剩余（已扣除申请和已补登）。');
     if (!date || !reference.trim()) return setLocal('请填写实际付款日期和付款凭证号。');
-    if (plan.stage !== 'prepayment' && (!billId || !bills.some(o => o.bill.id === billId))) return setLocal('进度款 / 尾款须对应已登记的供应商票据。');
+    if (date > day) return setLocal('实际付款日期不能晚于今日。');
+    if (plan.stage !== 'prepayment') {
+      const selectedBill = bills.find(o => o.bill.id === billId);
+      if (!billId || !selectedBill) return setLocal('进度款 / 尾款须对应已登记的供应商票据。');
+      if (value > Math.round(selectedBill.room * 100)) return setLocal('补登金额不能超过该票据可补登余额。');
+    }
     const validAccountId = accountId && payingAccounts(state, plan.currency, date).some(a => a.id === accountId) ? accountId : '';
     setLocal(''); execute({ type: 'payable.payment.backfill', payload: { planId: plan.id, date, amount: value / 100, reference, note, ...(validAccountId ? { accountId: validAccountId } : {}), ...(plan.stage !== 'prepayment' ? { billId } : {}) } }, r => { unsaved.release(); onDone(r); });
   };

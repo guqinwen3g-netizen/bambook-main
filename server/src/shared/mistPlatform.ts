@@ -19,7 +19,7 @@ import { appendClaimCreditSourceVersion, assertCreditSourceVersions, canonicalCr
 import { applyClaimCoordinationCommand, claimCoordinationPermission, assertClaimRecoveriesSettled, withdrawClaimRecoveries, CLAIM_COORDINATION_COMMANDS, type ClaimCoordination, type ClaimCoordinationCommand } from './mistClaimCoordination';
 import { applicablePricingParams, freezePricingParams, markupBelowStandard, normalizePricingPercent, PRICING_PARAM_FAMILY_LABEL, PRICING_PARAM_MAX, type FrozenPricingParams, type PricingParamVersion } from './mistPricingParams';
 import { calculateFabricCost, FabricCostError, normalizeFabricCostMaterialInput, normalizeFabricCostStandardInput, type FabricCostCalcInput, type FabricCostMaterial, type FabricCostMaterialInput, type FabricCostSnapshot, type FabricCostStandard, type FabricCostStandardInput } from './mistFabricCosting';
-import { productionSupplierUnavailableReason } from './mistSupplierStatus';
+import { productionSupplierUnavailableReason, supplierBusinessDay } from './mistSupplierStatus';
 import { relationHoldReason, supplierRelationArchivedReason } from './mistRelationHold';
 import { stableJson } from './stableJson';
 import { createClaimReturnReceipt, assertClaimGoodsFullyReturned, assertClaimGoodsInventorySettled } from './mistClaimInventory';
@@ -548,6 +548,20 @@ case'platform.fabricCost.snapshot.save':{
  }
  const std=item(standards,text(v.standardId,'核价标准编号',true,120),'面料核价标准');
  if(!std.active)fail(canViewFabricCost?`核价标准「${std.supplierName} V${std.version}」已停用，无法用于新建核价快照`:`核价标准「V${std.version}」已停用，无法用于新建核价快照`,'PRECONDITION');
+ if(std.supplierId){
+  const canSeeSuppliers=!c.can||c.can('suppliers:read');
+  const sup=root.market.suppliers.find(s=>s.id===std.supplierId);
+  if(!sup)fail(canSeeSuppliers?`核价标准关联的供应商「${std.supplierName}」不存在`:'核价标准关联的供应商不存在','PRECONDITION');
+  const rawUnavail=productionSupplierUnavailableReason({...sup!,status:sup!.status||'active'},supplierBusinessDay(c.now));
+  if(rawUnavail){
+   const safeUnavail=!canSeeSuppliers&&sup!.name?rawUnavail.split(sup!.name).join('该供应商'):rawUnavail;
+   fail(safeUnavail,'PRECONDITION');
+  }
+  const archived=supplierRelationArchivedReason(root,std.supplierId,!canSeeSuppliers);
+  if(archived)fail(archived,'PRECONDITION');
+  const holdReason=relationHoldReason(root,{supplierId:std.supplierId},!canSeeSuppliers);
+  if(holdReason)fail(holdReason,'PRECONDITION');
+ }
  let result:ReturnType<typeof calculateFabricCost>;
  try{result=calculateFabricCost(std,mats,v.input,{redactSensitiveNames:!canViewFabricCost});}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
  const fabricName=v.fabricName!==undefined?text(v.fabricName,'面料品名或布号',false,120):'';

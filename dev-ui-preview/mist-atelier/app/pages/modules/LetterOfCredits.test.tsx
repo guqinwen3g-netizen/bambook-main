@@ -517,7 +517,8 @@ it('W145: captures opened expectedRevision across background bumps, advances mon
   // Missing receipt.revision consumed 7 -> while prop stays 7, next open omits expectedRevision (single-arg call)
   const withOrder = (spec: ModuleEditorSpec) => {
     const orderKey = spec.fields.find(f => f.key.startsWith('order:'))?.key;
-    return { ...spec.initialValues, ...(orderKey ? { [orderKey]: true } : {}), amount: '100', availableBy: 'sight' };
+    const baseDay = String(spec.initialValues.issueDate || '2026-10-18');
+    return { ...spec.initialValues, ...(orderKey ? { [orderKey]: true } : {}), amount: '100', availableBy: 'sight', issueDate: baseDay, latestShipmentDate: baseDay, expiryDate: baseDay };
   };
   render({ id: 'ws-lc-1', revision: 7 });
   await act(async () => getByRole(host, 'button', { name: '登记信用证', exact: true }).click());

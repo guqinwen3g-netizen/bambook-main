@@ -87,6 +87,7 @@ import { createTeamShareService } from '../teams/teamShareService';
 import { SYSTEM_AUDIT_ACTOR, resolveAuditActorId, writeRouteAuditLog } from '../audit/routeAudit';
 import { createCrmService } from '../crm/crmService';
 import { resolveWriteKind } from '../_shared/rolePermissionMatrix';
+import { businessError } from '../shared/errorCodes';
 import { logger } from '../lib/logger';
 import { todayLocalKey } from '../shared/localDate';
 import { isBusinessError } from '../shared/errorCodes';
@@ -159,6 +160,7 @@ export type RelationV2Error =
   | 'NOT_FOUND'
   | 'CREDIT_FROZEN_OR_REVOKED'
   | 'SEQUENCE_FAILED'
+  | 'AUTHORIZATION_UNAVAILABLE'
   | 'INTERNAL_ERROR';
 
 export interface RelationV2Result<T = any> {
@@ -448,7 +450,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
     op: string,
     meta?: Record<string, unknown>,
   ): RelationV2Result<never> {
-    if (isBusinessError(e) && e.statusCode >= 400 && e.statusCode < 500) {
+    if (isBusinessError(e) && ((e.statusCode >= 400 && e.statusCode < 500) || e.statusCode === 503)) {
       const msg = typeof e.message === 'string' && e.message.trim() ? e.message : '请求参数无效或状态冲突';
       return { ok: false, error: { code: e.code as RelationV2Error, message: msg } };
     }
@@ -520,6 +522,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         if (companyId === null || companyId === '') {
           return { ok: true, data: { items: [], total: 0, limit, offset, hasMore: false } };
         }
+        const TEAM_FILTER_GRANT_CAP = 5000;
         const teamGrantIds = await (prisma as any).teamDataGrant.findMany({
           where: {
             teamId: filter.teamId,
@@ -529,8 +532,11 @@ export function createRelationServiceV2(prisma: PrismaClient) {
           },
           select: { entityId: true },
           orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }],
-          take: 5000,
+          take: TEAM_FILTER_GRANT_CAP + 1,
         });
+        if (teamGrantIds.length > TEAM_FILTER_GRANT_CAP) {
+          throw businessError('AUTHORIZATION_UNAVAILABLE', '小组共享筛选记录超过系统核验上限，请稍后重试');
+        }
         idFilters.push({ id: { in: teamGrantIds.map((g: any) => g.entityId) } });
       }
       if (filter.bizScope === 'mine') {
@@ -955,23 +961,33 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         if (parentDel.count === 0) return null;
 
         // 级联软删子联系人（仅限当前写 scope 内且未删除的子记录），并返回实际被级联的 ID
+        const DELETE_CHILDREN_CAP = 2000;
+        const DELETE_CHUNK_SIZE = 200;
         const childRows: Array<{ id: string }> = await tx.relation.findMany({
           where: { parentId: id, deletedAt: null, ...scopeWhere },
           select: { id: true },
+          orderBy: { id: 'asc' },
+          take: DELETE_CHILDREN_CAP + 1,
         });
+        if (childRows.length > DELETE_CHILDREN_CAP) {
+          throw businessError('AUTHORIZATION_UNAVAILABLE', '待级联删除的子联系人超出单次上限，请分批处理或联系管理员');
+        }
         const candidateChildIds = childRows.map((r) => r.id);
-        let cascadedIds: string[] = [];
-        if (candidateChildIds.length > 0) {
+        const cascadedIds: string[] = [];
+        for (let offset = 0; offset < candidateChildIds.length; offset += DELETE_CHUNK_SIZE) {
+          const chunk = candidateChildIds.slice(offset, offset + DELETE_CHUNK_SIZE);
           const cascade = await tx.relation.updateMany({
-            where: { id: { in: candidateChildIds }, parentId: id, deletedAt: null, ...scopeWhere },
+            where: { id: { in: chunk }, parentId: id, deletedAt: null, ...scopeWhere },
             data: { deletedAt: now },
           });
           if (cascade && cascade.count > 0) {
             const actualCascaded: Array<{ id: string }> = await tx.relation.findMany({
-              where: { id: { in: candidateChildIds }, parentId: id, deletedAt: now },
+              where: { id: { in: chunk }, parentId: id, deletedAt: now },
               select: { id: true },
+              orderBy: { id: 'asc' },
+              take: chunk.length,
             });
-            cascadedIds = actualCascaded.map((r) => r.id);
+            for (const row of actualCascaded) cascadedIds.push(row.id);
           }
         }
         return { existing, del: { ...existing, deletedAt: now }, now, cascadedIds };
@@ -1039,12 +1055,16 @@ export function createRelationServiceV2(prisma: PrismaClient) {
           total += cnt;
         }
       } else {
+        const FUNNEL_FALLBACK_CAP = 20000;
         const rows = await (prisma as any).relation.findMany({
           where,
           select: { stage: true },
           orderBy: { id: 'asc' },
-          take: 20000,
+          take: FUNNEL_FALLBACK_CAP + 1,
         });
+        if (rows.length > FUNNEL_FALLBACK_CAP) {
+          throw businessError('AUTHORIZATION_UNAVAILABLE', '销售漏斗记录超过系统统计上限，请稍后重试');
+        }
         for (const r of rows) {
           const s = r.stage || 'Customer';
           addToMap(stageCounts, s, 1);

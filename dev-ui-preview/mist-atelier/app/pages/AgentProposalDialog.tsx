@@ -8,7 +8,10 @@ import type {DevelopmentTaskClosePlan} from '../../../../server/src/shared/mistD
 import type {DevelopmentIncomingAccess} from '../../../../server/src/shared/mistDevelopmentIncoming';
 import {customerCommandChangesCredit} from '../../../../server/src/shared/mistCustomerFieldAuthority';
 import {developmentReopenSource} from '../../../../server/src/shared/mistDevelopmentLifecycle';
+import {isServiceSupplier,productionSupplierUnavailableReason,supplierBusinessDay,supplierUnavailableReason} from '../../../../server/src/shared/mistSupplierStatus';
+import {relationHoldReason,supplierRelationArchivedReason} from '../../../../server/src/shared/mistRelationHold';
 import {stableJson} from '../../../../server/src/shared/stableJson';
+import {collectHiddenCounterpartyNames,maskSupplierLocation,replaceHiddenCounterpartyNames} from '../runtime/riskPrivacy';
 import React from 'react';
 import { ui, uiText } from '../../../../services/interfaceLanguage';
 import { businessNow, safeBusinessDate } from '../runtime/businessClock';
@@ -105,6 +108,144 @@ const isHiddenSourceKey = (opts: ProposalSourceCheckOptions | undefined, key: st
   if (!opts?.hiddenKeys) return false;
   return Array.isArray(opts.hiddenKeys) ? opts.hiddenKeys.includes(key) : (opts.hiddenKeys as ReadonlySet<string>).has(key);
 };
+export function proposalPartyBlocker(
+  command: AgentProposal['command'],
+  state?: MistState | null,
+  opts?: ProposalSourceCheckOptions,
+): string {
+  if (!state) return '';
+  const day = supplierBusinessDay(businessNow());
+  const hideSup = opts?.canReadSuppliers === false || isHiddenSourceKey(opts, 'suppliers');
+  const hideCust = opts?.canReadCustomers === false || isHiddenSourceKey(opts, 'relations');
+  const sanitizeSup = (msg: string): string => {
+    if (!hideSup || !msg) return msg;
+    const hidden = collectHiddenCounterpartyNames(state, { canReadCustomers: true, canReadSuppliers: false });
+    return hidden.length ? replaceHiddenCounterpartyNames(msg, hidden, uiText('已隐藏')) : msg;
+  };
+  const checkSupplierStatusOnly = (supId: unknown, productionOnly = true): string => {
+    if (typeof supId !== 'string' || !supId.trim()) return '';
+    const sup = state.market?.suppliers?.find(s => s.id === supId);
+    if (!sup) return '';
+    const unavail = sup.status
+      ? (productionOnly ? productionSupplierUnavailableReason(sup, day) : supplierUnavailableReason(sup, day))
+      : (productionOnly && isServiceSupplier(sup) ? '服务商不能作为生产供应商' : '');
+    return unavail ? sanitizeSup(unavail) : '';
+  };
+  const checkSupplier = (supId: unknown, productionOnly = true): string => {
+    if (typeof supId !== 'string' || !supId.trim()) return '';
+    const unavail = checkSupplierStatusOnly(supId, productionOnly);
+    if (unavail) return unavail;
+    const archived = supplierRelationArchivedReason(state, supId, hideSup);
+    if (archived) return sanitizeSup(archived);
+    const held = relationHoldReason(state, { supplierId: supId }, hideSup);
+    if (held) return sanitizeSup(held);
+    return '';
+  };
+  const checkCustomer = (custId: unknown): string => {
+    if (typeof custId !== 'string' || !custId.trim()) return '';
+    if ((state.market?.relations || []).some(r => r.customerId === custId && r.status === 'archived')) {
+      return '目标客户已停用归档，不能继续新建业务';
+    }
+    const held = relationHoldReason(state, { customerId: custId }, hideCust);
+    if (held) return held;
+    return '';
+  };
+  const resolveCustomerId = (raw: unknown): string => {
+    if (typeof raw !== 'string' || !raw.trim()) return '';
+    const trimmed = raw.trim();
+    const byId = (state.customers || []).find(c => c.id === trimmed);
+    if (byId) return byId.id;
+    const byName = (state.customers || []).filter(c => c.name.trim() === trimmed);
+    return byName.length === 1 ? byName[0].id : trimmed;
+  };
+  const p = (command.payload ?? {}) as Record<string, unknown>;
+  if (command.type === 'rfq.create' && Array.isArray(p.supplierIds)) {
+    for (const sid of p.supplierIds) {
+      const err = checkSupplier(sid, true);
+      if (err) return err;
+    }
+  } else if (command.type === 'rfq.quote' && p.declined !== true) {
+    const err = checkSupplier(p.supplierId, true);
+    if (err) return err;
+  } else if (command.type === 'rfq.award') {
+    const rfq = state.rfqs?.find(r => r.id === p.id);
+    const quote = rfq?.quotes?.find(q => q.id === p.quoteId);
+    const err = checkSupplier(quote?.supplierId, true);
+    if (err) return err;
+  } else if (command.type === 'fulfillment.procurement.save') {
+    const existing = typeof p.id === 'string' && p.id
+      ? state.fulfillment?.purchases?.find(x => x.id === p.id)
+      : undefined;
+    // 编辑既有采购草稿保留原供应商时仅豁免归档与冻结，仍拦暂停/停用/服务商（对齐 mistFulfillment.ts）
+    const supErr = existing && existing.supplierId === p.supplierId
+      ? checkSupplierStatusOnly(p.supplierId, true)
+      : checkSupplier(p.supplierId, true);
+    if (supErr) return supErr;
+    const stageTerms = p.stageTerms && typeof p.stageTerms === 'object' ? (p.stageTerms as Record<string, unknown>) : undefined;
+    const destErr = checkSupplier(p.deliverToSupplierId ?? stageTerms?.deliverToSupplierId, true);
+    if (destErr) return destErr;
+  } else if (command.type === 'fulfillment.procurement.saveBatch') {
+    const topSupErr = checkSupplier(p.supplierId, true);
+    if (topSupErr) return topSupErr;
+    const topStageTerms = p.stageTerms && typeof p.stageTerms === 'object' ? (p.stageTerms as Record<string, unknown>) : undefined;
+    const topDestErr = checkSupplier(p.deliverToSupplierId ?? topStageTerms?.deliverToSupplierId, true);
+    if (topDestErr) return topDestErr;
+    if (Array.isArray(p.items)) {
+      for (const rawItem of p.items) {
+        if (!rawItem || typeof rawItem !== 'object') continue;
+        const item = rawItem as Record<string, unknown>;
+        const itemSupErr = checkSupplier(item.supplierId, true);
+        if (itemSupErr) return itemSupErr;
+        const itemStageTerms = item.stageTerms && typeof item.stageTerms === 'object' ? (item.stageTerms as Record<string, unknown>) : undefined;
+        const itemDestErr = checkSupplier(item.deliverToSupplierId ?? itemStageTerms?.deliverToSupplierId, true);
+        if (itemDestErr) return itemDestErr;
+      }
+    }
+  } else if (command.type === 'market.quotation.save') {
+    const input = p.input && typeof p.input === 'object' ? (p.input as Record<string, unknown>) : undefined;
+    const existing = typeof p.id === 'string' && p.id
+      ? state.market?.quotations?.find(q => q.id === p.id)
+      : undefined;
+    // 编辑既有报价保留原 customerId 豁免
+    if (input && (!existing || existing.customerId !== input.customerId)) {
+      const err = checkCustomer(input.customerId);
+      if (err) return err;
+    }
+  } else if (command.type === 'order.create') {
+    const gov = p.governance && typeof p.governance === 'object' ? (p.governance as Record<string, unknown>) : undefined;
+    // 内部备货/样品单豁免
+    if (gov?.kind !== 'internal') {
+      const err = checkCustomer(p.customerId);
+      if (err) return err;
+    }
+  } else if (command.type === 'development.submit') {
+    const vals = p.values && typeof p.values === 'object' ? (p.values as Record<string, unknown>) : undefined;
+    if (vals) {
+      // 内部立项不绑定客户，显式豁免；外部客户立项仅拦截已停用归档客户（信用冻结仍允许研发打样立项，仅拦收费/寄样/报价/下单）
+      if (vals.initiator !== 'internal') {
+        const custTarget = resolveCustomerId(vals.customer ?? vals.customerId);
+        if (custTarget && (state.market?.relations || []).some(r => r.customerId === custTarget && r.status === 'archived')) {
+          return '目标客户已停用归档，不能继续新建业务';
+        }
+      }
+      if (Array.isArray(vals.factories)) {
+        for (const fid of vals.factories) {
+          const supErr = checkSupplier(fid, true);
+          if (supErr) return supErr;
+        }
+      }
+      if (Array.isArray(vals.stages)) {
+        for (const rawStage of vals.stages) {
+          if (!rawStage || typeof rawStage !== 'object') continue;
+          const stage = rawStage as Record<string, unknown>;
+          const stageSupErr = checkSupplier(stage.factoryId, true);
+          if (stageSupErr) return stageSupErr;
+        }
+      }
+    }
+  }
+  return '';
+}
 function rfqSourceMissing(command:AgentProposal['command'],state?:MistState|null,opts?:ProposalSourceCheckOptions){
  if(command.type!=='rfq.quote'&&command.type!=='rfq.award')return false;
  const p=command.payload,r=state?.rfqs?.find(r=>r.id===p.id);if(!state||!r||r.state!=='open')return true;
@@ -283,6 +424,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       if(path==='id')text=rfq?.code||'询价单已不可见';
       else if(path==='quoteId'){const q=rfq?.quotes.find(q=>q.id===value);const supText=!canReadSuppliers?uiText('已隐藏'):(q?.supplier||'');const priceText=(rfq?.priceMasked||!canReadProcurementPrice)?uiText('已隐藏'):`${q?.price} ${q?.currency}/${rfq?.unit}`;text=q?`${supText} · ${priceText}`:'报价已不可见';}
       else if(key==='supplierId'||/supplierIds\.\d+$/.test(path))text=!canReadSuppliers?uiText('已隐藏'):(state?.market.suppliers.find(s=>s.id===value)?.name||rfq?.quotes.find(q=>q.supplierId===value)?.supplier||'供应商已不可见');
+      else if(!canReadSuppliers&&(key==='destination'||key==='location')&&typeof value==='string')text=maskSupplierLocation(value,state,false);
       else if(!canReadProcurementPrice&&(key==='price'||key==='unitPrice'))text=uiText('已隐藏');
       else if(/fileIds\.\d+$/.test(path))text=state?.files.find(f=>f.id===value)?.name||'附件已不可见';
       else if(key==='orderId')text=state?.orders.find(o=>o.id===value)?.code||'订单已不可见';
@@ -321,10 +463,18 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
         text = uiText('已隐藏');
       } else if (!canReadCost && ['cost', 'unitCost', 'fabricCost', 'baseCost', 'netCost', 'bomCost', 'materialCost', 'laborCost', 'overheadCost', 'cmtCost', 'trimCost'].includes(key)) {
         text = uiText('已隐藏');
-      } else if (!canReadSuppliers && (['supplier', 'supplierName', 'factory', 'factoryName', 'vendor'].includes(key) || (key === 'contact' && (command.type.startsWith('fulfillment.qc.') || isSupCmd)) || (key === 'name' && isSupCmd))) {
+      } else if (!canReadSuppliers && (
+        ['supplier', 'supplierName', 'factory', 'factoryName', 'vendor'].includes(key)
+        || (key === 'broker' && command.type.startsWith('fulfillment.customs.'))
+        || ((key === 'address' || key === 'capabilities') && isSupCmd)
+        || (key === 'contact' && (command.type.startsWith('fulfillment.qc.') || isSupCmd))
+        || (key === 'name' && isSupCmd)
+      )) {
         text = uiText('已隐藏');
       } else if (!canReadCustomers && (['customer', 'customerName', 'payer', 'consignee', 'recipient', 'address'].includes(key) || (key === 'name' && isCustCmd))) {
         text = uiText('已隐藏');
+      } else if (!canReadSuppliers && (key === 'destination' || key === 'location') && typeof value === 'string') {
+        text = maskSupplierLocation(value, state, false, { isFactorySite: command.type.startsWith('fulfillment.qc.') });
       } else if (typeof value === 'boolean') {
         text = uiText(value ? '是' : '否');
       } else if (typeof value === 'string') {
@@ -380,6 +530,11 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
           text = !canReadCustomers ? uiText('已隐藏') : (state.customers.find(c => c.id === value)?.name || text);
         } else if (key === 'supplierId' || key === 'deliverToSupplierId') {
           text = !canReadSuppliers ? uiText('已隐藏') : (state.market.suppliers.find(s => s.id === value)?.name || text);
+        } else if (key === 'warehouseId' || key === 'toWarehouseId' || key === 'fromWarehouseId') {
+          const wh = state.fulfillment.warehouses?.find(w => w.id === value);
+          text = !canReadSuppliers && wh && (wh.custodian === 'supplier' || Boolean(wh.supplierId))
+            ? uiText('已隐藏')
+            : (wh?.name || text);
         } else if (key === 'orderId') {
           text = state.orders.find(o => o.id === value)?.code || text;
         } else if (key === 'lineId') {
@@ -592,6 +747,7 @@ export function AgentProposalDialog(props: {
   const quoteSourceMissing=quotationSourceMissing(proposal.command,state,sourceCheckOpts);
   const rfqSourceUnavailable=rfqSourceMissing(proposal.command,state,sourceCheckOpts);
   const orderSourceUnavailable=orderSourceMissing(proposal.command,state,sourceCheckOpts);
+  const partyBlockedReason=proposalPartyBlocker(proposal.command,state,sourceCheckOpts);
   // 公司收款账户只对照银行字段；同一命令里的其他设置仍逐项列出。
   const changes = account && proposal.command.type !== 'settings.update' ? [] : account ? fields.rows.filter(r => !/^companyProfile\.(bankName|bankAccount|swift|bankAddress)$/.test(r.path)) : fields.rows;
   const incomplete = (risk === 'high'||orderCreate) && fields.omitted > 0;
@@ -603,7 +759,7 @@ export function AgentProposalDialog(props: {
   const inputsLocked=busy||awaitingReceipt||externalLocked;
   const confirmBlocked=!!mail?.reason||!!reopening?.reason||!!incoming?.reason||incomingChanged||!!sourceReview?.reason
     ||sourceChanged||!!proposal.taskBlocked||!!proposal.unavailable||!!draftSourceMissing||quoteSourceMissing||rfqSourceUnavailable
-    ||orderSourceUnavailable||incomplete||(risk==='high'&&!password)||(signing&&!signature);
+    ||orderSourceUnavailable||!!partyBlockedReason||incomplete||(risk==='high'&&!password)||(signing&&!signature);
   const canReplay=!!pendingRequestId&&missingReceiptId===pendingRequestId&&!!onReplayOriginal
     &&(pendingDecision==='reject'||pendingDecision==='confirm'&&risk!=='high'&&!signing&&!confirmBlocked);
   const recoverOriginal=async(replay=false)=>{
@@ -677,6 +833,7 @@ export function AgentProposalDialog(props: {
       {quoteSourceMissing&&<Banner tone="warn" title={uiText('报价或来源资料已不可见，请重新核对')} />}
       {rfqSourceUnavailable&&<Banner tone="warn" title={uiText('询价或报价依据已不可用，请重新核对')} />}
       {orderSourceUnavailable&&<Banner tone="warn" title={uiText('订单或来源资料已不可见，请重新核对')} />}
+      {partyBlockedReason&&<Banner tone="bad" title={uiText(partyBlockedReason)} />}
       {(incoming?.reason||incomingChanged)&&<Banner tone="warn" title={uiText(incoming?.reason||'来样或工厂任务已变化，请重新提出提议')} />}
       {(sourceReview?.reason||sourceChanged)&&<Banner tone="warn" title={uiText(sourceReview?.reason||'办理资料已变化，请重新提出提议')}/>}
       {reopening?.reason&&<Banner tone="warn" title={uiText(reopening.reason)} />}
@@ -823,6 +980,7 @@ export function isBatchConfirmableDraftProposal(
     if (procurementBatchSourceMissing(proposal.command, state, sourceOpts)) return false;
     if (supplierSourceMissing(proposal.command, state, sourceOpts)) return false;
     if (shippingPlanSourceMissing(proposal.command, state, sourceOpts)) return false;
+    if (proposalPartyBlocker(proposal.command, state, sourceOpts)) return false;
   }
   return true;
 }

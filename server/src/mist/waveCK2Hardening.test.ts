@@ -112,7 +112,7 @@ describe('Wave CK2 — Backend 0-DDL Security, Privacy, Bounded Queries & Quotat
     await runWithCompanyContext('co-1', () => svc.listRelations(noSupActor, { teamId: 'team-1' }));
     expect(teamGrantFindMany).toHaveBeenCalledWith(expect.objectContaining({
       orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }],
-      take: 5000,
+      take: 5001,
     }));
   });
 
@@ -425,7 +425,7 @@ describe('Wave CK2 — Backend 0-DDL Security, Privacy, Bounded Queries & Quotat
     expect(findManyApprovals).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ requesterId: { in: ['u-1'] } }),
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: 2000,
+      take: 2001,
     }));
 
     await svc.syncFromApprovalDecision({ approvalRequestId: 'apr-1' });

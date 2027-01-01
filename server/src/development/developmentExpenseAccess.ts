@@ -1,12 +1,34 @@
 import type { TokenPayload } from '../auth/service';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import { createPermissionService } from '../auth/permissionService';
+import { isTokenRevoked } from '../auth/sessionRevocation';
+import { isCurrentSessionRevoked } from '../auth/currentSessionRevocation';
+import { isAgentActor } from '../mist/agentDelegation';
 import { createTeamShareService } from '../teams/teamShareService';
 import { resolveWriteKind } from '../_shared/rolePermissionMatrix';
 import { httpStatusOfCode } from '../shared/errorCodes';
 
 function denied(code = 'DEVELOPMENT_NOT_ACCESSIBLE', status = 404): never {
   throw Object.assign(new Error('开发费用来源不存在或无权操作'), {code,status,httpStatus:status,statusCode:status});
+}
+async function assertCallerSessionNotRevoked(tx: any, actor: TokenPayload, userMetadata: unknown): Promise<void> {
+  const issuedAt = typeof actor.credentialIssuedAt === 'number' && Number.isFinite(actor.credentialIssuedAt)
+    ? actor.credentialIssuedAt
+    : typeof (actor as any)?.iat === 'number' && Number.isFinite((actor as any).iat)
+      ? (actor as any).iat
+      : undefined;
+  if ((issuedAt !== undefined || actor.credentialVersion !== undefined) && isTokenRevoked(userMetadata, issuedAt, actor.credentialVersion)) {
+    denied('SESSION_REVOKED', httpStatusOfCode('SESSION_REVOKED'));
+  }
+  if (actor.sessionId && typeof tx?.authSessionRevocation?.findUnique === 'function') {
+    let revoked = false;
+    try {
+      revoked = await isCurrentSessionRevoked(tx, actor);
+    } catch {
+      denied('AUTHORIZATION_UNAVAILABLE', httpStatusOfCode('AUTHORIZATION_UNAVAILABLE'));
+    }
+    if (revoked) denied('SESSION_REVOKED', httpStatusOfCode('SESSION_REVOKED'));
+  }
 }
 const normalizeOptCompanyId = (value: unknown): string | null | undefined =>
   value === undefined ? undefined : (typeof value === 'string' && value.trim() ? value.trim() : null);
@@ -26,20 +48,32 @@ function resolveActorCompanyScope(actor?: Pick<TokenPayload, 'companyId' | 'plat
   return { companyId, platformCompany };
 }
 /** Use the supplied transaction for source rechecks; library-visible customers are not business-visible. */
-export async function assertDevelopmentExpenseAccess(tx:any, actor:TokenPayload|null|undefined, caseId:string, mode:'read'|'write') {
+export async function assertDevelopmentExpenseAccess(
+  tx:any,
+  actor:TokenPayload|null|undefined,
+  caseId:string,
+  mode:'read'|'write',
+  options:{isTargetCheck?:boolean}={},
+) {
   if (!actor?.userId) denied('UNAUTHORIZED',401);
+  if (actor.platformOnly === true) denied('FORBIDDEN',403);
+  if (mode === 'write' && isAgentActor(actor)) denied('FORBIDDEN',403);
   const permissions=createPermissionService({prisma:tx});
-  if (!permissions.hasScope(actor,mode==='write'?'products:write':'products:read')) denied('FORBIDDEN',403);
+  const requiredScope = mode==='write'?'products:write':'products:read';
+  if (!permissions.hasScope(actor,requiredScope)) denied('FORBIDDEN',403);
   const { companyId, platformCompany } = resolveActorCompanyScope(actor);
-  const user=await tx.userAccount.findFirst({where:{id:actor.userId,deletedAt:null,status:'active'},select:{id:true,displayName:true}});
+  const user=await tx.userAccount.findFirst({where:{id:actor.userId,deletedAt:null,status:'active'},select:{id:true,displayName:true,metadata:true}});
   if(!user)denied('FORBIDDEN',403);
+  if (!options.isTargetCheck) {
+    await assertCallerSessionNotRevoked(tx, actor, (user as any).metadata);
+  }
   const scopeOpts = companyId !== undefined || platformCompany
     ? { ...(companyId !== undefined ? { companyId } : {}), ...(platformCompany ? { platformCompany } : {}) }
     : undefined;
   const current = scopeOpts
     ? await permissions.getUserPermissionContext(actor.userId, scopeOpts)
     : await permissions.getUserPermissionContext(actor.userId);
-  if(!current?.scopes.includes(mode==='write'?'products:write':'products:read'))denied('FORBIDDEN',403);
+  if(!current?.scopes.includes(requiredScope))denied('FORBIDDEN',403);
   actor={
     userId:actor.userId,
     displayName:user.displayName,
@@ -52,6 +86,7 @@ export async function assertDevelopmentExpenseAccess(tx:any, actor:TokenPayload|
     ...(actor.permissionCeiling !== undefined ? { permissionCeiling: [...actor.permissionCeiling] } : {}),
     authorizationLoaded: true,
   };
+  if (!permissions.hasScope(actor, requiredScope)) denied('FORBIDDEN', 403);
 
   const development=await tx.developmentCase.findFirst({where:{id:caseId,deletedAt:null}});
   if (!development) denied();
@@ -62,7 +97,7 @@ export async function assertDevelopmentExpenseAccess(tx:any, actor:TokenPayload|
   }
   const customer=await tx.relation.findFirst({where:{id:development.customerRelationId,deletedAt:null},select:{id:true}});
   if (!customer) denied();
-  const access=await createTeamShareService(tx).resolveRelationAccess(actor,customer.id);
+  const access=await createTeamShareService(tx).resolveRelationAccess(actor,customer.id,{fresh:mode==='write'});
   if (mode==='write' ? !['owner','team-followup'].includes(access) : access==='none') denied();
   return development;
 }
@@ -89,7 +124,7 @@ export async function assertDevelopmentExpenseAssignee(tx:any, actor:TokenPayloa
   };
   // Explicitly use current DB scopes: an empty set must not regain code-default roles.
   if (!context.scopes.includes('products:write')) denied('INVALID_ASSIGNEE',400);
-  await assertDevelopmentExpenseAccess(tx,assignee,caseId,'write');
+  await assertDevelopmentExpenseAccess(tx,assignee,caseId,'write',{isTargetCheck:true});
   return user;
 }
 
@@ -134,6 +169,9 @@ export async function assertDevelopmentFinanceRecipient(
     ...(options.permissionCeiling !== undefined ? { permissionCeiling: [...options.permissionCeiling] } : {}),
     authorizationLoaded: true,
   };
+  if (!permissions.hasScope(actor, 'invoices:read') || !permissions.hasScope(actor, 'invoices:write')) {
+    denied('INVALID_FINANCE_RECIPIENT', 400);
+  }
   const development=await tx.developmentCase.findFirst({where:{id:caseId,deletedAt:null}});
   if(!development?.customerRelationId) denied('INVALID_FINANCE_RECIPIENT',400);
   const customer=await tx.relation.findFirst({where:{id:development.customerRelationId,deletedAt:null},select:{id:true}});
@@ -149,11 +187,19 @@ export async function assertDevelopmentFinanceRecipient(
 /** A recipient's DB grant cannot expand the verified session's signed ceiling. */
 export async function assertDevelopmentFinanceWriteAccess(tx:any, actor:TokenPayload|null|undefined, caseId:string) {
   if (!actor?.userId) denied('UNAUTHORIZED',httpStatusOfCode('UNAUTHORIZED'));
+  if (actor.platformOnly === true || isAgentActor(actor)) denied('FORBIDDEN',httpStatusOfCode('FORBIDDEN'));
   const permissions=createPermissionService({prisma:tx});
   if (!permissions.hasScope(actor,'invoices:read') || !permissions.hasScope(actor,'invoices:write')) denied('FORBIDDEN',httpStatusOfCode('FORBIDDEN'));
   const { companyId, platformCompany } = resolveActorCompanyScope(actor);
+  const callerUser = await tx.userAccount.findFirst({
+    where: { id: actor.userId, deletedAt: null, status: 'active' },
+    select: { id: true, metadata: true },
+  });
+  if (!callerUser) denied('FORBIDDEN', httpStatusOfCode('FORBIDDEN'));
+  await assertCallerSessionNotRevoked(tx, actor, (callerUser as any).metadata);
   try {
     return await assertDevelopmentFinanceRecipient(tx, caseId, actor.userId, {
+      fresh: true,
       ...(companyId !== undefined ? { companyId } : {}),
       ...(platformCompany ? { platformCompany } : {}),
       ...(actor.permissionCeiling !== undefined ? { permissionCeiling: [...actor.permissionCeiling] } : {}),

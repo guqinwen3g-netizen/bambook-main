@@ -42,18 +42,23 @@ import {
 export const MOQ_CAPSULE_NOT_ALLOWED = 'CAPSULE_NOT_ALLOWED';
 export const MOQ_ORDER_NOT_FOUND = 'MOQ_ORDER_NOT_FOUND';
 export const MOQ_INVALID_VALUE = 'MOQ_INVALID_VALUE';
+export const MOQ_SOURCE_UNAVAILABLE = 'MOQ_SOURCE_UNAVAILABLE';
 
 export const MOQ_LINE_OVERRIDE_SCOPE = 'moq:line_override' as const;
 
 /** 已确认及以上状态：数量变更触发 §X 重算（草稿/已取消不触发） */
 const PATCH_REVALIDATE_STATUSES = new Set(['Confirmed', 'Production', 'Shipping']);
+const MOQ_ORDER_LINE_CAP = 500;
+const MOQ_PENDING_CAP = 200;
 
 function moqError(code: string, message: string): Error & { code: string; statusCode: number } {
   const statusCode = code === MOQ_SCOPE_DENIED || code === MOQ_CAPSULE_NOT_ALLOWED
     ? 403
     : code === MOQ_ORDER_NOT_FOUND
       ? 404
-      : 400;
+      : code === MOQ_SOURCE_UNAVAILABLE
+        ? 503
+        : 400;
   const err = new Error(`${code}: ${message}`) as Error & { code: string; statusCode: number };
   err.code = code;
   err.statusCode = statusCode;
@@ -400,7 +405,8 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
       return { blocked: false, reason: 'not_applicable' };
     }
 
-    const lines = await db.orderLine.findMany({ where: { orderId }, orderBy: { lineNumber: 'asc' } });
+    const lines = await db.orderLine.findMany({ where: { orderId }, orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: MOQ_ORDER_LINE_CAP + 1 });
+    if (lines.length > MOQ_ORDER_LINE_CAP) throw moqError(MOQ_SOURCE_UNAVAILABLE, '订单行数量超出 MOQ 核验上限，请稍后重试');
     if (!lines.length) return { blocked: true, reason: 'still_below_threshold', approvalError: '缺少实际订单行，数量变更不能用整单汇总猜测 MOQ 依据' };
     const { buildActualMoqLines, actualMoqFamily } = await import('./moqApprovalBasis');
     const { loadUserWithRoles, buildLoadedAuthTokenPayload } = await import('../auth/tokenHelpers');
@@ -436,9 +442,12 @@ export function createMoqValidationService(opts: MoqValidationServiceOptions) {
           status: 'pending',
         },
         select: { id: true, payload: true },
-        orderBy: { createdAt: 'desc' },
-        take: 200,
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: MOQ_PENDING_CAP + 1,
       });
+      if ((pendings ?? []).length > MOQ_PENDING_CAP) {
+        throw moqError(MOQ_SOURCE_UNAVAILABLE, '挂起 MOQ 豁免单数量超出核验上限，请稍后重试');
+      }
       const ids = (pendings ?? [])
         .filter((p: any) => p?.payload && (p.payload as any).reason === 'qty_change_below_moq')
         .map((p: any) => p.id);

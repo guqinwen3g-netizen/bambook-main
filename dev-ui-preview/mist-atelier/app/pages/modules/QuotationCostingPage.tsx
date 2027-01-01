@@ -4,7 +4,9 @@ import {useStableKeys} from './useStableKeys';
 import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** Quote-entry professional costing; internal, manual and auditable, not AI prediction. */
 import React from "react";
-import {isServiceSupplier} from "../../../../../server/src/shared/mistSupplierStatus";
+import {isServiceSupplier,productionSupplierUnavailableReason,supplierBusinessDay} from "../../../../../server/src/shared/mistSupplierStatus";
+import {relationHoldReason,supplierRelationArchivedReason} from "../../../../../server/src/shared/mistRelationHold";
+import {businessNow} from "../../runtime/businessClock";
 import { ArrowLeft, Download } from "lucide-react";
 import { FormFooter,
   Banner,
@@ -630,6 +632,26 @@ export function QuotationCostingPage() {
       setFailure(uiText("当前账号无供应商查看权限，请改用分项核算"));
       return;
     }
+    if (input.mode === "supplier" && w.state) {
+      const sup = w.state.market.suppliers.find((s) => s.id === input.supplierId);
+      if (!sup) {
+        setFailure(uiText("所选供应商不存在，请重新选择"));
+        return;
+      }
+      const day = supplierBusinessDay(businessNow());
+      const unavail = sup.status
+        ? productionSupplierUnavailableReason(sup, day)
+        : isServiceSupplier(sup)
+          ? "服务商不能作为生产供应商"
+          : "";
+      const blocked = unavail
+        || supplierRelationArchivedReason(w.state, sup.id, supplierHidden)
+        || relationHoldReason(w.state, { supplierId: sup.id }, supplierHidden);
+      if (blocked) {
+        setFailure(uiText(blocked));
+        return;
+      }
+    }
     if (!calculation) {
       setFailure(problem);
       return;
@@ -789,6 +811,7 @@ export function QuotationCostingPage() {
       }
     }
   };
+  const profitHidden = !session.hasPermission("sensitive:profit");
   if (q && route.section === "cost-history")
     return (
       <MistPage>
@@ -806,7 +829,7 @@ export function QuotationCostingPage() {
                 Boolean((q as { costMasked?: boolean }).costMasked) ||
                 Boolean((r.target?.line as { costMasked?: boolean } | undefined)?.costMasked) ||
                 Boolean((targetLine as { costMasked?: boolean } | undefined)?.costMasked);
-              return <Snapshot key={r.id} r={r} costHidden={snapCostHidden} />;
+              return <Snapshot key={r.id} r={r} state={w.state} costHidden={snapCostHidden} profitHidden={profitHidden} supplierHidden={supplierHidden} />;
             })}
           </div>
         ) : (
@@ -853,7 +876,6 @@ export function QuotationCostingPage() {
     !canReadCostPerm ||
     Boolean((q as { costMasked?: boolean }).costMasked) ||
     Boolean((line as { costMasked?: boolean }).costMasked);
-  const profitHidden = !session.hasPermission("sensitive:profit");
   return (
     <MistPage>
       <Button icon={ArrowLeft} onClick={back}>{uiText("返回报价")}</Button>
@@ -971,14 +993,28 @@ export function QuotationCostingPage() {
                               onChange={(e) =>
                                 patch("supplierId", e.target.value)
                               }
-                              options={[
-                                { value: "", label: "选择准确供应商" },
-                                ...(w.state?.market.suppliers || []).filter(s=>!isServiceSupplier(s)).map((s) => ({
-                                  value: s.id,
-                                  label: s.code + " · " + s.name,
-                                  preserveLabel: true,
-                                })),
-                              ]}
+                              options={(() => {
+                                const day = supplierBusinessDay(businessNow());
+                                const supReason = (s: NonNullable<MistState["market"]["suppliers"]>[number]) =>
+                                  (s.status ? productionSupplierUnavailableReason(s, day) : (isServiceSupplier(s) ? "服务商不能作为生产供应商" : ""))
+                                  || (w.state ? supplierRelationArchivedReason(w.state, s.id, supplierHidden) : "")
+                                  || (w.state ? relationHoldReason(w.state, { supplierId: s.id }, supplierHidden) : "");
+                                return [
+                                  { value: "", label: "选择准确供应商" },
+                                  ...(w.state?.market.suppliers || [])
+                                    .filter((s) => !supReason(s) || (Boolean(input.supplierId) && s.id === input.supplierId))
+                                    .map((s) => {
+                                      const reason = supReason(s);
+                                      return {
+                                        value: s.id,
+                                        label: reason
+                                          ? `${s.code} · ${s.name}（${uiText("不可用")}：${uiText(reason)}）`
+                                          : s.code + " · " + s.name,
+                                        preserveLabel: true,
+                                      };
+                                    }),
+                                ];
+                              })()}
                             />
                           </Field>
                           {inputField("supplierPrice", "供应商成品单价")}

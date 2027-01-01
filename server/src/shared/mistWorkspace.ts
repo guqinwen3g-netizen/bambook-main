@@ -1475,6 +1475,10 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'development.sample.dispatch': {
       const [dev,v]=versionOf(state,p.devId,p.versionId),purpose=sampleSendPurpose(p.purpose,{source:{kind:'version',devId:dev.id,versionId:v.id}}),blocked=sampleDispatchBlocker(state,dev,v,purpose,p.sampleId);
       if(blocked)throw new MistCommandError('PRECONDITION',blocked);
+      if(purpose!=='testing'&&purpose!=='rework'&&developmentInitiator(dev.values)!=='internal'&&dev.customerId){
+        if((state.market?.relations||[]).some(r=>r.customerId===dev.customerId&&r.status==='archived'))throw new MistCommandError('PRECONDITION','客户已停用，不能寄送开发样品');
+        const held=relationHoldReason(state,{customerId:dev.customerId},Boolean(context.can&&!context.can('relations:read')));if(held)throw new MistCommandError('PRECONDITION',held);
+      }
       const sample=developmentVersionSamples(state,v).find(s=>s.id===p.sampleId);
       if(!sample)throw new MistCommandError('VALIDATION','请选择本版的准确实物');
       if(typeof p.quantity!=='number'||!Number.isFinite(p.quantity)||p.quantity<=0)throw new MistCommandError('VALIDATION','寄出数量必须为有效正数');
@@ -1542,6 +1546,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(!developmentCharged(dev.values)||developmentInitiator(dev.values)==='internal')throw new MistCommandError('PRECONDITION','本案没有对客收费');
       if(dev.closure?.kind==='cancelled')throw new MistCommandError('PRECONDITION','开发案已取消');
       if(!state.customers.some(customer=>customer.id===dev.customerId))throw new MistCommandError('PRECONDITION','请先确认本案客户');
+      if((state.market?.relations||[]).some(r=>r.customerId===dev.customerId&&r.status==='archived'))throw new MistCommandError('PRECONDITION','客户已停用，不能登记对客收费');
+      {const held=relationHoldReason(state,{customerId:dev.customerId},Boolean(context.can&&!context.can('relations:read')));if(held)throw new MistCommandError('PRECONDITION',held);}
       const versionIds=strings(p.versionIds,'收费版本');
       if(!versionIds.length||versionIds.some(id=>!dev.versionIds.includes(id)))throw new MistCommandError('VALIDATION','请选择本案的收费版本');
       const fee=sampleFee({amount:p.amount,currency:p.currency});
@@ -1632,9 +1638,12 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const candidates=((p.candidates||[]) as Array<Omit<MistFabricCandidate,'id'|'supplier'>>).map(c=>{
         if(!c||typeof c!=='object'||Array.isArray(c))throw new MistCommandError('VALIDATION','候选面料格式无效');
         const sup=find(state.market.suppliers,text(c.supplierId,'候选供应商'),'候选供应商');
-        const supBlocked=supplierUnavailableReason(sup,supplierDay)||supplierRelationArchivedReason(state,sup.id)||relationHoldReason(state,{supplierId:sup.id});
+        const supBlocked=productionSupplierUnavailableReason(sup,supplierDay)||supplierRelationArchivedReason(state,sup.id)||relationHoldReason(state,{supplierId:sup.id});
         if(supBlocked)throw new MistCommandError('PRECONDITION',`候选供应商「${sup.name}」不可用（${supBlocked}）`);
-        if(c.productId)find(state.market.products,c.productId,'面料档案');
+        if(c.productId){
+          const prod=find(state.market.products,c.productId,'面料档案');
+          if(prod.status==='archived')throw new MistCommandError('PRECONDITION',`面料档案「${prod.name||prod.sku}」已停用，不能选作候选面料`);
+        }
         const price=text(c.price||'','价格',false,40);if(price&&!/^\d+(\.\d{1,4})?$/.test(price))throw new MistCommandError('VALIDATION','候选价格须为数字');
         const currency=text(c.currency||'CNY','币种',false,3).toUpperCase();if(!/^[A-Z]{3}$/.test(currency))throw new MistCommandError('VALIDATION','币种须为 3 位大写代码');
         return{id:context.id(),supplierId:sup.id,supplier:sup.name,...(c.productId?{productId:c.productId}:{}),article:text(c.article,'品号',true,80),price,currency,moq:text(c.moq||'','MOQ',false,40),leadDays:text(c.leadDays||'','交期',false,40),note:text(c.note||'','说明',false,500)};
@@ -1658,8 +1667,12 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(selectedCandidate){
         const sup=state.market.suppliers.find(s=>s.id===selectedCandidate.supplierId);
         if(!sup)throw new MistCommandError('PRECONDITION',canSeeSuppliers?`所选候选供应商「${selectedCandidate.supplier}」已不存在`:'所选候选供应商已不存在');
-        const supBlocked=supplierUnavailableReason(sup,supplierBusinessDay(context.now))||supplierRelationArchivedReason(state,sup.id,!canSeeSuppliers)||relationHoldReason(state,{supplierId:sup.id},!canSeeSuppliers);
+        const supBlocked=productionSupplierUnavailableReason(sup,supplierBusinessDay(context.now))||supplierRelationArchivedReason(state,sup.id,!canSeeSuppliers)||relationHoldReason(state,{supplierId:sup.id},!canSeeSuppliers);
         if(supBlocked)throw new MistCommandError('PRECONDITION',canSeeSuppliers?`所选候选供应商「${sup.name}」不可用（${supBlocked}）`:`所选候选供应商不可用（${supBlocked}）`);
+        if(selectedCandidate.productId){
+          const prod=state.market.products.find(item=>item.id===selectedCandidate.productId);
+          if(!prod||prod.status==='archived')throw new MistCommandError('PRECONDITION',`所选候选面料档案${prod?`「${prod.name||prod.sku}」已停用`:'已不存在'}，不能确认采用`);
+        }
       }
       const sub=text(p.note,'确认意见',!p.approved);
       f.confirmed=!!p.approved;if(p.approved&&p.candidateId)f.chosenCandidateId=p.candidateId;f.state=p.approved?'已结案':'待补充';f.tone=p.approved?'ok':'warn';f.sub=sub;

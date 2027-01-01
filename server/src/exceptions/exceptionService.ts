@@ -445,6 +445,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       const MAX_PAGES = 10;
       const ids = new Set<string>();
       let cursorId: string | undefined;
+      let reachedCap = false;
       for (let page = 0; page < MAX_PAGES; page++) {
         const batch = await client.companyMember.findMany({
           where: { companyId },
@@ -457,10 +458,33 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         for (const m of rows) {
           if (typeof m?.userId === 'string' && m.userId) ids.add(m.userId);
         }
-        if (rows.length < PAGE_SIZE) break;
+        if (rows.length < PAGE_SIZE) {
+          reachedCap = false;
+          break;
+        }
         const nextCursor = typeof rows[rows.length - 1]?.id === 'string' ? rows[rows.length - 1].id : '';
-        if (!nextCursor || nextCursor === cursorId) break;
+        if (!nextCursor || nextCursor === cursorId) {
+          reachedCap = false;
+          break;
+        }
         cursorId = nextCursor;
+        if (page === MAX_PAGES - 1) reachedCap = true;
+      }
+      if (reachedCap && cursorId) {
+        const overflowProbe = await client.companyMember.findMany({
+          where: { companyId },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+          take: 1,
+          cursor: { id: cursorId },
+          skip: 1,
+        });
+        if (Array.isArray(overflowProbe) && overflowProbe.length > 0) {
+          throw Object.assign(new Error('公司成员数量超出例外门禁核验上限，请稍后重试'), {
+            code: 'AUTHORIZATION_UNAVAILABLE',
+            statusCode: 503,
+          });
+        }
       }
       return ids;
     }
@@ -600,12 +624,26 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     };
     const runCreate = async (tx: any) => {
       if (bypassedApprovalIds.length > 0) {
+        const EXC_BYPASS_CAP = 500;
+        const EXC_QUERY_CHUNK_SIZE = 200;
+        if (bypassedApprovalIds.length > EXC_BYPASS_CAP) {
+          throw new ExceptionAbortError(fail('AUTHORIZATION_UNAVAILABLE', '绑定被绕过审批单数量超出单次核验上限', 503));
+        }
         if (typeof tx.$queryRaw === 'function') {
           for (const id of [...bypassedApprovalIds].sort()) {
             await tx.$queryRaw`SELECT "id" FROM "ApprovalRequest" WHERE "id" = ${id} FOR UPDATE`;
           }
         }
-        const approvals = await tx.approvalRequest.findMany({ where: { id: { in: bypassedApprovalIds } } });
+        const approvals: any[] = [];
+        for (let offset = 0; offset < bypassedApprovalIds.length; offset += EXC_QUERY_CHUNK_SIZE) {
+          const chunk = bypassedApprovalIds.slice(offset, offset + EXC_QUERY_CHUNK_SIZE);
+          const part = await tx.approvalRequest.findMany({
+            where: { id: { in: chunk } },
+            orderBy: { id: 'asc' },
+            take: chunk.length,
+          });
+          approvals.push(...part);
+        }
         const found = new Set(approvals.map((a: any) => a.id));
         const notFound = bypassedApprovalIds.filter((id) => !found.has(id));
         if (notFound.length > 0) {
@@ -845,13 +883,17 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       const approvalTenantWhere = companyId && memberSet !== null
         ? { requesterId: { in: [...memberSet] } }
         : {};
+      const EXC_FILTER_APPROVAL_CAP = 2000;
       if (safeFilter.status === EXCEPTION_STATUS.PENDING) {
         const decided = await prisma.approvalRequest.findMany({
           where: { actionType: DR013_ACTION_TYPE, status: { in: ['approved', 'rejected', 'cancelled'] }, ...approvalTenantWhere },
           select: { id: true },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          take: 2000,
+          take: EXC_FILTER_APPROVAL_CAP + 1,
         });
+        if (decided.length > EXC_FILTER_APPROVAL_CAP) {
+          return fail('AUTHORIZATION_UNAVAILABLE', '例外审批过滤记录超出核验上限，请缩小筛选范围或稍后重试', 503);
+        }
         where.AND = [{ status: EXCEPTION_STATUS.PENDING }, { OR: [{ approvalRequestId: null }, { approvalRequestId: { notIn: decided.map(row => row.id) } }] }];
       } else if (approvalStatus) {
         const approvals = await prisma.approvalRequest.findMany({
@@ -863,8 +905,11 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
           },
           select: { id: true },
           orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-          take: 2000,
+          take: EXC_FILTER_APPROVAL_CAP + 1,
         });
+        if (approvals.length > EXC_FILTER_APPROVAL_CAP) {
+          return fail('AUTHORIZATION_UNAVAILABLE', '例外审批过滤记录超出核验上限，请缩小筛选范围或稍后重试', 503);
+        }
         where.OR = [{ status: safeFilter.status }, { status: EXCEPTION_STATUS.PENDING, approvalRequestId: { in: approvals.map(row => row.id) } }];
       } else where.status = safeFilter.status;
     }
@@ -938,6 +983,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       orderBy: Array<Record<string, 'asc' | 'desc'>>,
       jsonTake: number,
       fallbackTake: number,
+      failOnOverflow = false,
     ): Promise<any[]> => {
       const baseWhere = {
         deletedAt: null,
@@ -945,7 +991,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         ...(companyId && memberSet !== null ? { requesterId: { in: [...memberSet] } } : {}),
       };
       try {
-        return await prisma.dr013ExceptionRequest.findMany({
+        const rows = await prisma.dr013ExceptionRequest.findMany({
           where: {
             ...baseWhere,
             AND: [
@@ -954,18 +1000,32 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
             ],
           } as any,
           orderBy,
-          take: jsonTake,
+          take: failOnOverflow ? jsonTake + 1 : jsonTake,
         });
+        if (failOnOverflow && rows.length > jsonTake) {
+          throw Object.assign(new Error('例外门禁候选项超出核验上限，请稍后重试'), {
+            code: 'AUTHORIZATION_UNAVAILABLE',
+            statusCode: 503,
+          });
+        }
+        return rows;
       } catch (err: any) {
         const isJsonFilterUnsupported =
           err?.name === 'PrismaClientValidationError'
           || /Unknown argument `path`|Invalid `.*findMany\(\)` invocation/i.test(String(err?.message || ''));
         if (!isJsonFilterUnsupported) throw err;
-        return await prisma.dr013ExceptionRequest.findMany({
+        const rows = await prisma.dr013ExceptionRequest.findMany({
           where: baseWhere,
           orderBy,
-          take: fallbackTake,
+          take: failOnOverflow ? fallbackTake + 1 : fallbackTake,
         });
+        if (failOnOverflow && rows.length > fallbackTake) {
+          throw Object.assign(new Error('例外门禁候选项超出核验上限，请稍后重试'), {
+            code: 'AUTHORIZATION_UNAVAILABLE',
+            statusCode: 503,
+          });
+        }
+        return rows;
       }
     };
 
@@ -974,6 +1034,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       [{ createdAt: 'asc' }, { id: 'asc' }],
       500,
       2000,
+      true,
     );
 
     let sawUnapproved = false;
@@ -1207,10 +1268,16 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
               fail(EXCEPTION_ERRORS.WITHDRAW_NOT_BY_REQUESTER, '仅申请人本人或本公司领导/老板可撤回例外申请（§10.4.1）', 403),
             );
           }
+          const EXC_USER_ROLE_CAP = 200;
           const actorRoleRows = await tx.userRole.findMany({
             where: { userId: actorId, role: { companyId, isSystem: true } },
             select: { roleId: true, role: { select: { code: true, companyId: true, isSystem: true } } },
+            orderBy: { id: 'asc' },
+            take: EXC_USER_ROLE_CAP + 1,
           });
+          if (Array.isArray(actorRoleRows) && actorRoleRows.length > EXC_USER_ROLE_CAP) {
+            throw new ExceptionAbortError(fail('AUTHORIZATION_UNAVAILABLE', '账号角色权限数量超出核验上限，请稍后重试', 503));
+          }
           const verifiedRoles: string[] = Array.isArray(actorRoleRows)
             ? actorRoleRows
                 .filter((row: any) => row?.role?.companyId === companyId && row?.role?.isSystem === true && typeof row?.role?.code === 'string')
@@ -1337,10 +1404,16 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         if (!requesterMember) {
           throw new ExceptionAbortError(fail('BOSS_BYPASS_FORBIDDEN', '目标例外申请不属于当前公司', 403));
         }
+        const EXC_USER_ROLE_CAP = 200;
         const bossRoles = await tx.userRole.findMany({
           where: { userId: bossId, role: { companyId, isSystem: true } },
           select: { roleId: true, role: { select: { code: true, companyId: true, isSystem: true } } },
+          orderBy: { id: 'asc' },
+          take: EXC_USER_ROLE_CAP + 1,
         });
+        if (Array.isArray(bossRoles) && bossRoles.length > EXC_USER_ROLE_CAP) {
+          throw new ExceptionAbortError(fail('AUTHORIZATION_UNAVAILABLE', '老板角色权限数量超出核验上限，请稍后重试', 503));
+        }
         const isCompanyOwner = Array.isArray(bossRoles) && bossRoles.some(
           (row: any) =>
             row?.role?.companyId === companyId

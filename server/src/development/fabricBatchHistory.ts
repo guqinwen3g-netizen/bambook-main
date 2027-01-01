@@ -203,10 +203,21 @@ export function invalidateFabricProjection() {
   return { approvedAt: null, approvedBy: null, approvedAsSealed: false, confirmStatus: 'unconfirmed', confirmedAt: null, confirmedBy: null };
 }
 
+const FABRIC_SEAL_CHUNK_SIZE = 200;
+const FABRIC_SEAL_BATCH_CAP = 500;
 export async function assertFabricSealEligible(db: any, seal: any) {
-  const links = await db.sealSampleBatch.findMany({ where: { sealSampleId: seal.id } });
+  const links = await db.sealSampleBatch.findMany({ where: { sealSampleId: seal.id }, orderBy: { id: 'asc' }, take: FABRIC_SEAL_BATCH_CAP + 1 });
+  if (links.length > FABRIC_SEAL_BATCH_CAP) rejected('AUTHORIZATION_UNAVAILABLE', '封样组合批次超出核验上限，请稍后重试');
   if (!links.length) rejected('DEVELOPMENT_NOT_READY', '封样缺少真实组合批次，请核对原样品');
-  const batches = await db.sampleBatch.findMany({ where: { id: { in: links.map((link: any) => link.sampleBatchId) }, developmentCaseId: seal.developmentCaseId, deletedAt: null } });
+  const batchIds = [...new Set(links.map((link: any) => link.sampleBatchId).filter((id: unknown): id is string => typeof id === 'string' && id.length > 0))];
+  const batches: any[] = [];
+  for (let offset = 0; offset < batchIds.length; offset += FABRIC_SEAL_CHUNK_SIZE) {
+    const chunk = batchIds.slice(offset, offset + FABRIC_SEAL_CHUNK_SIZE);
+    const remaining = FABRIC_SEAL_BATCH_CAP - batches.length;
+    const part = await db.sampleBatch.findMany({ where: { id: { in: chunk }, developmentCaseId: seal.developmentCaseId, deletedAt: null }, orderBy: { id: 'asc' }, take: remaining + 1 });
+    if (batches.length + part.length > FABRIC_SEAL_BATCH_CAP) rejected('AUTHORIZATION_UNAVAILABLE', '封样关联样品批次超出核验上限，请稍后重试');
+    batches.push(...part);
+  }
   if (batches.length !== links.length) rejected('DEVELOPMENT_NOT_READY', '封样包含已失效或缺失的样品批次');
   const exactVersions = new Map<string, any>();
   for (const batch of batches) {

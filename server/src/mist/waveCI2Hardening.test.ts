@@ -660,8 +660,8 @@ describe('Wave CI2 后端 0-DDL 权限隔离、事务原子性、上限豁免与
     const res = await excSvc.hasActiveException({ targetType: 'order', targetId: 'o1', action: 'ship', companyId: 'co-1' });
     expect(res.active).toBe(false);
     // Stage 1: active/pending 升序有界窗口 + fallback，Stage 2: terminal 降序有界窗口
-    expect(excFindMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 500 }));
-    expect(excFindMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 2000 }));
+    expect(excFindMany).toHaveBeenNthCalledWith(1, expect.objectContaining({ orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 501 }));
+    expect(excFindMany).toHaveBeenNthCalledWith(2, expect.objectContaining({ orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: 2001 }));
     expect(excFindMany).toHaveBeenNthCalledWith(3, expect.objectContaining({ orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 200 }));
   });
 });

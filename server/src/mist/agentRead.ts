@@ -27,8 +27,8 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { buildRiskProjectionContext, calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadTarget, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitQuotationCostText, maskFabricCostText, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, projectBomRecord, projectReviewTask, projectRiskRowForActor, projectRiskRowWithContext, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
-import { billHasHistoricalVatSpecial, hasTaxAmount, restrictedReviewFileIds, restrictedSensitiveFiles } from './filePrivacy';
+import { buildRiskProjectionContext, calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitTaxBaseText, maskFabricCostText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskTaxBaseText, projectBomRecord, projectReviewTask, projectRiskRowForActor, projectRiskRowWithContext, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { billHasHistoricalVatSpecial, companyBankArchivePdfFileIds, hasTaxAmount, restrictedReviewFileIds, restrictedSensitiveFiles } from './filePrivacy';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
@@ -388,6 +388,63 @@ function collectKnownSupplierNames(state: MistState): string[] {
   return [...names].sort((a, b) => b.length - a.length);
 }
 
+function collectKnownCustomerNames(state: MistState, excludeActiveSuppliers = false): string[] {
+  const activeSupplierNames = new Set<string>();
+  if (excludeActiveSuppliers) {
+    const addSup = (v: unknown) => {
+      const n = typeof v === 'string' ? v.trim().toLowerCase() : '';
+      if (n) activeSupplierNames.add(n);
+    };
+    for (const s of state.market?.suppliers || []) addSup(s?.name);
+    for (const r of state.market?.relations || []) {
+      if (!r?.supplierId && r?.category !== 'Supplier') continue;
+      addSup(r.name);
+      addSup((r as any).englishName);
+      for (const a of r.aliases || []) addSup(a);
+      if (r.supplierRelationSource) {
+        addSup(r.supplierRelationSource.supplierName);
+        for (const a of r.supplierRelationSource.relation?.aliases || []) addSup(a);
+      }
+    }
+  }
+  const names = new Set<string>();
+  const add = (value: unknown) => {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    if (trimmed.length < 2 || trimmed === '已隐藏') return;
+    if (excludeActiveSuppliers && activeSupplierNames.has(trimmed.toLowerCase())) return;
+    names.add(trimmed);
+  };
+  for (const c of state.customers || []) add(c?.name);
+  for (const r of state.market?.relations || []) {
+    if (!r?.customerId && r?.category !== 'Customer') continue;
+    if (excludeActiveSuppliers && r?.supplierId) continue;
+    add(r.name);
+    add((r as any).englishName);
+    for (const alias of r.aliases || []) add(alias);
+  }
+  for (const o of state.orders || []) add(o?.customer);
+  for (const q of state.market?.quotations || []) add((q as any)?.customer);
+  for (const inv of state.invoices || []) add(inv?.customer);
+  for (const sr of state.sampleRequests || []) {
+    add(sr?.customer);
+    add(sr?.recipient);
+  }
+  for (const lc of state.letterOfCredits || []) add(lc?.customer);
+  for (const sh of state.fulfillment?.shipments || []) {
+    add(sh?.customer);
+    add((sh as any)?.consignee);
+  }
+  for (const st of state.fulfillment?.shippingTerms || []) add(st?.consignee);
+  for (const sp of state.fulfillment?.shippingPlans || []) {
+    add((sp as any)?.customer);
+    add((sp as any)?.consignee);
+  }
+  for (const cs of state.customerStatements || []) add((cs as any)?.customer);
+  for (const cr of state.platform?.credits || []) add((cr as any)?.customer);
+  for (const dev of state.devs || []) add(dev?.customer);
+  return [...names].sort((a, b) => b.length - a.length);
+}
+
 const SUPPLIER_TOKEN_ASCII_RE = /^[A-Za-z0-9_-]+$/;
 const SUPPLIER_TOKEN_META_RE = /[.*+?^${}()|[\]\\]/g;
 function redactSupplierTokens(text: string, supplierNames: readonly string[]): string {
@@ -409,9 +466,10 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
   const hasConfiguredEmailAccounts = (state.email?.accounts?.length ?? 0) > 0;
   const emailScope = actor && hasConfiguredEmailAccounts ? emailVisibleScope(state.email, actor.userId) : null;
   const hiddenSupplierNames = actor && !hasScope(actor, 'suppliers:read') ? collectKnownSupplierNames(state) : undefined;
+  const hiddenCustomerNames = actor && !hasScope(actor, 'relations:read') ? collectKnownCustomerNames(state, hasScope(actor, 'suppliers:read')) : undefined;
   const isEmailTargetVisible = (target?: { view?: string; id?: string }): boolean =>
     !(target?.view === 'emails' && target.id && emailScope && !emailScope.entityIds.has(target.id));
-  if (type.flatten) return type.flatten(state, actor).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state));
+  if (type.flatten) return type.flatten(state, actor).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state, undefined, hiddenCustomerNames));
   if (type.type === 'workspace_member') {
     const rawMembers = Array.isArray(state.members) ? state.members : [];
     const groupMap = new Map<string, string[]>();
@@ -451,7 +509,7 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
         if (hasSpecificAssignees) return assignedDirect || assignedByRole;
         return assignedByRole || !task.permission;
       })
-      .map((row: any) => mailReadRecord(type.type, row, actor));
+      .map((row: any) => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state, undefined, hiddenCustomerNames));
   }
   if (type.type === 'calendar_event') {
     const rawEvents = Array.isArray(state.calendar) ? state.calendar : [];
@@ -462,7 +520,7 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
         return calendarVisibleTo(ev, actor.userId)
           && (!ev.target || (canReadTarget(actor, ev.target) && isEmailTargetVisible(ev.target)));
       })
-      .map((row: any) => mailReadRecord(type.type, row, actor));
+      .map((row: any) => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state, undefined, hiddenCustomerNames));
   }
   if (type.type === 'crm_followup') {
     const rawFollowUps = Array.isArray(state.crm?.followUps) ? state.crm.followUps : [];
@@ -482,7 +540,7 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
         if (hasConfiguredEmailAccounts && (!emailScope || !emailScope.entityIds.has(srcEmailId))) return false;
         return true;
       })
-      .map((row: any) => mailReadRecord(type.type, row, actor));
+      .map((row: any) => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state, undefined, hiddenCustomerNames));
   }
   if ((type.type === 'email' || type.type === 'email_draft' || type.type === 'email_send') && emailScope) {
     const scopedList = type.type === 'email'
@@ -492,11 +550,11 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
         : emailScope.sends;
     return (scopedList ?? [])
       .filter((r: any) => r && typeof r === 'object' && typeof r.id === 'string')
-      .map((row: any) => mailReadRecord(type.type, row, actor));
+      .map((row: any) => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state, undefined, hiddenCustomerNames));
   }
   if (type.type === 'shipping_plan') {
     const list = (state.fulfillment as { shippingPlans?: unknown[] } | undefined)?.shippingPlans ?? [];
-    return Array.isArray(list) ? list.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string').map(row => mailReadRecord(type.type, row, actor)) : [];
+    return Array.isArray(list) ? list.filter((r): r is Record<string, unknown> => !!r && typeof r === 'object' && typeof (r as { id?: unknown }).id === 'string').map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state, undefined, hiddenCustomerNames)) : [];
   }
   let value: any = state;
   for (const key of type.path) value = value?.[key];
@@ -520,23 +578,64 @@ function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
       && (!hidePureCustomerRelations || !(r.category === 'Customer' || (Boolean(r.customerId) && !r.supplierId)))
       && (!pureSupplierRiskRelationIds || !isPureSupplierRisk(r, pureSupplierRiskRelationIds))
       && (!pureCustomerRiskRelationIds || !isPureCustomerRisk(r, pureCustomerRiskRelationIds)))
-    .map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state, riskMaskCtx));
+    .map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state, riskMaskCtx, hiddenCustomerNames));
 }
 /** Only public mail facts are model-visible; request keys and the record-level transport response stay internal. */
 const DOCUMENT_CONTENT_LIMIT = 2_000;
 /** Shipment documents expose facts and file ids only; generated snapshots carry full party/price tables and stay out of the model context. */
-function documentReadRecord(row:any){
-  const content=typeof row.content==='string'?row.content:'';
-  return{id:row.id,shipmentId:row.shipmentId,orderId:row.orderId,type:row.type,number:row.number,version:row.version,title:row.title,status:row.status,dueDate:row.dueDate,createdAt:row.createdAt,issuedAt:row.issuedAt,invoiceId:row.invoiceId,fileIds:row.fileIds,
-    ...(typeof row.externalRef==='string'&&row.externalRef.trim()?{externalRef:row.externalRef}:{}),
-    generated:Array.isArray(row.generated)?row.generated.map((g:any)=>({id:g.id,kind:g.kind,number:g.number,fileId:g.fileId,fileName:g.fileName,sha256:g.sha256,bytes:g.bytes,generatedAt:g.generatedAt,sealed:!!g.sealUseId})):[],
-    ...(row.externalIssue?{externalIssue:{issuer:row.externalIssue.issuer,at:row.externalIssue.at}}:{}),
-    ...(row.financeRejection?{financeRejection:{reason:row.financeRejection.reason,at:row.financeRejection.at}}:{}),
-    content:content.slice(0,DOCUMENT_CONTENT_LIMIT),...(content.length>DOCUMENT_CONTENT_LIMIT?{contentTruncated:true}:{})};
+function documentReadRecord(row:any,actor?:TokenPayload,state?:MistState,hiddenSupplierNames?:readonly string[],hiddenCustomerNames?:readonly string[]){
+  const isAgent=Boolean(actor&&isAgentActor(actor));
+  const hideCompanyBank=isAgent;
+  const hideSupplierBank=Boolean(actor&&(isAgent||!canReadSupplierBank(actor)));
+  const hideCustomer=Boolean(actor&&!hasScope(actor,'relations:read'));
+  const hideSupplier=Boolean(actor&&!hasScope(actor,'suppliers:read'));
+  const bankPdfIds=hideCompanyBank&&state?companyBankArchivePdfFileIds(state):null;
+  const bankHints=hideCompanyBank&&state?collectCompanyBankMaskHints(state):null;
+  const supplierBankHints=!hideCompanyBank&&hideSupplierBank&&state?collectSupplierBankMaskHints(state):null;
+  const maskDocText=(value:string):string=>{
+    let out=value;
+    if(hideCompanyBank){
+      if(bankHints)out=maskSupplierBankTextWithHints(out,bankHints.accountNos,bankHints.swifts);
+      out=maskSupplierBankSummary(out);
+    }else if(hideSupplierBank&&supplierBankHints){
+      out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
+    }
+    if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+    if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+    return out;
+  };
+  const rawContent=typeof row.content==='string'?row.content:'';
+  const safeContent=maskDocText(rawContent);
+  const safeTitle=typeof row.title==='string'?maskDocText(row.title):row.title;
+  const safeExternalRef=typeof row.externalRef==='string'&&row.externalRef.trim()?maskDocText(row.externalRef):'';
+  const safeFileIds=Array.isArray(row.fileIds)&&bankPdfIds
+    ? row.fileIds.filter((fid:string)=>!bankPdfIds.has(fid))
+    : row.fileIds;
+  return{id:row.id,shipmentId:row.shipmentId,orderId:row.orderId,type:row.type,number:row.number,version:row.version,title:safeTitle,status:row.status,dueDate:row.dueDate,createdAt:row.createdAt,issuedAt:row.issuedAt,invoiceId:row.invoiceId,fileIds:safeFileIds,
+    ...(safeExternalRef?{externalRef:safeExternalRef}:{}),
+    generated:Array.isArray(row.generated)?row.generated.map((g:any)=>({
+      id:g.id,kind:g.kind,number:g.number,
+      fileId:bankPdfIds?.has(g.fileId)?'':g.fileId,
+      fileName:hideCustomer&&typeof g.fileName==='string'?`${g.number||row.number||g.kind||'DOC'}.pdf`:g.fileName,
+      sha256:g.sha256,bytes:g.bytes,generatedAt:g.generatedAt,sealed:!!g.sealUseId,
+    })):[],
+    ...(row.externalIssue?{externalIssue:{issuer:typeof row.externalIssue.issuer==='string'?maskDocText(row.externalIssue.issuer):row.externalIssue.issuer,at:row.externalIssue.at}}:{}),
+    ...(row.financeRejection?{financeRejection:{reason:typeof row.financeRejection.reason==='string'?maskDocText(row.financeRejection.reason):row.financeRejection.reason,at:row.financeRejection.at}}:{}),
+    content:safeContent.slice(0,DOCUMENT_CONTENT_LIMIT),...(safeContent.length>DOCUMENT_CONTENT_LIMIT?{contentTruncated:true}:{})};
 }
 /** Generated quotation / order files: file facts only; the stored snapshot holds prices, parties and terms and stays out of the model context. */
-function generatedFileReadRecord(row:any){
-  return{id:row.id,...(row.quotationId?{quotationId:row.quotationId}:{}),...(row.orderId?{orderId:row.orderId}:{}),code:row.code,kind:row.kind??row.orderKind,number:row.number,...(typeof row.externalRef==='string'&&row.externalRef.trim()?{externalRef:row.externalRef}:{}),revision:row.revision,version:row.version,draft:row.draft,fileId:row.fileId,fileName:row.fileName,sha256:row.sha256,bytes:row.bytes,templateVersion:row.templateVersion,generatedAt:row.generatedAt,generatedBy:row.generatedBy,sealed:!!row.sealUseId};
+function generatedFileReadRecord(row:any,actor?:TokenPayload,state?:MistState){
+  const isAgent=Boolean(actor&&isAgentActor(actor));
+  const hideCompanyBank=isAgent;
+  const hideCustomer=Boolean(actor&&!hasScope(actor,'relations:read'));
+  const bankPdfIds=hideCompanyBank&&state?companyBankArchivePdfFileIds(state):null;
+  const safeFileId=bankPdfIds?.has(row.fileId)?'':row.fileId;
+  const safeFileName=hideCustomer&&typeof row.fileName==='string'
+    ? (row.quotationId
+        ? `${row.code||row.number||'QUOT'}-v${row.version??1}.pdf`
+        : `${row.number||row.code||row.kind||'DOC'}.pdf`)
+    : row.fileName;
+  return{id:row.id,...(row.quotationId?{quotationId:row.quotationId}:{}),...(row.orderId?{orderId:row.orderId}:{}),code:row.code,kind:row.kind??row.orderKind,number:row.number,...(typeof row.externalRef==='string'&&row.externalRef.trim()?{externalRef:row.externalRef}:{}),revision:row.revision,version:row.version,draft:row.draft,fileId:safeFileId,fileName:safeFileName,sha256:row.sha256,bytes:row.bytes,templateVersion:row.templateVersion,generatedAt:row.generatedAt,generatedBy:row.generatedBy,sealed:!!row.sealUseId};
 }
 /** Bank account numbers are masked to the last four digits (short/masked inputs collapse to ****); everything else stays readable. */
 function maskAccountNo(raw:unknown){
@@ -1203,10 +1302,39 @@ function stripCostingSnapshotSupplier(snapshot: any, hiddenSupplierNames?: reado
     ...(snapshot.files !== undefined ? { files: nextFiles } : {}),
   };
 }
-function quotationReadRecord(row: any, actor?: TokenPayload, hiddenSupplierNames?: readonly string[]) {
+function quotationReadRecord(row: any, actor?: TokenPayload, hiddenSupplierNames?: readonly string[], state?: MistState, hiddenCustomerNames?: readonly string[]) {
+  const isAgent = Boolean(actor && isAgentActor(actor));
+  const hideCustomerName = Boolean(actor && !hasScope(actor, 'relations:read'));
+  const hideSupplierEarly = Boolean(actor && !hasScope(actor, 'suppliers:read'));
+  const bankPdfIds = isAgent && state ? companyBankArchivePdfFileIds(state) : null;
+  const redactQuoteParties = (s: string): string => {
+    let out = s;
+    if (hideCustomerName && hiddenCustomerNames?.length) out = redactSupplierTokens(out, hiddenCustomerNames);
+    if (hideSupplierEarly && hiddenSupplierNames?.length) out = redactSupplierTokens(out, hiddenSupplierNames);
+    return out;
+  };
   let base = Array.isArray(row.documents)
-    ? { ...row, documents: row.documents.map(({ snapshot: _snapshot, ...document }: any) => document) }
+    ? {
+        ...row,
+        documents: row.documents.map(({ snapshot: _snapshot, ...document }: any) => ({
+          ...document,
+          ...(bankPdfIds?.has(document?.fileId) ? { fileId: '' } : {}),
+          ...(hideCustomerName && typeof document?.fileName === 'string'
+            ? { fileName: `${row.code || 'QUOT'}-v${document.version ?? 1}.pdf` }
+            : {}),
+        })),
+      }
     : row;
+  if (hideCustomerName || hideSupplierEarly) {
+    base = {
+      ...base,
+      ...(hideCustomerName && typeof base.customer === 'string' && base.customer ? { customer: '已隐藏' } : {}),
+      ...(hideCustomerName && 'customerId' in base ? { customerId: '' } : {}),
+      ...(typeof base.note === 'string' && base.note ? { note: redactQuoteParties(base.note) } : {}),
+      ...(typeof base.deliveryEvidence === 'string' && base.deliveryEvidence ? { deliveryEvidence: redactQuoteParties(base.deliveryEvidence) } : {}),
+      ...(typeof base.responseEvidence === 'string' && base.responseEvidence ? { responseEvidence: redactQuoteParties(base.responseEvidence) } : {}),
+    };
+  }
   if (actor && ((!canReadQuotationCost(actor) && !hasScope(actor, 'sensitive:profit')) || base.costMasked)) {
     const hasQuoteFiles = Array.isArray(base.fileIds);
     const quoteFileIds = new Set(hasQuoteFiles ? base.fileIds : []);
@@ -1313,7 +1441,6 @@ function quotationReadRecord(row: any, actor?: TokenPayload, hiddenSupplierNames
         : {}),
     };
   }
-  const hideCustomerName = Boolean(actor && !hasScope(actor, 'relations:read'));
   const hideSupplier = Boolean(actor && !hasScope(actor, 'suppliers:read'));
   const hideFabricCost = !actor || !canReadFabricCost(actor);
   if (actor && hasScope(actor, 'sensitive:profit')) {
@@ -1409,7 +1536,7 @@ function maskMaterialUsesForActor(uses: unknown, canSuppliers: boolean, canCost:
     };
   });
 }
-function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNames?:readonly string[],state?:MistState,riskMaskCtx?:ReturnType<typeof buildRiskProjectionContext>){
+function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNames?:readonly string[],state?:MistState,riskMaskCtx?:ReturnType<typeof buildRiskProjectionContext>,hiddenCustomerNames?:readonly string[]){
   if(type==='relation'&&actor&&!hasScope(actor,'suppliers:read')){
     const {supplierRelationSource:_srs,...rest}=row;
     return{...rest,supplierId:'',...(row.supplierId?{supplierMasked:true}:{})};
@@ -1651,7 +1778,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
   if(type==='fabric_cost_material')return fabricCostMaterialReadRecord(row,actor);
   if(type==='fabric_cost_snapshot')return fabricCostSnapshotReadRecord(row,actor);
   if(type==='bom')return projectBomRecord(row,actor);
-  if(type==='quotation')return quotationReadRecord(row,actor,hiddenSupplierNames);
+  if(type==='quotation')return quotationReadRecord(row,actor,hiddenSupplierNames,state,hiddenCustomerNames);
   if(type==='product'&&actor){
     const canCost=canReadProductCost(actor)&&!row.costMasked;
     const canSuppliers=hasScope(actor,'suppliers:read');
@@ -2580,14 +2707,42 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     }
     return next;
   }
-  if((type==='invoice'||type==='shipment'||type==='shipping_plan')&&actor&&!hasScope(actor,'relations:read')){
-    return{
-      ...row,
-      ...(typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
-      ...('customerId' in row?{customerId:''}:{}),
-      ...(typeof row.consignee==='string'&&row.consignee?{consignee:'已隐藏'}:{}),
-      ...(typeof row.receiver==='string'&&row.receiver?{receiver:'已隐藏'}:{}),
-    };
+  if((type==='invoice'||type==='shipment'||type==='shipping_plan')&&actor){
+    const hideCust=!hasScope(actor,'relations:read');
+    const hideSup=!hasScope(actor,'suppliers:read');
+    if(hideCust||hideSup){
+      const redactNote=(s:string)=>{
+        let out=s;
+        if(hideCust&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+        if(hideSup&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+        return out;
+      };
+      return{
+        ...row,
+        ...(hideCust&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+        ...(hideCust&&'customerId' in row?{customerId:''}:{}),
+        ...(hideCust&&typeof row.consignee==='string'&&row.consignee?{consignee:'已隐藏'}:{}),
+        ...(hideCust&&typeof row.receiver==='string'&&row.receiver?{receiver:'已隐藏'}:{}),
+        ...(type==='shipping_plan'&&typeof row.note==='string'&&row.note?{note:redactNote(row.note)}:{}),
+      };
+    }
+  }
+  if(type==='calendar_event'&&actor){
+    const hideCust=!hasScope(actor,'relations:read');
+    const hideSup=!hasScope(actor,'suppliers:read');
+    if(hideCust||hideSup){
+      const redactCal=(s:string)=>{
+        let out=s;
+        if(hideCust&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+        if(hideSup&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+        return out;
+      };
+      return{
+        ...row,
+        ...(typeof row.title==='string'&&row.title?{title:redactCal(row.title)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:redactCal(row.note)}:{}),
+      };
+    }
   }
   if(type==='customer_statement'){
     const{snapshot:_snapshot,...rest}=row;
@@ -2629,8 +2784,115 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     if (riskMaskCtx && state) return projectRiskRowWithContext(state, row, riskMaskCtx);
     return projectRiskRowForActor(state ?? ({} as MistState), row, actor);
   }
-  if(type==='shipment_document')return documentReadRecord(row);
-  if(type==='quotation_document'||type==='order_document')return generatedFileReadRecord(row);
+  if(type==='sample_request'&&actor){
+    const hideCustomer=!hasScope(actor,'relations:read');
+    const hideSupplier=!hasScope(actor,'suppliers:read');
+    if(hideCustomer||hideSupplier){
+      const redact=(s:string)=>{
+        let out=s;
+        if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+        if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+        return out;
+      };
+      return{
+        ...row,
+        ...(hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+        ...(hideCustomer&&'customerId' in row?{customerId:''}:{}),
+        ...(hideCustomer&&typeof row.recipient==='string'&&row.recipient?{recipient:'已隐藏'}:{}),
+        ...(hideCustomer&&typeof row.address==='string'&&row.address?{address:'已隐藏'}:{}),
+        ...(typeof row.description==='string'&&row.description?{description:redact(row.description)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
+        ...(row.cancelled&&typeof row.cancelled==='object'&&typeof row.cancelled.reason==='string'
+          ? {cancelled:{...row.cancelled,reason:redact(row.cancelled.reason)}}
+          : {}),
+      };
+    }
+  }
+  if(type==='shipping_terms'&&actor){
+    const hideCustomer=!hasScope(actor,'relations:read');
+    const hideSupplier=!hasScope(actor,'suppliers:read');
+    if(hideCustomer||hideSupplier){
+      const redact=(s:string)=>{
+        let out=s;
+        if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+        if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+        return out;
+      };
+      return{
+        ...row,
+        ...(hideCustomer&&typeof row.consignee==='string'&&row.consignee?{consignee:'已隐藏'}:{}),
+        ...(typeof row.evidence==='string'&&row.evidence?{evidence:redact(row.evidence)}:{}),
+      };
+    }
+  }
+  if(type==='receipt_allocation'&&actor){
+    const isAgent=isAgentActor(actor);
+    const hideCustomer=!hasScope(actor,'relations:read');
+    const hideSupplier=!hasScope(actor,'suppliers:read');
+    const hideCompanyBank=isAgent;
+    const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
+    if(hideCustomer||hideSupplier||hideCompanyBank||hideSupplierBank){
+      const bankHints=hideCompanyBank&&state?collectCompanyBankMaskHints(state):null;
+      const supplierBankHints=!hideCompanyBank&&hideSupplierBank&&state?collectSupplierBankMaskHints(state):null;
+      const redact=(s:string)=>{
+        let out=s;
+        if(hideCompanyBank){
+          if(bankHints)out=maskSupplierBankTextWithHints(out,bankHints.accountNos,bankHints.swifts);
+          out=maskSupplierBankSummary(out);
+        }else if(hideSupplierBank&&supplierBankHints){
+          out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
+        }
+        if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+        if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+        return out;
+      };
+      return{
+        ...row,
+        ...(hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+        ...(hideCustomer&&'customerId' in row?{customerId:''}:{}),
+        ...(typeof row.payerBasis==='string'&&row.payerBasis?{payerBasis:redact(row.payerBasis)}:{}),
+        ...(typeof row.rateBasis==='string'&&row.rateBasis?{rateBasis:redact(row.rateBasis)}:{}),
+      };
+    }
+  }
+  if(type==='finance_reversal'&&actor){
+    const isAgent=isAgentActor(actor);
+    const hideCustomer=!hasScope(actor,'relations:read');
+    const hideSupplier=!hasScope(actor,'suppliers:read');
+    const hideCompanyBank=isAgent;
+    const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
+    if(hideCustomer||hideSupplier||hideCompanyBank||hideSupplierBank){
+      const bankHints=hideCompanyBank&&state?collectCompanyBankMaskHints(state):null;
+      const supplierBankHints=!hideCompanyBank&&hideSupplierBank&&state?collectSupplierBankMaskHints(state):null;
+      const redact=(s:string)=>{
+        let out=s;
+        if(hideCompanyBank){
+          if(bankHints)out=maskSupplierBankTextWithHints(out,bankHints.accountNos,bankHints.swifts);
+          out=maskSupplierBankSummary(out);
+        }else if(hideSupplierBank&&supplierBankHints){
+          out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
+        }
+        if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+        if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+        return out;
+      };
+      return{
+        ...row,
+        ...(typeof row.reason==='string'&&row.reason?{reason:redact(row.reason)}:{}),
+        ...(row.allocation&&typeof row.allocation==='object'
+          ? {
+              allocation:{
+                ...row.allocation,
+                ...(typeof row.allocation.payerBasis==='string'&&row.allocation.payerBasis?{payerBasis:redact(row.allocation.payerBasis)}:{}),
+                ...(typeof row.allocation.rateBasis==='string'&&row.allocation.rateBasis?{rateBasis:redact(row.allocation.rateBasis)}:{}),
+              },
+            }
+          : {}),
+      };
+    }
+  }
+  if(type==='shipment_document')return documentReadRecord(row,actor,state,hiddenSupplierNames,hiddenCustomerNames);
+  if(type==='quotation_document'||type==='order_document')return generatedFileReadRecord(row,actor,state);
   if(type==='todo_task'){
     const { permission, ...rest } = row;
     const assignedToMe = Boolean(
@@ -2639,7 +2901,42 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
         || (typeof permission === 'string' && hasScope(actor, permission as any))
       ),
     );
-    return { ...rest, assignedToMe };
+    if(!actor)return { ...rest, assignedToMe };
+    const isAgent=isAgentActor(actor);
+    const hideCustomer=!hasScope(actor,'relations:read');
+    const hideSupplier=!hasScope(actor,'suppliers:read');
+    const hideProfit=!hasScope(actor,'sensitive:profit');
+    const hideQuoteCost=!canReadQuotationCost(actor);
+    const hideFabCost=!canReadFabricCost(actor);
+    const hideProcPrice=!canReadProcurementPrice(actor);
+    const hideTaxBase=!hasScope(actor,'sensitive:tax_base');
+    const hideCompanyBank=isAgent;
+    const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
+    const bankHints=hideCompanyBank&&state?collectCompanyBankMaskHints(state):null;
+    const supplierBankHints=!hideCompanyBank&&hideSupplierBank&&state?collectSupplierBankMaskHints(state):null;
+    const redactTaskText=(s:string):string=>{
+      let out=s;
+      if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+      if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+      if(hideProfit)out=maskInternalSupplyMarkupText(maskQuotationProfitText(out));
+      if(hideQuoteCost)out=maskExplicitQuotationCostText(out);
+      if(hideFabCost)out=maskExplicitFabricCostText(out);
+      if(hideProcPrice)out=maskExplicitProcurementPriceText(out);
+      if(hideTaxBase)out=maskTaxBaseText(maskExplicitTaxBaseText(out));
+      if(hideCompanyBank){
+        if(bankHints)out=maskSupplierBankTextWithHints(out,bankHints.accountNos,bankHints.swifts);
+        out=maskSupplierBankSummary(out);
+      }else if(hideSupplierBank&&supplierBankHints){
+        out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
+      }
+      return out;
+    };
+    return {
+      ...rest,
+      ...(typeof rest.title==='string'&&rest.title?{title:redactTaskText(rest.title)}:{}),
+      ...(typeof rest.note==='string'&&rest.note?{note:redactTaskText(rest.note)}:{}),
+      assignedToMe,
+    };
   }
   if(!['email_draft','email_send'].includes(type))return row;
   const common={id:row.id,subject:row.subject,accountId:row.accountId,...(type==='email_send'?{status:row.status,effectiveStatus:emailSendEffectiveStatus(row)}:{}),from:row.from,to:row.to,cc:row.cc,bcc:row.bcc,createdAt:row.createdAt,updatedAt:row.updatedAt,body:row.body,replyToId:row.replyToId};

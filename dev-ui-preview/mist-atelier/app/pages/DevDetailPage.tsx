@@ -31,7 +31,7 @@ import { useMyDisplayName } from '../runtime/me';
 import { useNav } from '../nav';
 import { developmentFactoryOptions, InlineDevelopmentFactoryDialog } from './DevCreatePage';
 import { devVersions, developmentRoundBlocker, minorParent, minorVersionBlocker, minorVersions } from '../../../../server/src/shared/mistDevelopmentRounds';
-import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../server/src/shared/mistRelationHold';
 import { DevNoticeCard } from './DevNotices';
 import { DevRoundsCard, NewRoundDialog, RoundRequirementsDialog, versionQcFlag, type NewRoundInput } from './DevRounds';
 import { ToProductDialog, developmentVersionLinks, productConversionBlocker } from './DevVersionLinks';
@@ -461,7 +461,11 @@ export function DevDetailPage(){
     busyRef.current=true;setBusy(true);setFailure('');
     try{const canReadSuppliers=qcSession?qcSession.hasPermission('suppliers:read'):true;
       const supplier=state?.market?.suppliers?.find(item=>item.id===version.factoryId);
-      const supplierUnavailable=supplier?(supplier.status?productionSupplierUnavailableReason(supplier,supplierBusinessDay(businessNow())):(isServiceSupplier(supplier)?'服务商不能作为生产供应商':'')):'';
+      const supplierUnavailable=supplier?(
+        (supplier.status?productionSupplierUnavailableReason(supplier,supplierBusinessDay(businessNow())):(isServiceSupplier(supplier)?'服务商不能作为生产供应商':''))
+        ||(state?supplierRelationArchivedReason(state,supplier.id,!canReadSuppliers):'')
+        ||(state?relationHoldReason(state,{supplierId:supplier.id},!canReadSuppliers):'')
+      ):'';
       const canAttachSupplier=canReadSuppliers&&Boolean(supplier&&!supplierUnavailable);
       const receipt=await runWithRevision({type:'market.product.fromVersion',payload:{devId:dev.id,versionId:version.id,sku:input.sku,name:input.name,...(canAttachSupplier&&supplier?{supplierId:supplier.id}:{}),...(canAttachSupplier&&input.supplierCode?{supplierCode:input.supplierCode}:{})}},usedRevision);
       if(isSameScope()){noteReceiptRevision(receipt,usedRevision);finish(`已从 ${version.label} 建立产品档案 ${input.sku}`);}}
@@ -602,7 +606,11 @@ export function DevDetailPage(){
   const measurements=version?.qc?.measurements||[],measureStats=measurements.reduce((counts,row)=>{const difference=Math.abs(row.actual-row.standard),epsilon=row.tolerance===0?0:Number.EPSILON*Math.max(1,row.actual,row.standard,row.tolerance)*4;return{within:counts.within+(difference<=row.tolerance+epsilon?1:0),attention:counts.attention+(difference>row.tolerance*.5+epsilon?1:0)};},{within:0,attention:0});
   const links=developmentVersionLinks(state,version),productBlocker=productConversionBlocker(version,dev);
   const versionProductSupplier=version?state?.market?.suppliers?.find(item=>item.id===version.factoryId):undefined;
-  const versionProductSupplierUnavailable=versionProductSupplier?(versionProductSupplier.status?productionSupplierUnavailableReason(versionProductSupplier,supplierBusinessDay(businessNow())):(isServiceSupplier(versionProductSupplier)?'服务商不能作为生产供应商':'')):'';
+  const versionProductSupplierUnavailable=versionProductSupplier?(
+    (versionProductSupplier.status?productionSupplierUnavailableReason(versionProductSupplier,supplierBusinessDay(businessNow())):(isServiceSupplier(versionProductSupplier)?'服务商不能作为生产供应商':''))
+    ||(state?supplierRelationArchivedReason(state,versionProductSupplier.id,!canReadProductSuppliers):'')
+    ||(state?relationHoldReason(state,{supplierId:versionProductSupplier.id},!canReadProductSuppliers):'')
+  ):'';
   const canAttachProductSupplier=canReadProductSuppliers&&Boolean(versionProductSupplier&&!versionProductSupplierUnavailable);
   const productSupplierNotice=!canReadProductSuppliers?'无供应商查看权限，建立档案时不关联供应商':versionProductSupplierUnavailable?`本版工厂当前不可用（${versionProductSupplierUnavailable}），建立档案时不自动关联供应商`:!versionProductSupplier&&version?.factoryId?'本版工厂档案不可见，建立档案时不自动关联供应商':undefined;
   const qcFailed=version?.qc?.result==='reject'&&!version.qcDecision,qcAllowsConfirm=!!version?.qc&&version.qc.result!=='reject'&&!version.qcDecision;

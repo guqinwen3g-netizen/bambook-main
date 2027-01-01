@@ -303,6 +303,7 @@ export function createTeamShareService(prisma: PrismaClient) {
     const out: string[] = [];
     const seen = new Set<string>();
     let cursorId: string | undefined;
+    let reachedCap = false;
     for (let page = 0; page < MAX_PAGES; page++) {
       const batch = await prisma.relation.findMany({
         where,
@@ -318,10 +319,30 @@ export function createTeamShareService(prisma: PrismaClient) {
           out.push(r.id);
         }
       }
-      if (rows.length < PAGE_SIZE) break;
+      if (rows.length < PAGE_SIZE) {
+        reachedCap = false;
+        break;
+      }
       const nextCursor = typeof rows[rows.length - 1]?.id === 'string' ? rows[rows.length - 1].id : '';
-      if (!nextCursor || nextCursor === cursorId) break;
+      if (!nextCursor || nextCursor === cursorId) {
+        reachedCap = false;
+        break;
+      }
       cursorId = nextCursor;
+      if (page === MAX_PAGES - 1) reachedCap = true;
+    }
+    if (reachedCap && cursorId) {
+      const overflowProbe = await prisma.relation.findMany({
+        where,
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: 1,
+        cursor: { id: cursorId },
+        skip: 1,
+      });
+      if (Array.isArray(overflowProbe) && overflowProbe.length > 0) {
+        throw authorizationUnavailableError('可见往来关系数量超过系统核验上限，请稍后重试。');
+      }
     }
     return out;
   }
@@ -893,8 +914,11 @@ export function createTeamShareService(prisma: PrismaClient) {
       },
       include: { team: { select: { id: true, name: true } } },
       orderBy: [{ grantedAt: 'desc' }, { id: 'asc' }],
-      take: 2000,
+      take: TEAM_MEMBERSHIP_CAP + 1,
     });
+    if (grants.length > TEAM_MEMBERSHIP_CAP) {
+      throw authorizationUnavailableError('实体小组共享记录超过系统核验上限，请稍后重试。');
+    }
     return grants.map(g => ({
       grantId: g.id,
       teamId: g.teamId,

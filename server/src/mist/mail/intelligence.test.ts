@@ -363,7 +363,7 @@ it('W4-B P0-5: passes disableThinking, dynamic locale Xiaozhu persona, validateR
   // Actor holding pricing:read + procurement:write + sensitive:profit sees full body and persists analysis
   const bossActor = await f.local.actorForProfile('local-operator');
   await f.repo.changeMember(f.actor, f.ws.id, { requestId: randomUUID(), expectedRevision: (await f.repo.get(f.actor, f.ws.id)).revision, action: 'add', account: bossActor.userId });
-  const withCostActor = { ...bossActor, permissionCeiling: ['ai:chat', 'emails:read', 'emails:write', 'pricing:read', 'procurement:write', 'sensitive:profit'] };
+  const withCostActor = { ...bossActor, permissionCeiling: ['ai:chat', 'emails:read', 'emails:write', 'pricing:read', 'procurement:write', 'sensitive:profit', 'relations:read', 'suppliers:read'] };
   const unmaskedSpy = vi.fn().mockResolvedValueOnce(JSON.stringify({
     category: '询价',
     summary: '核对 1,200 件及成本 88.50 USD',

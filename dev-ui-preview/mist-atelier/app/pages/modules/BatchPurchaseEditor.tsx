@@ -460,7 +460,7 @@ export function BatchPurchaseEditor({
     } catch (e) {
       return e instanceof MistCommandError ? e.message : '';
     }
-  }, [state, supplierId, currency, kindChoice, domain, selectedRows, canReadSuppliers]);
+  }, [state, supplierId, currency, kindChoice, domain, selectedRows, canReadSuppliers, canDeliverToSupplier, deliverToSupplierId]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -480,11 +480,18 @@ export function BatchPurchaseEditor({
       if (!kindChoice) throw new Error('请选择采购内容');
       const supplier = canReadSuppliers ? state.market.suppliers.find(s => s.id === supplierId) : undefined;
       if (!supplier) throw new Error('请选择供应商');
+      const todayDay = today();
+      const supUnavail = productionSupplierUnavailableReason(supplier, todayDay);
+      if (supUnavail) throw new Error(supUnavail);
       const held = relationHoldReason(state, { supplierId: supplier.id }, !canReadSuppliers);
       if (held) throw new Error(held);
       const archived = supplierRelationArchivedReason(state, supplier.id, !canReadSuppliers);
       if (archived) throw new Error(archived);
       if (canDeliverToSupplier && deliverToSupplierId) {
+        const destSup = state.market.suppliers.find(s => s.id === deliverToSupplierId);
+        if (!destSup) throw new Error('发往工厂不存在，请重新选择');
+        const destUnavail = productionSupplierUnavailableReason(destSup, todayDay);
+        if (destUnavail) throw new Error(destUnavail);
         const destHeld = relationHoldReason(state, { supplierId: deliverToSupplierId }, !canReadSuppliers);
         if (destHeld) throw new Error(destHeld);
         const destArchived = supplierRelationArchivedReason(state, deliverToSupplierId, !canReadSuppliers);
@@ -511,9 +518,10 @@ export function BatchPurchaseEditor({
         const order = state.orders.find(o => o.id === row.orderId);
         const line = state.orderLines.find(l => l.id === row.lineId);
         if (!order || !line) throw new Error(`来源条目 ${row.orderCode} 不可用`);
-        const quantity = Number(row.quantity), price = Number(row.price);
-        if (!Number.isFinite(quantity) || quantity <= 0) throw new Error(`请填写 ${row.orderCode} ${row.name} 的有效数量`);
-        if (!Number.isFinite(price) || price <= 0) throw new Error(`请填写 ${row.orderCode} ${row.name} 的有效单价`);
+        const qtyRaw = row.quantity.trim(), priceRaw = row.price.trim();
+        const quantity = Number(qtyRaw), price = Number(priceRaw);
+        if (!/^\d+(?:\.\d{1,4})?$/.test(qtyRaw) || !Number.isFinite(quantity) || quantity <= 0) throw new Error(`请填写 ${row.orderCode} ${row.name} 的有效数量（最多四位小数）`);
+        if (!/^\d+(?:\.\d{1,4})?$/.test(priceRaw) || !Number.isFinite(price) || price <= 0) throw new Error(`请填写 ${row.orderCode} ${row.name} 的有效单价（最多四位小数）`);
         purchaseLineAmountMinor(quantity, price);
         const rowUnit = row.unit.trim();
         if (!rowUnit) throw new Error(`请填写 ${row.orderCode} ${row.name} 的计量单位`);
@@ -815,7 +823,7 @@ export function BatchPurchaseEditor({
                 <PresetTextInput
                   ariaLabel="主要交付地点"
                   disabled={formLocked}
-                  presets={[...new Set([...(state.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }))}
+                  presets={[...new Set([...(state.fulfillment.warehouses || []).filter(w => w.active && (canReadSuppliers || (!w.supplierId && w.custodian !== 'supplier'))).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }))}
                   value={destination}
                   onChange={v => { setDestination(v); setDirty(true); }}
                   placeholder="仓库或指定交货地点"

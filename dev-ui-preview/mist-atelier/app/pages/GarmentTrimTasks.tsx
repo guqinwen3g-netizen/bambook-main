@@ -3,7 +3,7 @@ import { View } from '../../../../types';
 import { Button, Card, CardHeader, Facts, Pill, TextLink } from '../../../../components/mist';
 import { trimNoticeCurrent, trimTaskChangeBlocker, type GarmentTrimTask, type TrimNotice } from '../../../../server/src/shared/mistGarmentTrimTasks';
 import type { MarketSupplier } from '../../../../server/src/shared/mistMarket';
-import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../server/src/shared/mistRelationHold';
 import { isServiceSupplier, productionSupplierUnavailableReason, supplierBusinessDay } from '../../../../server/src/shared/mistSupplierStatus';
 import type { MistDev } from '../../../../server/src/shared/mistWorkspace';
 import { uiText } from '../../../../services/interfaceLanguage';
@@ -78,16 +78,23 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   }, [dev.id]);
   const today = supplierBusinessDay(businessNow());
   const allSuppliers = w.state?.market?.suppliers ?? [];
-  const supplierBlockReason = (row: MarketSupplier) =>
-    productionSupplierUnavailableReason(row, today)
-    || (w.state ? relationHoldReason(w.state, { supplierId: row.id }) : '')
-    || ((w.state?.market?.relations || []).some(r => r.supplierId === row.id && r.status === 'archived') ? '供应商关系档案已归档，请先恢复后再关联' : '');
+  const supplierBlockReasonFor = (srcState: typeof w.state, row: MarketSupplier, hideSup: boolean) =>
+    productionSupplierUnavailableReason(row, supplierBusinessDay(businessNow()))
+    || (srcState ? supplierRelationArchivedReason(srcState, row.id, hideSup) : '')
+    || (srcState ? relationHoldReason(srcState, { supplierId: row.id }, hideSup) : '');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const supplierBlockReason = (row: MarketSupplier) => supplierBlockReasonFor(w.state, row, !canReadSuppliers);
   const suppliers = allSuppliers.filter(row => !supplierBlockReason(row));
   const devWritable = isDevWritableInScope(dev, w.state, w.workspace?.access, session?.user?.id || '');
   const tasks = dev.trimTasks ?? [], canWrite = session?.hasPermission('products:write') && devWritable && !trimTaskChangeBlocker(dev);
-  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canEditRequest = canWrite && session?.hasPermission('suppliers:read');
   const canOpenProducts = !session?.canAccessView || session.canAccessView(View.Products);
+  const liveStateRef = React.useRef(w.state);
+  const liveCanReadSuppliersRef = React.useRef(canReadSuppliers);
+  const liveCanEditRequestRef = React.useRef(canEditRequest);
+  liveStateRef.current = w.state;
+  liveCanReadSuppliersRef.current = canReadSuppliers;
+  liveCanEditRequestRef.current = canEditRequest;
   React.useEffect(() => {
     if (w.saving || lock.current || !editor) return;
     const allowed = editorPermRef.current === 'write' ? canWrite : canEditRequest;
@@ -107,9 +114,18 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     if (actionLocked) return;
     const snap = revLock.capture();
     const uploadBox: UploadBox = { count: 0 };
-    const requestSuppliers = allSuppliers.filter(row =>
-      !supplierBlockReason(row) || (!!task?.supplierId && row.id === task.supplierId && !isServiceSupplier(row)),
-    );
+    const buildRequestSupplierOptions = () => {
+      const liveState = liveStateRef.current;
+      const hideSup = !liveCanReadSuppliersRef.current;
+      const rows = (liveState?.market?.suppliers ?? []).filter(row =>
+        !supplierBlockReasonFor(liveState, row, hideSup)
+        || (!!task?.supplierId && row.id === task.supplierId && !isServiceSupplier(row)),
+      );
+      return rows.map(row => {
+        const reason = supplierBlockReasonFor(liveState, row, hideSup);
+        return { value: row.id, label: reason ? `${row.name} · ${uiText('原供应商')}（${uiText(reason)}）` : row.name, preserveLabel: true };
+      });
+    };
     editorPermRef.current = 'editRequest';
     setEditor({
       title: task ? '修改辅料任务' : '安排辅料任务', submitLabel: '保存任务',
@@ -118,10 +134,8 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
         { key: 'requirements', label: '开发要求', type: 'textarea', required: true },
         {
           key: 'supplierId', label: '供应商', type: 'select', required: true,
-          options: requestSuppliers.map(row => {
-            const reason = supplierBlockReason(row);
-            return { value: row.id, label: reason ? `${row.name} · ${uiText('原供应商')}（${uiText(reason)}）` : row.name, preserveLabel: true };
-          }),
+          options: buildRequestSupplierOptions(),
+          optionsOf: () => buildRequestSupplierOptions(),
         },
         { key: 'contact', label: '联系人' },
         { key: 'quantity', label: '数量', required: true },
@@ -135,17 +149,31 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
       },
       derive: (key, value) => {
         if (key !== 'supplierId') return {};
-        const supplier = requestSuppliers.find(row => row.id === value);
+        const supplier = (liveStateRef.current?.market?.suppliers ?? []).find(row => row.id === value);
         const contact = supplier?.contacts?.find(row => row.primary) ?? supplier?.contacts?.[0];
         return { contact: contact?.name ?? '' };
       },
-      submit: values => runWithLock({
-        type: 'development.trimTask.save', payload: {
-          devId: dev.id, ...(task ? { taskId: task.id } : {}), requirements: String(values.requirements ?? ''),
-          supplierId: String(values.supplierId ?? ''), contact: String(values.contact ?? ''), quantity: String(values.quantity ?? ''),
-          unit: String(values.unit ?? ''), dueDate: String(values.dueDate ?? ''), fileIds: moduleFileIds(values.fileIds),
-        },
-      }, snap, uploadBox),
+      submit: values => {
+        if (!liveCanEditRequestRef.current) throw new Error('当前账号无权安排或修改辅料任务');
+        const liveState = liveStateRef.current;
+        const hideSup = !liveCanReadSuppliersRef.current;
+        const pickedSupplierId = String(values.supplierId ?? '');
+        const pickedSupplier = (liveState?.market?.suppliers ?? []).find(row => row.id === pickedSupplierId);
+        if (!pickedSupplier) throw new Error('所选供应商不存在，请重新选择');
+        const retainingOriginal = Boolean(task?.supplierId && pickedSupplier.id === task.supplierId);
+        if (isServiceSupplier(pickedSupplier)) throw new Error('服务商不能作为生产供应商');
+        if (!retainingOriginal) {
+          const reason = supplierBlockReasonFor(liveState, pickedSupplier, hideSup);
+          if (reason) throw new Error(reason);
+        }
+        return runWithLock({
+          type: 'development.trimTask.save', payload: {
+            devId: dev.id, ...(task ? { taskId: task.id } : {}), requirements: String(values.requirements ?? ''),
+            supplierId: pickedSupplierId, contact: String(values.contact ?? ''), quantity: String(values.quantity ?? ''),
+            unit: String(values.unit ?? ''), dueDate: String(values.dueDate ?? ''), fileIds: moduleFileIds(values.fileIds),
+          },
+        }, snap, uploadBox);
+      },
     });
   };
   const openConfirmation = (task: GarmentTrimTask) => {

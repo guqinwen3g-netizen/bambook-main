@@ -200,9 +200,10 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, 
     if (!reason.trim()) return setLocal(kind === 'refund' ? '请填写退款说明。' : '请填写转抵依据，例如双方邮件确认。');
     if (kind === 'refund') {
       if (!date || !reference.trim()) return setLocal('请填写到账日期和银行流水号。');
+      if (date > day) return setLocal('到账日期不能晚于今日。');
       setLocal(''); execute({ type: 'payable.prepayment.refund', payload: { purchaseId, amount: value / 100, date, reference, reason } }, () => { unsaved.release(); onDone(); }); return;
     }
-    if (!target) return setLocal('请选择转入合同。');
+    if (!target || !targets.some(t => t.id === target)) return setLocal('请选择有效的转入合同。');
     setLocal(''); execute({ type: 'payable.prepayment.transfer', payload: { purchaseId, targetPurchaseId: target, amount: value / 100, reason } }, () => { unsaved.release(); onDone(); });
   };
   const message = local || failure;

@@ -6,6 +6,8 @@ import { emailAnalysisText, parseEmailAnalysis, safeSlice } from '../../shared/m
 import type { EmailMessage } from '../../shared/mistEmail';
 import { mistBusinessDate, mistBusinessInstant } from '../../shared/mistBusinessClock';
 import { MistApiError } from '../errors';
+import { isAgentActor } from '../agentDelegation';
+import type { MistState } from '../../shared/mistWorkspace';
 import {
   canReadProcurementPrice,
   canReadQuotationCost,
@@ -30,11 +32,98 @@ export function buildMailAnalysisSystem(locale: ResponseLocale = 'zh-CN'): strin
 
 export const MAIL_ANALYSIS_SYSTEM = buildMailAnalysisSystem('zh-CN');
 
+const MAIL_TOKEN_ASCII_RE = /^[A-Za-z0-9_-]+$/;
+const MAIL_TOKEN_META_RE = /[.*+?^${}()|[\]\\]/g;
+function collectMailHiddenCounterpartyRegexes(state: MistState, hideCustomers: boolean, hideSuppliers: boolean): RegExp[] {
+  if (!hideCustomers && !hideSuppliers) return [];
+  const activeCustomerSet = new Set<string>();
+  const activeSupplierSet = new Set<string>();
+  if (!hideCustomers) {
+    for (const c of state.customers || []) {
+      const n = typeof c?.name === 'string' ? c.name.trim().toLowerCase() : '';
+      if (n) activeCustomerSet.add(n);
+    }
+  }
+  if (!hideSuppliers) {
+    for (const s of state.market?.suppliers || []) {
+      const n = typeof s?.name === 'string' ? s.name.trim().toLowerCase() : '';
+      if (n) activeSupplierSet.add(n);
+    }
+  }
+  const tokens = new Set<string>();
+  const add = (value: unknown, skipSet?: Set<string>) => {
+    const trimmed = typeof value === 'string' ? value.trim() : '';
+    if (trimmed.length < 2 || trimmed === '已隐藏') return;
+    if (skipSet && skipSet.has(trimmed.toLowerCase())) return;
+    tokens.add(trimmed);
+  };
+  if (hideCustomers) {
+    for (const c of state.customers || []) add(c?.name, activeSupplierSet);
+    for (const r of state.market?.relations || []) {
+      if (!r?.customerId && r?.category !== 'Customer') continue;
+      if (!hideSuppliers && r?.supplierId) continue;
+      add(r.name, activeSupplierSet);
+      add((r as any).englishName, activeSupplierSet);
+      for (const alias of r.aliases || []) add(alias, activeSupplierSet);
+    }
+    for (const o of state.orders || []) add(o?.customer, activeSupplierSet);
+    for (const q of state.market?.quotations || []) add((q as any)?.customer, activeSupplierSet);
+    for (const inv of state.invoices || []) add(inv?.customer, activeSupplierSet);
+    for (const sr of state.sampleRequests || []) { add(sr?.customer, activeSupplierSet); add(sr?.recipient, activeSupplierSet); }
+    for (const lc of state.letterOfCredits || []) add(lc?.customer, activeSupplierSet);
+    for (const sh of state.fulfillment?.shipments || []) { add(sh?.customer, activeSupplierSet); add((sh as any)?.consignee, activeSupplierSet); }
+    for (const st of state.fulfillment?.shippingTerms || []) add(st?.consignee, activeSupplierSet);
+    for (const cs of state.customerStatements || []) add((cs as any)?.customer, activeSupplierSet);
+    for (const dev of state.devs || []) add(dev?.customer, activeSupplierSet);
+  }
+  if (hideSuppliers) {
+    for (const s of state.market?.suppliers || []) add(s?.name, activeCustomerSet);
+    for (const r of state.market?.relations || []) {
+      if (!r?.supplierId && r?.category !== 'Supplier') continue;
+      if (!hideCustomers && r?.customerId) continue;
+      add(r.name, activeCustomerSet);
+      add((r as any).englishName, activeCustomerSet);
+      for (const alias of r.aliases || []) add(alias, activeCustomerSet);
+    }
+    for (const p of state.fulfillment?.purchases || []) add(p?.supplier, activeCustomerSet);
+    for (const pr of state.productions || []) add(pr?.factory, activeCustomerSet);
+    for (const rfq of state.rfqs || []) for (const q of rfq?.quotes || []) add(q?.supplier, activeCustomerSet);
+    for (const f of state.fabrics || []) for (const c of f?.candidates || []) add(c?.supplier, activeCustomerSet);
+    for (const d of state.devs || []) {
+      add(d?.factory, activeCustomerSet);
+      for (const tt of d?.trimTasks || []) add(tt?.supplierName, activeCustomerSet);
+    }
+    for (const v of state.versions || []) add(v?.factory, activeCustomerSet);
+    for (const c of state.fulfillment?.customs || []) add((c as any)?.broker, activeCustomerSet);
+    for (const w of state.fulfillment?.warehouses || []) {
+      if (w && (w.custodian === 'supplier' || Boolean(w.supplierId))) add(w.name, activeCustomerSet);
+    }
+    const pb = state.payables;
+    if (pb) {
+      for (const list of [pb.bills, pb.settlements, pb.requests, pb.payments, pb.plans, pb.deductions, pb.prepaymentMoves]) {
+        for (const item of list || []) add((item as any)?.supplier, activeCustomerSet);
+      }
+    }
+  }
+  return [...tokens]
+    .sort((a, b) => b.length - a.length)
+    .map(token => {
+      const escaped = token.replace(MAIL_TOKEN_META_RE, '\\$&');
+      if (MAIL_TOKEN_ASCII_RE.test(token)) {
+        return token.length < 4
+          ? new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, 'gi')
+          : new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi');
+      }
+      return new RegExp(escaped, 'gi');
+    });
+}
 export async function analyzeEmail(repository: MistRepository, actor: TokenPayload, workspaceId: string, messageId: string, body: unknown, signal?: AbortSignal, deps: MistAssistantDependencies = {}) {
+  if (isAgentActor(actor)) throw new MistApiError('FORBIDDEN', 'Agent 会话不能触发邮件 AI 整理', 403);
   const b = body as Record<string, unknown>;
   if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some(k => !['consent', 'locale'].includes(k)) || b.consent !== true) throw new MistApiError('INVALID_INPUT', '请确认使用平台 AI 整理此邮件', 400);
   const locale = responseLocale(b.locale);
   const context = await repository.getForAssistant(actor, workspaceId);
+  if (isAgentActor(context.actor)) throw new MistApiError('FORBIDDEN', 'Agent 会话不能触发邮件 AI 整理', 403);
   if (!hasScope(context.actor, 'emails:write') || !hasScope(context.actor, 'emails:read')) throw new MistApiError('FORBIDDEN', '需要邮件办理权限', 403);
   const message = context.workspace.state.email.messages.find(m => m.id === messageId);
   if (!message) throw new MistApiError('NOT_FOUND', '邮件不存在或当前账号不可见', 404);
@@ -46,14 +135,41 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
   const isSharedAccount = !account || account.kind === 'shared' || !account.ownerId || account.ownerId !== context.actor.userId;
   const missingQuoteCost = !canReadQuotationCost(context.actor);
   const missingProcPrice = !canReadProcurementPrice(context.actor);
-  // 个人邮箱按报价成本权限脱敏；共享邮箱按全 5 类敏感权限（报价成本/采购价/利润/银行账户/计税依据）统一脱敏，输出侧同步补强。
+  const missingRelations = !hasScope(context.actor, 'relations:read');
+  const missingSuppliers = !hasScope(context.actor, 'suppliers:read');
+  const rawHints = (context as { hiddenPartyHints?: { customerNames?: string[]; supplierNames?: string[] } }).hiddenPartyHints;
+  const hintTokens: string[] = [];
+  if (isSharedAccount) {
+    if (missingRelations && Array.isArray(rawHints?.customerNames)) hintTokens.push(...rawHints.customerNames);
+    if (missingSuppliers && Array.isArray(rawHints?.supplierNames)) hintTokens.push(...rawHints.supplierNames);
+  }
+  const hintRegexes = [...new Set(hintTokens.map(t => (typeof t === 'string' ? t.trim() : '')).filter(t => t.length >= 2 && t !== '已隐藏'))]
+    .sort((a, b) => b.length - a.length)
+    .map(token => {
+      const escaped = token.replace(MAIL_TOKEN_META_RE, '\\$&');
+      if (MAIL_TOKEN_ASCII_RE.test(token)) {
+        return token.length < 4
+          ? new RegExp(`(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])`, 'gi')
+          : new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi');
+      }
+      return new RegExp(escaped, 'gi');
+    });
+  const hiddenPartyRegexes = isSharedAccount
+    ? [...hintRegexes, ...collectMailHiddenCounterpartyRegexes(context.workspace.state, missingRelations, missingSuppliers)]
+    : [];
+  const redactHiddenParties = (value: string): string => {
+    let out = value;
+    for (const re of hiddenPartyRegexes) out = out.replace(re, '已隐藏');
+    return out;
+  };
+  // 个人邮箱按报价成本权限脱敏；共享邮箱按全敏感权限（报价成本/采购价/利润/银行账户/计税依据/隐藏往来方）统一脱敏，输出侧同步补强。
   const maskProseForActor = (value: string): string => {
     if (!isSharedAccount) return missingQuoteCost ? maskQuotationCostText(value) : value;
-    return maskSharedMailProseForActor(value, context.actor);
+    return redactHiddenParties(maskSharedMailProseForActor(value, context.actor));
   };
   const maskOutputForActor = (value: string): string => {
     if (!isSharedAccount) return missingQuoteCost ? maskQuotationCostText(value) : value;
-    return maskSharedMailStructuredForActor(value, context.actor);
+    return redactHiddenParties(maskSharedMailStructuredForActor(value, context.actor));
   };
   const credRedactedSubject = redactCredentials(message.subject);
   const credRedactedBody = redactCredentials(message.body);
@@ -132,7 +248,7 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
     || rawFields.some((f, i) => safeFields[i].value !== f.value || safeFields[i].quote !== f.quote)
     || rawWarnings.some((w, i) => safeWarnings[i] !== safeSlice(w, 300))
   );
-  if (isSharedAccount && (missingQuoteCost || missingProcPrice || additionalScopeMasked)) {
+  if (isSharedAccount && (missingQuoteCost || missingProcPrice || missingRelations || missingSuppliers || additionalScopeMasked)) {
     const ephemeralWorkspace = {
       ...context.workspace,
       state: {

@@ -439,7 +439,7 @@ describe('Wave CH2 后端 0-DDL 深度加固回归 (CH2-01..CH2-10)', () => {
 
   it('CH2-10: CRM/主单审批/MOQ/索赔/knowledge-acl 有界 findMany 与 deletedAt:null 守卫', () => {
     const crmSrc = fs.readFileSync(path.resolve(__dirname, '../crm/crmService.ts'), 'utf8');
-    expect(crmSrc).toContain('where: { id: { in: contactIds }, isOrganization: false, deletedAt: null }');
+    expect(crmSrc).toContain('where: { id: { in: chunk }, isOrganization: false, deletedAt: null }');
     expect(crmSrc).toContain('take: 5000');
     expect(crmSrc).toContain("orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 5000");
 
@@ -449,12 +449,12 @@ describe('Wave CH2 后端 0-DDL 深度加固回归 (CH2-01..CH2-10)', () => {
 
     for (const rel of [
       '../orders/orderMainApprovalService.ts',
-      '../moq/moqApprovalBasis.ts',
-      '../moq/moqValidationService.ts',
       '../claims/claimApprovalFact.ts',
     ]) {
       const src = fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
       expect(src).toContain('take: 200');
     }
+    expect(fs.readFileSync(path.resolve(__dirname, '../moq/moqApprovalBasis.ts'), 'utf8')).toContain('take: MOQ_APPROVAL_CAP + 1');
+    expect(fs.readFileSync(path.resolve(__dirname, '../moq/moqValidationService.ts'), 'utf8')).toContain('take: MOQ_PENDING_CAP + 1');
   });
 });

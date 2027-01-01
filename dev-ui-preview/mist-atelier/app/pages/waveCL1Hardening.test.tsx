@@ -103,7 +103,7 @@ describe('Wave CL1 — Frontend Privacy, Cache Invalidation, CRM Hold/Perm & Num
 
   it('CL1-03: GarmentTrimTasks guards notice generation with canEditRequest, avoids empty-string loading lock, fixes duplicate key, and blocks archived suppliers', () => {
     const src = readFileSync(resolve(process.cwd(), 'dev-ui-preview/mist-atelier/app/pages/GarmentTrimTasks.tsx'), 'utf8');
-    expect(src).toContain("r.supplierId === row.id && r.status === 'archived'");
+    expect(src).toContain('supplierRelationArchivedReason(srcState, row.id, hideSup)');
     expect(src).toContain('key={notice.fileId || `${notice.noticeNo}:${index}`}');
     expect(src).toContain('loading={Boolean(packaging) && packaging === notice.fileId}');
     expect(src).toContain('disabled={!canReadSuppliers || !notice.fileId || !!packaging || !!generating || !notice.snapshot.attachments.length}');

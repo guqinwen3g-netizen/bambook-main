@@ -13,6 +13,7 @@ import { ModuleEditorDialog, ModuleEditorPage, type ModuleEditorSpec } from './m
 import { field, text } from './modules/fulfillmentKit';
 import { RecordDisclosure, shortWhen } from './modules/pageKit';
 import { isOrderWritableInScope } from './modules/PricingPage';
+import { maskSupplierLocation } from '../runtime/riskPrivacy';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot } from './modules/useRevisionLock';
 
 function statusOf(row: InternalDelivery) {
@@ -36,6 +37,7 @@ type InternalDeliveryEditorSpec = ModuleEditorSpec & { requiredRole?: 'receiver'
 /** A handover references physical evidence; the recipient's commercial source can remain hidden. */
 function InternalDeliveryRecords({ rows, selectedId, onSelect, onClose }: { rows: InternalDelivery[]; selectedId?: string; onSelect: (id: string) => void; onClose: () => void }) {
   const workspace = useMistWorkspace(), session = useOptionalMistSession(), { go } = useNav();
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const [editor, setEditor] = React.useState<InternalDeliveryEditorSpec | null>(null);
   const scope = `${workspace.workspace?.id || ''}:${session?.sessionKey || ''}:${session?.user?.id || ''}:${selectedId || ''}`;
   const revLock = useRevisionLock(scope, validRevision(workspace.workspace?.revision), () => setEditor(null), workspace.getLiveRevision);
@@ -87,7 +89,7 @@ function InternalDeliveryRecords({ rows, selectedId, onSelect, onClose }: { rows
     <DataTable ariaLabel={uiText('内部交付记录')} columns={columns} rows={rows.slice().reverse()} rowKey={item => item.id} selectedKey={selectedId} onRowClick={item => onSelect(item.id)} loading={workspace.loading} empty={<EmptyState compact title={uiText('暂无内部交付记录')} />} />
     <Drawer open={!!row} title={uiText('内部交付')} sub={row?.orderCode} size="lg" onClose={() => { setEditor(null); onClose(); }}>
       {row && total && <div className="mist-col" data-internal-delivery={row.id}>
-        <Facts cols={2} items={[{ label: '品名', value: row.lineName }, { label: '款号', value: <Mono>{row.style}</Mono> }, { label: '生产单', value: <Mono>{row.productionCode}</Mono> }, { label: '交付来源', value: uiText(row.source.kind === 'receipt' ? '工厂直接回交' : '成品出库') }, { label: '约定接收方', value: row.intendedReceiver }, { label: '本次接收账号', value: row.receiver }, { label: '交付地点', value: row.location }, { label: '实际交付日期', value: row.date }, { label: '交付数量', value: quantity(row.quantity, row.unit) }, { label: '已接收', value: quantity(total.accepted, row.unit) }, { label: '待接收', value: quantity(total.pending, row.unit) }, { label: '已拒收', value: quantity(total.rejected, row.unit) }, { label: '拒收已退回', value: quantity(total.returned, row.unit) }]} />
+        <Facts cols={2} items={[{ label: '品名', value: row.lineName }, { label: '款号', value: <Mono>{row.style}</Mono> }, { label: '生产单', value: <Mono>{row.productionCode}</Mono> }, { label: '交付来源', value: uiText(row.source.kind === 'receipt' ? '工厂直接回交' : '成品出库') }, { label: '约定接收方', value: row.intendedReceiver }, { label: '本次接收账号', value: row.receiver }, { label: '交付地点', value: maskSupplierLocation(row.location, workspace.state, canReadSuppliers, { isFactorySite: row.source.kind === 'receipt' }) }, { label: '实际交付日期', value: row.date }, { label: '交付数量', value: quantity(row.quantity, row.unit) }, { label: '已接收', value: quantity(total.accepted, row.unit) }, { label: '待接收', value: quantity(total.pending, row.unit) }, { label: '已拒收', value: quantity(total.rejected, row.unit) }, { label: '拒收已退回', value: quantity(total.returned, row.unit) }]} />
         <RecordDisclosure title="交接依据"><p>{row.created.evidence}</p><span className="mist-muted">{row.created.actor} · {shortWhen(row.created.at)}</span></RecordDisclosure>
         {!row.cancelled && <div className="mist-row mist-module-actions">
           {receiver && total.pending > 0 && <Button disabled={locked} onClick={() => open(snap => ({ requiredRole: 'receiver', title: '登记内部点收', submitLabel: '保存点收', initialValues: { accepted: total.pending, rejected: 0, evidence: '' }, fields: [field('accepted', '接收数量', 'number'), field('rejected', '拒收数量', 'number'), field('evidence', '点收依据', 'textarea')], submit: values => {
@@ -206,11 +208,21 @@ function InternalDeliveryForm({ order, onClose, receivers }: { order: MistOrder;
   allowedRef.current = allowed;
   runRef.current = workspace.run;
   wsRevRef.current = validRevision(workspace.workspace?.revision);
-  const [spec] = React.useState<ModuleEditorSpec>(() => ({
-    title: '登记内部交付', submitLabel: '确认交付', initialValues: { source: sources.length === 1 ? sources[0].key : '', quantity: sources.length === 1 ? sources[0].remaining : '', receiverId: eligible.length === 1 ? eligible[0].id : '', location: sources.length === 1 ? sources[0].location : '', date: businessToday(), evidence: '' },
-    derive: (key, value) => { const picked = key === 'source' ? sources.find(item => item.key === value) : undefined; return picked ? { quantity: picked.remaining, location: picked.location } : {}; },
+  const [spec] = React.useState<ModuleEditorSpec>(() => {
+    const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+    const displaySourceLocation = (item: (typeof sources)[number]) =>
+      maskSupplierLocation(item.location, workspace.state, canReadSuppliers, { isFactorySite: item.source.kind === 'receipt' });
+    const prefillLocation = (item: (typeof sources)[number] | undefined) => {
+      if (!item) return '';
+      const masked = displaySourceLocation(item);
+      if (!canReadSuppliers && Boolean(item.location?.trim()) && masked === uiText('已隐藏')) return '';
+      return masked;
+    };
+    return {
+    title: '登记内部交付', submitLabel: '确认交付', initialValues: { source: sources.length === 1 ? sources[0].key : '', quantity: sources.length === 1 ? sources[0].remaining : '', receiverId: eligible.length === 1 ? eligible[0].id : '', location: sources.length === 1 ? prefillLocation(sources[0]) : '', date: businessToday(), evidence: '' },
+    derive: (key, value) => { const picked = key === 'source' ? sources.find(item => item.key === value) : undefined; return picked ? { quantity: picked.remaining, location: prefillLocation(picked) } : {}; },
     sections: [{ id: 'handover', label: '实物与接收', fields: ['source', 'quantity', 'receiverId'] }, { id: 'evidence', label: '交付依据', fields: ['location', 'date', 'evidence'] }],
-    fields: [field('source', '交付来源', 'select', true, sources.map(source => ({ value: source.key, label: `${source.style} · ${source.productionCode} · ${uiText(source.source.kind === 'receipt' ? '工厂直接回交' : '成品出库')} · ${source.date} · ${source.location} · ${uiText('可交')} ${quantity(source.remaining, source.unit)}` }))), field('quantity', '本次交付数量', 'number'), field('receiverId', '本次接收账号', 'select', true, memberSelectOptions(eligible)), field('location', '交付地点'), field('date', '实际交付日期', 'date'), field('evidence', '交接依据', 'textarea')],
+    fields: [field('source', '交付来源', 'select', true, sources.map(source => ({ value: source.key, label: `${source.style} · ${source.productionCode} · ${uiText(source.source.kind === 'receipt' ? '工厂直接回交' : '成品出库')} · ${source.date} · ${displaySourceLocation(source)} · ${uiText('可交')} ${quantity(source.remaining, source.unit)}` }))), field('quantity', '本次交付数量', 'number'), field('receiverId', '本次接收账号', 'select', true, memberSelectOptions(eligible)), field('location', '交付地点'), field('date', '实际交付日期', 'date'), field('evidence', '交接依据', 'textarea')],
     submit: async values => {
       if (!allowedRef.current) throw new Error('当前不能登记内部交付');
       const snap = snapRef.current ?? revLock.capture();
@@ -235,7 +247,7 @@ function InternalDeliveryForm({ order, onClose, receivers }: { order: MistOrder;
         throw err;
       }
     },
-  }));
+  }; });
   const keepForInFlight = mountedEditorRef.current && (workspace.saving || Boolean(workspace.pending) || Boolean(workspace.pendingCreate));
   if ((!allowed || !sources.length) && !keepForInFlight) return <MistPage><BackLink onClick={onClose}>{uiText('返回订单')}</BackLink><Card><CardBody><EmptyState title={uiText(!allowed ? '当前不能登记内部交付' : '暂无可交付的成品')} description={uiText(!allowed ? '请核对订单状态与来源读取权限' : '需有最终完工、有效 QC 及实际回交或成品出库')} /></CardBody></Card></MistPage>;
   return <ModuleEditorPage spec={spec} onClose={onClose} />;

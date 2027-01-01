@@ -3,7 +3,10 @@ import type {MistState} from '../../../../server/src/shared/mistWorkspace';
 import {applyDevelopmentIncomingCommand,developmentIncomingReadKeys,type DevelopmentIncomingAccess,type DevelopmentIncomingCommand} from '../../../../server/src/shared/mistDevelopmentIncoming';
 import {developmentInitiator} from '../../../../server/src/shared/mistDevelopmentDomain';
 import {sampleLoanRemaining} from '../../../../server/src/shared/mistFulfillment';
+import {isServiceSupplier,productionSupplierUnavailableReason,supplierBusinessDay} from '../../../../server/src/shared/mistSupplierStatus';
+import {relationHoldReason,supplierRelationArchivedReason} from '../../../../server/src/shared/mistRelationHold';
 import {stableJson} from '../../../../server/src/shared/stableJson';
+import {collectHiddenCounterpartyNames,replaceHiddenCounterpartyNames} from '../runtime/riskPrivacy';
 
 type Row={field:string;path:string;value:string};
 export type IncomingProposalDetails={title:string;reason:string;rows:Row[];fingerprint:string};
@@ -25,7 +28,25 @@ export function incomingProposalDetails(command:AgentProposalCommandBody,state:M
  if(receive){if(!Array.isArray(p.fileIds)||p.fileIds.some(id=>typeof id!=='string'||!state.files.some(file=>file.id===id)))return blocked('来样附件已不可见，请重新核对');}
  else if(!Array.isArray(p.items)||p.items.some(item=>!keys(item,dispatch?['sampleId','quantity','sourceLocation']:['loanId','quantity','location']))||!keys(p.delivery,['kind','recipient','address','carrier','trackingNo','evidence'])||dispatch&&!keys(p.postage,['amount','currency','zeroReason']))return blocked('来样内容无法完整核对，请重新提交提议');
  const body=command as DevelopmentIncomingCommand;
- try{let serial=0;applyDevelopmentIncomingCommand(structuredClone(state),body,{id:()=>`incoming-review-${++serial}`,actorId:'incoming-review',actorName:'本人',now});}catch(e){return blocked(e instanceof Error?e.message:'来样资料无法核对');}
+ const sanitizeMessage=(raw:string)=>{
+  if(canReadSuppliers&&canReadCustomers)return raw;
+  const hidden=collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers});
+  return hidden.length?replaceHiddenCounterpartyNames(raw,hidden,'已隐藏'):raw;
+ };
+ if(dispatch){
+  const dispatchBody=body as Extract<DevelopmentIncomingCommand,{type:'development.incoming.dispatch'}>;
+  const targetVersion=state.versions.find(version=>version.id===dispatchBody.payload.taskVersionId&&version.devId===dev.id);
+  const targetSupplier=targetVersion?state.market.suppliers.find(supplier=>supplier.id===targetVersion.factoryId):undefined;
+  if(targetSupplier){
+   const day=supplierBusinessDay(now);
+   const unavail=targetSupplier.status?productionSupplierUnavailableReason(targetSupplier,day):(isServiceSupplier(targetSupplier)?'服务商不能作为生产供应商':'');
+   const arch=supplierRelationArchivedReason(state,targetSupplier.id,!canReadSuppliers);
+   const held=relationHoldReason(state,{supplierId:targetSupplier.id},!canReadSuppliers);
+   const reason=unavail||arch||held;
+   if(reason)return blocked(sanitizeMessage(reason));
+  }
+ }
+ try{let serial=0;applyDevelopmentIncomingCommand(structuredClone(state),body,{id:()=>`incoming-review-${++serial}`,actorId:'incoming-review',actorName:'本人',now});}catch(e){return blocked(sanitizeMessage(e instanceof Error?e.message:'来样资料无法核对'));}
  const rows:Row[]=[],add=(field:string,value:unknown)=>rows.push({field,path:'incoming.'+rows.length,value:String(value??'').trim()||'未记录'});
  const customerInitiated=developmentInitiator(dev.values)==='customer';
  const maskProvider=(value:unknown)=>(customerInitiated&&!canReadCustomers)?'已隐藏':value;

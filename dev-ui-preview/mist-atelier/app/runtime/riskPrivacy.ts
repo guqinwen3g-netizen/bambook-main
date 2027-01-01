@@ -178,3 +178,83 @@ export function isRiskSourceHidden(
   }
   return false;
 }
+
+const INTERNAL_SAMPLE_SITE_RE = /(?:公司|内部)?(?:样品间|样衣间|展示厅|展厅|自有仓|公司仓|总仓|中转仓|sample\s*room|showroom)/i;
+const EXTERNAL_FACTORY_SITE_KEYWORD_RE = /(?:工厂|加工厂|加工方|车间|外协|厂区|染厂|织厂|印染|针织|厂(?:内|区)?(?:样衣间|样品间|展示厅|展厅|总仓|仓库))/i;
+
+/**
+ * 脱敏可能泄露保密供应商名称、工厂地址或供应商托管仓的地点文本。
+ * 公司自有仓、3PL 服务商仓及公司内部样品间/展示厅豁免保留；有 `suppliers:read` 权限直接原样返回。
+ */
+export function maskSupplierLocation(
+  location: string | null | undefined,
+  state: MistState | null | undefined,
+  canReadSuppliers: boolean,
+  opts?: { factory?: string | null; isFactorySite?: boolean },
+): string {
+  const raw = typeof location === 'string' ? location : '';
+  if (canReadSuppliers || !raw.trim()) return raw;
+  const trimmed = raw.trim();
+  const lower = trimmed.toLocaleLowerCase();
+
+  // 先放行精确/前缀命中公司自有仓或 3PL 服务商仓，避免 3PL 仓名包含 3PL 服务商名时被误杀
+  const isCompanyOr3plWarehouse = (state?.fulfillment?.warehouses || []).some(w => {
+    if (!w?.name || w.custodian === 'supplier' || Boolean(w.supplierId)) return false;
+    const wn = w.name.trim().toLocaleLowerCase();
+    return Boolean(wn) && (lower === wn || lower.startsWith(wn + ' ') || lower.startsWith(wn + '·') || lower.startsWith(wn + ' ·') || lower.startsWith(wn + '/'));
+  });
+  if (isCompanyOr3plWarehouse) {
+    return raw;
+  }
+
+  const sensitiveTokens = new Set<string>(
+    collectHiddenCounterpartyNames(state, { canReadCustomers: true, canReadSuppliers: false }),
+  );
+  for (const s of state?.market?.suppliers || []) {
+    const addr = typeof s?.address === 'string' ? s.address.trim() : '';
+    if (addr.length >= 4) sensitiveTokens.add(addr);
+  }
+  for (const w of state?.fulfillment?.warehouses || []) {
+    if (!w?.name) continue;
+    if (w.custodian === 'supplier' || Boolean(w.supplierId)) {
+      const wn = w.name.trim();
+      if (wn.length >= 2) sensitiveTokens.add(wn);
+    }
+  }
+  const factoryName = typeof opts?.factory === 'string' ? opts.factory.trim() : '';
+  if (factoryName.length >= 2 && factoryName !== '已隐藏' && factoryName !== uiText('已隐藏')) {
+    sensitiveTokens.add(factoryName);
+  }
+  const tokenList = [...sensitiveTokens];
+  if (tokenList.length && replaceHiddenCounterpartyNames(trimmed, tokenList, '__HIDDEN__') !== trimmed) {
+    return uiText('已隐藏');
+  }
+
+  if (!EXTERNAL_FACTORY_SITE_KEYWORD_RE.test(trimmed) && INTERNAL_SAMPLE_SITE_RE.test(trimmed)) {
+    return raw;
+  }
+  if (opts?.isFactorySite) {
+    return uiText('已隐藏');
+  }
+  return raw;
+}
+
+/** 共享 QC 检查地点脱敏：隐藏供应商地址/名/托管仓及外协工厂现场，豁免自有仓、3PL 服务商仓与内部样品间。 */
+export function maskQcLocation(
+  location: string | null | undefined,
+  task: { kind?: string; factory?: string | null } | null | undefined,
+  state: MistState | null | undefined,
+  canReadSuppliers: boolean,
+): string {
+  const fac = typeof task?.factory === 'string' ? task.factory.trim() : '';
+  // 服务端读投影将外协样检的 task.factory 置为 '已隐藏' 时同样视为外协现场，由 maskSupplierLocation 保留自有/3PL 仓与内部样品间豁免
+  const isFactorySite = Boolean(
+    task && (
+      task.kind === 'production'
+      || task.kind === 'patrol'
+      || task.kind === 'incoming'
+      || Boolean(fac)
+    ),
+  );
+  return maskSupplierLocation(location, state, canReadSuppliers, { factory: fac, isFactorySite });
+}

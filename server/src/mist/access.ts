@@ -323,6 +323,8 @@ export function collectCompanyBankMaskHints(state: MistState): { accountNos: str
   const swifts = new Set<string>();
   for (const acc of state.bankAccounts || []) {
     if (acc.accountNo?.trim()) accountNos.add(acc.accountNo.trim());
+    const swift = (acc as { swift?: string }).swift;
+    if (typeof swift === 'string' && swift.trim()) swifts.add(swift.trim());
   }
   if (state.settings?.companyProfile?.bankAccount?.trim()) accountNos.add(state.settings.companyProfile.bankAccount.trim());
   if (state.settings?.companyProfile?.swift?.trim()) swifts.add(state.settings.companyProfile.swift.trim());
@@ -344,6 +346,46 @@ export function collectCompanyBankMaskHints(state: MistState): { accountNos: str
     }
   }
   return { accountNos: [...accountNos], swifts: [...swifts] };
+}
+export function collectSupplierBankMaskHints(state: MistState): { accountNos: string[]; swifts: string[] } {
+  const accountNos = new Set<string>();
+  const swifts = new Set<string>();
+  for (const sup of state.market?.suppliers || []) {
+    for (const acc of (sup as { bankAccounts?: Array<Record<string, unknown>> }).bankAccounts || []) {
+      if (typeof acc?.accountNo === 'string' && acc.accountNo.trim()) accountNos.add(acc.accountNo.trim());
+      if (typeof acc?.iban === 'string' && acc.iban.trim()) accountNos.add(acc.iban.trim());
+      if (typeof acc?.swift === 'string' && acc.swift.trim()) swifts.add(acc.swift.trim());
+    }
+  }
+  for (const req of state.payables?.requests || []) {
+    const payee = (req as { payee?: Record<string, unknown> }).payee;
+    if (typeof payee?.accountNo === 'string' && payee.accountNo.trim()) accountNos.add(payee.accountNo.trim());
+    if (typeof payee?.iban === 'string' && payee.iban.trim()) accountNos.add(payee.iban.trim());
+    if (typeof payee?.swift === 'string' && payee.swift.trim()) swifts.add(payee.swift.trim());
+  }
+  return { accountNos: [...accountNos], swifts: [...swifts] };
+}
+export function maskKnownBankHintsOnly(text: string, accountNos: readonly string[], swifts: readonly string[]): string {
+  let out = text;
+  for (const swift of swifts) {
+    const trimmedSwift = typeof swift === 'string' ? swift.trim() : '';
+    if (trimmedSwift.length >= 6) {
+      if (out.includes('·')) out = out.replace(new RegExp(`(?<!\\s)\\s*·\\s*${escapeRegExp(trimmedSwift)}(?![A-Za-z0-9])`, 'gi'), '');
+      out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(trimmedSwift)}(?![A-Za-z0-9])`, 'gi'), '已隐藏');
+    }
+  }
+  for (const accountNo of accountNos) {
+    if (typeof accountNo !== 'string') continue;
+    const compact = accountNo.replace(/[\s-]+/g, '');
+    if (compact.length >= 6 && !/^\*+$/.test(compact) && !/^\*+[^*]{1,4}$/.test(compact)) {
+      const flex = compact.split('').map(escapeRegExp).join('[\\s-]*');
+      out = out.replace(new RegExp(`(?<![A-Za-z0-9*-])${flex}(?![A-Za-z0-9-])`, 'g'), maskSupplierAccountNo(compact));
+    } else if (compact.length >= 4 && compact.length < 6 && !/^\*+$/.test(compact) && !/^\*+[^*]{1,4}$/.test(compact)) {
+      const flex = compact.split('').map(escapeRegExp).join('[\\s-]*');
+      out = out.replace(new RegExp(`((?:账号|账户|尾号|account(?:\\s*no\\.?)?|acct)[:：\\s]+)${flex}(?![A-Za-z0-9-])`, 'gi'), `$1${maskSupplierAccountNo(compact)}`);
+    }
+  }
+  return out;
 }
 function maskSupplierBankTargetedWithHints(text: string, accountNos: string[], swifts: string[]): string {
   const count = Math.max(1, accountNos.length, swifts.length);

@@ -33,6 +33,7 @@ import { productionReleaseGate, productionRiskText, type GateSampleMeta } from '
 import { productionSampleRequirements } from '../../../../server/src/shared/mistProductionSamples';
 import { workspaceMembers } from '../runtime/members';
 import { ProductionSampleNotes } from './ProductionSampleNotes';
+import { maskQcLocation } from '../runtime/riskPrivacy';
 import { breakdownSizeTotals, type OrderLineBreakdown } from '../../../../server/src/shared/mistOrderBreakdown';
 import { useDevice } from '../runtime/devicePreferences';
 import { usePageFailure } from '../runtime/errorPresentation';
@@ -1131,7 +1132,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
         </div>
         <Facts items={[
           { label: '检查结论', value: uiText(QC_RESULT_LABEL[latestReport.result]) },
-          { label: '检查地点', value: latestReport.location || task.location || '—' },
+          { label: '检查地点', value: maskQcLocation(latestReport.location || task.location, task, state, session.hasPermission('suppliers:read')) || '—' },
           ...(latestReport.aql ? [{ label: 'AQL 抽样', value: `${uiText(latestReport.aql.outcome.result === 'pass' ? '允收' : '拒收')} · ${ui`抽检 ${latestReport.aql.inspected}/${latestReport.aql.lotSize}`}` }] : []),
           ...(latestReport.fabricInspection ? [{ label: '四分制验布', value: `${uiText(latestReport.fabricInspection.outcome.result === 'pass' ? '允收' : '拒收')} · ${ui`${latestReport.fabricInspection.outcome.pointsPer100} 分/100 平方码`}` }] : []),
         ]} />

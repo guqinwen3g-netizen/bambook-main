@@ -1724,8 +1724,8 @@ describe('Wave 6 P0-1, P1-2, P1-6 & P2-4: 共享邮箱只读预览、原始 hash
     // 确认使用了固定经营时钟 2026-10-15
     expect(seenPrompts[0]).toContain('2026-10-15');
 
-    // 2) 同时具备报价成本与采购单价权限 -> 正常持久化 persisted: true
-    const actorFull = { userId: 'u-admin', roles: [], permissions: ['emails:read', 'emails:write', 'ai:chat', 'pricing:read', 'procurement:write'], departmentIds: [], authorizationLoaded: true } as any;
+    // 2) 同时具备报价成本、采购单价及往来读权限 -> 正常持久化 persisted: true
+    const actorFull = { userId: 'u-admin', roles: [], permissions: ['emails:read', 'emails:write', 'ai:chat', 'pricing:read', 'procurement:write', 'relations:read', 'suppliers:read'], departmentIds: [], authorizationLoaded: true } as any;
     const resFull = await analyzeEmail(
       makeFakeRepo(actorFull),
       actorFull,

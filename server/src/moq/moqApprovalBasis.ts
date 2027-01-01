@@ -63,11 +63,15 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
   if (normCtx !== undefined && normOpt !== undefined && normCtx !== normOpt) return null;
   const companyId = normOpt !== undefined ? normOpt : normCtx;
   if (!companyId && typeof db.company?.count === 'function' && await db.company.count() > 0) return null;
+  const MOQ_APPROVAL_CAP = 200;
+  const MOQ_AUDIT_CAP = 50;
+  const MOQ_USER_ROLE_CAP = 200;
   const approvals = await db.approvalRequest.findMany({
     where: { targetType, targetId, actionType: targetType === 'Order' ? 'order:moq-exemption' : 'quotation:moq-exemption', status: 'approved' },
-    orderBy: { createdAt: 'desc' },
-    take: 200,
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: MOQ_APPROVAL_CAP + 1,
   });
+  if (approvals.length > MOQ_APPROVAL_CAP) throw new Error('MOQ_APPROVAL_OVERFLOW');
   for (const approval of approvals) {
     const payload = approval.payload;
     if (payload?.moqBasisVersion !== 1 || !payload.moqBasis || payload.moqBasisHash !== check.basisHash
@@ -86,7 +90,8 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
       try{const {assertOriginalQuantityDecision,assertPlannedMoqRequestFact}=await import('../orderChanges/quantityPlanMoqGate');await assertOriginalQuantityDecision(db,originalDecision);await assertPlannedMoqRequestFact(db,approval,cr);}catch(e:any){if(e?.code==='CONFLICT')continue;throw e;}
       if(options?.plannedReference){if(cr.status!=='Approved'||canonicalClaimJson(ref)!==canonicalClaimJson(options.plannedReference))continue;}else if(cr.status!=='Applied')continue;
     }
-    const audits = await db.auditLog.findMany({ where: { targetType: 'ApprovalRequest', targetId: approval.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+    const audits = await db.auditLog.findMany({ where: { targetType: 'ApprovalRequest', targetId: approval.id }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: MOQ_AUDIT_CAP + 1 });
+    if (audits.length > MOQ_AUDIT_CAP) throw new Error('MOQ_AUDIT_OVERFLOW');
     const decisions = audits.filter((audit: any) => { const fact = audit.detail?.approvalDecisionFact; const auditActor = typeof audit.actorId === 'string' ? audit.actorId.trim() : ''; const claimActor = typeof audit.detail?.unknownActorClaim === 'string' ? audit.detail.unknownActorClaim.trim() : ''; const factActor = typeof fact?.decisionActorId === 'string' ? fact.decisionActorId.trim() : ''; const actorMatches = actorId !== SYSTEM_AUDIT_ACTOR && (auditActor === actorId || (auditActor === SYSTEM_AUDIT_ACTOR && claimActor === actorId)); return actorMatches && fact?.schemaVersion === 1 && factActor === actorId && fact.status === 'approved' && fact.actionType === approval.actionType && fact.targetType === targetType && fact.targetId === targetId && fact.decidedAt === approval.decidedAt.toISOString() && fact.contentFingerprint === fingerprint; });
     if (decisions.length !== 1) continue;
     if (approval.bossFinalBypassBy) {
@@ -104,7 +109,10 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
           roleId: true,
           ...(companyId ? { role: { select: { companyId: true, code: true, isSystem: true } } } : {}),
         },
+        orderBy: { id: 'asc' },
+        take: MOQ_USER_ROLE_CAP + 1,
       });
+      if (roles.length > MOQ_USER_ROLE_CAP) throw new Error('MOQ_USER_ROLE_OVERFLOW');
       const isOwner = roles.some((row: any) => companyId
         ? (row.role
             ? row.role.companyId === companyId && row.role.isSystem === true && ownerCodes.includes(row.role.code)

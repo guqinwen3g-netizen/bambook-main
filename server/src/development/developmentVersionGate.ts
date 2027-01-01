@@ -148,18 +148,43 @@ export function developmentQualityReviewSummary(row: any) {
   };
 }
 
+const DEV_GATE_CHUNK_SIZE = 200;
+const DEV_GATE_DECISION_CAP = 2000;
+const DEV_GATE_PHYSICAL_CAP = 500;
+function devGateOverflow(message: string): never {
+  throw new DevelopmentDomainError('AUTHORIZATION_UNAVAILABLE', message);
+}
+
 /** Shared readback for the existing fabric/garment APIs. Every map key is the
  * recorded exact version, so a parent's decisions never populate a minor row. */
 export async function readDevelopmentVersionDecisions(db: any, caseId: string, versionIds: string[]) {
   const result = new Map<string, any>();
   if (!versionIds.length) return result;
   const ids = [...new Set(versionIds)];
-  const [reviews, confirmations] = await Promise.all([
-    db.developmentSampleQualityReview.findMany({ where: { developmentCaseId: caseId, sampleVersionId: { in: ids } },
-      orderBy: [{ reviewSequence: 'desc' }, { requestedAt: 'desc' }, { id: 'desc' }] }),
-    db.developmentVersionConfirmation.findMany({ where: { developmentCaseId: caseId, sampleVersionId: { in: ids } },
-      orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }] }),
-  ]);
+  const reviews: any[] = [];
+  const confirmations: any[] = [];
+  for (let offset = 0; offset < ids.length; offset += DEV_GATE_CHUNK_SIZE) {
+    const chunk = ids.slice(offset, offset + DEV_GATE_CHUNK_SIZE);
+    const remReviews = DEV_GATE_DECISION_CAP - reviews.length;
+    const remConfs = DEV_GATE_DECISION_CAP - confirmations.length;
+    const [reviewBatch, confBatch] = await Promise.all([
+      db.developmentSampleQualityReview.findMany({
+        where: { developmentCaseId: caseId, sampleVersionId: { in: chunk } },
+        orderBy: [{ reviewSequence: 'desc' }, { requestedAt: 'desc' }, { id: 'desc' }],
+        take: remReviews + 1,
+      }),
+      db.developmentVersionConfirmation.findMany({
+        where: { developmentCaseId: caseId, sampleVersionId: { in: chunk } },
+        orderBy: [{ recordedAt: 'desc' }, { id: 'desc' }],
+        take: remConfs + 1,
+      }),
+    ]);
+    if (reviews.length + reviewBatch.length > DEV_GATE_DECISION_CAP || confirmations.length + confBatch.length > DEV_GATE_DECISION_CAP) {
+      devGateOverflow('开发版本评审或确认记录超出核验上限，请稍后重试');
+    }
+    reviews.push(...reviewBatch);
+    confirmations.push(...confBatch);
+  }
   for (const versionId of ids) {
     const ownReviews = reviews.filter((row: any) => row.sampleVersionId === versionId).map(developmentQualityReviewSummary);
     const ownConfirmations = confirmations.filter((row: any) => row.sampleVersionId === versionId).map((row: any) => ({ ...row, confirmedAt: String(row.confirmedAt), recordedAt: String(row.recordedAt) }));
@@ -246,7 +271,8 @@ export async function assertDevelopmentQualitySourceCurrent(tx: any, review: any
   const batch = await tx.sampleBatch.findFirst({ where: { id: review.sampleBatchId, developmentCaseId: review.developmentCaseId, deletedAt: null } });
   const devCase = await tx.developmentCase.findFirst({ where: { id: review.developmentCaseId, deletedAt: null } });
   if (!batch || !devCase || batch.returnedAt == null) throw new DevelopmentDomainError('DEVELOPMENT_SOURCE_CHANGED', '返样来源已变化或已归档，请刷新 QC 任务');
-  const physicalItems = await tx.sampleCardItem.findMany({ where: { batchId: batch.id, devCaseId: batch.developmentCaseId, deletedAt: null }, orderBy: { id: 'asc' }, select: { id: true, code: true, cardType: true, receiptSnapshot: true } });
+  const physicalItems = await tx.sampleCardItem.findMany({ where: { batchId: batch.id, devCaseId: batch.developmentCaseId, deletedAt: null }, orderBy: { id: 'asc' }, take: DEV_GATE_PHYSICAL_CAP + 1, select: { id: true, code: true, cardType: true, receiptSnapshot: true } });
+  if (physicalItems.length > DEV_GATE_PHYSICAL_CAP) devGateOverflow('开发实物样档案数量超出核验上限，请稍后重试');
   if (!physicalItems.length) throw new DevelopmentDomainError('DEVELOPMENT_SOURCE_CHANGED', '开发实物样档案缺失，请先修复样品台账关联后再处理 QC');
   const versionContext = review.sampleVersionId
     ? await resolveDevelopmentVersionForBatch(tx, { caseId: review.developmentCaseId, batch, sampleVersionId: review.sampleVersionId }) : undefined;
@@ -296,12 +322,29 @@ export async function assertDevelopmentVersionReadyForConsumption(tx: any, caseI
   const frozenIds = confirmation.sourceSnapshot?.sampleBatches?.map((row: any) => row.id);
   if (!Array.isArray(frozenIds) || !frozenIds.length || new Set(frozenIds).size !== frozenIds.length)
     throw new DevelopmentDomainError('DEVELOPMENT_SOURCE_CHANGED', '需求方确认缺少准确返样来源，不能按同案或轮次推算');
-  const batches = await tx.sampleBatch.findMany({ where: { id: { in: frozenIds }, developmentCaseId: caseId,
-    sampleVersionId: context.physicalVersion.id, deletedAt: null }, orderBy: { id: 'asc' } });
+  if (frozenIds.length > DEV_GATE_PHYSICAL_CAP) devGateOverflow('需求方确认绑定的返样批次超出核验上限，请稍后重试');
+  const batches: any[] = [];
+  for (let offset = 0; offset < frozenIds.length; offset += DEV_GATE_CHUNK_SIZE) {
+    const chunk = frozenIds.slice(offset, offset + DEV_GATE_CHUNK_SIZE);
+    const remaining = DEV_GATE_PHYSICAL_CAP - batches.length;
+    const part = await tx.sampleBatch.findMany({ where: { id: { in: chunk }, developmentCaseId: caseId,
+      sampleVersionId: context.physicalVersion.id, deletedAt: null }, orderBy: { id: 'asc' }, take: remaining + 1 });
+    if (batches.length + part.length > DEV_GATE_PHYSICAL_CAP) devGateOverflow('返样批次记录超出核验上限，请稍后重试');
+    batches.push(...part);
+  }
+  batches.sort((a: any, b: any) => String(a.id).localeCompare(String(b.id)));
   if (batches.length !== frozenIds.length || batches.some((row: any) => row.returnedAt == null || row.supplierRelationId !== context.version.supplierRelationId))
     throw new DevelopmentDomainError('DEVELOPMENT_SOURCE_CHANGED', '需求方确认所依据的准确返样来源已变化');
-  const physicalItems = await tx.sampleCardItem.findMany({ where: { devCaseId: caseId, batchId: { in: frozenIds }, deletedAt: null },
-    orderBy: { id: 'asc' }, select: { id: true, code: true, batchId: true, cardType: true } });
+  const physicalItems: any[] = [];
+  for (let offset = 0; offset < frozenIds.length; offset += DEV_GATE_CHUNK_SIZE) {
+    const chunk = frozenIds.slice(offset, offset + DEV_GATE_CHUNK_SIZE);
+    const remaining = DEV_GATE_PHYSICAL_CAP - physicalItems.length;
+    const part = await tx.sampleCardItem.findMany({ where: { devCaseId: caseId, batchId: { in: chunk }, deletedAt: null },
+      orderBy: { id: 'asc' }, take: remaining + 1, select: { id: true, code: true, batchId: true, cardType: true } });
+    if (physicalItems.length + part.length > DEV_GATE_PHYSICAL_CAP) devGateOverflow('确认实物样档案超出核验上限，请稍后重试');
+    physicalItems.push(...part);
+  }
+  physicalItems.sort((a: any, b: any) => String(a.id).localeCompare(String(b.id)));
   const currentConfirmationSource = {
     case: { id: devCase.id, customerRelationId: devCase.customerRelationId ?? null, initiator: devCase.initiator ?? null },
     version: developmentVersionSnapshot(context.version), physicalVersion: developmentVersionSnapshot(context.physicalVersion),
