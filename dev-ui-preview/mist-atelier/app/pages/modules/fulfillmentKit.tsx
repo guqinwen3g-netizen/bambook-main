@@ -486,12 +486,12 @@ export function Events({ entity, id }: {
     );
     return <Timeline events={events.map(e => ({ who: e.actor, when: businessWhen(e.at), text: uiText(e.text.replace(/^登记外部报关事实：(draft|submitted|cleared|草稿|已申报|已清关|已放行)$/,(_,status:string)=>CUSTOMS_EVENT_STATUS[status]||status)) }))}/>;
 }
-export function PositionSummary({ row }: { row: FulfillmentSample | FulfillmentStock }) {
+export function PositionSummary({ row, formatLocation }: { row: FulfillmentSample | FulfillmentStock; formatLocation?: (location: string) => string }) {
     useInterfaceLanguage();
     const positions = fulfillmentPositions(row);
     if (positions.length < 2) return null;
     return <DataTable ariaLabel={uiText("实际位置余额")} rows={positions} rowKey={position => position.location} columns={[
-        { key: 'location', header: '实际位置', render: position => position.location || uiText('位置未记录') },
+        { key: 'location', header: '实际位置', render: position => (formatLocation ? formatLocation(position.location) : position.location) || uiText('位置未记录') },
         { key: 'available', header: '可用数量', align: 'right', render: position => `${position.available} ${uiUnit(row.unit)}` },
     ]}/>;
 }

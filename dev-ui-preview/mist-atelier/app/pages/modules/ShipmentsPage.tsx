@@ -1,4 +1,5 @@
-import { businessInputInstant } from '../../runtime/businessClock';
+import { businessInputInstant, businessNow } from '../../runtime/businessClock';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import {countPackingPackages,packingSpecification,packingFabricSpecification,packingBreakdownBlocker,canSupplementPacking,type PackingSku} from '../../../../../server/src/shared/mistPackingBreakdown';
 import { PackingAssortmentDialog } from './PackingAssortmentDialog';
 import { isRevisionConflictError, useRevisionLock } from './useRevisionLock';
@@ -15,7 +16,7 @@ import { View as AppView } from '../../../../../types';
 import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checkbox, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Select, Tabs, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
 import { PageNavigationGuardContext, type PageNavigationGuard } from '../../../../../components/mist/pageNavigation';
 import type { MistCommand, MistFile, MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
-import { lineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { lineAmountMinor, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentDocument, FulfillmentSample, FulfillmentShipment, ShipmentLine } from '../../../../../server/src/shared/mistFulfillment';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
 import { addToMap, mapNumber } from '../../../../../server/src/shared/numericMap';
@@ -1056,6 +1057,8 @@ export function ShipmentsPage() {
   const actionLock = React.useRef<symbol | null>(null);
   const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,getLiveRevision,loading,error,scopeKey});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,getLiveRevision,loading,error,scopeKey};
+  const sessionRef = React.useRef(session);
+  sessionRef.current = session;
   const readLiveShipmentRevision = React.useCallback(() => {
     const fromGetter = validRevision(liveSource.current.getLiveRevision?.());
     const fromProp = validRevision(liveSource.current.revision);
@@ -1735,12 +1738,17 @@ export function ShipmentsPage() {
   // sup41/42/43/mar34：运输与集装箱、唛头、改订舱费用；货代可从关系智库的代理选（排除已冻结及关联停用/暂停供应商的代理）。
   const canReadForwarder = canReadCustomers && canReadSuppliers;
   const displayForwarder = (raw?: string) => (canReadForwarder ? (raw || '') : (raw ? uiText('已隐藏') : ''));
-  const isForwarderRelationSelectable = (liveState: MistState | null | undefined, r: MistState['market']['relations'][number] | undefined): boolean => {
+  const isForwarderRelationSelectable = (
+    liveState: MistState | null | undefined,
+    r: MistState['market']['relations'][number] | undefined,
+    liveCanReadSuppliers = canReadSuppliers,
+    curDay = today(),
+  ): boolean => {
     if (!liveState || !r || r.category !== 'Agent' || r.status !== 'active' || r.hold) return false;
     if (r.supplierId) {
-      if (!canReadSuppliers) return false;
+      if (!liveCanReadSuppliers) return false;
       const sup = (liveState.market.suppliers || []).find(item => item.id === r.supplierId);
-      if (!sup || supplierUnavailableReason(sup, day)) return false;
+      if (!sup || supplierUnavailableReason(sup, curDay)) return false;
       if (relationHoldReason(liveState, { supplierId: r.supplierId })) return false;
       if (supplierRelationArchivedReason(liveState, r.supplierId)) return false;
     }
@@ -1749,35 +1757,91 @@ export function ShipmentsPage() {
   const forwarders = !canReadCustomers ? [] : (state?.market.relations || []).filter(r => isForwarderRelationSelectable(state, r)).map(r => ({ value: r.id, label: r.name }));
   const containersText = (s: FulfillmentShipment) => (s.transport?.containers || []).map(c => [c.type, c.number, c.seal].join(' ')).join('\n');
   const parseContainers = (v: string) => v.split(/\n+/).map(l => l.trim()).filter(Boolean).map(l => { const [type = '', number = '', seal = ''] = l.split(/\s+/); return { type, number, seal }; });
-  const transportSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const baseline=transportFingerprint(s),sourceWorkspaceId=workspace?.id,sourceScopeKey=liveSource.current.scopeKey,sourceEpoch=scopeEpochRef.current,revSnap=revLock.capture(),dom=!!state&&isDomesticShipment(state,s),sea=s.mode==='sea';return { title: dom ? '更新国内物流安排' : '更新运输安排',
+  const assertShipmentInstant = (raw: string, label: string, opts?: { min?: string; minLabel?: string; max?: string; maxLabel?: string }): string => {
+    const iso = businessInputInstant(raw);
+    const ms = Date.parse(iso);
+    if (!Number.isFinite(ms)) throw new Error(`请填写有效的${label}`);
+    if (ms > businessNow().getTime() + 5 * 60 * 1000) throw new Error(`${label}不能晚于当前时间`);
+    if (opts?.min) {
+      const minMs = Date.parse(opts.min);
+      if (Number.isFinite(minMs) && ms < minMs) throw new Error(`${label}不能早于${opts.minLabel || '前置节点时间'}`);
+    }
+    if (opts?.max) {
+      const maxMs = Date.parse(opts.max);
+      if (Number.isFinite(maxMs) && ms > maxMs) throw new Error(`${label}不能晚于${opts.maxLabel || '后续节点时间'}`);
+    }
+    return iso;
+  };
+  const transportSpec = (s: FulfillmentShipment): ModuleEditorSpec => {
+    const baseline=transportFingerprint(s),sourceWorkspaceId=workspace?.id,sourceScopeKey=liveSource.current.scopeKey,sourceEpoch=scopeEpochRef.current,revSnap=revLock.capture(),dom=!!state&&isDomesticShipment(state,s),sea=s.mode==='sea';
+    const buildForwarderOptions = () => {
+      const liveState = liveSource.current.state ?? state;
+      const liveSession = sessionRef.current;
+      const liveCanCust = liveSession.hasPermission('relations:read');
+      const liveCanSup = liveSession.hasPermission('suppliers:read');
+      const liveCanFwd = liveCanCust && liveCanSup;
+      const curDay = today();
+      const liveOpts = !liveCanCust ? [] : (liveState?.market.relations || []).filter(r => isForwarderRelationSelectable(liveState, r, liveCanSup, curDay)).map(r => ({ value: r.id, label: r.name, preserveLabel: true }));
+      const preserved = s.transport?.forwarderRelationId && !liveOpts.some(f => f.value === s.transport?.forwarderRelationId)
+        ? [{ value: s.transport.forwarderRelationId, label: liveCanFwd ? (liveState?.market.relations.find(r => r.id === s.transport?.forwarderRelationId)?.name || uiText('已隐藏')) : uiText('已隐藏'), preserveLabel: true }]
+        : [];
+      return [{ value: '', label: '手填' }, ...preserved, ...liveOpts];
+    };
+    return { title: dom ? '更新国内物流安排' : '更新运输安排',
     sections: dom
       ? [{ id: 'book', label: '国内物流', fields: ['booking', 'plannedDate', 'vessel', 'forwarder', 'etd', 'eta', 'note'] }]
       : [{ id: 'book', label: '订舱', fields: ['booking', 'plannedDate', 'note', 'changeFee', 'changeFeeCurrency'] }, { id: 'vessel', label: sea?'船期与货代':'航班与货代', fields: ['vessel', 'voyage', 'etd', 'eta', 'cutoff', 'forwarderRelationId', 'forwarder'] }, { id: 'box', label: sea?'集装箱与唛头':s.transport?.containers?.length?'容器与唛头':'唛头', fields: ['containers', 'mainMark', 'sideMark'] }],
     fields: dom
       ? [field('booking', '快递 / 车牌单号', 'text', false), field('plannedDate', '计划发货日', 'date', false), field('forwarder', '国内承运方 / 快递', 'text', false), field('vessel', '车牌 / 物流方式', 'text', false), field('etd', '预计发货日', 'date', false), field('eta', '预计到达日', 'date', false), field('note', '国内物流说明', 'textarea', false)]
       : [field('booking', '订舱号', 'text', false), field('plannedDate', '计划出运日', 'date', false), { ...field('note', '运输安排说明', 'textarea', false), hint: s.booking ? '更换已登记的订舱号时须写明原因。' : undefined },
-      ...(s.booking ? [{ ...field('changeFee', sea?'改船费用':'改订费用', 'number', false), min: 0 }, field('changeFeeCurrency', sea?'改船费用币种':'改订费用币种', 'select', false, ['USD', 'CNY', 'EUR'].map(c => ({ value: c, label: c })))] : []),
+      ...(s.booking ? [{ ...field('changeFee', sea?'改船费用':'改订费用', 'number', false), min: 0, step: '0.01' }, field('changeFeeCurrency', sea?'改船费用币种':'改订费用币种', 'select', false, ['USD', 'CNY', 'EUR'].map(c => ({ value: c, label: c })))] : []),
       field('vessel', sea?'船名':'航班号', 'text', false), ...(sea||s.transport?.voyage?[field('voyage',sea?'航次':'航次（已有记录）','text',false)]:[]), field('etd', 'ETD', 'date', false), field('eta', 'ETA', 'date', false), field('cutoff', sea?'截关 / 截港时间':'截货时间', 'text', false),
-      field('forwarderRelationId', '货代（关系智库）', 'select', false, [
-        { value: '', label: '手填' },
-        ...(s.transport?.forwarderRelationId && !forwarders.some(f => f.value === s.transport?.forwarderRelationId)
-          ? [{ value: s.transport.forwarderRelationId, label: canReadForwarder ? (state?.market.relations.find(r => r.id === s.transport?.forwarderRelationId)?.name || uiText('已隐藏')) : uiText('已隐藏'), preserveLabel: true }]
-          : []),
-        ...forwarders,
-      ]), { ...field('forwarder', '货代', 'text', false), when: { key: 'forwarderRelationId', values: [''] } },
+      { ...field('forwarderRelationId', '货代（关系智库）', 'select', false, buildForwarderOptions()), optionsOf: buildForwarderOptions }, { ...field('forwarder', '货代', 'text', false), when: { key: 'forwarderRelationId', values: [''] } },
       // Existing records remain editable even when the current mode does not normally need them.
       ...(sea||s.transport?.containers?.length?[field('containers',sea?'柜型 柜号 封条号（每柜一行）':'容器资料（已有记录，每柜一行）','textarea',false)]:[]), field('mainMark', '正唛', 'textarea', false), field('sideMark', '侧唛', 'textarea', false)],
     initialValues: { booking: s.booking, plannedDate: s.plannedDate, note: s.note, changeFee: '', changeFeeCurrency: 'USD', vessel: s.transport?.vessel || '', voyage: s.transport?.voyage || '', etd: s.transport?.etd || '', eta: s.transport?.eta || '', cutoff: s.transport?.cutoff || '', forwarderRelationId: s.transport?.forwarderRelationId || '', forwarder: canReadForwarder ? (s.transport?.forwarder || '') : '', containers: containersText(s), mainMark: s.transport?.mainMark || '', sideMark: s.transport?.sideMark || '' },
-    submit: async v => {const checked=liveSource.current,current=checked.state?.fulfillment.shipments.find(row=>row.id===s.id),checkedRevision=revLock.resolveRevision(readLiveShipmentRevision())??readLiveShipmentRevision();if(checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==sourceScopeKey||scopeEpochRef.current!==sourceEpoch||!current||transportFingerprint(current)!==baseline)throw new Error('运输安排已更新，请重新打开后核对');const nextForwarderRelId = text(v, 'forwarderRelationId'); if (nextForwarderRelId && nextForwarderRelId !== (s.transport?.forwarderRelationId || '')) { const targetRel = checked.state?.market.relations.find(r => r.id === nextForwarderRelId); if (!isForwarderRelationSelectable(checked.state, targetRel)) throw new Error('所选货代当前不可用，请重新选择'); } const nextForwarder = text(v, 'forwarder') || (!canReadForwarder && !nextForwarderRelId ? (s.transport?.forwarder || '') : '');const res=await runWithRevision(run,{ type: 'fulfillment.shipments.updateTransport', payload: { id: s.id, booking: text(v, 'booking'), plannedDate: text(v, 'plannedDate'), note: text(v, 'note'),
-      ...(Number(v.changeFee) > 0 ? { changeFee: { amount: Number(v.changeFee), currency: text(v, 'changeFeeCurrency') || 'USD' } } : {}),
-      transport: { vessel: text(v, 'vessel'), voyage: text(v, 'voyage'), etd: text(v, 'etd'), eta: text(v, 'eta'), cutoff: text(v, 'cutoff'), ...(nextForwarderRelId ? { forwarderRelationId: nextForwarderRelId } : { forwarder: nextForwarder }), containers: parseContainers(text(v, 'containers')), mainMark: text(v, 'mainMark'), sideMark: text(v, 'sideMark') } } },checkedRevision);if(mountedRef.current&&liveSource.current.scopeKey===sourceScopeKey&&scopeEpochRef.current===sourceEpoch&&(res as {revision?:unknown}|undefined)?.revision!==undefined)revLock.recordReceipt(checkedRevision,res,revSnap.scope,revSnap.epoch);return res;} };};
+    submit: async v => {
+      const checked=liveSource.current,current=checked.state?.fulfillment.shipments.find(row=>row.id===s.id),checkedRevision=revLock.resolveRevision(readLiveShipmentRevision())??readLiveShipmentRevision();
+      if(checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==sourceScopeKey||scopeEpochRef.current!==sourceEpoch||!current||transportFingerprint(current)!==baseline)throw new Error('运输安排已更新，请重新打开后核对');
+      const nextBooking = text(v, 'booking'), nextNote = text(v, 'note'), nextEtd = text(v, 'etd'), nextEta = text(v, 'eta');
+      if (nextEtd && nextEta && isCalendarDay(nextEtd) && isCalendarDay(nextEta) && nextEta < nextEtd) {
+        throw new Error('预计到达日（ETA）不能早于预计出发日（ETD）');
+      }
+      if (current.booking && nextBooking !== current.booking && !nextNote.trim()) {
+        throw new Error(dom ? '更换已登记的快递 / 车牌单号时须写明原因' : '更换已登记的订舱号时须写明原因');
+      }
+      const rawFee = String(v.changeFee ?? '').trim();
+      let changeFeeAmount = 0;
+      if (rawFee !== '') {
+        if (!/^\d{1,12}(\.\d{1,2})?$/.test(rawFee)) throw new Error('改订费用须为非负有效数字（最多两位小数）');
+        const feeMinor = mistMoneyMinor(Number(rawFee));
+        if (feeMinor < 0) throw new Error('改订费用不能为负数');
+        changeFeeAmount = feeMinor / 100;
+      }
+      const liveSession = sessionRef.current;
+      const liveCanCust = liveSession.hasPermission('relations:read');
+      const liveCanSup = liveSession.hasPermission('suppliers:read');
+      const liveCanFwd = liveCanCust && liveCanSup;
+      const nextForwarderRelId = text(v, 'forwarderRelationId');
+      if (nextForwarderRelId && nextForwarderRelId !== (s.transport?.forwarderRelationId || '')) {
+        const targetRel = checked.state?.market.relations.find(r => r.id === nextForwarderRelId);
+        if (!isForwarderRelationSelectable(checked.state, targetRel, liveCanSup, today())) throw new Error('所选货代当前不可用，请重新选择');
+      }
+      const nextForwarder = text(v, 'forwarder') || (!liveCanFwd && !nextForwarderRelId ? (s.transport?.forwarder || '') : '');
+      const res=await runWithRevision(run,{ type: 'fulfillment.shipments.updateTransport', payload: { id: s.id, booking: nextBooking, plannedDate: text(v, 'plannedDate'), note: nextNote,
+        ...(changeFeeAmount > 0 ? { changeFee: { amount: changeFeeAmount, currency: text(v, 'changeFeeCurrency') || 'USD' } } : {}),
+        transport: { vessel: text(v, 'vessel'), voyage: text(v, 'voyage'), etd: nextEtd, eta: nextEta, cutoff: text(v, 'cutoff'), ...(nextForwarderRelId ? { forwarderRelationId: nextForwarderRelId } : { forwarder: nextForwarder }), containers: parseContainers(text(v, 'containers')), mainMark: text(v, 'mainMark'), sideMark: text(v, 'sideMark') } } },checkedRevision);
+      if(mountedRef.current&&liveSource.current.scopeKey===sourceScopeKey&&scopeEpochRef.current===sourceEpoch&&(res as {revision?:unknown}|undefined)?.revision!==undefined)revLock.recordReceipt(checkedRevision,res,revSnap.scope,revSnap.epoch);
+      return res;
+    } };
+  };
   // sup46：离港后的到港与客户签收（POD）。
-  const arriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = captureShipmentRevisionBox(), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current, dom = !!state && isDomesticShipment(state, s); return { title: dom ? '登记到达目的地' : '登记到港', submitLabel: dom ? '登记到达' : '登记到港', fields: [field('at', dom ? '实际到达时间' : '实际到港时间', 'datetime-local'), field('evidence', dom ? '到达依据' : '到港依据', 'textarea')], initialValues: { at: localNow(), evidence: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.arrive', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } }, openedRevision, boundScopeKey, boundEpoch) }; };
+  const arriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = captureShipmentRevisionBox(), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current, dom = !!state && isDomesticShipment(state, s); return { title: dom ? '登记到达目的地' : '登记到港', submitLabel: dom ? '登记到达' : '登记到港', fields: [field('at', dom ? '实际到达时间' : '实际到港时间', 'datetime-local'), field('evidence', dom ? '到达依据' : '到港依据', 'textarea')], initialValues: { at: localNow(), evidence: '' }, submit: v => { const atIso = assertShipmentInstant(text(v, 'at'), dom ? '实际到达时间' : '实际到港时间', { min: s.departedAt, minLabel: dom ? '实际发货时间' : '实际离港时间', ...(s.delivered?.at ? { max: s.delivered.at, maxLabel: '客户签收时间' } : {}) }); return runLockedAt({ type: 'fulfillment.shipments.arrive', payload: { id: s.id, at: atIso, evidence: text(v, 'evidence') } }, openedRevision, boundScopeKey, boundEpoch); } }; };
   const reverseArriveSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = captureShipmentRevisionBox(), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current, dom = !!state && isDomesticShipment(state, s); return { title: dom ? '撤回误登记到达' : '撤回误登记到港', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.arrive.reverse', payload: { id: s.id, reason: text(v, 'reason') } }, openedRevision, boundScopeKey, boundEpoch) }; };
-  const deliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => { let openedRevision = revLock.capture().expectedRevision ?? readLiveShipmentRevision(); const boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; let selfUploaded = 0; return { title: '登记客户签收', submitLabel: '登记签收', onFilesUploaded: count => { if (mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch && count > 0) selfUploaded += count; }, fields: [field('at', '签收时间', 'datetime-local'), field('receiver', '签收人'), field('evidence', '签收依据（POD）', 'textarea'), field('files', 'POD 附件', 'files', false)], initialValues: { at: localNow(), receiver: '', evidence: '', files: '' }, submit: async v => { const liveRev = readLiveShipmentRevision(); const effectiveRevision = openedRevision !== undefined && selfUploaded > 0 && liveRev === openedRevision + selfUploaded ? liveRev : openedRevision; try { return await runLockedAt({ type: 'fulfillment.shipments.deliver', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), receiver: text(v, 'receiver'), evidence: text(v, 'evidence'), fileIds: moduleFileIds(v.files) } }, effectiveRevision, boundScopeKey, boundEpoch); } catch (err) { if (isRevisionConflictError(err)) { selfUploaded = 0; const refreshed = readLiveShipmentRevision(); if (refreshed !== undefined) openedRevision = refreshed; } throw err; } } }; };
+  const deliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => { let openedRevision = revLock.capture().expectedRevision ?? readLiveShipmentRevision(); const boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current, dom = !!state && isDomesticShipment(state, s); let selfUploaded = 0; return { title: '登记客户签收', submitLabel: '登记签收', onFilesUploaded: count => { if (mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch && count > 0) selfUploaded += count; }, fields: [field('at', '签收时间', 'datetime-local'), field('receiver', '签收人'), field('evidence', '签收依据（POD）', 'textarea'), field('files', 'POD 附件', 'files', false)], initialValues: { at: localNow(), receiver: '', evidence: '', files: '' }, submit: async v => { const atIso = assertShipmentInstant(text(v, 'at'), '签收时间', { min: s.arrival?.at || s.departedAt, minLabel: s.arrival?.at ? (dom ? '实际到达时间' : '实际到港时间') : (dom ? '实际发货时间' : '实际离港时间') }); const liveRev = readLiveShipmentRevision(); const effectiveRevision = openedRevision !== undefined && selfUploaded > 0 && liveRev === openedRevision + selfUploaded ? liveRev : openedRevision; try { return await runLockedAt({ type: 'fulfillment.shipments.deliver', payload: { id: s.id, at: atIso, receiver: text(v, 'receiver'), evidence: text(v, 'evidence'), fileIds: moduleFileIds(v.files) } }, effectiveRevision, boundScopeKey, boundEpoch); } catch (err) { if (isRevisionConflictError(err)) { selfUploaded = 0; const refreshed = readLiveShipmentRevision(); if (refreshed !== undefined) openedRevision = refreshed; } throw err; } } }; };
   const reverseDeliverSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = captureShipmentRevisionBox(), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; return { title: '撤回误登记客户签收', submitLabel: '确认撤回', fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.deliver.reverse', payload: { id: s.id, reason: text(v, 'reason') } }, openedRevision, boundScopeKey, boundEpoch) }; };
 
-  const sentSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = captureShipmentRevisionBox(), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; return { title: '登记已向客户发送 CI / PL', submitLabel: '登记发送', fields: [{ ...field('at', '向客户发送时间', 'datetime-local'), hint: '发送的是当前有效签发版本；作废或重签后需重新登记。' }, choiceField('channel', '发送方式', choices(['邮件', '微信 / 即时通讯', '客户门户', '纸质快递']), false), field('recipient', '接收人', 'text', false), field('evidence', '发送依据 / 备注', 'textarea', false)], initialValues: { at: localNow(), channel: '', recipient: '', evidence: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.sent', payload: { id: s.id, at: businessInputInstant(text(v, 'at')), ...(text(v, 'channel').trim() ? { channel: text(v, 'channel').trim() } : {}), ...(text(v, 'recipient').trim() ? { recipient: text(v, 'recipient').trim() } : {}), ...(text(v, 'evidence').trim() ? { evidence: text(v, 'evidence').trim() } : {}) } }, openedRevision, boundScopeKey, boundEpoch) }; };
+  const sentSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = captureShipmentRevisionBox(), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; return { title: '登记已向客户发送 CI / PL', submitLabel: '登记发送', fields: [{ ...field('at', '向客户发送时间', 'datetime-local'), hint: '发送的是当前有效签发版本；作废或重签后需重新登记。' }, choiceField('channel', '发送方式', choices(['邮件', '微信 / 即时通讯', '客户门户', '纸质快递']), false), field('recipient', '接收人', 'text', false), field('evidence', '发送依据 / 备注', 'textarea', false)], initialValues: { at: localNow(), channel: '', recipient: '', evidence: '' }, submit: v => { const atIso = assertShipmentInstant(text(v, 'at'), '向客户发送时间', s.documentsSentAt ? { min: s.documentsSentAt, minLabel: '上次对客发送时间' } : undefined); return runLockedAt({ type: 'fulfillment.shipments.sent', payload: { id: s.id, at: atIso, ...(text(v, 'channel').trim() ? { channel: text(v, 'channel').trim() } : {}), ...(text(v, 'recipient').trim() ? { recipient: text(v, 'recipient').trim() } : {}), ...(text(v, 'evidence').trim() ? { evidence: text(v, 'evidence').trim() } : {}) } }, openedRevision, boundScopeKey, boundEpoch); } }; };
   const cancelSpec = (s: FulfillmentShipment): ModuleEditorSpec => { const openedRevision = captureShipmentRevisionBox(), boundScopeKey = liveSource.current.scopeKey, boundEpoch = scopeEpochRef.current; return { title: '取消本次出运请求', submitLabel: '确认取消', fields: [field('reason', '取消原因', 'textarea')], initialValues: { reason: '' }, submit: v => runLockedAt({ type: 'fulfillment.shipments.cancel', payload: { id: s.id, reason: text(v, 'reason') } }, openedRevision, boundScopeKey, boundEpoch) }; };
   const previewDocument = (d: FulfillmentDocument) => {
     if (!state) return;

@@ -2,6 +2,7 @@
  * 公司管理员新建账号：首次登录强制改密、邀请开通方式、中文校验提示。
  */
 import { describe, expect, it, vi } from 'vitest';
+import crypto from 'crypto';
 import express from 'express';
 import request from 'supertest';
 import { createAdminRouter } from '../route';
@@ -65,6 +66,17 @@ describe('公司新建账号 · 邀请邮件开通', () => {
     const res = await post(f.app, { ...body, password: undefined, deliveryMode: 'invite' });
     expect(res.status).toBe(200);
     expect(res.body.invitation.status).toBe('unavailable');
+  });
+  it('邀请方式在随机字节全字母无数字时也不会误触发弱密码拒绝', async () => {
+    const spy = vi.spyOn(crypto, 'randomBytes').mockReturnValueOnce(Buffer.alloc(32, 0x00) as any);
+    try {
+      const f = fixture();
+      const res = await post(f.app, { ...body, password: undefined, deliveryMode: 'invite' });
+      expect(res.status).toBe(200);
+      expect(res.body.invitation.status).toBe('sent');
+    } finally {
+      spy.mockRestore();
+    }
   });
   it('拒绝未知的开通方式', async () => {
     const res = await post(fixture().app, { ...body, deliveryMode: 'sms' });

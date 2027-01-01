@@ -11,6 +11,7 @@ import { REBATE_STATE_LABEL, rebateBillRemainingMinor, rebateBillTaxableMinor, r
 import { billHeld } from '../../../../../server/src/shared/mistPayables';
 import { lcLinkedReceiptIds } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { parseMoneyMinor } from '../../../../../server/src/shared/mistReconcileMath';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { fmt } from '../../data';
 import { moduleSignature, signatureField, type ModuleEditorSpec } from './ModuleWorkbench';
 import { emptyOption, field, number, text, today } from './fulfillmentKit';
@@ -418,6 +419,8 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   liveIsRowScopedRef.current = isRowScoped;
   const liveTaxBaseDeniedRef = React.useRef(session ? !session.hasPermission('sensitive:tax_base') : false);
   liveTaxBaseDeniedRef.current = session ? !session.hasPermission('sensitive:tax_base') : false;
+  const liveActorIdRef = React.useRef(meUserId);
+  liveActorIdRef.current = meUserId;
   const maskSupplier = (name: string) => canReadSuppliers ? name : uiText(MASKED);
   const isPurchaseGroupWritable = (purchaseId: string): boolean => {
     if (!isRowScoped) return true;
@@ -511,7 +514,15 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       }),
         field('filedAt', '申报日', 'date'), field('batchRef', '申报批次号 / 受理回执号'), field('note', '备注', 'textarea', false)],
       initialValues: { ...Object.fromEntries(candidates.map(b => ['bill:' + b.id, true])), filedAt: today(), batchRef: '', note: '' },
-      submit: v => revLock.runLocked(run, { type: 'rebate.claim.file', payload: { customsId: c.id, billIds: candidates.filter(b => v['bill:' + b.id] === true).map(b => b.id), filedAt: text(v, 'filedAt'), batchRef: text(v, 'batchRef'), note: text(v, 'note') } }, openedRevision) });
+      submit: v => {
+        if (liveTaxBaseDeniedRef.current) throw new Error('需要「税基查看」权限才能登记退税申报');
+        const selectedBillIds = candidates.filter(b => v['bill:' + b.id] === true).map(b => b.id);
+        if (!selectedBillIds.length) throw new Error('请至少勾选一张增值税专票');
+        const filedAt = text(v, 'filedAt');
+        if (!isCalendarDay(filedAt) || filedAt > today()) throw new Error('申报日不能晚于今天');
+        if (exportDate && isCalendarDay(exportDate) && filedAt < exportDate) throw new Error('申报日不能早于出口日期');
+        return revLock.runLocked(run, { type: 'rebate.claim.file', payload: { customsId: c.id, billIds: selectedBillIds, filedAt, batchRef: text(v, 'batchRef'), note: text(v, 'note') } }, openedRevision);
+      } });
     const hasSplitCandidate = candidates.some(b => billPlan(b.id)?.isSplit);
     return <DetailBlock title={uiText("退税申报")} aside={<span className="mist-muted">{uiText("未申报")}</span>}>
       <Facts items={[
@@ -583,11 +594,28 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       return '';
     },
     submit: v => {
+      if (liveTaxBaseDeniedRef.current) throw new Error('需要「税基查看」权限才能登记税务核准');
+      const liveClaim = rebateClaimForCustoms(liveStateRef.current, c.id) ?? claim;
+      if (liveActorIdRef.current && liveClaim.actorId && liveActorIdRef.current === liveClaim.actorId) {
+        throw new Error('退税核准须由非原申报人办理');
+      }
+      const approveDate = text(v, 'date');
+      if (!isCalendarDay(approveDate) || approveDate > today()) throw new Error('核准日不能晚于今天');
+      if (liveClaim.filedAt && isCalendarDay(liveClaim.filedAt) && approveDate < liveClaim.filedAt) {
+        throw new Error('核准日不能早于申报日');
+      }
       const cents = parseRebateCents(v.amount);
       if (cents === null || cents <= 0) throw new Error('核准退税额须为大于 0 且最多两位小数的金额');
-      if (!masked && Number.isFinite(claim.expected) && cents > Math.round(claim.expected * 100)) throw new Error(`核准退税额不能超过应退额 ${cny(claim.expected)}`);
+      const liveMasked = liveTaxBaseDeniedRef.current || !!liveClaim.taxMasked;
+      if (!liveMasked && Number.isFinite(liveClaim.expected) && cents > Math.round(liveClaim.expected * 100)) {
+        throw new Error(`核准退税额不能超过应退额 ${cny(liveClaim.expected)}`);
+      }
+      const reasonText = text(v, 'reason');
+      if (!liveMasked && Number.isFinite(liveClaim.expected) && cents !== Math.round(liveClaim.expected * 100) && !reasonText) {
+        throw new Error('核准退税额与应退额不同时须填写差异原因');
+      }
       const amt = cents / 100;
-      return revLock.runLocked(run, { type: 'rebate.claim.approve', payload: { id: claim.id, date: text(v, 'date'), amount: amt, ref: text(v, 'ref'), reason: text(v, 'reason') } }, openedRevision, { signature: moduleSignature(v.signature) });
+      return revLock.runLocked(run, { type: 'rebate.claim.approve', payload: { id: liveClaim.id, date: approveDate, amount: amt, ref: text(v, 'ref'), reason: reasonText } }, openedRevision, { signature: moduleSignature(v.signature) });
     } });
   const receiveSpec = (openedRevision: RevisionBox): RebateEditorSpec => {
     const readLiveReceiveContext = () => {
@@ -633,8 +661,16 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       if (pickedReceiptId && !chosen) throw new Error('所选到账流水已不可用于退税勾稽，请重新选择');
       if (!liveMasked && liveTotals && cents > Math.round(liveTotals.open * 100)) throw new Error(`勾稽金额不能超过待到账余额 ${cny(liveTotals.open)}`);
       if (chosen && cents > Math.round(chosen.remaining * 100)) throw new Error(`勾稽金额不能超过所选流水余额 ${cny(chosen.remaining)}`);
+      const settleFlag = v.settle === true;
+      const reasonText = text(v, 'reason');
+      if (settleFlag) {
+        if (liveClaim.state !== 'approved') throw new Error('仅税务已核准的退税申报才能少收结清');
+        if (!liveMasked && liveTotals && cents < Math.round(liveTotals.open * 100) && !reasonText) {
+          throw new Error('勾选少收结清时须填写少收原因');
+        }
+      }
       const amt = cents / 100;
-      return revLock.runLocked(run, { type: 'rebate.claim.receive', payload: { id: liveClaim.id, receiptId: pickedReceiptId, amount: amt, settle: v.settle === true, ...(text(v, 'reason') ? { reason: text(v, 'reason') } : {}) } }, openedRevision);
+      return revLock.runLocked(run, { type: 'rebate.claim.receive', payload: { id: liveClaim.id, receiptId: pickedReceiptId, amount: amt, settle: settleFlag, ...(reasonText ? { reason: reasonText } : {}) } }, openedRevision);
     } };
   };
   const withdrawSpec = (openedRevision: RevisionBox): RebateEditorSpec => ({ requiredPerm: 'rebateWrite', title: '撤回退税申报', submitLabel: '撤回', submitVariant: 'danger', description: `${claim.code} · ${uiText('释放专票与报关单')}`, preserveDescription: true, fields: [field('reason', '撤回原因', 'textarea')], initialValues: { reason: '' },

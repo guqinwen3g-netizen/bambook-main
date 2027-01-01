@@ -6,7 +6,7 @@ import type { MistState, MistContext, MistCommandResult } from './mistWorkspace'
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { getExecutedClaimGoodsSource, type PlatformClaimGoodsSource, type PlatformClaimGoods } from './mistPlatform';
 import {canVerifyClaim,claimQcPermission} from './mistClaimCoordination';
-import {supplierBusinessDay,supplierUnavailableReason} from './mistSupplierStatus';
+import {productionSupplierUnavailableReason,supplierBusinessDay,supplierUnavailableReason} from './mistSupplierStatus';
 import {relationHoldReason,supplierRelationArchivedReason} from './mistRelationHold';
 import {sampleLoanHoldOpen} from './mistStockSampleLoan';
 import type {FulfillmentStock,FulfillmentStockMovement} from './mistFulfillment';
@@ -165,7 +165,7 @@ function applyRepairCustodyCommand(root:MistState,command:CustodyCommand,context
   if(previous&&!previous.qc)fail('本批维修尚待复检','PRECONDITION');
   const site=warehouse(root,v.warehouseId),home=warehouse(root,record!.warehouseId),supplier=root.market.suppliers.find(row=>row.id===v.supplierId);
   if(!supplier||!site.supplierId||site.supplierId!==supplier.id||site.id===record!.warehouseId)fail('请选择对应维修单位的外部保管点');
-  const unavailable=supplierUnavailableReason(supplier!,supplierBusinessDay(context.now));if(unavailable)fail(unavailable,'PRECONDITION');
+  const unavailable=productionSupplierUnavailableReason({...supplier!,status:supplier!.status||'active'},supplierBusinessDay(context.now));if(unavailable)fail(unavailable,'PRECONDITION');
   const archived=supplierRelationArchivedReason(root,supplier!.id);if(archived)fail(archived,'PRECONDITION');
   const held=relationHoldReason(root,{supplierId:supplier!.id});if(held)fail(held,'PRECONDITION');
   const earliest=[record!.receivedAt,previous?.qc?.checkedAt||'',latestRepairDispatch(goods,record!.id)?.returned?.date||''].sort().at(-1)!;
@@ -223,7 +223,7 @@ function applyRepairCommand(root:MistState,command:RepairCommand,context:MistCon
   const supplier=root.market.suppliers.find(row=>row.id===text(v.supplierId,'维修工厂'));
   if(!supplier)fail('请选择本公司维修工厂','NOT_FOUND');
   if(!returned){
-   if(supplier!.status){const unavailable=supplierUnavailableReason(supplier!,supplierBusinessDay(context.now));if(unavailable)fail(unavailable,'PRECONDITION');}
+   const unavailable=productionSupplierUnavailableReason({...supplier!,status:supplier!.status||'active'},supplierBusinessDay(context.now));if(unavailable)fail(unavailable,'PRECONDITION');
    const archived=supplierRelationArchivedReason(root,supplier!.id);if(archived)fail(archived,'PRECONDITION');
    const held=relationHoldReason(root,{supplierId:supplier!.id});if(held)fail(held,'PRECONDITION');
   }
@@ -486,7 +486,7 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
   if(supplierId&&!supplier)fail('请选择本公司已建档的保管单位');
   const retainingSupplier=Boolean(old&&old.active&&old.custodian==='supplier'&&old.supplierId===supplierId);
   if(p.active&&custodian==='supplier'&&supplier&&!retainingSupplier){
-   const unavailable=supplierUnavailableReason(supplier,supplierBusinessDay(context.now));
+   const unavailable=supplierUnavailableReason({...supplier,status:supplier.status||'active'},supplierBusinessDay(context.now));
    if(unavailable)fail(unavailable,'PRECONDITION');
    if((root.market.relations||[]).some(r=>r.supplierId===supplier.id&&r.status==='archived'))fail('保管单位关系档案已归档，请先恢复后再关联','PRECONDITION');
    const held=relationHoldReason(root,{supplierId:supplier.id});

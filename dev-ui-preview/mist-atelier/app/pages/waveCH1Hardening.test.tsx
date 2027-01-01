@@ -252,7 +252,7 @@ describe('Wave CH1 前端权限脱敏与交互边界回归 (CH1-01..CH1-10)', ()
     expect(shSrc).toContain('const blocked = !state || !canWriteOrders || busy || saving || hasPending || invalidSource;');
     expect(shSrc).toContain("if (!hasOrderContext && canReadCustomers && customerFilter !== 'all' && s.customerId !== customerFilter) return false;");
     expect(shSrc).toContain("const forwarders = !canReadCustomers ? [] : (state?.market.relations || [])");
-    expect(shSrc).toContain("s.transport?.forwarderRelationId && !forwarders.some(f => f.value === s.transport?.forwarderRelationId)");
+    expect(shSrc).toContain("s.transport?.forwarderRelationId && !liveOpts.some(f => f.value === s.transport?.forwarderRelationId)");
   });
 
   it('CH1-09: ProductParts 脱敏客户专属款号、不因无 relations:read 误判停用、撤权自动关闭供应报价弹窗', () => {

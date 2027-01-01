@@ -7,8 +7,9 @@ import { FX_DEVIATION_THRESHOLD, FX_REVAL_KIND_LABEL, fxPrevMonth, fxRateDeviati
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
 import type { MistBankAccount, MistCommand, MistFxRecord, MistPayment, MistReceipt, MistState } from '../../../../server/src/shared/mistWorkspace';
-import { mistFinanceCommandPermission, mistFxLockUsage, mistFxRate, mistMoneyMinor, mistReceiptSettledMinor } from '../../../../server/src/shared/mistWorkspacePure';
+import { mistFinanceCommandPermission, mistFxLocalMinor, mistFxLockUsage, mistFxRate, mistMoneyMinor, mistReceiptSettledMinor } from '../../../../server/src/shared/mistWorkspacePure';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { latestClosedMonth } from '../../../../server/src/shared/mistPeriodClose';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
@@ -311,6 +312,8 @@ export function BankAccountDialog({ draft, used, openingLocked = false, onClose 
     const opening = Number(form.openingBalance);
     if (!form.name.trim() || !form.bankName.trim() || !form.accountNo.trim()) return setLocal('请填写账户名称、开户行和银行账号。');
     if (!/^[A-Za-z]{3}$/.test(form.currency.trim())) return setLocal('币种请填三位代码，如 USD、CNY。');
+    if (!isCalendarDay(form.openingDate.trim())) return setLocal('请填写有效的期初日期。');
+    if (form.openingDate.trim() > platformBusinessDate(businessNow())) return setLocal('期初日期不能晚于今天。');
     if (!form.openingBalance.trim() || !Number.isFinite(opening) || !/^-?\d{1,12}(\.\d{1,2})?$/.test(form.openingBalance.trim())) return setLocal('期初余额请填最多两位小数的金额（透支可填负数）。');
     setLocal('');
     unsaved.release();
@@ -542,6 +545,8 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
   };
   const settle = form.kind === 'settlement', derived = settle ? derivedRate(form.amount, form.localAmount) : '';
   const submit = () => {
+    const todayDay = platformBusinessDate(businessNow());
+    if (!isCalendarDay(form.date.trim()) || form.date.trim() > todayDay) return setLocal(settle ? '结汇日期不能为空且不能晚于今天。' : '锁汇日期不能为空且不能晚于今天。');
     if (!amountOk(form.amount)) return setLocal(sellingCny ? '卖出金额请填正数，最多两位小数。' : '原币金额请填正数，最多两位小数。');
     if (!form.ref.trim()) return setLocal(settle ? '请填写银行水单号。' : '请填写锁汇合同号。');
     if (settle) {
@@ -559,6 +564,25 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
       const perReceiptErr = receiptLimitError(state, rows);
       if (perReceiptErr) return setLocal(perReceiptErr);
       const validLockId = lockMatches(form.lockId, from, to, form.date) ? form.lockId : '';
+      if (validLockId) {
+        const lockRec = (state.fxRecords || []).find(r => r.id === validLockId && r.kind === 'lock' && !r.reversed);
+        if (lockRec) {
+          const lockRemainingMinor = mistMoneyMinor(mistFxLockUsage(state, lockRec.id).remaining);
+          if (sellMinor > lockRemainingMinor) return setLocal('卖出原币金额不能超过所选锁汇合同的剩余可交割额度。');
+          const localMinor = parseMoneyMinor(form.localAmount);
+          if (localMinor !== null) {
+            let expectedLockedMinor: number | null = null;
+            try {
+              expectedLockedMinor = mistFxLocalMinor(sellMinor, lockRec.rate);
+            } catch {
+              expectedLockedMinor = null;
+            }
+            if (expectedLockedMinor !== null && Math.abs(localMinor - expectedLockedMinor) > 1 && !form.note.trim()) {
+              return setLocal('实际入账金额与锁定汇率折算金额存在差异，请在备注中写明原因。');
+            }
+          }
+        }
+      }
       setLocal('');
       unsaved.release();
       void execute(
@@ -572,8 +596,8 @@ export function FxDialog({ state, draft, initialLinks, onClose }: { state: MistS
     if (!form.bankName.trim()) return setLocal('请填写锁汇银行。');
     if (!cur || !localCur || cur === localCur) return setLocal('原币币种与本币币种不能相同。');
     if (!/^\d{1,6}(\.\d{1,6})?$/.test(form.rate.trim()) || !(Number(form.rate) > 0)) return setLocal('锁定汇率请按合同填写，最多 6 位小数。');
-    if (!form.settleBy) return setLocal('请填写交割截止日。');
-    if (form.date && form.settleBy < form.date) return setLocal('交割截止日不能早于锁汇日期。');
+    if (!form.settleBy || !isCalendarDay(form.settleBy.trim())) return setLocal('请填写有效的交割截止日。');
+    if (form.date && form.settleBy.trim() < form.date.trim()) return setLocal('交割截止日不能早于锁汇日期。');
     setLocal('');
     unsaved.release();
     void execute(
@@ -965,6 +989,8 @@ export function AccountStatusCell({ account, balance }: { account: MistBankAccou
   };
   const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
   const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher) && !isRowScoped, busy = loading || saving || !!pending || !!pendingCreate;
+  const canWriteRef = React.useRef(canWrite);
+  canWriteRef.current = canWrite;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const revLock = useLockedRevision(scope, workspace?.revision, () => setSpec(null), getLiveRevision);
   React.useEffect(() => {
@@ -972,9 +998,18 @@ export function AccountStatusCell({ account, balance }: { account: MistBankAccou
   }, [canWrite, saving, spec]);
   const closeSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `销户 ${account.code} · ${account.name}`, submitLabel: '销户', description: '须余额为零，销户日后无流水；销户后不再记入新流水、结汇或归属。',
     fields: [{ key: 'date', label: '销户日期', type: 'date', required: true }, { key: 'reason', label: '销户依据', type: 'textarea', required: true, hint: '如：中行销户回执编号' }], initialValues: { date: platformBusinessDate(businessNow()), reason: '' },
-    submit: v => revLock.runLocked(run, { type: 'finance.account.close', payload: { id: account.id, date: String(v.date || ''), reason: String(v.reason || '') } }, openedRevision, getLiveRevision) });
+    submit: v => {
+      if (!canWriteRef.current) throw new Error('当前账号没有银行账户维护权限');
+      const closeDate = String(v.date || '').trim(), curDay = platformBusinessDate(businessNow());
+      if (!isCalendarDay(closeDate) || closeDate > curDay) throw new Error('销户日期不能晚于今天');
+      if (account.openingDate && isCalendarDay(account.openingDate) && closeDate < account.openingDate) throw new Error('销户日期不能早于账户期初日期');
+      return revLock.runLocked(run, { type: 'finance.account.close', payload: { id: account.id, date: closeDate, reason: String(v.reason || '') } }, openedRevision, getLiveRevision);
+    } });
   const reopenSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `恢复 ${account.code}`, submitLabel: '恢复', description: `原销户日 ${account.closed?.date || ''}。仅在银行撤销销户或销户登记有误时恢复。`, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true }], initialValues: { reason: '' },
-    submit: v => revLock.runLocked(run, { type: 'finance.account.reopen', payload: { id: account.id, reason: String(v.reason || '') } }, openedRevision, getLiveRevision) });
+    submit: v => {
+      if (!canWriteRef.current) throw new Error('当前账号没有银行账户维护权限');
+      return revLock.runLocked(run, { type: 'finance.account.reopen', payload: { id: account.id, reason: String(v.reason || '') } }, openedRevision, getLiveRevision);
+    } });
   return <span className="mist-row" style={{ flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
     {account.closed ? <Pill tone="neutral">{uiText("已销户 ")}{account.closed.date}</Pill> : <Pill tone="ok">{uiText("使用中")}</Pill>}
     {canWrite && (account.closed ? <Button size="sm" disabled={busy} onClick={() => setSpec(reopenSpec({ current: revLock.captureRevision() }))}>{uiText("恢复")}</Button> : <Button size="sm" disabled={busy || Math.round(balance * 100) !== 0} title={uiText(Math.round(balance * 100) ? '余额须为零才能销户' : undefined)} onClick={() => setSpec(closeSpec({ current: revLock.captureRevision() }))}>{uiText("销户")}</Button>)}
@@ -993,6 +1028,10 @@ export function PeriodCloseCard() {
   };
   const isRowScoped = Array.isArray(workspace?.access?.manageableCustomerIds);
   const canClose = session.hasPermission(MIST_FINANCE_SCOPES.voucher) && !isRowScoped, canReopen = session.hasPermission('invoices:approve:writeoff' as never) && !isRowScoped, busy = loading || saving || !!pending || !!pendingCreate;
+  const canCloseRef = React.useRef(canClose);
+  canCloseRef.current = canClose;
+  const canReopenRef = React.useRef(canReopen);
+  canReopenRef.current = canReopen;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const specModeRef = React.useRef<'close' | 'reopen' | null>(null);
   const revLock = useLockedRevision(scope, workspace?.revision, () => { specModeRef.current = null; setSpec(null); }, getLiveRevision);
@@ -1006,8 +1045,17 @@ export function PeriodCloseCard() {
   const rows = [...(state?.periodCloses || [])].sort((a, b) => b.month.localeCompare(a.month) || b.closedAt.localeCompare(a.closedAt));
   const latest = latestClosedMonth(state || {}), today = platformBusinessDate(businessNow()).slice(0, 7);
   const next = latest ? (() => { const [y, m] = latest.split('-').map(Number); return `${m === 12 ? y + 1 : y}-${String(m === 12 ? 1 : m + 1).padStart(2, '0')}`; })() : fxPrevMonth(today);
-  const closeSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: latest ? `结账 ${next}` : '首次期末结账', submitLabel: '结账', description: latest ? `结账后 ${next} 及以前日期的到账、核销、付款、结汇、票据、费用、退税、期末调汇和月末汇率不能再补登或修改。` : '首次结账可选择任一已过去月份；结账后该月及以前日期的财务记录全部锁定。', fields: [...(!latest ? [{ key: 'month', label: '结账月份', type: 'month' as const, required: true }] : []), { key: 'note', label: '结账核对说明', type: 'textarea' as const, required: true }], initialValues: { ...(!latest ? { month: next } : {}), note: '' }, submit: v => revLock.runLocked(run, { type: 'finance.period.close', payload: { month: latest ? next : String(v.month || next), note: String(v.note ?? '') } }, openedRevision, getLiveRevision) });
-  const reopenSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `反结账 ${latest}`, submitLabel: '反结账', submitVariant: 'danger', fields: [{ key: 'reason', label: '反结账原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => revLock.runLocked(run, { type: 'finance.period.reopen', payload: { month: latest, reason: String(v.reason ?? '') } }, openedRevision, getLiveRevision) });
+  const closeSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: latest ? `结账 ${next}` : '首次期末结账', submitLabel: '结账', description: latest ? `结账后 ${next} 及以前日期的到账、核销、付款、结汇、票据、费用、退税、期末调汇和月末汇率不能再补登或修改。` : '首次结账可选择任一已过去月份；结账后该月及以前日期的财务记录全部锁定。', fields: [...(!latest ? [{ key: 'month', label: '结账月份', type: 'month' as const, required: true }] : []), { key: 'note', label: '结账核对说明', type: 'textarea' as const, required: true }], initialValues: { ...(!latest ? { month: next } : {}), note: '' }, submit: v => {
+    if (!canCloseRef.current) throw new Error('当前账号没有期末结账权限');
+    const targetMonth = (latest ? next : String(v.month || next)).trim();
+    const curMonth = platformBusinessDate(businessNow()).slice(0, 7);
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(targetMonth) || targetMonth >= curMonth) throw new Error('结账月份须早于当前月份');
+    return revLock.runLocked(run, { type: 'finance.period.close', payload: { month: targetMonth, note: String(v.note ?? '') } }, openedRevision, getLiveRevision);
+  } });
+  const reopenSpec = (openedRevision: { current: number | undefined }): ModuleEditorSpec => ({ title: `反结账 ${latest}`, submitLabel: '反结账', submitVariant: 'danger', fields: [{ key: 'reason', label: '反结账原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => {
+    if (!canReopenRef.current) throw new Error('当前账号没有反结账权限');
+    return revLock.runLocked(run, { type: 'finance.period.reopen', payload: { month: latest, reason: String(v.reason ?? '') } }, openedRevision, getLiveRevision);
+  } });
   return <Card>
     <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} data-ai-guide="finance.period-reopen" data-ai-guide-label={uiText('反结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'reopen'; setSpec(reopenSpec({ current: revLock.captureRevision() })); }}>{ui`反结账 ${latest}`}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} data-ai-guide="finance.period-close" data-ai-guide-label={uiText('期末结账')} data-ai-sensitive="false" onClick={() => { specModeRef.current = 'close'; setSpec(closeSpec({ current: revLock.captureRevision() })); }}>{ui`结账 ${next}`}</Button>}</span>} />
     {rows.length ? <DataTable ariaLabel={uiText('结账记录')} rows={rows} rowKey={r => r.month + r.closedAt} density="comfy" columns={[

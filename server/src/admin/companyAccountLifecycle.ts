@@ -39,7 +39,12 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
         const currentTargetRoles = await tx.userRole.findMany({
           where: { userId: input.userId, role: { companyId: input.companyId } },
           include: { role: true },
+          orderBy: { id: 'asc' },
+          take: 201,
         });
+        if (currentTargetRoles.length > 200) {
+          throw new CompanyAccountError('目标账号岗位记录超出安全上限，请联系管理员核对。', 503, 'AUTHORIZATION_UNAVAILABLE');
+        }
         if (currentTargetRoles.some((ur: any) => ur.role && (ur.role.code === SYSTEM_ROLE_IDS.SUPER_ADMIN || ur.role.id === `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}`))) {
           throw new CompanyAccountError('老板账号只能由老板本人维护。', 403, 'FORBIDDEN');
         }
@@ -83,7 +88,12 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
         const targetRoles = await tx.userRole.findMany({
           where: { userId: input.userId, role: { companyId: input.companyId } },
           include: { role: true },
+          orderBy: { id: 'asc' },
+          take: 201,
         });
+        if (targetRoles.length > 200) {
+          throw new CompanyAccountError('目标账号岗位记录超出安全上限，请联系管理员核对。', 503, 'AUTHORIZATION_UNAVAILABLE');
+        }
         const isSuperAdminRole = (role: any) => role?.code === SYSTEM_ROLE_IDS.SUPER_ADMIN || role?.id === `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}`;
         const isAdminRole = (role: any) => isSuperAdminRole(role) || role?.code === SYSTEM_ROLE_IDS.ADMIN || role?.id === `${SYSTEM_ROLE_IDS.ADMIN}@${input.companyId}`;
         const isTargetSuperAdmin = targetRoles.some((ur: any) => ur.role && isSuperAdminRole(ur.role));

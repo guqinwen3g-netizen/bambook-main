@@ -18,6 +18,8 @@ import { CONTACT_CHANNELS, CURRENCIES, UNITS, localizedUnitOptions } from '../..
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import { isRevisionConflictError } from './useRevisionLock';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -59,6 +61,15 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   canReadSuppliersRef.current = canReadSuppliers;
   const canReadCustomersRef = React.useRef(canReadCustomers);
   canReadCustomersRef.current = canReadCustomers;
+  const canRef = React.useRef(can);
+  canRef.current = can;
+  const actorIdRef = React.useRef(actorId);
+  actorIdRef.current = actorId;
+  const hiddenCounterpartyNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = (raw?: string) => (raw && hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : raw || '');
   const bankAccountsHiddenRef = React.useRef(Boolean(workspaceCtx?.workspace?.access?.hidden?.some(item => item.key === 'bankAccounts')));
   bankAccountsHiddenRef.current = Boolean(workspaceCtx?.workspace?.access?.hidden?.some(item => item.key === 'bankAccounts'));
   const maskSupplier = (name?: string) => (canReadSuppliers ? (name || '—') : uiText('已隐藏'));
@@ -216,13 +227,14 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   }) as ClaimCoordinationEditorSpec);
   };
   const agree = (r: ClaimRecovery) => openLockedEditor('write', submit => {
-    const canReduceRecovery = can.approve && !!actorId && r.createdById !== actorId;
+    const canReduceRecoveryLive = () => canRef.current.approve && !!actorIdRef.current && r.createdById !== actorIdRef.current;
+    const initialCanReduce = canReduceRecoveryLive();
     const requestedMinor = mistMoneyMinor(r.requested);
     return {
       title: '工厂确认',
       fields: [
         f('agreed', '工厂同意承担的金额（' + r.currency + '）', 'number', {
-          min: canReduceRecovery ? 0.01 : r.requested,
+          min: initialCanReduce ? 0.01 : r.requested,
           step: '0.01',
           validate: val => {
             const raw = String(val ?? '').trim();
@@ -230,7 +242,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
             if (!/^\d{1,12}(\.\d{1,2})?$/.test(raw)) return '金额须为大于 0 的有效数字（最多两位小数）';
             const minor = mistMoneyMinor(Number(raw));
             if (!(minor > 0)) return '金额须大于 0';
-            if (!canReduceRecovery && minor < requestedMinor) {
+            if (!canReduceRecoveryLive() && minor < requestedMinor) {
               return '低于提出追偿额的调减须由他人以索赔审批权限确认';
             }
             return undefined;
@@ -242,7 +254,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
       initialValues: { agreed: '', method: '', note: '' }, submitLabel: '保存',
       submit: v => {
         const agreedMinor = parseMoneyMinor2(v, 'agreed', '工厂同意承担金额');
-        if (!canReduceRecovery && agreedMinor < requestedMinor) {
+        if (!canReduceRecoveryLive() && agreedMinor < requestedMinor) {
           throw new Error('低于提出追偿额的调减须由他人以索赔审批权限确认');
         }
         return submit({ type: 'platform.claim.recovery.agree', payload: { id: r.id, agreed: agreedMinor / 100, method: s(v, 'method') as ClaimRecoveryMethod, note: s(v, 'note') } });
@@ -348,11 +360,15 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
           if (!(limitMinor > 0) || amountMinor > limitMinor) throw new Error('本次对应金额超过所选到账可用额度');
           return submit({type:'platform.claim.recovery.receipt.allocate',payload:{id:r.id,receiptId,amount:amountMinor/100,...(s(v,'payerBasis')?{payerBasis:s(v,'payerBasis')}: {})}});
         }
-        return submit({type:'platform.claim.recovery.settle',payload:{id:r.id,amount:amountMinor/100,date:s(v,'date'),reference:s(v,'reference')}});
+        const settleDate = s(v, 'date');
+        if (!isCalendarDay(settleDate) || settleDate > platformBusinessDate(businessNow())) {
+          throw new Error('落实日期不能晚于今天');
+        }
+        return submit({type:'platform.claim.recovery.settle',payload:{id:r.id,amount:amountMinor/100,date:settleDate,reference:s(v,'reference')}});
       },
     }));
   };
-  const reverse=(r:ClaimRecovery,entry:ClaimRecoverySettlement)=>openLockedEditor('finance',submit=>({title:'冲回对应',description:(entry.receiptCode||entry.reference)+' · '+money(entry.amount,entry.currency),preserveDescription:true,fields:[f('reason','冲回原因','textarea')],initialValues:{reason:''},submitLabel:'确认冲回',submit:v=>submit({type:'platform.claim.recovery.settlement.reverse',payload:{id:r.id,settlementId:entry.id,reason:s(v,'reason')}})}));
+  const reverse=(r:ClaimRecovery,entry:ClaimRecoverySettlement)=>openLockedEditor('finance',submit=>({title:'冲回对应',description:(entry.receiptCode||maskText(entry.reference))+' · '+money(entry.amount,entry.currency),preserveDescription:true,fields:[f('reason','冲回原因','textarea')],initialValues:{reason:''},submitLabel:'确认冲回',submit:v=>submit({type:'platform.claim.recovery.settlement.reverse',payload:{id:r.id,settlementId:entry.id,reason:s(v,'reason')}})}));
   const withdraw = (r: ClaimRecovery) => openLockedEditor('write', submit => ({
     title: '撤回追偿', description: maskSupplier(r.supplierName) + ' · ' + money(r.requested, r.currency), preserveDescription: true, fields: [f('reason', '撤回原因', 'textarea')], initialValues: { reason: '' }, submitLabel: '撤回',
     submit: v => submit({ type: 'platform.claim.recovery.withdraw', payload: { id: r.id, reason: s(v, 'reason') } } as PlatformCommand),
@@ -378,12 +394,12 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
       <CardHeader title={uiText("通知与核实")} />
       <div className="mist-card-body">
         <Facts cols={3} items={[
-          ...(notice ? [{ label: '相关工厂', value: maskSupplier(notice.supplierName) }, { label: '通知方式', value: notice.factoryChannel + ' · ' + notice.by }, { label: '备注', value: notice.note || notice.internalNote || '—' }] : []),
+          ...(notice ? [{ label: '相关工厂', value: maskSupplier(notice.supplierName) }, { label: '通知方式', value: notice.factoryChannel + ' · ' + notice.by }, { label: '备注', value: maskText(notice.note || notice.internalNote) || '—' }] : []),
           ...(!check ? [] : [
           { label: '质检结论', value: <Pill tone={RESULT_TONE[check.result]}>{uiText(CLAIM_RESULT_LABEL[check.result])}</Pill> },
-          { label: '影响范围', value: check.scope + (check.affectedQuantity ? ' · ' + check.affectedQuantity + (uiUnit(check.unit) ? ' ' + uiUnit(check.unit) : '') : '') },
+          { label: '影响范围', value: maskText(check.scope) + (check.affectedQuantity ? ' · ' + check.affectedQuantity + (uiUnit(check.unit) ? ' ' + uiUnit(check.unit) : '') : '') },
           { label: '货物位置', value: uiText(CLAIM_LOCATION_LABEL[check.goodsLocation]) },
-          { label: '减损办法', value: check.mitigation || '—' }, { label: '工厂回复', value: check.factoryResponse || '—' }, { label: '核实人', value: check.by + ' · ' + when(check.at) },
+          { label: '减损办法', value: maskText(check.mitigation) || '—' }, { label: '工厂回复', value: maskText(check.factoryResponse) || '—' }, { label: '核实人', value: check.by + ' · ' + when(check.at) },
           ]),
         ]} />
       </div>
@@ -402,7 +418,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
           { key: 'requested', header: '提出', align: 'right', render: r => money(r.requested, r.currency) },
           { key: 'agreed', header: '工厂同意', align: 'right', render: r => r.agreed === undefined ? '—' : safeMinor(r.agreed) === null ? '—' : money(r.agreed, r.currency) + (r.method ? ' · ' + uiText(CLAIM_METHOD_LABEL[r.method]) : '') },
           { key: 'state', header: '状态', render: r => { const fm = safeFulfilledMinor(r); return <Pill tone={RECOVERY_TONE[r.state]}>{uiText(r.state==='Agreed'&&fm!==null&&fm>0?'部分落实':CLAIM_RECOVERY_LABEL[r.state])}</Pill>; } },
-          { key: 'note', header: '依据 / 凭据', render: r => { const fm = safeFulfilledMinor(r), rm = safeRemainingMinor(r), ded = deducted(r); return <div className="mist-col"><span>{r.settledRef || r.waiveReason || r.agreedNote || r.basis}</span>{fm!==null&&fm>0&&<span className="mist-note">{uiText('已落实 ')}{money(fm/100,r.currency)} · {uiText('未落实 ')}{rm===null?'—':money(rm/100,r.currency)}</span>}{(r.method === 'deduction' || r.method === 'mixed' || ded === null || ded > 0) && r.state === 'Agreed' && <span className="mist-note">{uiText("已从货款扣 ")}{ded === null ? '—' : money(ded, r.currency)}{uiText(" / 同意 ")}{r.agreed === undefined || safeMinor(r.agreed) === null ? '—' : money(r.agreed, r.currency)}{supplierDeductions(state).some(d => d.recoveryId === r.id && !d.reversed) ? ' · ' + supplierDeductions(state).filter(d => d.recoveryId === r.id && !d.reversed).map(d => d.code + ' ' + d.billCode).join(locale === 'en-US' ? ', ' : '、') : ''}</span>}{!!r.settlements?.length&&<RecordDisclosure title={uiText('落实记录')}><div className="mist-col">{r.settlements.map(entry=><div key={entry.id} className="mist-col"><div className="mist-row"><span>{entry.receiptCode||entry.reference}</span><span>{money(entry.amount,entry.currency)}</span>{entry.reversed?<Pill tone="neutral">{uiText('已冲回')}</Pill>:can.finance&&open&&!['Waived','Withdrawn'].includes(r.state)?<Button size="sm" variant="quiet" disabled={busy} data-ai-sensitive="false" onClick={()=>reverse(r,entry)}>{uiText('冲回对应')}</Button>:null}{entry.receiptId&&onReceipt&&<Button size="sm" variant="quiet" data-ai-sensitive="false" onClick={()=>onReceipt(entry.receiptId!)}>{uiText('查看到账')}</Button>}</div><span className="mist-note">{entry.date} · {entry.by} · {entry.reference}{entry.reversed?' · '+entry.reversed.reason:''}</span></div>)}</div></RecordDisclosure>}</div>; } },
+          { key: 'note', header: '依据 / 凭据', render: r => { const fm = safeFulfilledMinor(r), rm = safeRemainingMinor(r), ded = deducted(r); return <div className="mist-col"><span>{maskText(r.settledRef || r.waiveReason || r.agreedNote || r.basis)}</span>{fm!==null&&fm>0&&<span className="mist-note">{uiText('已落实 ')}{money(fm/100,r.currency)} · {uiText('未落实 ')}{rm===null?'—':money(rm/100,r.currency)}</span>}{(r.method === 'deduction' || r.method === 'mixed' || ded === null || ded > 0) && r.state === 'Agreed' && <span className="mist-note">{uiText("已从货款扣 ")}{ded === null ? '—' : money(ded, r.currency)}{uiText(" / 同意 ")}{r.agreed === undefined || safeMinor(r.agreed) === null ? '—' : money(r.agreed, r.currency)}{supplierDeductions(state).some(d => d.recoveryId === r.id && !d.reversed) ? ' · ' + supplierDeductions(state).filter(d => d.recoveryId === r.id && !d.reversed).map(d => d.code + ' ' + d.billCode).join(locale === 'en-US' ? ', ' : '、') : ''}</span>}{!!r.settlements?.length&&<RecordDisclosure title={uiText('落实记录')}><div className="mist-col">{r.settlements.map(entry=><div key={entry.id} className="mist-col"><div className="mist-row"><span>{entry.receiptCode||maskText(entry.reference)}</span><span>{money(entry.amount,entry.currency)}</span>{entry.reversed?<Pill tone="neutral">{uiText('已冲回')}</Pill>:can.finance&&open&&!['Waived','Withdrawn'].includes(r.state)?<Button size="sm" variant="quiet" disabled={busy} data-ai-sensitive="false" onClick={()=>reverse(r,entry)}>{uiText('冲回对应')}</Button>:null}{entry.receiptId&&onReceipt&&<Button size="sm" variant="quiet" data-ai-sensitive="false" onClick={()=>onReceipt(entry.receiptId!)}>{uiText('查看到账')}</Button>}</div><span className="mist-note">{entry.date} · {entry.by} · {maskText(entry.reference)}{entry.reversed?' · '+maskText(entry.reversed.reason):''}</span></div>)}</div></RecordDisclosure>}</div>; } },
           { key: 'actions', header: '操作', width: 'minmax(180px, 1.4fr)', render: r => { const rm = safeRemainingMinor(r); return <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>
             {can.write && open && r.state === 'Negotiating' && <Button variant="quiet" disabled={busy} data-ai-sensitive="false" onClick={() => agree(r)}>{uiText("记录工厂同意")}</Button>}
             {can.finance && open && r.state === 'Agreed' && r.method !== 'deduction' && <Button variant="quiet" disabled={busy || rm === null} data-ai-sensitive="false" onClick={() => settle(r)}>{uiText(r.method==='payment'||r.method==='mixed'?'对应到账':'登记实际落实')}</Button>}

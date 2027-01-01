@@ -36,6 +36,31 @@ const canonical = (value: any): any => Array.isArray(value) ? value.map(canonica
 const same = (a: any, b: any) => JSON.stringify(canonical(safe(a))) === JSON.stringify(canonical(safe(b)));
 const ids = (values: any[]) => [...new Set(values.filter(Boolean).map(String))].sort();
 const reject = (message: string): never => { throw new DevelopmentDomainError('DEVELOPMENT_SOURCE_CHANGED', message); };
+const originOverflow = (message: string): never => {
+  throw Object.assign(new DevelopmentDomainError('AUTHORIZATION_UNAVAILABLE', message), { statusCode: 503 });
+};
+const ORIGIN_CHUNK_SIZE = 200;
+const ORIGIN_BULK_CAP = 2000;
+const ORIGIN_SINGLE_CAP = 500;
+async function findManyChunked<T>(
+  idList: string[],
+  cap: number,
+  overflowMsg: string,
+  fetchChunk: (chunk: string[], take: number) => Promise<T[]>,
+): Promise<T[]> {
+  if (!idList.length) return [];
+  const unique = ids(idList);
+  if (unique.length > Math.max(cap, ORIGIN_BULK_CAP)) originOverflow(overflowMsg);
+  const out: T[] = [];
+  for (let i = 0; i < unique.length; i += ORIGIN_CHUNK_SIZE) {
+    const chunk = unique.slice(i, i + ORIGIN_CHUNK_SIZE);
+    const remaining = cap - out.length;
+    const rows = await fetchChunk(chunk, remaining + 1);
+    for (const row of rows) out.push(row);
+    if (out.length > cap) originOverflow(overflowMsg);
+  }
+  return out;
+}
 const sourceSnapshotForStoredShape = (current: SampleOriginSnapshot, stored: any): SampleOriginSnapshot => {
   // Schema v1 source bindings written before the version-label fields remain
   // verifiable. Compare only fields that the immutable historical snapshot had.
@@ -122,12 +147,29 @@ const serializeBinding = (row: any): SampleOriginBinding => ({ ...row, sourceUpd
  * Historic identity stays readable when current use becomes invalid. */
 export async function readSampleOriginContexts(db: any, samples: any[]): Promise<SampleOriginContext[]> {
   if (!samples.length) return [];
-  const rows = await db.sampleSource.findMany({ where: { sampleId: { in: ids(samples.map(sample => sample.id)) } }, orderBy: { id: 'asc' } });
+  const sampleIdList = ids(samples.map(sample => sample.id));
+  const rows = await findManyChunked<any>(sampleIdList, ORIGIN_BULK_CAP, '样品来源绑定数量超出安全上限，请联系管理员核对', (chunk, take) =>
+    db.sampleSource.findMany({ where: { sampleId: { in: chunk } }, orderBy: { id: 'asc' }, take }));
+  const batchIdList = ids(rows.map((row: any) => row.sampleBatchId));
+  const caseIdList = ids(rows.map((row: any) => row.sourceSnapshot?.batch?.caseId));
+  const sealIdList = ids(rows.map((row: any) => row.sourceSealId));
   const [batches, cases, seals, sealLinks] = await Promise.all([
-    rows.length ? db.sampleBatch.findMany({ where: { id: { in: ids(rows.map((row: any) => row.sampleBatchId)) } } }) : [],
-    rows.length ? db.developmentCase.findMany({ where: { id: { in: ids(rows.map((row: any) => row.sourceSnapshot?.batch?.caseId)) } } }) : [],
-    rows.some((row: any) => row.sourceSealId) ? db.sealSample.findMany({ where: { id: { in: ids(rows.map((row: any) => row.sourceSealId)) } } }) : [],
-    rows.some((row: any) => row.sourceSealId) ? db.sealSampleBatch.findMany({ where: { sealSampleId: { in: ids(rows.map((row: any) => row.sourceSealId)) } } }) : [],
+    batchIdList.length
+      ? findManyChunked<any>(batchIdList, ORIGIN_BULK_CAP, '样品来源批次数量超出安全上限，请联系管理员核对', (chunk, take) =>
+          db.sampleBatch.findMany({ where: { id: { in: chunk } }, orderBy: { id: 'asc' }, take }))
+      : [],
+    caseIdList.length
+      ? findManyChunked<any>(caseIdList, ORIGIN_BULK_CAP, '样品来源开发案数量超出安全上限，请联系管理员核对', (chunk, take) =>
+          db.developmentCase.findMany({ where: { id: { in: chunk } }, orderBy: { id: 'asc' }, take }))
+      : [],
+    sealIdList.length
+      ? findManyChunked<any>(sealIdList, ORIGIN_BULK_CAP, '样品来源封样数量超出安全上限，请联系管理员核对', (chunk, take) =>
+          db.sealSample.findMany({ where: { id: { in: chunk } }, orderBy: { id: 'asc' }, take }))
+      : [],
+    sealIdList.length
+      ? findManyChunked<any>(sealIdList, ORIGIN_BULK_CAP, '样品封样批次关联超出安全上限，请联系管理员核对', (chunk, take) =>
+          db.sealSampleBatch.findMany({ where: { sealSampleId: { in: chunk } }, orderBy: { id: 'asc' }, take }))
+      : [],
   ]);
   const nativeAuditIds: string[] = [];
   for (const batch of batches) if (batch.sampleType !== 'garment-round') {
@@ -139,21 +181,24 @@ export async function readSampleOriginContexts(db: any, samples: any[]): Promise
   const [exactAudits, devAudits, sealAudits] = rows.length
     ? await Promise.all([
         exactAuditIds.length
-          ? db.auditLog.findMany({ where: { id: { in: exactAuditIds } }, take: Math.min(2000, exactAuditIds.length) })
+          ? findManyChunked<any>(exactAuditIds, ORIGIN_BULK_CAP, '样品来源审计记录超出安全上限，请联系管理员核对', (chunk, take) =>
+              db.auditLog.findMany({ where: { id: { in: chunk } }, orderBy: { id: 'asc' }, take }))
           : [],
         devCaseIds.length
-          ? db.auditLog.findMany({
-              where: { targetType: 'DevelopmentCase', targetId: { in: devCaseIds }, action: { in: ['submit_garment_sample_qc', 'confirm_garment_sample'] } },
-              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-              take: 200,
-            })
+          ? findManyChunked<any>(devCaseIds, ORIGIN_BULK_CAP, '样品来源开发案审计记录超出安全上限，请联系管理员核对', (chunk, take) =>
+              db.auditLog.findMany({
+                where: { targetType: 'DevelopmentCase', targetId: { in: chunk }, action: { in: ['submit_garment_sample_qc', 'confirm_garment_sample'] } },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                take,
+              }))
           : [],
         sealIds.length
-          ? db.auditLog.findMany({
-              where: { targetType: 'SealSample', targetId: { in: sealIds }, action: 'seal_sample_confirm' },
-              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-              take: 200,
-            })
+          ? findManyChunked<any>(sealIds, ORIGIN_BULK_CAP, '样品来源封样审计记录超出安全上限，请联系管理员核对', (chunk, take) =>
+              db.auditLog.findMany({
+                where: { targetType: 'SealSample', targetId: { in: chunk }, action: 'seal_sample_confirm' },
+                orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+                take,
+              }))
           : [],
       ])
     : [[], [], []];
@@ -341,14 +386,27 @@ export function assertSampleOriginIdentity(context: SampleOriginContext): void {
 /** Discover the entire parent set before any Sample lock. Caller must re-read
  * bindings after locks; Case→Seal→Batch→Order→Asset→Sample→Card, sorted per kind. */
 export async function sampleOriginLockHints(db: any, sampleIds: string[]): Promise<SampleOriginLockHints> {
-  const rows = sampleIds.length ? await db.sampleSource.findMany({ where: { sampleId: { in: ids(sampleIds) } } }) : [];
+  const sampleIdList = ids(sampleIds);
+  const rows = sampleIdList.length
+    ? await findManyChunked<any>(sampleIdList, ORIGIN_BULK_CAP, '样品锁序来源绑定数量超出安全上限，请联系管理员核对', (chunk, take) =>
+        db.sampleSource.findMany({ where: { sampleId: { in: chunk } }, orderBy: { id: 'asc' }, take }))
+    : [];
   const sealIds = ids(rows.map((row: any) => row.sourceSealId));
   const [seals, links] = await Promise.all([
-    sealIds.length ? db.sealSample.findMany({ where: { id: { in: sealIds } }, select: { id: true, developmentCaseId: true } }) : [],
-    sealIds.length ? db.sealSampleBatch.findMany({ where: { sealSampleId: { in: sealIds } } }) : [],
+    sealIds.length
+      ? findManyChunked<any>(sealIds, ORIGIN_BULK_CAP, '样品锁序封样数量超出安全上限，请联系管理员核对', (chunk, take) =>
+          db.sealSample.findMany({ where: { id: { in: chunk } }, select: { id: true, developmentCaseId: true }, orderBy: { id: 'asc' }, take }))
+      : [],
+    sealIds.length
+      ? findManyChunked<any>(sealIds, ORIGIN_BULK_CAP, '样品锁序封样批次关联超出安全上限，请联系管理员核对', (chunk, take) =>
+          db.sealSampleBatch.findMany({ where: { sealSampleId: { in: chunk } }, orderBy: { id: 'asc' }, take }))
+      : [],
   ]);
   const batchIds = ids([...rows.map((row: any) => row.sampleBatchId), ...links.map((row: any) => row.sampleBatchId)]);
-  const batches = batchIds.length ? await db.sampleBatch.findMany({ where: { id: { in: batchIds } }, select: { id: true, developmentCaseId: true } }) : [];
+  const batches = batchIds.length
+    ? await findManyChunked<any>(batchIds, ORIGIN_BULK_CAP, '样品锁序批次数量超出安全上限，请联系管理员核对', (chunk, take) =>
+        db.sampleBatch.findMany({ where: { id: { in: chunk } }, select: { id: true, developmentCaseId: true }, orderBy: { id: 'asc' }, take }))
+    : [];
   return { caseIds: ids([...rows.map((row: any) => row.sourceSnapshot?.batch?.caseId), ...seals.map((row: any) => row.developmentCaseId), ...batches.map((row: any) => row.developmentCaseId)]), sealIds, batchIds };
 }
 export async function lockSampleOriginParents(tx: any, hints: SampleOriginLockHints): Promise<void> {
@@ -379,9 +437,11 @@ export async function loadSealSampleOriginCommand(tx: any, caseId: string, comma
   if (!command || Object.keys(command).some(key => !['sealId','expectedUpdatedAt','expectedFactoryId','components'].includes(key)) || !command.sealId
     || typeof command.expectedUpdatedAt !== 'string' || !/^\d+$/.test(command.expectedUpdatedAt)
     || !Array.isArray(command.components) || !command.components.length || ids(command.components.map(component => component.batchId)).length !== command.components.length) reject('请明确封样和全部组件的来源轮次、版本');
+  if (command.components.length > ORIGIN_SINGLE_CAP) originOverflow('封样批次组件数量超出安全上限，请联系管理员核对');
   await lockSampleOriginParents(tx, { caseIds: [caseId], sealIds: [command.sealId], batchIds: command.components.map(component => component.batchId) });
   const seal = await tx.sealSample.findFirst({ where: { id: command.sealId, deletedAt: null } });
-  const links = await tx.sealSampleBatch.findMany({ where: { sealSampleId: command.sealId } });
+  const links = await tx.sealSampleBatch.findMany({ where: { sealSampleId: command.sealId }, orderBy: { id: 'asc' }, take: ORIGIN_SINGLE_CAP + 1 });
+  if (links.length > ORIGIN_SINGLE_CAP) originOverflow('封样批次组件数量超出安全上限，请联系管理员核对');
   if (!seal || seal.developmentCaseId !== caseId || !['sealed','converted'].includes(seal.status) || String(seal.updatedAt) !== command.expectedUpdatedAt
     || command.expectedFactoryId !== undefined && command.expectedFactoryId !== seal.supplierRelationId
     || !same(ids(links.map((link: any) => link.sampleBatchId)), ids(command.components.map(component => component.batchId)))) reject('封样来源、版本或全部组件已变化');
@@ -400,8 +460,10 @@ export async function loadSealSampleOriginCommand(tx: any, caseId: string, comma
 export async function bindSampleOrigins(tx: any, sample: any, snapshots: SampleOriginSnapshot[], actorId: string, options: { sourceSealId?: string; provenance?: 'native' | 'recorded_exact' | 'current_link_recorded'; transactionId?: string; registrationRequest?: Record<string, unknown> } = {}): Promise<void> {
   if (!actorId || !snapshots.length || snapshots.some(s => s.batch.caseId !== sample.sourceCaseId || s.batch.factoryId !== sample.supplierRelationId)
     || ids(snapshots.map(s => s.batch.id + ':' + s.batch.sourceRound)).length !== snapshots.length) reject('样品与批次来源不一致或重复，不能绑定');
+  const snapBatchIds = ids(snapshots.map(snapshot => snapshot.batch.id));
   const [currentBatches, development] = await Promise.all([
-    tx.sampleBatch.findMany({ where: { id: { in: snapshots.map(snapshot => snapshot.batch.id) }, deletedAt: null } }),
+    findManyChunked<any>(snapBatchIds, ORIGIN_SINGLE_CAP, '样品绑定批次数量超出安全上限，请联系管理员核对', (chunk, take) =>
+      tx.sampleBatch.findMany({ where: { id: { in: chunk }, deletedAt: null }, orderBy: { id: 'asc' }, take })),
     tx.developmentCase.findFirst({ where: { id: sample.sourceCaseId, deletedAt: null } }),
   ]);
   if (currentBatches.length !== snapshots.length || snapshots.some(snapshot => {
@@ -411,11 +473,13 @@ export async function bindSampleOrigins(tx: any, sample: any, snapshots: SampleO
   })) reject('样品绑定时实际批次、来源轮次或冻结版本已变化');
   if (options.sourceSealId) {
     const seal = await tx.sealSample.findFirst({ where: { id: options.sourceSealId, deletedAt: null } });
-    const links = await tx.sealSampleBatch.findMany({ where: { sealSampleId: options.sourceSealId } });
+    const links = await tx.sealSampleBatch.findMany({ where: { sealSampleId: options.sourceSealId }, orderBy: { id: 'asc' }, take: ORIGIN_SINGLE_CAP + 1 });
+    if (links.length > ORIGIN_SINGLE_CAP) originOverflow('封样批次组件数量超出安全上限，请联系管理员核对');
     if (!seal || seal.developmentCaseId !== sample.sourceCaseId || seal.supplierRelationId !== sample.supplierRelationId
       || !['sealed','converted'].includes(seal.status) || !same(ids(links.map((link: any) => link.sampleBatchId)), ids(snapshots.map(snapshot => snapshot.batch.id)))) reject('绑定必须保留实际同厂封样的全部组件');
   }
-  const existing = await tx.sampleSource.findMany({ where: { sampleId: sample.id }, orderBy: { id: 'asc' } });
+  const existing = await tx.sampleSource.findMany({ where: { sampleId: sample.id }, orderBy: { id: 'asc' }, take: ORIGIN_SINGLE_CAP + 1 });
+  if (existing.length > ORIGIN_SINGLE_CAP) originOverflow('样品现有来源绑定数量超出安全上限，请联系管理员核对');
   const facts = snapshots.map(s => ({ sampleBatchId: s.batch.id, sourceRound: s.batch.sourceRound, sourceSealId: options.sourceSealId ?? null,
     sourceSnapshot: s, sourceFingerprint: sampleOriginFingerprint(s), provenance: options.provenance ?? 'native' })).sort((a,b) => a.sampleBatchId.localeCompare(b.sampleBatchId));
   if (existing.length) {
@@ -441,7 +505,8 @@ export async function cloneSampleOrigins(tx: any, parentSampleId: string, childS
   assertSampleOriginIdentity(context);
   if (!context.origins.length) return; // Preserve legacy unknown; never manufacture ancestry.
   if (context.origins.some(origin => origin.sourceSnapshot.batch.caseId !== child.sourceCaseId || origin.sourceSnapshot.batch.factoryId !== child.supplierRelationId)) reject('子样不能更换原样批次或工厂来源');
-  const existing = await tx.sampleSource.findMany({ where: { sampleId: childSampleId } });
+  const existing = await tx.sampleSource.findMany({ where: { sampleId: childSampleId }, orderBy: { id: 'asc' }, take: ORIGIN_SINGLE_CAP + 1 });
+  if (existing.length > ORIGIN_SINGLE_CAP) originOverflow('子样来源绑定数量超出安全上限，请联系管理员核对');
   if (existing.length) reject('子样已有精确来源，不能重复或替换继承');
   const facts = context.origins.map(origin => ({ sampleBatchId: origin.sampleBatchId, sourceRound: origin.sourceRound, sourceSealId: origin.sourceSealId,
     sourceSnapshot: origin.sourceSnapshot, sourceFingerprint: origin.sourceFingerprint, provenance: 'inherited' }));

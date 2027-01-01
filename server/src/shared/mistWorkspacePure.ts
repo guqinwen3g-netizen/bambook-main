@@ -642,3 +642,16 @@ export function assertStockMovementCapacity(root: { fulfillment?: { stockMovemen
     throw new MistCommandError('PRECONDITION', `库存流水数量已达上限（${MAX_STOCK_MOVEMENTS} 条），请联系管理员归档后再建`);
   }
 }
+
+export const FX_RATE_SCALE = BigInt(1000000);
+export function parseFxRateScaled(rate: string): bigint {
+  const [w, f = ''] = rate.split('.');
+  return BigInt(w) * FX_RATE_SCALE + BigInt(f.padEnd(6, '0'));
+}
+/** 按 6 位小数的汇率字符串换算本币（分），四舍五入；只用于锁汇合同金额，不用于估算余额。 */
+export function mistFxLocalMinor(amountMinor: number, rate: string): number {
+  if (!/^\d{1,6}(\.\d{1,6})?$/.test(rate) || !(Number(rate) > 0)) throw new MistCommandError('VALIDATION', '汇率须为正数，最多 6 位小数');
+  const out = (BigInt(amountMinor) * parseFxRateScaled(rate) + BigInt(500000)) / FX_RATE_SCALE;
+  if (out > BigInt(Number.MAX_SAFE_INTEGER)) throw new MistCommandError('VALIDATION', '金额超出支持范围');
+  return Number(out);
+}

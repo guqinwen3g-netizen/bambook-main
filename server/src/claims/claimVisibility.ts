@@ -396,18 +396,54 @@ export function createClaimVisibility(prisma: any, inputActor: TokenPayload) {
         const order = await prisma.order.findFirst({ where: { id: String(safeFilter.sourceOrderId), deletedAt: null, AND: [ctx.orderWhere] } });
         if (!order) throw missing();
         if (safeFilter.customerRelationId && safeFilter.customerRelationId !== order.customerRelationId) throw invalid('筛选客户与来源订单不一致');
-        const allocations = await prisma.invoiceOrderAllocation.findMany({ where: { orderId: order.id, deletedAt: null }, select: { invoiceId: true } });
-        sourceWhere = { OR: [{ orderId: order.id }, { id: { in: allocations.map((row: any) => row.invoiceId) } }] };
+        const allocations = await prisma.invoiceOrderAllocation.findMany({
+          where: { orderId: order.id, deletedAt: null },
+          select: { invoiceId: true },
+          orderBy: { id: 'asc' },
+          take: 2001,
+        });
+        if (allocations.length > 2000) throw unavailable();
+        const allocInvIds: string[] = Array.from(new Set(allocations.map((row: any) => String(row.invoiceId)).filter(Boolean)));
+        const invChunks: any[] = [];
+        for (let i = 0; i < allocInvIds.length; i += 200) {
+          invChunks.push({ id: { in: allocInvIds.slice(i, i + 200) } });
+        }
+        sourceWhere = { OR: [{ orderId: order.id }, ...invChunks] };
       }
       const where = { deletedAt: null, type: 'Receivable', AND: [ctx.invoiceWhere, sourceWhere] };
       const [rows, total] = await Promise.all([
         prisma.invoice.findMany({ where, select: { id: true, invoiceNumber: true, currency: true, customerRelationId: true, customerName: true, orderId: true }, orderBy: [{ createdAt: 'desc' }, { id: 'asc' }], skip: page.offset, take: page.limit }),
         prisma.invoice.count({ where }),
       ]);
-      const allocations = rows.length ? await prisma.invoiceOrderAllocation.findMany({ where: { invoiceId: { in: ids(rows) }, deletedAt: null }, select: { invoiceId: true, orderId: true } }) : [];
+      const allocations: Array<{ invoiceId: string; orderId: string }> = [];
+      const rowIds = ids(rows);
+      for (let i = 0; i < rowIds.length; i += 200) {
+        const chunk = rowIds.slice(i, i + 200);
+        const remaining = 2000 - allocations.length;
+        const batch = await prisma.invoiceOrderAllocation.findMany({
+          where: { invoiceId: { in: chunk }, deletedAt: null },
+          select: { invoiceId: true, orderId: true },
+          orderBy: { id: 'asc' },
+          take: remaining + 1,
+        });
+        for (const row of batch) allocations.push(row);
+        if (allocations.length > 2000) throw unavailable();
+      }
       // Only IDs from visible source orders, not every neighbour on a consolidated invoice.
       const orderIds = Array.from(new Set([...rows.map((row: any) => row.orderId), ...allocations.map((row: any) => row.orderId)].filter(Boolean)));
-      const visibleOrders = orderIds.length ? await prisma.order.findMany({ where: { id: { in: orderIds }, deletedAt: null, AND: [ctx.orderWhere] }, select: { id: true } }) : [];
+      const visibleOrders: Array<{ id: string }> = [];
+      for (let i = 0; i < orderIds.length; i += 200) {
+        const chunk = orderIds.slice(i, i + 200);
+        const remaining = 2000 - visibleOrders.length;
+        const batch = await prisma.order.findMany({
+          where: { id: { in: chunk }, deletedAt: null, AND: [ctx.orderWhere] },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+          take: remaining + 1,
+        });
+        for (const row of batch) visibleOrders.push(row);
+        if (visibleOrders.length > 2000) throw unavailable();
+      }
       const visibleSet = new Set(ids(visibleOrders));
       const items = rows.map((row: any) => ({ id: row.id, invoiceNumber: row.invoiceNumber, currency: row.currency,
         customerRelationId: row.customerRelationId, billTo: { id: row.customerRelationId, name: row.customerName },

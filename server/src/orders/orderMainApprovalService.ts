@@ -102,8 +102,9 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
     }
     if (trustedActor && trustedActor.userId !== requesterId) throw new OrderMainApprovalError('FORBIDDEN', 403, '提交主体与当前账号不一致。');
     try { return await prisma.$transaction(async (tx: any) => {
-      const { actor: submitActor } = await authorizeOrderLineWrite(tx, orderId, trustedActor ?? { userId: requesterId } as TokenPayload, 'update');
+      await authorizeOrderLineWrite(tx, orderId, trustedActor ?? { userId: requesterId } as TokenPayload, 'update');
       await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
+      const { actor: submitActor } = await authorizeOrderLineWrite(tx, orderId, trustedActor ?? { userId: requesterId } as TokenPayload, 'update');
       const order = await tx.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
       if (!order || order.deletedAt) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '订单不存在。');
       if (order.status !== 'Pending') throw new OrderMainApprovalError('ORDER_NOT_DRAFT', 409, '只有草稿订单可以提交主单审批。');
@@ -118,7 +119,10 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       const rawSnapshot = { order: { ...order, lines: order.lines }, businessLine };
       const snapshot = JSON.parse(JSON.stringify(rawSnapshot, (_key, value) => typeof value === 'bigint' ? value.toString() : value));
       const contentFingerprint = orderMainSnapshotFingerprint(rawSnapshot);
-      const previous = await tx.approvalRequest.findMany({ where: { actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId }, select: { payload: true }, orderBy: { createdAt: 'desc' }, take: 200 });
+      const previous = await tx.approvalRequest.findMany({ where: { actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId }, select: { payload: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 201 });
+      if (previous.length > 200) {
+        throw new OrderMainApprovalError('ORDER_APPROVAL_HISTORY_OVERFLOW', 503, '订单主单审批历史超出安全上限，请联系管理员核对。');
+      }
       const round = previous.reduce((max: number, row: any) => {
         const value = Number(row.payload?.round);
         return Number.isSafeInteger(value) && value > max ? value : max;
@@ -151,10 +155,13 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
   async function listAuthorityConfig(companyIdInput?: string | null) {
     const companyId = orderApprovalCompanyScope(companyIdInput);
     const [assignments, users] = await Promise.all([
-      prisma.orderApprovalAuthority.findMany({ where: { active: true, companyId }, include: { user: { select: { id: true, displayName: true, email: true, status: true } } }, orderBy: [{ businessLine: 'asc' }, { userId: 'asc' }], take: 500 }),
+      prisma.orderApprovalAuthority.findMany({ where: { active: true, companyId }, include: { user: { select: { id: true, displayName: true, email: true, status: true } } }, orderBy: [{ businessLine: 'asc' }, { userId: 'asc' }, { id: 'asc' }], take: 501 }),
       prisma.userAccount.findMany({ where: companyId ? activeCompanyUser(companyId) : { status: 'active', deletedAt: null }, select: { id: true, displayName: true, email: true,
-        roles: { select: { roleId: true, role: { select: { companyId: true, code: true } } } } }, orderBy: { displayName: 'asc' }, take: 1000 }),
+        roles: { select: { roleId: true, role: { select: { companyId: true, code: true } } } } }, orderBy: [{ displayName: 'asc' }, { id: 'asc' }], take: 1001 }),
     ]);
+    if (assignments.length > 500 || users.length > 1000) {
+      throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_OVERFLOW', 503, '订单审批授权配置或成员数量超出安全上限，请联系管理员核对。');
+    }
     const owner = (role: any) => companyId ? role.role?.companyId === companyId && role.role?.code === SYSTEM_ROLE_IDS.SUPER_ADMIN : OWNER_ROLE_IDS.has(role.roleId);
     const eligible = new Set<string>();
     for (const user of users) if (await canApprove(prisma, user.id, companyId)) eligible.add(user.id);

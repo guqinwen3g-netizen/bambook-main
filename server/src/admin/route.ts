@@ -685,9 +685,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (!email) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'email', message: '请填写登录邮箱。' });
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', field: 'email', message: '登录邮箱格式不正确。' });
     // 邀请方式由员工经邮件链接自设密码；账号先持有不外泄的随机密码，不能用于登录。
-    const password = deliveryMode === 'invite' ? crypto.randomBytes(32).toString('base64url') : req.body?.password;
+    const password = deliveryMode === 'invite' ? `Aa0${crypto.randomBytes(32).toString('base64url')}` : req.body?.password;
     if (!password) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', field: 'password', message: '请设置初始密码，或改用邀请邮件。' });
-    const weak = passwordProblem(password);
+    const weak = deliveryMode === 'invite' ? null : passwordProblem(password);
     if (weak) return res.status(400).json({ ok: false, error: 'WEAK_PASSWORD', field: 'password', message: weak });
     const companyId = actorCompanyId(req);
     if (!isValidDepartmentIdParam(departmentId)) {

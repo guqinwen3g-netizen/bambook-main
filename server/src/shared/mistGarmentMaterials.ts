@@ -4,7 +4,7 @@ import {developmentFactoryWorkBlocker} from './mistDevelopmentTaskLifecycle';
 import { MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistState, MistVersion, MistDev } from './mistWorkspace';
 import type {TrimCatalogProfile,TrimQuoteTerms} from './mistTrimCatalog';
-import {supplierUnavailableReason} from './mistSupplierStatus';
+import {productionSupplierUnavailableReason} from './mistSupplierStatus';
 import {relationHoldReason,supplierRelationArchivedReason} from './mistRelationHold';
 import {mistBusinessDate as platformBusinessDate} from './mistBusinessClock';
 
@@ -61,7 +61,7 @@ function freezeOffer(state:MistState,p:MarketProduct,sourceId:string,ctx:MistCon
   if(!ctx.can?.('suppliers:read')||!(ctx.can?.('procurement:write')||ctx.can?.('reports:admin')||ctx.can?.('pricing:read')||ctx.can?.('sensitive:cost')))throw new MistCommandError('FORBIDDEN','没有供应商报价读取权限',403);
   const offer:ProductSource|undefined=p.sources?.find(s=>s.supplierId===sourceId),supplier=state.market.suppliers.find(s=>s.id===sourceId);
   if(!supplier||!offer?.quoteTerms)return fail('所选供应报价缺少有效来源、报价日期或计价单位','PRECONDITION');
-  const blocked=supplierUnavailableReason(supplier,platformBusinessDate(ctx.now));
+  const blocked=productionSupplierUnavailableReason({...supplier,status:supplier.status||'active'},platformBusinessDate(ctx.now));
   if(blocked)return fail(blocked,'PRECONDITION');
   const archived=supplierRelationArchivedReason(state,supplier.id);
   if(archived)return fail(archived,'PRECONDITION');

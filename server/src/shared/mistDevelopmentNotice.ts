@@ -7,9 +7,11 @@ import {developmentFactoryWorkBlocker} from './mistDevelopmentTaskLifecycle';
  * 服务端按冻结快照渲染 PDF 并归档；工厂任务更新后可重新生成，旧版保留。不记录发送状态。
  */
 import type { MistCompanyProfile, MistDev, MistState, MistVersion } from './mistWorkspace';
-import { developmentDomain, type DevelopmentDomain } from './mistDevelopmentDomain';
+import { developmentDomain, developmentInitiator, type DevelopmentDomain } from './mistDevelopmentDomain';
 import { developmentClosure, factoryTaskSync } from './mistDevelopmentRounds';
 import { creditDocumentFingerprint } from './mistCreditDocuments';
+import { productionSupplierUnavailableReason, supplierBusinessDay } from './mistSupplierStatus';
+import { relationHoldReason, supplierRelationArchivedReason } from './mistRelationHold';
 
 import { devStageChainText } from './mistDevelopmentStages';
 export const DEV_NOTICE_TEMPLATE_VERSION = 4 as const;
@@ -45,13 +47,40 @@ export function developmentNoticeTime(instant: string): string {
 const FABRIC_LABELS: Array<[keyof NonNullable<MistVersion['fabricRequirements']>, string]> = [['composition', '成分'], ['yarn', '纱支'], ['weave', '组织'], ['usage', '用途'], ['handle', '手感'], ['finish', '后整理'], ['performance', '性能']];
 
 /** 生成通知单的阻断原因；可以生成时返回 null。 */
-export function developmentNoticeBlocker(state: MistState, dev: MistDev, version: MistVersion): string | null {
+export function developmentNoticeBlocker(
+  state: MistState,
+  dev: MistDev,
+  version: MistVersion,
+  opts?: { now?: string; hideSupplierName?: boolean; hideCustomerName?: boolean },
+): string | null {
   const closure = developmentClosure(state, dev);
   if (closure && closure.kind !== 'closed') return `开发案${closure.label}，不能再生成通知单`;
   const work=developmentFactoryWorkBlocker(state,dev,version);if(work)return work;
   if (version.minor) return `小版本 ${version.label} 不单独发试样通知单，沿用大版本的通知单`;
   if (!factoryTaskSync(state, version)) return '本版没有轮次记录（历史版本），不能生成通知单';
   if (!state.settings.companyProfile?.legalName) return '先在 设置 › 公司档案 填写公司抬头，才能生成通知单';
+  const hideSup = Boolean(opts?.hideSupplierName);
+  const hideCust = Boolean(opts?.hideCustomerName);
+  const day = supplierBusinessDay(opts?.now ?? new Date());
+  const factoryIds = [...new Set([version.factoryId, ...(version.stages || []).map(st => st.factoryId)].filter((id): id is string => typeof id === 'string' && Boolean(id.trim())))];
+  for (const fid of factoryIds) {
+    const sup = (state.market?.suppliers || []).find(s => s.id === fid);
+    if (sup) {
+      const unavail = productionSupplierUnavailableReason({ ...sup, status: sup.status || 'active' }, day);
+      if (unavail) return hideSup ? unavail.replace(sup.name, '已隐藏') : unavail;
+    }
+    const archivedSup = supplierRelationArchivedReason(state, fid, hideSup);
+    if (archivedSup) return archivedSup;
+    const heldSup = relationHoldReason(state, { supplierId: fid }, hideSup);
+    if (heldSup) return heldSup;
+  }
+  if (developmentInitiator(dev.values) !== 'internal' && dev.customerId) {
+    if ((state.market?.relations || []).some(r => r.customerId === dev.customerId && r.status === 'archived')) {
+      return '客户已停用，不能生成通知单';
+    }
+    const heldCust = relationHoldReason(state, { customerId: dev.customerId }, hideCust);
+    if (heldCust) return heldCust;
+  }
   return null;
 }
 

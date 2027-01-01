@@ -33,6 +33,7 @@ import { COUNTRIES, CUSTOMS_TRADE_MODES } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
 import { safeBusinessDate } from '../../runtime/businessClock';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
 import { isRevisionConflictError } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
@@ -540,7 +541,13 @@ export function CustomsPage() {
     return { requiredPerm: 'clear', title: correcting ? '更正申报信息' : '登记已向海关申报', submitLabel: correcting ? '保存更正' : '登记已申报',
       fields: c.channel === 'express' ? [field('declarationNo', '快件运单号'), field('broker', '快递 / 承运商', 'text', brokerRequired), field('declaredAt', '交寄日', 'date'), field('note', '备注', 'textarea', false)] : [field('declarationNo', '报关单号'), field('broker', '报关行', 'text', brokerRequired), c.items?.length ? hsField(c) : field('hsCode', 'HS 编码'), field('origin', '原产地'), field('tradeMode', '贸易方式 / 成交方式'), field('declaredAt', '实际申报日', 'date'), field('note', '备注', 'textarea', false)],
       initialValues: { declarationNo: c.declarationNo, broker: canReadSuppliers ? c.broker : '', hsCode: c.hsCode, origin: c.origin, tradeMode: c.tradeMode, declaredAt: c.declaredAt || day, note: c.note },
-      submit: v => scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'submitted', declarationNo: text(v, 'declarationNo'), broker: text(v, 'broker') || (!canReadSuppliers ? c.broker : ''), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), declaredAt: text(v, 'declaredAt'), note: text(v, 'note') }) }) };
+      submit: v => {
+        const declaredAt = text(v, 'declaredAt');
+        if (!isCalendarDay(declaredAt) || declaredAt > today()) {
+          throw new Error(c.channel === 'express' ? '交寄日不能晚于今天' : '实际申报日不能晚于今天');
+        }
+        return scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'submitted', declarationNo: text(v, 'declarationNo'), broker: text(v, 'broker') || (!canReadSuppliers ? c.broker : ''), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), declaredAt, note: text(v, 'note') }) });
+      } };
   };
   // sup50：已放行记录不覆盖，改单、退关、补附件各留一条记录。
   const amendSpec = (c: FulfillmentCustoms, kind: 'amend' | 'withdraw' | 'attach'): CustomsEditorSpec => ({ requiredPerm: 'clear', title: ({ amend: '登记改单', withdraw: '登记退关', attach: '补充附件' })[kind], submitLabel: '保存', submitVariant: kind === 'withdraw' ? 'danger' : 'primary',
@@ -549,7 +556,12 @@ export function CustomsPage() {
   const releaseSpec = (c: FulfillmentCustoms): CustomsEditorSpec => ({ requiredPerm: 'clear', title: '登记海关放行', submitLabel: '登记放行',
     fields: [field('clearedAt', '实际放行日', 'date'), field('evidence', '放行依据', 'textarea')],
     initialValues: { clearedAt: day, evidence: c.evidence },
-    submit: v => scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'cleared', clearedAt: text(v, 'clearedAt'), evidence: text(v, 'evidence') }) }) });
+    submit: v => {
+      const clearedAt = text(v, 'clearedAt');
+      if (!isCalendarDay(clearedAt) || clearedAt > today()) throw new Error('实际放行日不能晚于今天');
+      if (c.declaredAt && isCalendarDay(c.declaredAt) && clearedAt < c.declaredAt) throw new Error('实际放行日不能早于实际申报日');
+      return scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'cleared', clearedAt, evidence: text(v, 'evidence') }) });
+    } });
 
   const statusCount = (value: StatusFilter) => statusCounts[value];
   const declarationColumns: Column<FulfillmentCustoms>[] = [

@@ -33,7 +33,7 @@ import {
 import type { TokenPayload } from '../auth/service';
 import { claimPage, ClaimVisibilityError, createClaimVisibility, validateClaimSourceFacts } from './claimVisibility';
 
-export type ClaimCode = 'VALIDATION_FAILED' | 'NOT_FOUND' | 'INVALID_STATE' | 'UNSUPPORTED_KIND' | 'INTERNAL_ERROR';
+export type ClaimCode = 'VALIDATION_FAILED' | 'NOT_FOUND' | 'INVALID_STATE' | 'UNSUPPORTED_KIND' | 'INTERNAL_ERROR' | 'AUTHORIZATION_UNAVAILABLE';
 export interface ClaimError { code: ClaimCode; message: string }
 export interface ClaimResult<T = unknown> { ok: boolean; data?: T; error?: ClaimError }
 
@@ -381,7 +381,14 @@ export async function cancelClaimCase(
       if (claimCase.status === 'Cancelled') return fail('INVALID_STATE', '案件已撤销');
       if (claimCase.status === 'Closed') return fail('INVALID_STATE', '已结案案件不能撤销');
 
-      const dispositions = await tx.claimDisposition.findMany({ where: { claimCaseId: caseId, deletedAt: null } });
+      const dispositions = await tx.claimDisposition.findMany({
+        where: { claimCaseId: caseId, deletedAt: null },
+        orderBy: { id: 'asc' },
+        take: 501,
+      });
+      if (dispositions.length > 500) {
+        throw new ClaimTransactionError({ code: 'AUTHORIZATION_UNAVAILABLE', message: '案件处置记录超出安全上限，请联系管理员核对' });
+      }
       const executed = dispositions.filter((d: any) => d.status === 'Executed');
       if (executed.length > 0) {
         return fail(
@@ -396,11 +403,16 @@ export async function cancelClaimCase(
       const pendingIds = pending.map((d: any) => d.id);
       if (pendingIds.length > 0) {
         if (typeof tx.claimDisposition?.updateMany === 'function') {
-          const dispCas = await tx.claimDisposition.updateMany({
-            where: { id: { in: pendingIds }, deletedAt: null, status: { notIn: ['Executed', 'Cancelled'] } },
-            data: { status: 'Cancelled', cancelledAt: today, cancelledBy: actorId, cancelReason: reason.trim(), updatedAt: now },
-          });
-          if (dispCas.count !== pendingIds.length) {
+          let updatedDispCount = 0;
+          for (let i = 0; i < pendingIds.length; i += 200) {
+            const chunk = pendingIds.slice(i, i + 200);
+            const dispCas = await tx.claimDisposition.updateMany({
+              where: { id: { in: chunk }, deletedAt: null, status: { notIn: ['Executed', 'Cancelled'] } },
+              data: { status: 'Cancelled', cancelledAt: today, cancelledBy: actorId, cancelReason: reason.trim(), updatedAt: now },
+            });
+            updatedDispCount += dispCas.count;
+          }
+          if (updatedDispCount !== pendingIds.length) {
             claimRefusal('案件下有处置已被并发执行或变更，请刷新后核对');
           }
         } else {
@@ -415,22 +427,36 @@ export async function cancelClaimCase(
       let cancelledApprovalIds: string[] = [];
       let cancelledApprovals = 0;
       if (pendingIds.length > 0) {
-        const pendingApprovals = await tx.approvalRequest.findMany({
-          where: {
-            targetType: CLAIM_APPROVAL_TARGET,
-            targetId: { in: pendingIds },
-            actionType: CLAIM_APPROVAL_ACTION,
-            status: 'pending',
-          },
-          select: { id: true },
-        });
-        const approvalIds = (pendingApprovals ?? []).map((a: any) => a.id);
-        if (approvalIds.length > 0) {
-          const cancelledRes = await tx.approvalRequest.updateMany({
-            where: { id: { in: approvalIds }, status: 'pending' },
-            data: { status: 'cancelled', decidedAt: new Date(), decisionNote: `案件撤销：${reason.trim()}` },
+        const approvalIdSet = new Set<string>();
+        for (let i = 0; i < pendingIds.length; i += 200) {
+          const chunk = pendingIds.slice(i, i + 200);
+          const remaining = 500 - approvalIdSet.size;
+          const pendingApprovals = await tx.approvalRequest.findMany({
+            where: {
+              targetType: CLAIM_APPROVAL_TARGET,
+              targetId: { in: chunk },
+              actionType: CLAIM_APPROVAL_ACTION,
+              status: 'pending',
+            },
+            select: { id: true },
+            orderBy: { id: 'asc' },
+            take: remaining + 1,
           });
-          cancelledApprovals = cancelledRes?.count ?? approvalIds.length;
+          for (const a of pendingApprovals ?? []) approvalIdSet.add(a.id);
+          if (approvalIdSet.size > 500) {
+            throw new ClaimTransactionError({ code: 'AUTHORIZATION_UNAVAILABLE', message: '案件待处理审批记录超出安全上限，请联系管理员核对' });
+          }
+        }
+        const approvalIds = [...approvalIdSet];
+        if (approvalIds.length > 0) {
+          for (let i = 0; i < approvalIds.length; i += 200) {
+            const chunk = approvalIds.slice(i, i + 200);
+            const cancelledRes = await tx.approvalRequest.updateMany({
+              where: { id: { in: chunk }, status: 'pending' },
+              data: { status: 'cancelled', decidedAt: new Date(), decisionNote: `案件撤销：${reason.trim()}` },
+            });
+            cancelledApprovals += cancelledRes?.count ?? chunk.length;
+          }
           cancelledApprovalIds = approvalIds;
         }
       }
@@ -485,8 +511,12 @@ export async function getClaimCase(prisma: PrismaClient, id: string): Promise<Cl
   if (!claimCase || claimCase.deletedAt) return fail('NOT_FOUND', `售后案件 ${id} 不存在`);
   const dispositions = await prisma.claimDisposition.findMany({
     where: { claimCaseId: id, deletedAt: null },
-    orderBy: { createdAt: 'asc' },
+    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+    take: 501,
   });
+  if (dispositions.length > 500) {
+    return fail('AUTHORIZATION_UNAVAILABLE', '案件处置记录超出安全上限，请联系管理员核对');
+  }
   return ok({ claimCase: { ...claimCase, dispositions } });
 }
 

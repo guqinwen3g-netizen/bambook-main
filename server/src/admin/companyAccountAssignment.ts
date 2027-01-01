@@ -68,10 +68,20 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     const target = await tx.userAccount.findUnique({ where: { id: input.userId } });
     const member = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: input.companyId, userId: input.userId } } });
     if (!target || !member || !['active', 'pending', 'suspended'].includes(member.status)) throw new CompanyAccountError('账号不存在。', 404, 'NOT_FOUND');
-    const previous = await tx.userRole.findMany({ where: { userId: input.userId, role: { companyId: input.companyId } } });
+    const previous = await tx.userRole.findMany({
+      where: { userId: input.userId, role: { companyId: input.companyId } },
+      orderBy: { id: 'asc' },
+      take: 201,
+    });
+    if (previous.length > 200) {
+      throw new CompanyAccountError('账号现有岗位记录超出安全上限，请联系管理员核对。', 503, 'AUTHORIZATION_UNAVAILABLE');
+    }
     const roleIds = input.roles === undefined ? previous.map(role => role.roleId) : [...new Set(input.roles as string[])];
     if (input.roles !== undefined && roleIds.length === 0) {
       throw new CompanyAccountError('请为账号选择一个有效岗位。', 400, 'INVALID_ROLE');
+    }
+    if (input.roles !== undefined && roleIds.length > 200) {
+      throw new CompanyAccountError('单次指定的岗位数量超出上限。', 400, 'INVALID_ROLE');
     }
     const owns = (roles: string[]) => roles.some(role => systemRoleCode(role) === SYSTEM_ROLE_IDS.SUPER_ADMIN);
     const isAdminRole = (roles: string[]) => roles.some(role => {
@@ -93,7 +103,14 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
         });
         verifiedActorIsOwner = Boolean(actorOwnerRole);
       } else {
-        const actorRoles = await tx.userRole.findMany({ where: { userId: input.actorId, role: { companyId: input.companyId } } });
+        const actorRoles = await tx.userRole.findMany({
+          where: { userId: input.actorId, role: { companyId: input.companyId } },
+          orderBy: { id: 'asc' },
+          take: 201,
+        });
+        if (actorRoles.length > 200) {
+          throw new CompanyAccountError('操作人岗位记录超出安全上限，请联系管理员核对。', 503, 'AUTHORIZATION_UNAVAILABLE');
+        }
         verifiedActorIsOwner = owns(actorRoles.map(role => role.roleId));
       }
     }
@@ -160,7 +177,14 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
         }
       }
     }
-    const roles = await tx.role.findMany({ where: { id: { in: roleIds }, companyId: input.companyId } });
+    const roles = await tx.role.findMany({
+      where: { id: { in: roleIds }, companyId: input.companyId },
+      orderBy: { id: 'asc' },
+      take: roleIds.length + 1,
+    });
+    if (roles.length > roleIds.length) {
+      throw new CompanyAccountError('岗位数据异常，请联系管理员核对。', 503, 'AUTHORIZATION_UNAVAILABLE');
+    }
     if (roles.length !== roleIds.length) throw new CompanyAccountError('岗位不存在。', 400, 'INVALID_ROLE');
     if (roleIds.length > 1) throw new CompanyAccountError('每个账号只设一个岗位。', 400, 'INVALID_ROLE');
     const rawBeforeDepartment = previous.find(role => role.departmentId)?.departmentId ?? null;

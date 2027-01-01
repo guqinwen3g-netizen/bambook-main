@@ -1,4 +1,4 @@
-import { businessInputInstant } from '../../runtime/businessClock';
+import { businessInputInstant, businessNow } from '../../runtime/businessClock';
 import React from 'react';
 import { Banner, Button, Dialog, Field, FormGrid, TextArea, TextInput } from '../../../../../components/mist';
 import type { FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
@@ -81,6 +81,19 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
     } catch (error) {
       setFailure(error instanceof Error ? error.message : '请输入有效时间');
       return;
+    }
+    const depMs = Date.parse(departureInstant);
+    if (!Number.isFinite(depMs) || depMs > businessNow().getTime() + 5 * 60 * 1000) {
+      setFailure(isDomestic ? '实际发货时间不能晚于当前时间' : '实际离港时间不能晚于当前时间');
+      return;
+    }
+    const liveSentAt = (liveCurrentRef.current ?? shipment).documentsSentAt;
+    if (!isDomestic && liveSentAt) {
+      const sentMs = Date.parse(liveSentAt);
+      if (Number.isFinite(sentMs) && depMs < sentMs) {
+        setFailure('实际离港时间不能早于单证对客发送时间');
+        return;
+      }
     }
     const boundWorkspaceId = sourceWorkspace.current;
     const baseRevision = validRevision(openedRevisionRef.current);

@@ -81,6 +81,9 @@ import {
   lineAmountMinor,
   lineAmount,
   mistFxRate,
+  FX_RATE_SCALE,
+  parseFxRateScaled,
+  mistFxLocalMinor,
   mistFxLockUsage,
   mistReceiptSettledMinor,
   mistBankAccountBalances,
@@ -111,6 +114,7 @@ export {
   lineAmountMinor,
   lineAmount,
   mistFxRate,
+  mistFxLocalMinor,
   mistFxLockUsage,
   mistReceiptSettledMinor,
   mistBankAccountBalances,
@@ -308,18 +312,6 @@ export type MistFxRecord = { id: string; code: string; kind: 'lock' | 'settlemen
   /** 结汇对应的到账流水与分配原币金额（登记时选择，合计不超过卖出金额；未分配部分在报表单列）。冲回结汇即释放。 */
   receipts?: Array<{ receiptId: string; amount: number }>;
   createdAt: string; actor: string; actorId?: string; reversed?: { at: string; actor: string; reason: string } };
-const FX_RATE_SCALE = BigInt(1000000);
-function parseFxRateScaled(rate: string): bigint {
-  const [w, f = ''] = rate.split('.');
-  return BigInt(w) * FX_RATE_SCALE + BigInt(f.padEnd(6, '0'));
-}
-/** 按 6 位小数的汇率字符串换算本币（分），四舍五入；只用于锁汇合同金额，不用于估算余额。 */
-export function mistFxLocalMinor(amountMinor: number, rate: string): number {
-  if (!/^\d{1,6}(\.\d{1,6})?$/.test(rate) || !(Number(rate) > 0)) throw new MistCommandError('VALIDATION', '汇率须为正数，最多 6 位小数');
-  const out = (BigInt(amountMinor) * parseFxRateScaled(rate) + BigInt(500000)) / FX_RATE_SCALE;
-  if (out > BigInt(Number.MAX_SAFE_INTEGER)) throw new MistCommandError('VALIDATION', '金额超出支持范围');
-  return Number(out);
-}
 export type MistInvoice = { id: string; code: string; orderId: string; order: string; customer: string; due: string; amount: number; open: number; currency: string;
   /** 外部/自编商业发票号（选填，供多套单据/外销商业发票对照）。 */
   externalRef?: string;
@@ -692,7 +684,7 @@ function event(state: MistState, context: MistContext, entityType: string, entit
 export function prepareDevelopmentNoticeSnapshot(state: MistState, payload: unknown, context: MistContext): DevNoticeSnapshot {
   if(!payload||typeof payload!=='object'||Object.keys(payload).some(key=>key!=='devId'&&key!=='versionId'))throw new MistCommandError('VALIDATION','通知单内容只能由服务端按当前工厂任务生成');
   const p=payload as {devId:string;versionId:string}, [dev,version]=versionOf(state,p.devId,p.versionId);
-  const blocked=developmentNoticeBlocker(state,dev,version);if(blocked)throw new MistCommandError('PRECONDITION',blocked);
+  const blocked=developmentNoticeBlocker(state,dev,version,{now:context.now,hideSupplierName:Boolean(context.can&&!context.can('suppliers:read')),hideCustomerName:Boolean(context.can&&!context.can('relations:read'))});if(blocked)throw new MistCommandError('PRECONDITION',blocked);
   if(!context.actorId)throw new MistCommandError('VALIDATION','缺少真实生成人');
   const content=developmentNoticeContent(state,dev,version), seq=(version.notices?.length||0)+1;
   return {...content,noticeNo:developmentNoticeNo(content,seq),seq,templateVersion:DEV_NOTICE_TEMPLATE_VERSION,generatedAt:context.now,generatedBy:context.actorName,generatedById:context.actorId};
@@ -1414,6 +1406,10 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     }
     case 'development.round.create': {
       const dev=find(state.devs,p.devId,'开发案');
+      if(developmentInitiator(dev.values)!=='internal'&&dev.customerId){
+        if((state.market?.relations||[]).some(r=>r.customerId===dev.customerId&&r.status==='archived'))throw new MistCommandError('PRECONDITION','客户已停用，不能开启新一轮开发');
+        const held=relationHoldReason(state,{customerId:dev.customerId},Boolean(context.can&&!context.can('relations:read')));if(held)throw new MistCommandError('PRECONDITION',held);
+      }
       const source=p.resampleFromVersionId?state.versions.find(row=>row.id===p.resampleFromVersionId&&row.devId===dev.id):undefined;
       if(p.resampleFromVersionId){
         if(!source)throw new MistCommandError('VALIDATION','重新打样的来源版本不存在');

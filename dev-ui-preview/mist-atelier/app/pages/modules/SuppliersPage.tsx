@@ -15,6 +15,7 @@ import type { MistState, MistFile } from '../../../../../server/src/shared/mistW
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import type { FulfillmentPurchase } from '../../../../../server/src/shared/mistFulfillment';
 import { SUPPLIER_GRADES, SUPPLIER_TYPES, marketBusinessDate, supplierGrade, type MarketSupplier, type SupplierCertificate } from '../../../../../server/src/shared/mistMarket';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { relationHoldReason, supplierRelationArchivedReason } from '../../../../../server/src/shared/mistRelationHold';
 import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { PAYEE_RECENT_DAYS } from '../../../../../server/src/shared/mistPayables';
@@ -229,7 +230,24 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
         if (archivedReason) throw new Error(archivedReason);
       }
       // The revision and attachment list belong to the same snapshot whose editable fields were checked.
-      const service=isServiceSupplier({type:String(v.type??'')});const r=await runCheckedWithRevision(checked,{type:'market.supplier.save',payload:{id:s?.id,input:{...(s?{code:s.code}:{}),name:String(v.name??''),type:String(v.type??''),country:String(v.country??''),defaultCurrency:String(v.defaultCurrency??''),address:String((service?v.serviceAddress:v.address)??''),capabilities:String((service?v.serviceCapabilities:v.capabilities)??''),capacity:service?0:Number(v.capacity||0),capacityUnit:service?'':String(v.capacityUnit??''),leadDays:service?0:Number(v.leadDays||0),note:String(v.note??''),fileIds:current?.fileIds||[],handlerIds:Object.fromEntries(MIST_BUSINESS_GROUPS.map(g=>[g,String(v['handler:'+g]??'')]))}}},revision,snap);
+      const service=isServiceSupplier({type:String(v.type??'')});
+      let capacity = 0;
+      let leadDays = 0;
+      if (!service) {
+        const rawCap = String(v.capacity ?? '').trim();
+        if (rawCap !== '') {
+          if (!/^\d+$/.test(rawCap)) throw new Error('月产能须为非负整数');
+          capacity = Number(rawCap);
+          if (!Number.isSafeInteger(capacity) || capacity < 0 || capacity > 1e9) throw new Error('月产能须为 0–1,000,000,000 的整数');
+        }
+        const rawLead = String(v.leadDays ?? '').trim();
+        if (rawLead !== '') {
+          if (!/^\d+$/.test(rawLead)) throw new Error('通常交付周期须为 0–365 天的整数');
+          leadDays = Number(rawLead);
+          if (!Number.isSafeInteger(leadDays) || leadDays < 0 || leadDays > 365) throw new Error('通常交付周期须为 0–365 天的整数');
+        }
+      }
+      const r=await runCheckedWithRevision(checked,{type:'market.supplier.save',payload:{id:s?.id,input:{...(s?{code:s.code}:{}),name:String(v.name??''),type:String(v.type??''),country:String(v.country??''),defaultCurrency:String(v.defaultCurrency??''),address:String((service?v.serviceAddress:v.address)??''),capabilities:String((service?v.serviceCapabilities:v.capabilities)??''),capacity,capacityUnit:service?'':String(v.capacityUnit??''),leadDays,note:String(v.note??''),fileIds:current?.fileIds||[],handlerIds:Object.fromEntries(MIST_BUSINESS_GROUPS.map(g=>[g,String(v['handler:'+g]??'')]))}}},revision,snap);
       const id=String((r.result as{id?:string}).id||'');if(!s&&id&&routeScope.isCurrent()&&revLock.isCurrent(snap.scope,snap.epoch)&&live.current.work.workspace?.id===workspaceId&&live.current.session.user?.id===actorId){setPicked(id);go('suppliers',id);}
     },
   };};
@@ -337,7 +355,14 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       ? { requiredPerm: 'admin', title: `恢复与 ${s.name} 的合作`, submitLabel: '恢复合作', initialValues: { reason: '' }, fields: [{ key: 'reason', label: '恢复原因', type: 'textarea', required: true, hint: '例如整改复核通过' }], submit: v => { if (!live.current.session.hasPermission('suppliers:admin')) throw new Error('当前账号没有供应商管理权限'); return runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: 'active', reason: String(v.reason ?? '') } }, snap); } }
       : { requiredPerm: 'admin', title: `${next === 'paused' ? '暂停' : '停用'}供应商 ${s.name}`, submitLabel: next === 'paused' ? '暂停合作' : '停用', submitVariant: next === 'blocked' ? 'danger' : undefined, description: `生效后不能再为该供应商新建采购单或建档引用。${handover}`,
           initialValues: { reason: '', effectiveDate: day }, fields: [{ key: 'reason', label: next === 'paused' ? '暂停原因' : '停用原因', type: 'textarea', required: true }, { key: 'effectiveDate', label: '生效日', type: 'date', required: true, hint: '不能早于今天' }],
-          submit: v => { if (!live.current.session.hasPermission('suppliers:admin')) throw new Error('当前账号没有供应商管理权限'); return runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: next, reason: String(v.reason ?? ''), effectiveDate: String(v.effectiveDate ?? '') } }, snap); } };
+          submit: v => {
+            if (!live.current.session.hasPermission('suppliers:admin')) throw new Error('当前账号没有供应商管理权限');
+            const effectiveDate = String(v.effectiveDate ?? '').trim();
+            if (!isCalendarDay(effectiveDate) || effectiveDate < marketBusinessDate(businessNow())) {
+              throw new Error('生效日不能早于今天');
+            }
+            return runWithLock({ type: 'market.supplier.status', payload: { id: s.id, status: next, reason: String(v.reason ?? ''), effectiveDate } }, snap);
+          } };
   };
   const contactSpec = (s: MarketSupplier, c?: MarketSupplier['contacts'][number],remove=false): ModuleEditorSpec & { requiredPerm: 'write' } => {
     const source=c?supplierContactSource(c):'',identity=supplierIdentitySource(s),primary=supplierPrimarySource(s),workspaceId=workspace?.id,actorId=session.user?.id,snap=revLock.capture();
@@ -351,8 +376,14 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
         if(!routeScope.isCurrent()||!revLock.isCurrent(snap.scope,snap.epoch)||checked.workspace?.id!==workspaceId||live.current.session.user?.id!==actorId)throw new Error('当前账号或公司已变化，请重新打开联系人');
         if(!checked.state||checked.loading||revision===undefined)throw new Error('联系人资料不可用，请重新读取后核对');
         if(!current||supplierIdentitySource(current)!==identity||c&&(!contact||supplierContactSource(contact)!==source))throw new Error('联系人资料已更新，请重新打开后核对');
-        if(!remove&&v.primary&&supplierPrimarySource(current)!==primary)throw new Error('主联系人已更新，请重新打开后核对');
-        return remove&&c?runCheckedWithRevision(checked,{type:'market.contact.delete',payload:{kind:'supplier',parentId:s.id,id:c.id}},revision,snap):runCheckedWithRevision(checked,{type:'market.contact.save',payload:{kind:'supplier',parentId:s.id,id:c?.id,name:String(v.name??''),role:String(v.role??''),email:String(v.email??''),phone:String(v.phone??''),primary:!!v.primary}},revision,snap);
+        if(!remove){
+          const archivedReason = supplierRelationArchivedReason(checked.state, s.id);
+          if (archivedReason) throw new Error(archivedReason);
+          const emailRaw = String(v.email ?? '').trim();
+          if (emailRaw && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(emailRaw)) throw new Error('联系人邮箱格式无效');
+          if(v.primary&&supplierPrimarySource(current)!==primary)throw new Error('主联系人已更新，请重新打开后核对');
+        }
+        return remove&&c?runCheckedWithRevision(checked,{type:'market.contact.delete',payload:{kind:'supplier',parentId:s.id,id:c.id}},revision,snap):runCheckedWithRevision(checked,{type:'market.contact.save',payload:{kind:'supplier',parentId:s.id,id:c?.id,name:String(v.name??''),role:String(v.role??''),email:String(v.email??'').trim(),phone:String(v.phone??''),primary:!!v.primary}},revision,snap);
       },
     };
   };
@@ -543,9 +574,9 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
       return <>{!!pay.length && <DetailBlock title={uiText('应付余额')} aside={canReadPayables ? <TextLink onClick={() => onOpen('payment-vouchers', undefined, { section: `payables:supplier:${s.id}` })}>{uiText('应付待办')}</TextLink> : undefined}><div className="mist-col" style={{ gap: 0 }} data-supplier-payables>{pay.map(r => <div key={r.currency} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0', flexWrap: 'wrap' }}><span>{r.currency}</span><span className="mist-spacer" /><span className="mist-num">{uiText('未付 ')}{fmt(r.open, 2)}{r.overdue ? ` · ${uiText('逾期')} ${r.overdue}` : ''}</span></div>)}</div></DetailBlock>}
         {!!payments.length && <DetailBlock title={uiText('近期付款')}><div className="mist-col" style={{ gap: 0 }} data-supplier-payments>{payments.map(p => <div key={p.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0', flexWrap: 'wrap' }}>{canReadPayables ? <TextLink onClick={() => onOpen('payment-vouchers', p.id, { section: 'payables' })}><Mono preserve>{p.code}</Mono></TextLink> : <Mono preserve>{p.code}</Mono>}<span className="mist-note">{p.date}</span><span className="mist-spacer" /><span className="mist-num">{fmt(p.amount, 2)} {p.currency}</span></div>)}</div></DetailBlock>}
         {!!rfqs.length && <DetailBlock title={uiText('询价历史')}><div className="mist-col" style={{ gap: 0 }} data-supplier-rfqs>{rfqs.map(r => <div key={r.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0', flexWrap: 'wrap' }}>{canReadProcurement ? <TextLink onClick={() => onOpen('procurement', r.id)}><Mono preserve>{r.code}</Mono></TextLink> : <Mono preserve>{r.code}</Mono>}<span className="mist-note" style={{ flex: '1 1 140px', minWidth: 0, overflowWrap: 'anywhere' }}>{r.description}</span><span className="mist-spacer" /><Pill tone={r.award?.supplierId === s.id ? 'ok' : 'neutral'}>{uiText(r.award?.supplierId === s.id ? '中标' : RFQ_STATE_LABEL[r.state])}</Pill></div>)}</div></DetailBlock>}</>; })()}
-    <DetailBlock title={ui`联系人 · ${s.contacts.length}`} aside={canContacts ? <Button variant="quiet" icon={UserPlus} disabled={locked} onClick={() => onContact()}>{uiText("添加")}</Button> : undefined}>
+    <DetailBlock title={ui`联系人 · ${s.contacts.length}`} aside={canContacts ? <Button variant="quiet" icon={UserPlus} disabled={locked || Boolean(archived)} title={archived ? uiText(archived) : undefined} onClick={() => onContact()}>{uiText("添加")}</Button> : undefined}>
       {s.contacts.length ? <div className="mist-col" style={{ gap: 0 }}>{s.contacts.map(c => <div key={c.id} className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0', flexWrap: 'wrap' }}>
-        <span style={{ flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>{c.name}{c.role ? ` · ${c.role}` : ''}<small className="mist-cell-sub" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{[c.phone, c.email].filter(Boolean).join(' · ') || uiText('未填联系方式')}</small></span><div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{c.primary && <Pill>{uiText("主联系人")}</Pill>}{canContacts && <Button variant="quiet" disabled={locked} onClick={() => onContact(c)}>{uiText("编辑")}</Button>}{canContacts && <Button variant="danger" disabled={locked} onClick={() => onContactDelete(c)}>{uiText("删除")}</Button>}</div>
+        <span style={{ flex: '1 1 160px', minWidth: 0, overflowWrap: 'anywhere' }}>{c.name}{c.role ? ` · ${c.role}` : ''}<small className="mist-cell-sub" style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{[c.phone, c.email].filter(Boolean).join(' · ') || uiText('未填联系方式')}</small></span><div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{c.primary && <Pill>{uiText("主联系人")}</Pill>}{canContacts && <Button variant="quiet" disabled={locked || Boolean(archived)} title={archived ? uiText(archived) : undefined} onClick={() => onContact(c)}>{uiText("编辑")}</Button>}{canContacts && <Button variant="danger" disabled={locked} onClick={() => onContactDelete(c)}>{uiText("删除")}</Button>}</div>
       </div>)}</div> : <span className="mist-muted">{uiText("未登记联系人。")}</span>}
     </DetailBlock>
     <SupplierMail s={s} state={state} />

@@ -48,6 +48,7 @@ import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTr
 import { isDirectFabricLine, isDirectFabricPurchase, isDirectIqcTaskPassed, isSupersededIncomingTask } from '../orderLineTrack';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
+import { maskSupplierLocation } from '../../runtime/riskPrivacy';
 
 type ProcurementEditorSpec = ModuleEditorSpec & { approvalFor?: string };
 const AMENDMENT_STATE = { pending: '待审批', approved: '已生效', rejected: '已退回', withdrawn: '已撤回' } as const;
@@ -324,9 +325,9 @@ export function ProcurementPage() {
         if (line) displayName = (productBySku.get(line.style)?.name || line.name) || p.description;
       }
       const groupCount = p.groupId ? (groupCountByGroupId.get(p.groupId) || 1) : 1;
-      const supWhNames = canReadSuppliers ? [] : (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter(Boolean);
-      const destMaskedForSearch = !canReadSuppliers && (supWhNames.some(n => p.destination.includes(n)) || (Boolean(p.supplier) && p.destination.includes(p.supplier)));
-      const searchText = `${p.code} ${canReadSuppliers ? p.supplier : ''} ${p.description} ${destMaskedForSearch ? '' : p.destination} ${p.terms} ${lineLabel}`.toLowerCase();
+      const maskedDestForSearch = canReadSuppliers ? p.destination : maskSupplierLocation(p.destination, state, false, { factory: p.supplier });
+      const searchableDest = !maskedDestForSearch || maskedDestForSearch === uiText('已隐藏') || maskedDestForSearch === '已隐藏' ? '' : maskedDestForSearch;
+      const searchText = `${p.code} ${canReadSuppliers ? p.supplier : ''} ${p.description} ${searchableDest} ${p.terms} ${lineLabel}`.toLowerCase();
       purchaseDerivedById.set(p.id, {
         stage,
         flags,
@@ -711,9 +712,9 @@ export function ProcurementPage() {
       if (source.kind !== 'orderLine') throw new Error('采购必须关联订单条目');
       const supplier = state.market.suppliers.find(s => s.id === text(values, 'supplierId'));
       if (!supplier) throw new Error('请选择当前供应商');
+      const unavail = productionSupplierUnavailableReason(supplier, today());
+      if (unavail) throw new Error(unavail);
       if (!p || supplier.id !== p.supplierId) {
-        const unavail = productionSupplierUnavailableReason(supplier, today());
-        if (unavail) throw new Error(unavail);
         const held = relationHoldReason(state, { supplierId: supplier.id }, !canReadSuppliersRef.current);
         if (held) throw new Error(held);
         const archived = supplierRelationArchivedReason(state, supplier.id, !canReadSuppliersRef.current);
@@ -721,11 +722,17 @@ export function ProcurementPage() {
       }
       const currencyProblem = procurementCurrencyProblem(supplier, text(values, 'currency'), !canReadSuppliersRef.current);
       if (currencyProblem) throw new Error(currencyProblem);
+      const rawQty = String(values.quantity ?? '').trim();
+      const rawPrice = String(values.price ?? '').trim();
+      if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty) || !(Number(rawQty) > 0)) throw new Error('采购数量须为正数且最多四位小数');
+      if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawPrice) || !(Number(rawPrice) > 0)) throw new Error('采购单价须为正数且最多四位小数');
+      const parsedQty = Number(rawQty), parsedPrice = Number(rawPrice);
+      purchaseLineAmountMinor(parsedQty, parsedPrice);
       const choice = text(values, 'kind');
       const { kind, materialKind } = parsePurchaseContent(choice, domain);
       const order=state.orders.find(order=>order.id===source.orderId),line=state.orderLines.find(line=>line.id===source.lineId&&line.orderId===source.orderId);
       if(!order||!line)throw new Error('来源订单条目不可用');
-      const finishedProblem=garmentFinishedPurchaseProblem(order,line,kind,text(values,'unit'),number(values,'quantity'));
+      const finishedProblem=garmentFinishedPurchaseProblem(order,line,kind,text(values,'unit'),parsedQty);
       if(finishedProblem)throw new Error(finishedProblem);
       const optional = (key: string) => values[key] === '' || values[key] === undefined ? undefined : number(values, key);
       const kgPerMetre = optional('kgPerMetre'), lossPercent = optional('lossPercent');
@@ -762,13 +769,11 @@ export function ProcurementPage() {
   };
   const isSupplierHostedWh = (w?: { supplierId?: string; custodian?: string } | null) => Boolean(w && (w.supplierId || w.custodian === 'supplier'));
   const maskProcWhName = (w?: { name: string; supplierId?: string; custodian?: string } | null) => !w ? '' : (isSupplierHostedWh(w) && !canReadSuppliers ? uiText('已隐藏') : w.name);
-  const maskProcLocation = (loc?: string | null, dest?: string) => {
+  const maskProcLocation = (loc?: string | null, dest?: string, extraFactory?: string | null) => {
     const raw = (loc || '').trim();
     if (!raw || canReadSuppliers) return raw;
     if (dest === 'supplier') return uiText('已隐藏');
-    const supWhs = (state?.fulfillment.warehouses || []).filter(isSupplierHostedWh);
-    if (supWhs.some(w => raw === w.name || (w.name && raw.includes(w.name)))) return uiText('已隐藏');
-    return raw;
+    return maskSupplierLocation(raw, state, canReadSuppliers, { factory: extraFactory });
   };
   const sendWarehouseSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
@@ -844,9 +849,8 @@ export function ProcurementPage() {
     const safeInitialLocation = (() => {
       const raw = (p.destination || '').trim();
       if (!raw || canReadSuppliers) return p.destination;
-      const supWhs = (state?.fulfillment.warehouses || []).filter(isSupplierHostedWh);
-      if (supWhs.some(w => raw === w.name || (w.name && raw.includes(w.name))) || (p.supplier && raw.includes(p.supplier))) return '';
-      return p.destination;
+      const masked = maskSupplierLocation(raw, state, canReadSuppliers, { factory: p.supplier });
+      return !masked || masked === uiText('已隐藏') || masked === '已隐藏' ? '' : masked;
     })();
     return { title: p.kind === 'processing' ? '登记加工回交' : p.kind === 'finished' && !linked ? '登记成品交接' : '登记收料', submitLabel: '登记本次交付',
       onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; },
@@ -892,13 +896,20 @@ export function ProcurementPage() {
       },
       submit: values => {
         if (deliveryOnHold(liveSource.current.state, p)) throw new Error('生产分支已暂停');
-        const quantity = number(values, 'quantity'), rejected = number(values, 'rejected'), destination = text(values, 'destination') as 'warehouse' | 'supplier';
-        if (!Number.isFinite(quantity) || !Number.isFinite(rejected) || (quantity === 0 && rejected === 0)) throw new Error('接收数量与拒收数量不能同时为 0');
+        const rawQty = String(values.quantity ?? '').trim();
+        const rawRej = String(values.rejected ?? '').trim();
+        const quantity = rawQty === '' ? 0 : Number(rawQty), rejected = rawRej === '' ? 0 : Number(rawRej), destination = text(values, 'destination') as 'warehouse' | 'supplier';
+        if (!Number.isFinite(quantity) || !Number.isFinite(rejected) || quantity < 0 || rejected < 0) throw new Error('接收数量与拒收数量须为非负有效数字');
+        if (quantity === 0 && rejected === 0) throw new Error('接收数量与拒收数量不能同时为 0');
+        if (quantity > 0 && !/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty)) throw new Error('接收数量最多支持四位小数');
+        if (rejected > 0 && !/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawRej)) throw new Error('拒收数量最多支持四位小数');
+        const receiveDate = text(values, 'date');
+        if (!isCalendarDay(receiveDate) || receiveDate > today()) throw new Error('实际交付日不能晚于今天');
         for (const [value,label] of [[quantity,'接收数量'],[rejected,'拒收数量']] as const) {
           const problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,value,label);if(problem)throw new Error(problem);
         }
         if (linked && destination === 'supplier' && quantity > 0 && !text(values, 'targetProductionId')) throw new Error('请选择直送加工单');
-        const payload = { id: p.id, quantity, rejected, location: text(values, 'location'), date: text(values, 'date'), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) };
+        const payload = { id: p.id, quantity, rejected, location: text(values, 'location'), date: receiveDate, evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) };
         const rolls = destination === 'warehouse' ? parseRolls(text(values, 'rolls')) : undefined;
         const transferId = destination === 'warehouse' ? text(values, 'factoryTransferId') : '';
         const lot = destination !== 'warehouse' ? {} : { ...(transferId ? { factoryTransferId: transferId } : {}), ...(text(values, 'warehouseId') ? { warehouseId: text(values, 'warehouseId') } : {}), ...(text(values, 'dyeLot').trim() ? { dyeLot: text(values, 'dyeLot').trim() } : {}), ...(text(values, 'shade').trim() ? { shade: text(values, 'shade').trim() } : {}), ...(rolls ? { rolls } : {}) };
@@ -913,7 +924,7 @@ export function ProcurementPage() {
     const stock = state?.fulfillment.stock.find(row => row.receiptId === r.id && row.purchaseId === p.id);
     const positions = stock ? fulfillmentPositions(stock) : [];
     return { title: '收货后转为拒收', submitLabel: '确认拒收',
-      fields: [{ ...field('quantity', uiUnit(p.unit) ? `转拒收数量（${uiUnit(p.unit)}）` : '转拒收数量', 'number'), min: 0.0001 }, ...(positions.length > 1 ? [field('sourceLocation', '原库存位置', 'select', true, [emptyOption, ...positions.map(row => ({ value: row.location, label: `${row.location} · ${row.available} ${uiUnit(p.unit)}`.trim() }))])] : []), field('location', '拒收货物位置'), field('evidence', '拒收依据', 'textarea')],
+      fields: [{ ...field('quantity', uiUnit(p.unit) ? `转拒收数量（${uiUnit(p.unit)}）` : '转拒收数量', 'number'), min: 0.0001 }, ...(positions.length > 1 ? [field('sourceLocation', '原库存位置', 'select', true, [emptyOption, ...positions.map(row => ({ value: row.location, label: `${maskProcLocation(row.location, undefined, p.supplier) || uiText('位置未记录')} · ${row.available} ${uiUnit(p.unit)}`.trim(), preserveLabel: true }))])] : []), field('location', '拒收货物位置'), field('evidence', '拒收依据', 'textarea')],
       initialValues: { quantity: Math.min(r.quantity, stock?.available || 0, Math.max(0, round(p.received - p.quantity))) || '', sourceLocation: '', location: '', evidence: '' },
       submit: values => {const quantity=number(values,'quantity'),problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,quantity,'转拒收数量');if(problem)throw new Error(problem);return runWithLock({ type: 'fulfillment.procurement.rejectReceived', payload: { receiptId: r.id, quantity, location: text(values, 'location'), evidence: text(values, 'evidence'), ...(positions.length > 1 ? { sourceLocation: text(values, 'sourceLocation') } : {}) } }, snap);} };
   };
@@ -945,9 +956,18 @@ export function ProcurementPage() {
         if (!currentPurchase || !currentReceipt || stableJson({ purchaseState: currentPurchase.state, receipt: currentReceipt }) !== baseline) {
           throw new Error('单据已更新，请重新打开后核对');
         }
-        const quantity = number(values, 'quantity'), problem = garmentDeliveryQuantityProblem({ type: p.domain }, p.kind, quantity, '退换数量');
+        const rawQty = String(values.quantity ?? '').trim();
+        if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty) || !(Number(rawQty) > 0)) throw new Error('退回数量须为正数且最多四位小数');
+        const quantity = Number(rawQty), problem = garmentDeliveryQuantityProblem({ type: p.domain }, p.kind, quantity, '退换数量');
         if (problem) throw new Error(problem);
+        const maxReturnable = round(currentReceipt.rejected - receiptReturnedQuantity(currentReceipt));
+        if (Math.round(quantity * 10000) > Math.round(maxReturnable * 10000)) throw new Error('退回数量不能超过当前可退拒收数量');
+        const returnDate = text(values, 'date');
+        if (!isCalendarDay(returnDate) || returnDate > today()) throw new Error('退回日期不能晚于今天');
+        if (currentReceipt.date && isCalendarDay(currentReceipt.date) && returnDate < currentReceipt.date) throw new Error('退回日期不能早于收货日期');
         const freightRaw = String(values.freight ?? '').trim(), deductionRaw = String(values.deduction ?? '').trim();
+        if (freightRaw !== '' && !/^\d{1,12}(\.\d{1,2})?$/.test(freightRaw)) throw new Error('退货运费须为非负有效数字（最多两位小数）');
+        if (deductionRaw !== '' && !/^\d{1,12}(\.\d{1,2})?$/.test(deductionRaw)) throw new Error('扣款金额须为非负有效数字（最多两位小数）');
         const freight = freightRaw === '' ? 0 : Number(freightRaw);
         const deduction = deductionRaw === '' ? 0 : Number(deductionRaw);
         if (!Number.isFinite(freight) || freight < 0) throw new Error('退货运费不能为负数');
@@ -961,7 +981,7 @@ export function ProcurementPage() {
             receiptId: r.id,
             quantity,
             disposition: text(values, 'disposition') as FulfillmentReceiptReturn['disposition'],
-            date: text(values, 'date'),
+            date: returnDate,
             evidence: text(values, 'evidence'),
             ...(returnNo ? { returnNo } : {}),
             ...(freight > 0 ? { freight, freightBy: freightBy as 'supplier' | 'us' } : {}),
@@ -1004,16 +1024,37 @@ export function ProcurementPage() {
     const source=state?purchaseClosureSource(state,p,day):'';
     const prepayRes = state ? safePurchasePrepaymentReadback(state, p.id) : null;
     const prepaid = prepayRes && !prepayRes.error ? prepayRes.data.available : 0;
-    const options = !canReadSuppliers ? [] : (state?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, day) && !(state && relationHoldReason(state, { supplierId: s.id }, !canReadSuppliers)) && !(state && supplierRelationArchivedReason(state, s.id, !canReadSuppliers))).map(s => ({ value: s.id, label: `${s.name} · ${s.type}` }));
+    const buildTransferSupplierOptions = () => {
+      const liveState = liveSource.current.state;
+      const liveCanSup = canReadSuppliersRef.current;
+      const curDay = today();
+      const opts = !liveCanSup ? [] : (liveState?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, curDay) && !(liveState && relationHoldReason(liveState, { supplierId: s.id }, !liveCanSup)) && !(liveState && supplierRelationArchivedReason(liveState, s.id, !liveCanSup))).map(s => ({ value: s.id, label: `${s.name} · ${s.type}`, preserveLabel: true }));
+      return [emptyOption, ...opts];
+    };
     return { title: '转给其他供应商', submitLabel: '确认转移',
       description: `${p.code} · ${maskSupplierName(p.supplier)} · ${p.quantity} ${p.unit}。原合同按“未执行即取消”办理${prepaid > 0 ? `，已付预付 ${prepaid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${p.currency} 由原供应商退回` : ''}${state?.productions.some(j => j.sourcePurchaseId === p.id && !j.closed) ? '，对应生产分支关闭（样品与 QC 记录保留）' : ''}；同时按新供应商报价生成采购草稿，须重新提交审批、线下发出并取得供应商确认。请先取得原供应商同意取消的书面确认。`,
-      fields: [field('supplierId', '新供应商', 'select', true, [emptyOption, ...options]), { ...field('price', uiUnit(p.unit) ? ui`新单价（每${uiUnit(p.unit)}）` : uiText('新单价'), 'number'), min: 0.0001 }, choiceField('currency', '币种', CURRENCIES, true, true), field('due', '新供应商交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('reason', '转移原因与原供应商确认依据', 'textarea')],
+      fields: [{ ...field('supplierId', '新供应商', 'select', true, buildTransferSupplierOptions()), optionsOf: buildTransferSupplierOptions }, { ...field('price', uiUnit(p.unit) ? ui`新单价（每${uiUnit(p.unit)}）` : uiText('新单价'), 'number'), min: 0.0001 }, choiceField('currency', '币种', CURRENCIES, true, true), field('due', '新供应商交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('reason', '转移原因与原供应商确认依据', 'textarea')],
       initialValues: { supplierId: '', price: p.price, currency: p.currency, due: p.due, terms: p.terms, reason: '' },
       submit: async values => {
         if (!canReadSuppliersRef.current) throw new Error('需要供应商档案查看权限');
         const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);
         if(!current||!checked.state||purchaseClosureSource(checked.state,current,day)!==source)throw new Error('采购合同已更新，请重新打开后核对');
-        const command:MistCommand={type:'sourcing.purchase.transfer',payload:{purchaseId:p.id,supplierId:text(values,'supplierId'),price:number(values,'price'),currency:text(values,'currency'),due:text(values,'due'),terms:text(values,'terms'),reason:text(values,'reason')}};
+        const targetSupplierId = text(values, 'supplierId');
+        const targetSupplier = checked.state.market.suppliers.find(s => s.id === targetSupplierId);
+        if (!targetSupplier || targetSupplier.id === current.supplierId) throw new Error('请选择有效的新供应商');
+        const unavail = productionSupplierUnavailableReason(targetSupplier, today());
+        if (unavail) throw new Error(unavail);
+        const held = relationHoldReason(checked.state, { supplierId: targetSupplier.id }, !canReadSuppliersRef.current);
+        if (held) throw new Error(held);
+        const archived = supplierRelationArchivedReason(checked.state, targetSupplier.id, !canReadSuppliersRef.current);
+        if (archived) throw new Error(archived);
+        const currencyProblem = procurementCurrencyProblem(targetSupplier, text(values, 'currency'), !canReadSuppliersRef.current);
+        if (currencyProblem) throw new Error(currencyProblem);
+        const rawPrice = String(values.price ?? '').trim();
+        if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawPrice) || !(Number(rawPrice) > 0)) throw new Error('新单价须为正数且最多四位小数');
+        const parsedPrice = Number(rawPrice);
+        purchaseLineAmountMinor(current.quantity, parsedPrice);
+        const command:MistCommand={type:'sourcing.purchase.transfer',payload:{purchaseId:p.id,supplierId:targetSupplier.id,price:parsedPrice,currency:text(values,'currency'),due:text(values,'due'),terms:text(values,'terms'),reason:text(values,'reason')}};
         const epoch = opEpochRef.current;
         const expectedScope = scopeRef.current;
         const r=await runWithChecked(command,checked.revision,snap);const id=String((r.result as {id?:string}).id||'');if(id&&isCurrentOp(epoch,expectedScope))go('procurement',id);
@@ -1037,7 +1078,13 @@ export function ProcurementPage() {
         : (checkedRev ?? snap.expectedRevision);
       if (baseRev !== undefined) snap.expectedRevision = baseRev;
       advanceUploadLock(snap, selfUploaded);
-      const command:MistCommand={ type: 'fulfillment.procurement.amend', payload: { id: p.id, quantity: number(values, 'quantity'), price: number(values, 'price'), due: text(values, 'due'), reason: text(values, 'reason'), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } };
+      const rawQty = String(values.quantity ?? '').trim();
+      const rawPrice = String(values.price ?? '').trim();
+      if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty) || !(Number(rawQty) > 0)) throw new Error('变更数量须为正数且最多四位小数');
+      if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawPrice) || !(Number(rawPrice) > 0)) throw new Error('变更单价须为正数且最多四位小数');
+      const parsedQty = Number(rawQty), parsedPrice = Number(rawPrice);
+      purchaseLineAmountMinor(parsedQty, parsedPrice);
+      const command:MistCommand={ type: 'fulfillment.procurement.amend', payload: { id: p.id, quantity: parsedQty, price: parsedPrice, due: text(values, 'due'), reason: text(values, 'reason'), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } };
       return runWithChecked(command,snap.expectedRevision ?? checked.revision,snap,undefined,()=>{ selfUploaded = 0; });
     } };
   };
@@ -1416,10 +1463,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       { label: '交付地点', value: (() => {
         const raw = (p.destination || '').trim();
         if (!raw) return uiText('未填');
-        if (canReadSuppliers) return raw;
-        const supWhNames = (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter(Boolean);
-        const supNames = [...(state.market?.suppliers || []).map(s => s.name), p.supplier].filter((n): n is string => Boolean(n && n !== '已隐藏'));
-        return (supWhNames.some(n => raw === n || raw.includes(n)) || supNames.some(n => raw.includes(n))) ? uiText('已隐藏') : raw;
+        return canReadSuppliers ? raw : maskSupplierLocation(raw, state, false, { factory: p.supplier });
       })() },
       { label: '要求交期', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || uiText('未填')}</span> },
       { label: '供应商承诺日', value: p.supplierConfirmation?.confirmedDue || uiText('未确认') },
@@ -1498,9 +1542,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
         { key: 'loc', header: '实际地点', hideOnMobile: true, render: receipt => {
           const prefix = uiText(receipt.destination === 'warehouse' ? '入库' : processing ? '加工交付' : p.kind === 'finished' && !materialDeliveryRequired(state, p.id) ? '工厂或指定地点交接' : '直送加工方');
           const rawLoc = receipt.location?.trim() || '';
-          const supWhNames = canReadSuppliers ? [] : (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter(Boolean);
-          const locHidden = !canReadSuppliers && Boolean(rawLoc) && (receipt.destination === 'supplier' || supWhNames.some(n => rawLoc === n || rawLoc.includes(n)));
-          const loc = locHidden ? uiText('已隐藏') : rawLoc;
+          const loc = !rawLoc ? '' : (canReadSuppliers ? rawLoc : (receipt.destination === 'supplier' ? uiText('已隐藏') : maskSupplierLocation(rawLoc, state, false, { factory: p.supplier })));
           return <span>{loc ? `${prefix} · ${loc}` : prefix}</span>;
         } },
         { key: 'evidence', header: '依据', hideOnMobile: true, render: receipt => <RecordDisclosure title="查看依据">{receipt.evidence}{receipt.reversed && <div className="mist-note">{uiText('已冲回')}：{receipt.reversed.actor} · {shortWhen(receipt.reversed.at)} · {receipt.reversed.reason}</div>}</RecordDisclosure> },
@@ -1519,10 +1561,8 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     {disposed.length>0&&<DetailBlock title={uiText('隔离料处置')}><Timeline events={disposed.map(row=>({who:row.quarantineDisposition!.actor,when:shortWhen(row.quarantineDisposition!.at),text:`${row.quarantineDisposition!.decision==='scrap'?'报废':'退供应商'} ${row.quarantinedQuantity} ${p.unit} · ${row.quarantineDisposition!.evidence}${finance?` · ${uiText(row.quarantineDisposition!.financeReviews?.some(r=>!r.reversed)?'财务已核对':'采购结算待核对')}`:''}`}))}/></DetailBlock>}
     {receipts.some(r => r.postReceiptRejections?.length) && <DetailBlock title={uiText('收货后拒收记录')}><Timeline events={receipts.flatMap(r => (r.postReceiptRejections || []).map(row => {
       const rawLoc = (row.location || '').trim();
-      const supWhNames = canReadSuppliers ? [] : (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter(Boolean);
-      const supNames = canReadSuppliers ? [] : [...(state.market?.suppliers || []).map(s => s.name), p.supplier].filter((n): n is string => Boolean(n && n !== '已隐藏'));
-      const locHidden = !canReadSuppliers && Boolean(rawLoc) && (r.destination === 'supplier' || supWhNames.some(n => rawLoc === n || rawLoc.includes(n)) || supNames.some(n => rawLoc.includes(n)));
-      return { who: row.actor, when: shortWhen(row.at), text: `${row.quantity} ${p.unit} · ${locHidden ? uiText('已隐藏') : row.location} · ${row.evidence}` };
+      const maskedLoc = !rawLoc ? '' : (canReadSuppliers ? rawLoc : (r.destination === 'supplier' ? uiText('已隐藏') : maskSupplierLocation(rawLoc, state, false, { factory: p.supplier })));
+      return { who: row.actor, when: shortWhen(row.at), text: `${row.quantity} ${p.unit} · ${maskedLoc} · ${row.evidence}` };
     }))} /></DetailBlock>}
     {rejectedQty > 0 && <DetailBlock title={uiText("拒收退换")}>{activeReceipts.filter(r => r.rejected > 0).map(r => { const left = round(r.rejected - receiptReturnedQuantity(r)); return <div className="mist-col" key={r.id} data-receipt-returns={r.id} style={{ gap: 4 }}>
       <div className="mist-row mist-module-actions"><span>{r.date}{uiText(" 收货拒收 ")}{r.rejected} {uiText(p.unit)}</span><span className="mist-spacer" />{left > 0 ? <Pill tone="warn">{left} {uiText(p.unit)}{uiText(" 待登记退换")}</Pill> : <Pill tone="ok">{uiText("已登记退换")}</Pill>}{left > 0 && can && !locked && p.state === 'approved' && <Button size="sm" onClick={() => onReturn(r)}>{uiText("登记退货 / 换货")}</Button>}</div>
@@ -1558,9 +1598,9 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     {!!p.revisionHistory?.length && <RecordDisclosure title="审批版本">
       <Timeline events={p.revisionHistory.slice().reverse().map(revision => {
         const rawDest = (revision.snapshot.destination || '').trim();
-        const supWhNames = canReadSuppliers ? [] : (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter(Boolean);
-        const supNames = canReadSuppliers ? [] : [...(state.market?.suppliers || []).map(s => s.name), p.supplier, revision.snapshot.supplier].filter((n): n is string => Boolean(n && n !== '已隐藏'));
-        const safeRevDest = !canReadSuppliers && rawDest && (supWhNames.some(n => rawDest === n || rawDest.includes(n)) || supNames.some(n => rawDest.includes(n))) ? uiText('已隐藏') : revision.snapshot.destination;
+        const safeRevDest = !rawDest || canReadSuppliers
+          ? revision.snapshot.destination
+          : maskSupplierLocation(rawDest, state, false, { factory: revision.snapshot.supplier || p.supplier });
         return { who: revision.decision?.actor || p.createdBy, when: businessWhen(revision.decision?.at || revision.submittedAt), text: <><div>{uiText("第 ")}{revision.revision}{uiText(" 版 · ")}{uiText(revision.decision ? status[revision.decision.decision] : '待审批')}</div><div>{maskSup(revision.snapshot.supplier)} · {revision.snapshot.description} · {showPrice ? `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)} × ${formatPurchaseUnitPrice(revision.snapshot.price)} ${revision.snapshot.currency}` : `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)}`}</div><div>{revision.snapshot.terms} · {safeRevDest} · {revision.snapshot.due}</div>{revision.decision && <div>{revision.decision.note}</div>}<RecordFiles ids={revision.snapshot.fileIds} /></> };
       })} />
     </RecordDisclosure>}

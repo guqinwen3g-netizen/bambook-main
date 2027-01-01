@@ -3,6 +3,10 @@ import { Prisma } from '@prisma/client';
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
 import { SYSTEM_AUDIT_ACTOR } from '../audit/routeAudit';
 import { currentCompanyId } from '../auth/requestCompanyContext';
+import type { TokenPayload } from '../auth/service';
+import { isTokenRevoked } from '../auth/sessionRevocation';
+import { isCurrentSessionRevoked } from '../auth/currentSessionRevocation';
+import { isAgentActor } from '../mist/agentDelegation';
 import type { ClaimError } from './claimCaseService';
 import { httpStatusOfCode } from '../shared/errorCodes';
 
@@ -106,14 +110,29 @@ async function resolveClaimCompanyScope(
   return { mode: 'legacy', companyId: undefined };
 }
 
+const CLAIM_ROLE_QUERY_CAP = 200;
+function ceilingAllowsClaimApprove(ceiling: readonly string[] | null | undefined): boolean {
+  if (!Array.isArray(ceiling)) return true;
+  return ceiling.some(scope => scope === '*' || scope === 'aftersales:approve');
+}
+
 /** Called by the common decision kernel, while its ApprovalRequest row is locked. */
 export async function assertClaimDecisionAuthority(
   tx: any,
   approval: any,
-  actor: { userId: string },
+  actor: { userId: string } & Partial<Pick<TokenPayload, 'platformOnly' | 'sessionId' | 'credentialIssuedAt' | 'credentialVersion' | 'permissionCeiling'>> & { actorKind?: string },
   mode: 'normal' | 'boss',
   options?: { companyId?: string | null },
 ) {
+  if (isAgentActor(actor as TokenPayload) || actor.actorKind === 'agent') {
+    throw Object.assign(new Error('Agent 不能审批索赔决议'), { code: 'FORBIDDEN', statusCode: 403 });
+  }
+  if (actor.platformOnly === true) {
+    throw Object.assign(new Error('平台管理会话不能审批公司索赔决议'), { code: 'FORBIDDEN', statusCode: 403 });
+  }
+  if (!ceilingAllowsClaimApprove(actor.permissionCeiling)) {
+    throw Object.assign(new Error('当前会话权限上限不允许审批索赔决议'), { code: 'FORBIDDEN', statusCode: 403 });
+  }
   const disposition = await tx.claimDisposition.findUnique({ where: { id: approval.targetId } });
   if (!disposition) claimRefusal('索赔审批目标不存在');
   const claimCase = await tx.claimCase.findUnique({ where: { id: disposition.claimCaseId } });
@@ -137,8 +156,24 @@ export async function assertClaimDecisionAuthority(
       deletedAt: null,
       ...(companyId ? { companyMembers: { some: { companyId, status: 'active' } } } : {}),
     },
-    select: { id: true },
+    select: { id: true, metadata: true },
   });
+  if (account && (actor.credentialIssuedAt !== undefined || actor.credentialVersion !== undefined || actor.sessionId !== undefined)) {
+    if (isTokenRevoked(account.metadata, actor.credentialIssuedAt, actor.credentialVersion)) {
+      throw Object.assign(new Error('登录会话已失效，请重新登录'), { code: 'SESSION_REVOKED', statusCode: 401 });
+    }
+    if (actor.sessionId && typeof tx.authSessionRevocation?.findUnique === 'function') {
+      let revoked = false;
+      try {
+        revoked = await isCurrentSessionRevoked(tx, actor as TokenPayload);
+      } catch {
+        throw Object.assign(new Error('暂时无法核验当前会话状态，请稍后重试'), { code: 'AUTHORIZATION_UNAVAILABLE', statusCode: 503 });
+      }
+      if (revoked) {
+        throw Object.assign(new Error('当前设备会话已撤销，请重新登录'), { code: 'SESSION_REVOKED', statusCode: 401 });
+      }
+    }
+  }
   const hasMembership = !companyId || typeof tx.companyMember?.findFirst !== 'function'
     || Boolean(await tx.companyMember.findFirst({ where: { userId: actor.userId, companyId, status: 'active' }, select: { id: true } }));
   const rows = account && hasMembership
@@ -153,8 +188,13 @@ export async function assertClaimDecisionAuthority(
           roleId: true,
           ...(companyId ? { role: { select: { companyId: true, code: true, isSystem: true } } } : {}),
         },
+        orderBy: { id: 'asc' },
+        take: CLAIM_ROLE_QUERY_CAP + 1,
       })
     : [];
+  if (rows.length > CLAIM_ROLE_QUERY_CAP) {
+    throw Object.assign(new Error('账号审批角色数量超出安全上限，请联系管理员核对'), { code: 'AUTHORIZATION_UNAVAILABLE', statusCode: 503 });
+  }
   const validRows = rows.filter((row: any) => companyId
     ? (row.role
         ? row.role.companyId === companyId && row.role.isSystem === true && required.includes(row.role.code)

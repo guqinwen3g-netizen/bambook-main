@@ -4,6 +4,10 @@ export { teamBusinessFamilies } from '../hr/departmentBusinessAttributes';
 import { businessError } from '../shared/errorCodes';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import { currentCompanyId } from '../auth/requestCompanyContext';
+import { isAgentActor } from '../mist/agentDelegation';
+
+const INTERNAL_ROLE_QUERY_CAP = 200;
+const INTERNAL_TEAM_MEMBER_CAP = 500;
 
 export const INTERNAL_ORDER_FIELDS = ['orderPurpose', 'internalPurpose', 'internalDemandTeamId', 'internalReceiverId'] as const;
 export const isInternalOrderPurpose = (value: unknown) => value === 'internal_stock' || value === 'internal_fabric_supply';
@@ -90,7 +94,12 @@ export async function currentInternalDemand(db: any, order: any, companyId?: str
         const roleRows = await db.userRole.findMany({
           where: { userId: receiverId, role: { companyId: scopedCompany } },
           select: { departmentId: true, role: { select: { companyId: true } } },
+          orderBy: { id: 'asc' },
+          take: INTERNAL_ROLE_QUERY_CAP + 1,
         });
+        if (roleRows.length > INTERNAL_ROLE_QUERY_CAP) {
+          throw businessError('AUTHORIZATION_UNAVAILABLE', '接收负责人岗位记录超出安全上限，请联系管理员核对。');
+        }
         receiverInDept = roleRows.some((row: any) => (!row.role || row.role.companyId === scopedCompany) && row.departmentId === team.departmentId);
       }
     } else {
@@ -106,6 +115,9 @@ export async function currentInternalDemand(db: any, order: any, companyId?: str
 }
 
 export async function assertActorBusinessTeam(db: any, actor: TokenPayload, family: 'fabric' | 'garment', companyId?: string | null) {
+  if (actor.platformOnly === true || isAgentActor(actor)) {
+    throw businessError('FORBIDDEN', '当前会话不能直接办理内部订单业务组操作。');
+  }
   const rawCtx = currentCompanyId();
   const rawActor = actor.companyId;
   if (
@@ -146,14 +158,24 @@ export async function assertActorBusinessTeam(db: any, actor: TokenPayload, fami
       team: { status: 'active', deletedAt: null, ...(scopedCompany ? { department: { companyId: scopedCompany } } : {}) },
     },
     include: { team: { include: { department: true } } },
+    orderBy: { id: 'asc' },
+    take: INTERNAL_TEAM_MEMBER_CAP + 1,
   });
+  if (memberships.length > INTERNAL_TEAM_MEMBER_CAP) {
+    throw businessError('AUTHORIZATION_UNAVAILABLE', '业务小组成员记录超出安全上限，请联系管理员核对。');
+  }
   if (scopedCompany) {
     const roleRows = account && typeof db.userRole?.findMany === 'function'
       ? await db.userRole.findMany({
           where: { userId: actor.userId, role: { companyId: scopedCompany } },
           select: { departmentId: true, role: { select: { companyId: true } } },
+          orderBy: { id: 'asc' },
+          take: INTERNAL_ROLE_QUERY_CAP + 1,
         })
       : [];
+    if (roleRows.length > INTERNAL_ROLE_QUERY_CAP) {
+      throw businessError('AUTHORIZATION_UNAVAILABLE', '账号岗位记录超出安全上限，请联系管理员核对。');
+    }
     const companyDeptIds = new Set(
       roleRows
         .filter((row: any) => (!row.role || row.role.companyId === scopedCompany) && typeof row.departmentId === 'string' && row.departmentId)
@@ -180,6 +202,9 @@ export async function normalizeInternalOrderInput(db: any, actor: TokenPayload, 
   if (!['external', 'internal_stock', 'internal_fabric_supply'].includes(purpose))
     throw businessError('INVALID_INPUT', '订单用途未识别。');
   if (!isInternalOrderPurpose(purpose)) return { orderPurpose: 'external', internalPurpose: null, internalDemandTeamId: null, internalReceiverId: null };
+  if (actor.platformOnly === true || isAgentActor(actor)) {
+    throw businessError('FORBIDDEN', '当前会话不能直接办理内部订单业务。');
+  }
   const family = orderBusinessFamily(effective);
   if (purpose === 'internal_fabric_supply' && family !== 'fabric') throw businessError('INVALID_INPUT', '内部面料供给单由面料业务建立，成衣订单只引用准确面料行。');
   const rawCtx = currentCompanyId();

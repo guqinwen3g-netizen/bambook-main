@@ -102,7 +102,8 @@ export async function authorizeSupplierSources(tx: SupplierContractTx, prior: To
   if (!ids.length || ids.some(id => typeof id !== 'string' || !id)) return supplierFail('SOURCE_REQUIRED', '每行须明确准确来源订单条目。');
   if (ids.length > 200) return supplierFail('TOO_MANY_SOURCES', '单次最多校验 200 条来源订单条目。', 400);
   let actor = await freshSupplierActor(tx, prior, options.mode);
-  const before = await tx.orderLine.findMany({ where: { id: { in: ids } } });
+  const before = await tx.orderLine.findMany({ where: { id: { in: ids } }, orderBy: { id: 'asc' }, take: ids.length + 1 });
+  if (before.length > ids.length) return supplierFail('AUTHORIZATION_UNAVAILABLE', '来源订单条目数据异常，请联系管理员核对。', 503);
   if (before.length !== ids.length) return supplierFail('NOT_FOUND', '来源条目不存在或不在当前业务范围。', 404);
   let scope = await freshOrderLineScope(tx, actor);
   const orderIds = [...new Set(before.map(line => line.orderId))].sort(compareCodePoint);
@@ -115,7 +116,8 @@ export async function authorizeSupplierSources(tx: SupplierContractTx, prior: To
     actor = await freshSupplierActor(tx, prior, options.mode);
     scope = await freshOrderLineScope(tx, actor);
   }
-  const lines = await tx.orderLine.findMany({ where: { id: { in: ids } } });
+  const lines = await tx.orderLine.findMany({ where: { id: { in: ids } }, orderBy: { id: 'asc' }, take: ids.length + 1 });
+  if (lines.length > ids.length) return supplierFail('AUTHORIZATION_UNAVAILABLE', '来源订单条目数据异常，请联系管理员核对。', 503);
   if (lines.length !== ids.length || lines.some(line => !before.some(old => old.id === line.id && old.orderId === line.orderId)))
     return supplierFail('SOURCE_CHANGED', '来源归属已变化，请刷新重载。', 409);
   const sources: SupplierSourceProof[] = [];
@@ -132,9 +134,12 @@ export async function authorizeSupplierSources(tx: SupplierContractTx, prior: To
         },
         include: { team: { include: { department: true } } },
         orderBy: { id: 'asc' },
-        take: 500,
+        take: 501,
       })
     : [];
+  if (memberships.length > 500) {
+    return supplierFail('AUTHORIZATION_UNAVAILABLE', '业务小组成员记录超出安全上限，请联系管理员核对。', 503);
+  }
   for (const line of lines.sort((a, b) => compareCodePoint(a.id, b.id))) {
     const order = await tx.order.findFirst({ where: { id: line.orderId, deletedAt: null, AND: [scope] } });
     if (!order) return supplierFail('NOT_FOUND', '来源订单不存在或不在当前业务范围。', 404);
@@ -149,7 +154,7 @@ export async function authorizeSupplierSources(tx: SupplierContractTx, prior: To
         return supplierFail('SOURCE_APPROVAL_PENDING', '来源主单审批处理中，供应商业务写入已冻结。', 409);
       if (order.status === 'Cancelled' || order.status === 'Archived') return supplierFail('SOURCE_INACTIVE', '来源订单已取消或归档。', 409);
     }
-    const main = await tx.approvalRequest.findFirst({ where: { actionType: 'order:main_approval', targetType: 'Order', targetId: order.id, status: 'approved' }, orderBy: { createdAt: 'desc' } });
+    const main = await tx.approvalRequest.findFirst({ where: { actionType: 'order:main_approval', targetType: 'Order', targetId: order.id, status: 'approved' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
     const mainFingerprint = supplierObject(main?.payload).contentFingerprint;
     if (options.businessGates !== false && options.formal && (!main || order.status === 'Pending' || typeof mainFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(mainFingerprint)))
       return supplierFail('SOURCE_NOT_APPROVED', '形成供应商承诺前，所有来源主单须有真实有效的批准依据。', 409);

@@ -37,6 +37,7 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { InlineReviewBar } from '../InlineReviewBar';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
+import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 type Domain = 'fabric' | 'garment';
 type StateFilter = 'all' | 'available' | 'inspecting' | 'isolated' | 'lent' | 'cleared';
@@ -207,12 +208,36 @@ export function InventoryPage() {
   const todayDay = businessDate(businessNow());
   const f = state?.fulfillment;
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadCustomers = session.hasPermission('relations:read');
   const isSupplierHostedWarehouse = (w?: { supplierId?: string; custodian?: string } | null) =>
     Boolean(w && (w.supplierId || w.custodian === 'supplier'));
   const maskWarehouseName = (w?: { name: string; supplierId?: string; custodian?: string } | null) =>
     !w ? '仓库不可用' : (isSupplierHostedWarehouse(w) && !canReadSuppliers ? uiText('已隐藏') : w.name);
   const maskWarehouseAddress = (w?: { address: string; supplierId?: string; custodian?: string } | null) =>
     !w ? '' : (isSupplierHostedWarehouse(w) && !canReadSuppliers ? uiText('已隐藏') : w.address);
+  const hiddenCounterpartyNames = React.useMemo(
+    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskInvText = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : raw || ''),
+    [hiddenCounterpartyNames],
+  );
+  const maskInvLocation = React.useCallback(
+    (loc?: string | null, wh?: { name?: string; supplierId?: string; custodian?: string } | null, extraFactory?: string | null) => {
+      if (!loc) return '';
+      if (wh && isSupplierHostedWarehouse(wh) && !canReadSuppliers) return uiText('已隐藏');
+      const masked = maskSupplierLocation(loc, state, canReadSuppliers, { factory: extraFactory });
+      return masked === uiText('已隐藏') ? masked : maskInvText(masked);
+    },
+    [state, canReadSuppliers, maskInvText],
+  );
+  const safeInitialWarehouseLocation = (whId?: string) => {
+    const w = f?.warehouses.find(row => row.id === whId);
+    if (!w) return '';
+    if (isSupplierHostedWarehouse(w) && !canReadSuppliers) return '';
+    return w.name;
+  };
   const supplierWarehouseBlocker = (liveState: MistState | null | undefined, supplierId: string, day: string): string => {
     if (!supplierId) return '';
     const supplier = liveState?.market.suppliers.find(s => s.id === supplierId);
@@ -371,7 +396,22 @@ export function InventoryPage() {
       const whName = stock.warehouseId ? (whObj ? (whHidden ? uiText('已隐藏') : whObj.name) : '仓库不可用') : '';
       const searchWhName = whObj && !whHidden ? whObj.name : '';
       const positions = fulfillmentPositions(stock);
-      const searchText = `${stock.name} ${stock.batchNumber || ''} ${stock.dyeLot || ''} ${stock.otherReceipt?.source || ''} ${stock.location} ${stock.owner} ${positions.map(position => position.location).join(' ')} ${purchase?.code || ''} ${canReadSuppliers ? (purchase?.supplier || '') : ''} ${retCode || ''} ${searchWhName}`.toLowerCase();
+      const hiddenLit = uiText('已隐藏');
+      const searchableLoc = (loc?: string | null, isPosition = false) => {
+        if (!loc) return '';
+        const posWhId = isPosition ? warehouseIdOfStockPosition(ff.warehouses || [], stock, loc) : stock.warehouseId;
+        const posWh = posWhId ? warehouseById.get(posWhId) : undefined;
+        const posWhHidden = Boolean(posWh && isSupplierHostedWarehouse(posWh) && !canReadSuppliers);
+        if (posWhHidden) return '';
+        const masked = maskSupplierLocation(loc, state, canReadSuppliers, { factory: purchase?.supplier });
+        if (!masked || masked === hiddenLit || masked === '已隐藏') return '';
+        const redacted = hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(masked, hiddenCounterpartyNames) : masked;
+        return redacted === hiddenLit || redacted === '已隐藏' ? '' : redacted;
+      };
+      const rawOtherSource = stock.otherReceipt?.source || '';
+      const maskedOtherSource = rawOtherSource && hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(rawOtherSource, hiddenCounterpartyNames) : rawOtherSource;
+      const searchableOtherSource = maskedOtherSource === hiddenLit || maskedOtherSource === '已隐藏' ? '' : maskedOtherSource;
+      const searchText = `${stock.name} ${stock.batchNumber || ''} ${stock.dyeLot || ''} ${searchableOtherSource} ${searchableLoc(stock.location)} ${stock.owner} ${positions.map(position => searchableLoc(position.location, true)).join(' ')} ${purchase?.code || ''} ${canReadSuppliers ? (purchase?.supplier || '') : ''} ${retCode || ''} ${searchWhName}`.toLowerCase();
       stockDerivedById.set(stock.id, {
         domain: stockDomain, state: st, sourceKind, outstanding, inTransit, receiptDay, ageDays,
         displayName, purchase, returnCode: retCode, warehouseName: whName, positions, searchText,
@@ -381,7 +421,7 @@ export function InventoryPage() {
       orderById, purchaseById, returnReceiptById, warehouseById, receiptUsedByTransferKey,
       stockDerivedById, activeWarehouses, fabricLineIds, lineOptions,
     };
-  }, [state, todayDay, workspace?.access, session, canReadSuppliers]);
+  }, [state, todayDay, workspace?.access, session, canReadSuppliers, hiddenCounterpartyNames]);
   const receipt=route.id?inventoryIndex.returnReceiptById.get(route.id):undefined;
   const explicitClaim=route.section?.startsWith('claim:')===true,hasClaim=explicitClaim||!!receipt,claimId=explicitClaim?route.section!.slice(6):receipt?.claimId;
   const claim=state?.platform.claims.find(row=>row.id===claimId),incomingStock=f?.stock.find(row=>row.id===route.id);
@@ -680,7 +720,7 @@ export function InventoryPage() {
     const snap=revLock.capture();
     const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>runWithLock(cmd,snap,opts);
     if(handback&&job)return repairHandbackSpec(state,goods,job,boundRun,snap.expectedRevision,session.hasPermission('relations:read'));
-    const spec=repairRecordSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers,()=>canReadSuppliersRef.current);
+    const spec=repairRecordSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers,()=>canReadSuppliersRef.current,()=>liveSource.current.state ?? undefined);
     return hasExternal?spec:{...spec,requiresSuppliersRead:true};
   };
   const custodySpec=(stock:FulfillmentStock,returning=false):(ModuleEditorSpec & { requiresSuppliersRead?: boolean })|null=>{
@@ -690,7 +730,7 @@ export function InventoryPage() {
     const snap=revLock.capture();
     const boundRun=(cmd:MistCommand,opts?:Parameters<typeof run>[1])=>runWithLock(cmd,snap,opts);
     if(returning)return trip?repairReturnSpec(state,goods,record,trip,boundRun,snap.expectedRevision,canReadSuppliers):null;
-    return {...repairDispatchSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers,()=>canReadSuppliersRef.current),requiresSuppliersRead:true};
+    return {...repairDispatchSpec(state,goods,record,boundRun,snap.expectedRevision,canReadSuppliers,()=>canReadSuppliersRef.current,()=>liveSource.current.state ?? undefined),requiresSuppliersRead:true};
   };
   const isInvOrderWritable = (orderId?: string): boolean => {
     if (!orderId) return true;
@@ -730,19 +770,24 @@ export function InventoryPage() {
       : linked && targets.length !== 1 ? 0 : stock.available;
     const rawInitialQuantity = Math.min(quantity, kind === 'move' ? stock.available : freeQuantity(stock) + (linked ? stockReservedQuantity(stock) : 0));
     const initialQuantity = Number.isFinite(rawInitialQuantity) ? rawInitialQuantity : 0;
+    const whObj = stock.warehouseId ? inventoryIndex.warehouseById.get(stock.warehouseId) : undefined;
+    const purchase = stock.purchaseId ? inventoryIndex.purchaseById.get(stock.purchaseId) : undefined;
+    const hiddenLit = uiText('已隐藏');
+    const maskedInitLoc = maskInvLocation(stock.location, whObj, purchase?.supplier);
+    const safeInitialLoc = !maskedInitLoc || maskedInitLoc === hiddenLit || maskedInitLoc === '已隐藏' ? '' : maskedInitLoc;
     return {
       title: ({ issue: linked ? '登记发料' : '登记出库', return: '按原出库退回', move: '登记库存移位' })[kind],
       ...(kind === 'return' && state && materialDeliveryRows(state).some(row => row.kind === 'issue' && state.fulfillment.stockMovements.some(movement => movement.id === row.id && movement.stockId === stock.id) && Number(row.rejected) > Number(row.returned)) ? { description: '拒收料优先退回并隔离，待处置。' } : {}),
       submitLabel: ({ issue: linked ? '登记发料' : '登记出库', return: '登记退回', move: '登记移位' })[kind],
       fields: [
         ...(linked ? [field('targetProductionId', '接收加工单', 'select', true, [emptyOption, ...targets])] : []),
-        ...(kind !== 'return' && fulfillmentPositions(stock).length > 1 ? [field('sourceLocation', kind === 'move' ? '移出位置' : '本次出库位置', 'select', true, [{ value: '__choose__', label: '请选择位置' }, ...fulfillmentPositions(stock).map(position => ({ value: position.location, label: `${position.location || uiText('位置未记录')} · ${position.available}${unitSuffix(stock.unit)}`, preserveLabel: true }))])] : []),
-        ...(kind === 'return' ? [field('issueId', '原出库', 'select', true, [emptyOption, ...(f?.stockMovements || []).filter(movement => movement.stockId === stock.id && movement.kind === 'issue' && !movement.shipmentLink && !movement.shipmentCorrectionHold && stockIssueRemaining(state!, movement.id) > 0).map(movement => ({ value: movement.id, label: `${movement.person} · ${uiText('可退回')} ${stockIssueRemaining(state!, movement.id)}${unitSuffix(stock.unit)} · ${movement.location} · ${businessWhen(movement.at)} · ${movement.note}`, preserveLabel: true }))])] : []),
+        ...(kind !== 'return' && fulfillmentPositions(stock).length > 1 ? [field('sourceLocation', kind === 'move' ? '移出位置' : '本次出库位置', 'select', true, [{ value: '__choose__', label: '请选择位置' }, ...fulfillmentPositions(stock).map(position => { const posWhId = warehouseIdOfStockPosition(f?.warehouses || [], stock, position.location); const posWh = posWhId ? inventoryIndex.warehouseById.get(posWhId) : undefined; return { value: position.location, label: `${maskInvLocation(position.location, posWh, purchase?.supplier) || uiText('位置未记录')} · ${position.available}${unitSuffix(stock.unit)}`, preserveLabel: true }; })])] : []),
+        ...(kind === 'return' ? [field('issueId', '原出库', 'select', true, [emptyOption, ...(f?.stockMovements || []).filter(movement => movement.stockId === stock.id && movement.kind === 'issue' && !movement.shipmentLink && !movement.shipmentCorrectionHold && stockIssueRemaining(state!, movement.id) > 0).map(movement => ({ value: movement.id, label: `${maskInvText(movement.person)} · ${uiText('可退回')} ${stockIssueRemaining(state!, movement.id)}${unitSuffix(stock.unit)} · ${maskInvLocation(movement.location, movement.location === stock.location ? whObj : undefined, purchase?.supplier)} · ${businessWhen(movement.at)} · ${maskInvText(movement.note)}`, preserveLabel: true }))])] : []),
         { ...field('quantity', uiUnit(stock.unit) ? `数量（${uiUnit(stock.unit)}）` : '数量', 'number'), min: 0.0001, step: 'any' },
         field('location', kind === 'move' ? '移入位置' : '交接地点'), field('person', linked ? '交接联系人' : kind === 'issue' ? '接收方（工厂 / 出运 / 人员）' : '接收 / 交付方'), field('note', '交接依据', 'textarea'),
         ...(kind === 'issue' ? [confirmField('出库后不能撤销，只能按原出库退回')] : []),
       ],
-      initialValues: { confirm: false, quantity: kind === 'return' ? '' : kind === 'move' && fulfillmentPositions(stock).length > 1 ? '' : initialQuantity, location: kind === 'return' || stock.location === '多个位置' ? '' : stock.location, person: '', note: '', issueId: '', sourceLocation: '__choose__', targetProductionId: targets.length === 1 ? targets[0].value : '' },
+      initialValues: { confirm: false, quantity: kind === 'return' ? '' : kind === 'move' && fulfillmentPositions(stock).length > 1 ? '' : initialQuantity, location: kind === 'return' || stock.location === '多个位置' ? '' : safeInitialLoc, person: '', note: '', issueId: '', sourceLocation: '__choose__', targetProductionId: targets.length === 1 ? targets[0].value : '' },
       submit: v => {
         if (kind === 'issue') confirmed(v);
         const payload = { id: stock.id, quantity: number(v, 'quantity'), location: text(v, 'location'), person: text(v, 'person'), note: text(v, 'note'), ...(text(v, 'sourceLocation') !== '__choose__' ? { sourceLocation: text(v, 'sourceLocation') } : {}) };
@@ -759,8 +804,8 @@ export function InventoryPage() {
     fields: [field('reason', '来源类型', 'select', true, [emptyOption, ...Object.entries(OTHER_RECEIPT_REASONS).map(([value, label]) => ({ value, label }))]), field('lineId', '订单条目', 'select', true, lineOptions), field('source', '来源单位 / 单号'), field('evidence', '入库依据', 'textarea'),
       field('name', '物料名称'), { ...choiceField('unit', '单位', undefined), optionsOf: () => localizedUnitOptions(UNITS) }, { ...field('quantity', '入库数量', 'number'), min: 0.0001, step: 'any' }, ...(activeWarehouses.length ? [field('warehouseId', '仓库', 'select', true, [emptyOption, ...activeWarehouses])] : []), field('location', '库位'), { ...field('dyeLot', '缸号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('shade', '色号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: { key: 'lineId', values: fabricLineIds } },
       { ...field('unitCost', '单位成本', 'number', false), min: 0, step: 'any' }, { ...choiceField('currency', '币种', CURRENCIES, false, true) }],
-    initialValues: { reason: '', lineId: '', source: '', evidence: '', name: '', unit: '', quantity: '', warehouseId: activeWarehouses.length === 1 ? activeWarehouses[0].value : '', location: activeWarehouses.length === 1 ? warehouseName(activeWarehouses[0].value) : '', dyeLot: '', shade: '', rolls: '', unitCost: '', currency: '' },
-    derive: (key, value) => key === 'warehouseId' ? { location: warehouseName(String(value || '')) || '' } : {},
+    initialValues: { reason: '', lineId: '', source: '', evidence: '', name: '', unit: '', quantity: '', warehouseId: activeWarehouses.length === 1 ? activeWarehouses[0].value : '', location: activeWarehouses.length === 1 ? safeInitialWarehouseLocation(activeWarehouses[0].value) : '', dyeLot: '', shade: '', rolls: '', unitCost: '', currency: '' },
+    derive: (key, value) => key === 'warehouseId' ? { location: safeInitialWarehouseLocation(String(value || '')) } : {},
     submit: v => {
       const line = state?.orderLines.find(row => row.id === text(v, 'lineId'));
       if (!line) throw new Error('请选择订单条目');
@@ -904,20 +949,20 @@ export function InventoryPage() {
   const stateCount = (value: StateFilter) => stateCounts[value];
   const metrics = (value: Domain) => domainMetrics[value];
   const columns: Column<FulfillmentStock>[] = [
-    { key: 'name', header: '物料 / 产品 · 来源批次', width: 'minmax(170px,1.6fr)', render: stock => { const d = inventoryIndex.stockDerivedById.get(stock.id); return <div className="mist-col" style={{ gap: 2 }}><span>{d ? d.displayName : state ? stockName(state, stock) : stock.name}</span><small className="mist-muted">{isReturn(stock) ? `${d?.returnCode || uiText('退货单不可用')} · ${stock.batchNumber}` : stock.sourceKind === 'other' ? (stock.otherReceipt ? `${uiText(OTHER_RECEIPT_REASONS[stock.otherReceipt.reason] ?? stock.otherReceipt.reason)} · ${stock.otherReceipt.source}` : uiText('其他入库')) : `${d?.purchase?.code || uiText('来源采购不可用')}${stock.batchNumber ? ` · ${stock.batchNumber}` : ''}`}{stock.dyeLot ? ` ${ui`· 缸号 ${stock.dyeLot}`}` : ''}</small></div>; } },
+    { key: 'name', header: '物料 / 产品 · 来源批次', width: 'minmax(170px,1.6fr)', render: stock => { const d = inventoryIndex.stockDerivedById.get(stock.id); return <div className="mist-col" style={{ gap: 2 }}><span>{d ? d.displayName : state ? stockName(state, stock) : stock.name}</span><small className="mist-muted">{isReturn(stock) ? `${d?.returnCode || uiText('退货单不可用')} · ${stock.batchNumber}` : stock.sourceKind === 'other' ? (stock.otherReceipt ? `${uiText(OTHER_RECEIPT_REASONS[stock.otherReceipt.reason] ?? stock.otherReceipt.reason)} · ${maskInvText(stock.otherReceipt.source)}` : uiText('其他入库')) : `${d?.purchase?.code || uiText('来源采购不可用')}${stock.batchNumber ? ` · ${stock.batchNumber}` : ''}`}{stock.dyeLot ? ` ${ui`· 缸号 ${stock.dyeLot}`}` : ''}</small></div>; } },
     { key: 'source', header: '订单条目', width: 'minmax(120px,1fr)', hideOnMobile: true, render: stock => <SourceLink source={{ kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }} /> },
-    { key: 'location', header: '位置 / 货权', width: 'minmax(120px,1fr)', hideOnMobile: true, render: stock => { const d = inventoryIndex.stockDerivedById.get(stock.id), positions = d?.positions ?? fulfillmentPositions(stock), wh = stock.warehouseId ? (d?.warehouseName || warehouseName(stock.warehouseId)) : ''; return <div className="mist-col" style={{ gap: 2 }}><span>{wh ? <>{wh === '仓库不可用' ? uiText(wh) : wh} · </> : null}{positions.length > 1 ? ui`${positions.length} 个位置` : stock.location || uiText('位置未记录')}</span><small className="mist-muted">{stock.owner}</small></div>; } },
+    { key: 'location', header: '位置 / 货权', width: 'minmax(120px,1fr)', hideOnMobile: true, render: stock => { const d = inventoryIndex.stockDerivedById.get(stock.id), positions = d?.positions ?? fulfillmentPositions(stock), whObj = stock.warehouseId ? inventoryIndex.warehouseById.get(stock.warehouseId) : undefined, whHidden = Boolean(whObj && isSupplierHostedWarehouse(whObj) && !canReadSuppliers), wh = stock.warehouseId ? (d?.warehouseName || warehouseName(stock.warehouseId)) : '', displayLoc = maskInvLocation(stock.location, whObj, d?.purchase?.supplier); return <div className="mist-col" style={{ gap: 2 }}><span>{whHidden ? uiText('已隐藏') : <>{wh ? <>{wh === '仓库不可用' ? uiText(wh) : wh} · </> : null}{positions.length > 1 ? ui`${positions.length} 个位置` : displayLoc || uiText('位置未记录')}</>}</span><small className="mist-muted">{stock.owner}</small></div>; } },
     { key: 'quantity', header: '数量', width: '188px', align: 'right', render: stock => { const d = inventoryIndex.stockDerivedById.get(stock.id), out = d ? d.outstanding : state ? stockOutstanding(state, stock) : 0, inTransit = d ? d.inTransit : state ? stockInTransit(state, stock.id) : 0, res = stockReservedQuantity(stock), free = freeQuantity(stock), unitLabel = uiUnit(stock.unit); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'normal', overflowWrap: 'break-word' }}>{(isReturn(stock) ? ui`可用 ${stock.available} / 现存 ${stock.onHand} / 隔离 ${stock.locked} ${unitLabel}` : res > 0 ? ui`可分配 ${free} / 在库 ${stock.available} ${unitLabel}` : ui`可用 ${stock.available} / 累计入库 ${stock.quantity} ${unitLabel}`).trim()}</span>{out > 0 && <small className="mist-muted">{uiText("已出库 ")}{out}{unitLabel ? ` ${unitLabel}` : ''}</small>}{res > 0 && <small className="mist-muted">{uiText("已预留 ")}{res}{unitLabel ? ` ${unitLabel}` : ''}</small>}{inTransit > 0 && <small className="mist-muted">{uiText("在途 ")}{inTransit}{unitLabel ? ` ${unitLabel}` : ''}</small>}</div>; } },
     { key: 'age', header: '库龄', width: '72px', align: 'right', hideOnMobile: true, render: stock => { const days = inventoryIndex.stockDerivedById.get(stock.id)?.ageDays ?? inventoryAgeDays(state!, stock, businessNow().toISOString()); return stock.available > 0 ? <span className="mist-num">{days}{uiText(" 天")}</span> : <span className="mist-muted">—</span>; } },
     { key: 'state', header: '状态', width: '80px', render: stock => { if (!state) return null; const d = inventoryIndex.stockDerivedById.get(stock.id), st = d?.state ?? stockState(state, stock), ageDays = d?.ageDays ?? inventoryAgeDays(state, stock, businessNow().toISOString()); return st === 'available' && ageDays > SLOW_DAYS ? <Pill tone="warn">{uiText('呆滞')}</Pill> : <Pill tone={STATE_TONE[st]}>{uiText(STATE_PILL[st])}</Pill>; } },
   ];
-  const exportRows = () => { const now = businessNow().toISOString(); exportRecords('库存来源台账', ['名称', '来源', '批号', '缸号', '订单条目', '累计入库', '在库数量', '隔离', '可用', '已预留', '借样在外', '在途', '已出库（净）', '单位', '入库日期', '库龄（天）', ...(canCost ? ['单位成本', '库存金额', '币种'] : []), '仓库', '位置', '货权'], rows.map(stock => { const cost = canCost ? stockUnitCost(state!, stock) : undefined; const valMinor = cost ? exactProductMinor(stockLoanAdjustedValuationQuantity(stock), cost.unitCost) : null; return [stock.name, isReturn(stock) ? returnCode(stock) : stock.sourceKind === 'other' ? stock.otherReceipt?.source : purchaseOf(stock)?.code || stock.receiptId, stock.batchNumber || '', stock.dyeLot || '', fulfillmentSourceLabel(state!, { kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }), stock.quantity, stock.onHand ?? stock.available, stock.locked ?? '', stock.available, stockReservedQuantity(stock), stockSampleLoanQuantity(stock), stockInTransit(state!, stock.id), stockOutstanding(state!, stock), stock.unit, stockReceiptDay(state!,stock), inventoryAgeDays(state!, stock, now), ...(canCost ? [cost?.unitCost ?? '', valMinor === null ? '' : (valMinor / 100).toFixed(2), cost?.currency ?? ''] : []), warehouseName(stock.warehouseId), stock.location, stock.owner]; })); };
+  const exportRows = () => { const now = businessNow().toISOString(); exportRecords('库存来源台账', ['名称', '来源', '批号', '缸号', '订单条目', '累计入库', '在库数量', '隔离', '可用', '已预留', '借样在外', '在途', '已出库（净）', '单位', '入库日期', '库龄（天）', ...(canCost ? ['单位成本', '库存金额', '币种'] : []), '仓库', '位置', '货权'], rows.map(stock => { const cost = canCost ? stockUnitCost(state!, stock) : undefined; const valMinor = cost ? exactProductMinor(stockLoanAdjustedValuationQuantity(stock), cost.unitCost) : null; const whObj = stock.warehouseId ? inventoryIndex.warehouseById.get(stock.warehouseId) : undefined; return [stock.name, isReturn(stock) ? returnCode(stock) : stock.sourceKind === 'other' ? maskInvText(stock.otherReceipt?.source) : purchaseOf(stock)?.code || stock.receiptId, stock.batchNumber || '', stock.dyeLot || '', fulfillmentSourceLabel(state!, { kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }), stock.quantity, stock.onHand ?? stock.available, stock.locked ?? '', stock.available, stockReservedQuantity(stock), stockSampleLoanQuantity(stock), stockInTransit(state!, stock.id), stockOutstanding(state!, stock), stock.unit, stockReceiptDay(state!,stock), inventoryAgeDays(state!, stock, now), ...(canCost ? [cost?.unitCost ?? '', valMinor === null ? '' : (valMinor / 100).toFixed(2), cost?.currency ?? ''] : []), warehouseName(stock.warehouseId), maskInvLocation(stock.location, whObj, purchaseOf(stock)?.supplier), stock.owner]; })); };
   const filtersOn = !!needle || stateFilter !== 'all' || sourceFilter !== 'all' || !!warehouseFilter;
   const empty = filtersOn && domainRows.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的库存")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStateFilter('all'); setSourceFilter('all'); setWarehouseFilter(''); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Boxes} title={invalidSource ? uiText('来源不匹配') : sourceMode ? uiText('本来源还没有入库批次') : ui`${uiText(DOMAIN_LABEL[domain])}还没有库存`} description={uiText(invalidSource ? '请返回来源案件重新选择准确退货单。' : '')} action={!sourceMode && session.canAccessView(View.Procurement) ? <Button onClick={() => go('procurement')}>{uiText("前往采购管理")}</Button> : undefined} />;
   const detail = selected && state
-    ? <StockDetail stock={selected} issueBlocker={issueBlocker(selected)} state={state} can={canStockWrite(selected)} canReadSuppliers={canReadSuppliers} canFinance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
+    ? <StockDetail stock={selected} issueBlocker={issueBlocker(selected)} state={state} can={canStockWrite(selected)} canReadSuppliers={canReadSuppliers} canReadCustomers={canReadCustomers} canFinance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onMove={kind => openDialog('inventory', moveSpec(selected, kind))} onScrap={() => openDialog('inventory', scrapSpec(selected))} onRepair={() => {const spec=repairSpec(selected);if(spec)editor.open(spec);}} onHandback={() => {const spec=repairSpec(selected,true);if(spec)editor.open(spec);}} onDispatch={()=>{const spec=custodySpec(selected);if(spec)editor.open(spec);}} onRepairReturn={()=>{const spec=custodySpec(selected,true);if(spec)editor.open(spec);}}
         onInspect={returnId => { const snap = revLock.capture(); openDialog('inventory', {title:'隔离料送复检',submitLabel:'发起复检',fields:[field('due','预计检查日','date')],initialValues:{due:today()},submit:v=>runWithLock({type:'fulfillment.inventory.quarantine.request',payload:{returnId,due:text(v,'due')}},snap)}); }}
         onRelease={returnId => { const snap = revLock.capture(); openDialog('inventory', {title:'恢复可用库存',submitLabel:'确认恢复',fields:[field('evidence','处置依据','textarea')],initialValues:{evidence:''},submit:v=>runWithLock({type:'fulfillment.inventory.quarantine.dispose',payload:{returnId,decision:'release',evidence:text(v,'evidence')}},snap)}); }}
@@ -1010,8 +1055,8 @@ export function InventoryPage() {
   </MistPage></Nav.Provider>;
 }
 
-function StockDetail({ stock, issueBlocker, state, can, canReadSuppliers = true, isShipmentWritable, locked, canClaims, canQc, canFinance, canDecideRecovery, onDecideRecovery, canReserve, canCost, canTransfer, onTransfer, onTransferReceive, onCount, onReserve, onReleaseReservation, onMove, onScrap, onRepair, onHandback, onDispatch, onRepairReturn, onInspect, onRelease, onDispose, onRevokeRecovery, onQc, onPurchase, onClaim, onLinkShipment, onUnlinkShipment, onCorrectShipment }: {
-  stock: FulfillmentStock; issueBlocker?: string; state: MistState; can: boolean; canReadSuppliers?: boolean; isShipmentWritable?: (s?: FulfillmentShipment) => boolean; locked: boolean; canClaims: boolean; canFinance: boolean;
+function StockDetail({ stock, issueBlocker, state, can, canReadSuppliers = true, canReadCustomers = true, isShipmentWritable, locked, canClaims, canQc, canFinance, canDecideRecovery, onDecideRecovery, canReserve, canCost, canTransfer, onTransfer, onTransferReceive, onCount, onReserve, onReleaseReservation, onMove, onScrap, onRepair, onHandback, onDispatch, onRepairReturn, onInspect, onRelease, onDispose, onRevokeRecovery, onQc, onPurchase, onClaim, onLinkShipment, onUnlinkShipment, onCorrectShipment }: {
+  stock: FulfillmentStock; issueBlocker?: string; state: MistState; can: boolean; canReadSuppliers?: boolean; canReadCustomers?: boolean; isShipmentWritable?: (s?: FulfillmentShipment) => boolean; locked: boolean; canClaims: boolean; canFinance: boolean;
   onMove: (kind: 'issue' | 'return' | 'move') => void; onScrap: () => void; onRepair:()=>void; onHandback:()=>void; onDispatch:()=>void; onRepairReturn:()=>void; onPurchase?: (id: string) => void; onClaim: (id: string, section?: string) => void;
   onInspect:(id:string)=>void; onRelease:(id:string)=>void; onQc:(id:string)=>void; canQc:boolean;
   onLinkShipment:(id:string)=>void; onUnlinkShipment:(id:string)=>void;
@@ -1026,7 +1071,19 @@ function StockDetail({ stock, issueBlocker, state, can, canReadSuppliers = true,
   const repair=goods&&record?latestClaimRepair(goods,record.id):undefined,isRepair=disposition?.kind==='Repair'&&goods?.destination==='Repair';
   const dispatch=goods&&record?pendingRepairDispatch(goods,record.id):undefined,unrecorded=goods&&record?unrecordedRepairDispatch(goods,record.id):undefined;
   const warehouse = f.warehouses.find(row => row.id === stock.warehouseId);
-  const detailWhName = (w?: ClaimInventoryWarehouse) => !w ? uiText('仓库不可用') : ((w.supplierId || w.custodian === 'supplier') && !canReadSuppliers ? uiText('已隐藏') : w.name);
+  const isWhHosted = (w?: ClaimInventoryWarehouse | null) => Boolean(w && (w.supplierId || w.custodian === 'supplier'));
+  const detailWhName = (w?: ClaimInventoryWarehouse) => !w ? uiText('仓库不可用') : (isWhHosted(w) && !canReadSuppliers ? uiText('已隐藏') : w.name);
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw || '');
+  const maskLoc = (loc?: string | null, wh?: ClaimInventoryWarehouse | null) => {
+    if (!loc) return '';
+    if (isWhHosted(wh) && !canReadSuppliers) return uiText('已隐藏');
+    const masked = maskSupplierLocation(loc, state, canReadSuppliers, { factory: purchase?.supplier });
+    return masked === uiText('已隐藏') ? masked : maskText(masked);
+  };
   const movements = f.stockMovements.filter(movement => movement.stockId === stock.id);
   const disposedQuantity = movements.filter(m=>m.quarantineDisposition&&m.quarantineDisposition.decision!=='release').reduce((n,m)=>round(n+(m.quarantinedQuantity||0)),0);
   const openIssues = movements.filter(movement => movement.kind === 'issue' && stockIssueRemaining(state, movement.id) > 0);
@@ -1048,7 +1105,7 @@ function StockDetail({ stock, issueBlocker, state, can, canReadSuppliers = true,
     : { tone: 'neutral', title: '已出清', text: '' };
   const returnedReason = '退回隔离库存须按批准去向处置，不能通用领出或移位';
   return <DetailBody data-stock-detail={stock.id} heading={<div>
-      <span className="mist-mono mist-muted">{returned ? returnCode(state, stock) || uiText('退货单不可用') : other ? stock.otherReceipt?.source || uiText('其他入库') : purchase?.code || uiText('来源采购不可用')}{stock.batchNumber ? ` · ${stock.batchNumber}` : ''}</span>
+      <span className="mist-mono mist-muted">{returned ? returnCode(state, stock) || uiText('退货单不可用') : other ? maskText(stock.otherReceipt?.source) || uiText('其他入库') : purchase?.code || uiText('来源采购不可用')}{stock.batchNumber ? ` · ${stock.batchNumber}` : ''}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{stockName(state, stock)}</div>
     </div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATE_TONE[current]}>{uiText(STATE_LABEL[current])}</Pill><Pill>{uiText(returned ? '退货入库' : other ? (stock.otherReceipt ? OTHER_RECEIPT_REASONS[stock.otherReceipt.reason] ?? stock.otherReceipt.reason : '其他入库') : '采购交付入库')}</Pill>{current === 'available' && age > SLOW_DAYS && <Pill tone="warn">{ui`呆滞 ${age} 天`}</Pill>}{counting && <Pill tone="warn">{uiText('盘点待审批')}</Pill>}{domain && <Pill>{uiText(domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>}{out > 0 && <Pill>{uiText("已出库 ")}{qtyWithUnit(out)}</Pill>}</div>
@@ -1069,10 +1126,10 @@ function StockDetail({ stock, issueBlocker, state, can, canReadSuppliers = true,
     ]} />
     {isRepair&&goods&&record&&<ClaimRepairWork goods={goods} state={state} receivedEventId={record.id} busy={locked}/>}
     {returned
-      ? <KeyValue items={[{ label: '来源订单', value: <SourceLink source={{ kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }} /> }, { label: '入库日期 / 库龄', value: `${stockReceiptDay(state,stock)} · ${ui`${age} 天`}` }, { label: '正式退货单', value: returnCode(state, stock) || uiText('不可用') }, { label: '来源案件', value: sourceClaim?.code || uiText('不可用') }, { label: '来源CI', value: state.invoices.find(invoice => invoice.id === stock.invoiceId)?.code || uiText('来源发票不可用') }, { label: '来源出运', value: f.shipments.find(shipment => shipment.id === record?.source.shipmentId)?.code || uiText('来源出运不可用') }, { label: '批号', value: stock.batchNumber }, { label: '累计入库', value: qtyWithUnit(stock.quantity) }, { label: '在库数量', value: qtyWithUnit(stock.onHand ?? 0) }, { label: '隔离数量', value: qtyWithUnit(stock.locked ?? 0) }, { label: '可用数量', value: qtyWithUnit(stock.available) }, { label: '仓库', value: warehouse ? `${warehouse.code} · ${detailWhName(warehouse)}` : uiText('仓库不可用') }, { label: '位置', value: stock.location }, { label: '货权', value: stock.owner }, { label: '货权确认日期', value: stock.ownershipDate }, { label: '货权依据', value: stock.ownershipEvidence }, { label: '计量单位', value: unitLabel || '—' }]} />
+      ? <KeyValue items={[{ label: '来源订单', value: <SourceLink source={{ kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }} /> }, { label: '入库日期 / 库龄', value: `${stockReceiptDay(state,stock)} · ${ui`${age} 天`}` }, { label: '正式退货单', value: returnCode(state, stock) || uiText('不可用') }, { label: '来源案件', value: sourceClaim?.code || uiText('不可用') }, { label: '来源CI', value: state.invoices.find(invoice => invoice.id === stock.invoiceId)?.code || uiText('来源发票不可用') }, { label: '来源出运', value: f.shipments.find(shipment => shipment.id === record?.source.shipmentId)?.code || uiText('来源出运不可用') }, { label: '批号', value: stock.batchNumber }, { label: '累计入库', value: qtyWithUnit(stock.quantity) }, { label: '在库数量', value: qtyWithUnit(stock.onHand ?? 0) }, { label: '隔离数量', value: qtyWithUnit(stock.locked ?? 0) }, { label: '可用数量', value: qtyWithUnit(stock.available) }, { label: '仓库', value: warehouse ? `${warehouse.code} · ${detailWhName(warehouse)}` : uiText('仓库不可用') }, { label: '位置', value: maskLoc(stock.location, warehouse) }, { label: '货权', value: stock.owner }, { label: '货权确认日期', value: stock.ownershipDate }, { label: '货权依据', value: maskText(stock.ownershipEvidence) }, { label: '计量单位', value: unitLabel || '—' }]} />
       : <Facts items={[
         { label: '来源订单条目', value: <SourceLink source={{ kind: 'orderLine', orderId: stock.orderId, lineId: stock.lineId }} /> },
-        other ? { label: '来源', value: stock.otherReceipt?.source || uiText('其他入库') } : { label: '来源采购', value: purchase ? (onPurchase ? <TextLink onClick={() => onPurchase(purchase.id)}>{purchase.code} · {canReadSuppliers ? purchase.supplier : uiText('已隐藏')}</TextLink> : <span>{purchase.code} · {canReadSuppliers ? purchase.supplier : uiText('已隐藏')}</span>) : uiText('来源采购不可用') },
+        other ? { label: '来源', value: maskText(stock.otherReceipt?.source) || uiText('其他入库') } : { label: '来源采购', value: purchase ? (onPurchase ? <TextLink onClick={() => onPurchase(purchase.id)}>{purchase.code} · {canReadSuppliers ? purchase.supplier : uiText('已隐藏')}</TextLink> : <span>{purchase.code} · {canReadSuppliers ? purchase.supplier : uiText('已隐藏')}</span>) : uiText('来源采购不可用') },
         { label: '入库日期 / 库龄', value: `${stockReceiptDay(state,stock)} · ${ui`${age} 天`}` },
         ...(stock.dyeLot || stock.shade ? [{ label: '缸号 / 色号', value: [stock.dyeLot, stock.shade].filter(Boolean).join(' · ') }] : []),
         { label: '累计入库', value: qtyWithUnit(stock.quantity) },
@@ -1084,16 +1141,16 @@ function StockDetail({ stock, issueBlocker, state, can, canReadSuppliers = true,
         ...((stock.locked || 0) > 0 ? [{ label: '隔离待处置', value: qtyWithUnit(stock.locked ?? 0) }] : []),
         ...(disposedQuantity > 0 ? [{ label: '退供 / 报废', value: qtyWithUnit(disposedQuantity) }] : []),
         { label: '已出库（净）', value: out > 0 ? qtyWithUnit(out) : uiText('无') },
-        { label: '仓库 / 位置', value: `${warehouse ? `${detailWhName(warehouse)} · ` : ''}${stock.location || uiText('位置未记录')}` },
+        { label: '仓库 / 位置', value: isWhHosted(warehouse) && !canReadSuppliers ? uiText('已隐藏') : `${warehouse ? `${detailWhName(warehouse)} · ` : ''}${maskLoc(stock.location, warehouse) || uiText('位置未记录')}` },
         { label: '货权', value: stock.owner },
       ]} />}
-    {receipt?.evidence && !returned && <p className="mist-sub">{uiText("入库依据：")}{receipt.evidence}</p>}
-    {other && stock.otherReceipt?.evidence && <p className="mist-sub">{uiText("入库依据：")}{stock.otherReceipt.evidence}</p>}
-    <PositionSummary row={stock} />
+    {receipt?.evidence && !returned && <p className="mist-sub">{uiText("入库依据：")}{maskText(receipt.evidence)}</p>}
+    {other && stock.otherReceipt?.evidence && <p className="mist-sub">{uiText("入库依据：")}{maskText(stock.otherReceipt.evidence)}</p>}
+    <PositionSummary row={stock} formatLocation={loc => { const posWhId = warehouseIdOfStockPosition(f.warehouses || [], stock, loc); const posWh = posWhId ? f.warehouses.find(w => w.id === posWhId) : undefined; return maskLoc(loc, posWh); }} />
     {transfers.length > 0 && <DetailBlock title={uiText('调拨在途')}>
       <DataTable ariaLabel={uiText('调拨在途')} rows={transfers} rowKey={t => t.id} columns={[
         { key: 'code', header: '调拨单', render: t => <Mono>{t.code}</Mono> },
-        { key: 'to', header: '调入', render: t => { const toWh = f.warehouses.find(w => w.id === t.toWarehouseId); return <span>{`${toWh ? detailWhName(toWh) : ''} · ${t.toLocation}`}</span>; } },
+        { key: 'to', header: '调入', render: t => { const toWh = f.warehouses.find(w => w.id === t.toWarehouseId); return <span>{isWhHosted(toWh) && !canReadSuppliers ? uiText('已隐藏') : `${toWh ? detailWhName(toWh) : ''} · ${maskLoc(t.toLocation, toWh)}`}</span>; } },
         { key: 'qty', header: '数量', align: 'right', render: t => qtyWithUnit(t.quantity) },
         { key: 'act', header: '', align: 'right', render: t => can ? <Button size="sm" disabled={locked} onClick={() => onTransferReceive(t.id)}>{uiText('到仓')}</Button> : '—' },
       ]} />
@@ -1115,16 +1172,16 @@ function StockDetail({ stock, issueBlocker, state, can, canReadSuppliers = true,
     </DetailBlock>}
     {movements.some(m=>m.quarantinedQuantity) && <DetailBlock title={uiText('退料复检')}>
       {movements.filter(m=>m.quarantinedQuantity).map(m=>{const task=state.fulfillment.qcTasks.find(t=>t.id===m.quarantineTaskId), report=task&&state.fulfillment.qcReports.find(r=>r.id===task.reportIds.at(-1));return <div className="mist-col" key={m.id}>
-        <div className="mist-row"><span>{qtyWithUnit(m.quarantinedQuantity ?? 0)} · {m.location}</span><Pill tone={m.quarantineDisposition?'ok':report?.result==='reject'?'bad':'warn'}>{uiText(m.quarantineDisposition?({release:'已恢复可用',supplierReturn:'已退供应商',scrap:'已报废'} as const)[m.quarantineDisposition.decision]:report?.result==='pass'?'复检通过':report?.result==='reject'?'复检未通过':report?.result==='conditional'?'复检有保留':m.quarantineTaskId?'待复检':'待送检')}</Pill></div>
+        <div className="mist-row"><span>{qtyWithUnit(m.quarantinedQuantity ?? 0)} · {maskLoc(m.location, m.location === stock.location ? warehouse : undefined)}</span><Pill tone={m.quarantineDisposition?'ok':report?.result==='reject'?'bad':'warn'}>{uiText(m.quarantineDisposition?({release:'已恢复可用',supplierReturn:'已退供应商',scrap:'已报废'} as const)[m.quarantineDisposition.decision]:report?.result==='pass'?'复检通过':report?.result==='reject'?'复检未通过':report?.result==='conditional'?'复检有保留':m.quarantineTaskId?'待复检':'待送检')}</Pill></div>
         <div className="mist-row">{can&&!m.quarantineTaskId&&!m.quarantineDisposition&&<Button disabled={locked} onClick={()=>onInspect(m.id)}>{uiText('送复检')}</Button>}{m.quarantineTaskId&&canQc&&<Button variant="quiet" onClick={()=>onQc(m.quarantineTaskId!)}>{uiText('查看复检')}</Button>}{can&&!m.quarantineDisposition&&report?.result==='pass'&&<Button disabled={locked} onClick={()=>onRelease(m.id)}>{uiText('恢复可用')}</Button>}{can&&!m.quarantineDisposition&&report?.result==='reject'&&<><Button disabled={locked} onClick={()=>onDispose(m.id,'supplierReturn')}>{uiText('退供应商')}</Button><Button variant="danger" disabled={locked} onClick={()=>onDispose(m.id,'scrap')}>{uiText('报废')}</Button></>}</div>
-        {m.quarantineDisposition&&<div>{m.quarantineDisposition.evidence}{m.quarantineDisposition.decision!=='release'&&canFinance&&(m.quarantineDisposition.financeReviews?.some(r=>!r.reversed)?` · ${uiText('财务已核对')}`:` · ${uiText('采购结算待核对')}`)}</div>}
-        {m.quarantineDisposition&&m.quarantineDisposition.decision!=='release'&&(()=>{const d=m.quarantineDisposition!,decided=d.recoveryDecision||d.noRecoveryDecision,reviewed=d.financeReviews?.some(r=>!r.reversed);return <div className="mist-row">{decided?<><span>{d.recoveryDecision?`${uiText('追偿')} ${!canCost||d.recoveryDecision.amountMasked?uiText('已隐藏'):`${d.recoveryDecision.amount} ${d.recoveryDecision.currency}`} · ${d.recoveryDecision.actor} · ${d.recoveryDecision.reason}`:`${uiText('不追偿')} · ${d.noRecoveryDecision!.actor} · ${d.noRecoveryDecision!.evidence}`}</span>{canDecideRecovery&&!reviewed&&<Button disabled={locked} size="sm" onClick={()=>onRevokeRecovery(m.id,!!d.recoveryDecision)}>{uiText('撤回决定')}</Button>}</>:canDecideRecovery&&<Button disabled={locked} size="sm" onClick={()=>onDecideRecovery(m.id)}>{uiText('追偿决定')}</Button>}</div>;})()}
+        {m.quarantineDisposition&&<div>{maskText(m.quarantineDisposition.evidence)}{m.quarantineDisposition.decision!=='release'&&canFinance&&(m.quarantineDisposition.financeReviews?.some(r=>!r.reversed)?` · ${uiText('财务已核对')}`:` · ${uiText('采购结算待核对')}`)}</div>}
+        {m.quarantineDisposition&&m.quarantineDisposition.decision!=='release'&&(()=>{const d=m.quarantineDisposition!,decided=d.recoveryDecision||d.noRecoveryDecision,reviewed=d.financeReviews?.some(r=>!r.reversed);return <div className="mist-row">{decided?<><span>{d.recoveryDecision?`${uiText('追偿')} ${!canCost||d.recoveryDecision.amountMasked?uiText('已隐藏'):`${d.recoveryDecision.amount} ${d.recoveryDecision.currency}`} · ${d.recoveryDecision.actor} · ${maskText(d.recoveryDecision.reason)}`:`${uiText('不追偿')} · ${d.noRecoveryDecision!.actor} · ${maskText(d.noRecoveryDecision!.evidence)}`}</span>{canDecideRecovery&&!reviewed&&<Button disabled={locked} size="sm" onClick={()=>onRevokeRecovery(m.id,!!d.recoveryDecision)}>{uiText('撤回决定')}</Button>}</>:canDecideRecovery&&<Button disabled={locked} size="sm" onClick={()=>onDecideRecovery(m.id)}>{uiText('追偿决定')}</Button>}</div>;})()}
       </div>;})}
     </DetailBlock>}
     {openIssues.length > 0 && <DetailBlock title={uiText("出库去向")}>
       <DataTable ariaLabel={uiText("出库去向")} rows={openIssues} rowKey={movement => movement.id} columns={[
-        { key: 'who', header: '接收方', preserveCell: true, render: movement => movement.person },
-        { key: 'where', header: '交接地点', hideOnMobile: true, preserveCell: true, render: movement => movement.location },
+        { key: 'who', header: '接收方', preserveCell: true, render: movement => maskText(movement.person) },
+        { key: 'where', header: '交接地点', hideOnMobile: true, preserveCell: true, render: movement => maskLoc(movement.location, movement.location === stock.location ? warehouse : undefined) },
         { key: 'when', header: '出库日', hideOnMobile: true, render: movement => shortWhen(movement.at) },
         { key: 'left', header: '出库净量', align: 'right', render: movement => qtyWithUnit(stockIssueRemaining(state, movement.id)) },
         { key: 'shipment', header: '出运', render: movement => { const ship=f.shipments.find(s=>s.id===movement.shipmentLink?.shipmentId); const shipWritable=!isShipmentWritable||isShipmentWritable(ship); const branch=state.productions.find(p=>p.sourcePurchaseId===stock.purchaseId&&p.orderId===stock.orderId&&p.lineId===stock.lineId); const canLink=!!branch&&f.shipments.some(s=>s.state!=='cancelled'&&(!movement.shipmentCorrectionHold||s.state==='departed')&&(!isShipmentWritable||isShipmentWritable(s))&&s.lines.some(l=>l.orderId===stock.orderId&&l.lineId===stock.lineId&&l.productionId===branch.id)); return movement.shipmentLink ? <span>{ship?.code||uiText('已关联出运')}{can&&ship&&shipWritable&&ship.state==='departed'&&<Button size="sm" disabled={locked} onClick={()=>onCorrectShipment(movement.id)}>{uiText('更正')}</Button>}{can&&ship&&shipWritable&&ship.state!=='departed'&&ship.state!=='cancelled'&&<Button size="sm" disabled={locked} onClick={()=>onUnlinkShipment(movement.id)}>{uiText('解除')}</Button>}</span> : !movement.materialDelivery&&!returned&&can&&canLink ? <span>{movement.shipmentCorrectionHold&&uiText('待核对 · ')}<Button size="sm" disabled={locked} onClick={()=>onLinkShipment(movement.id)}>{uiText('关联出运')}</Button></span> : movement.shipmentCorrectionHold?uiText('待核对'):'—'; } },
@@ -1145,7 +1202,9 @@ function StockDetail({ stock, issueBlocker, state, can, canReadSuppliers = true,
         const balanceText = movement.onHandBefore === undefined
           ? ''
           : ` · ${ui`现存 ${movement.onHandBefore}→${movement.onHandAfter} / 隔离 ${movement.lockedBefore}→${movement.lockedAfter}`}`;
-        return { who: movement.actor, when: businessWhen(movement.at), text: `${actionLabel} ${qtyText} · ${movement.location} · ${movement.note}${quarantinedText}${balanceText}` };
+        const moveLoc = maskLoc(movement.location, movement.location === stock.location ? warehouse : undefined);
+        const moveNote = maskText(movement.note);
+        return { who: movement.actor, when: businessWhen(movement.at), text: `${actionLabel} ${qtyText} · ${moveLoc} · ${moveNote}${quarantinedText}${balanceText}` };
       })} /> : <span className="mist-note">{uiText("还没有流水")}</span>}
     </DetailBlock>
   </DetailBody>;

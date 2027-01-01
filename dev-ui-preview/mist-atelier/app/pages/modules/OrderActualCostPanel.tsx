@@ -21,6 +21,8 @@ import { exactSignedMinor } from '../FinanceWorkspace';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { isRevisionConflictError } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const money = (v: number) => Number.isFinite(v) ? v.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 const cnyText = (v: number | null) => v === null || !Number.isFinite(v) ? '—' : money(v);
@@ -219,6 +221,17 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   }, [scopeKey, renderedRevision]);
   const canReadSuppliers = !optionalSession || optionalSession.hasPermission('suppliers:read');
   const canReadCustomers = !optionalSession || optionalSession.hasPermission('relations:read');
+  const stateRef = React.useRef(state);
+  stateRef.current = state;
+  const canWriteRef = React.useRef(canWrite);
+  canWriteRef.current = canWrite;
+  const canReadSuppliersRef = React.useRef(canReadSuppliers);
+  canReadSuppliersRef.current = canReadSuppliers;
+  const hiddenCounterpartyNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskCostText = (raw?: string) => (raw && hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : raw || '');
   const costAccess = optionalWorkspace?.workspace?.access;
   const isRowScoped = Array.isArray(costAccess?.manageableCustomerIds);
   const isExpenseOrderWritable = (oid?: string) => !isRowScoped || Boolean(oid && isOrderWritableInScope(state.orders.find(o => o.id === oid), state, costAccess, userId));
@@ -374,7 +387,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const expenseColumns: Column<OrderExpense>[] = [
     { key: 'code', header: '编号', width: 'minmax(112px, 1.05fr)', render: e => <div className="mist-col" style={{ gap: 2 }}><b>{e.code}</b><small className="mist-muted">{e.date}</small></div> },
     { key: 'cat', header: '类别', width: 'minmax(100px, 0.95fr)', render: e => uiText(EXPENSE_CATEGORIES[e.category]) },
-    { key: 'vendor', header: '收款方 / 单据', width: 'minmax(110px, 1.1fr)', preserveCell: true, render: e => [canReadSuppliers ? e.vendor : (e.vendor ? uiText('已隐藏') : ''), e.ref].filter(Boolean).join(' · ') || '—' },
+    { key: 'vendor', header: '收款方 / 单据', width: 'minmax(110px, 1.1fr)', preserveCell: true, render: e => [canReadSuppliers ? e.vendor : (e.vendor ? uiText('已隐藏') : ''), maskCostText(e.ref)].filter(Boolean).join(' · ') || '—' },
     { key: 'amount', header: '金额', width: 'minmax(102px, 0.95fr)', align: 'right', render: e => `${e.currency} ${money(e.amount)}` },
     { key: 'scope', header: '分摊', width: 'minmax(140px, 1.4fr)', render: e => <div className="mist-col" style={{ gap: 2 }}><span>{e.scope === 'shipment' ? ui`出运 ${e.shipmentCode}` : uiText('指定订单')} · {uiText(ALLOCATION_BASES[e.basis])}</span><small className="mist-muted">{e.shares.map(s => `${s.orderCode} ${money(s.amount)}`).join(semiSep)}</small></div> },
     { key: 'payable', header: '应付', width: 'minmax(118px, 1.15fr)', render: e => { const bill = expensePayableBill(state, e); const writable = isExpenseWritable(e); const pBlocker = bill || e.voided ? '' : payableBlockerFor(e); return bill ? <Pill tone="ok">{bill.code}</Pill> : e.voided ? null : canWrite && canReadSuppliers && writable ? <Button size="sm" variant="quiet" disabled={effectiveBusy || payableBusy || !!pBlocker} title={pBlocker ? uiText(pBlocker) : undefined} aria-label={ui`转应付 ${e.code}`} data-ai-sensitive="false" onClick={() => { const nextPayForm = { supplierId: canReadSuppliers ? (eligibleSuppliers.find(x => x.name === e.vendor)?.id || '') : '', invoiceNo: e.ref, due: '', taxAmount: '' }; payingRevisionRef.current = captureRevision(); payUnsaved.restore(); setPayError(''); setPayInitialSnapshot(JSON.stringify(nextPayForm)); setPayForm(nextPayForm); setPaying(e); }}>{uiText("转应付")}</Button> : <span className="mist-note">{uiText("未转")}</span>; } },
@@ -389,10 +402,15 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const requestClosePaying = () => { if (closeBlocked || payableBusy || payableLockRef.current) return; payUnsaved.guard(closePaying); };
   const closeRegister = () => { registerRevisionRef.current = undefined; setRegister(false); };
   const doPayable = async () => {
-    if (!canWrite || !canReadSuppliers || !paying || !isExpenseWritable(paying) || effectiveBusy || payableBusy || payableLockRef.current) return;
+    if (!canWriteRef.current || !canReadSuppliersRef.current || !paying || !isExpenseWritable(paying) || effectiveBusy || payableBusy || payableLockRef.current) return;
     if (payDueError) { setPayError(payDueError); return; }
     if (payTaxError) { setPayError(payTaxError); return; }
-    if (!eligibleSuppliers.some(s => s.id === payForm.supplierId)) { setPayError('所选供应商当前不可用，请重新选择'); return; }
+    const liveState = stateRef.current;
+    const liveSupplier = (liveState.market?.suppliers || []).find(s => s.id === payForm.supplierId);
+    if (!liveSupplier || supplierUnavailableReason(liveSupplier, asOfRef.current) || supplierRelationArchivedReason(liveState, liveSupplier.id) || relationHoldReason(liveState, { supplierId: liveSupplier.id })) {
+      setPayError('所选供应商当前不可用，请重新选择');
+      return;
+    }
     const token = Symbol('doPayable');
     const boundScope = activeScopeRef.current;
     const epoch = epochRef.current;
@@ -547,8 +565,10 @@ function RegisterExpense({ state, asOf, canWrite = true, canReadCustomers = true
       submitLockRef.current = null;
     };
   }, []);
+  const asOfRef = React.useRef(asOf);
+  asOfRef.current = asOf;
   const shipments = state.fulfillment.shipments.filter(s => s.state !== 'cancelled' && (!isShipmentWritable || isShipmentWritable(s)));
-  const orders = state.orders.filter(o => (!o.governance || o.governance.status === 'approved') && (!isOrderWritable || isOrderWritable(o.id)));
+  const orders = state.orders.filter(o => !isOrderTerminated(o) && (!o.governance || o.governance.status === 'approved') && (!isOrderWritable || isOrderWritable(o.id)));
   const validShipmentIds = new Set(shipments.map(s => s.id));
   const validOrderIds = new Set(orders.map(o => o.id));
   const validShipmentKey = shipments.map(s => s.id).join('\0');
@@ -586,6 +606,11 @@ function RegisterExpense({ state, asOf, canWrite = true, canReadCustomers = true
   };
   const submit = async () => {
     if (!canWrite || busy || wsPending || submitting || submitLockRef.current) return;
+    const expenseDate = v.date.trim();
+    if (!isCalendarDay(expenseDate) || expenseDate > asOfRef.current) {
+      setError('费用日期须为有效日期且不能晚于今天');
+      return;
+    }
     if (v.scope === 'shipment') {
       if (!v.shipmentId || !validShipmentIds.has(v.shipmentId)) {
         setError('请选择当前可维护范围内的出运');

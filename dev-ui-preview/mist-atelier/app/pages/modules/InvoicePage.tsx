@@ -12,7 +12,8 @@ import { isOrderWritableInScope } from './PricingPage';
 import { View } from '../../../../../types';
 import { Banner, Button, Card, DataTable, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, Segmented, Select, StatCard, StatGrid, Tabs, Toolbar, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistInvoice, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { MIST_BANK_CHARGE_LIMIT, MIST_WRITEOFF_DIFFERENCE_LIMIT, WRITEOFF_LABEL, isActiveMistInvoice, isPendingFinanceMistInvoice, mistInvoiceWriteoffMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { MIST_BANK_CHARGE_LIMIT, MIST_WRITEOFF_DIFFERENCE_LIMIT, WRITEOFF_LABEL, isActiveMistInvoice, isPendingFinanceMistInvoice, mistInvoiceWriteoffMinor, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { CRM_COLLECTION_LEVEL_LABEL, CRM_METHOD_LABEL, invoiceCollectionStatus, type CrmCollectionLevel, type CrmFollowUp } from '../../../../../server/src/shared/mistCrm';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -336,16 +337,29 @@ export function InvoicePage() {
   const collection = current && w.state ? invoiceCollectionStatus(w.state, current.id, today) : null;
   const collectionRows: CrmFollowUp[] = current ? (w.state?.crm?.followUps || []).filter(f => f.link?.kind === 'invoice' && f.link.id === current.id).sort((a, b) => b.at.localeCompare(a.at)) : [];
   // 收汇银行扣费：客户汇款被中间行 / 收款行扣费造成的小额短收，须已把该笔到账核销到本票；单票累计不超过上限，更大的短收走贷项或索赔。
+  const parseBoundedMoneyMinor = (raw: unknown, max: number, label: string): number => {
+    const str = String(raw ?? '').trim();
+    if (!/^\d{1,12}(\.\d{1,2})?$/.test(str)) throw new Error(`${label}须为大于 0 的有效数字（最多两位小数）`);
+    const minor = mistMoneyMinor(Number(str));
+    if (!(minor > 0)) throw new Error(`${label}须大于 0`);
+    const maxMinor = mistMoneyMinor(max);
+    if (minor > maxMinor) throw new Error(`${label}不能超过当前可用上限 ${max}`);
+    return minor;
+  };
   const chargeSpec = (row: InvoiceLedgerRow, receipts: Array<{ id: string; label: string }>, left: number): InvoiceEditorSpec => {
     const openRevision: RevisionBox = { current: readLiveRevision() };
     const bScope = scopeKey, bEpoch = scopeEpochRef.current;
+    const maxCharge = Math.max(0, Math.min(row.open, left));
     return {
     requiredPerm: 'reconcile',
     title: `登记银行扣费 · ${row.code}`, submitLabel: '登记扣费', description: `未收 ${money(row.open, row.currency)} · 本票还可登记扣费 ${money(left, row.currency)}`,
-    initialValues: { receiptId: receipts[0]?.id || '', amount: String(Math.min(row.open, left)), reason: '' },
-    fields: [{ key: 'receiptId', label: '被扣费的到账', type: 'select', required: true, options: receipts.map(x => ({ value: x.id, label: x.label, preserveLabel: true })) }, { key: 'amount', label: `扣费金额（${row.currency}）`, type: 'number', min: 0.01, max: Math.max(0, Math.min(row.open, left)), step: '0.01', required: true },
+    initialValues: { receiptId: receipts[0]?.id || '', amount: String(maxCharge), reason: '' },
+    fields: [{ key: 'receiptId', label: '被扣费的到账', type: 'select', required: true, options: receipts.map(x => ({ value: x.id, label: x.label, preserveLabel: true })) }, { key: 'amount', label: `扣费金额（${row.currency}）`, type: 'number', min: 0.01, max: maxCharge, step: '0.01', required: true },
       { key: 'reason', label: '扣费依据', type: 'textarea', required: true, hint: '如：中转行扣费 30 USD，见银行入账通知' }],
-    submit: v => runWithOpenRevision({ type: 'finance.receivable.bankCharge', payload: { invoiceId: row.id, receiptId: String(v.receiptId ?? ''), amount: Number(v.amount), reason: String(v.reason ?? '') } }, openRevision, 'reconcile', bScope, bEpoch),
+    submit: v => {
+      const minor = parseBoundedMoneyMinor(v.amount, maxCharge, '扣费金额');
+      return runWithOpenRevision({ type: 'finance.receivable.bankCharge', payload: { invoiceId: row.id, receiptId: String(v.receiptId ?? ''), amount: minor / 100, reason: String(v.reason ?? '') } }, openRevision, 'reconcile', bScope, bEpoch);
+    },
     };
   };
   const reverseChargeSpec = (row: InvoiceLedgerRow, chargeId: string): InvoiceEditorSpec => {
@@ -365,7 +379,31 @@ export function InvoicePage() {
       { key: 'promisedDate', label: '客户承诺付款日', type: 'date', hint: '无承诺留空' }, { key: 'promisedAmount', label: `承诺金额（${row.currency}）`, type: 'text', hint: '不超过当前未收' },
       { key: 'nextDate', label: '下次跟进日', type: 'date', hint: '填写后生成催收待办' }],
     initialValues: { level: days > 60 ? '3' : days > 0 ? '2' : '1', method: 'email', at: localNow(), content: '', promisedDate: '', promisedAmount: '', nextDate: '' },
-    submit: v => { if (!canReadCustomersRef.current && !permAllowedRef.current('collect')) throw new Error('当前账号没有催收登记权限'); let atIso = ''; try { atIso = businessInputInstant(String(v.at ?? '').trim()); } catch { throw new Error('请填写有效的跟进时间'); } return runWithOpenRevision({ type: 'crm.followUp.save', payload: { customerId: customerId || '', method: String(v.method) as CrmFollowUp['method'], content: String(v.content ?? ''), at: atIso, nextDate: String(v.nextDate ?? ''), link: { kind: 'invoice', id: row.id }, collection: { level: Number(v.level) as CrmCollectionLevel, promisedDate: String(v.promisedDate ?? ''), promisedAmount: String(v.promisedAmount ?? '').trim() } } }, openRevision, 'collect', bScope, bEpoch); } }; };
+    submit: v => {
+      if (!permAllowedRef.current('collect')) throw new Error('当前账号没有催收登记权限');
+      let atIso = '';
+      try { atIso = businessInputInstant(String(v.at ?? '').trim()); } catch { throw new Error('请填写有效的跟进时间'); }
+      const atMs = Date.parse(atIso);
+      if (!Number.isFinite(atMs) || atMs > businessNow().getTime() + 5 * 60 * 1000) {
+        throw new Error('实际跟进时间不能晚于当前时间');
+      }
+      const curDay = platformBusinessDate(businessNow());
+      const promisedDate = String(v.promisedDate ?? '').trim();
+      const promisedAmount = String(v.promisedAmount ?? '').trim();
+      if (Boolean(promisedDate) !== Boolean(promisedAmount)) {
+        throw new Error('客户承诺付款日与承诺金额须同时填写或同时留空');
+      }
+      if (promisedDate) {
+        if (!isCalendarDay(promisedDate)) throw new Error('请填写有效的客户承诺付款日');
+        if (promisedDate < curDay) throw new Error('客户承诺付款日不能早于今天');
+        parseBoundedMoneyMinor(promisedAmount, row.open, '承诺金额');
+      }
+      const nextDate = String(v.nextDate ?? '').trim();
+      if (nextDate && (!isCalendarDay(nextDate) || nextDate < curDay)) {
+        throw new Error('下次跟进日须为有效日期且不能早于今天');
+      }
+      return runWithOpenRevision({ type: 'crm.followUp.save', payload: { customerId: customerId || '', method: String(v.method) as CrmFollowUp['method'], content: String(v.content ?? ''), at: atIso, nextDate, link: { kind: 'invoice', id: row.id }, collection: { level: Number(v.level) as CrmCollectionLevel, promisedDate, promisedAmount } } }, openRevision, 'collect', bScope, bEpoch);
+    } }; };
   const source = current ? invoiceSource(w.state, current) : null, facts = current ? invoiceFinancialFacts(w.state, current) : null, document = source?.document;
   const reviewedAdjustment = current ? adjustmentSource(w.state, current.id) : null;
   const adjustmentRevisionRef = React.useRef<number | undefined>(undefined);
@@ -470,9 +508,9 @@ export function InvoicePage() {
         return (
         <Card><div className="mist-card-body mist-col"><DetailBlock title={uiText('核销调整')}>
           {current.state === 'open' && currentInvoiceWritable && <ActionBar busy={locked} actions={[
-            { label: '尾差核销', sensitive: false, onClick: () => setDialog({ requiredPerm: 'reconcile', title: `尾差核销 · ${current.code}`, submitLabel: '核销', description: `未收 ${money(current.open, current.currency)}`, initialValues: { amount: String(diffMax), reason: '' }, fields: [{ key: 'amount', label: `金额（${current.currency}）`, type: 'number', min: 0.01, max: diffMax, step: '0.01', required: true }, { key: 'reason', label: '尾差说明', type: 'textarea', required: true }], submit: v => runAdjustment({ type: 'finance.receivable.writeoff', payload: { invoiceId: current.id, kind: 'difference', amount: Number(v.amount), reason: String(v.reason ?? '') } }) }), reason: !canReconcile ? '需要核销权限（财务）' : diffLeft <= 0 ? '该发票累计尾差核销已达上限' : current.open > MIST_WRITEOFF_DIFFERENCE_LIMIT ? `未收超过 ${MIST_WRITEOFF_DIFFERENCE_LIMIT} ${current.currency}，不属于尾差` : undefined },
-            { label: '坏账核销', sensitive: false, onClick: () => setDialog({ requiredPerm: 'writeoff', title: `坏账核销 · ${current.code}`, submitLabel: '核销', submitVariant: 'danger', description: `未收 ${money(current.open, current.currency)}`, initialValues: { amount: String(current.open), reason: '', confirm: false, signature: '' }, fields: [{ key: 'amount', label: `金额（${current.currency}）`, type: 'number', min: 0.01, max: current.open, step: '0.01', required: true }, { key: 'reason', label: '坏账依据', type: 'textarea', required: true }, { key: 'confirm', label: '确认按坏账核销', type: 'checkbox', required: false }, signatureField('核销签字')], submit: v => { if (v.confirm !== true) throw new Error('请勾选确认'); return runAdjustment({ type: 'finance.receivable.writeoff', payload: { invoiceId: current.id, kind: 'badDebt', amount: Number(v.amount), reason: String(v.reason ?? '') } }, { signature: moduleSignature(v.signature) }); } }), reason: !canWriteoff ? '需要坏账核销审批权限' : !facts.cash && !collection?.count ? uiText('须有催收记录或部分收款') : undefined },
-            { label: '红冲更正', onClick: () => setDialog({ requiredPerm: 'writeoff', title: `红冲更正 · ${current.code}`, submitLabel: '红冲', submitVariant: 'danger', description: `未收 ${money(current.open, current.currency)}`, initialValues: { amount: '', reason: '', signature: '' }, fields: [{ key: 'amount', label: `红冲金额（${current.currency}）`, type: 'number', min: 0.01, max: current.open, step: '0.01', required: true }, { key: 'reason', label: '更正原因', type: 'textarea', required: true }, signatureField('红冲签字')], submit: v => runAdjustment({ type: 'finance.receivable.writeoff', payload: { invoiceId: current.id, kind: 'correction', amount: Number(v.amount), reason: String(v.reason ?? '') } }, { signature: moduleSignature(v.signature) }) }), reason: !canWriteoff ? '需要核销审批权限' : !facts.cash ? uiText('红冲更正须有本票到账核销记录') : undefined },
+            { label: '尾差核销', sensitive: false, onClick: () => setDialog({ requiredPerm: 'reconcile', title: `尾差核销 · ${current.code}`, submitLabel: '核销', description: `未收 ${money(current.open, current.currency)}`, initialValues: { amount: String(diffMax), reason: '' }, fields: [{ key: 'amount', label: `金额（${current.currency}）`, type: 'number', min: 0.01, max: diffMax, step: '0.01', required: true }, { key: 'reason', label: '尾差说明', type: 'textarea', required: true }], submit: v => { const minor = parseBoundedMoneyMinor(v.amount, diffMax, '尾差核销金额'); return runAdjustment({ type: 'finance.receivable.writeoff', payload: { invoiceId: current.id, kind: 'difference', amount: minor / 100, reason: String(v.reason ?? '') } }); } }), reason: !canReconcile ? '需要核销权限（财务）' : diffLeft <= 0 ? '该发票累计尾差核销已达上限' : current.open > MIST_WRITEOFF_DIFFERENCE_LIMIT ? `未收超过 ${MIST_WRITEOFF_DIFFERENCE_LIMIT} ${current.currency}，不属于尾差` : undefined },
+            { label: '坏账核销', sensitive: false, onClick: () => setDialog({ requiredPerm: 'writeoff', title: `坏账核销 · ${current.code}`, submitLabel: '核销', submitVariant: 'danger', description: `未收 ${money(current.open, current.currency)}`, initialValues: { amount: String(current.open), reason: '', confirm: false, signature: '' }, fields: [{ key: 'amount', label: `金额（${current.currency}）`, type: 'number', min: 0.01, max: current.open, step: '0.01', required: true }, { key: 'reason', label: '坏账依据', type: 'textarea', required: true }, { key: 'confirm', label: '确认按坏账核销', type: 'checkbox', required: false }, signatureField('核销签字')], submit: v => { if (v.confirm !== true) throw new Error('请勾选确认'); const minor = parseBoundedMoneyMinor(v.amount, current.open, '坏账核销金额'); return runAdjustment({ type: 'finance.receivable.writeoff', payload: { invoiceId: current.id, kind: 'badDebt', amount: minor / 100, reason: String(v.reason ?? '') } }, { signature: moduleSignature(v.signature) }); } }), reason: !canWriteoff ? '需要坏账核销审批权限' : !facts.cash && !collection?.count ? uiText('须有催收记录或部分收款') : undefined },
+            { label: '红冲更正', onClick: () => setDialog({ requiredPerm: 'writeoff', title: `红冲更正 · ${current.code}`, submitLabel: '红冲', submitVariant: 'danger', description: `未收 ${money(current.open, current.currency)}`, initialValues: { amount: '', reason: '', signature: '' }, fields: [{ key: 'amount', label: `红冲金额（${current.currency}）`, type: 'number', min: 0.01, max: current.open, step: '0.01', required: true }, { key: 'reason', label: '更正原因', type: 'textarea', required: true }, signatureField('红冲签字')], submit: v => { const minor = parseBoundedMoneyMinor(v.amount, current.open, '红冲更正金额'); return runAdjustment({ type: 'finance.receivable.writeoff', payload: { invoiceId: current.id, kind: 'correction', amount: minor / 100, reason: String(v.reason ?? '') } }, { signature: moduleSignature(v.signature) }); } }), reason: !canWriteoff ? '需要核销审批权限' : !facts.cash ? uiText('红冲更正须有本票到账核销记录') : undefined },
           ]} />}
           {(current.writeoffs || []).map(wo => <div key={wo.id} className="mist-row mist-module-actions"><Pill tone={wo.kind === 'difference' ? 'neutral' : 'bad'}>{uiText(WRITEOFF_LABEL[wo.kind])}</Pill><span>{money(wo.amount, wo.currency)}</span><span className="mist-note">{wo.actor} · {maskInvoiceText(wo.reason)}</span>{wo.reversed ? <Pill tone="neutral">{uiText('已冲回')}</Pill> : canWriteoff && currentInvoiceWritable && <Button size="sm" disabled={locked} data-ai-sensitive="false" onClick={() => setDialog({ requiredPerm: 'writeoff', title: '冲回核销', submitLabel: '冲回', submitVariant: 'danger', fields: [{ key: 'reason', label: '冲回原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => runAdjustment({ type: 'finance.receivable.writeoff.reverse', payload: { invoiceId: current.id, writeoffId: wo.id, reason: String(v.reason ?? '') } }) })}>{uiText('冲回')}</Button>}</div>)}
         </DetailBlock></div></Card>

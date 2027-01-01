@@ -33,7 +33,7 @@ import { productionReleaseGate, productionRiskText, type GateSampleMeta } from '
 import { productionSampleRequirements } from '../../../../server/src/shared/mistProductionSamples';
 import { workspaceMembers } from '../runtime/members';
 import { ProductionSampleNotes } from './ProductionSampleNotes';
-import { maskQcLocation } from '../runtime/riskPrivacy';
+import { maskQcLocation, maskSupplierLocation } from '../runtime/riskPrivacy';
 import { breakdownSizeTotals, type OrderLineBreakdown } from '../../../../server/src/shared/mistOrderBreakdown';
 import { useDevice } from '../runtime/devicePreferences';
 import { usePageFailure } from '../runtime/errorPresentation';
@@ -371,7 +371,8 @@ export function ProductionPage() {
     const branchSizes=(fact?.sizes||[]).map(row=>row.size).filter(Boolean);
     const sizePresets=[...branchSizes.map(size=>({value:size,label:size})),...GARMENT_SINGLE_SIZES.filter(item=>!branchSizes.includes(item.value))];
     const defaultSize=!isFabric?(branchSizes[0]||''):'';
-    const locationPresets=[...new Set([...state.fulfillment.samples.map(s=>s.location.trim()).filter(l=>l&&l!=='多个位置'),'样品间 A架','样品间 B架','面料样布架','展示厅'])].slice(0,8).map(v=>({value:v,label:v}));
+    const canReadSuppliersForLoc = session.hasPermission('suppliers:read');
+    const locationPresets=[...new Set([...state.fulfillment.samples.map(s=>{const l=s.location.trim();if(!l||l==='多个位置')return '';const masked=maskSupplierLocation(l,state,canReadSuppliersForLoc);return !masked||masked===uiText('已隐藏')||masked==='已隐藏'?'':masked;}).filter(Boolean),'样品间 A架','样品间 B架','面料样布架','展示厅'])].slice(0,8).map(v=>({value:v,label:v}));
     const roleLabelMap:Record<'pp'|'pioneer'|'head',string>={pp:'产前样',pioneer:'先锋样',head:'匹头样'};
     const initialRole: 'pp'|'pioneer'|'head'=isFabric?(meta.role==='head'?'head':'pioneer'):'pp';
     const initialForm=roleLabelMap[initialRole];
