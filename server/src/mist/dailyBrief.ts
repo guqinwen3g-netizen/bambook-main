@@ -14,7 +14,7 @@ import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
 import { mistCommandPermission, type MistState, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import type { MistDataScope } from '../shared/mistDataScope';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
-import { canReadFabricCost, canReadProcurementPrice, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, filterSupplierBankHintsForHuman, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText } from './access';
+import { canReadFabricCost, canReadProcurementPrice, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, filterSupplierBankHintsForHuman, isAgentPrincipalLike, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText } from './access';
 import { isAgentActor } from './agentDelegation';
 import { readableCommand } from './agentAuditRead';
 import { getMistAssistantStatus, resolveAssistantRoleFromActor, type MistAssistantDependencies, type MistAssistantRole } from './assistant';
@@ -356,7 +356,11 @@ export function buildDailyBriefFacts(
   actor: TokenPayload,
   today: string,
   locale: DailyBriefLocale,
-  options?: { extraHiddenNames?: readonly string[]; supplierBankHints?: { accountNos: string[]; swifts: string[] } },
+  options?: {
+    extraHiddenNames?: readonly string[];
+    supplierBankHints?: { accountNos: string[]; swifts: string[] };
+    companyBankHints?: { accountNos?: readonly string[]; swifts?: readonly string[] };
+  },
 ): DailyBriefFacts {
   const state: MistState = workspace.state;
   const dueSoonLimit = shiftCalendarDay(today, 3);
@@ -430,9 +434,11 @@ export function buildDailyBriefFacts(
   const canReadProcPrice = canReadProcurementPrice(actor);
   const canReadQuotationCost = hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
   const canReadFabCost = canReadFabricCost(actor);
-  const isAgentBrief = isAgentActor(actor) || (actor as { actorKind?: unknown }).actorKind === 'agent';
+  const isAgentBrief = isAgentPrincipalLike(actor);
   const canReadBank = canReadSupplierBank(actor) && !isAgentBrief;
-  const briefCompanyHints = !canReadBank ? collectCompanyBankMaskHints(state) : null;
+  const briefCompanyHints = !canReadBank
+    ? (options?.companyBankHints ?? collectCompanyBankMaskHints(state))
+    : null;
   const briefCompanySwifts = !isAgentBrief ? (briefCompanyHints?.swifts ?? []) : [];
   const briefCompanyAccountNos = !isAgentBrief ? (briefCompanyHints?.accountNos ?? []) : [];
   const briefBankHints = !canReadBank

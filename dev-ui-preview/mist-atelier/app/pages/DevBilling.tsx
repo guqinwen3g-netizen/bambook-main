@@ -9,7 +9,8 @@ import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import { useNav } from '../nav';
 import { useOptionalMistSession } from '../runtime/auth';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 import { DraftFiles, today } from './modules/fulfillmentKit';
 import { RecordDisclosure } from './modules/pageKit';
 import { OptionInput } from './OptionInput';
@@ -69,7 +70,7 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const hiddenCounterparties = React.useMemo(
-    () => collectHiddenCounterpartyNames(ws?.state ?? state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(ws?.state ?? state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(ws?.state ?? state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [ws?.state, state, canReadCustomers, canReadSuppliers],
   );
   const maskBillingText = React.useCallback(

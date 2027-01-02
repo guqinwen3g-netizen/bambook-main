@@ -19,7 +19,8 @@ import type { MistMemberOption } from '../../runtime/members';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { DetailBlock, businessWhen } from './pageKit';
 import { isRevisionConflictError } from './useRevisionLock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 const money = (n: number) => Number.isFinite(n) ? n.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 const sums = (rows: Array<{ currency: string; amount: number }>) => rows.map(r => `${r.currency} ${money(r.amount)}`).join(' / ');
@@ -76,7 +77,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canReadCrm = !session || session.hasPermission('crm:read');
   const hiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskText = (raw?: string) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenNames) : '');

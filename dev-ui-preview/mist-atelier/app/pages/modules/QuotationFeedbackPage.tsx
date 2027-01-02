@@ -46,7 +46,8 @@ import { DraftFiles } from "./fulfillmentKit";
 import { OptionInput } from '../OptionInput';
 import { FEEDBACK_CHANNELS } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 const origins = {
   customer: "客户明确说明",
   business: "业务判断（非客户原话）",
@@ -303,7 +304,7 @@ export function QuotationFeedbackPage() {
   const canReadCustomers = session.hasPermission("relations:read");
   const canReadSuppliers = session.hasPermission("suppliers:read");
   const hiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskText = React.useCallback(
@@ -1088,7 +1089,7 @@ export function QuotationFeedbackPage() {
                     (x) =>
                       x.id +
                       " · " +
-                      x.style +
+                      maskText(x.style) +
                       " · " +
                       maskText(x.specification) +
                       " · " +

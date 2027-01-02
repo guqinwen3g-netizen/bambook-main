@@ -13,6 +13,8 @@ import { useOptionalMistSession } from '../../runtime/auth';
 import type { XiaozhuConversation } from '../../runtime/xiaozhuCowork';
 import { BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches } from '../AgentProposalDialog';
 import { formatProposalDisplay } from '../../runtime/agentProposalDisplay';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { useImeEnterGuard } from './useImeEnterGuard';
 
 export type AutomationRule = { id: string; name: string; trigger: 'new_mail' | 'new_receipt' | 'due_soon' | 'daily'; time: string; instructions: string; enabled: boolean; version: number; runs: Array<{ at: string; taskId: string; detail: string }>; halted?: { message: string } };
@@ -143,14 +145,30 @@ export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCo
   onOpenConfirm: () => void; onOpenTasks: () => void; onOpenRules: () => void; onOpenDrafts: () => void;
   unread?: Set<string>; renaming?: string; setRenaming?: (id: string | undefined) => void; hasMore?: boolean; onLoadMore?: () => void; loadingMore?: boolean; moreError?: string; now?: Date;
 } & Partial<ConversationActions>) {
+  const workspace = useOptionalMistWorkspace();
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenNavTokens = React.useMemo(
+    () => (workspace?.state ? collectHiddenTextTokens(workspace.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(workspace.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
+    [workspace?.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskNavText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenNavTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenNavTokens, uiText('已隐藏')) : (raw || '')),
+    [hiddenNavTokens],
+  );
+  const stripNavSearch = React.useCallback(
+    (raw?: string | null) => stripHiddenCounterpartyNames(raw, hiddenNavTokens, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenNavTokens, canReadCustomers, canReadSuppliers],
+  );
   const [query, setQuery] = React.useState('');
   const deferredQuery = React.useDeferredValue(query);
   const searchIndex = React.useMemo(
     () => conversations.map(c => ({
       conversation: c,
-      haystack: (c.title + '\n' + c.tasks.map(t => t.instructions + '\n' + (t.result ?? '')).join('\n')).toLowerCase(),
+      haystack: (stripNavSearch(c.title) + '\n' + c.tasks.map(t => stripNavSearch(t.instructions) + '\n' + stripNavSearch(t.result ?? '')).join('\n')).toLowerCase(),
     })),
-    [conversations],
+    [conversations, stripNavSearch],
   );
   const entries: Entry[] = [
     { key: 'confirm', icon: ShieldCheck, label: '待我确认', count: confirmCount, tone: 'warn', onClick: onOpenConfirm },
@@ -172,11 +190,15 @@ export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCo
     <div className="mist-xz-history">
       {q && !shown.length && <p className="mist-xz-quiet mist-xz-navempty">{uiText(hasMore?'已加载的对话中没有匹配项':'没有匹配的对话')}</p>}
       {groups.map(([label, list]) => <div key={label} className="mist-xz-navgroup"><span className="mist-xz-navlabel">{uiText(label)}</span>
-        {list.map(c => renaming === c.id && onRename ? <TitleEditor key={c.id} initial={c.title} onDone={title => { setRenaming?.(undefined); if (title) onRename(c.id, title); }} />
+        {list.map(c => {
+          const safeTitle = maskNavText(c.title);
+          const titleProtected = safeTitle !== (c.title || '');
+          return renaming === c.id && onRename && !titleProtected ? <TitleEditor key={c.id} initial={safeTitle} onDone={title => { setRenaming?.(undefined); if (title) onRename(c.id, title); }} />
           : <div key={c.id} className="mist-xz-conv" data-active={c.id === activeId || undefined} data-unread={unread.has(c.id) || undefined}>
-            <button type="button" className="mist-xz-navitem" aria-current={c.id === activeId || undefined} title={c.title} onClick={() => onSelect(c.id)}><span className="mist-xz-navtitle">{c.title}</span>{c.active ? <i className="mist-xz-navdot" aria-label={uiText('办理中')} /> : unread.has(c.id) && <i className="mist-xz-navdot" data-kind="unread" aria-label={uiText('有新回复')} />}</button>
-            {onRename && onRemove && <ActionMenu className="mist-xz-conv-menu" icon={MoreHorizontal} label={uiText('对话操作')} items={[{ label: '重命名', icon: PenLine, onSelect: () => setRenaming?.(c.id) }, { label: '从列表移除', icon: Trash2, tone: 'bad', onSelect: () => onRemove(c.id) }]} />}
-          </div>)}
+            <button type="button" className="mist-xz-navitem" aria-current={c.id === activeId || undefined} title={safeTitle} onClick={() => onSelect(c.id)}><span className="mist-xz-navtitle">{safeTitle}</span>{c.active ? <i className="mist-xz-navdot" aria-label={uiText('办理中')} /> : unread.has(c.id) && <i className="mist-xz-navdot" data-kind="unread" aria-label={uiText('有新回复')} />}</button>
+            {onRename && onRemove && <ActionMenu className="mist-xz-conv-menu" icon={MoreHorizontal} label={uiText('对话操作')} items={[...(!titleProtected ? [{ label: '重命名', icon: PenLine, onSelect: () => setRenaming?.(c.id) }] : []), { label: '从列表移除', icon: Trash2, tone: 'bad', onSelect: () => onRemove(c.id) }]} />}
+          </div>;
+        })}
       </div>)}
       {hasMore && onLoadMore && <XiaozhuMoreHistory loading={loadingMore} error={moreError} onLoad={onLoadMore}/>}
     </div>
@@ -219,17 +241,6 @@ export function XiaozhuProposalList({
   });
   const taskById = React.useMemo(() => new Map((tasks ?? []).map(t => [t.id, t])), [tasks]);
   const ruleById = React.useMemo(() => new Map((automationRules ?? []).map(r => [r.id, r])), [automationRules]);
-  const sourceLabelOf = (proposal: AgentProposal): string => {
-    const task = proposal.taskId ? taskById.get(proposal.taskId) : undefined;
-    if (task?.automationId) {
-      const ruleName = ruleById.get(task.automationId)?.name?.trim();
-      return ruleName ? ui`自动规则 · ${ruleName}` : uiText('自动规则');
-    }
-    if (task?.name?.trim()) return ui`来自任务 · ${task.name.trim()}`;
-    if (proposal.agentIdentity?.name?.trim()) return ui`来自 ${proposal.agentIdentity.name.trim()}`;
-    return '';
-  };
-
   const hasPermNav = typeof session?.hasPermission === 'function' ? (perm: string) => session.hasPermission(perm) : null;
   const hiddenSourceKeys = React.useMemo(() => new Set(workspace?.workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace?.workspace?.access?.hidden]);
   const sourceCheckOpts = React.useMemo(() => ({
@@ -237,6 +248,24 @@ export function XiaozhuProposalList({
     canReadSuppliers: hasPermNav ? hasPermNav('suppliers:read') : true,
     hiddenKeys: hiddenSourceKeys,
   }), [hasPermNav, hiddenSourceKeys]);
+  const hiddenProposalTokens = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers: sourceCheckOpts.canReadCustomers, canReadSuppliers: sourceCheckOpts.canReadSuppliers }, hiddenSideContactData(state, sourceCheckOpts.canReadCustomers, sourceCheckOpts.canReadSuppliers).hiddenTerms) : []),
+    [state, sourceCheckOpts.canReadCustomers, sourceCheckOpts.canReadSuppliers],
+  );
+  const maskProposalSourceText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenProposalTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenProposalTokens, uiText('已隐藏')) : (raw || '')),
+    [hiddenProposalTokens],
+  );
+  const sourceLabelOf = (proposal: AgentProposal): string => {
+    const task = proposal.taskId ? taskById.get(proposal.taskId) : undefined;
+    if (task?.automationId) {
+      const ruleName = maskProposalSourceText(ruleById.get(task.automationId)?.name?.trim());
+      return ruleName ? ui`自动规则 · ${ruleName}` : uiText('自动规则');
+    }
+    if (task?.name?.trim()) return ui`来自任务 · ${maskProposalSourceText(task.name.trim())}`;
+    if (proposal.agentIdentity?.name?.trim()) return ui`来自 ${maskProposalSourceText(proposal.agentIdentity.name.trim())}`;
+    return '';
+  };
   const eligible = React.useMemo(
     () => proposals.filter(p => isBatchConfirmableDraftProposal(p, currentUserId, state, sourceCheckOpts)),
     [proposals, currentUserId, state, sourceCheckOpts],

@@ -38,6 +38,7 @@
  *   });
  */
 
+import { randomUUID } from 'node:crypto';
 import { EventEmitter } from 'events';
 import { PrismaClient, Prisma } from '@prisma/client';
 import { logger } from '../lib/logger';
@@ -175,16 +176,17 @@ class BusinessEventBus {
     // 总线作为唯一入口补齐缺省字段，尽力持久化；强持久化业务须先使用事务内 outbox helper。
     if (!event.id) event.id = generateEventId(event.type);
     if (!event.occurredAt) event.occurredAt = Date.now();
-    // 1. 持久化（best-effort，永不抛错）
+    // 1. 持久化（best-effort，永不抛错；超出 256 KiB 上限时落截断元数据壳防大对象撑爆 AgentJob.payload）
     if (this.prisma) {
       try {
+        const persistedPayload = serializeEventPayloadBounded(event);
         await this.prisma.agentJob.create({
           data: {
             id: event.id,
             jobType: `bev:${event.type}`,
             status: 'queued',
             priority: 5,
-            payload: event as any,
+            payload: persistedPayload as any,
             scheduledAt: new Date(event.occurredAt),
           },
         });
@@ -319,7 +321,7 @@ export const businessEventBus = new BusinessEventBus();
  */
 export function generateEventId(type: string): string {
   const safeType = type.replace(/[^a-zA-Z0-9_]/g, '_');
-  return `bev_${safeType}_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+  return `bev_${safeType}_${Date.now()}_${randomUUID().replace(/-/g, '')}`;
 }
 
 /**
@@ -364,6 +366,41 @@ export async function publishBusinessEvent<T extends Record<string, unknown>>(pa
   await businessEventBus.publish(event);
 }
 
+const MAX_EVENT_PAYLOAD_BYTES = 256 * 1024;
+
+function serializeEventPayloadBounded(event: BusinessEvent): unknown {
+  const seen = new WeakSet<object>();
+  const json = JSON.stringify(event, (_key, value) => {
+    if (typeof value === 'bigint') return value.toString();
+    if (value && typeof value === 'object') {
+      if (seen.has(value)) return '[Circular]';
+      seen.add(value);
+    }
+    return value;
+  });
+  const serializedBytes = Buffer.byteLength(json, 'utf8');
+  if (serializedBytes > MAX_EVENT_PAYLOAD_BYTES) {
+    logger.warn('[BusinessEventBus] event payload exceeded 256KiB cap, persisting truncated metadata shell', {
+      eventId: event.id,
+      eventType: event.type,
+      bytes: serializedBytes,
+    });
+    return {
+      id: event.id,
+      type: event.type,
+      sourceEntityType: event.sourceEntityType,
+      sourceEntityId: event.sourceEntityId,
+      ...(event.orderId !== undefined ? { orderId: event.orderId } : {}),
+      ...(event.actorId !== undefined ? { actorId: event.actorId } : {}),
+      ...(event.transactionId !== undefined ? { transactionId: event.transactionId } : {}),
+      occurredAt: event.occurredAt,
+      truncated: true,
+      originalBytes: serializedBytes,
+    };
+  }
+  return JSON.parse(json);
+}
+
 /** Persist only inside the business transaction; dispatch only after it commits.
  * Unlike publish(), persistence errors must roll back the business operation.
  * The existing AgentJob consumer can recover a committed event after a crash.
@@ -378,7 +415,7 @@ export async function persistBusinessEventInTransaction(
       jobType: `bev:${event.type}`,
       status: 'queued',
       priority: 5,
-      payload: JSON.parse(JSON.stringify(event)),
+      payload: serializeEventPayloadBounded(event) as any,
       scheduledAt: new Date(event.occurredAt),
     },
   });

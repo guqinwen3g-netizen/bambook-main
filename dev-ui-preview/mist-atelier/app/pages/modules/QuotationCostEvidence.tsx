@@ -29,7 +29,8 @@ import {
 } from "./QuotationHistory";
 import { useNav } from "../../nav";
 import { useOptionalMistSession } from "../../runtime/auth";
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from "../../runtime/riskPrivacy";
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from "../../runtime/riskPrivacy";
+import { hiddenSideContactData } from "../ConfirmationEmailPicker";
 import { View } from "../../../../../types";
 export function FrozenHistoryEvidence({
   evidence,
@@ -48,7 +49,7 @@ export function FrozenHistoryEvidence({
     canReadCustomers = !session || session.hasPermission("relations:read"),
     canReadSuppliers = !session || session.hasPermission("suppliers:read"),
     canOpenQuotations = !session || !session.canAccessView || session.canAccessView(View.Quotations),
-    hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    hiddenNames = state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : [],
     maskText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || "")),
     s = evidence.source;
   return (
@@ -205,7 +206,7 @@ export function QuotationHistoryEvidencePicker({
   const session = useOptionalMistSession();
   const canReadCustomers = !session || session.hasPermission("relations:read");
   const canReadSuppliers = !session || session.hasPermission("suppliers:read");
-  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms);
   const rows = quotationHistoryRows(state, quote, line, {
     source: "all",
     customer: "all",

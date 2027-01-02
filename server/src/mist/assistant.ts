@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadSupplierBank, canReadTarget, calendarVisibleTo, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, filterSupplierBankHintsForHuman, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationCostText, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskTaxBaseText, projectReviewTask, projectRiskRowForActor, replaceKnownPartyNames, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadSupplierBank, canReadTarget, calendarVisibleTo, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, filterSupplierBankHintsForHuman, isAgentPrincipalLike, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationCostText, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskTaxBaseText, projectReviewTask, projectRiskRowForActor, replaceKnownPartyNames, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { isAgentActor } from './agentDelegation';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
 import { maskPayeeSnapshotValue } from './agentRead';
@@ -2040,6 +2040,7 @@ function sources(
   pageContext?: MistAssistantPageContext,
   hiddenPartyHints?: { customerNames?: readonly string[]; supplierNames?: readonly string[] },
   extraSupplierBankHints?: { accountNos?: readonly string[]; swifts?: readonly string[] } | null,
+  extraCompanyBankHints?: { accountNos?: readonly string[]; swifts?: readonly string[] } | null,
 ) {
   const state = workspace.state;
   const summary = buildSummary(state, actor);
@@ -2219,9 +2220,17 @@ function sources(
   const canViewProcPriceForFact = canReadProcurementPrice(actor);
   const canViewTaxBase = hasScope(actor, 'sensitive:tax_base');
   const canViewFabricCost = canReadFabricCost(actor);
-  const isAgentFactActor = isAgentActor(actor);
+  const isAgentFactActor = isAgentPrincipalLike(actor);
   const canViewBankForFact = canReadSupplierBank(actor) && !isAgentFactActor;
-  const companyBankHintsForFact = (!canViewBankForFact || isAgentFactActor) ? collectCompanyBankMaskHints(state) : null;
+  const companyBankHintsForFact = (!canViewBankForFact || isAgentFactActor)
+    ? (() => {
+        const local = collectCompanyBankMaskHints(state);
+        return {
+          accountNos: [...new Set([...local.accountNos, ...(extraCompanyBankHints?.accountNos ?? [])])],
+          swifts: [...new Set([...local.swifts, ...(extraCompanyBankHints?.swifts ?? [])])],
+        };
+      })()
+    : null;
   const rawSupplierBankHintsForFact = (!canViewBankForFact || isAgentFactActor)
     ? (() => {
         const local = collectSupplierBankMaskHints(state);
@@ -2292,7 +2301,7 @@ function sources(
       const allAcc = [...(companyBankHintsForFact?.accountNos ?? []), ...(supplierBankHintsForFact?.accountNos ?? [])];
       const allSw = [...(companyBankHintsForFact?.swifts ?? []), ...(supplierBankHintsForFact?.swifts ?? [])];
       if (allAcc.length || allSw.length) out = maskSupplierBankTextWithHints(out, allAcc, allSw);
-      out = maskSupplierBankSummary(out);
+      out = maskSupplierBankSummary(maskExplicitSwiftLabels(out));
     } else if (!canViewBankForFact) {
       if (supplierBankHintsForFact && (supplierBankHintsForFact.accountNos.length || supplierBankHintsForFact.swifts.length)) {
         out = maskKnownBankHintsOnly(out, supplierBankHintsForFact.accountNos, supplierBankHintsForFact.swifts);
@@ -4120,6 +4129,7 @@ export async function runMistAssistant(
     body: unknown;
     hiddenPartyHints?: { customerNames?: readonly string[]; supplierNames?: readonly string[] };
     supplierBankHints?: { accountNos?: readonly string[]; swifts?: readonly string[] };
+    companyBankHints?: { accountNos?: readonly string[]; swifts?: readonly string[] };
     signal?: AbortSignal;
     onDelta?: (chunk: string) => void;
     preAcquiredUserSlot?: () => void;
@@ -4175,7 +4185,7 @@ export async function runMistAssistant(
       ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: {} as Record<string, number> }
       : isPureSoftwareGuide
         ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: buildSummary(workspace.state, actor) }
-        : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext, input.hiddenPartyHints, input.supplierBankHints);
+        : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext, input.hiddenPartyHints, input.supplierBankHints, input.companyBankHints);
     releaseSlot = await lane.acquire(assistantCompanyKey(workspace, actor), controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     const manualView = body.currentView?.split(':')[0];
@@ -4236,14 +4246,20 @@ export async function runMistAssistant(
             ...(softwareGuide.length ? { softwareGuide: softwareGuide.map(g => ({ title: g.title, module: g.module, source: g.source, steps: g.content })) } : {}),
             ...(usePageTargets ? { currentPageTargets: body.pageTargets } : {}),
           };
-    const isAgentAssistant = isAgentActor(actor);
+    const isAgentAssistant = isAgentPrincipalLike(actor);
     const hideSupplierBankInAssistant = !canReadSupplierBank(actor) || isAgentAssistant;
     const isLightAssistantPath = isFastContinuation || isPureUiAction || isSimpleGreeting || isUiFormAction || isPureSoftwareGuide;
     const localBankHints = hideSupplierBankInAssistant && !isLightAssistantPath && !input.supplierBankHints
       ? collectSupplierBankMaskHints(workspace.state)
       : null;
-    const companyBankHintsForAssistant = hideSupplierBankInAssistant && !isLightAssistantPath
+    const localCompanyBankHints = hideSupplierBankInAssistant && !isLightAssistantPath && !input.companyBankHints
       ? collectCompanyBankMaskHints(workspace.state)
+      : null;
+    const companyBankHintsForAssistant = hideSupplierBankInAssistant && (localCompanyBankHints || input.companyBankHints)
+      ? {
+          accountNos: [...new Set([...(localCompanyBankHints?.accountNos ?? []), ...(input.companyBankHints?.accountNos ?? [])])],
+          swifts: [...new Set([...(localCompanyBankHints?.swifts ?? []), ...(input.companyBankHints?.swifts ?? [])])],
+        }
       : null;
     const rawAssistantBankHints = hideSupplierBankInAssistant
       ? {

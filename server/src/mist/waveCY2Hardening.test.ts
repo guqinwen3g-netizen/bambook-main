@@ -375,7 +375,7 @@ describe('Wave CY2 Backend 0-DDL Hardening (CY2-01..CY2-10)', () => {
 
   it('CY2-03: dailyBrief, quoteCostAdvisor & assistant standardize isAgentActor, subtract company SWIFT in human mode, and align explicit masks', () => {
     const briefSrc = readServerFile('mist/dailyBrief.ts');
-    expect(briefSrc).toContain('isAgentActor(actor)');
+    expect(briefSrc).toContain('isAgentPrincipalLike(actor)');
     expect(briefSrc).toContain('filterSupplierBankHintsForHuman(rawSup, briefCompanyHints)');
     expect(briefSrc).toContain('if (!canReadTaxBase) out = maskExplicitTaxBaseText(out);');
     expect(briefSrc).toContain('redactBriefText(firstPurchase.supplier)');
@@ -385,7 +385,7 @@ describe('Wave CY2 Backend 0-DDL Hardening (CY2-01..CY2-10)', () => {
     expect(briefSrc).toContain("isAgentBrief || !firstAcc || firstAcc.kind !== 'personal'");
 
     const advisorSrc = readServerFile('mist/quoteCostAdvisor.ts');
-    expect(advisorSrc).toContain('const isAgentForBankMask = isAgentActor(actor);\n  const canReadBank = canReadSupplierBank(actor) && !isAgentForBankMask;');
+    expect(advisorSrc).toContain('const isAgentForBankMask = isAgentPrincipalLike(actor);\n  const canReadBank = canReadSupplierBank(actor) && !isAgentForBankMask;');
     expect(advisorSrc).toContain('filterSupplierBankHintsForHuman');
     expect(advisorSrc).toContain('maskExplicitFabricCostText');
     expect(advisorSrc).toContain('maskExplicitProcurementPriceText');
@@ -412,7 +412,7 @@ describe('Wave CY2 Backend 0-DDL Hardening (CY2-01..CY2-10)', () => {
     expect(denied.has('f-analysis')).toBe(true);
 
     const repoSrc = readServerFile('mist/repository.ts');
-    expect(repoSrc).toContain('isAgentActor(actorForMask)');
+    expect(repoSrc).toContain('isAgentPrincipalLike(actorForMask)');
     expect(repoSrc).toContain('filterSupplierBankHintsForHuman({ accountNos, swifts }, { accountNos: companyAccountNos, swifts: companySwifts })');
   });
 

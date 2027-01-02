@@ -15,7 +15,8 @@ import { OptionInput } from './OptionInput';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { today } from './modules/fulfillmentKit';
 import { businessDate } from '../runtime/businessClock';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 import { CURRENCIES, FABRIC_SAMPLE_FORMS } from '../runtime/tradeOptions';
 import * as workspaceRuntime from '../runtime/workspace';
 import * as authRuntime from '../runtime/auth';
@@ -103,10 +104,13 @@ export function DevSampleFormsCard({ state, dev, version, disabled, pending, can
   const effectiveCanWrite = canWrite ?? (typeof session?.hasPermission === 'function' ? session.hasPermission('products:write') : true);
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read') === true;
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read') === true;
-  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }), [state, canReadCustomers, canReadSuppliers]);
+  const hiddenPartyNames = React.useMemo(() => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms), [state, canReadCustomers, canReadSuppliers]);
   const isInternalDev = developmentInitiator(dev.values) === 'internal';
-  const maskSampleLoc = (loc: string | undefined) => maskSupplierLocation(loc, state, canReadSuppliers);
   const maskSampleText = (raw: string | undefined) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, uiText('已隐藏')) : (raw || ''));
+  const maskSampleLoc = (loc: string | undefined) => {
+    const base = maskSupplierLocation(loc, state, canReadSuppliers);
+    return base === uiText('已隐藏') ? base : maskSampleText(base);
+  };
   const maskDispatchRecipient = (row: MistSampleDispatch) => {
     if (!row.recipient) return '';
     if (!canReadCustomers && !isInternalDev && (!row.purpose || row.purpose === 'confirmation')) return uiText('已隐藏');

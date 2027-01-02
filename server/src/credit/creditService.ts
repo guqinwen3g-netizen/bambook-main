@@ -30,6 +30,7 @@ import { businessNowDate } from '../shared/businessClock';
  *   冻结/解冻的审计真源为 AuditLog + CreditLimitHistory（append-only）。
  */
 
+import { randomUUID } from 'node:crypto';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { logger } from '../lib/logger';
 import { writeRouteAuditLog } from '../audit/routeAudit';
@@ -76,7 +77,7 @@ const NET30_DAYS = 30;
 const MAX_SHIFT_CAS_ATTEMPTS = 5;
 const MAX_CREDIT_HISTORY_OFFSET = 100_000;
 
-const genId = (prefix: string) => `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+const genId = (prefix: string) => `${prefix}_${randomUUID()}`;
 const epochNow = () => BigInt(Date.now());
 
 function fail<T>(code: CreditErrorCode, message: string, statusCode: number): CreditResult<T> {

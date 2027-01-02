@@ -29,7 +29,8 @@ import { downloadModuleCsv } from "./ModuleWorkbench";
 import { quotationStageLabel } from "./QuotationsPage";
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import {
   QUOTE_FEEDBACK_KINDS,
   QUOTE_FEEDBACK_REASONS,
@@ -90,7 +91,7 @@ export function QuotationHistoryPage() {
   const canReadCustomers = session.hasPermission("relations:read");
   const canReadSuppliers = session.hasPermission("suppliers:read");
   const hiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskText = (raw?: string) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenNames) : "");
@@ -175,8 +176,8 @@ export function QuotationHistoryPage() {
       hideOnMobile: true,
       render: (r) => (
         <ObjectCell
-          name={r.line.name}
-          meta={r.line.style + " · " + r.line.specification}
+          name={maskText(r.line.name)}
+          meta={maskText(r.line.style) + " · " + maskText(r.line.specification)}
         />
       ),
     },
@@ -232,7 +233,7 @@ export function QuotationHistoryPage() {
       order = w.state?.orders.find((x) => x.id === quote.convertedOrderId);
     return (
       <Card>
-        <CardHeader title={uiText(title)} sub={`${quote.code} · ${l.name}`} preserveSub />
+        <CardHeader title={uiText(title)} sub={`${quote.code} · ${maskText(l.name)}`} preserveSub />
         <div className="mist-card-body mist-col">
           <Facts
             items={[
@@ -355,7 +356,7 @@ export function QuotationHistoryPage() {
     <MistPage>
       <Button icon={ArrowLeft} onClick={back}>{uiText("返回本次报价")}</Button>
       <PageHeader
-        eyebrow={`${q.code} · ${line.style}`}
+        eyebrow={`${q.code} · ${maskText(line.style)}`}
         title={uiText("历史报价条件对照")}
         actions={
           <Button
@@ -384,8 +385,8 @@ export function QuotationHistoryPage() {
         <div className="mist-card-body">
           <Facts
             items={[
-              { label: "条目", value: line.name + " · " + line.style },
-              { label: "规格", value: line.specification || uiText("未记录") },
+              { label: "条目", value: maskText(line.name) + " · " + maskText(line.style) },
+              { label: "规格", value: maskText(line.specification) || uiText("未记录") },
               { label: "数量 / 单位", value: line.qty + " " + uiUnit(line.unit) },
               {
                 label: "原报价单价",

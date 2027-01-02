@@ -1,6 +1,7 @@
 /** 小竹回答里的编号、客户名自动链到对应记录：只匹配当前账号已读到的记录，不猜。 */
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { collectHiddenTextTokens, isRiskSourceHidden, replaceHiddenCounterpartyNames } from './riskPrivacy';
+import { hiddenSideContactData } from '../pages/ConfirmationEmailPicker';
 
 export type RecordRef = { text: string; view: string; id: string; section?: string };
 export function recordIndex(
@@ -12,7 +13,7 @@ export function recordIndex(
   const s: any = state, out: RecordRef[] = [], seen = new Set<string>();
   const canReadCustomers = vis?.canReadCustomers ?? (!canOpen || canOpen({ text: '____', view: 'crm', id: '_' }));
   const canReadSuppliers = vis?.canReadSuppliers ?? (!canOpen || canOpen({ text: '____', view: 'suppliers', id: '_' }));
-  const hiddenTokens = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers });
+  const hiddenTokens = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms);
   const hasHiddenText = (raw: unknown): boolean => {
     if (typeof raw !== 'string' || !raw.trim()) return false;
     return hiddenTokens.length > 0 && replaceHiddenCounterpartyNames(raw, hiddenTokens) !== raw;

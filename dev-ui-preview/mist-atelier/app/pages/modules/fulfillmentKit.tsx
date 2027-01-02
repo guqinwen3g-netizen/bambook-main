@@ -20,6 +20,7 @@ import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { visibleEntityEvents } from '../../runtime/eventVisibility';
 import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 export const documentTypeLabel = (type: FulfillmentDocument['type']) => type === 'OTHER' ? uiText('其他') : type;
 export const today = businessToday;
 export const localNow = () => businessInputValue();
@@ -68,7 +69,7 @@ function orderLineDistinguishers(line: MistState['orderLines'][number] | undefin
   ].filter(Boolean);
 }
 export function productionOptionLabel(s: MistState, p: MistState['productions'][number], canReadSuppliers = true, canReadCustomers = true): string {
-  const hidden = collectHiddenTextTokens(s, { canReadCustomers, canReadSuppliers });
+  const hidden = collectHiddenTextTokens(s, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(s, canReadCustomers, canReadSuppliers).hiddenTerms);
   const maskText = (raw: string) => (hidden.length ? replaceHiddenCounterpartyNames(raw, hidden) : raw);
   const objectTitle = maskText(fulfillmentSourceObjectTitle(s, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId, productionId: p.id }));
   const branchCode = fulfillmentBranchCode(s, p.id);
@@ -77,7 +78,7 @@ export function productionOptionLabel(s: MistState, p: MistState['productions'][
   return [objectTitle, branchCode, factoryPart, ...orderLineDistinguishers(line).map(maskText)].filter(Boolean).join(' · ');
 }
 export function sourceOptions(s: MistState | null, versions = true, canReadSuppliers = true, canReadCustomers = true) {
-  const hidden = collectHiddenTextTokens(s, { canReadCustomers, canReadSuppliers });
+  const hidden = collectHiddenTextTokens(s, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(s, canReadCustomers, canReadSuppliers).hiddenTerms);
   const maskText = (raw?: string | null) => (raw && hidden.length ? replaceHiddenCounterpartyNames(raw, hidden) : raw || '');
   return [
     emptyOption,
@@ -118,7 +119,7 @@ export function SourceLink({ source,sampleId }: {
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const hiddenNames = React.useMemo(
-    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskText = (raw: string) => (hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw);
@@ -384,7 +385,7 @@ export function RecordFiles({ ids, onAttach, onPrint }: {
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const hiddenNames = React.useMemo(
-    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const formatFileName = React.useCallback(
@@ -483,7 +484,7 @@ export function DraftFiles({ ids, onChange, onBusyChange, onFilesUploaded, disab
     const canReadCustomers = !session || session.hasPermission('relations:read');
     const canReadSuppliers = !session || session.hasPermission('suppliers:read');
     const hiddenDraftNames = React.useMemo(
-      () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+      () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
       [state, canReadCustomers, canReadSuppliers],
     );
     const maskDraftFileName = React.useCallback(

@@ -398,7 +398,7 @@ export function createTeamShareService(prisma: PrismaClient) {
 
   function hasManagerRole(actor: TokenPayload): boolean {
     if (!actor || (actor as { platformOnly?: boolean }).platformOnly === true) return false;
-    if ((actor as { actorKind?: unknown }).actorKind === 'agent') return false;
+    if (isAgentPrincipal(actor)) return false;
     if ((actor as { authorizationLoaded?: boolean }).authorizationLoaded === false) return false;
     const companyId = effectiveCompanyId(actor.companyId);
     if (isUnboundCompanyId(companyId)) return false;
@@ -451,10 +451,22 @@ export function createTeamShareService(prisma: PrismaClient) {
     return Boolean(team);
   }
 
+  function isAgentPrincipal(actor: TokenPayload | null | undefined): boolean {
+    if (!actor) return false;
+    const a = actor as {
+      actorKind?: unknown;
+      agentSessionId?: unknown;
+      agentLease?: unknown;
+      agentServiceLease?: unknown;
+      agentTaskLease?: unknown;
+    };
+    return a.actorKind === 'agent' || Boolean(a.agentSessionId || a.agentLease || a.agentServiceLease || a.agentTaskLease);
+  }
+
   /** §6.1 组管理资格：组长（本组）/ 销售主管 / admin / 超管 */
   async function canManageTeam(actor: TokenPayload, teamId: string, db: any = prisma): Promise<boolean> {
     if (!actor || (actor as { platformOnly?: boolean }).platformOnly === true) return false;
-    if ((actor as { actorKind?: unknown }).actorKind === 'agent') return false;
+    if (isAgentPrincipal(actor)) return false;
     if ((actor as { authorizationLoaded?: boolean }).authorizationLoaded === false) return false;
     if (hasManagerRole(actor)) return true;
     const ceiling = Array.isArray(actor.permissionCeiling) ? actor.permissionCeiling : null;
@@ -465,33 +477,29 @@ export function createTeamShareService(prisma: PrismaClient) {
   }
 
   // ══════════════════════════════════════════════════════════════
-  // 4. 授权 / 改档 / 撤销（幂等 + 审计，§7 契约细则）
+  // 4. 授权 / 改档 / 撤销（幂等 + 事务内原子审计，§7 契约细则）
   // ══════════════════════════════════════════════════════════════
 
-  async function audit(action: string, detail: Record<string, unknown>, ip?: string | null): Promise<void> {
-    try {
-      const resolvedActor = await resolveAuditActorId(prisma, detail.operatorId ? String(detail.operatorId) : null);
-      const nextDetail = resolvedActor.unknownClaim
-        ? { ...detail, rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim }
-        : detail;
-      const rawCompanyId = typeof detail.companyId === 'string' && detail.companyId.trim()
-        ? detail.companyId.trim()
-        : (typeof currentCompanyId() === 'string' && currentCompanyId()!.trim() ? currentCompanyId()!.trim() : undefined);
-      await prisma.auditLog.create({
-        data: {
-          id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-          actorId: resolvedActor.actorId,
-          ...(rawCompanyId ? { companyId: rawCompanyId } : {}),
-          action,
-          targetType: String(detail.targetType || 'TeamDataGrant'),
-          targetId: detail.targetId ? String(detail.targetId) : null,
-          detail: nextDetail as any,
-          ip: ip || null,
-        },
-      });
-    } catch (e: any) {
-      logger.error('[TeamShare] auditLog write failed', { action, error: e?.message });
-    }
+  async function audit(dbClient: any, action: string, detail: Record<string, unknown>, ip?: string | null): Promise<void> {
+    const resolvedActor = await resolveAuditActorId(dbClient, detail.operatorId ? String(detail.operatorId) : null);
+    const nextDetail = resolvedActor.unknownClaim
+      ? { ...detail, rawActorId: resolvedActor.unknownClaim, unknownActorClaim: resolvedActor.unknownClaim }
+      : detail;
+    const rawCompanyId = typeof detail.companyId === 'string' && detail.companyId.trim()
+      ? detail.companyId.trim()
+      : (typeof currentCompanyId() === 'string' && currentCompanyId()!.trim() ? currentCompanyId()!.trim() : undefined);
+    await dbClient.auditLog.create({
+      data: {
+        id: `alog_${randomUUID()}`,
+        actorId: resolvedActor.actorId,
+        ...(rawCompanyId ? { companyId: rawCompanyId } : {}),
+        action,
+        targetType: String(detail.targetType || 'TeamDataGrant'),
+        targetId: detail.targetId ? String(detail.targetId) : null,
+        detail: nextDetail as any,
+        ip: ip || null,
+      },
+    });
   }
 
   /**
@@ -666,19 +674,20 @@ export function createTeamShareService(prisma: PrismaClient) {
           });
           count += 1;
         }
+        // 事务内原子写入审计（fail-closed：审计失败整批回滚，绝不无留痕授权）
+        for (const item of uniqueItems) {
+          await audit(tx, 'team_grant_create', {
+            operatorId: actor.userId, teamId, entityType: item.entityType,
+            entityId: item.entityId, permission: item.permission,
+            ...(companyId ? { companyId } : {}),
+          }, ip);
+        }
         return ok({ granted: count });
       });
       if (!grantResult.ok) return grantResult;
       const granted = grantResult.data?.granted ?? 0;
 
-      // 审计（事务外，失败不阻断主流程）
-      for (const item of uniqueItems) {
-        await audit('team_grant_create', {
-          operatorId: actor.userId, teamId, entityType: item.entityType,
-          entityId: item.entityId, permission: item.permission,
-        }, ip);
-      }
-      // 失效当前公司所有小组成员在本进程的共享缓存，避免撤销/变更后成员侧继续命中长达 60s 的旧授权缓存，同时不误清其他租户/全局桶
+      // 仅事务提交成功后失效本进程共享缓存，避免回滚时误清或遗留脏缓存
       invalidateTeamMembershipCache(companyId ?? null);
 
       logger.info('[TeamShare] granted', { teamId, count: granted, by: actor.userId });
@@ -782,6 +791,10 @@ export function createTeamShareService(prisma: PrismaClient) {
             data: { revokedAt: new Date(), revokedBy: actor.userId, revokeReason: reason.trim() },
           });
         }
+        await audit(tx, 'team_grant_revoke', {
+          operatorId: actor.userId, teamId, entityType, entityId, reason: reason.trim(),
+          ...(companyId ? { companyId } : {}),
+        }, ip);
         return ok({ revoked: true });
       };
       const revokeResult = typeof prisma.$transaction === 'function'
@@ -789,9 +802,6 @@ export function createTeamShareService(prisma: PrismaClient) {
         : await runRevoke(prisma);
       if (!revokeResult.ok) return revokeResult;
       if (!revokeResult.data?.revoked) return revokeResult;
-      await audit('team_grant_revoke', {
-        operatorId: actor.userId, teamId, entityType, entityId, reason: reason.trim(),
-      }, ip);
       invalidateTeamMembershipCache(companyId ?? null);
 
       logger.info('[TeamShare] revoked', { teamId, entityId, by: actor.userId });
@@ -815,6 +825,7 @@ export function createTeamShareService(prisma: PrismaClient) {
   ): Promise<TeamShareResult<{ dissolved: boolean; revokedGrants: number }>> {
     try {
       if (!actor) return fail('UNAUTHORIZED', '解散小组需登录');
+      if (isAgentPrincipal(actor)) return fail('FORBIDDEN', 'Agent 凭据不可解散小组');
       if (!hasManagerRole(actor)) return fail('FORBIDDEN', '仅销售主管或管理员可解散小组（DR-042 §6.1）');
 
       const parsedVersion = parseOptionalExpectedUpdatedAt(expectedUpdatedAt);

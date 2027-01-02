@@ -292,7 +292,7 @@ describe('Wave CS2 Backend 0-DDL Hardening (CS2-01..CS2-10)', () => {
     expect(briefSrc).toContain("o?.governance?.contract?.kind !== 'internal'");
 
     const repoSrc = readSrc('mist/repository.ts');
-    expect(repoSrc).toContain('const supplierBankHints=!canReadSupplierBank(actor)?collectSupplierBankMaskHints(row.state):undefined');
+    expect(repoSrc).toContain('const supplierBankHints=needBankHints?collectSupplierBankMaskHints(row.state):undefined');
   });
 
   it('CS2-05: creditService fails closed on >500 creditLimit rows, bounds cursor loops, and rejects soft-deleted relation under lock', async () => {

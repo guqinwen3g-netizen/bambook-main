@@ -480,15 +480,35 @@ export function shouldCommitAutomation(rule: AutomationRecord, decision: Automat
 }
 
 /** 只判断要不要触发。state 是规则所有者的权限投影，看不到的邮件和到账不会触发。 */
-export function evaluateAutomation(c: AutomationRecord, state: MistState, now: number): AutomationDecision {
+export function evaluateAutomation(
+  c: AutomationRecord,
+  state: MistState,
+  now: number,
+  options?: { redactFact?: (text: string) => string; redactCode?: (text: string) => string },
+): AutomationDecision {
+  const safeText = (v: unknown, max: number) => {
+    const raw = String(v ?? '');
+    return cleanFactText(options?.redactFact ? options.redactFact(raw) : raw, max);
+  };
+  const safeCode = (v: unknown, max: number) => {
+    const raw = String(v ?? '');
+    const red = options?.redactCode;
+    return cleanFactText(red ? red(raw) : raw, max);
+  };
+  const safeAmount = (v: unknown) => {
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    const trimmed = String(v ?? '').trim();
+    const parsed = Number(trimmed);
+    return trimmed && Number.isFinite(parsed) ? String(parsed) : '0';
+  };
   const base = automationPosition(c);
   const wallDay = mistBusinessDate(new Date(now));
   const businessDay = mistBusinessDate(mistBusinessInstant(state as any, new Date(now).toISOString()));
   if (c.trigger === 'new_mail' || c.trigger === 'new_receipt') {
     const time = (v: unknown) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : 0; };
     const rows: Array<{ id: string; line: string; at: number }> = c.trigger === 'new_mail'
-      ? ((state as any).email?.messages ?? []).filter((m: any) => m.folder === 'inbox' && m.example !== true).map((m: any) => ({ id: m.id, at: time(m.at), line: `email ${cleanFactText(m.id, 100)}：${cleanFactText(m.subject, 80)}` }))
-      : ((state as any).receipts ?? []).map((r: any) => ({ id: r.id, at: time(r.date), line: `receipt_record ${cleanFactText(r.id, 100)}：${cleanFactText(r.payer, 80)} ${cleanFactText(r.amount, 40)} ${cleanFactText(r.currency, 16)}` }));
+      ? ((state as any).email?.messages ?? []).filter((m: any) => m.folder === 'inbox' && m.example !== true).map((m: any) => ({ id: m.id, at: time(m.at), line: `email ${cleanFactText(m.id, 100)}：${safeText(m.subject, 80)}` }))
+      : ((state as any).receipts ?? []).map((r: any) => ({ id: r.id, at: time(r.date), line: `receipt_record ${cleanFactText(r.id, 100)}：${safeText(r.payer, 80)} ${safeAmount(r.amount)} ${safeCode(r.currency, 16)}` }));
     const window = FRESH_WINDOW_MS[c.trigger], newest = rows.reduce((m, r) => Math.max(m, r.at), 0);
     const inWindow = (since: number, cursor?: SeenCursor) => rows.filter(r => r.at >= since - window && !isEvicted(r, cursor));
     // 第一次（或旧规则没有时间起点）只记起点：开启规则时已有的邮件和到账不算新事件。
@@ -538,11 +558,31 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
   });
   if (!orders.length) return { next };
   const facts = orders.slice(0, FACT_LIMIT);
-  return { next, fire: { detail: `${orders.length} 张订单交期临近`, facts: facts.map((o: any) => `order ${cleanFactText(o.id, 100)}：${cleanFactText(o.code, 40)} 交期 ${cleanFactText(o.due, 20)}`).join('\n'),
+  return { next, fire: { detail: `${orders.length} 张订单交期临近`, facts: facts.map((o: any) => `order ${cleanFactText(o.id, 100)}：${safeCode(o.code, 40)} 交期 ${cleanFactText(o.due, 20)}`).join('\n'),
     sources: fullFactSources('orders', facts) } };
 }
 /** 真实试跑评估一次规则（不推进 seen/since/lastDay/runs/day 水位），返回可供试跑任务使用的事实与来源。 */
-export function evaluateAutomationTestRun(c: AutomationRecord, state: MistState, now: number): { detail: string; facts: string; sources: TaskSourceRef[] } {
+export function evaluateAutomationTestRun(
+  c: AutomationRecord,
+  state: MistState,
+  now: number,
+  options?: { redactFact?: (text: string) => string; redactCode?: (text: string) => string },
+): { detail: string; facts: string; sources: TaskSourceRef[] } {
+  const safeText = (v: unknown, max: number) => {
+    const raw = String(v ?? '');
+    return cleanFactText(options?.redactFact ? options.redactFact(raw) : raw, max);
+  };
+  const safeCode = (v: unknown, max: number) => {
+    const raw = String(v ?? '');
+    const red = options?.redactCode;
+    return cleanFactText(red ? red(raw) : raw, max);
+  };
+  const safeAmount = (v: unknown) => {
+    if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+    const trimmed = String(v ?? '').trim();
+    const parsed = Number(trimmed);
+    return trimmed && Number.isFinite(parsed) ? String(parsed) : '0';
+  };
   const businessDay = mistBusinessDate(mistBusinessInstant(state as any, new Date(now).toISOString()));
   if (c.trigger === 'daily') {
     return { detail: '试跑 · 每日定时', facts: `业务日期：${businessDay}`, sources: [] };
@@ -567,19 +607,19 @@ export function evaluateAutomationTestRun(c: AutomationRecord, state: MistState,
     const facts = orders.slice(0, FACT_LIMIT);
     return {
       detail: `试跑 · ${orders.length} 张临期订单`,
-      facts: facts.map((o: any) => `order ${cleanFactText(o.id, 100)}：${cleanFactText(o.code, 40)} 交期 ${cleanFactText(o.due, 20)}`).join('\n'),
+      facts: facts.map((o: any) => `order ${cleanFactText(o.id, 100)}：${safeCode(o.code, 40)} 交期 ${cleanFactText(o.due, 20)}`).join('\n'),
       sources: fullFactSources('orders', facts),
     };
   }
   // new_mail / new_receipt: prefer truly fresh records if any, otherwise sample up to 5 latest authorized records without mutating watermarks.
-  const live = evaluateAutomation(c, state, now);
+  const live = evaluateAutomation(c, state, now, options);
   if (live.fire) {
     return { detail: `试跑 · ${live.fire.detail}`, facts: live.fire.facts, sources: live.fire.sources };
   }
   const time = (v: unknown) => { const t = typeof v === 'string' ? Date.parse(v) : NaN; return Number.isFinite(t) ? t : 0; };
   const rows: Array<{ id: string; line: string; at: number }> = c.trigger === 'new_mail'
-    ? ((state as any).email?.messages ?? []).filter((m: any) => m.folder === 'inbox' && m.example !== true).map((m: any) => ({ id: m.id, at: time(m.at), line: `email ${cleanFactText(m.id, 100)}：${cleanFactText(m.subject, 80)}` }))
-    : ((state as any).receipts ?? []).map((r: any) => ({ id: r.id, at: time(r.date), line: `receipt_record ${cleanFactText(r.id, 100)}：${cleanFactText(r.payer, 80)} ${cleanFactText(r.amount, 40)} ${cleanFactText(r.currency, 16)}` }));
+    ? ((state as any).email?.messages ?? []).filter((m: any) => m.folder === 'inbox' && m.example !== true).map((m: any) => ({ id: m.id, at: time(m.at), line: `email ${cleanFactText(m.id, 100)}：${safeText(m.subject, 80)}` }))
+    : ((state as any).receipts ?? []).map((r: any) => ({ id: r.id, at: time(r.date), line: `receipt_record ${cleanFactText(r.id, 100)}：${safeText(r.payer, 80)} ${safeAmount(r.amount)} ${safeCode(r.currency, 16)}` }));
   const sample = rows.slice().sort((a, b) => b.at - a.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(0, 5);
   if (!sample.length) {
     const emptyLabel = c.trigger === 'new_mail' ? '收件箱暂无可评估邮件' : '暂无可评估到账记录';
@@ -592,12 +632,15 @@ export function evaluateAutomationTestRun(c: AutomationRecord, state: MistState,
     sources: fullFactSources(c.trigger === 'new_mail' ? 'email.messages' : 'receipts', sample),
   };
 }
-export const automationInstructions = (c: AutomationRecord, facts: string, options?: { dryRun?: boolean }) => {
+export const automationInstructions = (c: AutomationRecord, facts: string, options?: { dryRun?: boolean; redactFact?: (text: string) => string }) => {
   const safeFacts = redactCredentials(facts);
+  const redactRule = options?.redactFact;
+  const safeRuleName = cleanFactText(redactRule ? redactRule(c.name) : c.name, 40);
+  const safeRuleInstructions = redactCredentials(redactRule ? redactRule(c.instructions) : c.instructions);
   const dryRunPrefix = options?.dryRun
     ? '【只读试跑模式：严禁执行任何写入操作或提交待确认提议，仅可只读查询并输出分析摘要与拟办理清单】\n'
     : '';
-  const ruleHeader = `${dryRunPrefix}【自动规则：${cleanFactText(c.name, 40)}】\n${redactCredentials(c.instructions)}`.slice(0, AUTOMATION_INSTRUCTIONS_MAX);
+  const ruleHeader = `${dryRunPrefix}【自动规则：${safeRuleName}】\n${safeRuleInstructions}`.slice(0, AUTOMATION_INSTRUCTIONS_MAX);
   const budget = AUTOMATION_INSTRUCTIONS_MAX - ruleHeader.length - UNTRUSTED_TRIGGER_HEADER.length;
   if (budget <= 0 || !safeFacts.trim()) return ruleHeader;
   const kept: string[] = [];

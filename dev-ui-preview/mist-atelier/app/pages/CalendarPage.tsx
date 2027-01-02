@@ -22,6 +22,7 @@ import { isRevisionConflictError, validRevision } from './modules/useRevisionLoc
 import { isOrderWritableInScope } from './modules/PricingPage';
 import { isQuotationWriteOutOfScope } from './modules/QuotationsPage';
 import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 import { View } from '../../../../types';
 
 const dayKey = (date: Date) => businessDate(date);
@@ -195,7 +196,7 @@ export function CalendarPage() {
     && (typeof session.hasPermission !== 'function' || session.hasPermission('seasons:read'))
     && !hiddenSections.has('seasons');
   const hiddenCounterpartyNames = React.useMemo(
-    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskCalendarText = (raw?: string) => {

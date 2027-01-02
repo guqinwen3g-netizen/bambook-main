@@ -4,12 +4,14 @@ import { PenLine, Play, Plus, Trash2 } from 'lucide-react';
 import { View } from '../../../../../types';
 import { Banner, Button, Dialog, Drawer, EmptyState, Field, IconButton, Pill, Select, Switch, TextArea, TextInput, useToast } from '../../../../../components/mist';
 import { ui, uiText, interfaceLocale } from '../../../../../services/interfaceLanguage';
-import { mistApiRequest } from '../../runtime/workspace';
+import { mistApiRequest, useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { LoadingRows } from '../../PageLoading';
 import { withRequestDeadline } from '../../runtime/requestDeadline';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { useUnsavedGuard } from './useUnsavedGuard';
 
 type Trigger = 'new_mail' | 'new_receipt' | 'due_soon' | 'daily';
@@ -53,8 +55,22 @@ function readRuleIntent(scope:string):RuleIntent|undefined {
 }
 
 export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, storageScope, seed, newRule, returnRuleId, canChat = true }: { open: boolean; onClose: () => void; workspaceId?: string; scopeKey?:string; storageScope?:string; seed?: string; newRule?: number; returnRuleId?: string; canChat?: boolean }) {
-  const { go } = useNav(), toast = useToast(), session = useOptionalMistSession(), base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/agent-automations' : '';
+  const { go } = useNav(), toast = useToast(), session = useOptionalMistSession(), workspace = useOptionalMistWorkspace(), base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/agent-automations' : '';
   const canOpenAssistant = !session?.canAccessView || session.canAccessView(View.Assistant);
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenRuleTokens = React.useMemo(
+    () => (workspace?.state ? collectHiddenTextTokens(workspace.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(workspace.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
+    [workspace?.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskRuleText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenRuleTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenRuleTokens, uiText('已隐藏')) : (raw || '')),
+    [hiddenRuleTokens],
+  );
+  const isRuleProtected = React.useCallback(
+    (rule: Pick<Rule, 'name' | 'instructions'>) => maskRuleText(rule.name) !== (rule.name || '') || maskRuleText(rule.instructions) !== (rule.instructions || ''),
+    [maskRuleText],
+  );
   const canChatRef = React.useRef(canChat);
   canChatRef.current = canChat;
   const scope=scopeKey??workspaceId??'';
@@ -196,10 +212,13 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     const next: RuleDraft = { trigger: preset.value, name: preset.presetTitle, instructions: preset.instructions, time: '09:00' };
     setEditing(null); setEditConflict(false); setError(''); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
   };
-  const startEdit = (rule: Rule) => unsaved.guard(() => {
-    const next: RuleDraft = { trigger: rule.trigger, name: rule.name, instructions: rule.instructions, time: rule.time || '09:00' };
-    setError(''); setEditConflict(false); setEditing(rule); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
-  });
+  const startEdit = (rule: Rule) => {
+    if (isRuleProtected(rule)) return;
+    unsaved.guard(() => {
+      const next: RuleDraft = { trigger: rule.trigger, name: rule.name, instructions: rule.instructions, time: rule.time || '09:00' };
+      setError(''); setEditConflict(false); setEditing(rule); setDraft(next); setDraftBase(next); setFormScrollTick(n => n + 1);
+    });
+  };
   const tryRunRule = (rule: Rule) => {
     if (!canChatRef.current || !base || !rule.instructions.trim() || busy || activeIntent.current || mutation.current) return;
     unsaved.guard(() => {
@@ -304,6 +323,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
   const update = (overrideTarget?: Rule) => {
     const target = overrideTarget ?? editing;
     if (!canChat || !base || !target || !draft) return;
+    if (isRuleProtected(target)) { setError('该规则包含受限信息，暂不可编辑'); return; }
     if (timed(draft.trigger) && !TIME_RE.test(draft.time.trim())) { setError('请选择触发时间'); return; }
     const body = { name: draft.name, trigger: draft.trigger, time: draft.time, instructions: draft.instructions, enabled: target.enabled, expectedVersion: target.version };
     return act(signal =>
@@ -347,6 +367,17 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     });
   };
   const latestEditingRule = editing ? (rules?.find(r => r.id === editing.id) ?? null) : null;
+  React.useEffect(() => {
+    if (!editing || busy) return;
+    if (isRuleProtected(editing) || (latestEditingRule && isRuleProtected(latestEditingRule))) {
+      unsaved.release();
+      setEditing(null);
+      setEditConflict(false);
+      setDraft(null);
+      setDraftBase(null);
+      setError('该规则包含受限信息，已退出编辑');
+    }
+  }, [editing, latestEditingRule, busy, isRuleProtected]);
   const requestCloseDrawer = () => { if (!busy) unsaved.guard(onClose); };
   return <Drawer open={open} onClose={requestCloseDrawer} size="lg" title={uiText('自动规则')} tone="ai" footer={draft || !canChat || readDenied ? undefined : <Button icon={Plus} variant="primary" data-ai-sensitive="false" onClick={start}>{uiText('新建规则')}</Button>}>
     <div className="mist-col">
@@ -357,10 +388,11 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
           {error&&error!=='规则开启结果待核对'?uiText(error):undefined}
         </Banner>}
         {editing && editConflict && !busy && (
-          <Banner tone="warn" title={uiText(latestEditingRule ? '规则版本已变化' : '规则已被删除，可另建新规则或取消编辑')}>
-            {latestEditingRule && (
+          <Banner tone="warn" title={uiText(latestEditingRule ? (isRuleProtected(latestEditingRule) ? '规则最新版本包含受限信息，暂不可编辑' : '规则版本已变化') : '规则已被删除，可另建新规则或取消编辑')}>
+            {latestEditingRule && !isRuleProtected(latestEditingRule) && (
               <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
                 <Button size="sm" onClick={() => {
+                  if (isRuleProtected(latestEditingRule)) return;
                   const next: RuleDraft = { trigger: latestEditingRule.trigger, name: latestEditingRule.name, instructions: latestEditingRule.instructions, time: latestEditingRule.time || '09:00' };
                   setEditing(latestEditingRule);
                   setDraft(next);
@@ -368,7 +400,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
                   setEditConflict(false);
                   setError('');
                 }}>{uiText('载入最新版本')}</Button>
-                <Button size="sm" variant="primary" disabled={!draft.name.trim() || !draft.instructions.trim() || timeMissing} data-ai-sensitive="true" onClick={() => void update(latestEditingRule)}>
+                <Button size="sm" variant="primary" disabled={!draft.name.trim() || !draft.instructions.trim() || timeMissing} data-ai-sensitive="true" onClick={() => { if (!isRuleProtected(latestEditingRule)) void update(latestEditingRule); }}>
                   {uiText('基于最新版本覆盖保存')}
                 </Button>
               </div>
@@ -428,6 +460,9 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
         const expanded = expandedRuns[r.id] ?? (r.id === returnRuleId), runsId = 'mist-rule-runs-' + r.id;
         const allRuns = Array.isArray(r.runs) ? r.runs : [];
         const runs = expanded ? allRuns : allRuns.slice(0, 3);
+        const safeName = maskRuleText(r.name);
+        const safeInstructions = maskRuleText(r.instructions);
+        const ruleProtected = isRuleProtected(r);
         const statusParts: string[] = [];
         if (typeof r.dayCount === 'number' && typeof r.dayLimit === 'number') {
           statusParts.push(ui`今日 ${r.dayCount}/${r.dayLimit}`);
@@ -439,7 +474,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
           statusParts.push(ui`连续失败 ${r.failureCount} 次`);
         }
         return <div className="mist-col mist-section" key={r.id} ref={r.id===returnRuleId?returnedRule:undefined}>
-          <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}><b style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{r.name}</b><Pill tone="ai">{uiText(label(r.trigger))}{timed(r.trigger) ? ' ' + r.time : ''}</Pill><span className="mist-spacer" />
+          <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}><b style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{safeName}</b><Pill tone="ai">{uiText(label(r.trigger))}{timed(r.trigger) ? ' ' + r.time : ''}</Pill><span className="mist-spacer" />
             {canChat && (
               <>
                 <Button
@@ -447,23 +482,23 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
                   variant="quiet"
                   icon={Play}
                   disabled={busy || !!pendingHere || !r.instructions.trim()}
-                  title={ui`立即试跑 ${r.name}`}
+                  title={ui`立即试跑 ${safeName}`}
                   onClick={() => tryRunRule(r)}
                 >
                   {uiText('立即试跑')}
                 </Button>
-                <Switch ariaLabel={ui`开启 ${r.name}`} preserveAriaLabel data-ai-sensitive="true" checked={r.enabled} disabled={busy||!!pendingHere} onChange={v => void toggle(r, v)} />
-                <IconButton icon={PenLine} label={ui`编辑 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => startEdit(r)} />
-                <IconButton icon={Trash2} label={ui`删除 ${r.name}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => { setError(''); setDeleting(r); }} />
+                <Switch ariaLabel={ui`开启 ${safeName}`} preserveAriaLabel data-ai-sensitive="true" checked={r.enabled} disabled={busy||!!pendingHere} onChange={v => void toggle(r, v)} />
+                <IconButton icon={PenLine} label={ui`编辑 ${safeName}`} preserveLabel disabled={busy||!!pendingHere||ruleProtected} onClick={() => startEdit(r)} />
+                <IconButton icon={Trash2} label={ui`删除 ${safeName}`} preserveLabel disabled={busy||!!pendingHere} onClick={() => { setError(''); setDeleting(r); }} />
               </>
             )}</div>
-          {r.halted && <Banner tone="warn" preserveTitle title={uiText(r.halted.message)} />}
-          {!r.halted && r.lastSkip?.message && <Banner tone="warn" preserveTitle title={uiText(r.lastSkip.message)} />}
-          <p className="mist-sub">{r.instructions}</p>
+          {r.halted && <Banner tone="warn" preserveTitle title={maskRuleText(uiText(r.halted.message))} />}
+          {!r.halted && r.lastSkip?.message && <Banner tone="warn" preserveTitle title={maskRuleText(uiText(r.lastSkip.message))} />}
+          <p className="mist-sub">{safeInstructions}</p>
           {statusParts.length > 0 && <span className="mist-note" data-rule-status={r.id}>{statusParts.join(' · ')}</span>}
           {runs.length === 0 && <span className="mist-note" data-rule-no-runs={r.id}>{uiText('暂无触发记录')}</span>}
           {!!runs.length && <div className="mist-col" id={runsId}>
-            {runs.map(run => <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} key={run.taskId}><span className="mist-note" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{Number.isFinite(Date.parse(run.at)) ? new Date(run.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}) : '—'} · {run.detail}</span><span className="mist-spacer" />{canOpenAssistant && <Button size="sm" variant="quiet" onClick={() => unsaved.guard(() => { onClose(); go('assistant', run.taskId, { section: 'tasks', automationId:r.id }); })}>{uiText('查看')}</Button>}</div>)}
+            {runs.map(run => <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} key={run.taskId}><span className="mist-note" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{Number.isFinite(Date.parse(run.at)) ? new Date(run.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}) : '—'} · {maskRuleText(run.detail)}</span><span className="mist-spacer" />{canOpenAssistant && <Button size="sm" variant="quiet" onClick={() => unsaved.guard(() => { onClose(); go('assistant', run.taskId, { section: 'tasks', automationId:r.id }); })}>{uiText('查看')}</Button>}</div>)}
           </div>}
           {allRuns.length > 3 && <div className="mist-row">
             <Button size="sm" variant="quiet" aria-expanded={expanded} aria-controls={runsId}
@@ -474,7 +509,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
         </div>;
       })}
     </div>
-    <Dialog open={!!deleting} onClose={() => { if (!busy) setDeleting(null); }} title={uiText('删除自动规则')} description={deleting ? ui`确定删除「${deleting.name}」？删除后将不再自动执行，已产生的历史任务会保留。` : undefined} tone="warn" footer={<><Button variant="quiet" disabled={busy} onClick={() => setDeleting(null)}>{uiText('取消')}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => { if (deleting) void remove(deleting); }}>{uiText('确认删除')}</Button></>}>
+    <Dialog open={!!deleting} onClose={() => { if (!busy) setDeleting(null); }} title={uiText('删除自动规则')} description={deleting ? ui`确定删除「${maskRuleText(deleting.name)}」？删除后将不再自动执行，已产生的历史任务会保留。` : undefined} tone="warn" footer={<><Button variant="quiet" disabled={busy} onClick={() => setDeleting(null)}>{uiText('取消')}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => { if (deleting) void remove(deleting); }}>{uiText('确认删除')}</Button></>}>
       {error && !pendingHere ? <Banner tone="bad" preserveTitle title={uiText(error)} /> : undefined}
     </Dialog>
     {unsaved.dialog}

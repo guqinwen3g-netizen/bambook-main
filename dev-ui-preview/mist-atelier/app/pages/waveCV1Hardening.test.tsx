@@ -149,7 +149,7 @@ describe('Wave CV1 Frontend Hardening (CV1-01..CV1-10)', () => {
     expect(roundsSrc).toContain('reqContainsHidden');
 
     const compareSrc = readAppFile('pages/DevCompare.tsx');
-    expect(compareSrc).toContain('collectHiddenCounterpartyNames');
+    expect(compareSrc).toContain('collectHiddenTextTokens');
     expect(compareSrc).toContain('hideConfirmIdentity');
     expect(compareSrc).toContain('maskCompareText(value)');
   });

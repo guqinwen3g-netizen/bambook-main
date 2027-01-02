@@ -53,8 +53,8 @@ export async function verifyPlatformAdminInTx(
       status: true,
       deletedAt: true,
       metadata: true,
-      companyMembers: { select: { id: true }, take: 1 },
-      roles: { select: { id: true }, take: 1 },
+      companyMembers: { select: { id: true }, orderBy: { id: 'asc' }, take: 1 },
+      roles: { select: { id: true }, orderBy: { id: 'asc' }, take: 1 },
     },
   });
   const activeAdmin = Boolean(

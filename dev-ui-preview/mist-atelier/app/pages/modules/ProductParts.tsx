@@ -24,7 +24,8 @@ import {TrimCatalogDetails} from './TrimCatalogDetails';
 import {FileName} from '../../runtime/files';
 import { isRevisionConflictError, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 export function buildWritableProductCustomerSet(
   state: ReturnType<typeof useMistWorkspace>['state'],
@@ -178,7 +179,7 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const canReadCustomers = session.hasPermission('relations:read');
   const hiddenCounterpartyNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : '');
@@ -303,7 +304,7 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
   const canReadCustomers = session.hasPermission('relations:read');
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const hiddenDialogNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskDialogText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenDialogNames) : '');
@@ -390,7 +391,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const canReadCustomers = session.hasPermission('relations:read');
   const hiddenSourceNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskSourceText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenSourceNames) : '');
@@ -485,10 +486,10 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
         if (!canQuoteRef.current) throw new Error('没有维护供应来源报价的权限');
         const liveState = liveStateRef.current ?? w.state;
         if (src) {
-          const liveHidden = collectHiddenCounterpartyNames(liveState, {
+          const liveHidden = liveState ? collectHiddenTextTokens(liveState, {
             canReadCustomers: liveCanReadCustRef.current,
             canReadSuppliers: liveCanReadSupRef.current,
-          });
+          }, hiddenSideContactData(liveState, liveCanReadCustRef.current, liveCanReadSupRef.current).hiddenTerms) : [];
           const liveProd = liveState?.market.products?.find(p => p.id === product.id);
           const liveSrc = liveProd?.sources?.find(s => s.supplierId === src.supplierId) ?? src;
           if (sourceHasHiddenConditions(src, liveHidden) || sourceHasHiddenConditions(liveSrc, liveHidden)) {
@@ -559,7 +560,7 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
     {currentOffer&&terms&&<Dialog open title={name(currentOffer.supplierId, currentOffer.supplierMasked)+' · '+uiText('供应报价')} preserveTitle onClose={()=>setViewingTerms(null)}>
       <KeyValue items={[{label:'报价日期',value:terms.date},{label:'供应报价',value:(currentOffer.priceMasked||!canSeeSourcePrice)?uiText('已隐藏'):currentOffer.currency+' '+currentOffer.price+' / '+uiUnit(terms.unit)},
         ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+(uiUnit(terms.moqUnit)?' '+uiUnit(terms.moqUnit):'')}]:[]),...(!(currentOffer.priceMasked||!canSeeSourcePrice)&&terms.conditions?[{label:'适用条件',value:maskSourceText(terms.conditions)}]:[])]}/>
-      {!(currentOffer.priceMasked||!canSeeSourcePrice)&&terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={{ ...file, name: maskSourceText(file.name) }}/>:null;})}
+      {!(currentOffer.priceMasked||!canSeeSourcePrice)&&terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file} files={terms.fileIds.map(x=>w.state?.files.find(f=>f.id===x))} formatName={maskSourceText}/>:null;})}
     </Dialog>}
     {!!product.priceHistory?.length && canSeeSourcePrice && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => { const masked = Boolean(h.supplierMasked || !canReadSuppliers || product.costMasked || sources.find(s => !s.supplierMasked && s.supplierId && s.supplierId === h.supplierId)?.priceMasked); return { label: `${safeBusinessDate(h.at)} · ${name(h.supplierId, h.supplierMasked)}`, value: masked ? uiText('已隐藏') : h.from ? `${h.from} → ${h.to}` : h.to }; })} />}
     {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => { const supLabel = canReadSuppliers ? p.supplier : uiText('已隐藏'); return canOpenProcurement ? <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {supLabel}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</Button> : <span key={p.id} className="mist-note">{p.code} · {supLabel}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</span>; })}</div>}

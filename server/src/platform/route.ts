@@ -87,7 +87,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
     const user = await options.prisma.userAccount.findUnique({
       where: { id: payload.userId },
-      select: { id: true, platformRole: true, status: true, deletedAt: true, metadata: true, companyMembers: { select: { id: true }, take: 1 }, roles: { select: { id: true }, take: 1 } },
+      select: { id: true, platformRole: true, status: true, deletedAt: true, metadata: true, companyMembers: { select: { id: true }, orderBy: { id: 'asc' }, take: 1 }, roles: { select: { id: true }, orderBy: { id: 'asc' }, take: 1 } },
     });
     if (!user || user.status !== 'active' || user.deletedAt != null) {
       res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号不可用。' });

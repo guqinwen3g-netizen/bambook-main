@@ -17,7 +17,8 @@ import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 const PAGE_SIZE = 20;
 export const CAMPAIGN_STATUS: Record<MarketCampaign['status'], { label: string; tone: Tone }> = {
@@ -55,7 +56,7 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
   const canReadCustomers = session.hasPermission('relations:read');
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const campaignHiddenNames = React.useMemo(
-    () => (w.state ? collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }) : []),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskCampaignText = React.useCallback(
@@ -150,12 +151,20 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
   const detail = current ? <DetailBody data-campaign-detail={current.id} heading={<div className="mist-col"><span className="mist-eyebrow">{current.code}</span><h2 className="mist-h2">{maskCampaignText(current.name)}</h2></div>}>
     <Pill tone={campaignStatusMeta(current.status).tone}>{uiText(campaignStatusMeta(current.status).label)}</Pill>
     {campaignReminder(current, leads, day).ended && <Banner tone="warn" title={uiText("活动已过结束日期")}>{uiText("核对费用与线索结果后再完成活动；不会按日期自动结案。")}</Banner>}
-    <ActionBar busy={busy} actions={[
+    <ActionBar busy={busy} actions={(() => {
+      const hiddenSupplierEmails = w.state && !canReadSuppliers ? hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).supplierEmails : null;
+      const validBroadcastEmails = canReadCustomers
+        ? campaignLeads(leads, current.id)
+            .filter(l => l.email && l.status !== 'Lost' && (!hiddenSupplierEmails || !hiddenSupplierEmails.has(l.email.trim().toLowerCase())) && maskCampaignText(l.email) === l.email)
+            .map(l => l.email)
+        : [];
+      return [
       { label: '编辑活动', icon: Pencil, sensitive: false, onClick: () => onEdit(input(current)), reason: !can ? '没有营销写权限' : !['Draft', 'Paused'].includes(current.status) ? '仅策划中或暂停的活动可编辑' : campaignContainsHidden(current) ? '当前账号无权查看该活动包含的保密信息，暂不可编辑' : false },
       { label: '管理线索', icon: Users, sensitive: false, onClick: () => go('marketing', undefined, { section: `campaign-leads:${current.id}` }), guideKey: 'marketing.leads' },
       ...campaignNext(current.status).map(next => ({ label: transitionText(current.status, next), sensitive: false, onClick: () => transition(current, next), reason: !can && '没有营销写权限' })),
-      { label: '发送推广邮件', sensitive: false, hidden: !canOpenEmails, onClick: () => { if (!canReadCustomers) return; const to = campaignLeads(leads, current.id).filter(l => l.email && l.status !== 'Lost').map(l => l.email); setComposeIntent({ subject: maskCampaignText(current.name), body: current.target ? maskCampaignText(current.target) + '\n' : '', ...(to.length ? { bcc: to.join(', ') } : {}) }, composeIntentScope(session, w.workspace?.id)); go('emails'); }, reason: !can ? '没有营销写权限' : !canReadCustomers ? '需要业务伙伴查看权限以使用线索邮箱' : !session.hasPermission('emails:write') ? '需要邮件权限' : !campaignLeads(leads, current.id).some(l => l.email && l.status !== 'Lost') ? '本活动线索没有邮箱' : false },
-    ]} />
+      { label: '发送推广邮件', sensitive: false, hidden: !canOpenEmails, onClick: () => { if (!canReadCustomers || !validBroadcastEmails.length) return; setComposeIntent({ subject: maskCampaignText(current.name), body: current.target ? maskCampaignText(current.target) + '\n' : '', bcc: validBroadcastEmails.join(', ') }, composeIntentScope(session, w.workspace?.id)); go('emails'); }, reason: !can ? '没有营销写权限' : !canReadCustomers ? '需要业务伙伴查看权限以使用线索邮箱' : !session.hasPermission('emails:write') ? '需要邮件权限' : !validBroadcastEmails.length ? '本活动线索没有可用邮箱' : false },
+    ];
+    })()} />
     <DetailBlock title={uiText("实际费用与目标")}><Facts items={[{ label: '预算', value: `${current.currency} ${current.budget}` }, { label: '实际费用', value: `${current.currency} ${current.actualCost}` }, { label: '负责人', value: current.owner }, { label: '期间', value: `${current.startDate} — ${current.endDate}` }, { label: '目标客户群', value: maskCampaignText(current.target) }, { label: '说明', value: maskCampaignText(current.note) || uiText('未填写') }]} />
       {(() => { const diff = Number(current.actualCost) - Number(current.budget); return campaignReminder(current, leads, day).overBudget && Number.isFinite(diff) ? <Banner tone="warn" title={uiText("实际费用超出预算")}>{ui`超出 ${current.currency} ${diff.toFixed(2)}`}</Banner> : null; })()}
     </DetailBlock>

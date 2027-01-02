@@ -16,6 +16,7 @@ import { businessNowDate } from '../shared/businessClock';
  *   - 事件发布失败不阻断业务（fire-and-forget）
  */
 
+import { randomUUID } from 'node:crypto';
 import { PrismaClient, Contact, CreditLimit, FollowUpRecord, Opportunity, CustomerTier } from '@prisma/client';
 import { logger } from '../lib/logger';
 import { clampLimit } from '../lib/paging';
@@ -165,7 +166,7 @@ export class CrmValidationError extends Error {
 // ────────────────────────────────────────────────────────────────
 
 function generateId(prefix: string): string {
-  return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  return `${prefix}_${randomUUID()}`;
 }
 
 function validateOpportunityTransition(from: string, to: string): void {
@@ -308,7 +309,7 @@ export function createCrmService(prisma: PrismaClient) {
 
       const row = await tx.contact.create({
         data: {
-          id: `CTC_${tsNum.toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+          id: `CTC_${randomUUID()}`,
           relationId,
           name: input.name,
           title: input.title ?? null,

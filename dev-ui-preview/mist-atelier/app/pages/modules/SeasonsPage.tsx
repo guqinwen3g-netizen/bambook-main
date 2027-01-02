@@ -9,7 +9,8 @@ import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { marketBusinessDate, type MarketLead, type MarketSeason, type MarketShow, type MarketTrend } from '../../../../../server/src/shared/mistMarket';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 const SEASONS_MONEY_2DP_RE = /^\d{1,12}(\.\d{1,2})?$/;
 function validateSeasonsMoney2(raw: unknown, label: string): string {
@@ -135,7 +136,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   const m = state?.market, seasons = m?.seasons || [], trends = m?.trends || [], shows = m?.shows || [], leads = m?.leads || [];
   const can = session.hasPermission('seasons:write'), canCrm = session.hasPermission('relations:write'), canReadCustomers = session.hasPermission('relations:read'), canReadSuppliers = session.hasPermission('suppliers:read'), canMarketing = session.hasPermission('marketing:write'), canReviewReports = session.hasPermission('reports:admin'), canReadOrders = session.hasPermission('orders:read'), locked = saving || !!pending || !!pendingCreate;
   const seasonHiddenNames = React.useMemo(
-    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskSeasonText = React.useCallback(
@@ -151,13 +152,15 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   const showContainsHidden = (x: MarketShow, hiddenNames = seasonHiddenNames) =>
     [x.name, x.location, x.note].some(v => hasHiddenInList(v, hiddenNames));
   const showLeadContainsHidden = (l: MarketLead, hiddenNames = seasonHiddenNames) =>
-    [l.name, l.company, l.demand, l.note, ...(l.followUps || []).map(f => f.note)].some(v => hasHiddenInList(v, hiddenNames));
+    [l.name, l.company, l.email, l.demand, l.note, ...(l.followUps || []).map(f => f.note)].some(v => hasHiddenInList(v, hiddenNames));
   const liveHiddenNames = () => {
     const liveState = liveWorkRef.current.state ?? state;
-    return liveState ? collectHiddenCounterpartyNames(liveState, {
-      canReadCustomers: sessionRef.current.hasPermission('relations:read'),
-      canReadSuppliers: sessionRef.current.hasPermission('suppliers:read'),
-    }) : seasonHiddenNames;
+    const liveCust = sessionRef.current.hasPermission('relations:read');
+    const liveSup = sessionRef.current.hasPermission('suppliers:read');
+    return liveState ? collectHiddenTextTokens(liveState, {
+      canReadCustomers: liveCust,
+      canReadSuppliers: liveSup,
+    }, hiddenSideContactData(liveState, liveCust, liveSup).hiddenTerms) : seasonHiddenNames;
   };
   const canOpenQuotations = session.canAccessView?.(View.Quotations) !== false;
   const canOpenProducts = session.canAccessView?.(View.Products) !== false;
@@ -416,7 +419,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   const placeholder = <EmptyState icon={tab === 'seasons' ? CalendarRange : tab === 'trends' ? Sparkles : Tent} title={uiText(tab === 'seasons' ? '季节详情' : tab === 'trends' ? '趋势详情' : '展会与线索')} description={uiText(tab === 'seasons' ? '从时间线或列表选择一个季节，查看里程碑与本季业务。' : tab === 'trends' ? '选择一条趋势，查看关联面料与客户。' : '选择一个展会，查看线索并转入 CRM。')} compact />;
   const exportRows = () => tab === 'seasons' ? downloadModuleCsv('季节.csv', ['编码', '名称', '开始', '结束', '状态', '订单', '开发', '数字档案', '订单金额（原币）'], seasonRows.map(s => { const b = seasonBusiness(state, s); return [s.code, maskSeasonText(s.name), s.startDate, s.endDate, (SEASON_STATUS[s.status] ?? { label: s.status || '未知状态' }).label, b.orders.length, b.devs.length, b.products.length, b.amounts.map(([c, v]) => `${c} ${v}`).join(' / ')]; }))
     : tab === 'trends' ? downloadModuleCsv('趋势.csv', ['趋势', '类别', '季节', '来源', '关联档案', '关联客户'], trendRows.map(t => [maskSeasonText(t.name), TREND_TYPE[t.type], seasonName(t.seasonId), maskSeasonText(t.source), t.productIds.map(id => m?.products.find(p => p.id === id)?.sku).join('、'), trendCustomers(state, t, { canReadCustomers }).map(c => c.name).join('、')]))
-    : downloadModuleCsv('展会线索.csv', ['展会', '联系人', '公司', '邮箱', '需求', '下次跟进', '预计金额', '币种', '状态'], showRows.flatMap(x => showLeads(x).map(l => [maskSeasonText(x.name), canReadCustomers ? maskSeasonText(l.name) : uiText('已隐藏'), canReadCustomers ? maskSeasonText(l.company) : uiText('已隐藏'), canReadCustomers ? l.email : uiText('已隐藏'), maskSeasonText(l.demand), l.followUpDate, l.estimatedValue, l.currency, (LEAD_STATUS[l.status] ?? { label: l.status || '未知状态' }).label])));
+    : downloadModuleCsv('展会线索.csv', ['展会', '联系人', '公司', '邮箱', '需求', '下次跟进', '预计金额', '币种', '状态'], showRows.flatMap(x => showLeads(x).map(l => [maskSeasonText(x.name), canReadCustomers ? maskSeasonText(l.name) : uiText('已隐藏'), canReadCustomers ? maskSeasonText(l.company) : uiText('已隐藏'), canReadCustomers ? maskSeasonText(l.email) : uiText('已隐藏'), maskSeasonText(l.demand), l.followUpDate, l.estimatedValue, l.currency, (LEAD_STATUS[l.status] ?? { label: l.status || '未知状态' }).label])));
   const summary = selSeason ? (() => {
     const b = seasonBusiness(state, selSeason), next = [...selSeason.milestones].sort((a, b) => a.date.localeCompare(b.date)).find(x => x.date >= day), st = SEASON_STATUS[selSeason.status] ?? { label: selSeason.status || '未知状态', tone: 'neutral' as const };
     return <PreviewSummary openLabel="打开季节详情" onOpen={() => full.open(selSeason.id)} data={{ code: selSeason.code, status: <Pill tone={st.tone}>{uiText(st.label)}</Pill>, title: maskSeasonText(selSeason.name), description: `${selSeason.startDate} — ${selSeason.endDate}`,
@@ -515,7 +518,7 @@ function ShowDetail({ x, workspaceId, leads, day, season, can, canCrm, canMarket
     <DetailBlock title={ui`展会线索 · ${leads.length}`}>
       {leads.length ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={uiText("展会线索")} data-show-leads>{pagedLeads.map(l => { const late = l.status !== 'Converted' && l.status !== 'Lost' && l.followUpDate && l.followUpDate < day; const overdueDays = late ? daysBetween(l.followUpDate, day) : null; const open = l.status !== 'Converted' && l.status !== 'Lost'; const customerOutOfScope = Boolean(manageableCustomerIds && l.customerId && !manageableCustomerIds.includes(l.customerId)); const leadWriteOutOfScope = customerOutOfScope && !l.ownerId; const hiddenLead = Boolean(leadHasHidden?.(l)); const leadConvertReason = convertReason || (hiddenLead ? '当前账号无权查看该线索包含的保密信息，暂不可转入 CRM' : customerOutOfScope ? '线索关联客户不在当前可维护范围内' : false); const leadEditBlockedReason = !canReadCustomers ? '需要业务伙伴查看权限才能编辑线索' : hiddenLead ? '当前账号无权查看该线索包含的保密信息，暂不可编辑' : leadWriteOutOfScope ? '线索关联客户不在当前可维护范围内' : undefined; const leadScopeTitle = leadWriteOutOfScope ? uiText('线索关联客户不在当前可维护范围内') : undefined; return <div key={l.id} role="listitem" className="mist-col mist-quote-line" style={{ gap: 4, padding: '10px 0' }}>
         <div className="mist-row" style={{ gap: 8 }}><strong>{canReadCustomers ? maskText(l.name) : uiText('已隐藏')}</strong><span className="mist-muted">{canReadCustomers ? maskText(l.company) : uiText('已隐藏')}</span><span className="mist-spacer" /><Pill tone={(LEAD_STATUS[l.status] ?? { label: l.status || '未知状态', tone: 'neutral' as const }).tone}>{uiText((LEAD_STATUS[l.status] ?? { label: l.status || '未知状态', tone: 'neutral' as const }).label)}</Pill></div>
-        <small className="mist-muted">{maskText(l.demand)}{uiText(" · 预计 ")}<span className="mist-num">{l.currency} {l.estimatedValue}</span>{canReadCustomers && l.email ? ' · ' + l.email : ''}</small>
+        <small className="mist-muted">{maskText(l.demand)}{uiText(" · 预计 ")}<span className="mist-num">{l.currency} {l.estimatedValue}</span>{canReadCustomers && l.email ? ' · ' + maskText(l.email) : ''}</small>
         {open && <small className={late ? 'mist-tone-warn' : 'mist-muted'}>{l.followUpDate ? <>{ui`下次跟进 ${l.followUpDate}`}{overdueDays !== null && overdueDays > 0 ? ui`（逾期 ${overdueDays} 天）` : ''}</> : uiText('未计划跟进')}</small>}
         <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>
           {open && <Button variant="secondary" icon={UserCheck} disabled={locked || !!leadConvertReason} title={uiText(leadConvertReason || undefined)} data-ai-guide="seasons.convert-lead" data-ai-guide-label={uiText("转入 CRM")} onClick={() => onConvert(l)}>{uiText("转入 CRM")}</Button>}

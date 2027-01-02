@@ -18,7 +18,7 @@ import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, t
 import { isAgentActor } from './agentDelegation';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
 import { searchManualGuides } from './manualKnowledge';
-import { AGENT_OBJECT_TYPES, MAX_AGENT_QUERY_OFFSET, MCP_QUERY_LIMIT_MAX, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated, maskFabricCostCalcResult } from './agentRead';
+import { AGENT_OBJECT_TYPES, MAX_AGENT_QUERY_OFFSET, MCP_QUERY_LIMIT_MAX, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated, maskFabricCostCalcResult, redactFabricCostCalcOutput, redactFabricCostErrorMessage } from './agentRead';
 import { canReadFabricCost } from './access';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { stableJson } from '../shared/stableJson';
@@ -968,13 +968,48 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       else if (args.compositions.length > MAX_FABRIC_COMPOSITIONS) missingCalc.push(`compositions（最多 ${MAX_FABRIC_COMPOSITIONS} 项）`);
       if (Array.isArray(args.finishAddonIds) && args.finishAddonIds.length > MAX_FABRIC_FINISH_ADDON_IDS) missingCalc.push(`finishAddonIds（最多 ${MAX_FABRIC_FINISH_ADDON_IDS} 项）`);
       if (Array.isArray(args.customSpecialAddons) && args.customSpecialAddons.length > MAX_FABRIC_CUSTOM_SPECIAL_ADDONS) missingCalc.push(`customSpecialAddons（最多 ${MAX_FABRIC_CUSTOM_SPECIAL_ADDONS} 项）`);
+      const assertLocalStr = (v: unknown, label: string, max = 200) => {
+        if (v !== undefined && (typeof v !== 'string' || v.length > max)) {
+          missingCalc.push(`${label}（不超过 ${max} 字符的字符串）`);
+        }
+      };
+      assertLocalStr(args.standardId, 'standardId');
+      assertLocalStr(args.supplierId, 'supplierId');
+      assertLocalStr(args.supplierName, 'supplierName');
+      assertLocalStr(args.seriesAddonId, 'seriesAddonId');
+      if (Array.isArray(args.compositions)) {
+        for (const comp of args.compositions as any[]) {
+          if (comp && typeof comp === 'object') {
+            assertLocalStr(comp.fiberKey, 'compositions.fiberKey');
+            assertLocalStr(comp.label, 'compositions.label');
+            assertLocalStr(comp.materialId, 'compositions.materialId');
+          }
+        }
+      }
+      if (Array.isArray(args.finishAddonIds)) {
+        for (const fid of args.finishAddonIds as unknown[]) assertLocalStr(fid, 'finishAddonIds');
+      }
+      if (Array.isArray(args.customSpecialAddons)) {
+        for (const ad of args.customSpecialAddons as any[]) {
+          if (ad && typeof ad === 'object') assertLocalStr(ad.name, 'customSpecialAddons.name');
+        }
+      }
       const selector = {
         ...(typeof args.standardId === 'string' && args.standardId.trim() ? { standardId: args.standardId.trim() } : {}),
         ...(typeof args.supplierId === 'string' && args.supplierId.trim() ? { supplierId: args.supplierId.trim() } : {}),
         ...(typeof args.supplierName === 'string' && args.supplierName.trim() ? { supplierName: args.supplierName.trim() } : {}),
       };
-      if (args.finishAddonBackingPrices !== undefined && (!args.finishAddonBackingPrices || typeof args.finishAddonBackingPrices !== 'object' || Array.isArray(args.finishAddonBackingPrices))) {
-        throw new ToolInputError('finishAddonBackingPrices 须为以后整理 id 为键、复合材料价（CNY/米）为值的对象');
+      if (args.finishAddonBackingPrices !== undefined) {
+        if (!args.finishAddonBackingPrices || typeof args.finishAddonBackingPrices !== 'object' || Array.isArray(args.finishAddonBackingPrices)) {
+          throw new ToolInputError('finishAddonBackingPrices 须为以后整理 id 为键、复合材料价（CNY/米）为值的对象');
+        }
+        const backingKeys = Object.keys(args.finishAddonBackingPrices);
+        if (backingKeys.length > MAX_FABRIC_FINISH_ADDON_IDS) {
+          throw new ToolInputError(`finishAddonBackingPrices 最多 ${MAX_FABRIC_FINISH_ADDON_IDS} 项`);
+        }
+        for (const k of backingKeys) {
+          if (k.length > 200) throw new ToolInputError('finishAddonBackingPrices 键名长度不能超过 200 字符');
+        }
       }
       const calcInput: FabricCostCalcInput = {
         meterWeightGsm: args.meterWeightGsm as number,
@@ -1045,26 +1080,30 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       try {
         const standard = selectActiveFabricCostStandard(standards, selector, { redactSensitiveNames: !canViewCost });
         const result = calculateFabricCost(standard, materials, calcInput, { redactSensitiveNames: !canViewCost });
+        const baseStandard = canViewCost
+          ? {
+              id: standard.id,
+              ...(canViewSuppliers && standard.supplierId ? { supplierId: standard.supplierId } : {}),
+              supplierName: standard.supplierName,
+              version: standard.version,
+              effectiveFrom: standard.effectiveFrom,
+            }
+          : {
+              id: standard.id,
+              version: standard.version,
+              effectiveFrom: standard.effectiveFrom,
+            };
+        const baseResult = canViewCost ? result : maskFabricCostCalcResult(result);
+        const redacted = redactFabricCostCalcOutput(baseStandard, baseResult, workspace.state, current, { canViewCost, canViewSuppliers });
         return {
           revision: workspace.revision,
-          standard: canViewCost
-            ? {
-                id: standard.id,
-                ...(canViewSuppliers && standard.supplierId ? { supplierId: standard.supplierId } : {}),
-                supplierName: standard.supplierName,
-                version: standard.version,
-                effectiveFrom: standard.effectiveFrom,
-              }
-            : {
-                id: standard.id,
-                version: standard.version,
-                effectiveFrom: standard.effectiveFrom,
-              },
-          result: canViewCost ? result : maskFabricCostCalcResult(result),
+          standard: redacted.standard,
+          result: redacted.result,
         };
       } catch (error) {
         if (error instanceof FabricCostError) {
-          throw new ToolInputError(`${error.message}；可检查本公司「定价与利润 → 面料工艺核价」中的启用标准、原料参考价、复合类后整理的复合材料价（须大于零）或核对 compositions 占比之和是否为 100%`);
+          const safeMsg = redactFabricCostErrorMessage(error.message, workspace.state, current, { canViewCost, canViewSuppliers });
+          throw new ToolInputError(`${safeMsg}；可检查本公司「定价与利润 → 面料工艺核价」中的启用标准、原料参考价、复合类后整理的复合材料价（须大于零）或核对 compositions 占比之和是否为 100%`);
         }
         throw error;
       }

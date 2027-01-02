@@ -22,7 +22,8 @@ import { rebateDeadlines, type RebateDeadlineRow } from '../../../../../server/s
 import { useOptionalMistSession } from '../../runtime/auth';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { isRevisionConflictError } from './useRevisionLock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 const PAGE_SIZE = 20;
 function useTablePagination(rowCount: number, pageFilterKey: string) {
@@ -347,7 +348,7 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const hiddenRateNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskRateText = (raw?: string | null) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenRateNames) : '');
@@ -420,7 +421,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const hiddenClaimNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskClaimText = (raw?: string | null) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenClaimNames) : '');

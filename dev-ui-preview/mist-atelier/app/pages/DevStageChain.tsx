@@ -9,7 +9,8 @@ import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { useOptionalMistSession } from '../runtime/auth';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 
 export type DevSampleMode = 'parallel' | 'staged';
 type FactoryOption = { id: string; name: string; unavailable: boolean };
@@ -77,7 +78,7 @@ export function DevStageChainCard({ state, version, today, canWrite, canReadSupp
   const session = useOptionalMistSession();
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const hiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskStageText = (raw?: string | null) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw || '');

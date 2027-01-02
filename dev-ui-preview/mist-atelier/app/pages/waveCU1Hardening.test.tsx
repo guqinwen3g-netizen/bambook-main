@@ -33,29 +33,29 @@ describe('Wave CU1 Frontend Hardening (CU1-01..CU1-10)', () => {
 
   it('CU1-03: Marketing / LeadPool / Seasons gate customer contact emails, wire riskPrivacy, and validate calendar dates & ranges', () => {
     const mktSrc = readAppFile('pages/modules/MarketingPage.tsx');
-    expect(mktSrc).toContain('collectHiddenCounterpartyNames');
+    expect(mktSrc).toContain('collectHiddenTextTokens');
     expect(mktSrc).toContain('stripHiddenCounterpartyNames');
     expect(mktSrc).toContain('canReadCustomers');
 
     const poolSrc = readAppFile('pages/modules/LeadPool.tsx');
-    expect(poolSrc).toContain('collectHiddenCounterpartyNames');
+    expect(poolSrc).toContain('collectHiddenTextTokens');
     expect(poolSrc).toContain('useOptionalMistSession');
 
     const modSrc = readAppFile('pages/modules/MarketingModulePage.tsx');
-    expect(modSrc).toContain('collectHiddenCounterpartyNames');
+    expect(modSrc).toContain('collectHiddenTextTokens');
     expect(modSrc).toContain('stripHiddenCounterpartyNames');
     expect(modSrc).toContain('isCalendarDay');
     expect(modSrc).toContain('customerLookbookBlocked');
 
     const seasonSrc = readAppFile('pages/modules/SeasonsPage.tsx');
-    expect(seasonSrc).toContain('collectHiddenCounterpartyNames');
+    expect(seasonSrc).toContain('collectHiddenTextTokens');
     expect(seasonSrc).toContain('replaceHiddenCounterpartyNames');
     expect(seasonSrc).toContain('isCalendarDay');
   });
 
   it('CU1-04: FabricCostingPanel wires riskPrivacy on snapshot detail, blocks supplier-bound standard edits without suppliers:read, and validates effectiveFrom & live supplier', () => {
     const src = readAppFile('pages/modules/FabricCostingPanel.tsx');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('replaceHiddenCounterpartyNames');
     expect(src).toContain('isStandardEditBlocked');
     expect(src).toContain('isCalendarDay(effectiveFrom)');
@@ -67,7 +67,7 @@ describe('Wave CU1 Frontend Hardening (CU1-01..CU1-10)', () => {
 
   it('CU1-05: CustomsPage, LetterOfCredits, and RebatePanel wire riskPrivacy + maskSupplierLocation, block hidden draft edits, and enforce live submit verification', () => {
     const customsSrc = readAppFile('pages/modules/CustomsPage.tsx');
-    expect(customsSrc).toContain('collectHiddenCounterpartyNames');
+    expect(customsSrc).toContain('collectHiddenTextTokens');
     expect(customsSrc).toContain('maskSupplierLocation');
     expect(customsSrc).toContain('stripHiddenCounterpartyNames');
     expect(customsSrc).toContain('customsHasHiddenDraftText');
@@ -75,13 +75,13 @@ describe('Wave CU1 Frontend Hardening (CU1-01..CU1-10)', () => {
     expect(customsSrc).toContain('liveEligibleShipments');
 
     const lcSrc = readAppFile('pages/modules/LetterOfCredits.tsx');
-    expect(lcSrc).toContain('collectHiddenCounterpartyNames');
+    expect(lcSrc).toContain('collectHiddenTextTokens');
     expect(lcSrc).toContain('maskSupplierLocation');
     expect(lcSrc).toContain('stripHiddenCounterpartyNames');
     expect(lcSrc).toContain('hasHiddenLcText');
 
     const rebateSrc = readAppFile('pages/modules/RebatePanel.tsx');
-    expect(rebateSrc).toContain('collectHiddenCounterpartyNames');
+    expect(rebateSrc).toContain('collectHiddenTextTokens');
     expect(rebateSrc).toContain('replaceHiddenCounterpartyNames');
     expect(rebateSrc).toContain('isCalendarDay(effectiveFrom)');
     expect(rebateSrc).toContain('liveCandidateMap');
@@ -90,14 +90,14 @@ describe('Wave CU1 Frontend Hardening (CU1-01..CU1-10)', () => {
 
   it('CU1-06: ProductsPage & ProductParts wire riskPrivacy, guard edits containing hidden counterparty text, and use live optionsOf + submit verification for fromVersion', () => {
     const prodSrc = readAppFile('pages/modules/ProductsPage.tsx');
-    expect(prodSrc).toContain('collectHiddenCounterpartyNames');
+    expect(prodSrc).toContain('collectHiddenTextTokens');
     expect(prodSrc).toContain('stripHiddenCounterpartyNames');
     expect(prodSrc).toContain('productContainsHiddenText');
     expect(prodSrc).toContain('optionsOf: () => buildVersionOptions(liveWRef.current)');
     expect(prodSrc).toContain('getLiveEligibleVersions(liveW)');
 
     const partsSrc = readAppFile('pages/modules/ProductParts.tsx');
-    expect(partsSrc).toContain('collectHiddenCounterpartyNames');
+    expect(partsSrc).toContain('collectHiddenTextTokens');
     expect(partsSrc).toContain('replaceHiddenCounterpartyNames');
     expect(partsSrc).toContain('maskDialogText(product.name)');
     expect(partsSrc).toContain('maskSourceText(terms.conditions)');
@@ -174,7 +174,7 @@ describe('Wave CU1 Frontend Hardening (CU1-01..CU1-10)', () => {
 
   it('CU1-10: OrderListPage strips hidden counterparty names from search and masks line.style & season', () => {
     const src = readAppFile('pages/OrderListPage.tsx');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('stripHiddenCounterpartyNames');
     expect(src).toContain('maskOrderListText(line.style)');
     expect(src).toContain('maskOrderListText(order.season)');
@@ -214,7 +214,7 @@ describe('Wave CU1 Frontend Hardening (CU1-01..CU1-10)', () => {
     const partsSrc = readAppFile('pages/modules/ProductParts.tsx');
     expect(partsSrc).toContain('sourceHasHiddenConditions');
     expect(partsSrc).toContain('isCalendarDay(quoteDate)');
-    expect(partsSrc).toContain('name: maskSourceText(file.name)');
+    expect(partsSrc).toContain('formatName={maskSourceText}');
 
     const prodIntakeSrc = readAppFile('pages/ProductionIntakeEditor.tsx');
     expect(prodIntakeSrc).toContain('collectHiddenTextTokens');

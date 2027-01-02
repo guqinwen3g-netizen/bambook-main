@@ -11,7 +11,8 @@ import { composeIntentScope, setComposeIntent } from '../../runtime/composeInten
 import { lookbookSnapshot, marketBusinessDate, type MarketCampaign, type MarketLead, type MarketLookbook, type MarketProduct } from '../../../../../server/src/shared/mistMarket';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 const MARKET_MONEY_2DP_RE = /^\d{1,12}(\.\d{1,2})?$/;
 function validateMarketMoney2(raw: string, label: string): string {
@@ -51,7 +52,7 @@ function textContainsHidden(raw: string | null | undefined, hiddenNames: string[
 
 function leadRecordContainsHidden(r: MarketLead, hiddenNames: string[]): boolean {
   if (!hiddenNames.length) return false;
-  return [r.name, r.company, r.demand, r.note, ...(r.followUps || []).map(f => f.note)].some(v => textContainsHidden(v, hiddenNames));
+  return [r.name, r.company, r.email, r.demand, r.note, ...(r.followUps || []).map(f => f.note)].some(v => textContainsHidden(v, hiddenNames));
 }
 
 function leadInput(
@@ -98,7 +99,7 @@ function leadInput(
       const liveCanReadSuppliers = liveSession.hasPermission('suppliers:read');
       if (r) {
         if (!liveCanReadCustomers) throw new Error('需要业务伙伴查看权限才能编辑线索');
-        const liveHidden = liveState ? collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanReadCustomers, canReadSuppliers: liveCanReadSuppliers }) : [];
+        const liveHidden = liveState ? collectHiddenTextTokens(liveState, { canReadCustomers: liveCanReadCustomers, canReadSuppliers: liveCanReadSuppliers }, hiddenSideContactData(liveState, liveCanReadCustomers, liveCanReadSuppliers).hiddenTerms) : [];
         const liveLead = liveState?.market?.leads?.find(x => x.id === r.id) ?? r;
         if (leadRecordContainsHidden(liveLead, liveHidden)) throw new Error('当前账号无权查看该线索包含的保密信息，暂不可编辑');
       }
@@ -152,7 +153,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
   };
   const can = w.session.hasPermission(leadWritePerm), canCrm = w.session.hasPermission('relations:write'), canMarketing = w.session.hasPermission('marketing:write'), canReadCustomers = w.session.hasPermission('relations:read'), canReadSuppliers = w.session.hasPermission('suppliers:read');
   const leadHiddenNames = React.useMemo(
-    () => (w.state ? collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }) : []),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskLeadText = React.useCallback(
@@ -256,7 +257,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
         const liveCanRead = liveW.current.session.hasPermission('relations:read');
         const liveCanReadSup = liveW.current.session.hasPermission('suppliers:read');
         if (!liveCanRead) throw new Error('需要业务伙伴查看权限才能将线索转入 CRM');
-        const liveHidden = liveState ? collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanRead, canReadSuppliers: liveCanReadSup }) : [];
+        const liveHidden = liveState ? collectHiddenTextTokens(liveState, { canReadCustomers: liveCanRead, canReadSuppliers: liveCanReadSup }, hiddenSideContactData(liveState, liveCanRead, liveCanReadSup).hiddenTerms) : [];
         const liveLead = liveState?.market?.leads?.find(x => x.id === r.id) ?? r;
         if (leadRecordContainsHidden(liveLead, liveHidden)) throw new Error('当前账号无权查看该线索包含的保密信息，暂不可转入 CRM');
         const block = convertIssue(v);
@@ -320,7 +321,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
         {!can && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有此来源的线索写权限。")}</Banner>}
       </div>}
       rows={rows}
-      searchText={r => [canReadCustomers ? stripLeadSearch(r.name) : '', canReadCustomers ? stripLeadSearch(r.company) : '', canReadCustomers ? r.email : '', stripLeadSearch(r.demand), stripLeadSearch(r.note)].filter(Boolean).join(' ')}
+      searchText={r => [canReadCustomers ? stripLeadSearch(r.name) : '', canReadCustomers ? stripLeadSearch(r.company) : '', canReadCustomers ? stripLeadSearch(r.email) : '', stripLeadSearch(r.demand), stripLeadSearch(r.note)].filter(Boolean).join(' ')}
       pageSize={20}
       headerActions={can && parent ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, undefined, liveW))}>{uiText('新建')}</Button> : undefined}
       rowActions={can ? [{ label: '编辑', disabled: (r: MarketLead) => r.status === 'Converted' || leadWriteOutOfScope(r) || !canReadCustomers || leadContainsHidden(r), disabledReason: (r: MarketLead) => r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : !canReadCustomers ? '需要业务伙伴查看权限才能编辑线索' : leadContainsHidden(r) ? '当前账号无权查看该线索包含的保密信息，暂不可编辑' : leadWriteOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : undefined, run: (r: MarketLead) => { setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, r, liveW)); } }] : []}
@@ -330,14 +331,14 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
         { key: 'follow', header: '下次跟进', width: '120px', sortValue: r => r.followUpDate, render: r => <span className={leadOverdue(r, day) ? 'mist-tone-bad' : ''}>{r.followUpDate || uiText('未计划')}{leadOverdue(r, day) ? ` · ${uiText('逾期')}` : ''}</span> },
         { key: 'status', header: '状态', width: '100px', render: r => marketStatus(r.status) },
       ]}
-      exportRows={filtered => marketCsv('线索', ['联系人', '公司', '邮箱', '电话', '需求', '状态', '预计金额', '实际金额', '币种'], filtered.map(r => [canReadCustomers ? maskLeadText(r.name) : uiText('已隐藏'), canReadCustomers ? maskLeadText(r.company) : uiText('已隐藏'), canReadCustomers ? r.email : uiText('已隐藏'), canReadCustomers ? r.phone : uiText('已隐藏'), maskLeadText(r.demand), marketLabel(r.status), r.estimatedValue, r.actualValue, r.currency]))}
+      exportRows={filtered => marketCsv('线索', ['联系人', '公司', '邮箱', '电话', '需求', '状态', '预计金额', '实际金额', '币种'], filtered.map(r => [canReadCustomers ? maskLeadText(r.name) : uiText('已隐藏'), canReadCustomers ? maskLeadText(r.company) : uiText('已隐藏'), canReadCustomers ? maskLeadText(r.email) : uiText('已隐藏'), canReadCustomers ? r.phone : uiText('已隐藏'), maskLeadText(r.demand), marketLabel(r.status), r.estimatedValue, r.actualValue, r.currency]))}
       detailSurface="sections"
       detail={r => <>
         <MarketDetailCard>
           <KeyValue items={[
             { label: '公司', value: canReadCustomers ? maskLeadText(r.company) : uiText('已隐藏') },
             { label: '来源活动', value: maskLeadText(parent?.name) || uiText('来源未找到') },
-            { label: '邮箱 / 电话', value: canReadCustomers ? ([r.email, r.phone].filter(Boolean).join(' / ') || uiText('未填写')) : ((r.email || r.phone) ? uiText('已隐藏') : uiText('未填写')) },
+            { label: '邮箱 / 电话', value: canReadCustomers ? ([maskLeadText(r.email), r.phone].filter(Boolean).join(' / ') || uiText('未填写')) : ((r.email || r.phone) ? uiText('已隐藏') : uiText('未填写')) },
             { label: '需求', value: maskLeadText(r.demand) },
             { label: '预计金额', value: r.currency + ' ' + r.estimatedValue },
             { label: '录入说明', value: maskLeadText(r.note) || uiText('未填写') },
@@ -369,7 +370,7 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
   const canReadCustomers = w.session.hasPermission('relations:read');
   const canReadSuppliers = w.session.hasPermission('suppliers:read');
   const hiddenLookbookNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskLookbookText = (raw?: string | null) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenLookbookNames) : '');
@@ -438,7 +439,7 @@ export function MarketingPage() {
   const canReadCustomers = w.session.hasPermission('relations:read');
   const canReadSuppliers = w.session.hasPermission('suppliers:read');
   const mktHiddenNames = React.useMemo(
-    () => (w.state ? collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }) : []),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskMktText = React.useCallback(
@@ -504,10 +505,12 @@ export function MarketingPage() {
     submit: v => {
       if (r) {
         const liveState = liveW.current.state ?? w.state;
-        const liveHidden = liveState ? collectHiddenCounterpartyNames(liveState, {
-          canReadCustomers: liveW.current.session.hasPermission('relations:read'),
-          canReadSuppliers: liveW.current.session.hasPermission('suppliers:read'),
-        }) : mktHiddenNames;
+        const liveCampCanReadCust = liveW.current.session.hasPermission('relations:read');
+        const liveCampCanReadSup = liveW.current.session.hasPermission('suppliers:read');
+        const liveHidden = liveState ? collectHiddenTextTokens(liveState, {
+          canReadCustomers: liveCampCanReadCust,
+          canReadSuppliers: liveCampCanReadSup,
+        }, hiddenSideContactData(liveState, liveCampCanReadCust, liveCampCanReadSup).hiddenTerms) : mktHiddenNames;
         const liveCamp = liveState?.market?.campaigns?.find(x => x.id === r.id) ?? r;
         if (campaignContainsHidden(liveCamp, liveHidden)) {
           throw new Error('当前账号无权查看该活动包含的保密信息，暂不可编辑');
@@ -583,7 +586,7 @@ export function MarketingPage() {
       const liveCanRead = liveW.current.session.hasPermission('relations:read');
       const liveCanReadSup = liveW.current.session.hasPermission('suppliers:read');
       if (r) {
-        const liveHidden = liveState ? collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanRead, canReadSuppliers: liveCanReadSup }) : mktHiddenNames;
+        const liveHidden = liveState ? collectHiddenTextTokens(liveState, { canReadCustomers: liveCanRead, canReadSuppliers: liveCanReadSup }, hiddenSideContactData(liveState, liveCanRead, liveCanReadSup).hiddenTerms) : mktHiddenNames;
         const liveLb = liveState?.market?.lookbooks?.find(x => x.id === r.id) ?? r;
         if (lookbookContainsHidden(liveLb, liveHidden)) {
           throw new Error('当前账号无权查看该画册包含的保密信息，暂不可编辑');

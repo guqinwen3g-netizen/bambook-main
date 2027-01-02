@@ -11,7 +11,8 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
 import { activeCustomers } from '../../runtime/activeCustomers';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { CURRENCIES } from '../../runtime/tradeOptions';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { SAMPLE_COUNT_UNITS, SAMPLE_MEASURED_UNITS, sampleUnitAllowsDecimal } from '../../../../../server/src/shared/mistDevelopmentDomain';
@@ -198,12 +199,16 @@ export function SampleRequests() {
   const hiddenSections = React.useMemo(() => new Set(workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace?.access?.hidden]);
   const ordersHidden = hiddenSections.has('orders');
   const hiddenCounterparties = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskReqText = React.useCallback(
     (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties) : (raw || '')),
     [hiddenCounterparties],
+  );
+  const stripReqSearch = React.useCallback(
+    (raw?: string) => stripHiddenCounterpartyNames(raw, hiddenCounterparties, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenCounterparties, canReadCustomers, canReadSuppliers],
   );
   const prevCanReadCustomersRef = React.useRef(canReadCustomers);
   React.useEffect(() => {
@@ -214,7 +219,7 @@ export function SampleRequests() {
   }, [saving, canReadCustomers, editor.spec, editor.open]);
   const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const rows = React.useMemo(() => state ? readSampleRequests(state) : [], [state]);
-  const shown = React.useMemo(() => rows.filter(r => (filter === 'all' || r.state === filter) && (!query || [r.code, canReadCustomers ? r.customer : '', maskReqText(r.description), canReadCustomers ? r.recipient : ''].join(' ').toLowerCase().includes(query.toLowerCase()))), [rows, filter, query, canReadCustomers, maskReqText]);
+  const shown = React.useMemo(() => rows.filter(r => (filter === 'all' || r.state === filter) && (!query || [r.code, canReadCustomers ? stripReqSearch(r.customer) : '', stripReqSearch(r.description), canReadCustomers ? stripReqSearch(r.recipient) : ''].join(' ').toLowerCase().includes(query.toLowerCase()))), [rows, filter, query, canReadCustomers, stripReqSearch]);
   const sortedShown = React.useMemo(() => effectiveSort ? sortTableRows(shown, SAMPLE_REQUEST_SORT_COLS, effectiveSort) : shown, [shown, effectiveSort]);
   const pagination = useTablePagination(sortedShown.length, pageFilterKey);
   const pagedShown = sortedShown.slice(pagination.start, pagination.end);
@@ -301,6 +306,8 @@ export function SampleRequests() {
   const saveSpec = (r?: MistSampleRequest): ModuleEditorSpec => {
     const runLocked = captureRun();
     const maskContact = Boolean(r && !canReadCustomers);
+    const maskDesc = Boolean(r && maskReqText(r.description) !== (r.description || ''));
+    const maskNote = Boolean(r && maskReqText(r.note) !== (r.note || ''));
     const sampleUnits = SAMPLE_UNIT_VALUES.map(u => ({ value: u, label: uiUnit(u) }));
     const allowedCustomerIds = writableCustomerIdSet ? new Set<string>([
       ...writableCustomerIdSet,
@@ -358,12 +365,12 @@ export function SampleRequests() {
     sections: [{ id: 'sample', label: '样品', fields: ['customerId', 'orderId', 'description', 'quantity', 'unit', 'neededBy'] }, { id: 'ship', label: '寄送与收费', fields: ['recipient', 'address', 'feeAmount', 'feeCurrency', 'note'] }],
     fields: [{ ...field('customerId', '客户', 'select', true, [emptyOption, ...customerOptions]), optionsOf: () => [emptyOption, ...buildCustomerOptions()] },
       { ...field('orderId', '关联订单', 'select', false, orderOptionsFor(r?.customerId || presetCustomerId)), optionsOf: v => orderOptionsFor(text(v, 'customerId')) },
-      field('description', '样品要求', 'textarea'), { ...field('quantity', '数量', 'number'), min: 0.0001, step: 'any' }, field('unit', '单位', 'select', true, sampleUnits),
+      maskDesc ? { ...field('description', '样品要求', 'textarea', false), readonly: true } : field('description', '样品要求', 'textarea'), { ...field('quantity', '数量', 'number'), min: 0.0001, step: 'any' }, field('unit', '单位', 'select', true, sampleUnits),
       maskContact ? { ...field('recipient', '收件人', 'text', false), readonly: true } : field('recipient', '收件人'),
       maskContact ? { ...field('address', '寄送地址', 'textarea', false), readonly: true } : field('address', '寄送地址', 'textarea'),
       field('neededBy', '需要日期', 'date'),
-      { ...field('feeAmount', '样品费', 'number', false), min: 0, step: '0.01' }, field('feeCurrency', '样品费币种', 'select', false, CURRENCIES.map(c => ({ value: c.value, label: c.label }))), field('note', '备注', 'textarea', false)],
-    initialValues: r ? { customerId: r.customerId, orderId: r.orderId || '', description: r.description, quantity: r.quantity, unit: r.unit, recipient: maskContact ? (r.recipient ? uiText('已隐藏') : '') : r.recipient, address: maskContact ? (r.address ? uiText('已隐藏') : '') : r.address, neededBy: r.neededBy, feeAmount: r.fee?.amount ?? '', feeCurrency: r.fee?.currency || 'USD', note: r.note }
+      { ...field('feeAmount', '样品费', 'number', false), min: 0, step: '0.01' }, field('feeCurrency', '样品费币种', 'select', false, CURRENCIES.map(c => ({ value: c.value, label: c.label }))), maskNote ? { ...field('note', '备注', 'textarea', false), readonly: true } : field('note', '备注', 'textarea', false)],
+    initialValues: r ? { customerId: r.customerId, orderId: r.orderId || '', description: maskDesc ? maskReqText(r.description) : r.description, quantity: r.quantity, unit: r.unit, recipient: maskContact ? (r.recipient ? uiText('已隐藏') : '') : r.recipient, address: maskContact ? (r.address ? uiText('已隐藏') : '') : r.address, neededBy: r.neededBy, feeAmount: r.fee?.amount ?? '', feeCurrency: r.fee?.currency || 'USD', note: maskNote ? maskReqText(r.note) : r.note }
       : { customerId: presetCustomerId, orderId: '', description: '', quantity: 1, unit: '份', recipient: '', address: '', neededBy: today(), feeAmount: '', feeCurrency: 'USD', note: '' },
     derive: (key, value, values) => {
       if (key !== 'customerId') return {};
@@ -384,7 +391,7 @@ export function SampleRequests() {
       const rawFee = String(v.feeAmount ?? '').trim();
       const feeMinor = rawFee ? mistMoneyMinor(Number(rawFee)) : 0;
       const fee = feeMinor > 0;
-      const saved = await runLocked({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: cid, ...(oid ? { orderId: oid } : {}), description: text(v, 'description'), quantity: Number(String(v.quantity ?? '').trim()), unit: text(v, 'unit'), recipient: maskContact ? r!.recipient : text(v, 'recipient'), address: maskContact ? r!.address : text(v, 'address'), neededBy: text(v, 'neededBy'), note: text(v, 'note'), ...(fee ? { feeAmount: feeMinor / 100, feeCurrency: text(v, 'feeCurrency') } : {}) } });
+      const saved = await runLocked({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: cid, ...(oid ? { orderId: oid } : {}), description: maskDesc ? r!.description : text(v, 'description'), quantity: Number(String(v.quantity ?? '').trim()), unit: text(v, 'unit'), recipient: maskContact ? r!.recipient : text(v, 'recipient'), address: maskContact ? r!.address : text(v, 'address'), neededBy: text(v, 'neededBy'), note: maskNote ? r!.note : text(v, 'note'), ...(fee ? { feeAmount: feeMinor / 100, feeCurrency: text(v, 'feeCurrency') } : {}) } });
       const id = String(saved.result.id || ''); if (runLocked.isCurrent() && id) go('samples', id, { section: 'requests' }); } };
   };
   const fulfillSpec = (r: MistSampleRequest, s: MistState): ModuleEditorSpec => {
@@ -399,10 +406,10 @@ export function SampleRequests() {
     };
     const buildSampleOptions = () => {
       const { liveState, liveSamples } = liveData();
-      const hidden = collectHiddenCounterpartyNames(liveState, {
+      const hidden = collectHiddenTextTokens(liveState, {
         canReadCustomers: canReadCustomersRef.current,
         canReadSuppliers: canReadSuppliersRef.current,
-      });
+      }, hiddenSideContactData(liveState, canReadCustomersRef.current, canReadSuppliersRef.current).hiddenTerms);
       const maskLive = (raw?: string) => (raw && hidden.length ? replaceHiddenCounterpartyNames(raw, hidden) : (raw || ''));
       return [emptyOption, ...liveSamples.map(x => {
         const unit = uiUnit(x.unit);
@@ -413,12 +420,17 @@ export function SampleRequests() {
     const buildPositionOptions = (sampleId: string) => {
       if (!sampleId) return [{ value: '', label: '请先选择寄出样品' }];
       const { liveState, liveSamples, livePositions } = liveData();
+      const hidden = collectHiddenTextTokens(liveState, {
+        canReadCustomers: canReadCustomersRef.current,
+        canReadSuppliers: canReadSuppliersRef.current,
+      }, hiddenSideContactData(liveState, canReadCustomersRef.current, canReadSuppliersRef.current).hiddenTerms);
+      const maskLive = (raw?: string) => (raw && hidden.length ? replaceHiddenCounterpartyNames(raw, hidden) : (raw || ''));
       const sample = liveSamples.find(x => x.id === sampleId);
       const list = livePositions.get(sampleId) || [];
       const u = uiUnit(sample?.unit || r.unit);
       return [{ value: '', label: '请选择位置' }, ...list.map((position, index) => ({
         value: String(index),
-        label: `${maskSupplierLocation(position.location, liveState, canReadSuppliersRef.current) || uiText('位置未记录')} · ${u ? ui`可用 ${position.available} ${u}` : ui`可用 ${position.available}`}`,
+        label: `${maskLive(maskSupplierLocation(position.location, liveState, canReadSuppliersRef.current)) || uiText('位置未记录')} · ${u ? ui`可用 ${position.available} ${u}` : ui`可用 ${position.available}`}`,
         preserveLabel: true,
       }))];
     };

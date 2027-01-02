@@ -18,6 +18,7 @@ const bridge = vi.hoisted(() => ({
 
 vi.mock('../runtime/workspace', () => ({
   useMistWorkspace: () => bridge.w,
+  useOptionalMistWorkspace: () => bridge.w ?? undefined,
 }));
 
 vi.mock('../runtime/auth', () => {

@@ -46,6 +46,8 @@ import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import { parsePurchaseContent, purchaseChoices, sourceOrderBlocker } from './purchaseContent';
 import { emptyOption, today } from './fulfillmentKit';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -90,7 +92,7 @@ function factoryDue(orderDue: string | undefined, day: string) {
 }
 
 /** 根据供应商档案默认币种及同供应商最近采购单，推导合并采购的默认币种与常用付款条件。 */
-export function supplierBatchDefaults(state: MistState, supplierId: string): { currency?: string; terms?: string } {
+export function supplierBatchDefaults(state: MistState, supplierId: string, hiddenTokens?: readonly string[]): { currency?: string; terms?: string } {
   const supplier = state.market.suppliers.find(s => s.id === supplierId);
   if (!supplier) return {};
   const recent = (state.fulfillment?.purchases ?? [])
@@ -108,7 +110,12 @@ export function supplierBatchDefaults(state: MistState, supplierId: string): { c
     const recentCur = recent.find(p => /^[A-Z]{3}$/.test((p.currency || '').trim().toUpperCase()) && !procurementCurrencyProblem(supplier, p.currency))?.currency;
     if (recentCur) currency = recentCur.trim().toUpperCase();
   }
-  const terms = recent.find(p => !!p.terms?.trim())?.terms?.trim();
+  const terms = recent.find(p => {
+    const t = p.terms?.trim();
+    if (!t) return false;
+    if (hiddenTokens?.length && replaceHiddenCounterpartyNames(t, hiddenTokens, '__HIDDEN__') !== t) return false;
+    return true;
+  })?.terms?.trim();
   return { currency, terms };
 }
 
@@ -143,7 +150,20 @@ export function BatchPurchaseEditor({
   const mistSessionRef = React.useRef(mistSession);
   mistSessionRef.current = mistSession;
   const canWrite = !mistSession || typeof mistSession.hasPermission !== 'function' || mistSession.hasPermission('procurement:write');
+  const canReadCustomers = !mistSession || typeof mistSession.hasPermission !== 'function' || mistSession.hasPermission('relations:read');
   const canReadSuppliers = !mistSession || typeof mistSession.hasPermission !== 'function' || mistSession.hasPermission('suppliers:read');
+  const hiddenBatchTokens = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskBatchText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenBatchTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenBatchTokens, uiText('已隐藏')) : (raw || '')),
+    [hiddenBatchTokens],
+  );
+  const stripBatchSearch = React.useCallback(
+    (raw?: string | null) => stripHiddenCounterpartyNames(raw, hiddenBatchTokens, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenBatchTokens, canReadCustomers, canReadSuppliers],
+  );
   const workspaceScopeKey = `${mistSession?.sessionKey ?? mistSession?.user?.id ?? ''}\0${mistWorkspace?.workspace?.id ?? ''}`;
   const scopeKey = `${workspaceScopeKey}\0${domain}\0${entry}\0${initialOrderId ?? ''}\0${initialLineId ?? ''}`;
   const renderedRevision = validRevision(mistWorkspace?.workspace?.revision);
@@ -381,7 +401,7 @@ export function BatchPurchaseEditor({
   const baseVisibleRows = isMaterialMode || showFulfilled ? orderScopedRows : orderScopedRows.filter(r => r.remainingQty > 0 || r.checked);
   const lineNeedle = lineQuery.trim().toLowerCase();
   const visibleRows = lineNeedle
-    ? baseVisibleRows.filter(r => `${r.orderCode} ${r.style} ${r.name} ${r.description} ${r.lineNote}`.toLowerCase().includes(lineNeedle))
+    ? baseVisibleRows.filter(r => `${r.orderCode} ${stripBatchSearch(r.style)} ${stripBatchSearch(r.name)} ${stripBatchSearch(r.description)} ${stripBatchSearch(r.lineNote)}`.toLowerCase().includes(lineNeedle))
     : baseVisibleRows;
   const selectedRows = rows.filter(r => r.checked);
 
@@ -393,12 +413,13 @@ export function BatchPurchaseEditor({
       if (!termsTouched) setTerms('');
       return;
     }
-    const defaults = supplierBatchDefaults(state, nextSupplierId);
+    const defaults = supplierBatchDefaults(state, nextSupplierId, hiddenBatchTokens);
     if (!currencyTouched) {
       setCurrency(defaults.currency || 'CNY');
     }
     if (!termsTouched) {
-      setTerms(defaults.terms || '');
+      const safeTerms = defaults.terms && maskBatchText(defaults.terms) === defaults.terms ? defaults.terms : '';
+      setTerms(safeTerms);
     }
   };
 
@@ -458,9 +479,9 @@ export function BatchPurchaseEditor({
       }
       return '';
     } catch (e) {
-      return e instanceof MistCommandError ? e.message : '';
+      return e instanceof MistCommandError ? maskBatchText(e.message) : '';
     }
-  }, [state, supplierId, currency, kindChoice, domain, selectedRows, canReadSuppliers, canDeliverToSupplier, deliverToSupplierId]);
+  }, [state, supplierId, currency, kindChoice, domain, selectedRows, canReadSuppliers, canDeliverToSupplier, deliverToSupplierId, maskBatchText]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -499,7 +520,7 @@ export function BatchPurchaseEditor({
       }
       const currencyProblem = procurementCurrencyProblem(canReadSuppliers ? supplier : { ...supplier, name: uiText('该供应商') }, currency);
       if (currencyProblem) throw new Error(currencyProblem);
-      if (!due.trim()) throw new Error('请填写交期');
+      if (!due.trim() || !isCalendarDay(due.trim())) throw new Error('要求交期须为有效日期（YYYY-MM-DD）');
       if (!terms.trim()) throw new Error('请填写付款条件');
       if (!destination.trim()) throw new Error('请填写主要交付地点');
       const { kind, materialKind } = parsePurchaseContent(kindChoice, domain);
@@ -518,24 +539,25 @@ export function BatchPurchaseEditor({
         const order = state.orders.find(o => o.id === row.orderId);
         const line = state.orderLines.find(l => l.id === row.lineId);
         if (!order || !line) throw new Error(`来源条目 ${row.orderCode} 不可用`);
+        const safeRowName = maskBatchText(row.name);
         const qtyRaw = row.quantity.trim(), priceRaw = row.price.trim();
         const quantity = Number(qtyRaw), price = Number(priceRaw);
-        if (!/^\d+(?:\.\d{1,4})?$/.test(qtyRaw) || !Number.isFinite(quantity) || quantity <= 0) throw new Error(`请填写 ${row.orderCode} ${row.name} 的有效数量（最多四位小数）`);
-        if (!/^\d+(?:\.\d{1,4})?$/.test(priceRaw) || !Number.isFinite(price) || price <= 0) throw new Error(`请填写 ${row.orderCode} ${row.name} 的有效单价（最多四位小数）`);
+        if (!/^\d+(?:\.\d{1,4})?$/.test(qtyRaw) || !Number.isFinite(quantity) || quantity <= 0) throw new Error(`请填写 ${row.orderCode} ${safeRowName} 的有效数量（最多四位小数）`);
+        if (!/^\d+(?:\.\d{1,4})?$/.test(priceRaw) || !Number.isFinite(price) || price <= 0) throw new Error(`请填写 ${row.orderCode} ${safeRowName} 的有效单价（最多四位小数）`);
         purchaseLineAmountMinor(quantity, price);
         const rowUnit = row.unit.trim();
-        if (!rowUnit) throw new Error(`请填写 ${row.orderCode} ${row.name} 的计量单位`);
+        if (!rowUnit) throw new Error(`请填写 ${row.orderCode} ${safeRowName} 的计量单位`);
         const finishedProblem = garmentFinishedPurchaseProblem(order, line, kind, rowUnit, quantity);
-        if (finishedProblem) throw new Error(finishedProblem);
+        if (finishedProblem) throw new Error(maskBatchText(finishedProblem));
         const weighed = fabricStageWeighed({ domain, kind, materialKind, unit: rowUnit });
         let kgPerMetreValue: number | undefined;
         if (weighed) {
           kgPerMetreValue = Number(row.kgPerMetre);
           if (!row.kgPerMetre.trim() || !Number.isFinite(kgPerMetreValue) || kgPerMetreValue <= 0) {
-            throw new Error(`${row.orderCode} ${row.name}：${uiText('按公斤采购的坯布须填写每米重量（公斤/米）')}`);
+            throw new Error(`${row.orderCode} ${safeRowName}：${uiText('按公斤采购的坯布须填写每米重量（公斤/米）')}`);
           }
           if (kgPerMetreValue < 0.01 || kgPerMetreValue > 10) {
-            throw new Error(`${row.orderCode} ${row.name}：${uiText('每米坯布重量须在 0.01–10 之间')}`);
+            throw new Error(`${row.orderCode} ${safeRowName}：${uiText('每米坯布重量须在 0.01–10 之间')}`);
           }
         }
         const stageTerms: FabricStageTerms = {
@@ -544,10 +566,12 @@ export function BatchPurchaseEditor({
           ...(fabricProc && intermediate ? { intermediate: true } : {}),
           ...(commonDeliverTo ? { deliverToSupplierId: commonDeliverTo } : {}),
         };
+        const rawDefaultDesc = line.style && !line.name.includes(line.style) ? `${line.style} ${line.name}` : line.name;
+        const descriptionProtected = maskBatchText(rawDefaultDesc) !== rawDefaultDesc;
         return {
           orderId: row.orderId,
           lineId: row.lineId,
-          description: row.description.trim() || row.name,
+          description: descriptionProtected ? rawDefaultDesc : (row.description.trim() || row.name),
           quantity,
           unit: rowUnit,
           price,
@@ -612,15 +636,18 @@ export function BatchPurchaseEditor({
       key: 'pick',
       header: '',
       width: '36px',
-      render: row => (
+      render: row => {
+        const safeName = maskBatchText(row.name);
+        return (
         <Checkbox
-          aria-label={row.lineDue ? `${uiText('选择')} ${row.orderCode} ${row.name} ${ui`交期 ${row.lineDue}`}` : `${uiText('选择')} ${row.orderCode} ${row.name}`}
+          aria-label={row.lineDue ? `${uiText('选择')} ${row.orderCode} ${safeName} ${ui`交期 ${row.lineDue}`}` : `${uiText('选择')} ${row.orderCode} ${safeName}`}
           preserveAriaLabel
           disabled={formLocked}
           checked={row.checked}
           onChange={checked => updateRow(row.lineId, { checked })}
         />
-      ),
+        );
+      },
     },
     {
       key: 'order',
@@ -629,9 +656,9 @@ export function BatchPurchaseEditor({
       render: row => (
         <div className="mist-col" style={{ gap: 2 }}>
           <Mono>{row.orderCode}</Mono>
-          <small className="mist-muted">{row.style || row.name}</small>
+          <small className="mist-muted">{maskBatchText(row.style || row.name)}</small>
           {(row.lineDue || row.lineNote) && (() => {
-            const cleanNote = row.lineNote.trim().replace(/^[\s·]+|[\s·]+$/g, '');
+            const cleanNote = maskBatchText(row.lineNote).trim().replace(/^[\s·]+|[\s·]+$/g, '');
             const identity = [row.lineDue ? ui`交期 ${row.lineDue}` : '', cleanNote].filter(Boolean).join(' · ');
             return identity ? (
               <small
@@ -656,14 +683,19 @@ export function BatchPurchaseEditor({
       key: 'description',
       header: '采购品名',
       width: 'minmax(170px, 1.8fr)',
-      render: row => (
+      render: row => {
+        const maskedDesc = maskBatchText(row.description);
+        const descriptionProtected = maskedDesc !== row.description;
+        return (
         <TextInput
-          aria-label={`${row.orderCode} ${row.name} 品名`}
-          disabled={formLocked || !row.checked}
-          value={row.description}
-          onChange={e => updateRow(row.lineId, { description: e.target.value })}
+          aria-label={`${row.orderCode} ${maskBatchText(row.name)} 品名`}
+          disabled={formLocked || !row.checked || descriptionProtected}
+          readOnly={descriptionProtected}
+          value={descriptionProtected ? maskedDesc : row.description}
+          onChange={e => { if (!descriptionProtected) updateRow(row.lineId, { description: e.target.value }); }}
         />
-      ),
+        );
+      },
     },
     {
       key: 'quantity',
@@ -674,7 +706,7 @@ export function BatchPurchaseEditor({
           type="number"
           step="any"
           min={0}
-          aria-label={`${row.orderCode} ${row.name} 数量`}
+          aria-label={`${row.orderCode} ${maskBatchText(row.name)} 数量`}
           disabled={formLocked || !row.checked}
           value={row.quantity}
           onChange={e => updateRow(row.lineId, { quantity: e.target.value })}
@@ -687,7 +719,7 @@ export function BatchPurchaseEditor({
       width: '84px',
       render: row => (
         <OptionInput
-          ariaLabel={`${row.orderCode} ${row.name} 单位`}
+          ariaLabel={`${row.orderCode} ${maskBatchText(row.name)} 单位`}
           options={localizedUnitOptions(UNITS)}
           value={row.unit}
           disabled={formLocked || !row.checked}
@@ -706,7 +738,7 @@ export function BatchPurchaseEditor({
           min={0.01}
           max={10}
           placeholder="0.01–10"
-          aria-label={ui`${row.orderCode} ${row.name} ${uiText('每米重量（公斤/米）')}`}
+          aria-label={ui`${row.orderCode} ${maskBatchText(row.name)} ${uiText('每米重量（公斤/米）')}`}
           disabled={formLocked || !row.checked}
           value={row.kgPerMetre}
           onChange={e => updateRow(row.lineId, { kgPerMetre: e.target.value })}
@@ -723,7 +755,7 @@ export function BatchPurchaseEditor({
           step="any"
           min={0}
           placeholder="0.00"
-          aria-label={`${row.orderCode} ${row.name} 单价`}
+          aria-label={`${row.orderCode} ${maskBatchText(row.name)} 单价`}
           disabled={formLocked || !row.checked}
           value={row.price}
           onChange={e => updateRow(row.lineId, { price: e.target.value })}
@@ -757,7 +789,7 @@ export function BatchPurchaseEditor({
       />
       {(error || liveIssue) && (
         <div className="mist-section">
-          <Banner tone="bad" title={uiText('请核对合并条件')} preserveText>{uiText(error || liveIssue)}</Banner>
+          <Banner tone="bad" title={uiText('请核对合并条件')} preserveText>{uiText(error ? maskBatchText(error) : maskBatchText(liveIssue))}</Banner>
         </div>
       )}
       <form
@@ -823,7 +855,7 @@ export function BatchPurchaseEditor({
                 <PresetTextInput
                   ariaLabel="主要交付地点"
                   disabled={formLocked}
-                  presets={[...new Set([...(state.fulfillment.warehouses || []).filter(w => w.active && (canReadSuppliers || (!w.supplierId && w.custodian !== 'supplier'))).map(w => w.name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }))}
+                  presets={[...new Set([...(state.fulfillment.warehouses || []).filter(w => w.active && (canReadSuppliers || (!w.supplierId && w.custodian !== 'supplier'))).map(w => w.name).filter(name => maskBatchText(name) === name), '指定仓库', '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }))}
                   value={destination}
                   onChange={v => { setDestination(v); setDirty(true); }}
                   placeholder="仓库或指定交货地点"

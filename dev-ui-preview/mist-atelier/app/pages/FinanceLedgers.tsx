@@ -44,22 +44,25 @@ function AgingTableSection({ aging, scopeKey, canReadSuppliers }: {
   ]} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} /> : <EmptyState compact title={uiText('没有未付票据')} />;
 }
 
-function StatementTableSection({ sec, supplierName, from, to, today, scopeKey }: {
+function StatementTableSection({ sec, supplierName, from, to, today, scopeKey, maskText, partialScopeBlocked = false }: {
   sec: ReturnType<typeof supplierStatement>[number];
   supplierName: string | undefined;
   from: string;
   to: string;
   today: string;
   scopeKey: string;
+  maskText: (raw?: string) => string;
+  partialScopeBlocked?: boolean;
 }) {
   const rows = sec.lines.map((l, i) => ({ ...l, id: `${i}:${l.ref}` }));
   const { page, pages, setPage, start, end } = useTablePagination(rows.length, JSON.stringify([scopeKey, sec.currency, supplierName ?? '', from, to]));
   return <div className="mist-col">
+    {partialScopeBlocked && <Banner tone="warn" title={uiText('部分往来扣款不可见，余额仅供局部参考')} />}
     <DataTable ariaLabel={ui`供应商对账 ${sec.currency}`} rows={rows.slice(start, end)} rowKey={l => l.id} density="comfy" columns={[
-      { key: 'd', header: '日期', render: l => l.date }, { key: 'k', header: '类型', render: l => uiText(({ bill: '票据', payment: '付款', deduction: '扣款', refund: '预付退款' } as Record<string, string>)[l.kind] ?? l.kind) }, { key: 'r', header: '单据', render: l => <span>{l.ref}</span> },
+      { key: 'd', header: '日期', render: l => l.date }, { key: 'k', header: '类型', render: l => uiText(({ bill: '票据', payment: '付款', deduction: '扣款', refund: '预付退款' } as Record<string, string>)[l.kind] ?? l.kind) }, { key: 'r', header: '单据', render: l => <span>{maskText(l.ref)}</span> },
       { key: 'cr', header: '应付增加', align: 'right', render: l => l.credit ? fmt(l.credit, 2) : '' }, { key: 'dr', header: '支付 / 扣减', align: 'right', render: l => l.debit ? fmt(l.debit, 2) : '' }, { key: 'b', header: '余额', align: 'right', render: l => fmt(l.balance, 2) },
     ]} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} />
-    <div className="mist-row"><span className="mist-note">{ui`${sec.currency} 期初 ${fmt(sec.opening, 2)} · 期末 ${fmt(sec.closing, 2)}`}</span><span className="mist-spacer" /><Button size="sm" onClick={() => downloadModuleXlsx(supplierStatementFilename(supplierName, sec.currency, from, to, today), [{ name: '对账单', headers: ['日期', '类型', '单据', '应付增加', '支付/扣减', '余额'], rows: [['', '期初', '', '', '', sec.opening], ...sec.lines.map(l => [l.date, ({ bill: '票据', payment: '付款', deduction: '扣款', refund: '预付退款' })[l.kind], l.ref, l.credit || '', l.debit || '', l.balance]), ['', '期末', '', '', '', sec.closing]] }])}>{uiText('导出 Excel')}</Button></div>
+    <div className="mist-row"><span className="mist-note">{ui`${sec.currency} 期初 ${fmt(sec.opening, 2)} · 期末 ${fmt(sec.closing, 2)}`}</span>{partialScopeBlocked && <Pill tone="warn">{uiText('部分可见')}</Pill>}<span className="mist-spacer" /><Button size="sm" disabled={partialScopeBlocked} title={partialScopeBlocked ? uiText('部分往来扣款不可见，暂不可导出对账单') : undefined} onClick={() => downloadModuleXlsx(supplierStatementFilename(supplierName, sec.currency, from, to, today), [{ name: '对账单', headers: ['日期', '类型', '单据', '应付增加', '支付/扣减', '余额'], rows: [['', '期初', '', '', '', sec.opening], ...sec.lines.map(l => [l.date, ({ bill: '票据', payment: '付款', deduction: '扣款', refund: '预付退款' })[l.kind], maskText(l.ref), l.credit || '', l.debit || '', l.balance]), ['', '期末', '', '', '', sec.closing]] }])}>{uiText('导出 Excel')}</Button></div>
   </div>;
 }
 
@@ -147,8 +150,10 @@ export function FinanceLedgers() {
   for (const pl of state?.payables?.plans || []) {
     if (pl.supplierId && !supplierMap.has(pl.supplierId)) supplierMap.set(pl.supplierId, pl.supplier || '');
   }
-  for (const d of state?.payables?.deductions || []) {
-    if (d.supplierId && !supplierMap.has(d.supplierId)) supplierMap.set(d.supplierId, d.supplier || '');
+  if (!claimsHidden) {
+    for (const d of state?.payables?.deductions || []) {
+      if (d.supplierId && !supplierMap.has(d.supplierId)) supplierMap.set(d.supplierId, d.supplier || '');
+    }
   }
   const suppliers = [...supplierMap.entries()].map(([id, name], idx) => [id, canReadSuppliers ? name : ui`供应商 ${idx + 1}`] as [string, string]);
   const [supplierId, setSupplierId] = React.useState(''), [from, setFrom] = React.useState(today.slice(0, 4) + '-01-01'), [to, setTo] = React.useState(today);
@@ -184,14 +189,25 @@ export function FinanceLedgers() {
       return { rows: [], error: err instanceof Error ? err.message : '应付账龄数据暂不可汇总，请检查应付单据' };
     }
   }, [state, payablesHidden, activeTab, today]);
+  const hiddenLedgerTokens = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskLedgerText = React.useCallback(
+    (raw?: string) => (raw && hiddenLedgerTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenLedgerTokens, uiText('已隐藏')) : (raw || '')),
+    [hiddenLedgerTokens],
+  );
   const statementView = React.useMemo<{ sections: ReturnType<typeof supplierStatement>; error: string }>(() => {
     if (!state || payablesHidden || activeTab !== 'statement' || !effectiveSupplierId || invalidStatementDate) return { sections: [], error: '' };
     try {
-      return { sections: supplierStatement(state, effectiveSupplierId, fromTrim, toTrim), error: '' };
+      const statementState = claimsHidden && state.payables?.deductions?.length
+        ? { ...state, payables: { ...state.payables, deductions: [] } }
+        : state;
+      return { sections: supplierStatement(statementState, effectiveSupplierId, fromTrim, toTrim), error: '' };
     } catch (err) {
       return { sections: [], error: err instanceof Error ? err.message : '供应商对账单暂不可生成，请检查往来单据' };
     }
-  }, [state, payablesHidden, activeTab, effectiveSupplierId, invalidStatementDate, fromTrim, toTrim]);
+  }, [state, payablesHidden, claimsHidden, activeTab, effectiveSupplierId, invalidStatementDate, fromTrim, toTrim]);
   const voucherPreview = React.useMemo<{ lines: ReturnType<typeof monthlyVouchers>; error: string }>(() => {
     if (!state || activeTab !== 'vouchers') return { lines: [], error: '' };
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return { lines: [], error: '请选择有效月份（YYYY-MM）' };
@@ -376,7 +392,7 @@ export function FinanceLedgers() {
         <FormGrid><Field label={uiText('供应商')}><Select aria-label={uiText('对账供应商')} value={effectiveSupplierId} onChange={e => setSupplierId(e.target.value)} options={[{ value: '', label: '请选择' }, ...suppliers.map(([id, name]) => ({ value: id, label: name, preserveLabel: true }))]} /></Field><Field label={uiText('起')}><TextInput aria-label={uiText('对账起始日')} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText('止')}><TextInput aria-label={uiText('对账截止日')} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field></FormGrid>
         {invalidStatementDate && <Banner tone="warn" title={uiText(invalidDateFormat ? '对账日期无效' : '对账起始日不能晚于截止日')} />}
         {statementView.error && <Banner tone="warn" title={uiText('供应商对账单暂不可生成')}>{uiText(statementView.error)}</Banner>}
-        {!statementView.error && statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={canReadSuppliers ? suppliers.find(([id]) => id === effectiveSupplierId)?.[1] : undefined} from={fromTrim} to={toTrim} today={today} scopeKey={`${scopeKey}\0${effectiveSupplierId}`} />)}
+        {!statementView.error && statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={canReadSuppliers ? maskLedgerText(suppliers.find(([id]) => id === effectiveSupplierId)?.[1]) : undefined} from={fromTrim} to={toTrim} today={today} scopeKey={`${scopeKey}\0${effectiveSupplierId}`} maskText={maskLedgerText} partialScopeBlocked={claimsHidden} />)}
         {effectiveSupplierId && !invalidStatementDate && !statementView.error && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
       {activeTab === 'vouchers' && <VoucherPreviewSection lines={voucherPreview.lines} error={voucherPreview.error} taxMaskedBlocked={taxMaskedBlocked} partialScopeBlocked={payablesHidden || claimsHidden || !canReadExportRebate} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}

@@ -48,7 +48,8 @@ import { getAuthHeaders } from '../../../../../services/authHeaders';
 import * as workspaceRuntime from '../../runtime/workspace';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession, useOptionalMistSession } from '../../runtime/auth';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { requestMistAuthRecheck } from '../../runtime/authRecheck';
 
 let readOptionalMistWorkspace: () => ReturnType<typeof useMistWorkspace> | null;
@@ -143,7 +144,7 @@ export function FabricCostSnapshotDetailCard({
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const canReadFabricCost = !session || session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin');
   const hiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(ws?.state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(ws?.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(ws?.state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [ws?.state, canReadCustomers, canReadSuppliers],
   );
   const maskText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenNames) : '');
@@ -310,7 +311,7 @@ export function FabricCostCalculatorPanel({
   const canReadCustomers = session.hasPermission('relations:read');
   const canReadFabricCost = session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin');
   const hiddenCalcNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskCalcText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCalcNames) : '');
@@ -1676,7 +1677,7 @@ export function FabricCostStandardsPanel() {
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const canReadCustomers = session.hasPermission('relations:read');
   const hiddenStdNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskStdText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenStdNames) : '');
@@ -2106,10 +2107,12 @@ export function FabricCostStandardsPanel() {
     if (!canAdmin || disabled || busy || busyRef.current) return;
     if (matDraft.id) {
       const liveState = wRef.current.state;
-      const liveHidden = collectHiddenCounterpartyNames(liveState, {
-        canReadCustomers: sessionRef.current.hasPermission('relations:read'),
-        canReadSuppliers: sessionRef.current.hasPermission('suppliers:read'),
-      });
+      const liveMatCanReadCust = sessionRef.current.hasPermission('relations:read');
+      const liveMatCanReadSup = sessionRef.current.hasPermission('suppliers:read');
+      const liveHidden = collectHiddenTextTokens(liveState, {
+        canReadCustomers: liveMatCanReadCust,
+        canReadSuppliers: liveMatCanReadSup,
+      }, hiddenSideContactData(liveState, liveMatCanReadCust, liveMatCanReadSup).hiddenTerms);
       const liveMat = liveState?.platform.fabricCostMaterials?.find(x => x.id === matDraft.id);
       if (liveMat && materialContainsHidden(liveMat, liveHidden)) {
         setError(uiText(liveMat.costCatalogRedacted ? '原料参考单价已隐藏，暂不可编辑' : '当前账号无权查看该原料包含的保密信息，暂不可编辑'));
@@ -2240,7 +2243,7 @@ export function FabricCostStandardsPanel() {
     const liveState = wRef.current.state;
     const liveCanReadSup = sessionRef.current.hasPermission('suppliers:read');
     const liveCanReadCust = sessionRef.current.hasPermission('relations:read');
-    const liveHidden = collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanReadCust, canReadSuppliers: liveCanReadSup });
+    const liveHidden = collectHiddenTextTokens(liveState, { canReadCustomers: liveCanReadCust, canReadSuppliers: liveCanReadSup }, hiddenSideContactData(liveState, liveCanReadCust, liveCanReadSup).hiddenTerms);
     const effectiveSupplierId = liveCanReadSup ? stdDraft.supplierId.trim() : '';
     if (stdDraft.id) {
       const liveExisting = liveState?.platform.fabricCostStandards?.find(s => s.id === stdDraft.id);

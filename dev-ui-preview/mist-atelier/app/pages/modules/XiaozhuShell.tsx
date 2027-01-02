@@ -9,15 +9,35 @@ import { useOptionalSharedPersonalAgentVoiceLiveText, type usePersonalAgentVoice
 import type { AssistantAttachmentRef } from '../../runtime/assistantConversation';
 import { TASK_INSTRUCTION_LIMIT } from '../../runtime/xiaozhuCowork';
 import { businessNow } from '../../runtime/businessClock';
+import { useOptionalMistWorkspace } from '../../runtime/workspace';
+import { useOptionalMistSession } from '../../runtime/auth';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { useImeEnterGuard } from './useImeEnterGuard';
+
+function useXiaozhuShellMaskText() {
+  const workspace = useOptionalMistWorkspace();
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenTokens = React.useMemo(
+    () => (workspace?.state ? collectHiddenTextTokens(workspace.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(workspace.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
+    [workspace?.state, canReadCustomers, canReadSuppliers],
+  );
+  return React.useCallback(
+    (raw?: string | null) => (raw && hiddenTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenTokens, uiText('已隐藏')) : (raw || '')),
+    [hiddenTokens],
+  );
+}
 
 type Voice = ReturnType<typeof usePersonalAgentVoice>;
 export const voiceInCall = (voice: Voice) => voice.state === 'connecting' || voice.state === 'listening' || voice.state === 'speaking';
 
 function XiaozhuVoiceLiveText({ fallbackTranscript, fallbackReply }: { fallbackTranscript?: string; fallbackReply?: string }) {
   const live = useOptionalSharedPersonalAgentVoiceLiveText();
-  const transcript = fallbackTranscript || live?.transcript || '';
-  const reply = fallbackReply || live?.reply || '';
+  const maskShellText = useXiaozhuShellMaskText();
+  const transcript = maskShellText(fallbackTranscript || live?.transcript || '');
+  const reply = maskShellText(fallbackReply || live?.reply || '');
   if (!transcript && !reply) return null;
   return (
     <div className="mist-xz-call-text">
@@ -34,6 +54,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
   attachmentRefs: AssistantAttachmentRef[]; onRemoveAttachmentRef: (fileId: string) => void;
   voice: Voice; voiceAvailable: boolean; field: React.RefObject<HTMLTextAreaElement | null>; placeholder: string; disabled?: boolean;
 }) {
+  const maskShellText = useXiaozhuShellMaskText();
   const inCall = voiceInCall(voice);
   const picker = React.useRef<HTMLInputElement>(null);
   const dragDepth = React.useRef(0);
@@ -95,7 +116,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
   };
   const attachments = [
     ...files.map((file, index) => ({ key: getPendingFileKey(file), name: file.name, sizeLabel: formatFileSize(file.size), remove: () => onRemoveFile(index) })),
-    ...attachmentRefs.map(file => ({ key: file.fileId, name: file.name, sizeLabel: formatFileSize(file.size), remove: () => onRemoveAttachmentRef(file.fileId) })),
+    ...attachmentRefs.map(file => ({ key: file.fileId, name: maskShellText(file.name), sizeLabel: formatFileSize(file.size), remove: () => onRemoveAttachmentRef(file.fileId) })),
   ];
   const hasFiles = (event: React.DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
   const latestButton = onLatest && <IconButton icon={ArrowDown} label={uiText('回到最新')} onClick={onLatest} />;
@@ -133,11 +154,13 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
         )}
       </div>
     )}
-    {!!attachments.length && <div className="mist-xz-sources" aria-label={uiText('附件')}>{attachments.map(file =>
-      <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={file.name}>{file.name}</span>{file.sizeLabel && <small className="mist-muted" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{file.sizeLabel}</small>}
-        <IconButton size="sm" icon={X} label={uiText('移除附件')+' '+file.name} disabled={busy} onClick={file.remove} />
-      </span>)}</div>}
-    {sources.length > 0 && <div className="mist-xz-sources">{sources.map(s => <span key={s.id} className="mist-xz-source"><span>{s.label}</span><IconButton size="sm" icon={X} label={uiText('移除') + ' ' + s.label} preserveLabel disabled={busy} onClick={() => onRemoveSource(s)} /></span>)}</div>}
+    {!!attachments.length && <div className="mist-xz-sources" aria-label={uiText('附件')}>{attachments.map(file => {
+      const safeName = maskShellText(file.name);
+      return <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={safeName}>{safeName}</span>{file.sizeLabel && <small className="mist-muted" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{file.sizeLabel}</small>}
+        <IconButton size="sm" icon={X} label={uiText('移除附件')+' '+safeName} preserveLabel disabled={busy} onClick={file.remove} />
+      </span>;
+    })}</div>}
+    {sources.length > 0 && <div className="mist-xz-sources">{sources.map(s => { const safeLabel = maskShellText(s.label); return <span key={s.id} className="mist-xz-source"><span>{safeLabel}</span><IconButton size="sm" icon={X} label={uiText('移除') + ' ' + safeLabel} preserveLabel disabled={busy} onClick={() => onRemoveSource(s)} /></span>; })}</div>}
     <textarea ref={field as React.RefObject<HTMLTextAreaElement>} rows={1} aria-label={uiText('向助手提问')} placeholder={placeholder} value={value} maxLength={TASK_INSTRUCTION_LIMIT} disabled={busy || disabled} onChange={e => onChange(e.target.value)}
       onCompositionStart={ime.onCompositionStart}
       onCompositionEnd={ime.onCompositionEnd}
@@ -182,11 +205,12 @@ export function greeting(name: string | undefined, now = businessNow()) {
 }
 export function XiaozhuEmpty({ name, briefHeadline, suggestions, onPick, children }: { name?: string; briefHeadline?: string; suggestions: string[]; onPick: (text: string) => void; children: React.ReactNode }) {
   useInterfaceLanguage();
+  const maskShellText = useXiaozhuShellMaskText();
   const heading = greeting(name);
   return <div className="mist-xz-empty">
     <AIBadge icon={AssistantEyes} size="lg" />
     <h2>{heading}</h2>
-    {briefHeadline && <p className="mist-muted" style={{ maxWidth: 540, textAlign: 'center', margin: '0 auto 12px', lineHeight: 1.6 }}>{briefHeadline}</p>}
+    {briefHeadline && <p className="mist-muted" style={{ maxWidth: 540, textAlign: 'center', margin: '0 auto 12px', lineHeight: 1.6 }}>{maskShellText(briefHeadline)}</p>}
     <div className="mist-xz-empty-composer">{children}</div>
     <div className="mist-xz-tiles">{suggestions.slice(0, 4).map((s, i) => <button key={s} type="button" className="mist-xz-tile" onClick={() => onPick(s)}><Icon icon={TILE_ICON[i] ?? Sparkles} size="sm" /><span>{uiText(s)}</span></button>)}</div>
   </div>;

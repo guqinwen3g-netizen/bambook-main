@@ -11,7 +11,8 @@ import { relationHoldReason } from '../../../../server/src/shared/mistRelationHo
 import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { quotationPendingLines } from '../../../../server/src/shared/mistQuotationLineConversion';
 import { activeCustomers } from '../runtime/activeCustomers';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runtime/members';
@@ -186,7 +187,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const hiddenSourceNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state as MistState | null, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state as MistState | null, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state as MistState | null, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskSourceText = React.useCallback(

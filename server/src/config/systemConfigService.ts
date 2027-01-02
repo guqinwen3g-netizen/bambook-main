@@ -22,6 +22,51 @@ import crypto from 'crypto';
 // 类型 & 常量
 // ────────────────────────────────────────────────────────────────────
 export type ValueType = 'string' | 'number' | 'boolean' | 'json' | 'enum';
+const ALLOWED_VALUE_TYPES = new Set<ValueType>(['string', 'number', 'boolean', 'json', 'enum']);
+const MAX_CONFIG_IDENTIFIER_LEN = 128;
+const MAX_CONFIG_TEXT_LEN = 500;
+
+function invalidConfigInput(message: string): never {
+  throw Object.assign(new Error(message), { code: 'INVALID_INPUT', statusCode: 400 });
+}
+
+function configConflictError(message: string): never {
+  throw Object.assign(new Error(message), { code: 'CONFLICT', statusCode: 409 });
+}
+
+function validateConfigIdentifier(raw: string, label: string): string {
+  if (typeof raw !== 'string') invalidConfigInput(`[SystemConfig] ${label} 必须为字符串`);
+  const trimmed = raw.trim();
+  if (!trimmed) invalidConfigInput(`[SystemConfig] ${label} 不能为空`);
+  if (trimmed.length > MAX_CONFIG_IDENTIFIER_LEN) {
+    invalidConfigInput(`[SystemConfig] ${label} 长度不能超过 ${MAX_CONFIG_IDENTIFIER_LEN}`);
+  }
+  if (trimmed.includes('::')) {
+    invalidConfigInput(`[SystemConfig] ${label} 不能包含分隔符 "::"`);
+  }
+  return trimmed;
+}
+
+function validateSetInputs(rawKey: string, opts: SetOptions): { key: string; scope: string } {
+  const key = validateConfigIdentifier(rawKey, 'key');
+  const scope = opts.scope === undefined ? 'global' : validateConfigIdentifier(opts.scope, 'scope');
+  if (opts.valueType !== undefined && !ALLOWED_VALUE_TYPES.has(opts.valueType)) {
+    invalidConfigInput(`[SystemConfig] 不支持的 valueType: ${String(opts.valueType)}`);
+  }
+  if (opts.group !== undefined && (typeof opts.group !== 'string' || opts.group.length > MAX_CONFIG_IDENTIFIER_LEN)) {
+    invalidConfigInput(`[SystemConfig] group 须为不超过 ${MAX_CONFIG_IDENTIFIER_LEN} 字符的字符串`);
+  }
+  if (opts.label !== undefined && (typeof opts.label !== 'string' || opts.label.length > MAX_CONFIG_IDENTIFIER_LEN)) {
+    invalidConfigInput(`[SystemConfig] label 须为不超过 ${MAX_CONFIG_IDENTIFIER_LEN} 字符的字符串`);
+  }
+  if (opts.description !== undefined && opts.description !== null && (typeof opts.description !== 'string' || opts.description.length > MAX_CONFIG_TEXT_LEN)) {
+    invalidConfigInput(`[SystemConfig] description 须为不超过 ${MAX_CONFIG_TEXT_LEN} 字符的字符串`);
+  }
+  if (opts.reason !== undefined && opts.reason !== null && (typeof opts.reason !== 'string' || opts.reason.length > MAX_CONFIG_TEXT_LEN)) {
+    invalidConfigInput(`[SystemConfig] reason 须为不超过 ${MAX_CONFIG_TEXT_LEN} 字符的字符串`);
+  }
+  return { key, scope };
+}
 export type ConfigGroup =
   | 'company' | 'finance' | 'tax' | 'logistics'
   | 'ui' | 'rbac' | 'ops' | 'custom';
@@ -200,10 +245,11 @@ export function createSystemConfigService(prisma: PrismaClient) {
     return decodeSystemConfigRow(r, decryptIfNeeded).row;
   }
 
-  const normalizeScope = (raw?: string): string => raw?.trim() || 'global';
+  const resolveReadScope = (raw?: string): string => (raw === undefined ? 'global' : validateConfigIdentifier(raw, 'scope'));
 
-  async function get(key: string, opts?: { scope?: string; skipCache?: boolean }): Promise<{ value: unknown; row: SystemConfigRow } | null> {
-    const scope = normalizeScope(opts?.scope);
+  async function get(rawKey: string, opts?: { scope?: string; skipCache?: boolean }): Promise<{ value: unknown; row: SystemConfigRow } | null> {
+    const key = validateConfigIdentifier(rawKey, 'key');
+    const scope = resolveReadScope(opts?.scope);
     const cacheKey = idOf(scope, key);
     if (!opts?.skipCache) {
       const hit = cache.get(cacheKey);
@@ -244,8 +290,8 @@ export function createSystemConfigService(prisma: PrismaClient) {
   async function batchGet(keys: string[], opts?: { scope?: string }): Promise<Map<string, { value: unknown; row: SystemConfigRow }>> {
     const CONFIG_BATCH_MAX_KEYS = 500;
     const CONFIG_IN_CHUNK = 200;
-    const scope = normalizeScope(opts?.scope);
-    const uniqueKeys = [...new Set(keys.filter(Boolean))];
+    const scope = resolveReadScope(opts?.scope);
+    const uniqueKeys = [...new Set(keys.filter(Boolean).map(k => validateConfigIdentifier(k, 'key')))];
     if (uniqueKeys.length > CONFIG_BATCH_MAX_KEYS) {
       throw Object.assign(new Error(`单次批量读取系统配置键数量不能超过 ${CONFIG_BATCH_MAX_KEYS} 项`), {
         code: 'CONFIG_QUERY_CAP_EXCEEDED',
@@ -286,12 +332,12 @@ export function createSystemConfigService(prisma: PrismaClient) {
 
   async function runSetOnClient(
     dbClient: any,
-    key: string,
+    rawKey: string,
     value: unknown,
     opts: SetOptions = {},
     internalOpts?: { skipRowLock?: boolean },
   ): Promise<{ id: string; row: SystemConfigRow; previousValue: unknown; versionChanged: boolean }> {
-    const scope = normalizeScope(opts.scope);
+    const { key, scope } = validateSetInputs(rawKey, opts);
     const id = idOf(scope, key);
     const inInteractiveTx = typeof dbClient.$transaction !== 'function';
     if (!internalOpts?.skipRowLock && inInteractiveTx && typeof dbClient.$queryRaw === 'function') {
@@ -321,63 +367,86 @@ export function createSystemConfigService(prisma: PrismaClient) {
     ) : null;
 
     const newVersion = (existing?.version ?? 0) + 1;
-    const row = await dbClient.systemConfig.upsert({
-      where: { id },
-      create: {
-        id,
-        scope,
-        key,
-        group: (opts.group || existing?.group || 'custom') as string,
-        label: opts.label || existing?.label || key,
-        valueType,
-        value: valueStored as any,
-        encrypted: !!shouldEncrypt,
-        version: 1,
-        description: opts.description ?? null,
-        meta: opts.meta ?? null,
-        updatedBy: opts.actorId ?? null,
-        auditReason: opts.reason ?? null,
-        updatedAt: BigInt(Date.now()),
-      },
-      update: {
-        value: valueStored as any,
+    const nowBigInt = BigInt(Date.now());
+    const createData = {
+      id,
+      scope,
+      key,
+      group: (opts.group || existing?.group || 'custom') as string,
+      label: opts.label || existing?.label || key,
+      valueType,
+      value: valueStored as any,
+      encrypted: !!shouldEncrypt,
+      version: 1,
+      description: opts.description ?? null,
+      meta: opts.meta ?? null,
+      updatedBy: opts.actorId ?? null,
+      auditReason: opts.reason ?? null,
+      updatedAt: nowBigInt,
+    };
+    const updateData = {
+      value: valueStored as any,
+      encrypted: !!shouldEncrypt,
+      valueType,
+      version: newVersion,
+      description: opts.description !== undefined ? opts.description : undefined,
+      meta: opts.meta !== undefined ? opts.meta : undefined,
+      updatedBy: opts.actorId !== undefined ? opts.actorId : undefined,
+      auditReason: opts.reason !== undefined ? opts.reason : undefined,
+      updatedAt: nowBigInt,
+    };
+
+    let row: any;
+    if (!existing && typeof dbClient.systemConfig?.create === 'function') {
+      try {
+        row = await dbClient.systemConfig.create({ data: createData });
+      } catch (e: any) {
+        if (e?.code === 'P2002') configConflictError(`[SystemConfig] 配置项 ${id} 并发新建冲突，请重试`);
+        throw e;
+      }
+    } else if (existing && typeof dbClient.systemConfig?.updateMany === 'function') {
+      const cas = await dbClient.systemConfig.updateMany({
+        where: { id, version: existing.version ?? 1 },
+        data: updateData,
+      });
+      if (!cas || cas.count !== 1) {
+        configConflictError(`[SystemConfig] 配置项 ${id} 存在并发修改冲突，请刷新后重试`);
+      }
+      row = {
+        ...existing,
+        value: valueStored,
         encrypted: !!shouldEncrypt,
         valueType,
         version: newVersion,
-        description: opts.description !== undefined ? opts.description : undefined,
-        meta: opts.meta !== undefined ? opts.meta : undefined,
-        updatedBy: opts.actorId ?? undefined,
-        auditReason: opts.reason ?? undefined,
-        updatedAt: BigInt(Date.now()),
-      },
-    });
+        description: opts.description !== undefined ? opts.description : existing.description,
+        meta: opts.meta !== undefined ? opts.meta : existing.meta,
+        updatedBy: opts.actorId !== undefined ? opts.actorId : existing.updatedBy,
+        auditReason: opts.reason !== undefined ? opts.reason : existing.auditReason,
+        updatedAt: nowBigInt,
+      };
+    } else {
+      row = await dbClient.systemConfig.upsert({
+        where: { id },
+        create: createData,
+        update: updateData,
+      });
+    }
 
     if (existing) {
-      const historyId = `SCH_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const useSavepoint = inInteractiveTx && typeof dbClient.$executeRawUnsafe === 'function';
-      if (useSavepoint) await dbClient.$executeRawUnsafe('SAVEPOINT sp_syscfg_hist');
-      try {
-        await dbClient.systemConfigHistory.create({
-          data: {
-            id: historyId,
-            configId: id,
-            versionFrom: existing.version ?? 1,
-            versionTo: newVersion,
-            valueFrom: previousValue as any,
-            valueTo: shouldEncrypt ? ('***MASKED***' as any) : (valueStored as any),
-            actorId: opts.actorId ?? null,
-            reason: opts.reason ?? null,
-            sensitiveMasked: !!shouldEncrypt,
-          },
-        });
-        if (useSavepoint) await dbClient.$executeRawUnsafe('RELEASE SAVEPOINT sp_syscfg_hist');
-      } catch (e: any) {
-        if (useSavepoint) {
-          await dbClient.$executeRawUnsafe('ROLLBACK TO SAVEPOINT sp_syscfg_hist');
-          await dbClient.$executeRawUnsafe('RELEASE SAVEPOINT sp_syscfg_hist');
-        }
-        console.error(`[SystemConfig] history create failed key=${key}: ${e?.message}`);
-      }
+      const historyId = `SCH_${crypto.randomUUID()}`;
+      await dbClient.systemConfigHistory.create({
+        data: {
+          id: historyId,
+          configId: id,
+          versionFrom: existing.version ?? 1,
+          versionTo: newVersion,
+          valueFrom: previousValue as any,
+          valueTo: shouldEncrypt ? ('***MASKED***' as any) : (valueStored as any),
+          actorId: opts.actorId ?? null,
+          reason: opts.reason ?? null,
+          sensitiveMasked: !!shouldEncrypt,
+        },
+      });
     }
 
     const finalRow = rowToSystemConfigRow(row, true);
@@ -416,11 +485,12 @@ export function createSystemConfigService(prisma: PrismaClient) {
       throw new Error('[SystemConfig] batchSet: exceeds 500-item limit');
     }
     for (const it of items) {
-      if (!it || typeof it !== 'object' || typeof it.key !== 'string' || !it.key.trim()) {
-        throw new Error('[SystemConfig] batchSet: invalid item');
+      if (!it || typeof it !== 'object') {
+        invalidConfigInput('[SystemConfig] batchSet: invalid item');
       }
+      validateSetInputs(it.key, it);
     }
-    const sortedIds = [...new Set(items.map(it => idOf(normalizeScope(it.scope), it.key)))].sort();
+    const sortedIds = [...new Set(items.map(it => idOf(resolveReadScope(it.scope), it.key.trim())))].sort();
     if (sortedIds.length > 500) {
       throw new Error('[SystemConfig] batchSet: exceeds 500-key limit');
     }
@@ -453,9 +523,9 @@ export function createSystemConfigService(prisma: PrismaClient) {
   }
 
   async function listByGroup(group?: string, opts?: { scope?: string; includeSensitiveMasked?: boolean }): Promise<SystemConfigRow[]> {
-    const scope = normalizeScope(opts?.scope);
+    const scope = resolveReadScope(opts?.scope);
     const where: any = { scope };
-    if (group) where.group = group;
+    if (group !== undefined) where.group = validateConfigIdentifier(group, 'group');
     const rows = await (prisma as any).systemConfig.findMany({ where, orderBy: [{ group: 'asc' }, { key: 'asc' }, { id: 'asc' }], take: 501 }) || [];
     if (rows.length > 500) {
       throw Object.assign(new Error('系统配置项数量超出安全查询上限，请按分组筛选'), { code: 'CONFIG_QUERY_CAP_EXCEEDED', statusCode: 503 });
@@ -472,8 +542,8 @@ export function createSystemConfigService(prisma: PrismaClient) {
   }
 
   /** 主动失效（OPS Panel 编辑后已在 set 中处理；此方法给外部用）*/
-  function invalidate(key?: string, scope: string = 'global') {
-    if (key) cache.delete(idOf(normalizeScope(scope), key)); else cache.clear();
+  function invalidate(key?: string, scope?: string) {
+    if (key !== undefined) cache.delete(idOf(resolveReadScope(scope), validateConfigIdentifier(key, 'key'))); else cache.clear();
   }
 
   /** 工具：当前是否具备加密密钥（生产启动自检可用）*/

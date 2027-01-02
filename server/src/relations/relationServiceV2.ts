@@ -860,7 +860,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         const auditCompanyId = typeof rawAuditCompanyId === 'string' ? rawAuditCompanyId.trim() : rawAuditCompanyId;
         await dbClient.auditLog.create({
           data: {
-            id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+            id: `alog_${randomUUID()}`,
             actorId: auditActorId,
             action: 'relation_sensitivity_change',
             targetType: 'Relation',
@@ -911,24 +911,37 @@ export function createRelationServiceV2(prisma: PrismaClient) {
           return updRow;
         });
       } else {
-        if (typeof (prisma as any).relation?.updateMany === 'function') {
-          const cas = await (prisma as any).relation.updateMany({ where: { id, deletedAt: null }, data: payload });
-          if (cas.count !== 1) {
-            throw Object.assign(new Error(`关系实体 ${id} 不存在或已删除`), { code: 'NOT_FOUND', statusCode: 404 });
+        const runStandardUpdate = async (dbClient: any) => {
+          let updRow: any;
+          if (typeof dbClient?.relation?.updateMany === 'function') {
+            const cas = await dbClient.relation.updateMany({ where: { id, deletedAt: null }, data: payload });
+            if (cas.count !== 1) {
+              throw Object.assign(new Error(`关系实体 ${id} 不存在或已删除`), { code: 'NOT_FOUND', statusCode: 404 });
+            }
+            updRow = { ...existing, ...payload };
+          } else {
+            updRow = await dbClient.relation.update({ where: { id }, data: payload });
           }
-          updated = { ...existing, ...payload };
-        } else {
-          updated = await (prisma as any).relation.update({ where: { id }, data: payload });
-        }
-        // 主联系人独占（联系人统一）：更新联系人为 primary 时清除同组织其他 primary
-        if (!(updated as any).isOrganization && (updated as any).isPrimary && (updated as any).parentId) {
-          await enforcePrimaryExclusivity(prisma, (updated as any).parentId, id);
-        }
-        // 信用额度单一真源联动：档案 creditLimit 数值变化 → 同步 CRM CreditLimit 实体（严禁坏输入过期生效额度）
-        if (hasCreditLimitChange && parsedUpdateCreditLimit.provided) {
-          await syncCreditLimitEntity(id, parsedUpdateCreditLimit.value, { currency: effectiveCurrency }, actor.userId);
-        }
-        await writeSensitivityAudit(prisma).catch(() => undefined);
+          // 主联系人独占（联系人统一）：更新联系人为 primary 时清除同组织其他 primary
+          if (!(updRow as any).isOrganization && (updRow as any).isPrimary && (updRow as any).parentId) {
+            await enforcePrimaryExclusivity(dbClient, (updRow as any).parentId, id);
+          }
+          // 信用额度单一真源联动：档案 creditLimit 数值变化 → 同步 CRM CreditLimit 实体（严禁坏输入过期生效额度）
+          if (hasCreditLimitChange && parsedUpdateCreditLimit.provided) {
+            await syncCreditLimitEntity(
+              id,
+              parsedUpdateCreditLimit.value,
+              { currency: effectiveCurrency, tx: dbClient === prisma ? undefined : dbClient, onAfterCommit: fn => updateAfterCommit.push(fn) },
+              actor.userId,
+            );
+          }
+          // DR-042 敏感度变更审计与主更新同生共死（fail-closed：不吞错，失败整事务回滚）
+          await writeSensitivityAudit(dbClient);
+          return updRow;
+        };
+        updated = typeof (prisma as any).$transaction === 'function'
+          ? await (prisma as any).$transaction((tx: any) => runStandardUpdate(tx))
+          : await runStandardUpdate(prisma);
       }
       for (const fn of updateAfterCommit) await fn();
 

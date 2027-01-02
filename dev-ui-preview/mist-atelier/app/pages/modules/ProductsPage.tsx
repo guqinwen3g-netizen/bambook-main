@@ -30,7 +30,8 @@ import {
   useMarket,
 } from './marketShared';
 import { isRevisionConflictError, maxValidRevision } from './useRevisionLock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -137,7 +138,7 @@ export function ProductPage() {
   const canReadSuppliers = w.session.hasPermission('suppliers:read');
   const canReadRelations = w.session.hasPermission('relations:read');
   const hiddenCounterpartyNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers: canReadRelations, canReadSuppliers }),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers: canReadRelations, canReadSuppliers }, hiddenSideContactData(w.state, canReadRelations, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadRelations, canReadSuppliers],
   );
   const maskProductText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : '');
@@ -343,7 +344,7 @@ export function ProductPage() {
         const liveCanReadSup = liveSession.hasPermission('suppliers:read');
         const liveCanReadRel = liveSession.hasPermission('relations:read');
         if (row) {
-          const liveHidden = collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanReadRel, canReadSuppliers: liveCanReadSup });
+          const liveHidden = liveState ? collectHiddenTextTokens(liveState, { canReadCustomers: liveCanReadRel, canReadSuppliers: liveCanReadSup }, hiddenSideContactData(liveState, liveCanReadRel, liveCanReadSup).hiddenTerms) : [];
           const liveRow = liveState?.market.products.find(p => p.id === row.id) ?? row;
           if (productContainsHiddenText(liveRow, liveHidden)) {
             throw new Error('当前账号无权查看该档案包含的保密往来方信息，暂不可编辑');
@@ -401,7 +402,7 @@ export function ProductPage() {
   const buildVersionOptions = (liveW: typeof w) => {
     const liveCanReadSup = liveW.session.hasPermission('suppliers:read');
     const liveCanReadRel = liveW.session.hasPermission('relations:read');
-    const liveHidden = collectHiddenCounterpartyNames(liveW.state, { canReadCustomers: liveCanReadRel, canReadSuppliers: liveCanReadSup });
+    const liveHidden = liveW.state ? collectHiddenTextTokens(liveW.state, { canReadCustomers: liveCanReadRel, canReadSuppliers: liveCanReadSup }, hiddenSideContactData(liveW.state, liveCanReadRel, liveCanReadSup).hiddenTerms) : [];
     const maskLive = (raw?: string | null) => (raw ? replaceHiddenCounterpartyNames(raw, liveHidden) : '');
     return getLiveEligibleVersions(liveW).map(v => {
       const dev = liveW.state?.devs.find(d => d.id === v.devId);

@@ -1635,8 +1635,8 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           status: true,
           deletedAt: true,
           metadata: true,
-          companyMembers: { select: { id: true }, take: 1 },
-          roles: { select: { id: true }, take: 1 },
+          companyMembers: { select: { id: true }, orderBy: { id: 'asc' }, take: 1 },
+          roles: { select: { id: true }, orderBy: { id: 'asc' }, take: 1 },
         },
       });
       assertCurrentAccount(current, a);
@@ -2271,7 +2271,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const controller=new AbortController();
     res.once('close',()=>{if(!res.writableEnded)controller.abort();});
     res.setHeader('Cache-Control','private, no-store');
-    res.json(await runQuoteCostAdvisor({...context,body:withResponseLocale(req.body,req.get('X-Bambook-Locale')),signal:controller.signal}));
+    res.json(await runQuoteCostAdvisor({...context,body:withResponseLocale(req.body,req.get('X-Bambook-Locale')),signal:controller.signal},options.assistantDeps));
   }));
   router.get('/workspaces/:id/team-scopes', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json(await repository.teamScopes(actor(req), req.params.id)); }));
   router.get('/workspaces/:id/internal-receivers', run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); res.json(await repository.internalReceivers(actor(req), req.params.id)); }));

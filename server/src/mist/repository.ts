@@ -45,9 +45,9 @@ import { BOUNDED_USER_ROLES_INCLUDE } from '../auth/tokenHelpers';
 import { fabricStageLinks } from '../shared/mistFabricStage';
 import { deliveryContractId, materialDeliveryRows } from '../shared/mistInternalFabricRead';
 import { readFileTextWindow } from './agentFileWindow';
-import { isAgentPrincipalLike, isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, canReadFabricCost, maskCommandOutputResult, maskCommandOutputText, projectReviewTask, projectReviewEscalation, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, canReadQuotationCost, canReadProcurementPrice, canReadSupplierBank, collectCompanyBankMaskHints, collectSupplierBankMaskHints, collectHiddenPartyNamesForActor, filterSupplierBankHintsForHuman, maskExplicitSwiftLabels, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskSupplierBankTextWithHints, maskSharedMailProseForActor, replaceKnownPartyNames, type MistWorkspaceAccess, type MistMemberLog } from './access';
+import { isAgentPrincipalLike, isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, canReadFabricCost, maskCommandOutputResult, maskCommandOutputText, projectReviewTask, projectReviewEscalation, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, canReadQuotationCost, canReadProcurementPrice, canReadSupplierBank, collectCompanyBankMaskHints, collectSupplierBankMaskHints, collectHiddenPartyNamesForActor, filterSupplierBankHintsForHuman, maskExplicitSwiftLabels, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskSharedMailProseForActor, replaceKnownPartyNames, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, type FabricCostCalcInput } from '../shared/mistFabricCosting';
-import { maskFabricCostCalcResult, MAX_AGENT_QUERY_OFFSET, registerAgentReadCompanyBankHints, registerAgentReadHiddenPartyHints, registerAgentReadSupplierBankHints } from './agentRead';
+import { maskFabricCostCalcResult, MAX_AGENT_QUERY_OFFSET, redactFabricCostCalcOutput, redactFabricCostErrorMessage, registerAgentReadCompanyBankHints, registerAgentReadHiddenPartyHints, registerAgentReadSupplierBankHints } from './agentRead';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
 import { payablesCommandPermissions, financialDisposalViews, effectivePaymentRequestReviewers, type PaymentTierAuthority } from '../shared/mistPayables';
 import { MIST_FINANCE_SCOPES } from '../shared/mistFinancePermissions';
@@ -7121,22 +7121,58 @@ export class MistRepository {
     });
   }
   async dueAutomations(take:number,after?:string,now=Date.now()){return this.connectionTransaction(db=>dueAutomations(db,take,after,now));}
+  private buildAutomationFactRedactor(rawState: MistState, actor: TokenPayload): (text: string) => string {
+    const agentViewActor = { ...actor, actorKind: 'agent' } as TokenPayload;
+    const hidden = collectHiddenPartyNamesForActor(rawState, agentViewActor);
+    const hiddenNames = [...new Set([...hidden.customerNames, ...hidden.supplierNames])];
+    const supHints = collectSupplierBankMaskHints(rawState);
+    const compHints = collectCompanyBankMaskHints(rawState);
+    const allAccountNos = [...new Set([...supHints.accountNos, ...compHints.accountNos])];
+    const allSwifts = [...new Set([...supHints.swifts, ...compHints.swifts])];
+    return (raw: string): string => {
+      if (!raw) return raw;
+      let out = maskSharedMailProseForActor(raw, agentViewActor);
+      if (hiddenNames.length) out = replaceKnownPartyNames(out, hiddenNames);
+      if (allAccountNos.length || allSwifts.length) out = maskSupplierBankTextWithHints(out, allAccountNos, allSwifts);
+      out = maskSupplierBankSummary(maskExplicitSwiftLabels(out));
+      return out;
+    };
+  }
+  private buildAutomationCodeRedactor(rawState: MistState, actor: TokenPayload): (raw: string) => string {
+    const agentViewActor = { ...actor, actorKind: 'agent' } as TokenPayload;
+    const hidden = collectHiddenPartyNamesForActor(rawState, agentViewActor);
+    const hiddenNames = [...new Set([...hidden.customerNames, ...hidden.supplierNames])];
+    const supHints = collectSupplierBankMaskHints(rawState);
+    const compHints = collectCompanyBankMaskHints(rawState);
+    const allAccountNos = [...new Set([...supHints.accountNos, ...compHints.accountNos])];
+    const allSwifts = [...new Set([...supHints.swifts, ...compHints.swifts])];
+    return (raw: string): string => {
+      if (!raw) return raw;
+      let out = raw;
+      if (hiddenNames.length) out = replaceKnownPartyNames(out, hiddenNames);
+      if (allAccountNos.length || allSwifts.length) out = maskSupplierBankTextWithHints(out, allAccountNos, allSwifts);
+      out = maskExplicitSwiftLabels(out);
+      return out;
+    };
+  }
   /** 立即试跑单条自动规则：按当前授权评估一次但不推进任何水位，创建严格只读试跑任务（配额/并发与正式规则隔离）并唤醒执行器。 */
   async testRunAutomation(prior:TokenPayload,workspaceId:string,id:string,make:MakeServiceCredential,locale:'zh-CN'|'en-US'='zh-CN',now=Date.now()){
-    if(isAgentActor(prior))fail('FORBIDDEN','自动规则须由本人管理',403);
+    if(isAgentPrincipalLike(prior))fail('FORBIDDEN','自动规则须由本人管理',403);
     if(!this.platformRuntimeAvailable())fail('PRECONDITION','平台执行器或模型暂不可用',503);
     const task=await this.connectionTransaction(async db=>{
       const {row:workspace,actor}=await this.own(db,prior,workspaceId,'ai:chat');
       const {value:rule}=await ownAutomation(db,actor,workspaceId,id);
       assertAutomationTriggerPermission(actor,rule.trigger);
-      const evaluation=evaluateAutomationTestRun(rule,(await this.preparedView(db,workspace,actor)).state,now);
+      const redactFact=this.buildAutomationFactRedactor(workspace.state,actor);
+      const redactCode=this.buildAutomationCodeRedactor(workspace.state,actor);
+      const evaluation=evaluateAutomationTestRun(rule,(await this.preparedView(db,workspace,actor)).state,now,{redactFact,redactCode});
       const createdAt=Date.now();
       const identity=await ensurePersonalIdentity(db,actor,workspaceId,make,createdAt,workspace.companyId??undefined);
       return createTask(db,actor,workspaceId,{
         requestId:'auto-test-'+rule.id+'-'+randomUUID(),
         identityId:identity.id,
-        name:(rule.name+' · '+evaluation.detail).slice(0,60),
-        instructions:automationInstructions(rule,evaluation.facts,{dryRun:true}),
+        name:(redactFact(rule.name)+' · '+evaluation.detail).slice(0,60),
+        instructions:automationInstructions(rule,evaluation.facts,{dryRun:true,redactFact}),
         executor:'platform',
         locale,
       },createdAt,taskScopeHash(scopeOf(workspace),workspace.state),rule.id,[],undefined,evaluation.sources,undefined,{automationTestRun:true});
@@ -7172,7 +7208,10 @@ export class MistRepository {
             return;
           }
         }
-        const decision = evaluateAutomation(rule, (await this.preparedView(db, row, actor)).state, now);
+        const decision = evaluateAutomation(rule, (await this.preparedView(db, row, actor)).state, now, {
+          redactFact: this.buildAutomationFactRedactor(row.state, actor),
+          redactCode: this.buildAutomationCodeRedactor(row.state, actor),
+        });
         if (decision.fire && automationOverLimit(rule, now)) {
           recordAutomationSkip(workspaceId, id, { at: new Date(now).toISOString(), code: 'AUTOMATION_DAY_LIMIT', message: `今日已达上限（${AUTOMATION_DAY_LIMIT} 次），明日继续` });
           return;
@@ -7193,8 +7232,10 @@ export class MistRepository {
         }
         // The first read is only a probe. Persist facts and watermarks from the
         // same authorized workspace snapshot as the task creation transaction.
+        const redactFact = this.buildAutomationFactRedactor(workspace.state, actor);
+        const redactCode = this.buildAutomationCodeRedactor(workspace.state, actor);
         const decision = value.trigger === 'daily' ? read.decision
-          : evaluateAutomation(value, (await this.preparedView(db, workspace, actor)).state, now);
+          : evaluateAutomation(value, (await this.preparedView(db, workspace, actor)).state, now, { redactFact, redactCode });
         if ((!shouldCommitAutomation(value, decision, now) && value.scopeHash === currentScopeHash) || signal?.aborted) return {fired: false};
         let taskId: string | undefined;
         if (decision.fire) {
@@ -7204,8 +7245,8 @@ export class MistRepository {
           const task = await createTask(db, actor, workspaceId, {
             requestId: 'auto-' + value.id + '-' + value.version,
             identityId: identity.id,
-            name: (value.name + ' · ' + decision.fire.detail).slice(0,60),
-            instructions: automationInstructions(value, decision.fire.facts),
+            name: (redactFact(value.name) + ' · ' + decision.fire.detail).slice(0,60),
+            instructions: automationInstructions(value, decision.fire.facts, { redactFact }),
             executor: 'platform', locale: 'zh-CN',
           }, createdAt, currentScopeHash, value.id, [], undefined, decision.fire.sources);
           taskId = task.id;
@@ -7561,7 +7602,7 @@ export class MistRepository {
   async agentIdentityHistory(prior:TokenPayload,workspaceId:string,id:string,cursor?:unknown){return this.transact(async db=>{const{row,actor}=await this.own(db,prior,workspaceId);return identityHistory(db,this.identityManager(actor,row),workspaceId,id,cursor);});}
   /** 工作助手读取：与 get 相同的进入与权限/范围投影规则，跳过前端专属重型派生，同时返回重新加载后的执行者供逐类型复核。 */
   async getForAgent(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id);const workspace=this.aiReadView(row,actor,{includeAgentReadContext:true});const hints=collectHiddenPartyNamesForActor(row.state,actor);if(hints.customerNames.length||hints.supplierNames.length){registerAgentReadHiddenPartyHints(workspace.state,hints);}const agentLike=isAgentPrincipalLike(actor);if(agentLike||!canReadSupplierBank(actor)){const bankHints=collectSupplierBankMaskHints(row.state);if(bankHints.accountNos.length||bankHints.swifts.length){registerAgentReadSupplierBankHints(workspace.state,bankHints);}const companyBankHints=collectCompanyBankMaskHints(row.state);if(companyBankHints.accountNos.length||companyBankHints.swifts.length){registerAgentReadCompanyBankHints(workspace.state,companyBankHints);}}AGENT_READ_SNAPSHOT.set(workspace,{workspaceId:row.id,userId:actor.userId,revision:workspace.revision});return {workspace,actor};});}
-  async getForAssistant(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id,'ai:chat',false,false,false,false,true);const hiddenPartyHints=collectHiddenPartyNamesForActor(row.state,actor);const needBankHints=isAgentPrincipalLike(actor)||!canReadSupplierBank(actor);const supplierBankHints=!canReadSupplierBank(actor)?collectSupplierBankMaskHints(row.state):undefined;const companyBankHints=needBankHints?collectCompanyBankMaskHints(row.state):undefined;const restrictedSensitiveFileIds=restrictedSensitiveFiles(row.state,actor,fileOwner(row),this.filePrivacy(row),true);return {workspace:this.aiReadView(row,actor,{includeAgentReadContext:false}),actor,hiddenPartyHints,restrictedSensitiveFileIds,...(supplierBankHints?{supplierBankHints}:{}),...(companyBankHints?{companyBankHints}:{})};});}
+  async getForAssistant(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id,'ai:chat',false,false,false,false,true);const hiddenPartyHints=collectHiddenPartyNamesForActor(row.state,actor);const needBankHints=isAgentPrincipalLike(prior)||isAgentPrincipalLike(actor)||!canReadSupplierBank(actor);const supplierBankHints=needBankHints?collectSupplierBankMaskHints(row.state):undefined;const companyBankHints=needBankHints?collectCompanyBankMaskHints(row.state):undefined;const restrictedSensitiveFileIds=restrictedSensitiveFiles(row.state,actor,fileOwner(row),this.filePrivacy(row),true);return {workspace:this.aiReadView(row,actor,{includeAgentReadContext:false}),actor,hiddenPartyHints,restrictedSensitiveFileIds,...(supplierBankHints?{supplierBankHints}:{}),...(companyBankHints?{companyBankHints}:{})};});}
   async getDailyBrief(
     prior: TokenPayload,
     workspaceId: string,
@@ -7569,7 +7610,7 @@ export class MistRepository {
     assistantDeps: MistAssistantDependencies = {},
     options: { forceRefresh?: boolean } = {},
   ): Promise<DailyBriefResponse> {
-    if (isAgentActor(prior)) fail('FORBIDDEN', '今日简报只供本人查看', 403);
+    if (isAgentPrincipalLike(prior)) fail('FORBIDDEN', '今日简报只供本人查看', 403);
     const locale = normalizeDailyBriefLocale(rawLocale);
     const now = Date.now();
     const snapshot = await this.transact(async db => {
@@ -7584,16 +7625,17 @@ export class MistRepository {
       const hiddenPartiesBrief = collectHiddenPartyNamesForActor(row.state, actor);
       const extraHiddenNames = [...new Set([...hiddenPartiesBrief.customerNames, ...hiddenPartiesBrief.supplierNames])];
       const supplierBankHints = canReadSupplierBank(actor) ? undefined : collectSupplierBankMaskHints(row.state);
+      const companyBankHints = canReadSupplierBank(actor) ? undefined : collectCompanyBankMaskHints(row.state);
       const workspace = this.aiReadView(row, actor, {
         includeAgentReadContext: false,
         includePendingProposals: hasOwnPendingProposals,
       });
       const scope = scopeOf(row);
       const stored = await readStoredDailyBrief(db, row.id, actor.userId, today, locale);
-      return { workspace, actor, scope, today, stored: stored.record, extraHiddenNames, supplierBankHints };
+      return { workspace, actor, scope, today, stored: stored.record, extraHiddenNames, supplierBankHints, companyBankHints };
     });
 
-    const { workspace, actor, scope, today, stored, extraHiddenNames, supplierBankHints } = snapshot;
+    const { workspace, actor, scope, today, stored, extraHiddenNames, supplierBankHints, companyBankHints } = snapshot;
     const scopeHash = computeDailyBriefScopeHash(actor, locale, scope);
     const suggestionsEnabled = workspace.state.settings?.notifications?.suggestions !== false;
     const canAi = hasScope(actor, 'ai:chat');
@@ -7609,7 +7651,7 @@ export class MistRepository {
     );
     const onCooldown = cooldownEnd > now;
 
-    const facts = buildDailyBriefFacts(workspace, actor, today, locale, { extraHiddenNames, supplierBankHints });
+    const facts = buildDailyBriefFacts(workspace, actor, today, locale, { extraHiddenNames, supplierBankHints, companyBankHints });
     const factsHash = computeDailyBriefFactsHash(facts);
     const storedScopeMatch = Boolean(stored && stored.scopeHash === scopeHash && stored.brief.source === 'ai');
     const factsFresh = Boolean(storedScopeMatch && stored?.factsHash && stored.factsHash === factsHash);
@@ -9742,6 +9784,43 @@ export class MistRepository {
       if (!rawInput || typeof rawInput !== 'object' || Array.isArray(rawInput)) {
         fail('INVALID_INPUT', '核价计算输入格式无效', 400);
       }
+      const assertStrCap = (v: unknown, label: string, max = 200) => {
+        if (v !== undefined && (typeof v !== 'string' || v.length > max)) {
+          fail('INVALID_INPUT', `${label} 须为不超过 ${max} 字符的字符串`, 400);
+        }
+      };
+      assertStrCap(body?.standardId, 'standardId');
+      assertStrCap(body?.supplierId, 'supplierId');
+      assertStrCap(body?.supplierName, 'supplierName');
+      assertStrCap(rawInput.seriesAddonId, 'seriesAddonId');
+      if (Array.isArray(rawInput.compositions)) {
+        if (rawInput.compositions.length > 30) fail('INVALID_INPUT', '成分项数不能超过 30 项', 400);
+        for (const comp of rawInput.compositions as any[]) {
+          if (comp && typeof comp === 'object') {
+            assertStrCap(comp.fiberKey, 'compositions.fiberKey');
+            assertStrCap(comp.label, 'compositions.label');
+            assertStrCap(comp.materialId, 'compositions.materialId');
+          }
+        }
+      }
+      if (Array.isArray(rawInput.finishAddonIds)) {
+        if (rawInput.finishAddonIds.length > 50) fail('INVALID_INPUT', '后整理项数不能超过 50 项', 400);
+        for (const fid of rawInput.finishAddonIds as unknown[]) assertStrCap(fid, 'finishAddonIds');
+      }
+      if (Array.isArray(rawInput.customSpecialAddons)) {
+        if (rawInput.customSpecialAddons.length > 30) fail('INVALID_INPUT', '自定义特种加项不能超过 30 项', 400);
+        for (const ad of rawInput.customSpecialAddons as any[]) {
+          if (ad && typeof ad === 'object') assertStrCap(ad.name, 'customSpecialAddons.name');
+        }
+      }
+      if (rawInput.finishAddonBackingPrices !== undefined) {
+        if (!rawInput.finishAddonBackingPrices || typeof rawInput.finishAddonBackingPrices !== 'object' || Array.isArray(rawInput.finishAddonBackingPrices)) {
+          fail('INVALID_INPUT', 'finishAddonBackingPrices 格式无效', 400);
+        }
+        const entries = Object.keys(rawInput.finishAddonBackingPrices);
+        if (entries.length > 50) fail('INVALID_INPUT', '复合材料价配置不能超过 50 项', 400);
+        for (const k of entries) assertStrCap(k, 'finishAddonBackingPrices key');
+      }
       const selector = {
         ...(typeof body?.standardId === 'string' && body.standardId.trim() ? { standardId: body.standardId.trim() } : {}),
         ...(typeof body?.supplierId === 'string' && body.supplierId.trim() ? { supplierId: body.supplierId.trim() } : {}),
@@ -9764,23 +9843,27 @@ export class MistRepository {
         const standard = selectActiveFabricCostStandard(standards, selector, { redactSensitiveNames: !canViewCost });
         const result = calculateFabricCost(standard, materials, rawInput, { redactSensitiveNames: !canViewCost });
         const canSeeSupplierQuote = body?.preserveCallerQuoteComparison === true || canViewSuppliers;
+        const baseStandard = canViewCost
+          ? {
+              id: standard.id,
+              ...(canViewSuppliers && standard.supplierId ? { supplierId: standard.supplierId } : {}),
+              supplierName: standard.supplierName,
+              version: standard.version,
+              effectiveFrom: standard.effectiveFrom,
+            }
+          : { id: standard.id, version: standard.version, effectiveFrom: standard.effectiveFrom };
+        const baseResult = canViewCost ? result : maskFabricCostCalcResult(result, { includeQuoteComparison: canSeeSupplierQuote });
+        const redacted = redactFabricCostCalcOutput(baseStandard, baseResult, row.state, actor, { canViewCost, canViewSuppliers });
         return {
           revision: row.revision,
-          standard: canViewCost
-            ? {
-                id: standard.id,
-                ...(canViewSuppliers && standard.supplierId ? { supplierId: standard.supplierId } : {}),
-                supplierName: standard.supplierName,
-                version: standard.version,
-                effectiveFrom: standard.effectiveFrom,
-              }
-            : { id: standard.id, version: standard.version, effectiveFrom: standard.effectiveFrom },
-          result: canViewCost ? result : maskFabricCostCalcResult(result, { includeQuoteComparison: canSeeSupplierQuote }),
+          standard: redacted.standard,
+          result: redacted.result,
         };
       } catch (error) {
         if (error instanceof FabricCostError) {
           const code = error.code || 'VALIDATION';
-          fail(code, error.message, httpStatusOfCode(code));
+          const safeMsg = redactFabricCostErrorMessage(error.message, row.state, actor, { canViewCost, canViewSuppliers });
+          fail(code, safeMsg, httpStatusOfCode(code));
         }
         throw error;
       }
@@ -9804,15 +9887,32 @@ export class MistRepository {
       const isOwnerRead = !companyRow(row) && row.ownerId === actor.userId;
       const authorities = new Map<string, NonNullable<MistContext['authority']> | null>();
       const nowMs = Date.now();
+      const isReviewAgent = isAgentPrincipalLike(actor);
       const reviewHidden = collectHiddenPartyNamesForActor(row.state, actor);
       const reviewHiddenList = [...reviewHidden.customerNames, ...reviewHidden.supplierNames];
-      const reviewBankHints = !canReadSupplierBank(actor) ? collectSupplierBankMaskHints(row.state) : null;
-      const reviewCompanyBankHints = isAgentActor(actor) ? collectCompanyBankMaskHints(row.state) : null;
+      const reviewNeedBankMask = isReviewAgent || !canReadSupplierBank(actor);
+      const reviewSupBankHints = reviewNeedBankMask ? collectSupplierBankMaskHints(row.state) : null;
+      const reviewCompanyBankHints = reviewNeedBankMask ? collectCompanyBankMaskHints(row.state) : null;
+      const reviewHumanBankHints = !isReviewAgent && reviewSupBankHints
+        ? filterSupplierBankHintsForHuman(reviewSupBankHints, reviewCompanyBankHints)
+        : null;
       const projectReviewFileName = (rawName: string): string => {
-        let out = maskSharedMailProseForActor(rawName, actor);
+        let out = maskSharedMailProseForActor(rawName, actor, { skipGenericBankNumberMask: !isReviewAgent });
         if (reviewHiddenList.length) out = replaceKnownPartyNames(out, reviewHiddenList);
-        if (reviewBankHints) out = maskSupplierBankTextWithHints(out, reviewBankHints.accountNos, reviewBankHints.swifts);
-        if (reviewCompanyBankHints) out = maskSupplierBankTextWithHints(out, reviewCompanyBankHints.accountNos, reviewCompanyBankHints.swifts);
+        if (isReviewAgent) {
+          const allAcc = [...(reviewSupBankHints?.accountNos ?? []), ...(reviewCompanyBankHints?.accountNos ?? [])];
+          const allSw = [...(reviewSupBankHints?.swifts ?? []), ...(reviewCompanyBankHints?.swifts ?? [])];
+          if (allAcc.length || allSw.length) out = maskSupplierBankTextWithHints(out, allAcc, allSw);
+          out = maskSupplierBankSummary(maskExplicitSwiftLabels(out));
+        } else if (reviewNeedBankMask) {
+          if (reviewHumanBankHints && (reviewHumanBankHints.accountNos.length || reviewHumanBankHints.swifts.length)) {
+            out = maskKnownBankHintsOnly(out, reviewHumanBankHints.accountNos, reviewHumanBankHints.swifts);
+          }
+          out = maskLabeledBankAccounts(
+            maskExplicitSwiftLabels(out, reviewCompanyBankHints?.swifts ?? []),
+            reviewCompanyBankHints?.accountNos ?? [],
+          );
+        }
         return out;
       };
       for (const task of this.reviews(row.state)) {
@@ -10665,7 +10765,7 @@ export class MistRepository {
       if (!file || !projected) fail('FILE_NOT_FOUND', '附件不存在或不属于此公司', 404);
       const safeFile = projected.name !== file.name ? { ...file, name: projected.name } : file;
       await this.authorize(db, prior);
-      const isAgent = isAgentActor(prior);
+      const isAgent = isAgentPrincipalLike(prior) || isAgentPrincipalLike(actor);
       const actorForMask = isAgent ? ({ ...actor, actorKind: 'agent' } as TokenPayload) : actor;
       const hiddenPartyNames = collectHiddenPartyNamesForActor(row.state, actorForMask);
       const maskSupplier = isAgent || !canReadSupplierBank(actor);
@@ -10690,7 +10790,7 @@ export class MistRepository {
   private async taskFileBankMaskHints(prior: TokenPayload, workspaceId: string): Promise<{ actorForMask: TokenPayload; bankMaskHints: { accountNos: string[]; swifts: string[] }; companyBankHints: null; hiddenPartyNames: { customerNames: string[]; supplierNames: string[] } }> {
     return this.transact(async db => {
       const { row, actor } = await this.own(db, prior, workspaceId);
-      const isAgent = isAgentActor(prior);
+      const isAgent = isAgentPrincipalLike(prior) || isAgentPrincipalLike(actor);
       const actorForMask = isAgent ? ({ ...actor, actorKind: 'agent' } as TokenPayload) : actor;
       const hiddenPartyNames = collectHiddenPartyNamesForActor(row.state, actorForMask);
       const supHints = collectSupplierBankMaskHints(row.state);
@@ -10715,7 +10815,7 @@ export class MistRepository {
     const companySwifts = companyBankHints ? [...new Set(companyBankHints.swifts)].sort() : [];
     const hiddenCustomerNames = hiddenPartyNames ? [...new Set(hiddenPartyNames.customerNames)].sort() : [];
     const hiddenSupplierNames = hiddenPartyNames ? [...new Set(hiddenPartyNames.supplierNames)].sort() : [];
-    const actorIsAgent = Boolean(actorForMask && (isAgentActor(actorForMask) || (actorForMask as { actorKind?: unknown }).actorKind === 'agent'));
+    const actorIsAgent = Boolean(actorForMask && isAgentPrincipalLike(actorForMask));
     const actorKind = actorForMask ? (actorIsAgent ? 'agent' : 'user') : null;
     const perms = actorForMask ? [...new Set(actorForMask.permissions || [])].sort() : null;
     const ceiling = Array.isArray(actorForMask?.permissionCeiling) ? [...new Set(actorForMask!.permissionCeiling)].sort() : null;

@@ -34,7 +34,7 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
     if ((user as any).companyMembers === undefined) {
       const membershipCheck = await db.userAccount.findFirst({
         where: { id: user.id, deletedAt: null },
-        select: { companyMembers: { select: { id: true }, take: 1 } },
+        select: { companyMembers: { select: { id: true }, orderBy: { id: 'asc' }, take: 1 } },
       });
       if (membershipCheck?.companyMembers?.length) fail('PLATFORM_IDENTITY_ONLY', '客户公司账号不能作为平台人员账号使用。', 403);
     }

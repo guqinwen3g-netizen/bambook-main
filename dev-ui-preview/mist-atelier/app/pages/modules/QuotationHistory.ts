@@ -7,7 +7,8 @@ import type {
 import { activeQuoteCostSnapshots } from "../../../../../server/src/shared/mistQuotationCosting";
 import { developmentDomain } from "../../../../../server/src/shared/mistDevelopmentDomain";
 import { uiText } from "../../../../../services/interfaceLanguage";
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from "../../runtime/riskPrivacy";
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from "../../runtime/riskPrivacy";
+import { hiddenSideContactData } from "../ConfirmationEmailPicker";
 export type HistoryRow = {
   key: string;
   quote: MarketQuotation;
@@ -69,8 +70,8 @@ export function quotationHistoryRows(
   canReadSuppliers = true,
 ): HistoryRow[] {
   const needle = filter.query.trim().toLowerCase();
-  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
-  const mask = (v?: string) => (v && hiddenNames.length ? replaceHiddenCounterpartyNames(v, hiddenNames) : (v || ""));
+  const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms);
+  const stripSearch = (v?: string) => stripHiddenCounterpartyNames(v, hiddenNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers });
   return state.market.quotations
     .filter(
       (x) =>
@@ -93,13 +94,13 @@ export function quotationHistoryRows(
           [
             r.quote.code,
             canReadCustomers
-              ? (state.customers.find((x) => x.id === r.quote.customerId)?.name || "")
+              ? stripSearch(state.customers.find((x) => x.id === r.quote.customerId)?.name || "")
               : "",
-            mask(r.line.name),
-            r.line.style,
-            mask(r.line.specification),
-            mask(r.quote.deliveryTerms),
-            mask(r.quote.paymentTerms),
+            stripSearch(r.line.name),
+            stripSearch(r.line.style),
+            stripSearch(r.line.specification),
+            stripSearch(r.quote.deliveryTerms),
+            stripSearch(r.quote.paymentTerms),
           ]
             .join(" ")
             .toLowerCase()
@@ -178,14 +179,14 @@ export function quotationHistoryFacts(
     ),
     fact("业务类别", historyDomain(state, line), historyDomain(state, l)),
     fact("准确开发版本", line.sourceVersionId, l.sourceVersionId),
-    fact("款号 / 编码", line.style, l.style),
+    maskedTextFact("款号 / 编码", line.style, l.style),
     maskedTextFact("规格原文", line.specification, l.specification),
     fact("币种", q.currency, other.currency),
     fact("计价单位", line.unit, l.unit),
     numeric("数量", line.qty, l.qty, 4),
     maskedTextFact("贸易条件原文", q.deliveryTerms, other.deliveryTerms),
     maskedTextFact("付款条件原文", q.paymentTerms, other.paymentTerms),
-    fact("季节", q.season, other.season),
+    maskedTextFact("季节", q.season, other.season),
     fact("有效期", q.validUntil, other.validUntil),
   ];
 }
@@ -215,7 +216,7 @@ export function historyExport(
 ) {
   const canReadCustomers = options?.canReadCustomers !== false;
   const canReadSuppliers = options?.canReadSuppliers !== false;
-  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms);
   const mask = (v: string) => (hiddenNames.length ? replaceHiddenCounterpartyNames(v, hiddenNames) : v);
   const rows: unknown[][] = [
     ["准确报价 ID", q.id, r.quote.id, "不同对象"],

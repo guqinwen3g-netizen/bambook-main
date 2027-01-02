@@ -6,7 +6,8 @@ import { Banner, Button, Card, CardHeader, Mono, TextLink } from '../../../../co
 import type { MistDev, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { COMPARISON_MISSING, developmentVersionComparison, versionSource } from '../../../../server/src/shared/mistDevelopmentCompare';
 import { useOptionalMistSession } from '../runtime/auth';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 import { developmentInitiator } from '../../../../server/src/shared/mistDevelopmentDomain';
 
 function formatRoundLabel(label: string): string {
@@ -46,7 +47,7 @@ export function DevCompareCard({ state, dev, versionIds, currentId, canReadSuppl
   const session = useOptionalMistSession();
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const hiddenCompareNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskCompareText = (raw: string) => (hiddenCompareNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCompareNames) : raw);

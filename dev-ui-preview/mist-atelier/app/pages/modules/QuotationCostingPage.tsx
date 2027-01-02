@@ -33,6 +33,7 @@ import { FormFooter,
 import type { PlatformBom } from "../../../../../server/src/shared/mistPlatform";
 import type { MistState } from "../../../../../server/src/shared/mistWorkspace";
 import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from "../../runtime/riskPrivacy";
+import { hiddenSideContactData } from "../ConfirmationEmailPicker";
 import {
   calculateQuoteCosting,
   quoteCostTarget,
@@ -173,7 +174,7 @@ function Snapshot({
   const profitHidden = profitHiddenProp || !session.hasPermission("sensitive:profit");
   const supplierHidden = supplierHiddenProp || !session.hasPermission("suppliers:read");
   const canOpenSuppliers = !supplierHidden && (session.canAccessView ? session.canAccessView(View.Suppliers) : true);
-  const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers: !supplierHidden });
+  const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers: !supplierHidden }, hiddenSideContactData(state, canReadCustomers, !supplierHidden).hiddenTerms);
   const maskText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || ""));
   return (
     <Card data-cost-snapshot={r.id}>
@@ -358,7 +359,7 @@ export function QuotationCostingPage() {
   const supplierHidden = !session.hasPermission("suppliers:read");
   const canReadCustomers = session.hasPermission("relations:read");
   const hiddenCounterparties = React.useMemo(
-    () => collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers: !supplierHidden }),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers: !supplierHidden }, hiddenSideContactData(w.state, canReadCustomers, !supplierHidden).hiddenTerms) : []),
     [w.state, canReadCustomers, supplierHidden],
   );
   const maskCostText = React.useCallback(
@@ -925,9 +926,9 @@ export function QuotationCostingPage() {
   return (
     <MistPage>
       <Button icon={ArrowLeft} onClick={back}>{uiText("返回报价")}</Button>
-      <PageHeader description={ui`${line.name} · ${line.qty} ${uiUnit(line.unit)} · ${q.currency}`}
+      <PageHeader description={ui`${maskCostText(line.name)} · ${line.qty} ${uiUnit(line.unit)} · ${q.currency}`}
         title={uiText("报价条目核算")}
-        eyebrow={<Mono>{q.code + " · " + line.style}</Mono>}
+        eyebrow={<Mono>{q.code + " · " + maskCostText(line.style)}</Mono>}
         actions={
           !editing && can && !frozen ? (
             <Button disabled={disabled} onClick={begin}>{uiText("新建核算")}</Button>

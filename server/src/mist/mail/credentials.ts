@@ -194,16 +194,72 @@ export class MistMailCredentials {
     if (!path.isAbsolute(dir)) return '邮箱凭据持久目录必须为绝对路径（MIST_MAIL_CREDENTIAL_DIR）';
     return null;
   }
+  private async assertSafeDir(dir: string, create: boolean): Promise<string> {
+    if (create) {
+      await fs.mkdir(this.root, { recursive: true, mode: 0o700 });
+    }
+    const rootLstat = await fs.lstat(this.root);
+    if (rootLstat.isSymbolicLink() || !rootLstat.isDirectory()) {
+      throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据根目录非法');
+    }
+    const rootReal = await fs.realpath(this.root);
+    if (dir !== this.root) {
+      let dirExists = false;
+      try {
+        const dirLstat = await fs.lstat(dir);
+        dirExists = true;
+        if (dirLstat.isSymbolicLink() || !dirLstat.isDirectory()) {
+          throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据工作区目录非法');
+        }
+      } catch (error: any) {
+        if (error?.code !== 'ENOENT') throw error;
+        if (!create) throw error;
+      }
+      if (!dirExists && create) {
+        await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+        const afterCreate = await fs.lstat(dir);
+        if (afterCreate.isSymbolicLink() || !afterCreate.isDirectory()) {
+          throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据工作区目录非法');
+        }
+      }
+    }
+    const dirReal = await fs.realpath(dir);
+    if (dirReal !== rootReal && !dirReal.startsWith(rootReal + path.sep)) {
+      throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据目录越出安全根目录');
+    }
+    if (create) {
+      try { await fs.chmod(dirReal, 0o700); } catch { /* best-effort tighten */ }
+    }
+    return dirReal;
+  }
+  private async assertTargetRegularOrMissing(file: string): Promise<void> {
+    try {
+      const st = await fs.lstat(file);
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据文件类型非法');
+      }
+    } catch (error: any) {
+      if (error?.code !== 'ENOENT') throw error;
+    }
+  }
   private async writeAtomic(workspaceId: string, accountId: string, secret: MistMailSecret) {
     const { dir, file } = this.file(workspaceId, accountId);
     const encoded = this.seal(secret, workspaceId, accountId);
     let createdTemp: string | undefined;
     try {
-      await fs.mkdir(dir, { recursive: true, mode: 0o700 });
+      await this.assertSafeDir(dir, true);
+      await this.assertTargetRegularOrMissing(file);
       const temporary = path.join(dir, `.${randomUUID()}.tmp`);
       const handle = await fs.open(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
       createdTemp = temporary;
-      try { await handle.writeFile(encoded); await handle.sync(); } finally { await handle.close(); }
+      try {
+        await handle.chmod(0o600);
+        await handle.writeFile(encoded);
+        await handle.sync();
+      } finally {
+        await handle.close();
+      }
+      await this.assertTargetRegularOrMissing(file);
       await fs.rename(temporary, file);
     } catch (error) {
       if (createdTemp) {
@@ -228,13 +284,30 @@ export class MistMailCredentials {
     }
   }
   async load(workspaceId: string, accountId: string): Promise<MistMailSecret | null> {
-    const { file } = this.file(workspaceId, accountId);
+    const { dir, file } = this.file(workspaceId, accountId);
+    try {
+      await this.assertSafeDir(dir, false);
+    } catch (error: any) {
+      if (error?.code === 'ENOENT') return null;
+      throw error;
+    }
+    const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | (constants.O_NONBLOCK ?? 0);
     let handle;
-    try { handle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW); } catch (error: any) { if (error?.code === 'ENOENT') return null; throw error; }
+    try { handle = await fs.open(file, readFlags); } catch (error: any) { if (error?.code === 'ENOENT') return null; throw error; }
     let raw: string;
     let opened: { secret: MistMailSecret; legacyV1: boolean };
     try {
       try {
+        const st = await handle.stat();
+        if (st.isDirectory()) {
+          throw Object.assign(new Error('EISDIR: illegal operation on a directory'), { code: 'EISDIR' });
+        }
+        if (!st.isFile()) {
+          throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据文件类型非法');
+        }
+        if (st.size > 64 * 1024) {
+          throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据文件大小超出安全上限');
+        }
         raw = await handle.readFile('utf8');
         opened = this.open(raw, workspaceId, accountId);
       } finally {
@@ -259,15 +332,26 @@ export class MistMailCredentials {
       } else {
         try {
           await withAccountLock(this.lockKey(workspaceId, accountId), async () => {
+            await this.assertSafeDir(dir, false);
             let currentHandle;
             try {
-              currentHandle = await fs.open(file, constants.O_RDONLY | constants.O_NOFOLLOW);
+              currentHandle = await fs.open(file, readFlags);
             } catch (error: any) {
               if (error?.code === 'ENOENT') return;
               throw error;
             }
             let currentRaw: string;
             try {
+              const curStat = await currentHandle.stat();
+              if (curStat.isDirectory()) {
+                throw Object.assign(new Error('EISDIR: illegal operation on a directory'), { code: 'EISDIR' });
+              }
+              if (!curStat.isFile()) {
+                throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据文件类型非法');
+              }
+              if (curStat.size > 64 * 1024) {
+                throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据文件大小超出安全上限');
+              }
               currentRaw = await currentHandle.readFile('utf8');
             } finally {
               await currentHandle.close();
@@ -288,7 +372,29 @@ export class MistMailCredentials {
     return opened.secret;
   }
   async remove(workspaceId: string, accountId: string) {
-    const { file } = this.file(workspaceId, accountId);
-    await withAccountLock(this.lockKey(workspaceId, accountId), () => fs.rm(file, { force: true }));
+    const { dir, file } = this.file(workspaceId, accountId);
+    await withAccountLock(this.lockKey(workspaceId, accountId), async () => {
+      try {
+        await this.assertSafeDir(dir, false);
+      } catch (error: any) {
+        if (error?.code === 'ENOENT') return;
+        throw error;
+      }
+      let st;
+      try {
+        st = await fs.lstat(file);
+      } catch (error: any) {
+        if (error?.code === 'ENOENT') return;
+        throw error;
+      }
+      if (st.isSymbolicLink() || !st.isFile()) {
+        throw new MailCredentialError('MAIL_CREDENTIAL_STORE_UNAVAILABLE', '邮箱凭据文件类型非法');
+      }
+      try {
+        await fs.unlink(file);
+      } catch (error: any) {
+        if (error?.code !== 'ENOENT') throw error;
+      }
+    });
   }
 }

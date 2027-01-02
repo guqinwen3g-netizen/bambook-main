@@ -18,7 +18,7 @@ import {
   type QuoteCostAdvisorResponse,
 } from "../shared/mistQuoteCostAdvisor";
 import { platformBusinessDate } from "../shared/mistPlatform";
-import { canReadFabricCost, canReadProcurementPrice, canReadQuotationCost, canReadSupplierBank, collectCompanyBankMaskHints, filterSupplierBankHintsForHuman, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSupplierBankSummary } from "./access";
+import { canReadFabricCost, canReadProcurementPrice, canReadQuotationCost, canReadSupplierBank, collectCompanyBankMaskHints, filterSupplierBankHintsForHuman, isAgentPrincipalLike, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSupplierBankSummary } from "./access";
 import { isAgentActor } from "./agentDelegation";
 import { runMistScopedCompletion, type MistAssistantDependencies } from "./assistant";
 import { MistApiError } from "./errors";
@@ -42,6 +42,7 @@ export async function runQuoteCostAdvisor(
     body: unknown;
     hiddenPartyHints?: { customerNames?: readonly string[]; supplierNames?: readonly string[] };
     supplierBankHints?: { accountNos?: readonly string[]; swifts?: readonly string[] };
+    companyBankHints?: { accountNos?: readonly string[]; swifts?: readonly string[] };
     signal?: AbortSignal;
   },
   deps: MistAssistantDependencies = {},
@@ -49,7 +50,7 @@ export async function runQuoteCostAdvisor(
   const { workspace, actor } = args;
   if (
     !actor?.userId ||
-    isAgentActor(actor) ||
+    isAgentPrincipalLike(actor) ||
     (workspace.ownerId !== actor.userId && workspace.access?.role !== "member") ||
     !hasScope(actor, "ai:chat") ||
     !hasScope(actor, "quotations:read") ||
@@ -139,7 +140,7 @@ export async function runQuoteCostAdvisor(
   const canReadSuppliers = hasScope(actor, "suppliers:read");
   const canReadRelations = hasScope(actor, "relations:read");
   const canReadProfit = hasScope(actor, "sensitive:profit" as any);
-  const isAgentForBankMask = isAgentActor(actor);
+  const isAgentForBankMask = isAgentPrincipalLike(actor);
   const canReadBank = canReadSupplierBank(actor) && !isAgentForBankMask;
   // 真实请求由 repository.getForAssistant 在原始未投影态下经 collectHiddenPartyNamesForActor + collectSupplierBankMaskHints 注入全实体 hints；
   // 本地兜底只读市场/客户/仓库等轻量集合，绝不回扫 orders/invoices/devs/productions/payables/receipts 保持单行核价快路径性能红线。
@@ -291,7 +292,9 @@ export async function runQuoteCostAdvisor(
   const canReadFabCost = canReadFabricCost(actor);
   const canReadProcPrice = canReadProcurementPrice(actor);
   const canReadTaxBase = hasScope(actor, "sensitive:tax_base");
-  const companyBankHints = (!canReadBank || isAgentForBankMask) ? collectCompanyBankMaskHints(workspace.state) : null;
+  const companyBankHints = (!canReadBank || isAgentForBankMask)
+    ? (args.companyBankHints ?? collectCompanyBankMaskHints(workspace.state))
+    : null;
   const effectiveAdvisorBankHints = (!canReadBank || isAgentForBankMask)
     ? (isAgentForBankMask
       ? {

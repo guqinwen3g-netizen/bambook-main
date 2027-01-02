@@ -13,7 +13,8 @@ import { useOptionalMistSession } from '../runtime/auth';
 import { useOptionalMistWorkspace } from '../runtime/workspace';
 import { isRevisionConflictError } from './modules/useRevisionLock';
 import { isOrderWritableInScope } from './modules/PricingPage';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 
 type Governed = MistOrder & { governance?: OrderGovernanceFields };
 type SplitMergeRun = (command: MistCommand, options?: { expectedRevision?: number }) => Promise<{ result: { id?: unknown }; revision?: number }>;
@@ -139,7 +140,7 @@ export function OrderSplitMerge({ state, order, busy, run, go, workspaceRevision
   const canReadCustomers = !optionalSession || typeof optionalSession.hasPermission !== 'function' || optionalSession.hasPermission('relations:read');
   const canReadSuppliers = !optionalSession || typeof optionalSession.hasPermission !== 'function' || optionalSession.hasPermission('suppliers:read');
   const hiddenSplitNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskSplitText = React.useCallback(

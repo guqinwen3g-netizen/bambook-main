@@ -2,7 +2,8 @@
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { isRecognizedMistInvoice, purchaseLineAmount } from '../../../../../server/src/shared/mistWorkspacePure';
 import { safeBusinessDate } from '../../runtime/businessClock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { uiText } from '../../../../../services/interfaceLanguage';
 import {financeCurrencyTotals} from '../FinanceWorkspace';
 export type CostEvidenceKind='reference'|'commitment'|'receivable'|'pricing'|'unassigned';
@@ -38,7 +39,7 @@ export function costEvidenceRows(state:MistState|null,visibility:CostEvidenceVis
  const paymentsHidden=typeof visibility==='boolean'?false:(visibility?.paymentsHidden??false);
  const invoicesHidden=typeof visibility==='boolean'?false:(visibility?.invoicesHidden??false);
  const canShowUnassignedPayee=canReadSuppliers&&canReadCustomers&&!claimsHidden&&!payablesHidden;
- const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+ const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms);
  const maskFreeText = (raw: string | undefined, extra?: string[]) => {
    const s = raw || '';
    if (!s) return '';

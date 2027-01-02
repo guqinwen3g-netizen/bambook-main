@@ -8476,11 +8476,25 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                 },
               }
             : {}),
-          ...(snap.result && Array.isArray(snap.result.reviewReasons)
+          ...(snap.result && typeof snap.result === 'object'
             ? {
                 result: {
                   ...snap.result,
-                  reviewReasons: snap.result.reviewReasons.map(r => (typeof r === 'string' && r ? cq2RedactText(r, true) : r)),
+                  ...(typeof (snap.result as any).seriesAddonName === 'string' && (snap.result as any).seriesAddonName ? { seriesAddonName: cq2RedactText((snap.result as any).seriesAddonName, true) } : {}),
+                  ...(Array.isArray(snap.result.rawMaterialLines) ? { rawMaterialLines: snap.result.rawMaterialLines.map((l: any) => l && typeof l.label === 'string' && l.label ? { ...l, label: cq2RedactText(l.label, true) } : l) } : {}),
+                  ...(Array.isArray((snap.result as any).specialBlendDetails) ? { specialBlendDetails: (snap.result as any).specialBlendDetails.map((f: any) => f && typeof f.name === 'string' && f.name ? { ...f, name: cq2RedactText(f.name, true) } : f) } : {}),
+                  ...(Array.isArray((snap.result as any).finishDetails) ? { finishDetails: (snap.result as any).finishDetails.map((f: any) => f && typeof f.name === 'string' && f.name ? { ...f, name: cq2RedactText(f.name, true) } : f) } : {}),
+                  ...(Array.isArray((snap.result as any).fixedFinishFees) ? { fixedFinishFees: (snap.result as any).fixedFinishFees.map((f: any) => f && typeof f.name === 'string' && f.name ? { ...f, name: cq2RedactText(f.name, true) } : f) } : {}),
+                  ...(Array.isArray((snap.result as any).percentFinishFees) ? { percentFinishFees: (snap.result as any).percentFinishFees.map((f: any) => f && typeof f.name === 'string' && f.name ? { ...f, name: cq2RedactText(f.name, true) } : f) } : {}),
+                  ...(Array.isArray((snap.result as any).customSpecialFees) ? { customSpecialFees: (snap.result as any).customSpecialFees.map((f: any) => f && typeof f.name === 'string' && f.name ? { ...f, name: cq2RedactText(f.name, true) } : f) } : {}),
+                  ...((snap.result as any).matchedOrderTier && typeof (snap.result as any).matchedOrderTier.label === 'string' && (snap.result as any).matchedOrderTier.label
+                    ? { matchedOrderTier: { ...(snap.result as any).matchedOrderTier, label: cq2RedactText((snap.result as any).matchedOrderTier.label, true) } }
+                    : {}),
+                  ...(Array.isArray((snap.result as any).notices) ? { notices: (snap.result as any).notices.map((n: any) => (typeof n === 'string' && n ? cq2RedactText(n, true) : n)) } : {}),
+                  ...(Array.isArray(snap.result.reviewReasons) ? { reviewReasons: snap.result.reviewReasons.map(r => (typeof r === 'string' && r ? cq2RedactText(r, true) : r)) } : {}),
+                  ...((snap.result as any).quoteComparison && typeof (snap.result as any).quoteComparison.message === 'string' && (snap.result as any).quoteComparison.message
+                    ? { quoteComparison: { ...(snap.result as any).quoteComparison, message: cq2RedactText((snap.result as any).quoteComparison.message, true) } }
+                    : {}),
                 },
               }
             : {}),
@@ -8511,11 +8525,28 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     }));
   }
   if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.sealUses?.length) {
-    next.sealUses = next.sealUses.map(use => (
-      typeof use.reason === 'string' && use.reason
-        ? { ...use, reason: cq2RedactText(use.reason, true) }
-        : use
-    ));
+    next.sealUses = next.sealUses.map(use => {
+      const rec = use as Record<string, any>;
+      return {
+        ...use,
+        ...(typeof rec.reason === 'string' && rec.reason ? { reason: cq2RedactText(rec.reason, true) } : {}),
+        ...(typeof rec.sealName === 'string' && rec.sealName ? { sealName: cq2RedactText(rec.sealName, true) } : {}),
+        ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+      };
+    });
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.seals?.length) {
+    next.seals = next.seals.map(seal => {
+      const rec = seal as Record<string, any>;
+      return {
+        ...seal,
+        ...(typeof rec.name === 'string' && rec.name ? { name: cq2RedactText(rec.name, true) } : {}),
+        ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+        ...(typeof rec.description === 'string' && rec.description ? { description: cq2RedactText(rec.description, true) } : {}),
+        ...(typeof rec.custodian === 'string' && rec.custodian ? { custodian: cq2RedactText(rec.custodian, true) } : {}),
+        ...(typeof rec.remark === 'string' && rec.remark ? { remark: cq2RedactText(rec.remark, true) } : {}),
+      };
+    });
   }
   if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.crm) {
     const nextFollowUps = Array.isArray(next.crm.followUps) && next.crm.followUps.length
@@ -9927,6 +9958,180 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                 ...(typeof entry.reason === 'string' && entry.reason ? { reason: cq2RedactText(entry.reason, true) } : {}),
               }),
             } : {}),
+          };
+        }),
+      };
+    }
+    const redactPayableItem = <T extends Record<string, any>>(item: T): T => {
+      if (!item || typeof item !== 'object') return item;
+      const out: Record<string, any> = { ...item };
+      for (const field of ['note', 'reason', 'ref', 'memo', 'description', 'bankRef', 'rejectionReason', 'payee'] as const) {
+        if (typeof out[field] === 'string' && out[field] && out[field] !== PROCUREMENT_PRICE_MASKED_TEXT) {
+          out[field] = cq2RedactText(out[field], true);
+        }
+      }
+      if (out.payee && typeof out.payee === 'object') {
+        const pObj: Record<string, any> = { ...out.payee };
+        for (const pf of ['accountName', 'bankName', 'branch', 'note', 'remark'] as const) {
+          if (typeof pObj[pf] === 'string' && pObj[pf] && pObj[pf] !== PROCUREMENT_PRICE_MASKED_TEXT) {
+            pObj[pf] = cq2RedactText(pObj[pf], true);
+          }
+        }
+        out.payee = pObj;
+      }
+      if (out.voided && typeof out.voided === 'object' && typeof out.voided.reason === 'string' && out.voided.reason) {
+        out.voided = { ...out.voided, reason: cq2RedactText(out.voided.reason, true) };
+      }
+      if (out.reversed && typeof out.reversed === 'object' && typeof out.reversed.reason === 'string' && out.reversed.reason) {
+        out.reversed = { ...out.reversed, reason: cq2RedactText(out.reversed.reason, true) };
+      }
+      if (out.approval && typeof out.approval === 'object' && typeof out.approval.note === 'string' && out.approval.note) {
+        out.approval = { ...out.approval, note: cq2RedactText(out.approval.note, true) };
+      }
+      return out as T;
+    };
+    if (next.payables) {
+      let payablesPatch: Partial<typeof next.payables> | null = null;
+      for (const slice of ['allocations', 'requests', 'payments', 'settlements', 'plans', 'deductions', 'prepaymentMoves', 'reversals'] as const) {
+        const list = (next.payables as any)[slice];
+        if (Array.isArray(list) && list.length) {
+          payablesPatch = { ...(payablesPatch ?? {}), [slice]: list.map(redactPayableItem) };
+        }
+      }
+      if (payablesPatch) next.payables = { ...next.payables, ...payablesPatch };
+    }
+    if (next.customers?.length) {
+      next.customers = next.customers.map(c => {
+        const rec = c as Record<string, any>;
+        return {
+          ...c,
+          ...(typeof rec.name === 'string' && rec.name && rec.name !== PROCUREMENT_PRICE_MASKED_TEXT ? { name: cq2RedactText(rec.name, true) } : {}),
+          ...(typeof rec.address === 'string' && rec.address ? { address: cq2RedactText(rec.address, true) } : {}),
+          ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+          ...(typeof rec.terms === 'string' && rec.terms ? { terms: cq2RedactText(rec.terms, true) } : {}),
+          ...(typeof rec.incoterm === 'string' && rec.incoterm ? { incoterm: cq2RedactText(rec.incoterm, true) } : {}),
+          ...(typeof rec.remark === 'string' && rec.remark ? { remark: cq2RedactText(rec.remark, true) } : {}),
+          ...(typeof rec.billingAddress === 'string' && rec.billingAddress ? { billingAddress: cq2RedactText(rec.billingAddress, true) } : {}),
+          ...(typeof rec.shippingAddress === 'string' && rec.shippingAddress ? { shippingAddress: cq2RedactText(rec.shippingAddress, true) } : {}),
+          ...(typeof rec.bankInfo === 'string' && rec.bankInfo ? { bankInfo: cq2RedactText(rec.bankInfo, true) } : {}),
+        };
+      });
+    }
+    if (next.contacts?.length) {
+      next.contacts = next.contacts.map(ct => {
+        const rec = ct as Record<string, any>;
+        return {
+          ...ct,
+          ...(typeof rec.name === 'string' && rec.name && rec.name !== PROCUREMENT_PRICE_MASKED_TEXT ? { name: cq2RedactText(rec.name, true) } : {}),
+          ...(typeof rec.role === 'string' && rec.role ? { role: cq2RedactText(rec.role, true) } : {}),
+          ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+          ...(typeof rec.remark === 'string' && rec.remark ? { remark: cq2RedactText(rec.remark, true) } : {}),
+          ...(typeof rec.department === 'string' && rec.department ? { department: cq2RedactText(rec.department, true) } : {}),
+          ...(typeof rec.address === 'string' && rec.address ? { address: cq2RedactText(rec.address, true) } : {}),
+        };
+      });
+    }
+    if (next.market?.relations?.length) {
+      next.market = {
+        ...next.market,
+        relations: next.market.relations.map(rel => {
+          const rec = rel as Record<string, any>;
+          return {
+            ...rel,
+            ...(typeof rec.name === 'string' && rec.name && rec.name !== PROCUREMENT_PRICE_MASKED_TEXT ? { name: cq2RedactText(rec.name, true) } : {}),
+            ...(typeof rec.englishName === 'string' && rec.englishName && rec.englishName !== PROCUREMENT_PRICE_MASKED_TEXT ? { englishName: cq2RedactText(rec.englishName, true) } : {}),
+            ...(typeof rec.address === 'string' && rec.address && rec.address !== PROCUREMENT_PRICE_MASKED_TEXT ? { address: cq2RedactText(rec.address, true) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(typeof rec.remark === 'string' && rec.remark ? { remark: cq2RedactText(rec.remark, true) } : {}),
+            ...(Array.isArray(rec.aliases) ? { aliases: rec.aliases.map((a: any) => (typeof a === 'string' && a && a !== PROCUREMENT_PRICE_MASKED_TEXT ? cq2RedactText(a, true) : a)) } : {}),
+            ...(Array.isArray(rec.contacts) ? {
+              contacts: rec.contacts.map((ct: any) => (!ct || typeof ct !== 'object' ? ct : {
+                ...ct,
+                ...(typeof ct.name === 'string' && ct.name && ct.name !== PROCUREMENT_PRICE_MASKED_TEXT ? { name: cq2RedactText(ct.name, true) } : {}),
+                ...(typeof ct.role === 'string' && ct.role ? { role: cq2RedactText(ct.role, true) } : {}),
+                ...(typeof ct.note === 'string' && ct.note ? { note: cq2RedactText(ct.note, true) } : {}),
+              })),
+            } : {}),
+          };
+        }),
+      };
+    }
+    if (next.market?.suppliers?.length) {
+      next.market = {
+        ...next.market,
+        suppliers: next.market.suppliers.map(sup => {
+          const rec = sup as Record<string, any>;
+          return {
+            ...sup,
+            ...(typeof rec.name === 'string' && rec.name && rec.name !== PROCUREMENT_PRICE_MASKED_TEXT ? { name: cq2RedactText(rec.name, true) } : {}),
+            ...(typeof rec.address === 'string' && rec.address && rec.address !== PROCUREMENT_PRICE_MASKED_TEXT ? { address: cq2RedactText(rec.address, true) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(typeof rec.remark === 'string' && rec.remark ? { remark: cq2RedactText(rec.remark, true) } : {}),
+            ...(typeof rec.summary === 'string' && rec.summary ? { summary: cq2RedactText(rec.summary, true) } : {}),
+            ...(typeof rec.contact === 'string' && rec.contact && rec.contact !== PROCUREMENT_PRICE_MASKED_TEXT ? { contact: cq2RedactText(rec.contact, true) } : {}),
+            ...(Array.isArray(rec.contacts) ? {
+              contacts: rec.contacts.map((ct: any) => (!ct || typeof ct !== 'object' ? ct : {
+                ...ct,
+                ...(typeof ct.name === 'string' && ct.name && ct.name !== PROCUREMENT_PRICE_MASKED_TEXT ? { name: cq2RedactText(ct.name, true) } : {}),
+                ...(typeof ct.role === 'string' && ct.role ? { role: cq2RedactText(ct.role, true) } : {}),
+                ...(typeof ct.note === 'string' && ct.note ? { note: cq2RedactText(ct.note, true) } : {}),
+              })),
+            } : {}),
+            ...(Array.isArray(rec.bankAccounts) ? {
+              bankAccounts: rec.bankAccounts.map((acc: any) => (!acc || typeof acc !== 'object' ? acc : {
+                ...acc,
+                ...(typeof acc.bankName === 'string' && acc.bankName ? { bankName: cq2RedactText(acc.bankName, true) } : {}),
+                ...(typeof acc.branch === 'string' && acc.branch ? { branch: cq2RedactText(acc.branch, true) } : {}),
+                ...(typeof acc.accountName === 'string' && acc.accountName ? { accountName: cq2RedactText(acc.accountName, true) } : {}),
+                ...(typeof acc.note === 'string' && acc.note ? { note: cq2RedactText(acc.note, true) } : {}),
+              })),
+            } : {}),
+          };
+        }),
+      };
+    }
+    if (next.reportSchedules?.length) {
+      next.reportSchedules = next.reportSchedules.map(rs => {
+        const rec = rs as Record<string, any>;
+        return {
+          ...rs,
+          ...(typeof rec.name === 'string' && rec.name ? { name: cq2RedactText(rec.name, true) } : {}),
+          ...(typeof rec.title === 'string' && rec.title ? { title: cq2RedactText(rec.title, true) } : {}),
+          ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+          ...(typeof rec.subject === 'string' && rec.subject ? { subject: cq2RedactText(rec.subject, true) } : {}),
+          ...(typeof rec.description === 'string' && rec.description ? { description: cq2RedactText(rec.description, true) } : {}),
+          ...(Array.isArray(rec.recipients) ? { recipients: rec.recipients.map((r: any) => (typeof r === 'string' && r ? cq2RedactText(r, true) : r)) } : {}),
+        };
+      });
+    }
+    if (next.exportRebate?.rates?.length) {
+      next.exportRebate = {
+        ...next.exportRebate,
+        rates: next.exportRebate.rates.map(rt => {
+          const rec = rt as Record<string, any>;
+          return {
+            ...rt,
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(typeof rec.name === 'string' && rec.name ? { name: cq2RedactText(rec.name, true) } : {}),
+            ...(typeof rec.description === 'string' && rec.description ? { description: cq2RedactText(rec.description, true) } : {}),
+            ...(typeof rec.remark === 'string' && rec.remark ? { remark: cq2RedactText(rec.remark, true) } : {}),
+            ...(typeof rec.category === 'string' && rec.category ? { category: cq2RedactText(rec.category, true) } : {}),
+          };
+        }),
+      };
+    }
+    if (next.fulfillment?.warehouses?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        warehouses: next.fulfillment.warehouses.map(wh => {
+          const rec = wh as Record<string, any>;
+          return {
+            ...wh,
+            ...(typeof rec.name === 'string' && rec.name && rec.name !== PROCUREMENT_PRICE_MASKED_TEXT ? { name: cq2RedactText(rec.name, true) } : {}),
+            ...(typeof rec.address === 'string' && rec.address && rec.address !== PROCUREMENT_PRICE_MASKED_TEXT ? { address: cq2RedactText(rec.address, true) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(typeof rec.contact === 'string' && rec.contact ? { contact: cq2RedactText(rec.contact, true) } : {}),
+            ...(typeof rec.remark === 'string' && rec.remark ? { remark: cq2RedactText(rec.remark, true) } : {}),
           };
         }),
       };

@@ -4,7 +4,7 @@ import {getAllByRole,getByLabelText,getByRole,within} from '@testing-library/dom
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {AssistantConversationProvider,useAssistantConversation} from '../../runtime/assistantConversation';
 const seam=vi.hoisted(()=>({api:vi.fn(),go:vi.fn(),openAI:vi.fn()}));
-vi.mock('../../runtime/workspace',()=>({mistApiRequest:(...a:any[])=>seam.api(...a)}));
+vi.mock('../../runtime/workspace',()=>({mistApiRequest:(...a:any[])=>seam.api(...a),useOptionalMistWorkspace:()=>undefined}));
 vi.mock('../../nav',()=>({useNav:()=>({go:seam.go,openAI:seam.openAI})}));
 import {XiaozhuAutomations} from './XiaozhuAutomations';
 let host:HTMLDivElement,root:Root;let rules:any[];

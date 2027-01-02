@@ -2268,8 +2268,8 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     const memberRes = await request(a).get('/api/mist/ai/platform-model');
     expect(memberRes.status).toBe(403);
     expect(memberRes.body.error.code).toBe('PLATFORM_IDENTITY_ONLY');
-    expect(selectedArgs[0].select.companyMembers).toEqual({ select: { id: true }, take: 1 });
-    expect(selectedArgs[0].select.roles).toEqual({ select: { id: true }, take: 1 });
+    expect(selectedArgs[0].select.companyMembers).toEqual({ select: { id: true }, orderBy: { id: 'asc' }, take: 1 });
+    expect(selectedArgs[0].select.roles).toEqual({ select: { id: true }, orderBy: { id: 'asc' }, take: 1 });
 
     account = { platformRole: 'platform_admin', status: 'active', deletedAt: null, companyMembers: [], roles: [{ id: 'r-1' }] };
     const roleRes = await request(a).get('/api/mist/ai/platform-model');

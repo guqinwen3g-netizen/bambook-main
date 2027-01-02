@@ -229,14 +229,16 @@ describe('set 写入', () => {
     expect(prisma.systemConfigHistory.create).not.toHaveBeenCalled();
   });
 
-  it('History 写入失败不抛错（容错）', async () => {
+  it('History 写入失败原子回滚并保留旧缓存（fail-closed）', async () => {
     const prisma = makePrisma({
       findUnique: vi.fn().mockResolvedValue(makeRow()),
       historyCreate: vi.fn().mockRejectedValue(new Error('DB down')),
     });
     const svc = createSystemConfigService(prisma);
-    const r = await svc.set('company_name', 'new');
-    expect(r.row).toBeDefined();
+    await svc.get('company_name');
+    expect(svc.__cacheSize()).toBe(1);
+    await expect(svc.set('company_name', 'new')).rejects.toThrow('DB down');
+    expect(svc.__cacheSize()).toBe(1);
   });
 
   it('set 后缓存被清除', async () => {

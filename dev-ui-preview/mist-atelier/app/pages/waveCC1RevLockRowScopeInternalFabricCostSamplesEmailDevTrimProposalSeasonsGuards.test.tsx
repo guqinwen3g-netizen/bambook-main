@@ -137,8 +137,8 @@ describe('Wave CC1 — maxValidRevision across 14 pages, row-scope fail-closed w
     expect(trimSrc).toContain('...(canReadSuppliers && task.contact ?');
     expect(readPage('DevRounds.tsx')).toContain("canReadSuppliers ? version!.factory : uiText('已隐藏')");
     const qcSrc = readPage('modules/QcWorkbenchPage.tsx');
-    expect(qcSrc).toContain("canReadSuppliers ? (task.factory || uiText('未记录')) : uiText('已隐藏')");
-    expect(qcSrc).toContain("canReadSuppliers ? (task.contact || uiText('未记录')) : uiText('已隐藏')");
+    expect(qcSrc).toContain("canReadSuppliers ? (maskReportText(task.factory) || uiText('未记录')) : uiText('已隐藏')");
+    expect(qcSrc).toContain("canReadSuppliers ? (maskReportText(task.contact) || uiText('未记录')) : uiText('已隐藏')");
   });
 
   it('CC1-08: TrimCatalogDetails masks supplier maker & supplierInformation without suppliers:read and ProductParts shows 已隐藏 without relations:read', () => {

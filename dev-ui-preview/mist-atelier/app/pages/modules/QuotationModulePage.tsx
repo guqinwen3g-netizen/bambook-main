@@ -27,7 +27,8 @@ import { CompositionInput, PresetTextInput, SizeRangeInput } from './SpecInputs'
 import { CURRENCIES, CUSTOMER_PAYMENT_TERMS, FABRIC_WEIGHT_PRESETS, FABRIC_WIDTH_PRESETS, seasonOptions, splitIncoterm, withCurrent } from '../../runtime/tradeOptions';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { FailureNotice } from '../../runtime/FailureNotice';
 
 function quoteTextHasHidden(raw: string | null | undefined, hiddenNames: string[]): boolean {
@@ -205,7 +206,7 @@ export function QuotationEditor({ existing, previous, counter, backLabel = 'è¿”å
   const canReadSuppliers = w.session.hasPermission('suppliers:read');
   const canReadCustomers = w.session.hasPermission('relations:read');
   const hiddenQuoteNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskQuoteText = React.useCallback(
@@ -369,7 +370,7 @@ export function QuotationEditor({ existing, previous, counter, backLabel = 'è¿”å
     const liveState = liveW.state;
     const liveCanReadCustomers = liveW.session.hasPermission('relations:read');
     const liveCanReadSuppliers = liveW.session.hasPermission('suppliers:read');
-    const liveHidden = collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanReadCustomers, canReadSuppliers: liveCanReadSuppliers });
+    const liveHidden = collectHiddenTextTokens(liveState, { canReadCustomers: liveCanReadCustomers, canReadSuppliers: liveCanReadSuppliers }, hiddenSideContactData(liveState, liveCanReadCustomers, liveCanReadSuppliers).hiddenTerms);
     const baseQuote = existing || previous;
     if (baseQuote) {
       const liveBase = liveW.market.quotations.find(q => q.id === baseQuote.id) ?? baseQuote;

@@ -19,7 +19,8 @@ import { useOptionalMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { isRevisionConflictError } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 const STATUS_TONE: Record<LcStatus, Tone> = { active: 'ok', expired: 'bad', drawn: 'neutral', cancelled: 'neutral' };
 const validRevision = (revision: unknown): number | undefined =>
@@ -231,7 +232,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const hiddenCounterpartyNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskLcText = React.useCallback(
@@ -257,7 +258,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     setDrawer(false);
   }, ws.getLiveRevision);
   const all = state ? readLetterOfCredits(state).filter(lc => lcOrderDomain(state, lc) === domain) : [];
-  const rows = all.filter(lc => !needle || [lc.code, lc.lcNo, canReadCustomers ? stripLcSearch(lc.customer) : '', stripLcSearch(lc.issuingBank), stripLcSearch(lc.advisingBank)].filter(Boolean).join(' ').toLowerCase().includes(needle))
+  const rows = all.filter(lc => !needle || [lc.code, lc.lcNo, canReadCustomers ? stripLcSearch(lc.customer) : '', stripLcSearch(lc.issuingBank), stripLcSearch(lc.advisingBank), (() => { const loc = maskSupplierLocation(lc.expiryPlace, state, canReadSuppliers); return !loc || loc === '已隐藏' || loc === uiText('已隐藏') ? '' : stripLcSearch(loc); })()].filter(Boolean).join(' ').toLowerCase().includes(needle))
     .sort((a, b) => Number(safeLcStatus(a, day) !== 'active') - Number(safeLcStatus(b, day) !== 'active') || safeLcAlerts(b, day).length - safeLcAlerts(a, day).length || a.expiryDate.localeCompare(b.expiryDate));
   const selected = rows.find(lc => lc.id === picked) || all.find(lc => lc.id === picked);
   const allLcOrders = (state?.orders || []).filter(o =>
@@ -383,7 +384,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       const live = liveLinkStateRef.current;
       const liveState = live.state;
       const liveLc = (liveState ? readLetterOfCredits(liveState).find(x => x.id === lc.id) : undefined) ?? lc;
-      const liveHidden = collectHiddenCounterpartyNames(liveState, { canReadCustomers: live.canReadCustomers, canReadSuppliers: live.canReadSuppliers });
+      const liveHidden = liveState ? collectHiddenTextTokens(liveState, { canReadCustomers: live.canReadCustomers, canReadSuppliers: live.canReadSuppliers }, hiddenSideContactData(liveState, live.canReadCustomers, live.canReadSuppliers).hiddenTerms) : [];
       const liveDocsHidden = Boolean(liveLc.documentsRequired && liveHidden.length && replaceHiddenCounterpartyNames(liveLc.documentsRequired, liveHidden, '__HIDDEN__') !== liveLc.documentsRequired);
       if (docsHidden || liveDocsHidden) throw new Error('当前账号无权查看该信用证单据要求包含的保密信息，暂不可登记修改书');
       const changes: Partial<Record<LcAmendField, unknown>> = {};
@@ -448,7 +449,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
         && (!liveState || shipment.lines.every(l => isOrderWritableInScope(liveState.orders.find(o => o.id === l.orderId), liveState, live.access, live.userId)))
         && !lcPresentationSourceProblem(liveLc, shipment, liveState ? readLetterOfCredits(liveState) : []),
       );
-      const liveHidden = collectHiddenCounterpartyNames(liveState, { canReadCustomers: live.canReadCustomers, canReadSuppliers: live.canReadSuppliers });
+      const liveHidden = liveState ? collectHiddenTextTokens(liveState, { canReadCustomers: live.canReadCustomers, canReadSuppliers: live.canReadSuppliers }, hiddenSideContactData(liveState, live.canReadCustomers, live.canReadSuppliers).hiddenTerms) : [];
       const maskLivePort = (raw?: string | null) => {
         const loc = maskSupplierLocation(raw, liveState, live.canReadSuppliers);
         return loc ? replaceHiddenCounterpartyNames(loc, liveHidden) : '';
@@ -517,7 +518,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       const liveState = live.state;
       const liveLc = (liveState ? readLetterOfCredits(liveState).find(x => x.id === lc.id) : undefined) ?? lc;
       const liveRow = liveLc.presentations.find(x => x.id === p.id) ?? p;
-      const liveHidden = collectHiddenCounterpartyNames(liveState, { canReadCustomers: live.canReadCustomers, canReadSuppliers: live.canReadSuppliers });
+      const liveHidden = liveState ? collectHiddenTextTokens(liveState, { canReadCustomers: live.canReadCustomers, canReadSuppliers: live.canReadSuppliers }, hiddenSideContactData(liveState, live.canReadCustomers, live.canReadSuppliers).hiddenTerms) : [];
       const liveHideDiscrepancies = hideDiscrepancies || Boolean(liveRow.discrepancies && liveHidden.length && replaceHiddenCounterpartyNames(liveRow.discrepancies, liveHidden, '__HIDDEN__') !== liveRow.discrepancies);
       if (liveRow.presentedAt && noticeDate < liveRow.presentedAt) throw new Error('银行通知日不能早于交单日');
       const earliestPriorDate = [liveRow.resultAt || '', liveRow.discrepancyAction?.date || ''].filter(Boolean).sort().at(-1) || '';
@@ -638,7 +639,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     return revLock.runLocked(run, { type: 'lc.receipt.link', payload: { id: lc.id, presentationId: p.id, receiptId } }, openedRevision);
   } });
   const selectedLcWritable = selected ? isLcWritable(selected) : false;
-  const detail = selected && state ? <LcDetail lc={selected} state={state} day={day} can={can && selectedLcWritable} canLinkReceipt={canLinkReceipt && selectedLcWritable} canReadCustomers={canReadCustomers} maskText={maskLcText} amendBlocked={hasHiddenLcText(selected.documentsRequired)} locked={locked} run={run} onShipment={onShipment}
+  const detail = selected && state ? <LcDetail lc={selected} state={state} day={day} can={can && selectedLcWritable} canLinkReceipt={canLinkReceipt && selectedLcWritable} canReadCustomers={canReadCustomers} canReadSuppliers={canReadSuppliers} maskText={maskLcText} amendBlocked={hasHiddenLcText(selected.documentsRequired)} locked={locked} run={run} onShipment={onShipment}
       onAmend={() => open(amendSpec(selected, revLock.captureBox()))} onPresent={() => open(presentSpec(selected, revLock.captureBox()))} onResult={p => open(resultSpec(selected, p, revLock.captureBox()))} onCancel={() => open(cancelSpec(selected, revLock.captureBox()))} onAction={p => open(actionSpec(selected, p, revLock.captureBox()))} onLink={p => openReceiptLink(linkSpec(selected, p, revLock.captureBox()))} presentable={presentable(selected).length} />
     : <EmptyState icon={Landmark} title={uiText("选择信用证")} compact />;
   const partials = (state?.partialLettersOfCredit ?? []).filter(lc => lc.orderIds.some(id => state?.orders.some(order => order.id === id && order.type === domain)) && (!needle || [lc.code, lc.lcNo, canReadCustomers ? stripLcSearch(lc.customer) : ''].filter(Boolean).join(' ').toLowerCase().includes(needle)));
@@ -675,8 +676,8 @@ function ExportedOrders({ orders, scopeKey = '', covered, onOrder, canReadCustom
   </Card></div>;
 }
 
-function LcDetail({ lc, state, day, can, canLinkReceipt, canReadCustomers = true, maskText = s => s || '', amendBlocked = false, locked, run, presentable, onShipment, onAmend, onPresent, onResult, onCancel, onAction, onLink }: {
-  lc: MistLetterOfCredit; state: MistState; day: string; can: boolean; canLinkReceipt: boolean; canReadCustomers?: boolean; maskText?: (raw?: string | null) => string; amendBlocked?: boolean; locked: boolean; run: RecordAttachmentRun; presentable: number;
+function LcDetail({ lc, state, day, can, canLinkReceipt, canReadCustomers = true, canReadSuppliers = true, maskText = s => s || '', amendBlocked = false, locked, run, presentable, onShipment, onAmend, onPresent, onResult, onCancel, onAction, onLink }: {
+  lc: MistLetterOfCredit; state: MistState; day: string; can: boolean; canLinkReceipt: boolean; canReadCustomers?: boolean; canReadSuppliers?: boolean; maskText?: (raw?: string | null) => string; amendBlocked?: boolean; locked: boolean; run: RecordAttachmentRun; presentable: number;
   onShipment?: (id: string) => void; onAmend: () => void; onPresent: () => void; onResult: (p: MistLcPresentation) => void; onCancel: () => void; onAction: (p: MistLcPresentation) => void; onLink: (p: MistLcPresentation) => void;
 }) {
   const locale = useInterfaceLanguage();
@@ -701,7 +702,7 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, canReadCustomers = true
       { label: '可用余额', value: available === null ? '—' : money(available, lc.currency) },
       { label: '开证日', value: lc.issueDate },
       { label: '最晚装运日', value: lc.latestShipmentDate },
-      { label: '有效期', value: `${lc.expiryDate}${lc.expiryPlace ? ` · ${maskText(lc.expiryPlace)}` : ''}` },
+      { label: '有效期', value: `${lc.expiryDate}${lc.expiryPlace ? ` · ${maskText(maskSupplierLocation(lc.expiryPlace, state, canReadSuppliers))}` : ''}` },
       { label: '交单期', value: ui`装运后 ${lc.presentationDays} 天内，且在有效期内` },
       { label: '分批装运', value: yes(lc.partialShipment) },
       { label: '转运', value: yes(lc.transhipment) },

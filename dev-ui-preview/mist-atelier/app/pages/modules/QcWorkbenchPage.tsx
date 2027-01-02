@@ -2,7 +2,7 @@ import { businessInputInstant, businessNow } from '../../runtime/businessClock';
 import { isCalendarDay, parseStrictBusinessInstant } from '../../../../../server/src/shared/mistBusinessClock';
 import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
 import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import { collectHiddenTextTokens, maskQcLocation, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskQcLocation, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 /** QC 工作台：先选面料 / 成衣专业板块，再分样品评审 / 生产检验；任务按工厂与检查地点分组，详情承接报告、门禁与业务恢复。 */
 import React from 'react';
@@ -126,19 +126,23 @@ type TaskGroup = { key: string; factory: string; location: string; tasks: Fulfil
 /** Reports are append-only; decisions must stay on the report and business outcome actually reviewed. */
 const decisionFingerprint=(task:FulfillmentQcTask)=>stableJson({source:task.source,domain:task.domain,kind:task.kind,sampleId:task.sampleId,state:task.state,reportIds:task.reportIds,confirmation:task.businessConfirmation||null,continued:task.businessContinued||null,dispositions:task.dispositions||[]});
 /** Factory × inspection site groups: open work first, earliest planned inspection first. */
-export function groupTasks(tasks: FulfillmentQcTask[], state?: MistState, canReadSuppliers = true): TaskGroup[] {
+export function groupTasks(tasks: FulfillmentQcTask[], state?: MistState, canReadSuppliers = true, canReadCustomers = true): TaskGroup[] {
+  const hiddenTokens = state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : [];
+  const maskGroupText = (raw?: string | null) => (raw && hiddenTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenTokens, uiText('已隐藏')) : (raw || ''));
   const groups = new Map<string, TaskGroup>();
   for (const task of tasks) {
     const factoryKey = canReadSuppliers ? task.factory : '__masked__';
-    const factoryDisplay = canReadSuppliers ? (task.factory || '工厂未记录') : uiText('已隐藏');
-    const maskedLoc = maskQcLocation(task.location, task, state, canReadSuppliers);
-    const locIsHidden = !canReadSuppliers && Boolean(task.location?.trim()) && maskedLoc === uiText('已隐藏');
+    const factoryDisplay = canReadSuppliers ? (maskGroupText(task.factory) || '工厂未记录') : uiText('已隐藏');
+    const rawMaskedLoc = maskQcLocation(task.location, task, state, canReadSuppliers);
+    const maskedLoc = rawMaskedLoc === uiText('已隐藏') ? rawMaskedLoc : maskGroupText(rawMaskedLoc);
+    const locIsHidden = !canReadSuppliers && Boolean(task.location?.trim()) && (maskedLoc === uiText('已隐藏') || maskedLoc !== (task.location || ''));
     const locKey = locIsHidden ? '__masked_loc__' : maskedLoc;
     const key = `${factoryKey}\u0000${locKey}`;
     const group = groups.get(key) || { key, factory: factoryDisplay, location: maskedLoc || '地点未记录', tasks: [], open: 0, earliest: '', contacts: [] };
     group.tasks.push(task);
     if (isOpen(task, state)) { group.open++; if (task.due && (!group.earliest || task.due < group.earliest)) group.earliest = task.due; }
-    if (canReadSuppliers && task.contact && !group.contacts.includes(task.contact)) group.contacts.push(task.contact);
+    const safeContact = canReadSuppliers && task.contact ? maskGroupText(task.contact) : '';
+    if (safeContact && !group.contacts.includes(safeContact)) group.contacts.push(safeContact);
     groups.set(key, group);
   }
   for (const group of groups.values()) group.tasks.sort((a, b) => Number(isOpen(b, state)) - Number(isOpen(a, state)) || (isOpen(a, state) ? (a.due || '9').localeCompare(b.due || '9') : b.createdAt.localeCompare(a.createdAt)));
@@ -231,14 +235,19 @@ export function QcWorkbenchPage() {
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const canReadCustomers = session.hasPermission('relations:read');
   const hiddenPartyNames = React.useMemo(() => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, state ? hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms : undefined), [state, canReadCustomers, canReadSuppliers]);
-  const cleanQcSearch = (raw: string) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, '') : raw);
+  const maskQcText = React.useCallback((raw?: string | null) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, uiText('已隐藏')) : (raw || '')), [hiddenPartyNames]);
+  const maskQcPlace = React.useCallback((loc: string | undefined, task: FulfillmentQcTask) => {
+    const base = maskQcLocation(loc, task, state, canReadSuppliers);
+    return base === uiText('已隐藏') ? base : maskQcText(base);
+  }, [state, canReadSuppliers, maskQcText]);
+  const cleanQcSearch = (raw: string | undefined) => stripHiddenCounterpartyNames(raw, hiddenPartyNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers });
   const scoped = all.filter(t => t.domain === domain && t.kind === kind);
   const needle = query.trim().toLowerCase();
   const searched = scoped.filter(t => {
     if (!needle) return owner === 'all' || (owner === 'mine' ? t.assigneeId === session.user?.id : !t.assigneeId);
     const visibleLoc = maskQcLocation(t.location, t, state, canReadSuppliers);
-    const searchableLoc = !canReadSuppliers && Boolean(t.location?.trim()) && visibleLoc === uiText('已隐藏') ? '' : visibleLoc;
-    return `${t.code} ${canReadSuppliers ? t.factory : ''} ${searchableLoc} ${canReadSuppliers ? t.contact : ''} ${t.requestedBy} ${t.assignee} ${state ? cleanQcSearch(fulfillmentSourceObjectTitle(state, t.source)) : ''} ${state ? cleanQcSearch(fulfillmentSourceLabel(state, t.source)) : ''} ${state ? cleanQcSearch(taskSubject(state, t)) : ''}`.toLowerCase().includes(needle)
+    const searchableLoc = !canReadSuppliers && Boolean(t.location?.trim()) && visibleLoc === uiText('已隐藏') ? '' : cleanQcSearch(visibleLoc);
+    return `${t.code} ${canReadSuppliers ? cleanQcSearch(t.factory) : ''} ${searchableLoc} ${canReadSuppliers ? cleanQcSearch(t.contact) : ''} ${t.requestedBy} ${t.assignee} ${state ? cleanQcSearch(fulfillmentSourceObjectTitle(state, t.source)) : ''} ${state ? cleanQcSearch(fulfillmentSourceLabel(state, t.source)) : ''} ${state ? cleanQcSearch(taskSubject(state, t)) : ''}`.toLowerCase().includes(needle)
       && (owner === 'all' || (owner === 'mine' ? t.assigneeId === session.user?.id : !t.assigneeId));
   });
   const rows = searched.filter(t => stateFilter === 'all' || t.state === stateFilter);
@@ -402,8 +411,8 @@ export function QcWorkbenchPage() {
     return true;
   };
   const displayFactory = (raw?: string) => (!canReadSuppliers ? uiText('已隐藏') : (raw || uiText('未记录')));
-  const sampleQcSources = [emptyOption, ...[...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? (session.hasPermission('products:write') && isQcDevWritable(sample.source.devId)) : (session.hasPermission('orders:write') && isQcOrderWritable(sample.source.orderId))) && !!sampleDomain(sample)).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, sample.name, sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentBranchCode(state, sample.source.kind === 'orderLine' ? sample.source.productionId : undefined) : '', sample.color, sample.size].filter(Boolean).join(' · '), same: sampleDomain(sample) === domain })), ...sourceOptions(state, true, canReadSuppliers).filter(option => { if (!option.value.startsWith('version:') || !session.hasPermission('products:write')) return false; const vid = option.value.slice(8); const ver = state?.versions.find(v => v.id === vid); return !!versionDomain(vid) && isQcDevWritable(ver?.devId); }).map(option => ({ ...option, same: versionDomain(option.value.slice(8)) === domain }))].sort((a, b) => Number(b.same) - Number(a.same)).map(({ same: _same, ...rest }) => rest)];
-  const productionQcSources = [emptyOption, ...sourceOptions(state, true, canReadSuppliers).filter(option => { if (!option.value.startsWith('production:') || !session.hasPermission('orders:write')) return false; const prod = state?.productions.find(p => p.id === option.value.slice(11)); return isQcOrderWritable(prod?.orderId); }).sort((a, b) => Number(productionDomain(b.value.slice(11)) === domain) - Number(productionDomain(a.value.slice(11)) === domain))];
+  const sampleQcSources = [emptyOption, ...[...(state?.fulfillment.samples || []).filter(sample => (sample.source.kind === 'version' || sample.source.kind === 'orderLine') && (sample.source.kind === 'version' ? (session.hasPermission('products:write') && isQcDevWritable(sample.source.devId)) : (session.hasPermission('orders:write') && isQcOrderWritable(sample.source.orderId))) && !!sampleDomain(sample)).map(sample => ({ value: 'sample:' + sample.id, label: [sample.code, maskQcText(sample.name), sample.role ? fulfillmentSampleRoleLabel(sample.role) : '开发样', state ? fulfillmentBranchCode(state, sample.source.kind === 'orderLine' ? sample.source.productionId : undefined) : '', sample.color, sample.size].filter(Boolean).join(' · '), same: sampleDomain(sample) === domain })), ...sourceOptions(state, true, canReadSuppliers, canReadCustomers).filter(option => { if (!option.value.startsWith('version:') || !session.hasPermission('products:write')) return false; const vid = option.value.slice(8); const ver = state?.versions.find(v => v.id === vid); return !!versionDomain(vid) && isQcDevWritable(ver?.devId); }).map(option => ({ ...option, same: versionDomain(option.value.slice(8)) === domain }))].sort((a, b) => Number(b.same) - Number(a.same)).map(({ same: _same, ...rest }) => rest)];
+  const productionQcSources = [emptyOption, ...sourceOptions(state, true, canReadSuppliers, canReadCustomers).filter(option => { if (!option.value.startsWith('production:') || !session.hasPermission('orders:write')) return false; const prod = state?.productions.find(p => p.id === option.value.slice(11)); return isQcOrderWritable(prod?.orderId); }).sort((a, b) => Number(productionDomain(b.value.slice(11)) === domain) - Number(productionDomain(a.value.slice(11)) === domain))];
   // 生产检验默认在供应商的实际生产地址；样品评审沿用样品所在位置。
   const safeFactoryText = (raw?: string) => (canReadSuppliers && raw && raw !== '已隐藏' ? raw : '');
   const productionSite = (productionId: string) => {
@@ -420,7 +429,7 @@ export function QcWorkbenchPage() {
     const rawSampleSite = sample?.location
       ? maskSupplierLocation(sample.location, state, canReadSuppliers, { factory: rawFactory, isFactorySite: Boolean(rawFactory) })
       : '';
-    const safeSampleSite = rawSampleSite === '已隐藏' || rawSampleSite === uiText('已隐藏') ? '' : rawSampleSite;
+    const safeSampleSite = rawSampleSite === '已隐藏' || rawSampleSite === uiText('已隐藏') || maskQcText(rawSampleSite) !== rawSampleSite ? '' : rawSampleSite;
     const site = safeSampleSite || (source?.kind === 'orderLine' && source.productionId ? productionSite(source.productionId) : '');
     return { ...(factory ? { factory } : {}), ...(site ? { location: site } : {}) };
   };
@@ -587,7 +596,7 @@ export function QcWorkbenchPage() {
 
   const metrics = { fabric: qcDomainMetrics(all, 'fabric', state || undefined), garment: qcDomainMetrics(all, 'garment', state || undefined) };
   const stateCount = (value: StateFilter) => value === 'all' ? searched.length : searched.filter(t => t.state === value).length;
-  const groups = groupTasks(rows, state || undefined, canReadSuppliers);
+  const groups = groupTasks(rows, state || undefined, canReadSuppliers, canReadCustomers);
   const toggleGroup = (key: string) => setCollapsed(keys => keys.includes(key) ? keys.filter(item => item !== key) : [...keys, key]);
   const clearFilters = () => { setQuery(''); setStateFilter('all'); setOwner('all'); };
   const sourceSample = current ? state?.fulfillment.samples.find(sample => sample.id === current.sampleId) : undefined;
@@ -601,7 +610,7 @@ export function QcWorkbenchPage() {
         { id: 'working', title: uiText('处理中'), color: 'var(--mist-accent)', items: rows.filter(t => t.state === 'working') },
         { id: 'blocked', title: uiText('质量问题'), color: 'var(--mist-bad)', items: rows.filter(isNok) },
         { id: 'reported', title: uiText('报告已回传'), color: 'var(--mist-ok)', items: rows.filter(t => t.state === 'reported') },
-      ]} itemKey={t => t.id} onOpen={pick} renderCard={t => <><Mono>{t.code}</Mono><div>{state ? fulfillmentSourceObjectTitle(state, t.source) : t.code}</div><div>{state ? `${uiText(fulfillmentSourceLabel(state, t.source))} · ${displayFactory(t.factory)}` : `${displayFactory(t.factory)} · ${maskQcLocation(t.location, t, state, canReadSuppliers)}`}</div><div className="mist-kb-card-foot"><Pill tone={qcTaskTone(t, state)}>{uiText(QC_STATE_LABEL[t.state])}</Pill><span className="mist-spacer" />{t.due}</div></>} /> : <Card>{empty}</Card>)
+      ]} itemKey={t => t.id} onOpen={pick} renderCard={t => <><Mono>{t.code}</Mono><div>{state ? maskQcText(fulfillmentSourceObjectTitle(state, t.source)) : t.code}</div><div>{state ? `${uiText(maskQcText(fulfillmentSourceLabel(state, t.source)))} · ${displayFactory(t.factory)}` : `${displayFactory(t.factory)} · ${maskQcPlace(t.location, t)}`}</div><div className="mist-kb-card-foot"><Pill tone={qcTaskTone(t, state)}>{uiText(QC_STATE_LABEL[t.state])}</Pill><span className="mist-spacer" />{t.due}</div></>} /> : <Card>{empty}</Card>)
     : <div className="mist-col" data-qc-groups>
         {!groups.length && <Card>{empty}</Card>}
         {groups.map(group => { const open = !collapsed.includes(group.key); const groupTitle = `${group.factory} · ${group.location}`; return <Card key={group.key} data-qc-group={group.key}>
@@ -611,8 +620,8 @@ export function QcWorkbenchPage() {
           {open && <div className="mist-tasks">{group.tasks.map(task => <button key={task.id} type="button" className="mist-task" data-workbench-item aria-pressed={task.id === current?.id} onClick={() => pick(task)}>
             <span className="mist-task-when" data-urgent={isOverdue(task, day) || undefined}>{uiText(task.due ? shortWhen(task.due) : '未排期')}</span>
             <div style={{ minWidth: 0 }}>
-              <div className="mist-task-t"><Mono>{task.code}</Mono> · {state ? fulfillmentSourceObjectTitle(state, task.source) : ''}</div>
-              <div className="mist-task-d">{uiText(state ? [fulfillmentSourceLabel(state, task.source), task.kind === 'sample' ? taskSubject(state, task) : ''].filter(Boolean).join(' · ') : '')}{uiText(" · 发起 ")}{task.requestedBy}{uiText(isOverdue(task, day) ? ' · 已过预计检查日' : '')}</div>
+              <div className="mist-task-t"><Mono>{task.code}</Mono> · {state ? maskQcText(fulfillmentSourceObjectTitle(state, task.source)) : ''}</div>
+              <div className="mist-task-d">{uiText(state ? [maskQcText(fulfillmentSourceLabel(state, task.source)), task.kind === 'sample' ? maskQcText(taskSubject(state, task)) : ''].filter(Boolean).join(' · ') : '')}{uiText(" · 发起 ")}{task.requestedBy}{uiText(isOverdue(task, day) ? ' · 已过预计检查日' : '')}</div>
             </div>
             <Pill tone={qcTaskTone(task, state)}>{uiText(QC_STATE_LABEL[task.state])}</Pill>
             <span className="mist-note">{task.assignee || uiText('未认领')}</span>
@@ -658,7 +667,7 @@ export function QcWorkbenchPage() {
   const canProcurement = session.canAccessView?.(AppView.Procurement) !== false;
   const currentSourceWritable = isQcTaskSourceWritable(current);
   const detail = current && state
-    ? <QcTaskDetail task={current} state={state} me={session.user?.id || ''} canQc={canQc(current.domain)} canBusiness={canBusiness && currentSourceWritable} canReadSuppliers={canReadSuppliers} canShipments={canShipments} canProcurement={canProcurement} locked={locked}
+    ? <QcTaskDetail task={current} state={state} me={session.user?.id || ''} canQc={canQc(current.domain)} canBusiness={canBusiness && currentSourceWritable} canReadSuppliers={canReadSuppliers} canReadCustomers={canReadCustomers} maskQcText={maskQcText} canShipments={canShipments} canProcurement={canProcurement} locked={locked}
         onClaim={() => void act({ type: 'fulfillment.qc.claim', payload: { id: current.id, domain: current.domain } }, ui`已认领 ${current.code}`)}
         onReport={() => guardChildLeave(() => setReportTaskId(current.id))}
         onConfirm={() => openDialog('business', confirmSpec(current))}
@@ -675,15 +684,15 @@ export function QcWorkbenchPage() {
   const summary = current && state ? (() => { const gate = qcGate(current, state);
     return <PreviewSummary openLabel="打开QC任务" onOpen={() => full.open(current.id)} data={{
       code: current.code, status: <Pill tone={qcTaskTone(current, state)}>{uiText(QC_STATE_LABEL[current.state])}</Pill>,
-      title: fulfillmentSourceObjectTitle(state, current.source), description: [fulfillmentSourceLabel(state, current.source), current.kind === 'sample' ? taskSubject(state, current) : ''].filter(Boolean).join(' · '),
+      title: maskQcText(fulfillmentSourceObjectTitle(state, current.source)), description: [maskQcText(fulfillmentSourceLabel(state, current.source)), current.kind === 'sample' ? maskQcText(taskSubject(state, current)) : ''].filter(Boolean).join(' · '),
       facts: [
         { label: '类型', value: `${uiText(DOMAIN_LABEL[current.domain])} · ${uiText(KIND_LABEL[current.kind])}` },
-        { label: '现场', value: `${displayFactory(current.factory)} · ${maskQcLocation(current.location, current, state, canReadSuppliers)}` },
+        { label: '现场', value: `${displayFactory(current.factory)} · ${maskQcPlace(current.location, current)}` },
         { label: '预计检查', value: current.due ? (isOverdue(current, day) ? <span style={{ color: 'var(--mist-bad)' }}>{current.due}{uiText(" · 已过期")}</span> : current.due) : uiText('未排期') },
         { label: 'QC', value: current.assignee || uiText('未认领') }, { label: '发起人', value: current.requestedBy },
         { label: '报告', value: current.reportIds.length ? ui`${current.reportIds.length} 份` : uiText('未回传') },
       ],
-      extra: <Banner variant="status" tone={gate.tone} title={uiText(gate.title)} />,
+      extra: <Banner variant="status" tone={gate.tone} title={uiText(gate.title)}>{gate.text ? maskQcText(gate.text) : undefined}</Banner>,
     }} />; })() : null;
   if (full.active && current && state) return <PageNavigationGuardContext.Provider value={registerChildGuard}><ListDetailPage backLabel="QC 工作台" onBack={() => guardChildLeave(full.back)} after={<ModuleEditorDialog spec={dialog} onClose={closeDialog} />}>{detail}</ListDetailPage></PageNavigationGuardContext.Provider>;
   return <PageNavigationGuardContext.Provider value={registerChildGuard}><MistPage width="wide">
@@ -717,17 +726,23 @@ export function QcWorkbenchPage() {
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索任务号、来源、工厂或检查地点")} />
       <Dropdown<Owner> label={uiText("负责人")} value={owner} onChange={setOwner} options={[{ value: 'all', label: uiText('全部负责人') }, { value: 'mine', label: uiText('我认领的') }, { value: 'unclaimed', label: uiText('待认领') }]} />
     </Toolbar>
-    <ListDetail freezeLayout={!!dialog} list={list} detail={detail} summary={summary} drawerOpen={drawer && !!current} onDrawerClose={() => guardChildLeave(() => setDrawer(false))} drawerTitle={current ? `${current.code} · ${uiText(KIND_LABEL[current.kind])}` : uiText('QC任务')} preserveDrawerTitle={!!current} drawerSub={current ? `${displayFactory(current.factory)} · ${maskQcLocation(current.location, current, state, canReadSuppliers)}` : undefined} preserveDrawerSub={!!current} />
+    <ListDetail freezeLayout={!!dialog} list={list} detail={detail} summary={summary} drawerOpen={drawer && !!current} onDrawerClose={() => guardChildLeave(() => setDrawer(false))} drawerTitle={current ? `${current.code} · ${uiText(KIND_LABEL[current.kind])}` : uiText('QC任务')} preserveDrawerTitle={!!current} drawerSub={current ? `${displayFactory(current.factory)} · ${maskQcPlace(current.location, current)}` : undefined} preserveDrawerSub={!!current} />
     <ModuleEditorDialog spec={dialog} onClose={closeDialog} />
     </>}
   </MistPage></PageNavigationGuardContext.Provider>;
 }
 
-function QcTaskDetail({ task, state, me, canQc, canBusiness, canReadSuppliers = true, canRelease, canShipments = false, canProcurement = true, locked, onClaim, onReport, onConfirm, onContinue, onTransfer, onReschedule, onCancel, onRelease, onBack, backLabel }: {
-  task: FulfillmentQcTask; state: MistState; me: string; canQc: boolean; canBusiness: boolean; canReadSuppliers?: boolean; canRelease?: boolean; canShipments?: boolean; canProcurement?: boolean; locked: boolean; onRelease?: () => void;
+function QcTaskDetail({ task, state, me, canQc, canBusiness, canReadSuppliers = true, canReadCustomers = true, maskQcText: maskQcTextProp, canRelease, canShipments = false, canProcurement = true, locked, onClaim, onReport, onConfirm, onContinue, onTransfer, onReschedule, onCancel, onRelease, onBack, backLabel }: {
+  task: FulfillmentQcTask; state: MistState; me: string; canQc: boolean; canBusiness: boolean; canReadSuppliers?: boolean; canReadCustomers?: boolean; maskQcText?: (raw?: string | null) => string; canRelease?: boolean; canShipments?: boolean; canProcurement?: boolean; locked: boolean; onRelease?: () => void;
   onClaim: () => void; onReport: () => void; onConfirm: () => void; onContinue: () => void; onTransfer: () => void; onReschedule: () => void; onCancel?: () => void; onBack?: () => void; backLabel: string;
 }) {
   const { go } = useNav();
+  const fallbackTokens = React.useMemo(
+    () => (maskQcTextProp ? [] : collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms)),
+    [maskQcTextProp, state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = maskQcTextProp ?? ((raw?: string | null) => (raw && fallbackTokens.length ? replaceHiddenCounterpartyNames(raw, fallbackTokens, uiText('已隐藏')) : (raw || '')));
+  const maskedTaskLoc = (() => { const base = maskQcLocation(task.location, task, state, canReadSuppliers); return base === uiText('已隐藏') ? base : maskText(base); })();
   const reports = state.fulfillment.qcReports.filter(report => report.taskId === task.id).slice().reverse();
   const sourceBlocker = fulfillmentQcSourceBlocker(state, task.source);
   const gate = sourceBlocker ? { tone: 'neutral' as const, title: sourceBlocker, text: '' } : qcGate(task, state), mine = !!task.assigneeId && task.assigneeId === me;
@@ -773,31 +788,31 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canReadSuppliers = 
   })();
   return <DetailBody data-qc-detail={task.id} heading={<div>
       <span className="mist-mono mist-muted">{task.code}</span>
-      <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{fulfillmentSourceObjectTitle(state, task.source)}</div>
+      <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{maskText(fulfillmentSourceObjectTitle(state, task.source))}</div>
     </div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={qcTaskTone(task, state)}>{uiText(QC_STATE_LABEL[task.state])}</Pill><Pill>{uiText(DOMAIN_LABEL[task.domain])}</Pill><Pill tone="accent">{uiText(KIND_LABEL[task.kind])}</Pill></div>
-    <Banner variant={gate.title === sourceBlocker ? 'notice' : 'status'} tone={gate.tone} title={uiText(gate.title)}>{gate.text}</Banner>
+    <Banner variant={gate.title === sourceBlocker ? 'notice' : 'status'} tone={gate.tone} title={uiText(gate.title)}>{maskText(gate.text)}</Banner>
     <DetailBlock title={uiText("来源与送审实物")}>
       <Facts items={[
         { label: '准确来源', value: <SourceLink source={task.source} /> },
         ...(po ? [{ label: '对应采购', value: canProcurement ? <TextLink onClick={() => go('procurement', po.id, { detail: 'full' })}><Mono>{po.code}</Mono></TextLink> : <Mono>{po.code}</Mono> }] : []),
-        { label: task.kind === 'production' ? '生产分支' : '准确实物', value: task.kind === 'quarantine' ? taskSubject(state,task) : sample ? taskSubject(state,task) : production ? `${production.code} · ${formatQtyUnit(production.qty, line?.unit)}` : task.source.kind === 'version' ? uiText('开发版本返样') : uiText('订单条目') },
+        { label: task.kind === 'production' ? '生产分支' : '准确实物', value: task.kind === 'quarantine' ? maskText(taskSubject(state,task)) : sample ? maskText(taskSubject(state,task)) : production ? `${production.code} · ${formatQtyUnit(production.qty, line?.unit)}` : task.source.kind === 'version' ? uiText('开发版本返样') : uiText('订单条目') },
         { label: '业务发起人', value: task.requestedBy || uiText('未记录') },
         { label: '发起', value: shortWhen(task.createdAt) },
         ...(task.kind === 'production' && sizes.length ? [{ label: '生产尺码', value: sizes.map(size => `${size.size} ${size.quantity}`).join(' · ') }] : []),
         ...(task.businessConfirmation ? [{ label: externalCustomer(task, state) ? '客户决定' : '需求方决定', value: uiText(task.businessConfirmation.result === 'approved' ? '确认采用' : '不采用') }] : []),
       ]} />
-      {task.businessConfirmation && <RecordDisclosure key={task.id+':confirmation'} title={externalCustomer(task, state) ? "客户确认" : "需求方确认"}><Facts items={[{label:'经办人',value:task.businessConfirmation.actor},{label:'时间',value:shortWhen(task.businessConfirmation.at)}]} /><p>{task.businessConfirmation.note}</p></RecordDisclosure>}
-      {task.businessContinued && <RecordDisclosure key={task.id+':continued'} title={task.kind === 'production' ? '业务恢复记录' : '业务继续记录'}><Facts items={[{label:'经办人',value:task.businessContinued.actor},{label:'时间',value:shortWhen(task.businessContinued.at)}]} /><p>{task.businessContinued.note}</p></RecordDisclosure>}
-      <QcBusinessHistory task={task} state={state} />
+      {task.businessConfirmation && <RecordDisclosure key={task.id+':confirmation'} title={externalCustomer(task, state) ? "客户确认" : "需求方确认"}><Facts items={[{label:'经办人',value:task.businessConfirmation.actor},{label:'时间',value:shortWhen(task.businessConfirmation.at)}]} /><p>{maskText(task.businessConfirmation.note)}</p></RecordDisclosure>}
+      {task.businessContinued && <RecordDisclosure key={task.id+':continued'} title={task.kind === 'production' ? '业务恢复记录' : '业务继续记录'}><Facts items={[{label:'经办人',value:task.businessContinued.actor},{label:'时间',value:shortWhen(task.businessContinued.at)}]} /><p>{maskText(task.businessContinued.note)}</p></RecordDisclosure>}
+      <QcBusinessHistory task={task} state={state} maskText={maskText} />
       {downstreamShipment && task.kind === 'production' && <Button block variant="primary" icon={downstreamShipment.domestic ? Ship : CalendarClock} iconRight={ArrowRight} onClick={downstreamShipment.onClick}>{uiText(downstreamShipment.label)}</Button>}
       {onBack && <Button block onClick={onBack}>{uiText(backLabel)}</Button>}
     </DetailBlock>
     <DetailBlock title={uiText("现场信息")}>
       <Facts items={[
-        { label: '工厂', value: !canReadSuppliers ? uiText('已隐藏') : (task.factory || uiText('未记录')) },
-        { label: '检查地点', value: maskQcLocation(task.location, task, state, canReadSuppliers) || uiText('未记录') },
-        { label: '现场联系人', value: !canReadSuppliers ? uiText('已隐藏') : (task.contact || uiText('未记录')) },
+        { label: '工厂', value: !canReadSuppliers ? uiText('已隐藏') : (maskText(task.factory) || uiText('未记录')) },
+        { label: '检查地点', value: maskedTaskLoc || uiText('未记录') },
+        { label: '现场联系人', value: !canReadSuppliers ? uiText('已隐藏') : (maskText(task.contact) || uiText('未记录')) },
         { label: '预计检查日', value: <span className={isOverdue(task, today()) ? 'mist-tone-bad' : undefined}>{task.due || uiText('未排期')}{uiText(isOverdue(task, today()) ? ' · 已过期' : '')}</span> },
         { label: '当前QC', value: task.assignee || uiText('待认领') },
       ]} />
@@ -819,7 +834,7 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canReadSuppliers = 
       ]} />
     </DetailBlock>}
     {task.kind === 'incoming' && task.incoming && <DetailBlock title={uiText('来料放行')}>
-      <Facts items={[{ label: '待检批次', value: `${task.incoming.name} · ${formatQtyUnit(task.incoming.quantity, task.incoming.unit)}` }, { label: '状态', value: task.incoming.releasedAt ? (task.incoming.rejectedQuantity ? ui`已拒收 ${task.incoming.rejectedQuantity} ${uiUnit(task.incoming.unit)}`.trim() : uiText('已放行入库')) : uiText('待检锁定') }]} />
+      <Facts items={[{ label: '待检批次', value: `${maskText(task.incoming.name)} · ${formatQtyUnit(task.incoming.quantity, task.incoming.unit)}` }, { label: '状态', value: task.incoming.releasedAt ? (task.incoming.rejectedQuantity ? ui`已拒收 ${task.incoming.rejectedQuantity} ${uiUnit(task.incoming.unit)}`.trim() : uiText('已放行入库')) : uiText('待检锁定') }]} />
       {canRelease && !task.incoming.releasedAt && mine && reports.length > 0 && <Banner variant="notice" tone="warn" title={uiText("当前账号同时为本批次 QC 报告人")}>{uiText("如公司实行质检与放行分离，建议由其他仓库或业务人员放行。")}</Banner>}
       {canRelease && !task.incoming.releasedAt && <ActionBar busy={locked} actions={[{ label: reports[0]?.result === 'reject' ? '登记来料拒收' : '放行入库', onClick: onRelease!, primary: true, reason: !reports.length || !['reported', 'blocked'].includes(task.state) ? '请先完成来料检验报告' : false }]} />}
       {!canRelease && !task.incoming.releasedAt && <span className="mist-note">{uiText('待仓库放行')}</span>}
@@ -827,42 +842,42 @@ function QcTaskDetail({ task, state, me, canQc, canBusiness, canReadSuppliers = 
     </DetailBlock>}
     <QcDispositionPanel task={task} state={state} canDispose={canBusiness && (!ownerId || ownerId === me)} locked={locked} />
     <DetailBlock title={task.kind === 'production' ? ui`持续检查记录（${reports.length}）` : ui`评审报告（${reports.length}）`}>
-      {reports.length ? reports.map((report, index) => <QcReportCard key={report.id} report={report} task={task} state={state} canReadSuppliers={canReadSuppliers} domain={task.domain} unit={qcSamplingUnit(task,state)} production={task.kind === 'production'} latest={index === 0} />) : <span className="mist-note">{uiText("暂无报告")}</span>}
+      {reports.length ? reports.map((report, index) => <QcReportCard key={report.id} report={report} task={task} state={state} canReadSuppliers={canReadSuppliers} maskText={maskText} domain={task.domain} unit={qcSamplingUnit(task,state)} production={task.kind === 'production'} latest={index === 0} />) : <span className="mist-note">{uiText("暂无报告")}</span>}
     </DetailBlock>
     <DetailBlock title={uiText("处理记录")}><Events entity="qc" id={task.id} /></DetailBlock>
   </DetailBody>;
 }
 
 const BUSINESS_HISTORY_REASON:Record<NonNullable<FulfillmentQcTask['businessHistory']>[number]['reason'],string>={sample_changed:'实物资料变更',new_report:'新增报告',confirmation_changed:'确认变更',continuation_changed:'继续依据变更'};
-function QcBusinessHistory({task,state}:{task:FulfillmentQcTask;state:MistState}){
+function QcBusinessHistory({task,state,maskText=(raw?:string|null)=>raw||''}:{task:FulfillmentQcTask;state:MistState;maskText?:(raw?:string|null)=>string}){
   if(!task.businessHistory?.length)return null;
   return <RecordDisclosure key={task.id+':business-history'} title="业务接续历史">
     {task.businessHistory.slice().reverse().map(entry=>{const report=state.fulfillment.qcReports.find(row=>row.id===entry.reportId&&row.taskId===task.id);return <div className="mist-section" key={entry.id} data-qc-business-history={entry.id}>
       <Facts items={[{label:'所据报告',value:<Mono>{report?.report||'未记录'}</Mono>},...(entry.qualityRevision!==undefined?[{label:'实物版次',value:`V${entry.qualityRevision}`}]:[]),{label:'归档原因',value:uiText(BUSINESS_HISTORY_REASON[entry.reason])},{label:'归档人',value:entry.archivedBy},{label:'归档时间',value:businessWhen(entry.archivedAt)}]} />
-      {entry.confirmation&&<><Facts items={[{label:'确认结果',value:uiText(entry.confirmation.result==='approved'?'确认采用':'不采用')},{label:'确认人',value:entry.confirmation.actor},{label:'确认时间',value:businessWhen(entry.confirmation.at)}]} /><p>{entry.confirmation.note}</p></>}
-      {entry.continued&&<><Facts items={[{label:'继续经办人',value:entry.continued.actor},{label:'继续时间',value:businessWhen(entry.continued.at)}]} /><p>{entry.continued.note}</p></>}
+      {entry.confirmation&&<><Facts items={[{label:'确认结果',value:uiText(entry.confirmation.result==='approved'?'确认采用':'不采用')},{label:'确认人',value:entry.confirmation.actor},{label:'确认时间',value:businessWhen(entry.confirmation.at)}]} /><p>{maskText(entry.confirmation.note)}</p></>}
+      {entry.continued&&<><Facts items={[{label:'继续经办人',value:entry.continued.actor},{label:'继续时间',value:businessWhen(entry.continued.at)}]} /><p>{maskText(entry.continued.note)}</p></>}
     </div>;})}
   </RecordDisclosure>;
 }
 
-function QcReportCard({ report, task, state, canReadSuppliers = true, domain, unit, production, latest }: { report: FulfillmentQcReport; task?: FulfillmentQcTask; state?: MistState; canReadSuppliers?: boolean; domain: Domain; unit: string; production: boolean; latest: boolean }) {
+function QcReportCard({ report, task, state, canReadSuppliers = true, maskText = (raw?: string | null) => raw || '', domain, unit, production, latest }: { report: FulfillmentQcReport; task?: FulfillmentQcTask; state?: MistState; canReadSuppliers?: boolean; maskText?: (raw?: string | null) => string; domain: Domain; unit: string; production: boolean; latest: boolean }) {
   const locale = useInterfaceLanguage();
   const displayUnit = uiUnit(unit);
   const qtyUnit = (n: number | string) => displayUnit ? `${n} ${displayUnit}` : String(n);
   const listSep = locale === 'en-US' ? ', ' : '、';
-  const visibleLocation = report.location ? maskQcLocation(report.location, task, state, canReadSuppliers) : '';
+  const visibleLocation = report.location ? (() => { const base = maskQcLocation(report.location, task, state, canReadSuppliers); return base === uiText('已隐藏') ? base : maskText(base); })() : '';
   return <div className="mist-col" data-qc-report={report.id}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><b>{report.report}</b><Pill tone={RESULT_TONE[report.result]}>{uiText(RESULT_LABEL[report.result])}</Pill>{report.previousReportId && <span className="mist-note">{uiText("复验")}</span>}{latest && <span className="mist-note">{uiText("当前")}</span>}<span className="mist-spacer" /><span className="mist-note">{report.reviewer} · {businessWhen(report.reviewedAt)}</span></div>
     {visibleLocation && <div className="mist-row"><span>{uiText("检查地点")}</span><span>{visibleLocation}</span></div>}
-    {report.opinion && <p className="mist-sub">{report.opinion}</p>}
-    {(production||!!report.sizeChecks?.length) && domain === 'garment' && <DataTable ariaLabel={ui`${report.report} · 生产尺码检查`} rows={(report.sizeChecks || []).map((check, index) => ({ ...check, key: `${check.size}:${index}` }))} rowKey={check => check.key} columns={[{ key: 'size', width: '96px', header: '实际尺码', render: check => <span style={{ whiteSpace: 'nowrap' }}>{check.size}</span> }, { key: 'inspected', width: '112px', header: '实际检查件数', align: 'right', render: check => check.inspected }, { key: 'result', width: '96px', header: '各码结论', render: check => uiText(check.result === 'pass' ? '通过' : '不通过') }, { key: 'basis', width: 'minmax(180px,1fr)', header: '检查依据', preserveCell: true, render: check => check.evidence }]} empty={<EmptyState title={uiText("未记录本次实际尺码检查")} compact />} />}
-    {report.aql && <Facts cols={2} items={[{ label: 'AQL 抽样', value: ui`批量 ${qtyUnit(report.aql.lotSize)} · 抽检 ${qtyUnit(report.aql.inspected)}（应抽 ${qtyUnit(report.aql.outcome.sampleSize)}）` }, { label: '缺陷', value: ui`致命 ${report.aql.critical} · 严重 ${report.aql.major}（Ac ${report.aql.outcome.major.accept}）· 轻微 ${report.aql.minor}（Ac ${report.aql.outcome.minor.accept}）` }, { label: '抽样判定', value: uiText(report.aql.outcome.result === 'pass' ? '允收' : '拒收') }, ...(report.aql.defects ? [{ label: '缺陷内容', value: report.aql.defects }] : [])]} />}
+    {report.opinion && <p className="mist-sub">{maskText(report.opinion)}</p>}
+    {(production||!!report.sizeChecks?.length) && domain === 'garment' && <DataTable ariaLabel={ui`${report.report} · 生产尺码检查`} rows={(report.sizeChecks || []).map((check, index) => ({ ...check, key: `${check.size}:${index}` }))} rowKey={check => check.key} columns={[{ key: 'size', width: '96px', header: '实际尺码', render: check => <span style={{ whiteSpace: 'nowrap' }}>{check.size}</span> }, { key: 'inspected', width: '112px', header: '实际检查件数', align: 'right', render: check => check.inspected }, { key: 'result', width: '96px', header: '各码结论', render: check => uiText(check.result === 'pass' ? '通过' : '不通过') }, { key: 'basis', width: 'minmax(180px,1fr)', header: '检查依据', preserveCell: true, render: check => maskText(check.evidence) }]} empty={<EmptyState title={uiText("未记录本次实际尺码检查")} compact />} />}
+    {report.aql && <Facts cols={2} items={[{ label: 'AQL 抽样', value: ui`批量 ${qtyUnit(report.aql.lotSize)} · 抽检 ${qtyUnit(report.aql.inspected)}（应抽 ${qtyUnit(report.aql.outcome.sampleSize)}）` }, { label: '缺陷', value: ui`致命 ${report.aql.critical} · 严重 ${report.aql.major}（Ac ${report.aql.outcome.major.accept}）· 轻微 ${report.aql.minor}（Ac ${report.aql.outcome.minor.accept}）` }, { label: '抽样判定', value: uiText(report.aql.outcome.result === 'pass' ? '允收' : '拒收') }, ...(report.aql.defects ? [{ label: '缺陷内容', value: maskText(report.aql.defects) }] : [])]} />}
     {report.fabricInspection && <Facts cols={2} items={[{ label: '四分制', value: locale === 'en-US' ? `${report.fabricInspection.rolls.length} ${report.fabricInspection.rolls.length === 1 ? 'roll' : 'rolls'} · ${report.fabricInspection.outcome.totalYards} yd · ${report.fabricInspection.outcome.pointsPer100} pts/100 sq yd (limit ${report.fabricInspection.limit})` : `${report.fabricInspection.rolls.length} 卷 · ${report.fabricInspection.outcome.totalYards} 码 · ${report.fabricInspection.outcome.pointsPer100} 分/100 平方码（允收 ${report.fabricInspection.limit}）` }, { label: '验布判定', value: report.fabricInspection.outcome.result === 'pass' ? uiText('允收') : `${uiText('拒收')}${report.fabricInspection.outcome.rejectedRolls.length ? ` · ${uiText('超分卷')} ` + report.fabricInspection.outcome.rejectedRolls.join(listSep) : ''}` }, ...(() => { const lots = [...new Set(report.fabricInspection.rolls.map(r => r.dyeLot).filter(Boolean))]; return lots.length ? [{ label: '验布缸号', value: lots.join(listSep) }] : []; })(), ...Object.entries({ 色差: report.fabricInspection.lab.shade, 经向缩率: report.fabricInspection.lab.shrinkageWarp !== undefined ? report.fabricInspection.lab.shrinkageWarp + '%' : undefined, 纬向缩率: report.fabricInspection.lab.shrinkageWeft !== undefined ? report.fabricInspection.lab.shrinkageWeft + '%' : undefined, 色牢度: report.fabricInspection.lab.colourfastness }).filter(([, v]) => v !== undefined).map(([label, v]) => ({ label, value: String(v) }))]} />}
     {report.garmentChecks && <Facts cols={2} items={[
       ...(report.garmentChecks.packaging ? [{ label: '包装与正侧唛', value: uiText(GARMENT_CHECK_LABEL[report.garmentChecks.packaging]) }] : []),
       ...(report.garmentChecks.labelling ? [{ label: '洗水标 / 吊牌', value: uiText(GARMENT_CHECK_LABEL[report.garmentChecks.labelling]) }] : []),
       ...(report.garmentChecks.needleDetection ? [{ label: '检针 / 金属检测', value: uiText(GARMENT_CHECK_LABEL[report.garmentChecks.needleDetection]) }] : []),
-      ...(report.garmentChecks.note ? [{ label: '核查备注', value: report.garmentChecks.note }] : []),
+      ...(report.garmentChecks.note ? [{ label: '核查备注', value: maskText(report.garmentChecks.note) }] : []),
     ]} />}
     {!!report.fabricMeasurements?.length && <DataTable ariaLabel={ui`${report.report} · 面料实测`} rows={report.fabricMeasurements.map((fact,index)=>({...fact,key:String(index)}))} rowKey={row=>row.key} columns={[{key:'property',header:'实测项目',preserveCell:true,render:row=>row.property},{key:'actual',header:'实测值',align:'right',preserveCell:true,render:row=>row.actual},{key:'unit',header:'原单位',render:row=>row.unit}]} />}
     {report.measurements.length > 0 && <MeasurementTable rows={report.measurements} unit={domain === 'fabric' ? '' : 'cm'} />}
@@ -951,7 +966,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     });
   const prefillReportLocation = (t: FulfillmentQcTask) => {
     const masked = maskQcLocation(t.location, t, state, canReadSuppliers);
-    return masked === '已隐藏' || masked === uiText('已隐藏') ? '' : masked;
+    return masked === '已隐藏' || masked === uiText('已隐藏') || maskReportText(masked) !== masked ? '' : masked;
   };
   const [location, setLocation] = React.useState(() => prefillReportLocation(task));
   const [result, setResult] = React.useState<MistQc['result'] | ''>(''), [report, setReport] = React.useState(''), [opinion, setOpinion] = React.useState(''), [at, setAt] = React.useState(() => localNow());
@@ -1246,9 +1261,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
       </div>
       <div>
         <Card>
-          <CardHeader title={uiText("本次检查")} sub={ui`${canReadSuppliers ? (task.factory || uiText('未记录')) : uiText('已隐藏')} · ${maskQcLocation(task.location, task, state, canReadSuppliers)}`} />
+          <CardHeader title={uiText("本次检查")} sub={ui`${canReadSuppliers ? (maskReportText(task.factory) || uiText('未记录')) : uiText('已隐藏')} · ${(() => { const loc = maskQcLocation(task.location, task, state, canReadSuppliers); return loc === uiText('已隐藏') ? loc : maskReportText(loc); })()}`} />
           <CardBody><div className="mist-col">
-            <Facts cols={2} items={[{ label: '任务', value: <Mono>{task.code}</Mono> }, { label: '预计检查日', value: task.due || uiText('未排期') }, { label: '现场联系人', value: canReadSuppliers ? (task.contact || uiText('未记录')) : uiText('已隐藏') }, { label: '已有报告', value: ui`${previous.length} 份` }]} />
+            <Facts cols={2} items={[{ label: '任务', value: <Mono>{task.code}</Mono> }, { label: '预计检查日', value: task.due || uiText('未排期') }, { label: '现场联系人', value: canReadSuppliers ? (maskReportText(task.contact) || uiText('未记录')) : uiText('已隐藏') }, { label: '已有报告', value: ui`${previous.length} 份` }]} />
             <span className="mist-note">{uiText("来源：")}{state ? qcSourceDisplayLabel(state, task.source, maskReportText) : ''}</span>
           </div></CardBody>
         </Card>

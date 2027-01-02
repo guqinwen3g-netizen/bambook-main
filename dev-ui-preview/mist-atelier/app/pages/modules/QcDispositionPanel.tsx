@@ -16,6 +16,7 @@ import { isOrderWritableInScope } from './PricingPage';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { InlineReviewBar } from '../InlineReviewBar';
 import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 
 const STATUS: Record<QcDisposition['status'], { label: string; tone: Tone }> = { open: { label: '已登记', tone: 'neutral' }, pending: { label: '待审批', tone: 'warn' }, approved: { label: '已批准', tone: 'ok' }, rejected: { label: '已退回', tone: 'bad' } };
@@ -55,7 +56,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const hiddenCounterparties = React.useMemo(
-    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskText = React.useCallback(

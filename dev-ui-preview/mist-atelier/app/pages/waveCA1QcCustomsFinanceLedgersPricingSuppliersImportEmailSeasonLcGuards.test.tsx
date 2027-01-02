@@ -67,7 +67,7 @@ describe('Wave CA1 — QC/Customs/Finance/Ledgers/Pricing/Suppliers/Import/Email
 
     const ledgersSrc = readPage('FinanceLedgers.tsx');
     expect(ledgersSrc).toContain("const canReadSuppliers = session.hasPermission('suppliers:read' as never);");
-    expect(ledgersSrc).toContain('supplierName={canReadSuppliers ? suppliers.find(([id]) => id === effectiveSupplierId)?.[1] : undefined}');
+    expect(ledgersSrc).toContain('supplierName={canReadSuppliers ? maskLedgerText(suppliers.find(([id]) => id === effectiveSupplierId)?.[1]) : undefined}');
     expect(ledgersSrc).toContain('canReadSuppliers={canReadSuppliers}');
   });
 
