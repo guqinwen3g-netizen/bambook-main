@@ -299,7 +299,7 @@ describe('Wave CF1: workQueue, XiaozhuThread, CostEvidence, Statements, FX/Rebat
 
     renderWithProviders(<CustomerStatementCard />);
     expect(host.textContent).not.toContain('星河服饰');
-    expect(host.textContent).toContain('已隐藏');
+    expect(host.textContent).not.toContain('SOA-2026-0001');
     expect(host.textContent).toContain('生成对账单需要客户读权');
     const createBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('生成对账单')) as HTMLButtonElement;
     expect(createBtn.disabled).toBe(true);

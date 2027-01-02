@@ -164,7 +164,7 @@ export async function mailStateRecords(db: any, workspaceId: string): Promise<Ma
   return scanMailStateRecords(db, workspaceId, { failOnOverflow: true });
 }
 export async function taskHasPendingMail(db:any,workspaceId:string,taskId:string){
-  const rows=await db.mistCommandReceipt.findMany({where:{workspaceId,inputHash:MAIL_STATE_HASH,AND:[{OR:[{result:{path:[MAIL_STATE_FIELD,'sourceTasks',taskId],equals:true}},{result:{path:[MAIL_STATE_FIELD,'sourceTaskId'],equals:taskId}},{result:{path:[MAIL_STATE_FIELD,'authority','agentTaskLease','taskId'],equals:taskId}}]},{OR:['pending','running','failed','unknown','blocked'].map(phase=>({result:{path:[MAIL_STATE_FIELD,'phase'],equals:phase}}))}]},take:1});return rows.length>0;
+  const rows=await db.mistCommandReceipt.findMany({where:{workspaceId,inputHash:MAIL_STATE_HASH,AND:[{OR:[{result:{path:[MAIL_STATE_FIELD,'sourceTasks',taskId],equals:true}},{result:{path:[MAIL_STATE_FIELD,'sourceTaskId'],equals:taskId}},{result:{path:[MAIL_STATE_FIELD,'authority','agentTaskLease','taskId'],equals:taskId}}]},{OR:['pending','running','failed','unknown','blocked'].map(phase=>({result:{path:[MAIL_STATE_FIELD,'phase'],equals:phase}}))}]},orderBy:{id:'asc'},take:1});return rows.length>0;
 }
 function taskObservers(taskId:string|undefined,previous:MailStateRecord[]=[]){
   const ids=new Set<string>(taskId?[taskId]:[]);

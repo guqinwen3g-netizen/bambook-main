@@ -50,7 +50,8 @@ import { OptionInput } from '../OptionInput';
 import { DISCHARGE_AIRPORTS, DISCHARGE_PORTS, INCOTERMS, LOADING_AIRPORTS, LOADING_PORTS, splitIncoterm } from '../../runtime/tradeOptions';
 import { readShippingPlans } from '../../../../../server/src/shared/mistShippingPlan';
 import { ShippingPlansPanel, type ShippingPlanConvertDraft } from './ShippingPlansPanel';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 function shipmentRequestBasis(state:MistState|null,id:string|undefined,sources:readonly string[]){
   if(!state)return null;
@@ -1225,7 +1226,7 @@ export function ShipmentsPage() {
       if (plan.state !== 'cancelled') domainPlansCount[plan.domain] += 1;
     }
     const all = state.fulfillment.shipments;
-    const hiddenShipNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+    const hiddenShipNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms);
     const stripShipSearch = (raw?: string) =>
       stripHiddenCounterpartyNames(raw, hiddenShipNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers });
     const safePlaceForSearch = (raw?: string) => {
@@ -2368,7 +2369,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
   const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const displayForwarder = (raw?: string) => (canReadCustomers && canReadSuppliers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const detailHiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskDetailText = (raw?: string) => (raw && detailHiddenNames.length ? replaceHiddenCounterpartyNames(raw, detailHiddenNames, uiText('已隐藏')) : (raw || ''));

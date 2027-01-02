@@ -20,7 +20,8 @@ import { relationHoldReason, supplierRelationArchivedReason } from '../../../../
 import { businessNow } from '../runtime/businessClock';
 import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { useOptionalMistSession } from '../runtime/auth';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 import { FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, SAMPLE_UNITS, sampleFormUnit, sampleUnitAllowsDecimal, sampleUnitsFor } from '../runtime/tradeOptions';
 
 export type NewRoundInput = { factories: string[]; requirements: string; fileIds: string[]; referenceVersionIds: string[]; targetDate: string; resampleFromVersionId?: string; factoryTasks?: FactoryTaskInput[]; stages?: DevStagePlan[] };
@@ -93,7 +94,7 @@ export function DevRoundsCard({ state, dev, versionId, busy, writeLocked, canRea
   const session = useOptionalMistSession();
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const hiddenRoundNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskRoundText = (raw?: string | null) => (raw && hiddenRoundNames.length ? replaceHiddenCounterpartyNames(raw, hiddenRoundNames) : (raw || ''));
@@ -158,7 +159,7 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
   const canReadSuppliers = canReadSuppliersProp ?? (!session || session.hasPermission('suppliers:read'));
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const hiddenDialogNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskDialogText = (raw?: string | null) => (raw && hiddenDialogNames.length ? replaceHiddenCounterpartyNames(raw, hiddenDialogNames) : (raw || ''));
@@ -291,7 +292,7 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
       <Field label={uiText("本轮共同要求")} required full hint={uiText("建轮时复制进各工厂任务；之后修改共同要求不会自动覆盖，需逐厂同步")}><TextArea disabled={submitLocked || initialReqsHasHidden} value={initialReqsHasHidden ? maskDialogText(form.requirements) : form.requirements} onChange={event => { if (initialReqsHasHidden) return; setForm(previous => ({ ...previous, requirements: event.target.value })); }} /></Field>
       <Field label={uiText("本轮目标日期")} required hint={uiText("各工厂要求日期默认取此日期")}><TextInput disabled={submitLocked} type="date" value={form.targetDate} onChange={event => setForm(previous => ({ ...previous, targetDate: event.target.value }))} /></Field>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("共同要求附件")}><span className="mist-field-label">{uiText("共同要求附件")}</span>
-        {form.fileIds.map(id => { const rawFile = state.files.find(file => file.id === id); const maskedFiles = form.fileIds.map(x => { const f = state.files.find(file => file.id === x); return f ? { ...f, name: maskDialogText(f.name) } : undefined; }); return <div key={id} className="mist-row">{rawFile ? <FileName file={{ ...rawFile, name: maskDialogText(rawFile.name) }} files={maskedFiles} /> : <span>{id}</span>}<ImageRoleTag files={state.files} ids={form.fileIds} id={id} /><span className="mist-spacer" />{imageRole(state.files, form.fileIds, id) === 'supplement' && <Button size="sm" variant="quiet" disabled={submitLocked} onClick={() => setForm(previous => ({ ...previous, fileIds: withPrimaryImage(previous.fileIds, id) }))}>{uiText("设为主图")}</Button>}<Button size="sm" variant="quiet" disabled={submitLocked} onClick={() => setForm(previous => ({ ...previous, fileIds: previous.fileIds.filter(item => item !== id) }))}>{uiText("移除")}</Button></div>; })}
+        {form.fileIds.map(id => { const rawFile = state.files.find(file => file.id === id); const maskedFiles = form.fileIds.map(x => { const f = state.files.find(file => file.id === x); return f ? { ...f, name: maskDialogText(f.name) } : undefined; }); return <div key={id} className="mist-row">{rawFile ? <FileName file={{ ...rawFile, name: maskDialogText(rawFile.name) }} files={maskedFiles} formatName={maskDialogText} /> : <span>{id}</span>}<ImageRoleTag files={state.files} ids={form.fileIds} id={id} /><span className="mist-spacer" />{imageRole(state.files, form.fileIds, id) === 'supplement' && <Button size="sm" variant="quiet" disabled={submitLocked} onClick={() => setForm(previous => ({ ...previous, fileIds: withPrimaryImage(previous.fileIds, id) }))}>{uiText("设为主图")}</Button>}<Button size="sm" variant="quiet" disabled={submitLocked} onClick={() => setForm(previous => ({ ...previous, fileIds: previous.fileIds.filter(item => item !== id) }))}>{uiText("移除")}</Button></div>; })}
         <UploadZone disabled={submitLocked} title={uiText(imageUploadTitle(state.files, form.fileIds))} hint={uiText("可附参考图、工艺单等")} onFiles={files => {
           if (submitLocked) return;
           const epoch = uploadEpochRef.current;
@@ -327,7 +328,7 @@ export function RoundRequirementsDialog({ round, state, busy, writeLocked, failu
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const hiddenRoundNames = React.useMemo(
-    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [state, canReadCustomers, canReadSuppliers],
   );
   const reqContainsHidden = Boolean(round?.requirements && hiddenRoundNames.length && replaceHiddenCounterpartyNames(round.requirements, hiddenRoundNames, '__HIDDEN__') !== round.requirements);

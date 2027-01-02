@@ -8346,6 +8346,177 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       }),
     };
   }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.drafts?.length) {
+    const hideDraftCustomer = cq2HideCust && (!hasScope(actor, 'products:read') || isAgentPrincipalLike(actor));
+    next.drafts = next.drafts.map(draft => {
+      if (!draft?.values || typeof draft.values !== 'object') return draft;
+      const vals = draft.values as Record<string, any>;
+      return {
+        ...draft,
+        values: {
+          ...vals,
+          ...(hideDraftCustomer && typeof vals.customer === 'string' && vals.customer ? { customer: '已隐藏' } : {}),
+          ...(hideDraftCustomer && 'customerId' in vals ? { customerId: '' } : {}),
+          ...(typeof vals.name === 'string' && vals.name ? { name: cq2RedactText(vals.name, true) } : {}),
+          ...(typeof vals.style === 'string' && vals.style ? { style: cq2RedactText(vals.style, true) } : {}),
+          ...(typeof vals.goal === 'string' && vals.goal ? { goal: cq2RedactText(vals.goal, true) } : {}),
+          ...(typeof vals.fabric === 'string' && vals.fabric ? { fabric: cq2RedactText(vals.fabric, true) } : {}),
+          ...(typeof vals.note === 'string' && vals.note ? { note: cq2RedactText(vals.note, true) } : {}),
+          ...(typeof vals.request === 'string' && vals.request ? { request: cq2RedactText(vals.request, true) } : {}),
+          ...(typeof vals.requestNote === 'string' && vals.requestNote ? { requestNote: cq2RedactText(vals.requestNote, true) } : {}),
+          ...(typeof vals.description === 'string' && vals.description ? { description: cq2RedactText(vals.description, true) } : {}),
+          ...(typeof vals.requester === 'string' && vals.requester ? { requester: cq2RedactText(vals.requester, true) } : {}),
+          ...(typeof vals.color === 'string' && vals.color ? { color: cq2RedactText(vals.color, true) } : {}),
+        } as any,
+      };
+    });
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.rounds?.length) {
+    next.rounds = next.rounds.map(r => (
+      typeof r.requirements === 'string' && r.requirements
+        ? { ...r, requirements: cq2RedactText(r.requirements, true) }
+        : r
+    ));
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.platform) {
+    let platformPatch: Partial<typeof next.platform> | null = null;
+    if (next.platform.boms?.length) {
+      platformPatch = {
+        ...(platformPatch ?? {}),
+        boms: next.platform.boms.map(b => ({
+          ...b,
+          ...(typeof b.description === 'string' && b.description ? { description: cq2RedactText(b.description, true) } : {}),
+          ...(Array.isArray(b.lines)
+            ? {
+                lines: b.lines.map(l => (
+                  l && typeof l.description === 'string' && l.description
+                    ? { ...l, description: cq2RedactText(l.description, true) }
+                    : l
+                )),
+              }
+            : {}),
+        })),
+      };
+    }
+    if (next.platform.fabricCostStandards?.length) {
+      platformPatch = {
+        ...(platformPatch ?? {}),
+        fabricCostStandards: next.platform.fabricCostStandards.map(std => ({
+          ...std,
+          ...(typeof (std as any).note === 'string' && (std as any).note ? { note: cq2RedactText((std as any).note, true) } : {}),
+          ...(Array.isArray(std.seriesAddons)
+            ? {
+                seriesAddons: std.seriesAddons.map(a => (
+                  a && typeof a.name === 'string' && a.name
+                    ? { ...a, name: cq2RedactText(a.name, true) }
+                    : a
+                )),
+              }
+            : {}),
+          ...(Array.isArray(std.finishAddons)
+            ? {
+                finishAddons: std.finishAddons.map(a => (
+                  a && typeof a.name === 'string' && a.name
+                    ? { ...a, name: cq2RedactText(a.name, true) }
+                    : a
+                )),
+              }
+            : {}),
+          ...(Array.isArray((std as any).specialBlendAddons)
+            ? {
+                specialBlendAddons: (std as any).specialBlendAddons.map((a: any) => (
+                  a && typeof a.name === 'string' && a.name
+                    ? { ...a, name: cq2RedactText(a.name, true) }
+                    : a
+                )),
+              }
+            : {}),
+        })),
+      };
+    }
+    if (next.platform.fabricCostMaterials?.length) {
+      platformPatch = {
+        ...(platformPatch ?? {}),
+        fabricCostMaterials: next.platform.fabricCostMaterials.map(mat => ({
+          ...mat,
+          ...(typeof mat.name === 'string' && mat.name ? { name: cq2RedactText(mat.name, true) } : {}),
+          ...(typeof mat.spec === 'string' && mat.spec ? { spec: cq2RedactText(mat.spec, true) } : {}),
+        })),
+      };
+    }
+    if (next.platform.fabricCostSnapshots?.length) {
+      platformPatch = {
+        ...(platformPatch ?? {}),
+        fabricCostSnapshots: next.platform.fabricCostSnapshots.map(snap => ({
+          ...snap,
+          ...(typeof snap.fabricName === 'string' && snap.fabricName ? { fabricName: cq2RedactText(snap.fabricName, true) } : {}),
+          ...(typeof snap.note === 'string' && snap.note ? { note: cq2RedactText(snap.note, true) } : {}),
+          ...(snap.input && (Array.isArray(snap.input.customSpecialAddons) || Array.isArray(snap.input.compositions))
+            ? {
+                input: {
+                  ...snap.input,
+                  ...(Array.isArray(snap.input.customSpecialAddons)
+                    ? {
+                        customSpecialAddons: snap.input.customSpecialAddons.map(a => (
+                          a && typeof a.name === 'string' && a.name
+                            ? { ...a, name: cq2RedactText(a.name, true) }
+                            : a
+                        )),
+                      }
+                    : {}),
+                  ...(Array.isArray(snap.input.compositions)
+                    ? {
+                        compositions: snap.input.compositions.map(comp => (
+                          comp && typeof (comp as any).label === 'string' && (comp as any).label
+                            ? { ...comp, label: cq2RedactText((comp as any).label, true) }
+                            : comp
+                        )),
+                      }
+                    : {}),
+                },
+              }
+            : {}),
+          ...(snap.result && Array.isArray(snap.result.reviewReasons)
+            ? {
+                result: {
+                  ...snap.result,
+                  reviewReasons: snap.result.reviewReasons.map(r => (typeof r === 'string' && r ? cq2RedactText(r, true) : r)),
+                },
+              }
+            : {}),
+        })),
+      };
+    }
+    if (platformPatch) {
+      next.platform = { ...next.platform, ...platformPatch };
+    }
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.orderFunding?.assignments?.length) {
+    next.orderFunding = {
+      ...next.orderFunding,
+      assignments: next.orderFunding.assignments.map(a => (
+        typeof a.note === 'string' && a.note
+          ? { ...a, note: cq2RedactText(a.note, true) }
+          : a
+      )),
+    };
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.fxRevaluations?.length) {
+    next.fxRevaluations = next.fxRevaluations.map(rv => ({
+      ...rv,
+      ...(typeof rv.note === 'string' && rv.note ? { note: cq2RedactText(rv.note, true) } : {}),
+      ...(rv.voided && typeof rv.voided.reason === 'string' && rv.voided.reason
+        ? { voided: { ...rv.voided, reason: cq2RedactText(rv.voided.reason, true) } }
+        : {}),
+    }));
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.sealUses?.length) {
+    next.sealUses = next.sealUses.map(use => (
+      typeof use.reason === 'string' && use.reason
+        ? { ...use, reason: cq2RedactText(use.reason, true) }
+        : use
+    ));
+  }
   if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.crm) {
     const nextFollowUps = Array.isArray(next.crm.followUps) && next.crm.followUps.length
       ? next.crm.followUps.map(fu => {

@@ -36,7 +36,8 @@ import { parsePurchaseContent, purchaseChoices, purchaseContent, sourceOrderBloc
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen, type ReasonedAction } from './pageKit';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { safeBusinessDate } from '../../runtime/businessClock';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 const STATE_TONE: Record<MistRfq['state'], Tone> = { open: 'accent', awarded: 'ok', cancelled: 'neutral' };
 const PAGE_SIZE = 20;
@@ -65,7 +66,7 @@ function rfqSourceLabel(state: MistState, r: MistRfq) {
   return fulfillmentSourceLabel(state,{kind:'orderLine',orderId:r.orderId,lineId:r.lineId});
 }
 export function rfqLedgerRows(state: MistState | undefined, domain: FulfillmentPurchase['domain'], needle: string, sourceLineId?: string, canReadSuppliers = true, canReadCustomers = true) {
-  const hiddenNames = state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : [];
+  const hiddenNames = state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : [];
   const cleanSearch = (raw: string) => stripHiddenCounterpartyNames(raw, hiddenNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers });
   return (state ? readRfqs(state) : []).filter(r=>r.domain===domain&&(!sourceLineId||r.lineId===sourceLineId))
     .filter(r=>!needle||`${r.code} ${cleanSearch(r.description)} ${cleanSearch(rfqSourceLabel(state!,r))} ${canReadSuppliers ? r.quotes.map(q=>q.supplier).join(' ') : ''}`.toLowerCase().includes(needle))
@@ -83,17 +84,17 @@ function maskRfqDestination(
   const placeholder = localized ? uiText('已隐藏') : '已隐藏';
   let masked = maskSupplierLocation(rawDest, state, canReadSuppliers);
   if (!localized && masked === uiText('已隐藏')) masked = '已隐藏';
-  if (!canReadCustomers && masked && masked !== placeholder && masked !== '已隐藏') {
-    const hiddenCustomers = collectHiddenCounterpartyNames(state, { canReadCustomers: false, canReadSuppliers: true });
-    if (hiddenCustomers.length) {
-      masked = replaceHiddenCounterpartyNames(masked, hiddenCustomers, placeholder);
+  if ((!canReadCustomers || !canReadSuppliers) && masked && masked !== placeholder && masked !== '已隐藏') {
+    const hiddenTokens = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms);
+    if (hiddenTokens.length) {
+      masked = replaceHiddenCounterpartyNames(masked, hiddenTokens, placeholder);
     }
   }
   return masked;
 }
 
 export function rfqLedgerExport(state: MistState, domain: FulfillmentPurchase['domain'], needle: string, day: string, sourceLineId?: string, canSeePrice = true, canReadSuppliers = true, canReadCustomers = true) {
-  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms);
   const maskExportText = (raw: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames, '已隐藏') : raw);
   return {name:'询价台账',headers:['编号','来源','内容','数量','单位','需求交期','交付地点','报价截止','已报家数','受邀家数','最低报价','币种','最低报价供应商','状态','中标供应商','生成采购单'],
     rows:rfqLedgerRows(state,domain,needle,sourceLineId,canReadSuppliers,canReadCustomers).map(r=>{
@@ -219,7 +220,10 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const liveWsRef = React.useRef({ state, ws });
   liveWsRef.current = { state, ws };
-  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }), [state, canReadCustomers, canReadSuppliers]);
+  const hiddenPartyNames = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
   const maskRfqText = React.useCallback((raw: string | undefined) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, uiText('已隐藏')) : (raw || '')), [hiddenPartyNames]);
   const label = (r: MistRfq) => state ? maskRfqText(rfqSourceLabel(state, r)) : '';
   const rfqAccess = ws?.workspace?.access;
@@ -237,7 +241,9 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
     );
   };
   const buildDevOptions = (srcState: MistState | undefined, srcAccess: typeof rfqAccess, srcCanReadSuppliers: boolean, srcCanReadCustomers: boolean) => {
-    const names = srcState ? collectHiddenCounterpartyNames(srcState, { canReadCustomers: srcCanReadCustomers, canReadSuppliers: srcCanReadSuppliers }) : [];
+    const names = srcState
+      ? collectHiddenTextTokens(srcState, { canReadCustomers: srcCanReadCustomers, canReadSuppliers: srcCanReadSuppliers }, hiddenSideContactData(srcState, srcCanReadCustomers, srcCanReadSuppliers).hiddenTerms)
+      : [];
     const maskDev = (raw?: string) => (raw && names.length ? replaceHiddenCounterpartyNames(raw, names, uiText('已隐藏')) : (raw || ''));
     return (srcState?.devs || [])
       .filter(d => !d.closure && developmentDomain(d.values) === domain && isDevWritableInRfq(d, srcState, srcAccess))
@@ -553,7 +559,10 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
   const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace();
   const canReadSuppliers = typeof session?.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true;
   const canReadCustomers = typeof session?.hasPermission === 'function' ? session.hasPermission('relations:read') : true;
-  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }), [state, canReadCustomers, canReadSuppliers]);
+  const hiddenPartyNames = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
   const maskText = (raw?: string, exportPlain = false) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, exportPlain ? '已隐藏' : uiText('已隐藏')) : (raw || ''));
   const maskSup = (name?: string) => (!canReadSuppliers ? uiText('已隐藏') : (name || ''));
   const rfqAccess = workspace?.access;

@@ -35,7 +35,8 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
 import { maxValidRevision, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 type Tab = 'documents' | 'letterhead';
 type Domain = FulfillmentShipment['domain'];
@@ -115,6 +116,20 @@ export function DocumentCenterPage() {
       }
     };
   }, [workspace?.id, route.section]);
+  const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const hiddenCounterparties = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskDocText = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties) : (raw || '')),
+    [hiddenCounterparties],
+  );
+  const stripDocHiddenForSearch = React.useCallback(
+    (raw?: string) => stripHiddenCounterpartyNames(raw, hiddenCounterparties, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenCounterparties, canReadCustomers, canReadSuppliers],
+  );
   React.useEffect(() => {
     if (!pendingGeneratedDownload) return;
     if (pendingGeneratedDownload.workspaceId !== workspace?.id) {
@@ -123,7 +138,8 @@ export function DocumentCenterPage() {
     }
     const found = state?.files.find(file => file.id === pendingGeneratedDownload.fileId);
     if (!found) return;
-    const fileToDownload = found.name ? found : { ...found, name: pendingGeneratedDownload.fallbackName };
+    const rawName = found.name || pendingGeneratedDownload.fallbackName;
+    const fileToDownload = { ...found, name: maskDocText(rawName) };
     setPendingGeneratedDownload(null);
     const handleDownloadError = (cause: unknown) => {
       if (!scope.isCurrent()) return;
@@ -136,7 +152,7 @@ export function DocumentCenterPage() {
     } catch (cause) {
       handleDownloadError(cause);
     }
-  }, [pendingGeneratedDownload, state?.files, workspace?.id, downloadFile, scope, setFileFailure, toast]);
+  }, [pendingGeneratedDownload, state?.files, workspace?.id, downloadFile, scope, setFileFailure, toast, maskDocText]);
   const can = session.hasPermission('customs:write'), canInvoices = session.hasPermission('invoices:read') && (!session.canAccessView || session.canAccessView(View.Invoices));
   const canVoidRecognizedInvoice = session.hasPermission('invoices:write');
   const canReadOrders = session.hasPermission('orders:read') && (!session.canAccessView || session.canAccessView(View.Orders));
@@ -299,22 +315,8 @@ export function DocumentCenterPage() {
   }, [docs, domainOf]);
   const domain: Domain = domainChoice || (routed ? domainOf(routed) : undefined) || contextShipment?.domain || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (domainCounts.hasGarment || !domainCounts.hasFabric ? 'garment' : 'fabric');
   const inDomain = React.useMemo(() => hasContext ? docs : docs.filter(d => domainOf(d) === domain), [hasContext, docs, domainOf, domain]);
-  const canReadCustomers = session.hasPermission('relations:read');
-  const canReadSuppliers = session.hasPermission('suppliers:read');
   const hiddenSections = React.useMemo(() => new Set(workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace?.access?.hidden]);
   const canSeeReceivables = canInvoices && !hiddenSections.has('receivables');
-  const hiddenCounterparties = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
-    [state, canReadCustomers, canReadSuppliers],
-  );
-  const maskDocText = React.useCallback(
-    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties) : (raw || '')),
-    [hiddenCounterparties],
-  );
-  const stripDocHiddenForSearch = React.useCallback(
-    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties, '') : (raw || '')),
-    [hiddenCounterparties],
-  );
   const canReadCustomersRef = React.useRef(canReadCustomers);
   canReadCustomersRef.current = canReadCustomers;
   const canReadSuppliersRef = React.useRef(canReadSuppliers);
@@ -349,7 +351,7 @@ export function DocumentCenterPage() {
     if (typeFilter !== 'all' && d.type !== typeFilter) return false;
     if (!needle) return true;
     const ship = shipmentById.get(d.shipmentId);
-    return `${d.number} ${d.externalRef || ''} ${stripDocHiddenForSearch(d.title)} ${d.type} ${ship?.code || ''} ${canReadCustomers ? (ship?.customer || '') : ''} ${orderCodeById.get(d.orderId) || ''} ${stripDocHiddenForSearch(d.externalIssue?.issuer || '')}`.toLowerCase().includes(needle);
+    return `${d.number} ${stripDocHiddenForSearch(d.externalRef || '')} ${stripDocHiddenForSearch(d.title)} ${d.type} ${ship?.code || ''} ${canReadCustomers ? (ship?.customer || '') : ''} ${orderCodeById.get(d.orderId) || ''} ${stripDocHiddenForSearch(d.externalIssue?.issuer || '')}`.toLowerCase().includes(needle);
   }), [inDomain, typeFilter, needle, shipmentById, orderCodeById, canReadCustomers, stripDocHiddenForSearch]);
   const statusCounts = React.useMemo(() => {
     const out: Record<StatusFilter, number> = { active: 0, draft: 0, issued: 0, void: 0 };
@@ -398,9 +400,9 @@ export function DocumentCenterPage() {
     setFileFailure('');
     try {
       const incomplete = issuedForBundle.find(d => !d.fileIds.length);
-      if (incomplete) throw new Error(ui`${incomplete.number || incomplete.title} 缺少正式原件`);
+      if (incomplete) throw new Error(ui`${maskDocText(incomplete.number || incomplete.title)} 缺少正式原件`);
       const refs = [...new Set(issuedForBundle.flatMap(d => d.fileIds))]
-        .map(fileId => ({ fileId, name: state.files.find(f => f.id === fileId)?.name || '正式单据' }));
+        .map(fileId => ({ fileId, name: maskDocText(state.files.find(f => f.id === fileId)?.name || '正式单据') }));
       const name = contextShipment.code + '-正式单据';
       requestGeneratedExport({ filename: name + '.zip', rowCount: refs.length, run: async () => {
         if (!revLock.isCurrent(snap.scope, snap.epoch) || bundleRunIdRef.current !== runId || !scope.isCurrent() || bundleBusyRef.current) return;
@@ -408,7 +410,7 @@ export function DocumentCenterPage() {
         setBundling(true);
         try {
           const result = await workspaceFileBundle(refs, state.files, readFile, {
-            name, date: issuedForBundle[0].issuedAt || issuedForBundle[0].createdAt, isCurrent,
+            name, date: issuedForBundle[0].issuedAt || issuedForBundle[0].createdAt, isCurrent, formatName: maskDocText,
           });
           if (!isCurrent()) return;
           downloadGeneratedBlob(new Blob([new Uint8Array(result.bytes).buffer], { type: 'application/zip' }), result.name);
@@ -446,9 +448,10 @@ export function DocumentCenterPage() {
     printBusyRef.current = true;
     setFileFailure('');
     try {
+      const safeFileName = maskDocText(file.name);
       await pdfPreview.open({
-        title: file.name || '单据预览',
-        filename: file.name || 'document.pdf',
+        title: safeFileName || '单据预览',
+        filename: safeFileName || 'document.pdf',
         loadBlob: () => readFile(file),
         isCurrent,
       });
@@ -640,7 +643,7 @@ export function DocumentCenterPage() {
               toast(uiText(message), 'bad');
             };
             try {
-              void Promise.resolve(downloadFile(realFile.name ? realFile : { ...realFile, name: fallbackName })).catch(handleDownloadError);
+              void Promise.resolve(downloadFile({ ...realFile, name: maskDocText(realFile.name || fallbackName) })).catch(handleDownloadError);
             } catch (cause) {
               handleDownloadError(cause);
             }
@@ -670,7 +673,14 @@ export function DocumentCenterPage() {
       initialValues: { blNo: d.bl?.blNo || d.number || '', kind: d.bl?.kind || 'original', originals: d.bl?.originals || 3, siDocumentId: d.bl ? currentSiId : (si.length === 1 ? si[0].id : ''), confirmDraft: '', release: '' },
       submit: v => {
         const siDocumentId = text(v, 'siDocumentId');
-        return runWithLock({ type: 'fulfillment.documents.bl', payload: { id: d.id, blNo: text(v, 'blNo'), kind: text(v, 'kind') as BillOfLadingKind, originals: text(v, 'kind') === 'original' ? Number(v.originals) : 0, ...(siDocumentId ? { siDocumentId } : d.bl?.siDocumentId ? { siDocumentId: '' } : {}), ...(text(v, 'confirmDraft').trim() ? { confirmDraft: text(v, 'confirmDraft') } : {}), ...(text(v, 'release').trim() ? { release: text(v, 'release') } : {}) } }, snap);
+        const kind = text(v, 'kind') as BillOfLadingKind;
+        let originals = 0;
+        if (kind === 'original') {
+          const rawOriginals = text(v, 'originals').trim();
+          if (!/^[1-6]$/.test(rawOriginals)) throw new Error('正本份数须为 1 至 6 的整数');
+          originals = Number(rawOriginals);
+        }
+        return runWithLock({ type: 'fulfillment.documents.bl', payload: { id: d.id, blNo: text(v, 'blNo'), kind, originals, ...(siDocumentId ? { siDocumentId } : d.bl?.siDocumentId ? { siDocumentId: '' } : {}), ...(text(v, 'confirmDraft').trim() ? { confirmDraft: text(v, 'confirmDraft') } : {}), ...(text(v, 'release').trim() ? { release: text(v, 'release') } : {}) } }, snap);
       } };
   };
   const issueSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
@@ -877,9 +887,9 @@ function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, canVoid
     <Facts items={[
       { label: '出运', value: s ? (onShipment ? <TextLink onClick={onShipment}>{s.code}</TextLink> : <Mono preserve>{s.code}</Mono>) : uiText('出运不可用') },
       { label: '客户', value: s?.customer ? (canReadCustomers ? s.customer : uiText('已隐藏')) : '—' },
-      { label: '运输', value: s ? `${uiText(MODE_LABEL[s.mode])} · ${s.portOfLoading} → ${s.portOfDischarge}` : '—' },
+      { label: '运输', value: s ? `${uiText(MODE_LABEL[s.mode])} · ${maskText(maskSupplierLocation(s.portOfLoading, state, canReadSuppliers))} → ${maskText(maskSupplierLocation(s.portOfDischarge, state, canReadSuppliers))}` : '—' },
       { label: '对应订单', value: order ? (onOrder ? <TextLink onClick={() => onOrder(order)}>{order.code}</TextLink> : order.code) : uiText(d.orderId ? '订单不可用' : '整票出运') },
-      ...(d.type === 'CI' || d.externalRef ? [{ label: '外部/自编发票号', value: d.externalRef || uiText('未填写') }] : []),
+      ...(d.type === 'CI' || d.externalRef ? [{ label: '外部/自编发票号', value: maskText(d.externalRef) || uiText('未填写') }] : []),
       ...(d.type === 'CI'&&!order?.replacementSource ? [{ label: d.receivableDueCondition?'合同账期':'CI 合同应收日', value: d.receivableDueCondition?.terms || d.dueDate || uiText('未填写') }] : []),
       { label: '标题', value: maskText(d.title) },
       { label: '创建', value: `${d.actor} · ${shortWhen(d.createdAt)}` },

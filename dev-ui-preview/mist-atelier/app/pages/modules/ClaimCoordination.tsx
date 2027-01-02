@@ -18,7 +18,8 @@ import { CONTACT_CHANNELS, CURRENCIES, UNITS, localizedUnitOptions } from '../..
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import { isRevisionConflictError } from './useRevisionLock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 
 const validRevision = (revision: unknown): number | undefined =>
@@ -66,7 +67,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   const actorIdRef = React.useRef(actorId);
   actorIdRef.current = actorId;
   const hiddenCounterpartyNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskText = (raw?: string) => (raw && hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : raw || '');

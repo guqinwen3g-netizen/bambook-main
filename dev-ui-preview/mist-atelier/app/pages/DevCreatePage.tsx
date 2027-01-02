@@ -28,6 +28,8 @@ import { FailureNotice } from '../runtime/FailureNotice';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { isOrderWritableInScope } from './modules/PricingPage';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -326,6 +328,14 @@ export function DevCreatePage(){
   },[rawManageableCustomers,state,devAccess,meId]);
   const canReadCustomers=!session||typeof session.hasPermission!=='function'||session.hasPermission('relations:read');
   const canReadSuppliers=!session||typeof session.hasPermission!=='function'||session.hasPermission('suppliers:read');
+  const devCreateHiddenTokens=React.useMemo(
+    ()=>state?collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers},hiddenSideContactData(state,canReadCustomers,canReadSuppliers).hiddenTerms):[],
+    [state,canReadCustomers,canReadSuppliers],
+  );
+  const maskDevCreateFileName=React.useCallback(
+    (name:string)=>name&&devCreateHiddenTokens.length?replaceHiddenCounterpartyNames(name,devCreateHiddenTokens,uiText('已隐藏')):name,
+    [devCreateHiddenTokens],
+  );
   const canReadCustomersRef=React.useRef(canReadCustomers);
   canReadCustomersRef.current=canReadCustomers;
   const inManageableScope=React.useCallback((id:string)=>!manageableCustomers||manageableCustomers.includes(id),[manageableCustomers]);
@@ -475,7 +485,7 @@ export function DevCreatePage(){
         </FormSection>}
         {step==='files'&&<FormSection title={uiText("附件")}>
           <UploadZone disabled={writeLocked||loading||!state} title={uiText("上传附件")} hint={uiText("PDF、图片、Excel · ≤50MB")} onFiles={files=>{if(!writeLocked&&!loading&&state)void upload(files);}} />
-          {selectedFiles.map(file=><div className="mist-row mist-section" key={file.id}><FileName file={file} files={selectedFiles} /><ImageRoleTag files={state?.files} ids={fileIds} id={file.id}/><span className="mist-spacer" />{canWrite&&imageRole(state?.files,fileIds,file.id)==='supplement'&&<TextLink disabled={writeLocked} onClick={()=>{if(writeLocked)return;setFileIds(previous=>withPrimaryImage(previous,file.id));setDirty(true);}}>{uiText("设为主图")}</TextLink>}<TextLink icon={Download} onClick={()=>void downloadFile(file).catch(cause=>setMessage(cause instanceof Error?cause.message:'下载失败'))}>{uiText("下载")}</TextLink>{canWrite&&<TextLink icon={Trash2} disabled={writeLocked} data-ai-sensitive="true" onClick={()=>{if(!writeLocked)void removeFile(file.id);}}>{uiText("移除")}</TextLink>}</div>)}
+          {selectedFiles.map(file=><div className="mist-row mist-section" key={file.id}><FileName file={file} files={selectedFiles} formatName={maskDevCreateFileName} /><ImageRoleTag files={state?.files} ids={fileIds} id={file.id}/><span className="mist-spacer" />{canWrite&&imageRole(state?.files,fileIds,file.id)==='supplement'&&<TextLink disabled={writeLocked} onClick={()=>{if(writeLocked)return;setFileIds(previous=>withPrimaryImage(previous,file.id));setDirty(true);}}>{uiText("设为主图")}</TextLink>}<TextLink icon={Download} onClick={()=>void downloadFile({...file,name:maskDevCreateFileName(file.name)}).catch(cause=>setMessage(cause instanceof Error?cause.message:'下载失败'))}>{uiText("下载")}</TextLink>{canWrite&&<TextLink icon={Trash2} disabled={writeLocked} data-ai-sensitive="true" onClick={()=>{if(!writeLocked)void removeFile(file.id);}}>{uiText("移除")}</TextLink>}</div>)}
         </FormSection>}
         {step==='review'&&<FormSection title={uiText("确认提交")}><KeyValue items={[{label:'开发对象',value:f.name||'—'},{label:'发起方',value:uiText(developmentInitiatorLabel(f))},{label:'费用',value:uiText(developmentCharged(f)?'收费':'不收费')},{label:developmentInitiator(f)==='internal'?'款号':'客户 / 款号',value:developmentInitiator(f)==='internal'?(f.style||'—'):`${customerName} · ${f.style||'—'}`},{label:'季节 / 品类',value:`${f.season} · ${uiText(f.category)}`},{label:'面料 / 颜色',value:`${f.fabric||'—'} · ${f.color||'—'}`},{label:fabricDomain?'目标单价':'目标 FOB 单价',value:f.target?`${f.target} ${fabricDomain?f.targetCurrency:'USD'} / ${uiUnit(fabricDomain?(f.targetUnit||''):'件')}`:'—'},...(fabricDomain?[{label:'目标成分',value:requirements.composition},{label:'克重 / 幅宽原值',value:`${requirements.weightValue||uiText('待分析')} ${requirements.weightUnit} / ${requirements.widthValue||uiText('待分析')} ${requirements.widthUnit}`},{label:'纱支 / 组织',value:`${requirements.yarn} / ${uiText(requirements.weave)}`},{label:'用途 / 手感',value:`${uiText(requirements.usage)||'—'} / ${uiText(requirements.handle)||'—'}`},{label:'后整理 / 性能',value:`${uiText(requirements.finish)||'—'} / ${requirements.performance||'—'}`},{label:'计划形态',value:uiText(f.sampleForm)||'—'}]:[{label:'尺码基准',value:uiText(f.sizeBase)}]),{label:'开发目标',value:f.goal||'—'},{label:f.stages?'工序链':'工厂',value:f.stages&&state?devStageChainText(canReadSuppliers?devStagesOf(state,f.stages):devStagesOf(state,f.stages).map(st=>({...st,factory:st.factory?uiText('已隐藏'):''}))):f.factories.map(id=>canReadSuppliers?developmentFactoryName(state,id):uiText('已隐藏')).join(locale==='en-US'?', ':'、')||'—'},{label:'协作人',value:f.collaborators||'—'},{label:'首样数量',value:`${f.sampleQuantity} ${uiUnit(fabricDomain?(f.sampleUnit||''):'件')} / ${uiText('工厂')}`},{label:'目标日期',value:f.due||'—'},{label:'附件',value:ui`${selectedFiles.length} 个`}]} /></FormSection>}
         <FormFooter><span className="mist-note">{locale==='en-US'?`Step ${idx+1} / ${STEPS.length}`:`第 ${idx+1} / ${STEPS.length} 步`}</span><span className="mist-spacer" />{idx>0&&<Button variant="quiet" icon={ArrowLeft} data-ai-guide="dev-create.prev" onClick={()=>{setStep(STEPS[idx-1].id);setTouched(false);}}>{uiText("上一步")}</Button>}{idx<STEPS.length-1?<Button variant="primary" iconRight={ArrowRight} data-ai-guide="dev-create.next" data-ai-guide-label={uiText("下一步")} onClick={next}>{uiText("下一步")}</Button>:<Button variant="primary" loading={busy} iconRight={ArrowRight} data-ai-guide="dev-create.submit" data-ai-guide-label={uiText("创建开发案")} data-ai-sensitive="true" onClick={()=>void save(true)}>{uiText("创建开发案")}</Button>}</FormFooter>

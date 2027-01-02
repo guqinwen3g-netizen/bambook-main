@@ -209,13 +209,13 @@ describe('Wave CW1 Frontend Hardening (CW1-01..CW1-10)', () => {
   it('CW1-08: GarmentTrimTasks & GarmentMaterials enforce riskPrivacy, positive finite numbers, valid calendar day, live refs, and optionsOf', () => {
     const trimSrc = readAppFile('pages/GarmentTrimTasks.tsx');
     expect(trimSrc).toContain('isCalendarDay');
-    expect(trimSrc).toContain('collectHiddenCounterpartyNames');
+    expect(trimSrc).toContain('collectHiddenTextTokens');
     expect(trimSrc).toContain('liveCanWriteRef');
     expect(trimSrc).toContain('trimHasHidden');
     expect(trimSrc).toContain('maskTrimText(task.requirements)');
 
     const matSrc = readAppFile('pages/GarmentMaterials.tsx');
-    expect(matSrc).toContain('collectHiddenCounterpartyNames');
+    expect(matSrc).toContain('collectHiddenTextTokens');
     expect(matSrc).toContain('showOfferTerms');
     expect(matSrc).toContain('optionsOf:buildProductOptions');
     expect(matSrc).toContain('optionsOf:buildTrimTaskOptions');

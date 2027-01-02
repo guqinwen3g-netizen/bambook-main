@@ -13,7 +13,8 @@ import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { MistPresentedErrorContext } from '../runtime/errorPresentation';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { isOrderWritableInScope } from './modules/PricingPage';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -30,7 +31,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const canReadCustomers = session.hasPermission('relations:read');
   const hiddenFileNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(workspace.state, { canReadCustomers, canReadSuppliers }),
+    () => (workspace.state ? collectHiddenTextTokens(workspace.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(workspace.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [workspace.state, canReadCustomers, canReadSuppliers],
   );
   const maskFileName = (raw: string) => (hiddenFileNames.length ? replaceHiddenCounterpartyNames(raw, hiddenFileNames) : raw);

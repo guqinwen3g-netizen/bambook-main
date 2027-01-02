@@ -77,7 +77,7 @@ describe('Wave CH1 前端权限脱敏与交互边界回归 (CH1-01..CH1-10)', ()
     const wsSrc = fs.readFileSync(path.join(pagesDir, 'FinanceWorkspace.tsx'), 'utf8');
     expect(wsSrc).toContain('financeRecords(state, { canReadSuppliers, canReadCustomers, claimsHidden, payablesHidden })');
     expect(wsSrc).toContain('!claimsHidden && Boolean(state?.platform)');
-    expect(wsSrc).toContain("r.partyMasked ? '' : r.party");
+    expect(wsSrc).toContain("r.partyMasked ? '' : stripRecordSearch(r.party)");
     expect(wsSrc).toContain('supplierPayment = (!payablesHidden && canReadSuppliers)');
     expect(wsSrc).toContain('factoryUses=(!claimsHidden && canReadSuppliers && current?.receipt)');
   });

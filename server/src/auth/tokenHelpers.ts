@@ -87,14 +87,32 @@ export function serializeAuthUser(user: any, roles: AgentRole[], permissions: st
   };
 }
 
+/** 认证/鉴权热路径统一的有界角色与权限树 include（确定性 orderBy + 合理上限，防 users × roles × permissions 扇出放大）。 */
+export const BOUNDED_USER_ROLES_INCLUDE = {
+  roles: {
+    orderBy: { id: 'asc' as const },
+    take: 100,
+    include: {
+      department: true,
+      role: {
+        include: {
+          permissions: {
+            orderBy: { id: 'asc' as const },
+            take: 500,
+            include: { permission: true },
+          },
+        },
+      },
+    },
+  },
+  primaryDepartment: true,
+} as const;
+
 /** 按 id 加载带角色/权限树的用户（与登录路由 include 完全一致）。 */
 export async function loadUserWithRoles(prisma: PrismaClient, userId: string) {
   return prisma.userAccount.findFirst({
     where: { id: userId, deletedAt: null },
-    include: {
-      roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
-      primaryDepartment: true,
-    },
+    include: BOUNDED_USER_ROLES_INCLUDE,
   });
 }
 

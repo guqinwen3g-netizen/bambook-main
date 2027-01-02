@@ -14,7 +14,7 @@ describe('Wave CT1 Frontend Hardening (CT1-01..CT1-10)', () => {
     const src = read('modules/AssistantPage.tsx');
     expect(src).toContain('isRiskSourceHidden');
     expect(src).toContain('maskSupplierLocation');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('replaceHiddenCounterpartyNames');
     expect(src).toContain('searchText');
   });
@@ -67,7 +67,7 @@ describe('Wave CT1 Frontend Hardening (CT1-01..CT1-10)', () => {
 
   it('CT1-03: ShipmentsPage fixes inverted isCalendarDay, checks factory handover instant, masks consignee/port/note/CSV, and reads liveSource on CI dueDate', () => {
     const src = read('modules/ShipmentsPage.tsx');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('maskSupplierLocation');
     expect(src).toContain('assertShipmentInstant');
     expect(src).not.toMatch(/if\s*\(\s*!isCalendarDay\(etd\)\s*\|\|\s*!isCalendarDay\(eta\)\s*\)\s*throw.*晚于/);
@@ -77,7 +77,7 @@ describe('Wave CT1 Frontend Hardening (CT1-01..CT1-10)', () => {
   it('CT1-04: ProcurementPage applies riskPrivacy across list/detail/search/CSV and guards due/confirmedDue/at instants', () => {
     const src = read('modules/ProcurementPage.tsx');
     expect(src).toContain('parseStrictBusinessInstant');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('stripHiddenCounterpartyNames');
     expect(src).toContain('canReadCustomers');
     expect(src).toContain('stripProcSearch(p.description)');
@@ -91,7 +91,7 @@ describe('Wave CT1 Frontend Hardening (CT1-01..CT1-10)', () => {
   it('CT1-05: ClaimsPage masks problem/basis/decisionNote/goodsSource/CSV, blocks editing hidden-party draft, and validates refund date/account live', () => {
     const src = read('modules/ClaimsPage.tsx');
     expect(src).toContain('isCalendarDay');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('stripClaimSearch(row.problem)');
     expect(src).toContain('maskClaimText(row.problem)');
     expect(src).toContain('该处置草稿包含当前权限不可见的往来方信息，不能直接编辑');
@@ -187,7 +187,7 @@ describe('Wave CT1 Frontend Hardening (CT1-01..CT1-10)', () => {
 
   it('CT1-09: PricingPage integrates riskPrivacy across search/list/detail/CSV and live-verifies save & PricingApplyCard against wRef.current.state', () => {
     const src = read('modules/PricingPage.tsx');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('stripPricingSearch(r.basis)');
     expect(src).toContain('maskPricingText(r.basis)');
     expect(src).toContain('maskApplyText(source?.label)');

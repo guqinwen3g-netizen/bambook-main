@@ -23,7 +23,7 @@ describe('Wave CS1 Frontend Hardening (CS1-01..CS1-10)', () => {
   it('CS1-02: ShippingPlansPanel masks consignee/port/note, eliminates Search Oracle, and aligns all 5 server guards', () => {
     const src = read('modules/ShippingPlansPanel.tsx');
     expect(src).toContain('maskSupplierLocation');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('replaceHiddenCounterpartyNames');
     expect(src).toContain('const CONTINUOUS_PLAN_UNITS = new Set([\'米\', \'码\', \'公斤\'])');
     expect(src).toContain('consigneeProtected');
@@ -132,7 +132,7 @@ describe('Wave CS1 Frontend Hardening (CS1-01..CS1-10)', () => {
 
   it('CS1-07: BomPage integrates riskPrivacy, blocks masked draft editing, clears Search Oracle, and resolves live anchor options', () => {
     const src = read('modules/BomPage.tsx');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('stripBomHiddenForSearch');
     expect(src).toContain('isBomProtected');
     expect(src).toContain('optionsOf: () => [{ value: \'\', label: \'请选择\' }, ...anchorEntriesFor(r, wRef.current.state)');

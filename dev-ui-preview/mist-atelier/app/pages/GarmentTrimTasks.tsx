@@ -9,7 +9,8 @@ import type { MistDev } from '../../../../server/src/shared/mistWorkspace';
 import { uiText } from '../../../../services/interfaceLanguage';
 import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { businessNow } from '../runtime/businessClock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 import { useOptionalMistSession } from '../runtime/auth';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { FileName } from '../runtime/files';
@@ -87,7 +88,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const hiddenTrimNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, w.state ? hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms : undefined),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskTrimText = (raw?: string | null) => (raw && hiddenTrimNames.length ? replaceHiddenCounterpartyNames(raw, hiddenTrimNames) : raw || '');
@@ -117,7 +118,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const getFile = (id: string) => w.state?.files.find(file => file.id === id);
   const originals = (ids: string[]) => ids.map(id => {
     const file = getFile(id);
-    return file ? <FileName key={id} file={file} label={maskTrimText(file.name)}/> : null;
+    return file ? <FileName key={id} file={file} label={maskTrimText(file.name)} formatName={maskTrimText}/> : null;
   });
   const wsLocked = w.saving || !!w.pending || !!w.pendingCreate;
   const actionLocked = wsLocked || !!generating || !!packaging;
@@ -259,7 +260,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     const file = getFile(notice.fileId);
     if (!file) return;
     setFailure('');
-    void w.downloadFile(file).catch(error => { if (scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error)); });
+    void w.downloadFile({ ...file, name: maskTrimText(file.name) }).catch(error => { if (scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error)); });
   };
   const bundle = async (notice: TrimNotice) => {
     if (lock.current || !w.state || !liveCanReadSuppliersRef.current) return;
@@ -271,7 +272,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     setFailure('');
     setPackaging(notice.fileId);
     try {
-      const result = await developmentNoticeBundle(notice, w.state.files, w.readFile, stillCurrent);
+      const result = await developmentNoticeBundle(notice, w.state.files, w.readFile, stillCurrent, maskTrimText);
       if (!stillCurrent()) return;
       downloadGeneratedBlob(new Blob([new Uint8Array(result.bytes).buffer], { type: 'application/zip' }), result.name, { revokeAfter: 30_000 });
     } catch (error) {

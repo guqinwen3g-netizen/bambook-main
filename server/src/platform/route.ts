@@ -641,7 +641,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     try {
       const rows = await options.prisma.companyMember.findMany({
         where: { companyId: req.params.id },
-        include: { user: { select: { id: true, displayName: true, email: true, status: true, metadata:true,roles:{where:{role:{companyId:req.params.id}},include:{role:{select:{name:true}}}} } } },
+        include: { user: { select: { id: true, displayName: true, email: true, status: true, metadata:true,roles:{where:{role:{companyId:req.params.id}},orderBy:{id:'asc'},take:100,include:{role:{select:{name:true}}}} } } },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         take: pagination.take + 1,
         ...(pagination.skip !== undefined ? { skip: pagination.skip } : {}),

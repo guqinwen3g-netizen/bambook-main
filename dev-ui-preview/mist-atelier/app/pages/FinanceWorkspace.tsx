@@ -22,7 +22,8 @@ import { downloadMistCsv } from './OrderListPage';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { payableSources, supplierPayableSummary } from '../../../../server/src/shared/mistPayables';
 import { monthLocked } from '../../../../server/src/shared/mistPeriodClose';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 export { FinancePayables } from './FinancePayables';
 
 /** 精确十进制转有符号整数分（非负且不超过两位小数优先走 parseMoneyMinor；支持负数与 3+ 位小数半入；超界或异常值返回 null 而非抛异常）。 */
@@ -161,7 +162,9 @@ export function financeRecords(
   for (const app of state?.platform?.creditApplications || []) {
     if (app.paymentId) customerRefundPaymentIds.add(app.paymentId);
   }
-  const hiddenPartyNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const hiddenPartyNames = state
+    ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms)
+    : [];
   const maskRecordRef = (rawRef: string | undefined, maskedPartyName?: string): { ref: string; refMasked: boolean } => {
     const raw = rawRef || '';
     if (!raw) return { ref: '', refMasked: false };
@@ -222,12 +225,16 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     );
   }, [canReadSuppliers, state?.platform?.claims]);
   const canShowPartialPayer = (receiptId: string) => canReadCustomers && (canReadSuppliers || (!claimsHidden && Boolean(state?.platform) && !factoryRecoveryReceiptIds?.has(receiptId)));
-  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }), [state, canReadCustomers, canReadSuppliers]);
+  const hiddenPartyNames = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
   const maskAllocationBasis = (raw?: string) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, uiText('已隐藏')) : (raw || ''));
-  const rows = financeRecords(state, { canReadSuppliers, canReadCustomers, claimsHidden, payablesHidden }), partials = (state?.partialReceipts ?? []).filter(r => (direction === 'all' || direction === 'receipt') && (currency === 'all' || currency === r.currency) && (!query.trim() || `${r.code} ${canShowPartialPayer(r.id) ? r.payer : ''} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase()))), currencies = [...new Set([...rows.map(r => r.currency), ...(state?.partialReceipts ?? []).map(r => r.currency)])].sort();
+  const stripRecordSearch = (raw?: string) => stripHiddenCounterpartyNames(raw, hiddenPartyNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers });
+  const rows = financeRecords(state, { canReadSuppliers, canReadCustomers, claimsHidden, payablesHidden }), partials = (state?.partialReceipts ?? []).filter(r => (direction === 'all' || direction === 'receipt') && (currency === 'all' || currency === r.currency) && (!query.trim() || `${r.code} ${canShowPartialPayer(r.id) ? stripRecordSearch(r.payer) : ''} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase()))), currencies = [...new Set([...rows.map(r => r.currency), ...(state?.partialReceipts ?? []).map(r => r.currency)])].sort();
   const knownAccounts=new Set((state?.bankAccounts||[]).map(a=>a.id));
   const isUnassigned=(r:FinanceRecord)=>!knownAccounts.has((r.receipt||r.payment)?.accountId||'');
-  const shown = rows.filter(r => (direction === 'all' || (direction==='unassigned'?accountsVisible&&isUnassigned(r):r.direction === direction)) && (currency === 'all' || r.currency === currency) && (!query.trim() || `${r.code} ${r.partyMasked ? '' : r.party} ${r.refMasked ? '' : r.ref} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase())));
+  const shown = rows.filter(r => (direction === 'all' || (direction==='unassigned'?accountsVisible&&isUnassigned(r):r.direction === direction)) && (currency === 'all' || r.currency === currency) && (!query.trim() || `${r.code} ${r.partyMasked ? '' : stripRecordSearch(r.party)} ${r.refMasked ? '' : stripRecordSearch(r.ref)} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase())));
   const [page, setPage] = React.useState(1);
   const pageFilterKey = `${session.sessionKey}\0${workspace.workspace?.id ?? ''}\0${direction}\0${currency}\0${query}`;
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);

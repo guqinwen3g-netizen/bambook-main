@@ -24,7 +24,7 @@ beforeEach(()=>{
 });
 afterEach(()=>{act(()=>root.unmount());host.remove();vi.restoreAllMocks();vi.unstubAllGlobals();});
 it('offers independent notice and ZIP downloads and uses the authenticated file reader',async()=>{
- render();expect(getByRole(host,'button',{name:'通知单',exact:true})).toBeTruthy();await download();expect(store.bundle).toHaveBeenCalledWith(version.notices[0],store.value.state.files,store.value.readFile,expect.any(Function));expect(store.anchor).toHaveBeenCalledWith('NOTICE-1-附件包.zip');
+ render();expect(getByRole(host,'button',{name:'通知单',exact:true})).toBeTruthy();await download();expect(store.bundle).toHaveBeenCalledWith(version.notices[0],store.value.state.files,store.value.readFile,expect.any(Function),expect.any(Function));expect(store.anchor).toHaveBeenCalledWith('NOTICE-1-附件包.zip');
 });
 it('shows a file failure and allows retry without creating a partial download',async()=>{
  store.bundle.mockRejectedValueOnce(new Error('原件读取失败'));render();await download();expect(host.textContent).toContain('原件读取失败');expect(store.anchor).not.toHaveBeenCalled();await download();expect(store.anchor).toHaveBeenCalledTimes(1);

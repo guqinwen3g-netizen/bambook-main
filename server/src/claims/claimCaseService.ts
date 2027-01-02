@@ -402,6 +402,14 @@ export async function cancelClaimCase(
       const pending = dispositions.filter((d: any) => d.status !== 'Cancelled');
       const pendingIds = pending.map((d: any) => d.id);
       if (pendingIds.length > 0) {
+        if (typeof tx.$queryRawUnsafe === 'function') {
+          const sortedPendingIds = [...pendingIds].sort();
+          for (let i = 0; i < sortedPendingIds.length; i += 200) {
+            const chunk = sortedPendingIds.slice(i, i + 200);
+            const placeholders = chunk.map((_, idx) => `$${idx + 1}`).join(', ');
+            await tx.$queryRawUnsafe(`SELECT id FROM "ClaimDisposition" WHERE id IN (${placeholders}) ORDER BY id ASC FOR UPDATE`, ...chunk);
+          }
+        }
         if (typeof tx.claimDisposition?.updateMany === 'function') {
           let updatedDispCount = 0;
           for (let i = 0; i < pendingIds.length; i += 200) {
@@ -447,8 +455,15 @@ export async function cancelClaimCase(
             throw new ClaimTransactionError({ code: 'AUTHORIZATION_UNAVAILABLE', message: '案件待处理审批记录超出安全上限，请联系管理员核对' });
           }
         }
-        const approvalIds = [...approvalIdSet];
+        const approvalIds = [...approvalIdSet].sort();
         if (approvalIds.length > 0) {
+          if (typeof tx.$queryRawUnsafe === 'function') {
+            for (let i = 0; i < approvalIds.length; i += 200) {
+              const chunk = approvalIds.slice(i, i + 200);
+              const placeholders = chunk.map((_, idx) => `$${idx + 1}`).join(', ');
+              await tx.$queryRawUnsafe(`SELECT id FROM "ApprovalRequest" WHERE id IN (${placeholders}) ORDER BY id ASC FOR UPDATE`, ...chunk);
+            }
+          }
           for (let i = 0; i < approvalIds.length; i += 200) {
             const chunk = approvalIds.slice(i, i + 200);
             const cancelledRes = await tx.approvalRequest.updateMany({

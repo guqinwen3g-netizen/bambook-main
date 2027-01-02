@@ -6,7 +6,7 @@ import { emailLinkCustomerId, type EmailMessage } from '../../../../server/src/s
 import { isSyncedConfirmationEmail } from '../../../../server/src/shared/mistOrderGovernance';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { useOptionalMistSession } from '../runtime/auth';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 
 const MAX_CONFIRMATION_EMAILS = 20;
 
@@ -254,10 +254,9 @@ export function confirmationEmailItem(
   if (state && messageTouchesHiddenSide(state, message, canReadCustomers, canReadSuppliers, hiddenEmails)) {
     return { id, subject: uiText('已隐藏'), from: '', date: (message.at || '').slice(0, 10), customerMatch: false, missing: true };
   }
-  const hiddenNames = [
-    ...(state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
-    ...hiddenEmails.hiddenTerms,
-  ];
+  const hiddenNames = state
+    ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenEmails.hiddenTerms)
+    : hiddenEmails.hiddenTerms;
   const maskedFrom = maskConfirmationEmailFrom(state, message, canReadCustomers, canReadSuppliers, hiddenNames, hiddenEmails);
   const rawSubject = message.subject || '（无主题）';
   const subject = rawSubject === '（无主题）' || !hiddenNames.length
@@ -340,10 +339,7 @@ export function ConfirmationEmailPicker({
     [state, canReadCustomers, canReadSuppliers],
   );
   const hiddenNames = React.useMemo(
-    () => [
-      ...(state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
-      ...hiddenEmails.hiddenTerms,
-    ],
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenEmails.hiddenTerms) : hiddenEmails.hiddenTerms),
     [state, canReadCustomers, canReadSuppliers, hiddenEmails],
   );
   const [open, setOpen] = React.useState(false);

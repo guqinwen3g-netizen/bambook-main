@@ -18,7 +18,7 @@ describe('Wave CV1 Frontend Hardening (CV1-01..CV1-10)', () => {
 
   it('CV1-02: CustomsDeclarationPanel wires riskPrivacy + maskSupplierLocation across search, table, Excel export, and live edit guards', () => {
     const src = readAppFile('pages/modules/CustomsDeclarationPanel.tsx');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('maskSupplierLocation');
     expect(src).toContain('stripHiddenCounterpartyNames');
     expect(src).toContain('classificationHasHidden');
@@ -143,7 +143,7 @@ describe('Wave CV1 Frontend Hardening (CV1-01..CV1-10)', () => {
     expect(badTaskDue).toContain('要求日期须为有效日期');
 
     const roundsSrc = readAppFile('pages/DevRounds.tsx');
-    expect(roundsSrc).toContain('collectHiddenCounterpartyNames');
+    expect(roundsSrc).toContain('collectHiddenTextTokens');
     expect(roundsSrc).toContain('maskRoundText(view.round.requirements)');
     expect(roundsSrc).toContain('maskDialogText(rawFile.name)');
     expect(roundsSrc).toContain('reqContainsHidden');

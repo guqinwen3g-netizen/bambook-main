@@ -29,7 +29,7 @@ export async function buildActualMoqLines(db: any, lines: any[], family?: string
       }
     }
     if (!productAssetId && code) {
-      const assets = await db.productAsset.findMany({ where: { sku: code, deletedAt: null }, select: { id: true }, take: 2 });
+      const assets = await db.productAsset.findMany({ where: { sku: code, deletedAt: null }, select: { id: true }, orderBy: { id: 'asc' }, take: 2 });
       if (assets.length === 1) productAssetId = assets[0].id;
     }
     return {

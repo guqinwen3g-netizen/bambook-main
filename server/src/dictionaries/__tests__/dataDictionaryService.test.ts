@@ -407,17 +407,21 @@ describe('upsert 写入字典', () => {
     expect(prisma.dataDictionaryHistory.create).not.toHaveBeenCalled();
   });
 
-  it('History 写入失败不抛错（容错）', async () => {
+  it('History 写入失败触发回滚并抛错（CZ2-09 原子事务 fail-closed，不返回假 historyId、不清缓存）', async () => {
     const prisma = makePrisma({
       findUnique: vi.fn().mockResolvedValue(makeRow({ isSystem: false, entries: [{ key: 'pending', label: '待确认', order: 1 }] })),
       historyCreate: vi.fn().mockRejectedValue(new Error('DB down')),
     });
     const svc = createDataDictionaryService(prisma);
-    const r = await svc.upsert({
-      code: 'order_status', name: 'X', category: 'order',
-      entries: [{ key: 'pending', label: '待确认', order: 1 }],
-    });
-    expect(r.dict).toBeDefined();
+    await svc.getByCode('order_status');
+    expect(svc.__cacheSize()).toBeGreaterThan(0);
+    await expect(
+      svc.upsert({
+        code: 'order_status', name: 'X', category: 'order',
+        entries: [{ key: 'pending', label: '待确认', order: 1 }],
+      }),
+    ).rejects.toThrow('DB down');
+    expect(svc.__cacheSize()).toBeGreaterThan(0);
   });
 
   it('upsert 后相关缓存被清空', async () => {

@@ -6,15 +6,17 @@ import { emailAnalysisText, parseEmailAnalysis, safeSlice } from '../../shared/m
 import type { EmailMessage } from '../../shared/mistEmail';
 import { mistBusinessDate, mistBusinessInstant } from '../../shared/mistBusinessClock';
 import { MistApiError } from '../errors';
-import { isAgentActor } from '../agentDelegation';
 import type { MistState } from '../../shared/mistWorkspace';
 import {
+  canReadFabricCost,
   canReadProcurementPrice,
   canReadQuotationCost,
   canReadSupplierBank,
   collectCompanyBankMaskHints,
   collectHiddenPartyNamesForActor,
   collectSupplierBankMaskHints,
+  filterSupplierBankHintsForHuman,
+  isAgentPrincipalLike,
   maskExplicitSwiftLabels,
   maskKnownBankHintsOnly,
   maskLabeledBankAccounts,
@@ -23,6 +25,7 @@ import {
   maskSharedMailStructuredForActor,
 } from '../access';
 import { runMistScopedCompletion, type MistAssistantDependencies } from '../assistant';
+import { restrictedSensitiveFiles } from '../filePrivacy';
 import { redactCredentials, redactCredentialsDeep } from '../redactCredentials';
 import { responseLanguagePrompt, responseLocale, responseUserMessage, type ResponseLocale } from '../responseLanguage';
 import type { MistRepository } from '../repository';
@@ -75,12 +78,12 @@ function collectMailHiddenCounterpartyRegexes(
   return compileMailPartyRegexes(tokens);
 }
 export async function analyzeEmail(repository: MistRepository, actor: TokenPayload, workspaceId: string, messageId: string, body: unknown, signal?: AbortSignal, deps: MistAssistantDependencies = {}) {
-  if (isAgentActor(actor)) throw new MistApiError('FORBIDDEN', 'Agent 会话不能触发邮件 AI 整理', 403);
+  if (isAgentPrincipalLike(actor)) throw new MistApiError('FORBIDDEN', 'Agent 会话不能触发邮件 AI 整理', 403);
   const b = body as Record<string, unknown>;
   if (!b || typeof b !== 'object' || Array.isArray(b) || Object.keys(b).some(k => !['consent', 'locale'].includes(k)) || b.consent !== true) throw new MistApiError('INVALID_INPUT', '请确认使用平台 AI 整理此邮件', 400);
   const locale = responseLocale(b.locale);
   const context = await repository.getForAssistant(actor, workspaceId);
-  if (isAgentActor(context.actor)) throw new MistApiError('FORBIDDEN', 'Agent 会话不能触发邮件 AI 整理', 403);
+  if (isAgentPrincipalLike(context.actor)) throw new MistApiError('FORBIDDEN', 'Agent 会话不能触发邮件 AI 整理', 403);
   if (!hasScope(context.actor, 'emails:write') || !hasScope(context.actor, 'emails:read')) throw new MistApiError('FORBIDDEN', '需要邮件办理权限', 403);
   const message = context.workspace.state.email.messages.find(m => m.id === messageId);
   if (!message) throw new MistApiError('NOT_FOUND', '邮件不存在或当前账号不可见', 404);
@@ -89,14 +92,19 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
   const expectedAnalysisId = message.analysis?.id ?? null;
   const rawText = emailAnalysisText(message);
   const account = context.workspace.state.email.accounts.find(a => a.id === message.accountId);
-  const isSharedAccount = !account || account.kind === 'shared' || !account.ownerId || account.ownerId !== context.actor.userId;
+  const isSharedAccount = !account || account.kind !== 'personal' || !account.ownerId || account.ownerId !== context.actor.userId;
   const missingQuoteCost = !canReadQuotationCost(context.actor);
   const missingProcPrice = !canReadProcurementPrice(context.actor);
+  const missingFabricCost = !canReadFabricCost(context.actor);
+  const missingProfit = !hasScope(context.actor, 'sensitive:profit' as any);
+  const missingTaxBase = !hasScope(context.actor, 'sensitive:tax_base' as any);
   const missingRelations = !hasScope(context.actor, 'relations:read');
   const missingSuppliers = !hasScope(context.actor, 'suppliers:read');
   const missingSupplierBank = !canReadSupplierBank(context.actor);
   const rawHints = (context as { hiddenPartyHints?: { customerNames?: string[]; supplierNames?: string[] } }).hiddenPartyHints;
   const rawBankHints = (context as { supplierBankHints?: { accountNos?: string[]; swifts?: string[] } }).supplierBankHints;
+  const rawCompanyBankHints = (context as { companyBankHints?: { accountNos?: string[]; swifts?: string[] } }).companyBankHints;
+  const rawRestrictedSensitiveFileIds = (context as { restrictedSensitiveFileIds?: Set<string> }).restrictedSensitiveFileIds;
   const hiddenPartyRegexes = isSharedAccount
     ? collectMailHiddenCounterpartyRegexes(context.workspace.state, context.actor, rawHints)
     : [];
@@ -109,15 +117,24 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
         };
       })()
     : null;
-  const isAgentMail = (context.actor as { actorKind?: unknown }).actorKind === 'agent';
+  const isAgentMail = isAgentPrincipalLike(context.actor);
   const companyBankHintsForMail = isSharedAccount && missingSupplierBank && !isAgentMail
-    ? collectCompanyBankMaskHints(context.workspace.state)
+    ? (() => {
+        const local = collectCompanyBankMaskHints(context.workspace.state);
+        return {
+          accountNos: [...new Set([...(rawCompanyBankHints?.accountNos || []), ...local.accountNos])],
+          swifts: [...new Set([...(rawCompanyBankHints?.swifts || []), ...local.swifts])],
+        };
+      })()
     : null;
+  const effectiveBankHints = mergedBankHints && !isAgentMail
+    ? filterSupplierBankHintsForHuman(mergedBankHints, companyBankHintsForMail)
+    : mergedBankHints;
   const redactHiddenPartiesAndBank = (value: string): string => {
     let out = value;
     for (const re of hiddenPartyRegexes) out = out.replace(re, '已隐藏');
     if (isSharedAccount && missingSupplierBank) {
-      out = maskKnownBankHintsOnly(out, mergedBankHints?.accountNos ?? [], mergedBankHints?.swifts ?? []);
+      out = maskKnownBankHintsOnly(out, effectiveBankHints?.accountNos ?? [], effectiveBankHints?.swifts ?? []);
       out = maskExplicitSwiftLabels(out, companyBankHintsForMail?.swifts ?? []);
       out = maskLabeledBankAccounts(out, companyBankHintsForMail?.accountNos ?? []);
     }
@@ -201,8 +218,35 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
   // P0 防护：共享邮箱中只要缺少报价成本/采购单价权限，或邮件原文/模型输出触发利润/银行账户/计税依据任一脱敏，
   // 一律走只读预览（persisted: false），严禁写库覆盖高权限角色的真实共享分析。
   const wasProjectedMasked = Boolean((message as { contentMasked?: boolean }).contentMasked);
+  const missingOptionalSensitiveScope = missingFabricCost || missingProfit || missingTaxBase || missingSupplierBank;
+  const restrictedAttachmentIds = isSharedAccount && missingOptionalSensitiveScope && message.attachments?.some(a => Boolean(a?.fileId))
+    ? (rawRestrictedSensitiveFileIds ?? restrictedSensitiveFiles(context.workspace.state, context.actor, context.workspace.ownerId))
+    : null;
+  const hasRestrictedAttachment = Boolean(
+    restrictedAttachmentIds && message.attachments.some(a => Boolean(a?.fileId && restrictedAttachmentIds.has(a.fileId))),
+  );
+  const analysisContainsMaskedPlaceholder = (a?: { summary?: string; fields?: Array<{ value?: string; quote?: string }>; warnings?: string[] }) => Boolean(
+    a && (
+      (typeof a.summary === 'string' && a.summary.includes('已隐藏'))
+      || (Array.isArray(a.fields) && a.fields.some(f => (typeof f?.value === 'string' && f.value.includes('已隐藏')) || (typeof f?.quote === 'string' && f.quote.includes('已隐藏'))))
+      || (Array.isArray(a.warnings) && a.warnings.some(w => typeof w === 'string' && w.includes('已隐藏')))
+    ),
+  );
+  const existingAnalysisHiddenForActor = Boolean(
+    isSharedAccount
+    && missingOptionalSensitiveScope
+    && message.analysis
+    && (
+      analysisContainsMaskedPlaceholder(message.analysis)
+      || maskOutputForActor(message.analysis.summary || '') !== (message.analysis.summary || '')
+      || (message.analysis.fields || []).some(f => maskOutputForActor(f.value || '') !== (f.value || '') || maskOutputForActor(f.quote || '') !== (f.quote || ''))
+      || (message.analysis.warnings || []).some(w => maskOutputForActor(w || '') !== (w || ''))
+    ),
+  );
   const additionalScopeMasked = isSharedAccount && (
     wasProjectedMasked
+    || hasRestrictedAttachment
+    || existingAnalysisHiddenForActor
     || redactedMessage.subject !== credRedactedSubject
     || redactedMessage.body !== credRedactedBody
     || safeSummary !== rawSummary

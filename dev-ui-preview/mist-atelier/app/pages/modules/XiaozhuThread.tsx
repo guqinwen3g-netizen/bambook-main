@@ -15,6 +15,8 @@ import { useOptionalMistSession } from '../../runtime/auth';
 import { canOpenMistView } from '../../routeAccess';
 import { isBatchConfirmableDraftProposal, mailProposalDetails } from '../AgentProposalDialog';
 import { formatProposalDisplay } from '../../runtime/agentProposalDisplay';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { useTypewriterText } from '../../runtime/useTypewriterText';
 import { useImeEnterGuard } from './useImeEnterGuard';
@@ -122,10 +124,11 @@ function Elapsed({ since }: { since: string }) {
   return <span className="mist-xz-elapsed" role="timer" aria-live="off">· {ui`${seconds} 秒`}</span>;
 }
 
-function Trail({ task, items, active, activeLabel, since, recovering, onOpen, canOpen, onPreviewAttachment }: {
+function Trail({ task, items, active, activeLabel, since, recovering, onOpen, canOpen, onPreviewAttachment, maskText = raw => raw || '' }: {
   task: AgentTaskView; items: AgentTaskTrailItem[]; active: boolean; activeLabel?: string; since?: string; recovering?: boolean; onOpen: OpenRecord;
   canOpen?: (view: string, id: string, target?: import('../../nav').RouteTarget) => boolean;
   onPreviewAttachment?: ThreadActions['onPreviewAttachment'];
+  maskText?: (raw?: string | null) => string;
 }) {
   const [expanded, setExpanded] = React.useState<boolean>();
   const open = expanded ?? active;
@@ -148,21 +151,22 @@ function Trail({ task, items, active, activeLabel, since, recovering, onOpen, ca
           <Icon icon={KIND_ICON[step.kind]} size="xs" />
           <div className="mist-xz-step-body">
             {ref && view && canOpenStepRef
-              ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(view, ref.id, ref.section ? { section: ref.section } : undefined)}>{step.label}</button>
+              ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(view, ref.id, ref.section ? { section: ref.section } : undefined)}>{maskText(step.label)}</button>
               : attachment && onPreviewAttachment ? <button type="button" className="mist-xz-ref" onClick={() => step.taskAttachmentPage === undefined
-                ? onPreviewAttachment(task, attachment) : onPreviewAttachment(task, attachment, step.taskAttachmentPage)}>{uiText(step.label)}</button>
-              : <span>{uiText(step.label)}</span>}
-            {step.progress && <p>{step.progress}</p>}
+                ? onPreviewAttachment(task, attachment) : onPreviewAttachment(task, attachment, step.taskAttachmentPage)}>{uiText(maskText(step.label))}</button>
+              : <span>{uiText(maskText(step.label))}</span>}
+            {step.progress && <p>{maskText(step.progress)}</p>}
             {!!step.refs?.length && <p>{step.refs.map(({ id, label, type, view, section }, index) => {
               const targetView = view ?? VIEW[type];
+              const safeRefLabel = maskText(label);
               return <React.Fragment key={id}>
                 {index > 0 && ' · '}
                 {targetView && (!canOpen || canOpen(targetView, id, section ? { section } : undefined))
-                  ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(targetView, id, section ? { section } : undefined)}>{label}</button>
-                  : <span>{label}</span>}
+                  ? <button type="button" className="mist-xz-ref" onClick={() => onOpen(targetView, id, section ? { section } : undefined)}>{safeRefLabel}</button>
+                  : <span>{safeRefLabel}</span>}
               </React.Fragment>;
             })}</p>}
-            {step.detail && <p>{uiText(step.detail)}</p>}
+            {step.detail && <p>{uiText(maskText(step.detail))}</p>}
           </div>
         </li>;
       })}
@@ -170,7 +174,7 @@ function Trail({ task, items, active, activeLabel, since, recovering, onOpen, ca
   </div>;
 }
 
-function Question({ task, onAnswer, busy }: { task: AgentTaskView; onAnswer: (task: AgentTaskView, id: string, text: string) => void | Promise<unknown>; busy?: boolean }) {
+function Question({ task, onAnswer, busy, maskText = raw => raw || '' }: { task: AgentTaskView; onAnswer: (task: AgentTaskView, id: string, text: string) => void | Promise<unknown>; busy?: boolean; maskText?: (raw?: string | null) => string }) {
   const [text, setText] = React.useState('');
   const ime = useImeEnterGuard();
   const sendingRef = React.useRef(false);
@@ -198,7 +202,7 @@ function Question({ task, onAnswer, busy }: { task: AgentTaskView; onAnswer: (ta
     }
   };
   return <div className="mist-xz-card" data-tone="ask"><div className="mist-xz-card-h"><Icon icon={HelpCircle} size="sm" /><b>{uiText('小竹想先确认')}</b></div>
-    <p>{open.question}</p>
+    <p>{maskText(open.question)}</p>
     <div className="mist-xz-answer"><input aria-label={uiText('回答小竹')} value={text} maxLength={2000} disabled={busy} placeholder={uiText('输入回答')} onChange={e => setText(e.target.value)} onCompositionStart={ime.onCompositionStart} onCompositionEnd={ime.onCompositionEnd} onBlur={ime.onBlur} onKeyDown={e => { if (e.key === 'Enter' && !ime.isImeEvent(e)) { e.preventDefault(); send(); } }} />
       <Button size="sm" variant="ai" data-ai-sensitive="true" loading={busy} disabled={busy||!text.trim()} onClick={send}>{uiText('回答')}</Button></div></div>;
 }
@@ -317,8 +321,8 @@ export function DownloadOriginal({name, onDownload}: {name:string;onDownload:()=
 }
 
 /** 本轮确认后生成的文件：放在回答下方，点开即下载。 */
-function ProducedFiles({ proposals, onOpen }: { proposals: AgentProposal[]; onOpen: (fileId: string) => void }) {
-  return <div className="mist-xz-files">{proposals.map(p => <button key={p.id} type="button" className="mist-xz-file" title={p.produced!.fileName} onClick={() => onOpen(p.produced!.fileId)}><Icon icon={FileText} size="sm" /><span>{p.produced!.fileName}</span><Icon icon={Download} size="xs" /></button>)}</div>;
+function ProducedFiles({ proposals, onOpen, maskText = raw => raw || '' }: { proposals: AgentProposal[]; onOpen: (fileId: string) => void; maskText?: (raw?: string | null) => string }) {
+  return <div className="mist-xz-files">{proposals.map(p => { const safeFileName = maskText(p.produced!.fileName); return <button key={p.id} type="button" className="mist-xz-file" title={safeFileName} onClick={() => onOpen(p.produced!.fileId)}><Icon icon={FileText} size="sm" /><span>{safeFileName}</span><Icon icon={Download} size="xs" /></button>; })}</div>;
 }
 
 export function XiaozhuTurnShell({ children, status }: { children: React.ReactNode; status?: React.ReactNode }) {
@@ -337,6 +341,20 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
     canReadSuppliers: !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read'),
     hiddenKeys: new Set(workspaceCtx?.workspace?.access?.hidden?.map(section => section.key) ?? []),
   }), [session, workspaceCtx?.workspace?.access?.hidden]);
+  const hiddenThreadTokens = React.useMemo(
+    () => (state
+      ? collectHiddenTextTokens(
+          state,
+          { canReadCustomers: threadSourceOpts.canReadCustomers, canReadSuppliers: threadSourceOpts.canReadSuppliers },
+          hiddenSideContactData(state, threadSourceOpts.canReadCustomers, threadSourceOpts.canReadSuppliers).hiddenTerms,
+        )
+      : []),
+    [state, threadSourceOpts.canReadCustomers, threadSourceOpts.canReadSuppliers],
+  );
+  const maskThreadText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenThreadTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenThreadTokens, uiText('已隐藏')) : (raw || '')),
+    [hiddenThreadTokens],
+  );
   const canOpenTrailRecord = actions.canOpenRecord ?? (
     session?.canAccessView
       ? (view: string, id: string, target?: import('../../nav').RouteTarget) => canOpenMistView(
@@ -397,29 +415,36 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
       && (!t.attachments?.length || (!!t.conversationId && ['succeeded','failed','cancelled','expired','budget_exhausted'].includes(t.state)));
     const activeLabel = t.runnerStatus ? xiaozhuTaskStatusLabel(t) : t.state === 'queued' ? (t.executionIssue?.retryAt ? '模型重试中' : '待执行')
       : t.state === 'waiting_time' || t.state === 'waiting_condition' ? STATE[t.state][0]
-      : t.streamingStatus ? t.streamingStatus
+      : t.streamingStatus ? maskThreadText(t.streamingStatus)
       : t.executionStage === 'model' ? '正在等待模型' : undefined;
     const status = !active && t.state !== 'succeeded' ? <Pill tone={STATE[t.state][1]}>{uiText(STATE[t.state][0])}</Pill> : undefined;
+    const safeRequest = maskThreadText(request);
+    const safeShownResult = maskThreadText(shownResult);
+    const safeTaskName = maskThreadText(t.name);
+    const maskedAttachments = t.attachments?.map(file => ({ ...file, name: maskThreadText(file.name) }));
     return <div className="mist-xz-turn" key={t.id} data-task-state={t.state} data-task-id={t.id}>
       {divider && <div className="mist-xz-day"><span>{dayLabel(t.createdAt)}</span></div>}
-      <div className="mist-xz-user">{request}
+      <div className="mist-xz-user">{safeRequest}
         {!!t.attachments?.length && <div className="mist-xz-sources" aria-label={uiText('附件')}>
-          {t.attachments.map(file => <span className="mist-xz-source" key={file.id} data-attachment><span title={file.name}>{file.name}</span>
-            {actions.onPreviewAttachment&&<PreviewOriginal name={file.name} onPreview={()=>actions.onPreviewAttachment?.(t,file)}/>}
-            {actions.onDownloadAttachment&&<DownloadOriginal name={file.name} onDownload={()=>actions.onDownloadAttachment!(t,file)}/>}
-            {actions.onReuseAttachment && t.conversationId && <IconButton size="sm" icon={Link2} label={uiText('引用附件')+' '+file.name} onClick={() => actions.onReuseAttachment?.(t,file)} />}
-          </span>)}
+          {t.attachments.map(file => {
+            const safeAttName = maskThreadText(file.name);
+            return <span className="mist-xz-source" key={file.id} data-attachment><span title={safeAttName}>{safeAttName}</span>
+            {actions.onPreviewAttachment&&<PreviewOriginal name={safeAttName} onPreview={()=>actions.onPreviewAttachment?.(t,file)}/>}
+            {actions.onDownloadAttachment&&<DownloadOriginal name={safeAttName} onDownload={()=>actions.onDownloadAttachment!(t,file)}/>}
+            {actions.onReuseAttachment && t.conversationId && <IconButton size="sm" icon={Link2} label={uiText('引用附件')+' '+safeAttName} onClick={() => actions.onReuseAttachment?.(t,file)} />}
+          </span>;
+          })}
         </div>}
       </div>
       <XiaozhuTurnShell status={status}>
-        {(!!t.trail?.length || (working && !shownResult)) && <Trail task={t} items={t.trail ?? []} active={working} activeLabel={activeLabel} recovering={!!t.runnerStatus} since={t.runnerStatus==='heartbeat_stale'?t.lastHeartbeatAt??undefined:t.executionStageSince} onOpen={actions.onOpenRecord} canOpen={canOpenTrailRecord} onPreviewAttachment={actions.onPreviewAttachment} />}
-        {shownResult && <XiaozhuResultMarkdown text={shownResult} active={active} animate={!initialCompletedIds.has(t.id)} index={index} onOpen={actions.onOpenRecord} attachments={t.attachments}
-          onOpenAttachment={actions.onPreviewAttachment ? file => actions.onPreviewAttachment?.(t, file) : undefined} />}
-        {active && t.checkpoint && !shownResult && !working && <p className="mist-xz-note">{t.checkpoint}</p>}
-        {!active && t.state !== 'succeeded' && !shownResult && t.checkpoint && <p className="mist-xz-note">{t.checkpoint}</p>}
-        {!!produced.length && actions.onOpenFile && <ProducedFiles proposals={produced} onOpen={actions.onOpenFile} />}
-        {asking && <Question key={openQuestion?.id} task={t} onAnswer={actions.onAnswer} busy={control?.busy}/>}
-        {control?.error&&(active||t.state==='paused'||t.state==='budget_exhausted')&&<p className="mist-xz-note" role="status">{uiText(control.error)}</p>}
+        {(!!t.trail?.length || (working && !shownResult)) && <Trail task={t} items={t.trail ?? []} active={working} activeLabel={activeLabel} recovering={!!t.runnerStatus} since={t.runnerStatus==='heartbeat_stale'?t.lastHeartbeatAt??undefined:t.executionStageSince} onOpen={actions.onOpenRecord} canOpen={canOpenTrailRecord} onPreviewAttachment={actions.onPreviewAttachment} maskText={maskThreadText} />}
+        {shownResult && <XiaozhuResultMarkdown text={safeShownResult} active={active} animate={!initialCompletedIds.has(t.id)} index={index} onOpen={actions.onOpenRecord} attachments={maskedAttachments}
+          onOpenAttachment={actions.onPreviewAttachment ? file => { const orig = t.attachments?.find(a => a.id === file.id) ?? file; actions.onPreviewAttachment?.(t, orig); } : undefined} />}
+        {active && t.checkpoint && !shownResult && !working && <p className="mist-xz-note">{maskThreadText(t.checkpoint)}</p>}
+        {!active && t.state !== 'succeeded' && !shownResult && t.checkpoint && <p className="mist-xz-note">{maskThreadText(t.checkpoint)}</p>}
+        {!!produced.length && actions.onOpenFile && <ProducedFiles proposals={produced} onOpen={actions.onOpenFile} maskText={maskThreadText} />}
+        {asking && <Question key={openQuestion?.id} task={t} onAnswer={actions.onAnswer} busy={control?.busy} maskText={maskThreadText} />}
+        {control?.error&&(active||t.state==='paused'||t.state==='budget_exhausted')&&<p className="mist-xz-note" role="status">{maskThreadText(uiText(control.error))}</p>}
         {batchablePending.length >= 2 && actions.onBatchConfirm && (
           <div className="mist-xz-card" data-tone="batch" data-xiaozhu-thread-batch-bar={t.id}>
             <div className="mist-row" style={{ gap: 8, alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap' }}>
@@ -435,15 +460,15 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
         <div className="mist-xz-acts">
           {t.state === 'paused' && t.canControl && actions.onResume &&
             <Button size="sm" variant="ai" icon={Play} data-ai-sensitive="true"
-              aria-label={t.name ? uiText('继续办理')+' '+t.name : uiText('继续办理')}
+              aria-label={safeTaskName ? uiText('继续办理')+' '+safeTaskName : uiText('继续办理')}
               disabled={control?.busy} loading={control?.busy} onClick={() => actions.onResume?.(t)}>{uiText('继续办理')}</Button>}
           {actions.onVoiceTask && t.executor==='platform' && t.conversationId && t.canControl && (active || t.state==='paused') &&
-            <Button size="sm" variant="quiet" icon={Mic} aria-label={t.name ? uiText('语音接续')+' '+t.name : uiText('语音接续')}
+            <Button size="sm" variant="quiet" icon={Mic} aria-label={safeTaskName ? uiText('语音接续')+' '+safeTaskName : uiText('语音接续')}
               disabled={control?.busy} onClick={() => actions.onVoiceTask?.(t,openQuestion?.id)}>{uiText('语音接续')}</Button>}
           {t.canControl && (active || t.state === 'paused' || t.state === 'budget_exhausted') && actions.composerStopTaskId!==t.id && <Button size="sm" variant="quiet" icon={Square} data-ai-sensitive="true"
-            aria-label={t.name ? uiText(t.state === 'budget_exhausted' ? '结束并释放名额' : '停止任务')+' '+t.name : undefined}
+            aria-label={safeTaskName ? uiText(t.state === 'budget_exhausted' ? '结束并释放名额' : '停止任务')+' '+safeTaskName : undefined}
             disabled={control?.busy} loading={control?.busy} onClick={() => actions.onCancel(t)}>{uiText(t.state === 'budget_exhausted' ? '结束并释放名额' : '停止')}</Button>}
-          {done && t.result && <><IconButton size="sm" icon={Copy} label={uiText('复制')} onClick={() => actions.onCopy(t.result)} /><IconButton size="sm" icon={FileText} label={uiText('保存草稿')} onClick={() => actions.onDraft(t.result)} /></>}
+          {done && t.result && <><IconButton size="sm" icon={Copy} label={uiText('复制')} onClick={() => actions.onCopy(maskThreadText(t.result))} /><IconButton size="sm" icon={FileText} label={uiText('保存草稿')} onClick={() => actions.onDraft(maskThreadText(t.result))} /></>}
           {retryable && actions.onRetry && (
             <IconButton
               size="sm"
@@ -454,7 +479,7 @@ export function XiaozhuThread({ tasks, index, proposals, state: stateProp, curre
               onClick={() => actions.onRetry?.(t)}
             />
           )}
-          {done && t.state === 'succeeded' && <IconButton size="sm" icon={Zap} label={uiText('设为自动规则')} onClick={() => actions.onAutomate(request)} />}
+          {done && t.state === 'succeeded' && <IconButton size="sm" icon={Zap} label={uiText('设为自动规则')} onClick={() => actions.onAutomate(safeRequest)} />}
           {done && <time className="mist-xz-time" dateTime={t.updatedAt}>{clock(t.updatedAt || t.createdAt)}</time>}
         </div>
       </XiaozhuTurnShell>

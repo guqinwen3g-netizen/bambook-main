@@ -5,7 +5,7 @@ import {CompanyAccessError} from '../auth/companyAccess';
 import { COMPANY_ADMINISTRATION_SCOPES, isCompanyAdministrator } from '../auth/companyAdministration';
 import { DEPARTMENT_HEAD_DERIVED_SCOPES } from '../_shared/rolePermissionMatrix';
 import { departmentAuthorization } from '../auth/departmentAuthorization';
-import { buildAuthTokenPayload, buildLoadedAuthTokenPayload, companyScopedUser, loadUserWithRoles } from '../auth/tokenHelpers';
+import { BOUNDED_USER_ROLES_INCLUDE, buildAuthTokenPayload, buildLoadedAuthTokenPayload, companyScopedUser, loadUserWithRoles } from '../auth/tokenHelpers';
 import { hasScope } from '../auth/permissionService';
 import { createApprovalRoutingService } from '../approvals/approvalRoutingService';
 import type { PaymentTierAuthority } from '../shared/mistPayables';
@@ -109,10 +109,7 @@ export async function mistApprovalAuthority(db:any,actor:TokenPayload,kind:strin
         const chunk = activeIds.slice(i, i + BATCH_CHUNK);
         const chunkRows: any[] = await db.userAccount.findMany({
           where: { id: { in: chunk }, status: 'active', deletedAt: null },
-          include: {
-            roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
-            primaryDepartment: true,
-          },
+          include: BOUNDED_USER_ROLES_INCLUDE,
           orderBy: { id: 'asc' },
           take: chunk.length,
         });

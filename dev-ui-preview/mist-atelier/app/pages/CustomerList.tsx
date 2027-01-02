@@ -13,7 +13,8 @@ import { businessToday, safeBusinessDate } from '../runtime/businessClock';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useOptionalMistWorkspace } from '../runtime/workspace';
-import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 
 type Row = MistCustomer & { lastOrder: string; openOrders: number; archived: boolean };
 const FINISHED_ORDER_STATES = new Set(['已作废', '已取消', '已出运', '履约完成', '已完成', '待收尾款', '内部交付完成', '已交接']);
@@ -140,7 +141,7 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
   const boardSession = useOptionalMistSession();
   const canReadSuppliers = !boardSession || boardSession.hasPermission('suppliers:read');
   const hiddenSupNames = React.useMemo(
-    () => collectHiddenTextTokens(state, { canReadCustomers: true, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers: true, canReadSuppliers }, hiddenSideContactData(state, true, canReadSuppliers).hiddenTerms),
     [state, canReadSuppliers],
   );
   const maskOppTitle = (raw: string) => (hiddenSupNames.length ? replaceHiddenCounterpartyNames(raw, hiddenSupNames, uiText('已隐藏')) : raw);
@@ -167,6 +168,15 @@ export function CustomerList({ state, actions, createAction, onCreate, createDis
   const workspace = useOptionalMistWorkspace();
   const session = useOptionalMistSession();
   const canReadCrm = !session || session.hasPermission('crm:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const hiddenCustomerExportTokens = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers: true, canReadSuppliers }, hiddenSideContactData(state, true, canReadSuppliers).hiddenTerms),
+    [state, canReadSuppliers],
+  );
+  const maskCustomerExportText = React.useCallback(
+    (raw?: string) => (raw && hiddenCustomerExportTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenCustomerExportTokens, uiText('已隐藏')) : (raw || '')),
+    [hiddenCustomerExportTokens],
+  );
   const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? currentUserId ?? ''}\0${workspace?.workspace?.id ?? ''}`;
   const [view, setView] = React.useState<'customers' | 'opportunities'>('customers');
   const effectiveView: 'customers' | 'opportunities' = canReadCrm ? view : 'customers';
@@ -193,12 +203,16 @@ export function CustomerList({ state, actions, createAction, onCreate, createDis
       setPage(1);
     }
   }, [scopeKey]);
+  const stripCustomerSearch = React.useCallback(
+    (raw?: string) => stripHiddenCounterpartyNames(raw, hiddenCustomerExportTokens, { stripPlaceholders: !canReadSuppliers }),
+    [hiddenCustomerExportTokens, canReadSuppliers],
+  );
   const all = React.useMemo(() => customerRows(state), [state]);
   const searchTextById = React.useMemo(() => {
     const map = new Map<string, string>();
-    for (const c of all) map.set(c.id, `${c.code} ${c.name} ${c.city} ${c.industry} ${c.categories}`.toLowerCase());
+    for (const c of all) map.set(c.id, `${c.code} ${stripCustomerSearch(c.name)} ${stripCustomerSearch(c.city)} ${stripCustomerSearch(c.industry)} ${stripCustomerSearch(c.categories)}`.toLowerCase());
     return map;
-  }, [all]);
+  }, [all, stripCustomerSearch]);
   const needle = effectiveQuery.trim().toLowerCase();
   const filtered = !!needle || effectiveCountry !== 'all' || effectiveGrade !== 'all' || effectiveOwner !== 'all' || effectiveStatus !== 'active';
   const clearFilters = () => { setQuery(''); setCountry('all'); setGrade('all'); setOwner('all'); setStatus('active'); };
@@ -233,8 +247,8 @@ export function CustomerList({ state, actions, createAction, onCreate, createDis
     [state, canReadCrm],
   );
   const columns: Column<Row>[] = [
-    { key: 'name', header: '客户', width: 'minmax(200px,2fr)', render: c => <ObjectCell name={c.name} meta={<Mono>{c.code}</Mono>} />, sortValue: CUSTOMER_SORT_COLS[0].sortValue },
-    { key: 'country', header: '国家 / 城市', width: '140px', hideOnMobile: true, render: c => { const text = [c.country, c.city].filter(Boolean).join(' · '); return text ? <span>{text}</span> : '—'; }, sortValue: CUSTOMER_SORT_COLS[1].sortValue },
+    { key: 'name', header: '客户', width: 'minmax(200px,2fr)', render: c => <ObjectCell name={maskCustomerExportText(c.name)} meta={<Mono>{c.code}</Mono>} />, sortValue: CUSTOMER_SORT_COLS[0].sortValue },
+    { key: 'country', header: '国家 / 城市', width: '140px', hideOnMobile: true, render: c => { const text = [c.country, maskCustomerExportText(c.city)].filter(Boolean).join(' · '); return text ? <span>{text}</span> : '—'; }, sortValue: CUSTOMER_SORT_COLS[1].sortValue },
     { key: 'grade', header: '等级', width: '72px', hideOnMobile: true, render: c => c.grade || uiText('未评级'), sortValue: CUSTOMER_SORT_COLS[2].sortValue },
     { key: 'owner', header: '客户经理', width: '110px', hideOnMobile: true, render: c => c.owner ? <span>{c.owner}</span> : '—', sortValue: CUSTOMER_SORT_COLS[3].sortValue },
     { key: 'open', header: '在手订单', width: '88px', align: 'right', hideOnMobile: true, render: c => c.openOrders || '—', sortValue: CUSTOMER_SORT_COLS[4].sortValue },
@@ -247,7 +261,7 @@ export function CustomerList({ state, actions, createAction, onCreate, createDis
       ? <EmptyState title={uiText('还没有我负责的客户')} action={<Button variant="quiet" onClick={clearFilters}>{uiText('查看全部客户')}</Button>} />
       : <EmptyState title={uiText('没有符合条件的客户')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />;
   return <MistPage>
-    <PageHeader title={uiText('客户管理')} actions={<>{actions}{(all.length > 0 || effectiveView !== 'customers') ? createAction : null}{effectiveView === 'customers' && <Button icon={Download} onClick={() => downloadModuleCsv(sanitizeExportFilename(`客户清单-${businessToday()}.csv`, '客户清单.csv'), ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], sortedRows.map(c => [c.code, c.name, c.country, c.city, c.industry, c.grade, c.owner, c.currency, c.terms, c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button>}</>} />
+    <PageHeader title={uiText('客户管理')} actions={<>{actions}{(all.length > 0 || effectiveView !== 'customers') ? createAction : null}{effectiveView === 'customers' && <Button icon={Download} onClick={() => downloadModuleCsv(sanitizeExportFilename(`客户清单-${businessToday()}.csv`, '客户清单.csv'), ['编码', '客户', '国家', '城市', '行业', '等级', '客户经理', '币种', '付款条款', '在手订单', '最近下单', '状态'], sortedRows.map(c => [c.code, maskCustomerExportText(c.name), c.country, maskCustomerExportText(c.city), maskCustomerExportText(c.industry), c.grade, c.owner, c.currency, maskCustomerExportText(c.terms), c.openOrders, c.lastOrder, c.archived ? '已停用' : '合作中']))}>{uiText('导出')}</Button>}</>} />
     <Tabs<'customers' | 'opportunities'> value={effectiveView} onChange={next => { if (next === 'opportunities' && !canReadCrm) return; setView(next); setSort(null); setPage(1); }} options={[{ value: 'customers', label: '客户' }, ...(canReadCrm ? [{ value: 'opportunities' as const, label: '商机总览', count: openOpportunityCount || undefined, guideKey: 'crm.tab.opportunities', guideLabel: uiText('商机总览') }] : [])]} />
     {effectiveView === 'opportunities' ? <OpportunityBoard state={state} scopeKey={scopeKey} onOpen={onOpen} /> : <>
     <Toolbar>

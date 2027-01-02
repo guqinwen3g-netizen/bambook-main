@@ -26,7 +26,8 @@ import {FabricCostCalculatorPanel, FabricCostSnapshotDetailCard, FabricCostStand
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { isQuotationWriteOutOfScope } from './QuotationsPage';
 import { useUnsavedGuard } from './useUnsavedGuard';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { View } from '../../../../../types';
 
 function safeHttpUrl(raw?:string):string|undefined{
@@ -174,7 +175,7 @@ function PricingApplyCard({rows,canWrite,disabled}:{rows:PlatformPricing[];canWr
  React.useEffect(()=>{mountedRef.current=true;return()=>{mountedRef.current=false;scopeEpochRef.current+=1;};},[]);
  React.useLayoutEffect(()=>{activeKeyRef.current=workspaceKey;scopeEpochRef.current+=1;lockRef.current=null;pickedRevisionRef.current=undefined;setBusy(false);setPicked('');setNote('');setError('');},[workspaceKey]);
  const canReadCustomersApply=session.hasPermission('relations:read'),canReadSuppliersApply=session.hasPermission('suppliers:read');
- const applyHiddenNames=React.useMemo(()=>w.state?collectHiddenCounterpartyNames(w.state,{canReadCustomers:canReadCustomersApply,canReadSuppliers:canReadSuppliersApply}):[],[w.state,canReadCustomersApply,canReadSuppliersApply]);
+ const applyHiddenNames=React.useMemo(()=>w.state?collectHiddenTextTokens(w.state,{canReadCustomers:canReadCustomersApply,canReadSuppliers:canReadSuppliersApply},hiddenSideContactData(w.state,canReadCustomersApply,canReadSuppliersApply).hiddenTerms):[],[w.state,canReadCustomersApply,canReadSuppliersApply]);
  const maskApplyText=React.useCallback((raw?:string|null)=>raw&&applyHiddenNames.length?replaceHiddenCounterpartyNames(raw,applyHiddenNames):(raw||''),[applyHiddenNames]);
  const quotes=w.state?.market.quotations||[],open=rows.filter(r=>r.quotationId&&!r.appliedAt&&(!r.orderId||!w.state||isOrderWritableInScope(w.state.orders.find(o=>o.id===r.orderId),w.state,w.workspace?.access,meId))&&typeof r.finalUnitPrice==='number'&&Number.isFinite(r.finalUnitPrice)&&(()=>{try{const rounded=roundHalfUpToCentsText(r.finalUnitPrice);return rounded!=='0.00'&&!rounded.startsWith('-');}catch{return false;}})()&&quotes.some(q=>q.id===r.quotationId&&(!w.state||!isQuotationWriteOutOfScope(q,w.state,w.workspace?.access,meId))&&q.status==='Draft'&&q.approval?.status!=='pending'&&!q.convertedOrderId&&(r.currency||'USD')===q.currency&&q.lines.some(l=>l.id===r.lineId&&(!r.unit||r.unit===(l.unit||'').trim()))));
  const pickedRow=open.find(r=>r.id===picked);
@@ -279,7 +280,7 @@ export function PricingPage(){
  },[route.id,route.section,routeKey]);
  const canReadCustomers=session.hasPermission('relations:read');
  const canReadSuppliers=session.hasPermission('suppliers:read');
- const pricingHiddenNames=React.useMemo(()=>w.state?collectHiddenCounterpartyNames(w.state,{canReadCustomers,canReadSuppliers}):[],[w.state,canReadCustomers,canReadSuppliers]);
+ const pricingHiddenNames=React.useMemo(()=>w.state?collectHiddenTextTokens(w.state,{canReadCustomers,canReadSuppliers},hiddenSideContactData(w.state,canReadCustomers,canReadSuppliers).hiddenTerms):[],[w.state,canReadCustomers,canReadSuppliers]);
  const maskPricingText=React.useCallback((raw?:string|null)=>raw&&pricingHiddenNames.length?replaceHiddenCounterpartyNames(raw,pricingHiddenNames):(raw||''),[pricingHiddenNames]);
  const stripPricingSearch=React.useCallback((raw?:string|null)=>stripHiddenCounterpartyNames(raw,pricingHiddenNames,{stripPlaceholders:!canReadCustomers||!canReadSuppliers}),[pricingHiddenNames,canReadCustomers,canReadSuppliers]);
  const displayCustomer=(raw?:string)=>(canReadCustomers?(raw||''):(raw?uiText('已隐藏'):''));

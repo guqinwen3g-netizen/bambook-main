@@ -34,7 +34,8 @@ import { productionSampleRequirements } from '../../../../server/src/shared/mist
 import { workspaceMembers } from '../runtime/members';
 import { ProductionSampleNotes } from './ProductionSampleNotes';
 import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
-import { collectHiddenCounterpartyNames, maskQcLocation, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskQcLocation, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 import { breakdownSizeTotals, type OrderLineBreakdown } from '../../../../server/src/shared/mistOrderBreakdown';
 import { useDevice } from '../runtime/devicePreferences';
 import { usePageFailure } from '../runtime/errorPresentation';
@@ -336,7 +337,7 @@ export function ProductionPage() {
   const canReadCustomers = session.hasPermission('relations:read');
   const displayFactory = (raw?: string) => (canReadSuppliers ? (raw || '') : uiText('已隐藏'));
   const prodHiddenNames = React.useMemo(
-    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskProdText = React.useCallback(
@@ -394,7 +395,7 @@ export function ProductionPage() {
     const sizePresets=[...branchSizes.map(size=>({value:size,label:size})),...GARMENT_SINGLE_SIZES.filter(item=>!branchSizes.includes(item.value))];
     const defaultSize=!isFabric?(branchSizes[0]||''):'';
     const canReadSuppliersForLoc = session.hasPermission('suppliers:read');
-    const locationPresets=[...new Set([...state.fulfillment.samples.map(s=>{const l=s.location.trim();if(!l||l==='多个位置')return '';const masked=maskSupplierLocation(l,state,canReadSuppliersForLoc);return !masked||masked===uiText('已隐藏')||masked==='已隐藏'?'':masked;}).filter(Boolean),'样品间 A架','样品间 B架','面料样布架','展示厅'])].slice(0,8).map(v=>({value:v,label:v}));
+    const locationPresets=[...new Set([...state.fulfillment.samples.map(s=>{const l=s.location.trim();if(!l||l==='多个位置')return '';const masked=maskSupplierLocation(l,state,canReadSuppliersForLoc);if(!masked||masked===uiText('已隐藏')||masked==='已隐藏')return '';const cleaned=maskProdText(masked);return !cleaned||cleaned!==l||cleaned.includes(uiText('已隐藏'))||cleaned.includes('已隐藏')?'':cleaned;}).filter(Boolean),'样品间 A架','样品间 B架','面料样布架','展示厅'])].slice(0,8).map(v=>({value:v,label:v}));
     const roleLabelMap:Record<'pp'|'pioneer'|'head',string>={pp:'产前样',pioneer:'先锋样',head:'匹头样'};
     const initialRole: 'pp'|'pioneer'|'head'=isFabric?(meta.role==='head'?'head':'pioneer'):'pp';
     const initialForm=roleLabelMap[initialRole];

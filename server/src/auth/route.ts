@@ -13,7 +13,7 @@ import { EmailService, buildVerificationEmail, createEmailService, isDevEmailFal
 import { VerificationStore, createVerificationStore } from './verification';
 import { logger } from '../lib/logger';
 import { ROLE_ID_TO_LEGACY_AGENT_ROLE } from './permissionService';
-import { buildLoadedAuthTokenPayload, platformCompanyUser, loadUserWithRoles, serializeAuthUser } from './tokenHelpers';
+import { BOUNDED_USER_ROLES_INCLUDE, buildLoadedAuthTokenPayload, platformCompanyUser, loadUserWithRoles, serializeAuthUser } from './tokenHelpers';
 import { createLoginRateLimiter } from './loginRateLimiter';
 import { pickRequestToken } from './middleware';
 import { invalidateAccountStatusCache, passwordChangeRequiredMessage } from './accountStatusGuard';
@@ -224,10 +224,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
 
     const normalizedEmail = normalizeEmail(loginIdentifier);
     const looksLikeEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail);
-    const loginUserInclude = {
-      roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
-      primaryDepartment: true,
-    };
+    const loginUserInclude = BOUNDED_USER_ROLES_INCLUDE;
 
     let user: any = null;
     let passwordVerified = false;
@@ -708,7 +705,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     try {
       const user = await options.prisma.userAccount.findUnique({
         where: { id: payload.userId },
-        include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
+        include: BOUNDED_USER_ROLES_INCLUDE,
       });
       if (!user || user.status !== 'active' || user.deletedAt != null) {
         clearSessionCookie(res);
@@ -1013,7 +1010,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
         }
         const currentAccount = await tx.userAccount.findUnique({
           where: { id: payload.userId },
-          include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
+          include: BOUNDED_USER_ROLES_INCLUDE,
         });
         if (!currentAccount || currentAccount.status !== 'active' || currentAccount.deletedAt != null) {
           return { kind: 'inactive' as const };
@@ -1038,7 +1035,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
         const user = await tx.userAccount.update({
           where: { id: payload.userId },
           data,
-          include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
+          include: BOUNDED_USER_ROLES_INCLUDE,
         });
         const tokenPayload = await buildLoadedAuthTokenPayload(tx, user, requestedCompanyId, payload.platformCompany);
         const shownUser = tokenPayload.platformCompany ? await platformCompanyUser(tx, user, tokenPayload.platformCompany, tokenPayload.platformCompany.companyId) : user;

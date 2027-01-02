@@ -10,7 +10,8 @@ import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import { isRevisionConflictError, maxValidRevision } from './useRevisionLock';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
 
@@ -36,11 +37,11 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
  canReadCustomersRef.current=canReadCustomers;
  const canReadSuppliersRef=React.useRef(canReadSuppliers);
  canReadSuppliersRef.current=canReadSuppliers;
- const hiddenNames=React.useMemo(()=>collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers}),[state,canReadCustomers,canReadSuppliers]);
+ const hiddenNames=React.useMemo(()=>collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers},hiddenSideContactData(state,canReadCustomers,canReadSuppliers).hiddenTerms),[state,canReadCustomers,canReadSuppliers]);
  const maskText=(raw?:string|null)=>(raw&&hiddenNames.length?replaceHiddenCounterpartyNames(raw,hiddenNames):raw||'');
  const maskLiveText=(raw?:string|null)=>{
   if(!raw)return '';
-  const names=collectHiddenCounterpartyNames(liveStateRef.current,{canReadCustomers:canReadCustomersRef.current,canReadSuppliers:canReadSuppliersRef.current});
+  const names=collectHiddenTextTokens(liveStateRef.current,{canReadCustomers:canReadCustomersRef.current,canReadSuppliers:canReadSuppliersRef.current},hiddenSideContactData(liveStateRef.current,canReadCustomersRef.current,canReadSuppliersRef.current).hiddenTerms);
   return names.length?replaceHiddenCounterpartyNames(raw,names):raw;
  };
  const scopeEpochRef=React.useRef(0);

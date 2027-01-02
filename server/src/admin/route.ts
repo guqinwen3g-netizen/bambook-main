@@ -2650,24 +2650,71 @@ export function createAdminRouter(options: AdminRouterOptions) {
     res.json({ ok: true, suggestions });
   }));
 
+  const parseBoundedString = (raw: unknown, maxLen = 128): string | null =>
+    typeof raw === 'string' && raw.trim().length > 0 && raw.trim().length <= maxLen ? raw.trim() : null;
+  const parseOptionalBoundedString = (raw: unknown, maxLen = 128): { ok: true; value: string | null } | { ok: false } => {
+    if (raw === undefined || raw === null || raw === '') return { ok: true, value: null };
+    if (typeof raw !== 'string') return { ok: false };
+    const trimmed = raw.trim();
+    if (!trimmed) return { ok: true, value: null };
+    if (trimmed.length > maxLen) return { ok: false };
+    return { ok: true, value: trimmed };
+  };
+  const runInAdminTx = async <T>(fn: (tx: any) => Promise<T>): Promise<T> => {
+    if (typeof (options.prisma as any).$transaction === 'function') {
+      return (options.prisma as any).$transaction(fn);
+    }
+    return fn(options.prisma);
+  };
+
   router.patch('/suggestions/:id', withRouteErrorGuard(async (req: Request, res: Response) => {
-    const { id } = req.params;
+    const id = parseBoundedString(req.params.id, 128);
+    if (!id) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '建议编号无效。' });
+    }
     const { status } = req.body || {};
     if (!['accepted', 'rejected'].includes(status)) {
       return res.status(400).json({ ok: false, error: 'INVALID_STATUS' });
     }
     const actor = (req as any).actor;
     const decidedBy = actor?.userId || null;
-    await options.prisma.agentSuggestion.update({
-      where: { id },
-      data: { status, decidedBy, decidedAt: new Date() },
+    const outcome = await runInAdminTx(async (tx: any) => {
+      if (typeof tx.agentSuggestion?.updateMany === 'function') {
+        const cas = await tx.agentSuggestion.updateMany({
+          where: { id, status: 'pending' },
+          data: { status, decidedBy, decidedAt: new Date() },
+        });
+        if (cas.count === 0) {
+          const existing = typeof tx.agentSuggestion?.findUnique === 'function'
+            ? await tx.agentSuggestion.findUnique({ where: { id }, select: { id: true, status: true } })
+            : null;
+          return existing ? ('already_decided' as const) : ('not_found' as const);
+        }
+      } else {
+        if (typeof tx.agentSuggestion?.findUnique === 'function') {
+          const existing = await tx.agentSuggestion.findUnique({ where: { id }, select: { id: true, status: true } });
+          if (!existing) return 'not_found' as const;
+          if (existing.status !== 'pending') return 'already_decided' as const;
+        }
+        await tx.agentSuggestion.update({
+          where: { id },
+          data: { status, decidedBy, decidedAt: new Date() },
+        });
+      }
+      await createAdminAuditLog(tx, req, {
+        action: 'decide_suggestion',
+        targetType: 'AgentSuggestion',
+        targetId: id,
+        detail: { status, decidedBy },
+      });
+      return 'ok' as const;
     });
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'decide_suggestion',
-      targetType: 'AgentSuggestion',
-      targetId: id,
-      detail: { status, decidedBy },
-    });
+    if (outcome === 'not_found') {
+      return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '建议不存在。' });
+    }
+    if (outcome === 'already_decided') {
+      return res.status(409).json({ ok: false, error: 'INVALID_STATE', message: '该建议已处理，不能重复决策。' });
+    }
     res.json({ ok: true });
   }));
 
@@ -2815,33 +2862,57 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   router.post('/knowledge-acl', ...(requireAuth ? [requirePermission('knowledge:admin')] : []), withRouteErrorGuard(async (req: Request, res: Response) => {
     const { documentId, roleId, departmentId, scope, access } = req.body || {};
-    if (!documentId || !scope) {
+    const cleanDocId = parseBoundedString(documentId, 128);
+    const cleanScope = parseBoundedString(scope, 128);
+    if (!cleanDocId || !cleanScope) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'documentId and scope are required.' });
+    }
+    const cleanRoleId = parseOptionalBoundedString(roleId, 128);
+    const cleanDeptId = parseOptionalBoundedString(departmentId, 128);
+    if (!cleanRoleId.ok || !cleanDeptId.ok) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'roleId / departmentId 格式或长度无效。' });
     }
     const validAccess = ['read', 'write', 'admin', 'none'];
     if (typeof access !== 'string' || !validAccess.includes(access)) {
       return res.status(400).json({ ok: false, error: 'INVALID_ACCESS', message: 'access 须为 read、write、admin 或 none。' });
     }
     const id = `kacl_${crypto.randomUUID()}`;
-    await options.prisma.knowledgeAcl.create({
-      data: { id, documentId, roleId: roleId || null, departmentId: departmentId || null, scope, access },
-    });
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'create_knowledge_acl',
-      targetType: 'KnowledgeAcl',
-      targetId: id,
-      detail: { documentId, roleId, departmentId, scope, access },
+    await runInAdminTx(async (tx: any) => {
+      await tx.knowledgeAcl.create({
+        data: { id, documentId: cleanDocId, roleId: cleanRoleId.value, departmentId: cleanDeptId.value, scope: cleanScope, access },
+      });
+      await createAdminAuditLog(tx, req, {
+        action: 'create_knowledge_acl',
+        targetType: 'KnowledgeAcl',
+        targetId: id,
+        detail: { documentId: cleanDocId, roleId: cleanRoleId.value, departmentId: cleanDeptId.value, scope: cleanScope, access },
+      });
     });
     res.json({ ok: true, id });
   }));
 
   router.patch('/knowledge-acl/:id', ...(requireAuth ? [requirePermission('knowledge:admin')] : []), withRouteErrorGuard(async (req: Request, res: Response) => {
-    const { id } = req.params;
+    const id = parseBoundedString(req.params.id, 128);
+    if (!id) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'ACL 编号无效。' });
+    }
     const { roleId, departmentId, scope, access } = req.body || {};
     const data: any = {};
-    if (roleId !== undefined) data.roleId = roleId || null;
-    if (departmentId !== undefined) data.departmentId = departmentId || null;
-    if (scope !== undefined) data.scope = scope;
+    if (roleId !== undefined) {
+      const parsed = parseOptionalBoundedString(roleId, 128);
+      if (!parsed.ok) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'roleId 格式或长度无效。' });
+      data.roleId = parsed.value;
+    }
+    if (departmentId !== undefined) {
+      const parsed = parseOptionalBoundedString(departmentId, 128);
+      if (!parsed.ok) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'departmentId 格式或长度无效。' });
+      data.departmentId = parsed.value;
+    }
+    if (scope !== undefined) {
+      const cleanScope = parseBoundedString(scope, 128);
+      if (!cleanScope) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'scope 须为有效非空字符串（≤128 字符）。' });
+      data.scope = cleanScope;
+    }
     if (access !== undefined) {
       const validAccess = ['read', 'write', 'admin', 'none'];
       if (typeof access !== 'string' || !validAccess.includes(access)) {
@@ -2849,23 +2920,33 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
       data.access = access;
     }
-    await options.prisma.knowledgeAcl.update({ where: { id }, data });
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'update_knowledge_acl',
-      targetType: 'KnowledgeAcl',
-      targetId: id,
-      detail: data,
+    if (Object.keys(data).length === 0) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请至少提供一项待修改字段。' });
+    }
+    await runInAdminTx(async (tx: any) => {
+      await tx.knowledgeAcl.update({ where: { id }, data });
+      await createAdminAuditLog(tx, req, {
+        action: 'update_knowledge_acl',
+        targetType: 'KnowledgeAcl',
+        targetId: id,
+        detail: data,
+      });
     });
     res.json({ ok: true });
   }));
 
   router.delete('/knowledge-acl/:id', ...(requireAuth ? [requirePermission('knowledge:admin')] : []), withRouteErrorGuard(async (req: Request, res: Response) => {
-    const { id } = req.params;
-    await options.prisma.knowledgeAcl.delete({ where: { id } });
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'delete_knowledge_acl',
-      targetType: 'KnowledgeAcl',
-      targetId: id,
+    const id = parseBoundedString(req.params.id, 128);
+    if (!id) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'ACL 编号无效。' });
+    }
+    await runInAdminTx(async (tx: any) => {
+      await tx.knowledgeAcl.delete({ where: { id } });
+      await createAdminAuditLog(tx, req, {
+        action: 'delete_knowledge_acl',
+        targetType: 'KnowledgeAcl',
+        targetId: id,
+      });
     });
     res.json({ ok: true });
   }));
@@ -2902,14 +2983,23 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(409).json({ ok: false, error: 'DUPLICATE', message: 'Permission scope already exists.' });
     }
     const id = `perm_${crypto.randomUUID()}`;
-    await options.prisma.permission.create({ data: { id, scope: normalizedScope, description: normalizedDescription } });
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'create_permission',
-      targetType: 'Permission',
-      targetId: id,
-      companyId: null,
-      detail: { scope: normalizedScope, description: normalizedDescription },
-    });
+    try {
+      await runInAdminTx(async (tx: any) => {
+        await tx.permission.create({ data: { id, scope: normalizedScope, description: normalizedDescription } });
+        await createAdminAuditLog(tx, req, {
+          action: 'create_permission',
+          targetType: 'Permission',
+          targetId: id,
+          companyId: null,
+          detail: { scope: normalizedScope, description: normalizedDescription },
+        });
+      });
+    } catch (e: any) {
+      if (e?.code === 'P2002') {
+        return res.status(409).json({ ok: false, error: 'DUPLICATE', message: 'Permission scope already exists.' });
+      }
+      throw e;
+    }
     res.json({ ok: true, id });
   }));
 

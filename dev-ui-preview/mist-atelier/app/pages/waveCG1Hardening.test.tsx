@@ -340,7 +340,7 @@ describe('Wave CG1 前端隐私脱敏与权限竞态回归 (CG1-01..CG1-10)', ()
 
     const crwSrc = fs.readFileSync(path.join(pagesDir, 'modules/ClaimRepairWork.tsx'), 'utf8');
     expect(crwSrc).toContain("const canReadCustomers=!sessionCtx||sessionCtx.hasPermission('relations:read')");
-    expect(crwSrc).toContain("canReadCustomers?job.handback.recipient:(job.handback.recipient?uiText('已隐藏'):'')");
+    expect(crwSrc).toContain("canReadCustomers?maskText(job.handback.recipient):(job.handback.recipient?uiText('已隐藏'):'')");
   });
 
   it('CG1-08: procurementCurrencyProblem 与跨模块 relationHoldReason 在 hideName=true 时隐藏往来方原名', () => {

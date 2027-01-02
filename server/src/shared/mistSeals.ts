@@ -245,8 +245,12 @@ export function projectSeals(full: MistState, next: MistState, actorId: string, 
     const docs = new Set([...(next.fulfillment?.documents || []).map(d => d.id), ...(next.orders || []).flatMap(o => ((o as { documents?: Array<{ id: string }> }).documents || []).map(d => d.id))]);
     const userOf = new Map((full.seals || []).map(seal => [seal.id, seal.userIds]));
     next.sealUses = full.sealUses.flatMap(use => {
-      if (docs.has(use.documentId)) return [{ ...use }];
-      if (maintainer || use.actorId === actorId || userOf.get(use.sealId)?.includes(actorId)) { const { fileId: _file, ...rest } = use; return [rest]; }
+      if (!agent && docs.has(use.documentId)) return [{ ...use }];
+      if (agent && use.fileId) hidden.add(use.fileId);
+      if (maintainer || use.actorId === actorId || userOf.get(use.sealId)?.includes(actorId) || (agent && docs.has(use.documentId))) {
+        const { fileId: _file, ...rest } = use;
+        return [rest];
+      }
       return [];
     });
   }

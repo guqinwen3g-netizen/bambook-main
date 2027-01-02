@@ -12,8 +12,9 @@ export type BundleFileRef = { fileId: string; name: string };
 /** Use the authenticated reader and finish all originals before exposing a download. */
 export async function workspaceFileBundle(
   references: BundleFileRef[], files: MistFile[], readFile: (file: MistFile) => Promise<Blob>,
-  options: { name: string; date: string; isCurrent: () => boolean; staleMessage?: string },
+  options: { name: string; date: string; isCurrent: () => boolean; staleMessage?: string; formatName?: (name: string) => string },
 ) {
+  const fmt = (raw: string) => (options.formatName ? options.formatName(raw) : raw);
   const check = () => {
     if (!options.isCurrent()) throw new Error(options.staleMessage || '来源已变化，请重新核对后下载');
   };
@@ -21,7 +22,7 @@ export async function workspaceFileBundle(
   const seen = new Set<string>();
   const selected = references.filter(ref => !seen.has(ref.fileId) && !!seen.add(ref.fileId)).map(ref => {
     const file = files.find(row => row.id === ref.fileId);
-    if (!file) throw new Error(`附件不可用或无权读取：${ref.name}`);
+    if (!file) throw new Error(`附件不可用或无权读取：${fmt(ref.name)}`);
     return { ref, file };
   });
   if (!selected.length) throw new Error('没有可打包的原件');
@@ -35,8 +36,9 @@ export async function workspaceFileBundle(
     check();
     const blob = await readFile(file);
     check();
-    if (blob.size !== file.size) throw new Error(`附件原件大小不符：${ref.name}`);
-    const base = safeName(ref.name), dot = base.lastIndexOf('.');
+    const displayRefName = fmt(ref.name);
+    if (blob.size !== file.size) throw new Error(`附件原件大小不符：${displayRefName}`);
+    const base = safeName(displayRefName), dot = base.lastIndexOf('.');
     const stem = dot > 0 ? base.slice(0, dot) : base, extension = dot > 0 ? base.slice(dot) : '';
     let name = base, index = 2;
     while (names.has(name.toLowerCase())) name = `${stem} (${index++})${extension}`;
@@ -46,5 +48,5 @@ export async function workspaceFileBundle(
   check();
   const bytes = await zip.generateAsync({ type: 'uint8array', compression: 'STORE' });
   check();
-  return { name: safeName(options.name) + '.zip', bytes };
+  return { name: safeName(fmt(options.name)) + '.zip', bytes };
 }

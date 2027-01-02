@@ -649,7 +649,7 @@ describe('Wave BO2: reservation theft prevention, trim & review projection masks
 
     const scopedHit = await svc.getByCode('garment_category', fakeDb, { scope: 'company:co-1', skipCache: true });
     expect(scopedHit?.id).toBe('dict-co-1');
-    expect(findMany).toHaveBeenCalledWith({ where: { code: 'garment_category', scope: 'company:co-1' }, take: 1 });
+    expect(findMany).toHaveBeenCalledWith({ where: { code: 'garment_category', scope: 'company:co-1' }, orderBy: { id: 'asc' }, take: 1 });
     expect(findUnique).not.toHaveBeenCalled();
 
     findMany.mockResolvedValueOnce([]);

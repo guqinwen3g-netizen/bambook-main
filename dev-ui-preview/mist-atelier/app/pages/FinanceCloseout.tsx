@@ -12,7 +12,8 @@ import { billRequestedUnpaidMinor, deductibleRecoveries, invoiceableSettlements,
 import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { useOptionalMistSession } from '../runtime/auth';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 import { DetailBlock } from './modules/pageKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FieldGroup } from './FinanceSettlements';
@@ -156,7 +157,7 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, 
   const session = useOptionalMistSession();
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const hiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskCloseoutText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || ''));
@@ -245,7 +246,7 @@ export function PrepaymentResidual({ state, purchaseId, busy, canRefund, canMove
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const hiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskResidualText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || ''));
@@ -281,7 +282,7 @@ export function DeductionList({ rows, state, busy, canReverse, onReverse, onClai
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const hiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskRef = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || ''));

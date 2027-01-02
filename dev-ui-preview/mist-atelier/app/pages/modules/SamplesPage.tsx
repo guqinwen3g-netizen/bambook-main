@@ -39,7 +39,8 @@ import { isOrderWritableInScope } from './PricingPage';
 import { isQuotationWriteOutOfScope } from './QuotationsPage';
 import { isDevWritableInScope } from '../DevListPage';
 import { isRevisionConflictError, maxValidRevision, validRevision } from './useRevisionLock';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 type Shelf = 'fabric' | 'garment' | 'other';
 type SampleTab = Shelf | 'requests';
@@ -492,12 +493,16 @@ export function SamplesPage() {
   }, [state, allRows, factsBySampleId]);
   const statusOf = (row: LedgerRow) => rowStatusById.get(row.id) ?? DEFAULT_ROW_STATUS;
   const hiddenCounterpartyNames = React.useMemo(
-    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers: canLinkCustomers, canReadSuppliers: canLinkSuppliers }) : []),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers: canLinkCustomers, canReadSuppliers: canLinkSuppliers }, hiddenSideContactData(state, canLinkCustomers, canLinkSuppliers).hiddenTerms) : []),
     [state, canLinkCustomers, canLinkSuppliers],
   );
   const maskSampleText = React.useCallback(
     (raw?: string) => (raw && hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : raw || ''),
     [hiddenCounterpartyNames],
+  );
+  const stripSampleSearch = React.useCallback(
+    (raw?: string) => stripHiddenCounterpartyNames(raw, hiddenCounterpartyNames, { stripPlaceholders: !canLinkCustomers || !canLinkSuppliers }),
+    [hiddenCounterpartyNames, canLinkCustomers, canLinkSuppliers],
   );
   const maskSampleLocation = React.useCallback(
     (raw?: string | null, sample?: FulfillmentSample) => {
@@ -519,22 +524,29 @@ export function SamplesPage() {
     const out = new Map<string, string>();
     const hiddenLit = uiText('已隐藏');
     const searchableSampleLoc = (loc: string | undefined, sample: FulfillmentSample) => {
-      const m = maskSampleLocation(loc, sample);
-      return !m || m === hiddenLit || m === '已隐藏' ? '' : m;
+      if (!loc) return '';
+      if (SAMPLE_LOCATION_SENTINELS.has(loc.trim())) return loc;
+      const rawFactory = sample?.source.kind === 'orderLine'
+        ? sampleIndex.productionById.get(sample.source.productionId || '')?.factory
+        : sample?.source.kind === 'version'
+          ? sampleIndex.versionById.get(sample.source.versionId)?.factory
+          : undefined;
+      const m = maskSupplierLocation(loc, state, canLinkSuppliers, { factory: rawFactory });
+      return !m || m === hiddenLit || m === '已隐藏' ? '' : stripSampleSearch(m);
     };
     for (const row of shelfRows) {
       out.set(row.id, [
-        maskSampleText(row.name),
+        stripSampleSearch(row.name),
         ...row.samples.flatMap(sample => [
-          sample.code, sample.form, sample.size, sample.color, searchableSampleLoc(sample.location, sample), maskSampleText(sample.note),
-          ...(state ? [maskSampleText(sampleIndex.sourceObjectTitleOf(sample.source)), maskSampleText(sampleIndex.sourceLabelOf(sample.source)), ...sampleIndex.manualTermsOf(sample)] : []),
+          sample.code, sample.form, sample.size, sample.color, searchableSampleLoc(sample.location, sample), stripSampleSearch(sample.note),
+          ...(state ? [stripSampleSearch(sampleIndex.sourceObjectTitleOf(sample.source)), stripSampleSearch(sampleIndex.sourceLabelOf(sample.source)), ...sampleIndex.manualTermsOf(sample).map(stripSampleSearch)] : []),
           ...fulfillmentPositions(sample).map(position => searchableSampleLoc(position.location, sample)),
         ]),
-        state ? maskSampleText(sampleIndex.sourceLabelOf(row.primary.source)) : '',
+        state ? stripSampleSearch(sampleIndex.sourceLabelOf(row.primary.source)) : '',
       ].join(' ').toLocaleLowerCase());
     }
     return out;
-  }, [shelfRows, state, sampleIndex, maskSampleText, maskSampleLocation]);
+  }, [shelfRows, state, sampleIndex, canLinkSuppliers, stripSampleSearch]);
   const statusCountMap = React.useMemo(() => {
     const out: Record<StatusFilter, number> = { all: shelfRows.length, available: 0, lent: 0, overdue: 0, empty: 0 };
     for (const row of shelfRows) {
@@ -1156,7 +1168,7 @@ export function SamplesPage() {
     : <EmptyState icon={shelf === 'garment' ? Shirt : Layers} title={uiText("样品详情")} description={uiText(loading ? '正在读取样品' : '从列表选择一条样品记录')} compact />;
 
   return <MistPage>
-    <PageHeader description={sourceHint ? uiText(sourceHint) : (sourceShipment?.code || (hasProductionContext && contextProduction ? `${contextProduction.code}${contextProduction.factory ? ` · ${canLinkSuppliers && contextProduction.factory !== '已隐藏' ? contextProduction.factory : uiText('已隐藏')}` : ''}` : hasOrderLineContext && contextOrderLine ? `${contextOrder?.code || uiText('订单')} · ${contextOrderLine.style} · ${contextOrderLine.name}` : undefined))} preserveDescription eyebrow={uiText("订单履约 · 实体样品")} title={uiText("样品仓库")}
+    <PageHeader description={sourceHint ? uiText(sourceHint) : (sourceShipment?.code || (hasProductionContext && contextProduction ? `${contextProduction.code}${contextProduction.factory ? ` · ${canLinkSuppliers && contextProduction.factory !== '已隐藏' ? contextProduction.factory : uiText('已隐藏')}` : ''}` : hasOrderLineContext && contextOrderLine ? `${contextOrder?.code || uiText('订单')} · ${maskSampleText(contextOrderLine.style)} · ${maskSampleText(contextOrderLine.name)}` : undefined))} preserveDescription eyebrow={uiText("订单履约 · 实体样品")} title={uiText("样品仓库")}
       actions={<>
         {sourceShipment && session.canAccessView?.(AppView.Shipments) !== false && <Button onClick={() => go('shipments', sourceShipment.id, shipmentReturnTarget(state, sourceShipment))}>{uiText("返回本票出运")}</Button>}
         {hasProductionContext && contextProduction && session.canAccessView?.(AppView.ProductionBoard) !== false && <Button onClick={() => go('production-board', undefined, {productionId:contextProduction.id,orderLineId:contextProduction.lineId})}>{uiText("返回生产单")}</Button>}
@@ -1217,7 +1229,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const canReadCustomers = session.hasPermission('relations:read');
   const hiddenCounterpartyNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskCounterparty = (raw?: string) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : '');

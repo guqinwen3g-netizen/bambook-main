@@ -6,6 +6,7 @@ import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../service
 import React from "react";
 import {isServiceSupplier,productionSupplierUnavailableReason,supplierBusinessDay} from "../../../../../server/src/shared/mistSupplierStatus";
 import {relationHoldReason,supplierRelationArchivedReason} from "../../../../../server/src/shared/mistRelationHold";
+import {isCalendarDay} from "../../../../../server/src/shared/mistBusinessClock";
 import {businessNow} from "../../runtime/businessClock";
 import { ArrowLeft, Download } from "lucide-react";
 import { FormFooter,
@@ -64,6 +65,27 @@ import { shortWhen } from "./pageKit";
 import { OptionInput } from '../OptionInput';
 import { CHARGE_UNITS, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
+
+export function quotationCostingDateErrors(
+  sourceDate?: string,
+  sourceValidUntil?: string,
+): { sourceDate?: string; sourceValidUntil?: string } {
+  const errors: { sourceDate?: string; sourceValidUntil?: string } = {};
+  const sd = (sourceDate ?? '').trim();
+  const sv = (sourceValidUntil ?? '').trim();
+  if (sd && !isCalendarDay(sd)) {
+    errors.sourceDate = '来源日期须为有效日期（YYYY-MM-DD）';
+  }
+  if (sv) {
+    if (!isCalendarDay(sv)) {
+      errors.sourceValidUntil = '来源有效期须为有效日期（YYYY-MM-DD）';
+    } else if (sd && isCalendarDay(sd) && sv < sd) {
+      errors.sourceValidUntil = '来源有效期不能早于来源日期';
+    }
+  }
+  return errors;
+}
+
 const kinds: Record<QuoteCostComponent["kind"], string> = {
   yarn: "纱线 / 原料",
   weaving: "织造",
@@ -652,6 +674,22 @@ export function QuotationCostingPage() {
         return;
       }
     }
+    const trimmedSourceDate = String(input.sourceDate ?? "").trim();
+    const trimmedSourceValidUntil = String(input.sourceValidUntil ?? "").trim();
+    if (!trimmedSourceDate || !isCalendarDay(trimmedSourceDate)) {
+      setFailure(uiText("来源日期须为有效日期（YYYY-MM-DD）"));
+      return;
+    }
+    if (trimmedSourceValidUntil) {
+      if (!isCalendarDay(trimmedSourceValidUntil)) {
+        setFailure(uiText("来源有效期须为有效日期（YYYY-MM-DD）"));
+        return;
+      }
+      if (trimmedSourceValidUntil < trimmedSourceDate) {
+        setFailure(uiText("来源有效期不能早于来源日期"));
+        return;
+      }
+    }
     if (!calculation) {
       setFailure(problem);
       return;
@@ -856,22 +894,30 @@ export function QuotationCostingPage() {
         />
       </MistPage>
     );
+  const dateErrors = quotationCostingDateErrors(input.sourceDate, input.sourceValidUntil);
   const inputField = (
     field: keyof QuoteCostInput,
     label: string,
     required = true,
     hint?: string,
-  ) => (
-    <Field label={uiText(label)} required={required} hint={uiText(hint)}>
-      <TextInput
-        aria-label={uiText(label)}
-        type={field === 'sourceDate' || field === 'sourceValidUntil' ? 'date' : 'text'}
-        value={String(input[field] ?? '')}
-        disabled={disabled}
-        onChange={(e) => patch(field, e.target.value)}
-      />
-    </Field>
-  );
+  ) => {
+    const fieldError = field === 'sourceDate'
+      ? dateErrors.sourceDate
+      : field === 'sourceValidUntil'
+        ? dateErrors.sourceValidUntil
+        : undefined;
+    return (
+      <Field label={uiText(label)} required={required} hint={uiText(hint)} error={fieldError ? uiText(fieldError) : undefined}>
+        <TextInput
+          aria-label={uiText(label)}
+          type={field === 'sourceDate' || field === 'sourceValidUntil' ? 'date' : 'text'}
+          value={String(input[field] ?? '')}
+          disabled={disabled}
+          onChange={(e) => patch(field, e.target.value)}
+        />
+      </Field>
+    );
+  };
   const costHidden =
     !canReadCostPerm ||
     Boolean((q as { costMasked?: boolean }).costMasked) ||

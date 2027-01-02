@@ -24,7 +24,8 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { isRevisionConflictError } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { platformField, platformLabel, platformMoney, platformNum, PlatformSourceFiles, PlatformSourceOrder, platformStatus, platformStr, platformToday, usePlatform } from './platformShared';
 
 function ClaimFactFiles({ claim, writable = true }: { claim: PlatformClaim; writable?: boolean }) {
@@ -207,7 +208,7 @@ export function ClaimsPage() {
   const canReadSuppliers = w.session.hasPermission('suppliers:read');
   const canReadCustomers = w.session.hasPermission('relations:read');
   const claimHiddenNames = React.useMemo(
-    () => (w.state ? collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }) : []),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskClaimText = React.useCallback(

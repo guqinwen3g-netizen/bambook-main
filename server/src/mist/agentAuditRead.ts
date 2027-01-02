@@ -5,7 +5,7 @@ import type { MistState } from '../shared/mistWorkspace';
 import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import type { AgentAuditDetail, AgentAuditEntry, AgentAuditVisibleChange } from '../shared/mistAgentAudit';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel } from '../shared/mistAgentAudit';
-import { MIST_READ_SECTIONS, canReadBomCost, canReadFabricCost, canReadSupplierBank, collectCompanyBankMaskHints, collectSupplierBankMaskHints, filterSupplierBankHintsForHuman, isPlainObject, maskAgentBankValue, maskExplicitSwiftLabels, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSensitiveCommandInput, projectBomRecord, unwrapProposalCommand } from './access';
+import { MIST_READ_SECTIONS, canReadBomCost, canReadFabricCost, canReadSupplierBank, collectCompanyBankMaskHints, collectHiddenPartyNamesForActor, collectSupplierBankMaskHints, filterSupplierBankHintsForHuman, isAgentPrincipalLike, isPlainObject, maskAgentBankValue, maskExplicitSwiftLabels, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSensitiveCommandInput, maskSupplierBankSummary, maskSupplierBankTextWithHints, projectBomRecord, replaceKnownPartyNames, unwrapProposalCommand } from './access';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import { AGENT_OBJECT_TYPES, maskFabricCostCalcResult } from './agentRead';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, agentAuditReceiptId, redactAgentAuditValue, type AgentCommandAudit, type AgentAuditChange } from './agentAudit';
@@ -426,7 +426,7 @@ function projectBomAuditChangeValue(path: string[], value: any): any {
 /** Project historical deltas with today's authority AND today's live-record visibility. Never return raw internal JSON. */
 export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayload; current:MistState; visible:MistState; project:(s:MistState)=>MistState; permission:(c:any)=>string|readonly string[]|null; unrestricted:boolean; offset:number; limit:number; includeCommand:boolean }): AgentAuditDetail {
   const {actor,current}=input,visible=auditReadView(input.visible),project=(s:MistState)=>auditReadView(input.project(s));
-  const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
+  const isAgent = isAgentPrincipalLike(actor);
   const hideFabricCost = !canReadFabricCost(actor);
   const hideBomCost = !canReadBomCost(actor);
   const hideQuoteProfit = !hasScope(actor, 'sensitive:profit' as any);
@@ -442,24 +442,55 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
   const old=project(before),next=hasSnapshotChanges?project(after):old, allowed:AgentAuditVisibleChange[]=[];
   let restricted=false, system=false;
   const needHumanSupplierBankMask = !isAgent && !canReadSupplierBank(actor);
-  const hoistedCompBankHints = needHumanSupplierBankMask ? collectCompanyBankMaskHints(current) : null;
-  const hoistedHumanSupBankHints = needHumanSupplierBankMask
-    ? filterSupplierBankHintsForHuman(collectSupplierBankMaskHints(current), hoistedCompBankHints)
+  const hoistedCompBankHints = (isAgent || needHumanSupplierBankMask) ? collectCompanyBankMaskHints(current) : null;
+  const hoistedSupBankHints = (isAgent || needHumanSupplierBankMask) ? collectSupplierBankMaskHints(current) : null;
+  const hoistedAgentBankAccountNos = isAgent
+    ? [...new Set([...(hoistedCompBankHints?.accountNos ?? []), ...(hoistedSupBankHints?.accountNos ?? [])])]
+    : [];
+  const hoistedAgentBankSwifts = isAgent
+    ? [...new Set([...(hoistedCompBankHints?.swifts ?? []), ...(hoistedSupBankHints?.swifts ?? [])])]
+    : [];
+  const hoistedHumanSupBankHints = needHumanSupplierBankMask && hoistedSupBankHints
+    ? filterSupplierBankHintsForHuman(hoistedSupBankHints, hoistedCompBankHints)
     : null;
-  const maskDeltaBank = (val: unknown, depth = 0): unknown => {
-    if (depth > 12) return '[RedactedObject]';
-    if (typeof val === 'string') {
-      return maskLabeledBankAccounts(
+  const hiddenPartiesForAudit = (!hasScope(actor, 'relations:read') || !hasScope(actor, 'suppliers:read'))
+    ? collectHiddenPartyNamesForActor(current, actor)
+    : null;
+  const hiddenPartyTokensForAudit = hiddenPartiesForAudit
+    ? [...hiddenPartiesForAudit.customerNames, ...hiddenPartiesForAudit.supplierNames]
+    : [];
+  const maskAuditStringLeaf = (raw: string, fieldKey?: string): string => {
+    let out = raw;
+    if (hiddenPartyTokensForAudit.length) out = replaceKnownPartyNames(out, hiddenPartyTokensForAudit);
+    if (isAgent) {
+      if (hoistedAgentBankAccountNos.length || hoistedAgentBankSwifts.length) {
+        out = maskSupplierBankTextWithHints(out, hoistedAgentBankAccountNos, hoistedAgentBankSwifts);
+      }
+      out = maskSupplierBankSummary(out);
+      const masked = maskAgentBankValue(out, fieldKey);
+      return typeof masked === 'string' ? masked : out;
+    }
+    if (needHumanSupplierBankMask) {
+      out = maskLabeledBankAccounts(
         maskExplicitSwiftLabels(
-          maskKnownBankHintsOnly(val, hoistedHumanSupBankHints?.accountNos ?? [], hoistedHumanSupBankHints?.swifts ?? []),
+          maskKnownBankHintsOnly(out, hoistedHumanSupBankHints?.accountNos ?? [], hoistedHumanSupBankHints?.swifts ?? []),
           hoistedCompBankHints?.swifts ?? [],
         ),
         hoistedCompBankHints?.accountNos ?? [],
       );
     }
-    if (Array.isArray(val)) return val.map(item => maskDeltaBank(item, depth + 1));
-    if (plain(val)) return Object.fromEntries(Object.entries(val as Record<string, unknown>).map(([k, v]) => [k, maskDeltaBank(v, depth + 1)]));
-    return val;
+    return out;
+  };
+  const maskAuditText = (raw: string): string => maskAuditStringLeaf(raw);
+  const maskAuditDeltaValue = (val: unknown, depth = 0, fieldKey?: string): unknown => {
+    if (depth > 12) return '[RedactedObject]';
+    const rootVal = depth === 0 && isAgent ? maskAgentBankValue(val, fieldKey) : val;
+    if (typeof rootVal === 'string') return maskAuditStringLeaf(rootVal, fieldKey);
+    if (Array.isArray(rootVal)) return rootVal.map(item => maskAuditDeltaValue(item, depth + 1, fieldKey));
+    if (plain(rootVal)) {
+      return Object.fromEntries(Object.entries(rootVal as Record<string, unknown>).map(([k, v]) => [k, maskAuditDeltaValue(v, depth + 1, k)]));
+    }
+    return rootVal;
   };
   for(const c of a.changes){
     if(SYSTEM.has(c.path[0]?.slice(2))){system=true;continue;}
@@ -486,10 +517,8 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
       if(projected!==undefined&&hideQuoteProfit){
         projected=projectQuotationProfitAuditChangeValue(c.path,projected);
       }
-      if(projected!==undefined&&isAgent){
-        projected=maskAgentBankValue(projected,lastKey);
-      }else if(projected!==undefined&&needHumanSupplierBankMask){
-        projected=maskDeltaBank(projected);
+      if(projected!==undefined&&(isAgent||needHumanSupplierBankMask||hiddenPartyTokensForAudit.length>0)){
+        projected=maskAuditDeltaValue(projected,0,lastKey);
       }
       if(projected===undefined){record[side+'Restricted' as 'beforeRestricted']=true;restricted=true;}
       else {record[side]=redactAgentAuditValue(projected);hasValue=true;if(!same(c[side],projected)){record[side+'Restricted' as 'beforeRestricted']=true;restricted=true;}}
@@ -532,17 +561,7 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
         if(provenProfile)safeSettings.companyProfile=provenProfile;
       }
       if(typeof body.payload.bankChangeReason==='string'){
-        let reason=body.payload.bankChangeReason;
-        if(needHumanSupplierBankMask){
-          reason=maskLabeledBankAccounts(
-            maskExplicitSwiftLabels(
-              maskKnownBankHintsOnly(reason,hoistedHumanSupBankHints?.accountNos??[],hoistedHumanSupBankHints?.swifts??[]),
-              hoistedCompBankHints?.swifts??[],
-            ),
-            hoistedCompBankHints?.accountNos??[],
-          );
-        }
-        safeSettings.bankChangeReason=reason;
+        safeSettings.bankChangeReason=maskAuditText(body.payload.bankChangeReason);
       }
       if(Object.keys(safeSettings).length)proven={...(proven||{}),...safeSettings};
     }
@@ -562,14 +581,15 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
   if(historicNames){for(const [id,name] of historicNames)if((!currentIds.has(id)||currentVisibleIds.has(id))&&!names.has(id))names.set(id,name);}
   const needed=new Set<string>();const collect=(v:any)=>{if(typeof v==='string'&&names.get(v)&&!hiddenIds.has(v))needed.add(v);else if(Array.isArray(v))v.forEach(collect);else if(plain(v))Object.values(v).forEach(collect);};selected.forEach(c=>{collect(c.before);collect(c.after);c.path.filter(p=>p.startsWith('i:')).forEach(p=>collect(p.slice(2)));});
   if(input.includeCommand&&projectedPayload)collect(projectedPayload);
-  const references=Object.fromEntries([...needed].map(id=>[id,names.get(id)!]));
+  const references=Object.fromEntries([...needed].map(id=>[id,maskAuditText(names.get(id)!)]));
   const targets:AgentAuditDetail['targets']=[],targetKeys=new Set<string>(),targetRecords:any[]=[];
   const target=(type:string,id:unknown)=>{
     if(typeof id!=='string')return;const definition=AGENT_OBJECT_TYPES.find(t=>t.type===type);if(!definition||!hasScope(actor,definition.scope)||(definition.extraScopes?.some(s=>!hasScope(actor,s))??false))return;
     // Partial ledger aliases support delta comparison, not navigation into a full-record view.
     const rows=read(input.visible,definition.path.map(k=>'k:'+k));const record=Array.isArray(rows)?rows.find(r=>r.id===id):undefined;if(!record)return;
     const linkId=definition.linkId?definition.linkId(record):record.id,key=definition.view+':'+(definition.section??'')+':'+linkId;if(typeof linkId!=='string'||targetKeys.has(key))return;
-    targetKeys.add(key);const label=(['supplier','customer','contact'].includes(type)?[record.name,record.code,record.title]:[record.code,record.name,record.title,record.subject,record.style]).find(v=>typeof v==='string'&&v.trim())??definition.label;
+    targetKeys.add(key);const rawLabel=(['supplier','customer','contact'].includes(type)?[record.name,record.code,record.title]:[record.code,record.name,record.title,record.subject,record.style]).find(v=>typeof v==='string'&&v.trim())??definition.label;
+    const label=maskAuditText(rawLabel);
     targets.push({label:label.slice(0,120),view:definition.view,id:linkId,...(definition.section?{section:definition.section}:{})});targetRecords.push(record);
   };
   for(const change of allowed)for(const definition of AGENT_OBJECT_TYPES){const prefix=definition.path.map(k=>'k:'+k);if(prefix.every((p,i)=>change.path[i]===p)&&change.path[prefix.length]?.startsWith('i:'))target(definition.type,change.path[prefix.length].slice(2));}

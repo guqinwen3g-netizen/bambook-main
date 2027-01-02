@@ -19,7 +19,8 @@ import { useStableKeys } from './modules/useStableKeys';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 
 const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
 const unitPrice = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${currency}` : '—';
@@ -91,11 +92,11 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
   const session = useOptionalMistSession();
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const hiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const hiddenCustomerNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers: true }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers: true }, hiddenSideContactData(state, canReadCustomers, true).hiddenTerms),
     [state, canReadCustomers],
   );
   const maskText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || ''));
@@ -199,11 +200,11 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
   const session = useOptionalMistSession();
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const submitHiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [state, canReadCustomers, canReadSuppliers],
   );
   const submitHiddenCustomerNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers: true }),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers: true }, hiddenSideContactData(state, canReadCustomers, true).hiddenTerms) : []),
     [state, canReadCustomers],
   );
   const maskSubmitText = (raw?: string) => (raw && submitHiddenNames.length ? replaceHiddenCounterpartyNames(raw, submitHiddenNames) : (raw || ''));
@@ -392,7 +393,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
   const confirmCanReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const confirmCanReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const confirmHiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers: confirmCanReadCustomers, canReadSuppliers: confirmCanReadSuppliers }),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers: confirmCanReadCustomers, canReadSuppliers: confirmCanReadSuppliers }, hiddenSideContactData(state, confirmCanReadCustomers, confirmCanReadSuppliers).hiddenTerms) : []),
     [state, confirmCanReadCustomers, confirmCanReadSuppliers],
   );
   const maskConfirmText = (raw?: string) => (raw && confirmHiddenNames.length ? replaceHiddenCounterpartyNames(raw, confirmHiddenNames) : (raw || ''));

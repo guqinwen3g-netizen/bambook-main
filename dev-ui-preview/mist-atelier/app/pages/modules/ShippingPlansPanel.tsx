@@ -43,7 +43,8 @@ import { isLineClosed, lineShipLimit } from '../../../../../server/src/shared/mi
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { OptionInput } from '../OptionInput';
 import { DISCHARGE_AIRPORTS, DISCHARGE_PORTS } from '../../runtime/tradeOptions';
@@ -478,7 +479,7 @@ export function ShippingPlansPanel({
   }, [initialPlanId, allPlans]);
   const displayCustomer = (name?: string) => canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : '');
   const hiddenCounterparties = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskPlanText = React.useCallback(
@@ -486,8 +487,8 @@ export function ShippingPlansPanel({
     [hiddenCounterparties],
   );
   const stripHiddenForSearch = React.useCallback(
-    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties, '') : (raw || '')),
-    [hiddenCounterparties],
+    (raw?: string) => stripHiddenCounterpartyNames(raw, hiddenCounterparties, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenCounterparties, canReadCustomers, canReadSuppliers],
   );
   const maskConsignee = React.useCallback((raw?: string) => {
     if (!raw) return '';
@@ -531,11 +532,13 @@ export function ShippingPlansPanel({
           return orderPoNumber(o) || o?.code || '';
         })
         .filter(Boolean);
-      const searchConsignee = canReadCustomers && plan.consignee && maskSupplierLocation(plan.consignee, state, canReadSuppliers) !== uiText('已隐藏')
-        ? stripHiddenForSearch(plan.consignee)
+      const maskedSearchConsignee = canReadCustomers && plan.consignee ? maskSupplierLocation(plan.consignee, state, canReadSuppliers) : '';
+      const searchConsignee = maskedSearchConsignee && maskedSearchConsignee !== uiText('已隐藏') && maskedSearchConsignee !== '已隐藏'
+        ? stripHiddenForSearch(maskedSearchConsignee)
         : '';
-      const searchPort = plan.portOfDischarge && maskSupplierLocation(plan.portOfDischarge, state, canReadSuppliers) !== uiText('已隐藏')
-        ? stripHiddenForSearch(plan.portOfDischarge)
+      const maskedSearchPort = plan.portOfDischarge ? maskSupplierLocation(plan.portOfDischarge, state, canReadSuppliers) : '';
+      const searchPort = maskedSearchPort && maskedSearchPort !== uiText('已隐藏') && maskedSearchPort !== '已隐藏'
+        ? stripHiddenForSearch(maskedSearchPort)
         : '';
       const searchText = `${plan.code} ${canReadCustomers ? plan.customer : ''} ${searchConsignee} ${searchPort} ${factories.join(' ')} ${stripHiddenForSearch(orderTextParts.join(' '))} ${stripHiddenForSearch(plan.note || '')}`.toLowerCase();
       const domestic = plan.lines.some(l => isDomesticOrder(planIndex.ordersById.get(l.orderId)));
@@ -1296,7 +1299,7 @@ function ShippingPlanEditorDialog({
   const access = workspace?.access;
   const hasPending = Boolean(pending || pendingCreate);
   const hiddenEditorNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [state, canReadCustomers, canReadSuppliers],
   );
   const initialConsignee = plan?.consignee || '';

@@ -17,7 +17,8 @@ import { CUSTOMS_ELEMENT_OPTIONS, CUSTOMS_UNITS, localizedUnitOptions } from '..
 import { isRevisionConflictError } from './useRevisionLock';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 function declTextHasHidden(raw: string | null | undefined, hiddenNames: string[]): boolean {
   return Boolean(raw && hiddenNames.length && replaceHiddenCounterpartyNames(raw, hiddenNames, '__HIDDEN__') !== raw);
@@ -135,7 +136,7 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const hiddenClassNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskClassText = React.useCallback(
@@ -234,10 +235,11 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
         return Promise.reject(new Error('商品归类已更新，请重新打开后核对'));
       }
       if (command.type === 'fulfillment.customs.classify.save') {
-        const liveHidden = collectHiddenCounterpartyNames(checked.state, {
-          canReadCustomers: checked.canReadCustomers,
-          canReadSuppliers: checked.canReadSuppliers,
-        });
+        const liveHidden = collectHiddenTextTokens(
+          checked.state,
+          { canReadCustomers: checked.canReadCustomers, canReadSuppliers: checked.canReadSuppliers },
+          hiddenSideContactData(checked.state, checked.canReadCustomers, checked.canReadSuppliers).hiddenTerms,
+        );
         if (classificationHasHidden(current, liveHidden)) {
           return Promise.reject(new Error('当前账号无权查看该商品归类包含的保密信息，暂不可编辑'));
         }
@@ -338,7 +340,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const hiddenItemNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskItemText = React.useCallback(
@@ -452,10 +454,11 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
       }
       if (command.type === 'fulfillment.customs.item.adjust') {
         const liveCtx = liveItemStateRef.current;
-        const liveHidden = collectHiddenCounterpartyNames(liveCtx.state, {
-          canReadCustomers: liveCtx.canReadCustomers,
-          canReadSuppliers: liveCtx.canReadSuppliers,
-        });
+        const liveHidden = collectHiddenTextTokens(
+          liveCtx.state,
+          { canReadCustomers: liveCtx.canReadCustomers, canReadSuppliers: liveCtx.canReadSuppliers },
+          hiddenSideContactData(liveCtx.state, liveCtx.canReadCustomers, liveCtx.canReadSuppliers).hiddenTerms,
+        );
         const liveCustoms = liveCtx.state.fulfillment.customs.find(x => x.id === c.id);
         const targetNo = (command.payload as { no?: number }).no;
         const liveItem = liveCustoms?.items?.find(x => x.no === targetNo);
@@ -578,7 +581,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
       { label: '维护商品归类', onClick: onClassify },
     ] as ReasonedAction[]} />}
     {s && <ActionBar busy={busy} actions={[
-      { label: '导出商品项 Excel', icon: Download, onClick: () => downloadModuleXlsx(`${c.code}-申报商品项.xlsx`, [{ name: '申报商品项', headers: ['项号', '商品编号', '商品名称', '申报要素', '成交数量', '成交单位', '法定数量', '法定单位', '第二数量', '第二单位', '单价', '总价', '币制', '原产国', '最终目的国'], rows: items.map(i => [i.no, hsText(i.hsCode), maskItemText(i.declaredName), maskItemText(i.elements), i.quantity, i.unit, i.legalQty, i.legalUnit, i.secondQty ?? '', i.secondUnit, i.unitPrice, i.amount, i.currency, maskItemPort(i.origin), maskItemPort(i.destination)]) }, { name: '表头', headers: ['项目', '内容'], rows: [['出运', s.code], ['收货人', canReadCustomers ? maskItemText(s.consignee) : (s.consignee ? uiText('已隐藏') : '')], ['起运港', maskItemPort(s.portOfLoading)], ['目的港', maskItemPort(s.portOfDischarge)], ['成交方式', maskItemText(s.incoterm)], ['件数', c.packages ?? ''], ['毛重 kg', c.grossWeight ?? ''], ['净重 kg', c.netWeight ?? ''], ['报关行', canReadSuppliers ? maskItemText(c.broker) : (c.broker ? uiText('已隐藏') : '')], ['贸易方式', maskItemText(c.tradeMode)]] }]), reason: !items.length ? '请先生成申报商品项' : false },
+      { label: '导出商品项 Excel', icon: Download, onClick: () => downloadModuleXlsx(`${c.code}-申报商品项.xlsx`, [{ name: '申报商品项', headers: ['项号', '商品编号', '商品名称', '申报要素', '成交数量', '成交单位', '法定数量', '法定单位', '第二数量', '第二单位', '单价', '总价', '币制', '原产国', '最终目的国'], rows: items.map(i => [i.no, hsText(i.hsCode), maskItemText(i.declaredName), maskItemText(i.elements), i.quantity, i.unit, i.legalQty, i.legalUnit, i.secondQty ?? '', i.secondUnit, i.unitPrice, i.amount, i.currency, maskItemPort(i.origin), maskItemPort(i.destination)]) }, { name: '表头', headers: ['项目', '内容'], rows: [['出运', s.code], ['收货人', canReadCustomers ? maskItemPort(s.consignee) : (s.consignee ? uiText('已隐藏') : '')], ['起运港', maskItemPort(s.portOfLoading)], ['目的港', maskItemPort(s.portOfDischarge)], ['成交方式', maskItemText(s.incoterm)], ['件数', c.packages ?? ''], ['毛重 kg', c.grossWeight ?? ''], ['净重 kg', c.netWeight ?? ''], ['报关行', canReadSuppliers ? maskItemText(c.broker) : (c.broker ? uiText('已隐藏') : '')], ['贸易方式', maskItemText(c.tradeMode)]] }]), reason: !items.length ? '请先生成申报商品项' : false },
       { label: '生成报关单草稿', icon: FileText, sensitive: true, onClick: () => executeAction({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CD' } } as MistCommand), reason: !can ? '需要报关单证权限' : documentGenerationBlocker(state, s, 'CD') || false },
       { label: '生成报关委托书', icon: FileText, sensitive: true, onClick: () => executeAction({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CDA' } } as MistCommand), reason: !can ? '需要报关单证权限' : documentGenerationBlocker(state, s, 'CDA') || false },
     ] as ReasonedAction[]} />}

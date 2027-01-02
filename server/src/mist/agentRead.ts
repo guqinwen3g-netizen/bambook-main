@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { buildRiskProjectionContext, calendarVisibleTo, canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectHiddenPartyNamesForActor, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, filterSupplierBankHintsForHuman, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskFabricCostText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, maskSharedMailProseForActor, maskSharedMailStructuredForActor, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskTaxBaseText, projectBomRecord, projectReviewTask, projectRiskRowForActor, projectRiskRowWithContext, rebateReceiptIds, redactClaimApprovalSnapshotJson, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, shouldMaskSharedMailForActor, stripApprovalMarginDetails } from './access';
+import { buildRiskProjectionContext, calendarVisibleTo, canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectHiddenPartyNamesForActor, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, filterSupplierBankHintsForHuman, isAgentPrincipalLike, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskFabricCostText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, maskSharedMailProseForActor, maskSharedMailStructuredForActor, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskTaxBaseText, projectBomRecord, projectReviewTask, projectRiskRowForActor, projectRiskRowWithContext, rebateReceiptIds, redactClaimApprovalSnapshotJson, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, shouldMaskSharedMailForActor, stripApprovalMarginDetails } from './access';
 import { billHasHistoricalVatSpecial, companyBankArchivePdfFileIds, hasTaxAmount, restrictedReviewFileIds, restrictedSensitiveFiles } from './filePrivacy';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
@@ -160,7 +160,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
         payables: state.payables
           ? {
               ...state.payables,
-              requests: Array.isArray(state.payables.requests) ? state.payables.requests.map(r => paymentRequestReadRecord(r, actor, hiddenSupNames)) : [],
+              requests: Array.isArray(state.payables.requests) ? state.payables.requests.map(r => paymentRequestReadRecord(r, actor, hiddenSupNames, state, hiddenCustNames)) : [],
             }
           : undefined,
       } as MistState;
@@ -954,7 +954,7 @@ function createAgentTextRedactor(
   hiddenSupplierNames?: readonly string[],
   hiddenCustomerNames?: readonly string[],
 ) {
-  const isAgent = isAgentActor(actor) || (actor as { actorKind?: string }).actorKind === 'agent';
+  const isAgent = isAgentPrincipalLike(actor);
   const hideCustomer = !hasScope(actor, 'relations:read');
   const hideSupplier = !hasScope(actor, 'suppliers:read');
   const hideCompanyBank = isAgent;
@@ -1763,9 +1763,62 @@ function maskMaterialUsesForActor(uses: unknown, canSuppliers: boolean, canCost:
   });
 }
 function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNames?:readonly string[],state?:MistState,riskMaskCtx?:ReturnType<typeof buildRiskProjectionContext>,hiddenCustomerNames?:readonly string[]){
-  if(type==='relation'&&actor&&!hasScope(actor,'suppliers:read')){
-    const {supplierRelationSource:_srs,...rest}=row;
-    return{...rest,supplierId:'',...(row.supplierId?{supplierMasked:true}:{})};
+  if(type==='relation'&&actor){
+    const hideSup=!hasScope(actor,'suppliers:read');
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(hideSup||red.active){
+      const base=hideSup
+        ? (({supplierRelationSource:_srs,...rest})=>({...rest,supplierId:'',...(row.supplierId?{supplierMasked:true}:{})}))(row)
+        : {...row};
+      if(!red.active)return base;
+      return{
+        ...base,
+        ...(typeof base.name==='string'&&base.name?{name:red.redact(base.name)}:{}),
+        ...(typeof base.address==='string'&&base.address?{address:red.redact(base.address)}:{}),
+        ...(typeof base.note==='string'&&base.note?{note:red.redact(base.note)}:{}),
+        ...(typeof base.remarks==='string'&&base.remarks?{remarks:red.redact(base.remarks)}:{}),
+        ...(Array.isArray(base.aliases)?{aliases:base.aliases.map((a:any)=>typeof a==='string'&&a?red.redact(a):a)}:{}),
+        ...(base.hold&&typeof base.hold==='object'&&typeof base.hold.reason==='string'&&base.hold.reason
+          ? {hold:{...base.hold,reason:red.redact(base.hold.reason)}}
+          : {}),
+      };
+    }
+  }
+  if(type==='contact'&&actor){
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
+      return{
+        ...row,
+        ...(typeof row.name==='string'&&row.name?{name:red.redact(row.name)}:{}),
+        ...(typeof row.role==='string'&&row.role?{role:red.redact(row.role)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:red.redact(row.note)}:{}),
+        ...(typeof row.remarks==='string'&&row.remarks?{remarks:red.redact(row.remarks)}:{}),
+      };
+    }
+  }
+  if(type==='report_schedule'&&actor){
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
+      return{
+        ...row,
+        ...(typeof row.name==='string'&&row.name?{name:red.redact(row.name)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:red.redact(row.note)}:{}),
+        ...(typeof row.remarks==='string'&&row.remarks?{remarks:red.redact(row.remarks)}:{}),
+      };
+    }
+  }
+  if(type==='payment_allocation'&&actor){
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
+      return{
+        ...row,
+        ...(typeof row.payerBasis==='string'&&row.payerBasis?{payerBasis:red.redact(row.payerBasis)}:{}),
+        ...(typeof row.rateBasis==='string'&&row.rateBasis?{rateBasis:red.redact(row.rateBasis)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:red.redact(row.note)}:{}),
+        ...(typeof row.remarks==='string'&&row.remarks?{remarks:red.redact(row.remarks)}:{}),
+        ...(typeof row.reason==='string'&&row.reason?{reason:red.redact(row.reason)}:{}),
+      };
+    }
   }
   if(type==='order_line'&&actor){
     const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
@@ -1872,42 +1925,19 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     }
   }
   if(type==='order_expense'&&actor){
-    const isAgent=isAgentActor(actor)||(actor as {actorKind?:string}).actorKind==='agent';
-    const hideSup=!hasScope(actor,'suppliers:read');
-    const hideCust=!hasScope(actor,'relations:read');
-    const hideCompanyBank=isAgent;
-    const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
-    if(hideSup||hideCust||hideCompanyBank||hideSupplierBank){
-      const bankHints=(hideCompanyBank||hideSupplierBank)&&state?resolveAgentReadCompanyBankHints(state):null;
-      const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
-      const redact=(s:string)=>{
-        let out=s;
-        if(hideCompanyBank){
-          const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
-          const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
-          if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
-          out=maskSupplierBankSummary(out);
-        }else if(hideSupplierBank){
-          if(supplierBankHints&&(supplierBankHints.accountNos.length||supplierBankHints.swifts.length)){
-            out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
-          }
-          out=maskLabeledBankAccounts(maskExplicitSwiftLabels(out,bankHints?.swifts??[]),bankHints?.accountNos??[]);
-        }
-        if(hideSup&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
-        if(hideCust&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
-        return out;
-      };
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
       return{
         ...row,
-        ...(hideSup&&typeof row.vendor==='string'&&row.vendor
+        ...(red.hideSupplier&&typeof row.vendor==='string'&&row.vendor
           ? {vendor:'已隐藏',supplierMasked:true}
           : typeof row.vendor==='string'&&row.vendor
-            ? {vendor:redact(row.vendor)}
+            ? {vendor:red.redact(row.vendor)}
             : {}),
-        ...(typeof row.ref==='string'&&row.ref?{ref:redact(row.ref)}:{}),
-        ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
+        ...(typeof row.ref==='string'&&row.ref?{ref:red.redact(row.ref)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:red.redact(row.note)}:{}),
         ...(row.voided&&typeof row.voided==='object'&&typeof row.voided.reason==='string'&&row.voided.reason
-          ? {voided:{...row.voided,reason:redact(row.voided.reason)}}
+          ? {voided:{...row.voided,reason:red.redact(row.voided.reason)}}
           : {}),
       };
     }
@@ -2144,38 +2174,15 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
   }
   if(type==='bank_account')return bankAccountReadRecord(row,actor,state,hiddenSupplierNames,hiddenCustomerNames);
   if(type==='fx_record'&&actor){
-    const isAgent=isAgentActor(actor)||(actor as {actorKind?:string}).actorKind==='agent';
-    const hideCustomer=!hasScope(actor,'relations:read');
-    const hideSupplier=!hasScope(actor,'suppliers:read');
-    const hideCompanyBank=isAgent;
-    const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
-    if(hideCustomer||hideSupplier||hideCompanyBank||hideSupplierBank){
-      const bankHints=(hideCompanyBank||hideSupplierBank)&&state?resolveAgentReadCompanyBankHints(state):null;
-      const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
-      const redact=(s:string)=>{
-        let out=s;
-        if(hideCompanyBank){
-          const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
-          const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
-          if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
-          out=maskSupplierBankSummary(out);
-        }else if(hideSupplierBank){
-          if(supplierBankHints&&(supplierBankHints.accountNos.length||supplierBankHints.swifts.length)){
-            out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
-          }
-          out=maskLabeledBankAccounts(maskExplicitSwiftLabels(out,bankHints?.swifts??[]),bankHints?.accountNos??[]);
-        }
-        if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
-        if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
-        return out;
-      };
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
       return{
         ...row,
-        ...(typeof row.ref==='string'&&row.ref?{ref:redact(row.ref)}:{}),
-        ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
-        ...(typeof row.bankName==='string'&&row.bankName?{bankName:redact(row.bankName)}:{}),
+        ...(typeof row.ref==='string'&&row.ref?{ref:red.redact(row.ref)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:red.redact(row.note)}:{}),
+        ...(typeof row.bankName==='string'&&row.bankName?{bankName:red.redact(row.bankName)}:{}),
         ...(row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason
-          ? {reversed:{...row.reversed,reason:redact(row.reversed.reason)}}
+          ? {reversed:{...row.reversed,reason:red.redact(row.reversed.reason)}}
           : {}),
       };
     }
@@ -2257,33 +2264,12 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     return next;
   }
   if(type==='rebate_claim'&&actor){
-    const isAgent=isAgentActor(actor)||(actor as {actorKind?:string}).actorKind==='agent';
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
     const maskTax=!hasScope(actor,'sensitive:tax_base')||Boolean(row.taxMasked);
-    const maskSupplier=!hasScope(actor,'suppliers:read');
-    const maskCustomer=!hasScope(actor,'relations:read');
-    const hideCompanyBank=isAgent;
-    const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
-    const stripFiles=isAgent||maskTax;
-    const bankHints=(hideCompanyBank||hideSupplierBank)&&state?resolveAgentReadCompanyBankHints(state):null;
-    const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
-    const redactRebateText=(s:string)=>{
-      let out=s;
-      if(hideCompanyBank){
-        const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
-        const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
-        if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
-        out=maskSupplierBankSummary(out);
-      }else if(hideSupplierBank){
-        if(supplierBankHints&&(supplierBankHints.accountNos.length||supplierBankHints.swifts.length)){
-          out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
-        }
-        out=maskLabeledBankAccounts(maskExplicitSwiftLabels(out,bankHints?.swifts??[]),bankHints?.accountNos??[]);
-      }
-      if(maskSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
-      if(maskCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
-      return out;
-    };
-    if(maskTax||maskSupplier||maskCustomer||stripFiles||hideCompanyBank||hideSupplierBank){
+    const maskSupplier=red.hideSupplier;
+    const stripFiles=red.isAgent||maskTax;
+    const redactRebateText=(s:string)=>red.redact(s);
+    if(maskTax||stripFiles||red.active){
       if(maskTax){
         const {billAllocations:_billAllocations,...restClaim}=row;
         return{
@@ -3773,31 +3759,10 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     }
   }
   if((type==='crm_followup'||type==='opportunity')&&actor){
-    const isAgent=isAgentActor(actor);
-    const hideCustomer=!hasScope(actor,'relations:read');
-    const hideSupplier=!hasScope(actor,'suppliers:read');
-    const hideCompanyBank=isAgent;
-    const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
-    if(hideCustomer||hideSupplier||hideCompanyBank||hideSupplierBank){
-      const bankHints=(hideCompanyBank||hideSupplierBank)&&state?resolveAgentReadCompanyBankHints(state):null;
-      const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
-      const redact=(s:string)=>{
-        let out=s;
-        if(hideCompanyBank){
-          const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
-          const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
-          if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
-          out=maskSupplierBankSummary(out);
-        }else if(hideSupplierBank&&supplierBankHints){
-          out=maskLabeledBankAccounts(
-            maskExplicitSwiftLabels(maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts),bankHints?.swifts??[]),
-            bankHints?.accountNos??[],
-          );
-        }
-        if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
-        if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
-        return out;
-      };
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
+      const hideCustomer=red.hideCustomer;
+      const redact=(s:string)=>red.redact(s);
       if(type==='crm_followup'){
         return{
           ...row,
@@ -5413,10 +5378,48 @@ function attachmentsOf(state: MistState, row: unknown, filesById?: Map<string, M
     }
   }
   const files = filesById ?? lookupFilesById(list, ids);
+  const attRed = actor ? createAgentTextRedactor(actor, state) : null;
+  const needSharedMailMask = Boolean(actor && shouldMaskSharedMailForActor(actor));
+  const sharedMailFileIds = needSharedMailMask && state.email
+    ? (() => {
+        const personalAccIds = new Set(
+          (state.email.accounts || [])
+            .filter(a => !attRed?.isAgent && a.kind === 'personal' && Boolean(a.ownerId) && a.ownerId === actor!.userId)
+            .map(a => a.id),
+        );
+        const set = new Set<string>();
+        for (const m of state.email.messages || []) {
+          if (attRed?.isAgent || !m.accountId || !personalAccIds.has(m.accountId)) {
+            for (const att of m.attachments || []) if (att?.fileId && ids.has(att.fileId)) set.add(att.fileId);
+          }
+        }
+        for (const d of state.email.drafts || []) {
+          if (attRed?.isAgent || !d.accountId || !personalAccIds.has(d.accountId)) {
+            for (const fid of d.fileIds || []) if (fid && ids.has(fid)) set.add(fid);
+          }
+        }
+        for (const s of state.email.sends || []) {
+          if (attRed?.isAgent || !s.accountId || !personalAccIds.has(s.accountId)) {
+            for (const fid of s.fileIds || []) if (fid && ids.has(fid)) set.add(fid);
+          }
+        }
+        return set;
+      })()
+    : null;
   const found: Array<{ fileId: string; name: string; mimeType: string; size: number }> = [];
   for (const id of ids) {
     const f = files.get(id);
-    if (f) found.push({ fileId: f.id, name: safeNameById.get(f.id) ?? f.name, mimeType: f.mimeType, size: f.size });
+    if (!f) continue;
+    let displayName = safeNameById.get(f.id) ?? f.name;
+    if (!safeNameById.has(f.id) && typeof displayName === 'string' && displayName) {
+      if (sharedMailFileIds?.has(f.id) && actor) {
+        displayName = maskSharedMailStructuredForActor(displayName, actor, { skipGenericBankNumberMask: !attRed?.isAgent });
+      }
+      if (attRed?.active) {
+        displayName = attRed.redact(displayName);
+      }
+    }
+    found.push({ fileId: f.id, name: displayName, mimeType: f.mimeType, size: f.size });
   }
   return found.length > ATTACHMENTS_MAX ? { attachments: found.slice(0, ATTACHMENTS_MAX), attachmentsTotal: found.length } : found.length ? { attachments: found } : {};
 }

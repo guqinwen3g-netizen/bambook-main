@@ -34,7 +34,10 @@ const hashMatches = (stored: unknown, expected: string): boolean => {
 };
 const meta = (value:unknown):any => value && typeof value==='object' && !Array.isArray(value) ? value : {};
 export const invitationSummary = (value:unknown) => {const record=meta(value).accountInvitation;return record?{status:record.status,at:record.at}:null;};
-const accountInclude = { companyMembers: { include: { company:true } }, roles:true } as const;
+const accountInclude = {
+  companyMembers: { orderBy: { id: 'asc' as const }, take: 100, include: { company: true } },
+  roles: { orderBy: { id: 'asc' as const }, take: 100 },
+} as const;
 function eligible(user:any) {
  if(!user || user.status!=='active' || user.deletedAt!=null)return false;
  const platform=user.platformRole==='platform_admin' && user.companyMembers.length===0 && user.roles.length===0;

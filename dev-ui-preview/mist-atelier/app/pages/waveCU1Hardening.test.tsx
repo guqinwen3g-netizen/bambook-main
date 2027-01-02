@@ -217,7 +217,7 @@ describe('Wave CU1 Frontend Hardening (CU1-01..CU1-10)', () => {
     expect(partsSrc).toContain('name: maskSourceText(file.name)');
 
     const prodIntakeSrc = readAppFile('pages/ProductionIntakeEditor.tsx');
-    expect(prodIntakeSrc).toContain('collectHiddenCounterpartyNames');
+    expect(prodIntakeSrc).toContain('collectHiddenTextTokens');
     expect(prodIntakeSrc).toContain('label={maskFileName(file.name)}');
   });
 });

@@ -48,7 +48,8 @@ import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTr
 import { isDirectFabricLine, isDirectFabricPurchase, isDirectIqcTaskPassed, isSupersededIncomingTask } from '../orderLineTrack';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 type ProcurementEditorSpec = ModuleEditorSpec & { approvalFor?: string };
 const AMENDMENT_STATE = { pending: '待审批', approved: '已生效', rejected: '已退回', withdrawn: '已撤回' } as const;
@@ -271,7 +272,7 @@ export function ProcurementPage() {
   const canReadSuppliersRef = React.useRef(canReadSuppliers);
   canReadSuppliersRef.current = canReadSuppliers;
   const procHiddenNames = React.useMemo(
-    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskProcText = React.useCallback(
@@ -806,9 +807,10 @@ export function ProcurementPage() {
   const maskProcWhName = (w?: { name: string; supplierId?: string; custodian?: string } | null) => !w ? '' : (isSupplierHostedWh(w) && !canReadSuppliers ? uiText('已隐藏') : w.name);
   const maskProcLocation = (loc?: string | null, dest?: string, extraFactory?: string | null) => {
     const raw = (loc || '').trim();
-    if (!raw || canReadSuppliers) return raw;
-    if (dest === 'supplier') return uiText('已隐藏');
-    return maskSupplierLocation(raw, state, canReadSuppliers, { factory: extraFactory });
+    if (!raw) return '';
+    if (!canReadSuppliers && dest === 'supplier') return uiText('已隐藏');
+    const locMasked = canReadSuppliers ? raw : maskSupplierLocation(raw, state, canReadSuppliers, { factory: extraFactory });
+    return locMasked === uiText('已隐藏') || locMasked === '已隐藏' ? locMasked : maskProcText(locMasked);
   };
   const sendWarehouseSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
@@ -883,9 +885,11 @@ export function ProcurementPage() {
     const destinations = p.kind === 'processing' && !fabricProcessing ? [{ value: 'supplier', label: '加工服务交付' }, { value: 'warehouse', label: '成品入我方仓库' }] : [{ value: 'warehouse', label: '入我方仓库' }, { value: 'supplier', label: fabricProcessing && !linked ? '加工厂直送客户或指定地点' : p.kind === 'finished' && !linked ? '工厂或指定地点交接' : fabricProcessing ? '直送下一道加工厂' : '供应商直送加工方' }];
     const safeInitialLocation = (() => {
       const raw = (p.destination || '').trim();
-      if (!raw || canReadSuppliers) return p.destination;
-      const masked = maskSupplierLocation(raw, state, canReadSuppliers, { factory: p.supplier });
-      return !masked || masked === uiText('已隐藏') || masked === '已隐藏' ? '' : masked;
+      if (!raw) return p.destination;
+      const locMasked = canReadSuppliers ? raw : maskSupplierLocation(raw, state, canReadSuppliers, { factory: p.supplier });
+      if (!locMasked || locMasked === uiText('已隐藏') || locMasked === '已隐藏') return '';
+      const cleaned = maskProcText(locMasked);
+      return !cleaned || cleaned !== raw ? '' : p.destination;
     })();
     return { title: p.kind === 'processing' ? '登记加工回交' : p.kind === 'finished' && !linked ? '登记成品交接' : '登记收料', submitLabel: '登记本次交付',
       onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; },
@@ -1245,8 +1249,8 @@ export function ProcurementPage() {
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div> : undefined,
     }} />; })() : null;
   const readOnlyBanner = !can ? <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")} /></div> : null;
-  const exportCount=rfqTab?rfqLedgerRows(state||undefined,domain,needle,route.orderLineId,canReadSuppliers).length:rows.length;
-  const exportRfq=()=>{if(!state)return;const data=rfqLedgerExport(state,domain,needle,day,route.orderLineId,canSeePrice,canReadSuppliers);exportRecords(data.name,data.headers,data.rows);};
+  const exportCount=rfqTab?rfqLedgerRows(state||undefined,domain,needle,route.orderLineId,canReadSuppliers,canReadCustomers).length:rows.length;
+  const exportRfq=()=>{if(!state)return;const data=rfqLedgerExport(state,domain,needle,day,route.orderLineId,canSeePrice,canReadSuppliers,canReadCustomers);exportRecords(data.name,data.headers,data.rows);};
   // 新公司还没有可合作的供应商时，采购单无从选择供应商：在列表页给出去处，而不是让人填到一半才发现。
   const noSupplierBanner = can && state && !procIndex.hasAvailableSupplier ? <div className="mist-section"><Banner variant="status" tone="warn" title={uiText('还没有可下采购单的供应商')} actions={session.hasPermission('suppliers:write') && canSuppliers ? <Button onClick={() => go('suppliers')}>{uiText('去建立供应商')}</Button> : undefined}>{session.hasPermission('suppliers:write') && canSuppliers ? undefined : uiText('请业务负责人先建立供应商档案')}</Banner></div> : null;
   if (full.active && selected && state) return <ListDetailPage backLabel="采购管理" onBack={full.back} before={readOnlyBanner} after={<><ModuleEditorDialog spec={canDialog || saving ? dialog : null} onClose={() => setDialog(null)} />{settleDialog}</>}>{detail}</ListDetailPage>;
@@ -1329,7 +1333,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
 }) {
   const locale = useInterfaceLanguage();
   const detailHiddenNames = React.useMemo(
-    () => (maskTextProp ? [] : collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers })),
+    () => (maskTextProp ? [] : collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms)),
     [maskTextProp, state, canReadCustomers, canReadSuppliers],
   );
   const maskText = React.useCallback(
@@ -1590,7 +1594,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
         { key: 'loc', header: '实际地点', hideOnMobile: true, render: receipt => {
           const prefix = uiText(receipt.destination === 'warehouse' ? '入库' : processing ? '加工交付' : p.kind === 'finished' && !materialDeliveryRequired(state, p.id) ? '工厂或指定地点交接' : '直送加工方');
           const rawLoc = receipt.location?.trim() || '';
-          const loc = !rawLoc ? '' : (canReadSuppliers ? rawLoc : (receipt.destination === 'supplier' ? uiText('已隐藏') : maskSupplierLocation(rawLoc, state, false, { factory: p.supplier })));
+          const loc = !rawLoc ? '' : (canReadSuppliers ? maskText(rawLoc) : (receipt.destination === 'supplier' ? uiText('已隐藏') : (() => { const m = maskSupplierLocation(rawLoc, state, false, { factory: p.supplier }); return m === uiText('已隐藏') || m === '已隐藏' ? m : maskText(m); })()));
           return <span>{loc ? `${prefix} · ${loc}` : prefix}</span>;
         } },
         { key: 'evidence', header: '依据', hideOnMobile: true, render: receipt => <RecordDisclosure title="查看依据">{maskText(receipt.evidence)}{receipt.reversed && <div className="mist-note">{uiText('已冲回')}：{receipt.reversed.actor} · {shortWhen(receipt.reversed.at)} · {maskText(receipt.reversed.reason)}</div>}</RecordDisclosure> },

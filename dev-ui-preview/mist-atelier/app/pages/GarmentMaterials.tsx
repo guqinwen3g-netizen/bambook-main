@@ -15,7 +15,8 @@ import {FileName} from '../runtime/files';
 import {ModuleEditorDialog,type ModuleEditorSpec,type ModuleField,type ModuleValues} from './modules/ModuleWorkbench';
 import {useRevisionLock,validRevision,type RevisionLockSnapshot} from './modules/useRevisionLock';
 import {isDevWritableInScope} from './DevListPage';
-import {collectHiddenCounterpartyNames,replaceHiddenCounterpartyNames} from '../runtime/riskPrivacy';
+import {collectHiddenTextTokens,replaceHiddenCounterpartyNames} from '../runtime/riskPrivacy';
+import {hiddenSideContactData} from './ConfirmationEmailPicker';
 
 const options=(labels:Record<string,string>)=>Object.entries(labels).map(([value,label])=>({value,label}));
 const usageFields:ModuleField[]=[
@@ -34,7 +35,7 @@ export function MaterialFacts({use}:{use:GarmentMaterialUse}){
   const canReadCustomers=!session||session.hasPermission('relations:read');
   const canReadSuppliers=!session||session.hasPermission('suppliers:read');
   const canReadCost=!session||session.hasPermission('sensitive:cost');
-  const hiddenNames=React.useMemo(()=>collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers}),[state,canReadCustomers,canReadSuppliers]);
+  const hiddenNames=React.useMemo(()=>collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers},state?hiddenSideContactData(state,canReadCustomers,canReadSuppliers).hiddenTerms:undefined),[state,canReadCustomers,canReadSuppliers]);
   const maskText=(raw?:string|null)=>(raw&&hiddenNames.length?replaceHiddenCounterpartyNames(raw,hiddenNames):raw||'');
   const q=use.offer,p=use.catalog,source=state?.market?.products?.find(s=>s.id===p.id);
   const priceHidden=!canReadCost||Boolean((q as {priceMasked?:boolean}|undefined)?.priceMasked);
@@ -52,13 +53,13 @@ export function MaterialFacts({use}:{use:GarmentMaterialUse}){
     ...(q?[{label:'报价供应商',value:canReadSuppliers?q.supplierName:uiText('已隐藏')},{label:'供应商品号',value:canReadSuppliers?(q.supplierCode||'—'):uiText('已隐藏')},
       {label:'供应报价',value:priceHidden?uiText('已隐藏'):`${q.currency} ${q.price} / ${uiUnit(q.terms.unit)}`},{label:'报价日期',value:q.terms.date},
       ...(q.moq?[{label:'起订量',value:`${q.moq} ${uiUnit(q.terms.moqUnit||'')}`.trim()}]:[]),...(showOfferTerms?[{label:'适用条件',value:maskText(q.terms.conditions)}]:[])]:[]),
-  ]}/>{p.fileIds.map(id=>{const f=state?.files.find(x=>x.id===id);return f?<FileName key={id} file={f} label={maskText(f.name)}/>:null;})}{canReadSuppliers&&!priceHidden&&q?.terms.fileIds.map(id=>{const f=state?.files.find(x=>x.id===id);return f?<FileName key={id} file={f} label={maskText(f.name)}/>:null;})}</div>;
+  ]}/>{p.fileIds.map(id=>{const f=state?.files.find(x=>x.id===id);return f?<FileName key={id} file={f} label={maskText(f.name)} formatName={maskText}/>:null;})}{canReadSuppliers&&!priceHidden&&q?.terms.fileIds.map(id=>{const f=state?.files.find(x=>x.id===id);return f?<FileName key={id} file={f} label={maskText(f.name)} formatName={maskText}/>:null;})}</div>;
 }
 export function GarmentMaterialRows({rows,edit,remove}:{rows:GarmentMaterialUse[];edit?:(m:GarmentMaterialUse)=>void;remove?:(m:GarmentMaterialUse)=>void}){
   const {state}=useMistWorkspace(),session=useOptionalMistSession();
   const canReadCustomers=!session||session.hasPermission('relations:read');
   const canReadSuppliers=!session||session.hasPermission('suppliers:read');
-  const hiddenNames=React.useMemo(()=>collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers}),[state,canReadCustomers,canReadSuppliers]);
+  const hiddenNames=React.useMemo(()=>collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers},state?hiddenSideContactData(state,canReadCustomers,canReadSuppliers).hiddenTerms:undefined),[state,canReadCustomers,canReadSuppliers]);
   const maskText=(raw?:string|null)=>(raw&&hiddenNames.length?replaceHiddenCounterpartyNames(raw,hiddenNames):raw||'');
   const [selected,setSelected]=React.useState<string|null>(null),detail=rows.find(m=>m.id===selected);
   return <div className="mist-col">{rows.map(m=><div key={m.id} className="mist-row" data-wrap="" data-material-use={m.id}>
@@ -104,7 +105,8 @@ export function GarmentMaterials({dev,version}:{dev:MistDev;version:MistVersion}
   liveCanReadCostRef.current=canReadCost;
   const maskForLive=(raw?:string|null)=>{
     if(!raw)return '';
-    const hidden=collectHiddenCounterpartyNames(liveStateRef.current,{canReadCustomers:liveCanReadCustomersRef.current,canReadSuppliers:liveCanReadSuppliersRef.current});
+    const liveSt=liveStateRef.current;
+    const hidden=collectHiddenTextTokens(liveSt,{canReadCustomers:liveCanReadCustomersRef.current,canReadSuppliers:liveCanReadSuppliersRef.current},liveSt?hiddenSideContactData(liveSt,liveCanReadCustomersRef.current,liveCanReadSuppliersRef.current).hiddenTerms:undefined);
     return hidden.length?replaceHiddenCounterpartyNames(raw,hidden):raw;
   };
   const liveTrimProducts=()=>(liveStateRef.current?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='trimming');

@@ -24,7 +24,8 @@ import { customerHandoverScope, customerHandovers } from '../../../../../server/
 import { relationBusiness } from '../../../../../server/src/shared/mistRelationBusiness';
 import { CAPACITY_UNITS, COUNTRIES, CURRENCIES, CUSTOMER_GRADES, CUSTOMER_PAYMENT_TERMS, INDUSTRIES, PRODUCT_CATEGORIES, withCurrent } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { isRevisionConflictError, maxValidRevision, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 
 type Identity = 'all' | 'customer' | 'supplier' | 'agent' | 'partner' | 'other';
@@ -114,9 +115,12 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     }
   }, [canReadSuppliers, identity, flagFilter]);
   const all = (state?.market.relations || []).filter(r => canReadSuppliers || !((r.supplierId || r.category === 'Supplier') && !r.customerId));
-  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers: true, canReadSuppliers }), [state, canReadSuppliers]);
+  const hiddenPartyNames = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers: true, canReadSuppliers }, hiddenSideContactData(state, true, canReadSuppliers).hiddenTerms) : []),
+    [state, canReadSuppliers],
+  );
   const maskRelationText = React.useCallback((raw: string | undefined) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, uiText('已隐藏')) : (raw || '')), [hiddenPartyNames]);
-  const cleanRelationSearch = React.useCallback((raw: string | undefined) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, '') : (raw || '')), [hiddenPartyNames]);
+  const cleanRelationSearch = React.useCallback((raw: string | undefined) => stripHiddenCounterpartyNames(raw, hiddenPartyNames, { stripPlaceholders: !canReadSuppliers }), [hiddenPartyNames, canReadSuppliers]);
   const visibleAliases = React.useCallback((r: MarketRelation): string[] => {
     if (canReadSuppliers) return r.aliases;
     const base = r.supplierRelationSource ? r.supplierRelationSource.customerAliases : r.aliases;
@@ -130,7 +134,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     const base = r.supplierRelationSource ? r.supplierRelationSource.customerAliases : r.aliases;
     if (!hiddenPartyNames.length) return base;
     return base
-      .map(a => replaceHiddenCounterpartyNames(a, hiddenPartyNames, '').trim())
+      .map(a => stripHiddenCounterpartyNames(a, hiddenPartyNames, { stripPlaceholders: !canReadSuppliers }).trim())
       .filter(Boolean);
   }, [canReadSuppliers, hiddenPartyNames]);
   const customer = (r: MarketRelation) => state?.customers.find(c => c.id === r.customerId);
@@ -202,6 +206,10 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       const requireUnmaskedCustomerId = r.customerId || undefined;
       const perm: RelationDialogPerm = isSupplierRelation(r) ? 'relations+suppliers' : 'relations';
       const displayedAliases = visibleAliases(r);
+      const maskedName = maskRelationText(r.name);
+      const nameProtected = !canReadSuppliers && maskedName !== (r.name || '');
+      const maskedAddress = maskRelationText(r.address);
+      const addressProtected = !canReadSuppliers && maskedAddress !== (r.address || '');
       const maskedNote = maskRelationText(r.note);
       const aliasesProtected = !canReadSuppliers && (
         r.aliases.some(a => maskRelationText(a) !== a)
@@ -211,12 +219,12 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       return {
         requiredPerm: perm,
         requireUnmaskedCustomerId,
-        title: `编辑 ${r.name}`, submitLabel: '保存',
-        initialValues: { category: r.category, name: r.name, country: r.country, address: r.address, aliases: displayedAliases.join('、'), note: maskedNote },
+        title: `编辑 ${maskedName}`, submitLabel: '保存',
+        initialValues: { category: r.category, name: maskedName, country: r.country, address: addressProtected ? maskedAddress : r.address, aliases: displayedAliases.join('、'), note: maskedNote },
         fields: [
           { key: 'category', label: '关系类别', type: 'select', required: true, readonly: linked(r), options: (linked(r) ? Object.keys(CATEGORY_LABEL) : ['Agent', 'Partner', 'Government', 'Internal', 'Other']).map(k => ({ value: k, label: CATEGORY_LABEL[k as MarketRelation['category']] })) },
-          { key: 'name', label: '组织名称', required: !linked(r), readonly: linked(r) },
-          { key: 'country', label: '国家地区', type: 'choice', options: COUNTRIES, readonly: linked(r) }, { key: 'address', label: '地址', readonly: linked(r) },
+          { key: 'name', label: '组织名称', required: !linked(r) && !nameProtected, readonly: linked(r) || nameProtected },
+          { key: 'country', label: '国家地区', type: 'choice', options: COUNTRIES, readonly: linked(r) }, { key: 'address', label: '地址', readonly: linked(r) || addressProtected },
           { key: 'aliases', label: '别名', hint: '用顿号分隔', readonly: aliasesProtected }, { key: 'note', label: '偏好与备注', type: 'textarea', readonly: noteProtected },
         ],
         submit: async v => {
@@ -226,7 +234,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
           if (!checked.state || checked.loading) throw new Error('关系档案不可用，请重新读取后核对');
           if (!current || profileSource(current) !== source) throw new Error('关系档案已更新，请重新打开后核对');
           if (revision === undefined) throw new Error('关系档案不可用，请重新读取后核对');
-          await runCheckedWithRevision(checked, { type: 'market.relation.save', payload: { id: r.id, input: { name: String(v.name ?? ''), category: String(v.category) as MarketRelation['category'], customerId: r.customerId || '', supplierId: r.supplierId || '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: aliasesProtected ? (current.aliases || []) : splitRelationAliases(String(v.aliases ?? '')), note: noteProtected ? (current.note || '') : String(v.note ?? ''), fileIds: current.fileIds || [] } } }, revision, snap);
+          await runCheckedWithRevision(checked, { type: 'market.relation.save', payload: { id: r.id, input: { name: nameProtected ? (current.name || '') : String(v.name ?? ''), category: String(v.category) as MarketRelation['category'], customerId: r.customerId || '', supplierId: r.supplierId || '', country: String(v.country ?? ''), address: addressProtected ? (current.address || '') : String(v.address ?? ''), aliases: aliasesProtected ? (current.aliases || []) : splitRelationAliases(String(v.aliases ?? '')), note: noteProtected ? (current.note || '') : String(v.note ?? ''), fileIds: current.fileIds || [] } } }, revision, snap);
         },
       };
     }
@@ -607,7 +615,10 @@ function RelationDetail({ r, state, can, canSupplier, canReadSuppliers = true, c
   const canEditRelationContacts = !archived && can && !customerMasked && (!(r.supplierId && !r.customerId) || canSupplier);
   const writeReason = !canEditRelation ? '没有该组织档案写权限' : false;
   const archiveReason = writeReason || (r.status === 'active' && business.total ? `还有在手业务 ${business.total} 项，完成或交接后再归档` : false);
-  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers: true, canReadSuppliers }), [state, canReadSuppliers]);
+  const hiddenPartyNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers: true, canReadSuppliers }, hiddenSideContactData(state, true, canReadSuppliers).hiddenTerms),
+    [state, canReadSuppliers],
+  );
   const maskDetailText = (raw: string | undefined) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, uiText('已隐藏')) : (raw || ''));
   const displayAliases = canReadSuppliers
     ? r.aliases

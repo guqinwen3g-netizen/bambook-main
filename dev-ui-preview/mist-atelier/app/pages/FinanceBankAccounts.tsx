@@ -18,7 +18,8 @@ import { OptionInput } from './OptionInput';
 import { BANKS, CURRENCIES, FX_RATE_SOURCES } from '../runtime/tradeOptions';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { useTablePagination } from './modules/pageKit';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 
 export const bankMoney = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
 export const accountLabel = (a: MistBankAccount) => `${a.name} · ${a.bankName} ${ui`尾号 ${a.accountNo.slice(-4)}`}`;
@@ -905,10 +906,10 @@ export function FxRevaluationCard() {
     payablesHidden: !session.hasPermission('invoices:read') || !session.hasPermission('vouchers:read') || Boolean(workspace?.access?.hidden?.some(s => s.key === 'payables')),
   };
   const hiddenCounterpartyNames = React.useMemo(
-    () => (state ? collectHiddenCounterpartyNames(state, {
+    () => (state ? collectHiddenTextTokens(state, {
       canReadCustomers: revalVisibility.canReadCustomers !== false,
       canReadSuppliers: revalVisibility.canReadSuppliers !== false,
-    }) : []),
+    }, hiddenSideContactData(state, revalVisibility.canReadCustomers !== false, revalVisibility.canReadSuppliers !== false).hiddenTerms) : []),
     [state, revalVisibility.canReadCustomers, revalVisibility.canReadSuppliers],
   );
   const maskRevalText = (raw?: string) => (

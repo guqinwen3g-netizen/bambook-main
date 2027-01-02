@@ -622,6 +622,69 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       consumptions: [],
       responsibleOwnerId: responsibleOwnerId.trim(),
     };
+    const assertBypassedApprovalsCompanyOwned = async (tx: any, approvals: any[], expectedCompanyId: string) => {
+      const hasFindMany = typeof tx.companyMember?.findMany === 'function';
+      const hasFindFirst = typeof tx.companyMember?.findFirst === 'function';
+      if (!hasFindMany && !hasFindFirst) {
+        throw new ExceptionAbortError(
+          fail('BYPASSED_APPROVAL_COMPANY_CHECK_FAILED', '无法校验被绕过审批单的公司归属，请稍后重试', 503),
+        );
+      }
+      const uniqueRequesters: string[] = [];
+      const seenReq = new Set<string>();
+      for (const a of approvals) {
+        const stampedBypassCompany = typeof a?.payload?._scopeCompanyId === 'string' ? a.payload._scopeCompanyId.trim() : '';
+        if (stampedBypassCompany && stampedBypassCompany !== expectedCompanyId) {
+          throw new ExceptionAbortError(
+            fail('BYPASSED_APPROVAL_COMPANY_MISMATCH', '被绕过审批单不属于当前公司', 403),
+          );
+        }
+        if (!a.requesterId || typeof a.requesterId !== 'string') {
+          throw new ExceptionAbortError(
+            fail('BYPASSED_APPROVAL_COMPANY_MISMATCH', '被绕过审批单缺少申请人信息，无法确认公司归属', 403),
+          );
+        }
+        if (!seenReq.has(a.requesterId)) {
+          seenReq.add(a.requesterId);
+          uniqueRequesters.push(a.requesterId);
+        }
+      }
+      if (hasFindMany) {
+        const memberUserIds = new Set<string>();
+        const MEMBER_CHUNK = 200;
+        for (let offset = 0; offset < uniqueRequesters.length; offset += MEMBER_CHUNK) {
+          const chunk = uniqueRequesters.slice(offset, offset + MEMBER_CHUNK);
+          const rows = await tx.companyMember.findMany({
+            where: { companyId: expectedCompanyId, userId: { in: chunk } },
+            select: { userId: true },
+            orderBy: { id: 'asc' },
+            take: chunk.length + 1,
+          });
+          for (const row of rows ?? []) {
+            if (typeof row?.userId === 'string') memberUserIds.add(row.userId);
+          }
+        }
+        for (const reqId of uniqueRequesters) {
+          if (!memberUserIds.has(reqId)) {
+            throw new ExceptionAbortError(
+              fail('BYPASSED_APPROVAL_COMPANY_MISMATCH', '被绕过审批单不属于当前公司', 403),
+            );
+          }
+        }
+      } else {
+        for (const reqId of uniqueRequesters) {
+          const member = await tx.companyMember.findFirst({
+            where: { companyId: expectedCompanyId, userId: reqId },
+            select: { id: true },
+          });
+          if (!member) {
+            throw new ExceptionAbortError(
+              fail('BYPASSED_APPROVAL_COMPANY_MISMATCH', '被绕过审批单不属于当前公司', 403),
+            );
+          }
+        }
+      }
+    };
     const runCreate = async (tx: any) => {
       if (bypassedApprovalIds.length > 0) {
         const EXC_BYPASS_CAP = 500;
@@ -629,29 +692,48 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         if (bypassedApprovalIds.length > EXC_BYPASS_CAP) {
           throw new ExceptionAbortError(fail('AUTHORIZATION_UNAVAILABLE', '绑定被绕过审批单数量超出单次核验上限', 503));
         }
+        const loadBypassApprovals = async () => {
+          const out: any[] = [];
+          for (let offset = 0; offset < bypassedApprovalIds.length; offset += EXC_QUERY_CHUNK_SIZE) {
+            const chunk = bypassedApprovalIds.slice(offset, offset + EXC_QUERY_CHUNK_SIZE);
+            const part = await tx.approvalRequest.findMany({
+              where: { id: { in: chunk } },
+              orderBy: { id: 'asc' },
+              take: chunk.length,
+            });
+            out.push(...part);
+          }
+          return out;
+        };
+        const preApprovals = await loadBypassApprovals();
+        const preFound = new Set(preApprovals.map((a: any) => a.id));
+        const preNotFound = bypassedApprovalIds.filter((id) => !preFound.has(id));
+        if (preNotFound.length > 0) {
+          throw new ExceptionAbortError(
+            fail(EXCEPTION_ERRORS.BYPASSED_APPROVAL_NOT_FOUND, `被绕过审批单不存在: ${preNotFound.join(', ')}`, 404),
+          );
+        }
+        if (companyId) {
+          await assertBypassedApprovalsCompanyOwned(tx, preApprovals, companyId);
+        }
+        let approvals = preApprovals;
         if (typeof tx.$queryRaw === 'function') {
           const sortedBypassIds = [...bypassedApprovalIds].sort();
           for (let offset = 0; offset < sortedBypassIds.length; offset += EXC_QUERY_CHUNK_SIZE) {
             const chunk = sortedBypassIds.slice(offset, offset + EXC_QUERY_CHUNK_SIZE);
             await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "ApprovalRequest" WHERE "id" IN (${Prisma.join(chunk)}) ORDER BY "id" ASC FOR UPDATE`);
           }
-        }
-        const approvals: any[] = [];
-        for (let offset = 0; offset < bypassedApprovalIds.length; offset += EXC_QUERY_CHUNK_SIZE) {
-          const chunk = bypassedApprovalIds.slice(offset, offset + EXC_QUERY_CHUNK_SIZE);
-          const part = await tx.approvalRequest.findMany({
-            where: { id: { in: chunk } },
-            orderBy: { id: 'asc' },
-            take: chunk.length,
-          });
-          approvals.push(...part);
-        }
-        const found = new Set(approvals.map((a: any) => a.id));
-        const notFound = bypassedApprovalIds.filter((id) => !found.has(id));
-        if (notFound.length > 0) {
-          throw new ExceptionAbortError(
-            fail(EXCEPTION_ERRORS.BYPASSED_APPROVAL_NOT_FOUND, `被绕过审批单不存在: ${notFound.join(', ')}`, 404),
-          );
+          approvals = await loadBypassApprovals();
+          const found = new Set(approvals.map((a: any) => a.id));
+          const notFound = bypassedApprovalIds.filter((id) => !found.has(id));
+          if (notFound.length > 0) {
+            throw new ExceptionAbortError(
+              fail(EXCEPTION_ERRORS.BYPASSED_APPROVAL_NOT_FOUND, `被绕过审批单不存在: ${notFound.join(', ')}`, 404),
+            );
+          }
+          if (companyId) {
+            await assertBypassedApprovalsCompanyOwned(tx, approvals, companyId);
+          }
         }
         const notRejected = approvals.filter((a: any) => a.status !== 'rejected').map((a: any) => `${a.id}(${a.status})`);
         if (notRejected.length > 0) {
@@ -676,35 +758,6 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
           throw new ExceptionAbortError(
             fail('BYPASSED_APPROVAL_TARGET_MISMATCH', `被绕过审批单与当前例外受影响对象不一致: ${targetMismatch.join(', ')}`, 400),
           );
-        }
-        if (companyId) {
-          if (typeof tx.companyMember?.findFirst !== 'function') {
-            throw new ExceptionAbortError(
-              fail('BYPASSED_APPROVAL_COMPANY_CHECK_FAILED', '无法校验被绕过审批单的公司归属，请稍后重试', 503),
-            );
-          }
-          for (const a of approvals) {
-            const stampedBypassCompany = typeof a?.payload?._scopeCompanyId === 'string' ? a.payload._scopeCompanyId.trim() : '';
-            if (stampedBypassCompany && stampedBypassCompany !== companyId) {
-              throw new ExceptionAbortError(
-                fail('BYPASSED_APPROVAL_COMPANY_MISMATCH', '被绕过审批单不属于当前公司', 403),
-              );
-            }
-            if (!a.requesterId) {
-              throw new ExceptionAbortError(
-                fail('BYPASSED_APPROVAL_COMPANY_MISMATCH', '被绕过审批单缺少申请人信息，无法确认公司归属', 403),
-              );
-            }
-            const member = await tx.companyMember.findFirst({
-              where: { companyId, userId: a.requesterId },
-              select: { id: true },
-            });
-            if (!member) {
-              throw new ExceptionAbortError(
-                fail('BYPASSED_APPROVAL_COMPANY_MISMATCH', '被绕过审批单不属于当前公司', 403),
-              );
-            }
-          }
         }
       }
       // ★ B274：取号在事务内（用 tx）；号仍写成 EXC-YYYYMMDD-NNN

@@ -111,6 +111,26 @@ const SHARED_MAIL_PROC_FILE_RE = /(?:采购|合同|出厂价|加工费|工厂报
 const SHARED_MAIL_BANK_FILE_RE = /(?:水单|收款账户|银行账号|银行卡|开户行|打款|付款回单|汇款|swift|iban|bank[\s_-]*account|account[\s_-]*no|remittance|wire[\s_-]*transfer|(?:账号|卡号)\s*[:：#]?\s*\d{6,})/i;
 const SHARED_MAIL_TAX_FILE_RE = /(?:专票|增值税|进项税|退税|税额|报关退税|vat[\s_-]*special|tax[\s_-]*base|rebate)/i;
 
+function emailMessageSensitiveText(msg: any): string {
+  return [
+    msg?.subject || '',
+    msg?.body || '',
+    msg?.analysis?.summary || '',
+    ...(Array.isArray(msg?.analysis?.fields) ? msg.analysis.fields.flatMap((f: any) => [f?.value || '', f?.quote || '']) : []),
+    ...(Array.isArray(msg?.analysis?.warnings) ? msg.analysis.warnings : []),
+    msg?.extractionReview?.note || '',
+    ...(Array.isArray(msg?.extractionReview?.fields) ? msg.extractionReview.fields.flatMap((f: any) => [f?.value || '', f?.quote || '']) : []),
+    ...(Array.isArray(msg?.extracted) ? msg.extracted.map((f: any) => f?.value || '') : []),
+    ...(Array.isArray(msg?.submissions)
+      ? msg.submissions.flatMap((sub: any) => [
+          sub?.review?.note || '',
+          ...(Array.isArray(sub?.review?.fields) ? sub.review.fields.flatMap((f: any) => [f?.value || '', f?.quote || '']) : []),
+          sub?.resolution?.note || '',
+        ])
+      : []),
+  ].filter(Boolean).join('\n');
+}
+
 function sharedMailAllSensitiveAttachmentFileIds(state: MistState): Set<string> {
   const sensitive = new Set<string>();
   const email = state.email;
@@ -123,16 +143,6 @@ function sharedMailAllSensitiveAttachmentFileIds(state: MistState): Set<string> 
     || SHARED_MAIL_PROC_FILE_RE.test(sample)
     || SHARED_MAIL_BANK_FILE_RE.test(sample)
     || SHARED_MAIL_TAX_FILE_RE.test(sample);
-  const messageExtraText = (msg: any): string => [
-    msg?.subject || '',
-    msg?.body || '',
-    msg?.analysis?.summary || '',
-    ...(Array.isArray(msg?.analysis?.fields) ? msg.analysis.fields.flatMap((f: any) => [f?.value || '', f?.quote || '']) : []),
-    ...(Array.isArray(msg?.analysis?.warnings) ? msg.analysis.warnings : []),
-    msg?.extractionReview?.note || '',
-    ...(Array.isArray(msg?.extractionReview?.fields) ? msg.extractionReview.fields.flatMap((f: any) => [f?.value || '', f?.quote || '']) : []),
-    ...(Array.isArray(msg?.extracted) ? msg.extracted.map((f: any) => f?.value || '') : []),
-  ].filter(Boolean).join('\n');
   const sendExtraText = (send: any): string => [
     send?.subject || '',
     send?.body || '',
@@ -141,7 +151,7 @@ function sharedMailAllSensitiveAttachmentFileIds(state: MistState): Set<string> 
   ].filter(Boolean).join('\n');
   for (const msg of email.messages || []) {
     if (!msg.attachments?.length) continue;
-    const msgText = messageExtraText(msg);
+    const msgText = emailMessageSensitiveText(msg);
     for (const att of msg.attachments) {
       if (att?.fileId && isSensitiveSample(`${att.name || ''}\n${msgText}`)) sensitive.add(att.fileId);
     }
@@ -512,6 +522,7 @@ export function sensitiveOriginalFileIds(state: MistState): Set<string> {
     ...letterOfCreditFileIds(state),
     ...sharedMailAllSensitiveAttachmentFileIds(state),
     ...(state.seals || []).flatMap(seal => seal.fileId ? [seal.fileId] : []),
+    ...(state.sealUses || []).flatMap(use => use?.fileId ? [use.fileId] : []),
     ...(state.decisionSignatures || []).flatMap(sig => sig.fileId ? [sig.fileId] : []),
   ]);
 }
@@ -560,16 +571,7 @@ function sharedMailSensitiveAttachmentFileIds(state: MistState, actor: TokenPayl
 
   for (const msg of email.messages || []) {
     if (!isSharedOrOrphanAccount(msg.accountId) || !msg.attachments?.length) continue;
-    const msgText = [
-      msg.subject || '',
-      msg.body || '',
-      (msg as any).analysis?.summary || '',
-      ...(Array.isArray((msg as any).analysis?.fields) ? (msg as any).analysis.fields.flatMap((f: any) => [f?.value || '', f?.quote || '']) : []),
-      ...(Array.isArray((msg as any).analysis?.warnings) ? (msg as any).analysis.warnings : []),
-      (msg as any).extractionReview?.note || '',
-      ...(Array.isArray((msg as any).extractionReview?.fields) ? (msg as any).extractionReview.fields.flatMap((f: any) => [f?.value || '', f?.quote || '']) : []),
-      ...(Array.isArray((msg as any).extracted) ? (msg as any).extracted.map((f: any) => f?.value || '') : []),
-    ].filter(Boolean).join('\n');
+    const msgText = emailMessageSensitiveText(msg);
     for (const att of msg.attachments) {
       if (att?.fileId && isBlocked(`${att.name || ''}\n${msgText}`)) denied.add(att.fileId);
     }
@@ -670,6 +672,9 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   for (const fileId of sharedMailSensitiveAttachmentFileIds(state, actor)) denied.add(fileId);
   const maintainer = fileMaintainer(actor, ownerId);
   for (const seal of state.seals || []) if (seal.fileId && (review || !sealImageAllowed(seal, actor.userId, maintainer, agent))) denied.add(seal.fileId);
+  if (agent) {
+    for (const use of state.sealUses || []) if (use?.fileId) denied.add(use.fileId);
+  }
   for (const sig of state.decisionSignatures || []) {
     if (!sig.fileId) continue;
     if (agent || (upload && !maintainer && sig.actorId !== actor.userId)) denied.add(sig.fileId);

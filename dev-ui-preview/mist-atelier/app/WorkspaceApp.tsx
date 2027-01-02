@@ -27,7 +27,9 @@ import { newConversationId, SSE_IDLE_TIMEOUT_MS } from './runtime/xiaozhuCowork'
 import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice, useOptionalSharedPersonalAgentVoiceLiveText } from './runtime/personalAgentVoice';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
-import { collectHiddenCounterpartyNames, isRiskSourceHidden, replaceHiddenCounterpartyNames } from './runtime/riskPrivacy';
+import { collectHiddenTextTokens, isRiskSourceHidden, replaceHiddenCounterpartyNames } from './runtime/riskPrivacy';
+import { hiddenSideContactData, messageTouchesHiddenSide } from './pages/ConfirmationEmailPicker';
+import { calendarVisibleTo, canOpenCalendarTarget } from './runtime/derivedCalendar';
 import { useTypewriterText } from './runtime/useTypewriterText';
 import { AudioLines, Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, LayoutDashboard, ListTodo, Mic, MicOff, Moon, PhoneOff, Search, Settings2, ShieldCheck, Sparkles, Square, SquareDashed, Users } from 'lucide-react';
 const LazyXiaozhuMarkdown = React.lazy(() => import('./pages/modules/XiaozhuMarkdown').then(m => ({ default: m.XiaozhuMarkdown })));
@@ -828,16 +830,19 @@ type GuideContinuationHandler = (context: AiGuideContinuationContext) => Promise
 export function resolveCurrentAiSource(
   route: Route,
   state: ReturnType<typeof useMistWorkspace>['state'],
-  session: Pick<ReturnType<typeof useMistSession>, 'canAccessView' | 'hasPermission'>,
+  session: Pick<ReturnType<typeof useMistSession>, 'canAccessView' | 'hasPermission'> & { user?: { id?: string } | null },
   hiddenSections?: ReadonlySet<string>,
+  me?: string,
 ) {
   if (!route.id || !state) return null;
   const canReadCustomers = session.hasPermission('relations:read');
   const canReadSuppliers = session.hasPermission('suppliers:read');
-  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const hiddenSide = hiddenSideContactData(state, canReadCustomers, canReadSuppliers);
+  const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSide.hiddenTerms);
   const maskLabel = (text: string) => (hiddenNames.length ? replaceHiddenCounterpartyNames(text, hiddenNames) : text);
+  const actorId = me ?? session.user?.id ?? '';
   const routeBase = route.view.split('/')[0];
-  if (routeBase === 'orders' && session.canAccessView('orders' as View) && session.hasPermission('orders:read')) {
+  if (routeBase === 'orders' && session.canAccessView('orders' as View) && session.hasPermission('orders:read') && !hiddenSections?.has('orders')) {
     const row = state.orders.find(item => item.id === route.id);
     return row ? { id: 'orders:' + row.id, label: row.code, view: 'orders/detail', entityId: row.id } : null;
   }
@@ -850,22 +855,22 @@ export function resolveCurrentAiSource(
     if (!row || isRiskSourceHidden(state, row.source, { canReadCustomers, canReadSuppliers }, row.signalKey)) return null;
     return { id: 'risks:' + row.id, label: maskLabel(row.title), view: 'risks', entityId: row.id };
   }
-  if (routeBase === 'crm' && session.canAccessView('crm' as View) && canReadCustomers) {
+  if (routeBase === 'crm' && session.canAccessView('crm' as View) && canReadCustomers && !hiddenSections?.has('relations')) {
     const row = state.customers.find(item => item.id === route.id);
     return row ? { id: 'customers:' + row.id, label: row.name, view: 'crm', entityId: row.id } : null;
   }
-  if (routeBase === 'procurement' && session.canAccessView('procurement' as View) && session.hasPermission('procurement:read')) {
+  if (routeBase === 'procurement' && session.canAccessView('procurement' as View) && session.hasPermission('procurement:read') && !hiddenSections?.has('procurement')) {
     const row = state.fulfillment?.purchases.find(item => item.id === route.id && item.state !== 'cancelled');
     return row ? { id: 'purchases:' + row.id, label: row.code, view: 'procurement', entityId: row.id } : null;
   }
-  if ((routeBase === 'shipments' || routeBase === 'shipping-plans' || routeBase === 'shippingPlans') && session.canAccessView('shipments' as View) && session.hasPermission('shipments:read')) {
+  if ((routeBase === 'shipments' || routeBase === 'shipping-plans' || routeBase === 'shippingPlans') && session.canAccessView('shipments' as View) && session.hasPermission('shipments:read') && !hiddenSections?.has('shipments')) {
     const row = state.fulfillment?.shipments?.find(item => item.id === route.id && item.state !== 'cancelled');
     if (row) return { id: 'shipments:' + row.id, label: row.code, view: 'shipments', entityId: row.id };
     const plan = state.fulfillment?.shippingPlans?.find(item => item.id === route.id && item.state !== 'cancelled');
     return plan ? { id: 'shippingPlans:' + plan.id, label: plan.code, view: 'shipments', entityId: plan.id } : null;
   }
   if (routeBase === 'customs' && session.canAccessView('customs' as View)) {
-    if (session.hasPermission('customs:read')) {
+    if (session.hasPermission('customs:read') && !hiddenSections?.has('customs')) {
       const row = state.fulfillment?.customs?.find(item => item.id === route.id);
       if (row) return { id: 'customs:' + row.id, label: row.code, view: 'customs', entityId: row.id };
     }
@@ -875,35 +880,45 @@ export function resolveCurrentAiSource(
     }
     return null;
   }
-  if (routeBase === 'document-center' && session.canAccessView('document-center' as View) && session.hasPermission('customs:read')) {
+  if (routeBase === 'document-center' && session.canAccessView('document-center' as View) && session.hasPermission('customs:read') && !hiddenSections?.has('customs')) {
     const row = state.fulfillment?.documents?.find(item => item.id === route.id);
     return row ? { id: 'documents:' + row.id, label: maskLabel(row.number || row.title || row.type), view: 'document-center', entityId: row.id } : null;
   }
-  if (routeBase === 'bom' && session.canAccessView('bom' as View) && session.hasPermission('bom:read')) {
+  if (routeBase === 'bom' && session.canAccessView('bom' as View) && session.hasPermission('bom:read') && !hiddenSections?.has('bom')) {
     const row = state.platform?.boms?.find(item => item.id === route.id);
     return row ? { id: 'boms:' + row.id, label: row.code, view: 'bom', entityId: row.id } : null;
   }
-  if (routeBase === 'emails' && session.canAccessView('emails' as View) && session.hasPermission('emails:read')) {
+  if (routeBase === 'emails' && session.canAccessView('emails' as View) && session.hasPermission('emails:read') && !hiddenSections?.has('email')) {
     const row = state.email?.messages?.find(item => item.id === route.id && item.folder !== 'trash');
-    return row ? { id: 'emails:' + row.id, label: maskLabel(row.subject || '（无主题邮件）'), view: 'emails', entityId: row.id } : null;
+    if (!row || messageTouchesHiddenSide(state, row, canReadCustomers, canReadSuppliers, hiddenSide)) return null;
+    return { id: 'emails:' + row.id, label: maskLabel(row.subject || '（无主题邮件）'), view: 'emails', entityId: row.id };
   }
   if (routeBase === 'calendar' && session.canAccessView('calendar' as View)) {
     const row = state.calendar?.find(item => item.id === route.id);
-    return row ? { id: 'calendar:' + row.id, label: maskLabel(row.title), view: 'calendar', entityId: row.id } : null;
+    if (!row || !calendarVisibleTo(row, actorId)) return null;
+    if (row.target && !canOpenCalendarTarget(row.target, {
+      state,
+      hiddenSections,
+      canAccessView: session.canAccessView,
+      hasPermission: session.hasPermission,
+      canReadCustomers,
+      canReadSuppliers,
+    })) return null;
+    return { id: 'calendar:' + row.id, label: maskLabel(row.title), view: 'calendar', entityId: row.id };
   }
-  if (route.view === 'development/detail' && session.canAccessView('development' as View) && session.hasPermission('products:read')) {
+  if (route.view === 'development/detail' && session.canAccessView('development' as View) && session.hasPermission('products:read') && !hiddenSections?.has('products')) {
     const row = state.devs.find(item => item.id === route.id);
     return row ? { id: 'developments:' + row.id, label: maskLabel(`${row.code} ${row.name}`.trim()), view: 'development/detail', entityId: row.id } : null;
   }
-  if (routeBase === 'quotations' && session.canAccessView('quotations' as View) && session.hasPermission('quotations:read')) {
+  if (routeBase === 'quotations' && session.canAccessView('quotations' as View) && session.hasPermission('quotations:read') && !hiddenSections?.has('quotations')) {
     const row = state.market?.quotations.find(item => item.id === route.id);
     return row ? { id: 'quotations:' + row.id, label: row.code, view: 'quotations', entityId: row.id } : null;
   }
-  if (routeBase === 'production-board' && session.canAccessView('production-board' as View) && session.hasPermission('production:read')) {
+  if (routeBase === 'production-board' && session.canAccessView('production-board' as View) && session.hasPermission('production:read') && !hiddenSections?.has('production')) {
     const row = state.productions.find(item => item.id === route.id && !item.closed);
     return row ? { id: 'productions:' + row.id, label: row.code, view: 'production-board', entityId: row.id } : null;
   }
-  if (routeBase === 'samples' && session.canAccessView('samples' as View) && session.hasPermission('products:read')) {
+  if (routeBase === 'samples' && session.canAccessView('samples' as View) && session.hasPermission('products:read') && !hiddenSections?.has('products')) {
     const row = state.fulfillment?.samples.find(item => item.id === route.id);
     return row ? { id: 'samples:' + row.id, label: maskLabel(`${row.code} ${row.name}`.trim()), view: 'samples', entityId: row.id } : null;
   }
@@ -935,23 +950,23 @@ export function resolveCurrentAiSource(
       if (payment) return { id: 'payments:' + payment.id, label: payment.code, view: 'payment-vouchers', entityId: payment.id };
     }
   }
-  if (routeBase === 'suppliers' && session.canAccessView('suppliers' as View) && canReadSuppliers) {
+  if (routeBase === 'suppliers' && session.canAccessView('suppliers' as View) && canReadSuppliers && !hiddenSections?.has('suppliers')) {
     const row = state.market?.suppliers.find(item => item.id === route.id);
     return row ? { id: 'suppliers:' + row.id, label: row.name, view: 'suppliers', entityId: row.id } : null;
   }
-  if (routeBase === 'products' && session.canAccessView('products' as View) && session.hasPermission('products:read')) {
+  if (routeBase === 'products' && session.canAccessView('products' as View) && session.hasPermission('products:read') && !hiddenSections?.has('products')) {
     const row = state.market?.products.find(item => item.id === route.id);
     return row ? { id: 'products:' + row.id, label: maskLabel(`${row.sku} ${row.name}`.trim()), view: 'products', entityId: row.id } : null;
   }
-  if (routeBase === 'qc-workbench' && session.canAccessView('qc-workbench' as View) && session.hasPermission('qc:read')) {
+  if (routeBase === 'qc-workbench' && session.canAccessView('qc-workbench' as View) && session.hasPermission('qc:read') && !hiddenSections?.has('qc')) {
     const row = state.fulfillment?.qcTasks.find(item => item.id === route.id);
     return row ? { id: 'qcTasks:' + row.id, label: row.code, view: 'qc-workbench', entityId: row.id } : null;
   }
-  if (routeBase === 'inventory' && session.canAccessView('inventory' as View) && session.hasPermission('inventory:read')) {
+  if (routeBase === 'inventory' && session.canAccessView('inventory' as View) && session.hasPermission('inventory:read') && !hiddenSections?.has('inventory')) {
     const row = state.fulfillment?.stock.find(item => item.id === route.id);
     return row ? { id: 'stock:' + row.id, label: maskLabel(row.batchNumber ? `${row.batchNumber} ${row.name}`.trim() : row.name), view: 'inventory', entityId: row.id } : null;
   }
-  if (routeBase === 'pricing' && session.canAccessView('pricing' as View) && session.hasPermission('pricing:read') && (session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin'))) {
+  if (routeBase === 'pricing' && session.canAccessView('pricing' as View) && session.hasPermission('pricing:read') && (session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin')) && !hiddenSections?.has('pricing')) {
     const row = state.platform?.fabricCostStandards?.find(item => item.id === route.id);
     return row ? { id: 'fabricCostStandards:' + row.id, label: canReadSuppliers && row.supplierName ? `${row.supplierName} v${row.version}`.trim() : `核价标准 v${row.version}`, view: 'pricing', entityId: row.id } : null;
   }

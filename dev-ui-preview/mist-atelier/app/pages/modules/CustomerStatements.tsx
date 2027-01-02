@@ -15,6 +15,8 @@ import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { PreviewButton } from '../../runtime/files';
 import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
 import { useRevisionLock, validRevision } from './useRevisionLock';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 /** 截至今天可出对账单的客户（有未结应收或同名待核销到账；受限范围账号仅列出可完整维护客户）。 */
 export function statementCustomers(state: MistState | null, today: string, manageableCustomerIds?: string[]) {
@@ -54,6 +56,15 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const w = useMistWorkspace(), session = useMistSession(), toast = useToast(), state = w.state;
   const manageableCustomerIds = w.workspace?.access?.manageableCustomerIds;
   const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const hiddenStatementTokens = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskStatementName = React.useCallback(
+    (raw: string) => (raw && hiddenStatementTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenStatementTokens, uiText('已隐藏')) : raw),
+    [hiddenStatementTokens],
+  );
   const today = platformBusinessDate(businessNow()), customers = canReadCustomers ? statementCustomers(state, today, manageableCustomerIds) : [];
   const [picked, setPicked] = React.useState(customerId || ''), [busy, setBusy] = React.useState(false);
   const [visibleCount, setVisibleCount] = React.useState(8);
@@ -93,8 +104,8 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const isBusy = busy || w.saving || !!w.pending || !!w.pendingCreate;
   const targetOutOfScope = Boolean(target && Array.isArray(manageableCustomerIds) && !manageableCustomerIds.includes(target));
   const blocker = !state ? '公司未加载' : !canWrite ? '生成对账单需要应收写权限（财务）' : !canReadCustomers ? '生成对账单需要客户读权' : !target ? '没有未结应收或待核销到账的客户' : targetOutOfScope ? '对账单包含当前范围外的业务，请由财务生成' : safeStatementBlocker(state, target, today);
-  const history = readCustomerStatements(state || {}).filter(r => !customerId || r.customerId === customerId).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt) || b.seq - a.seq);
-  const partialHistory = (state?.partialStatements ?? []).filter(r => !customerId || r.customerId === customerId).sort((a, b) => b.asOf.localeCompare(a.asOf) || b.statementNo.localeCompare(a.statementNo, undefined, { numeric: true }));
+  const history = canReadCustomers ? readCustomerStatements(state || {}).filter(r => !customerId || r.customerId === customerId).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt) || b.seq - a.seq) : [];
+  const partialHistory = canReadCustomers ? (state?.partialStatements ?? []).filter(r => !customerId || r.customerId === customerId).sort((a, b) => b.asOf.localeCompare(a.asOf) || b.statementNo.localeCompare(a.statementNo, undefined, { numeric: true })) : [];
   const records = history.slice(0, visibleCount), partials = partialHistory.slice(0, visibleCount);
   const hasMore = history.length > visibleCount || partialHistory.length > visibleCount;
   const nameOf = (id: string) => canReadCustomers ? (state?.customers.find(c => c.id === id)?.name || id) : uiText('已隐藏');
@@ -129,7 +140,7 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
       }
     }
   };
-  const download = (fileId: string) => { if (!canReadCustomers) return; const f = fileOf(fileId); if (!f) { toast(uiText('对账单文件不可用或无权读取')); return; } void w.downloadFile(f).catch(cause => toast(uiText(cause instanceof Error ? cause.message : '对账单下载失败'))); };
+  const download = (fileId: string) => { if (!canReadCustomers) return; const f = fileOf(fileId); if (!f) { toast(uiText('对账单文件不可用或无权读取')); return; } void w.downloadFile({ ...f, name: maskStatementName(f.name) }).catch(cause => toast(uiText(cause instanceof Error ? cause.message : '对账单下载失败'))); };
   /** 打开归档原件：新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
   const open = (fileId: string) => {
     if (!canReadCustomers) return;
@@ -139,9 +150,10 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
     const controller = new AbortController();
     openAbortRef.current.add(controller);
     openingFilesRef.current.add(fileId);
+    const safeFileName = maskStatementName(f.name || '');
     void pdfPreview.open({
-      title: f.name || uiText('客户对账单'),
-      filename: f.name || 'customer-statement.pdf',
+      title: safeFileName || uiText('客户对账单'),
+      filename: safeFileName || 'customer-statement.pdf',
       isCurrent: () => liveRef.current && statementScopeRef.current === boundScope,
       loadBlob: async () => {
         if (typeof w.readFile === 'function') {
@@ -177,12 +189,12 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
         <span className="mist-col" style={{ gap: 0, minWidth: 0 }}><span>{nameOf(r.customerId)}</span><small className="mist-muted">{uiText("截至 ")}{r.asOf} · {r.generatedBy} · {businessWhen(r.generatedAt)}</small></span>
         {r.totals.map(t => <Pill key={t.currency} tone="neutral">{uiText("净欠 ")}{formatStatementAmount(t.net)} {t.currency}</Pill>)}
         <span className="mist-spacer" />
-        {canReadCustomers && <PreviewButton file={fileOf(r.fileId)} disabled={isBusy} />}
+        {canReadCustomers && <PreviewButton file={fileOf(r.fileId)} formatName={maskStatementName} disabled={isBusy} />}
         {canReadCustomers && <Button size="sm" variant="quiet" icon={Download} disabled={isBusy} onClick={() => download(r.fileId)}>{uiText("下载")}</Button>}
         {canReadCustomers && <Button size="sm" variant="quiet" icon={ExternalLink} disabled={isBusy} onClick={() => open(r.fileId)}>{uiText("打开")}</Button>}
       </div>)}
       {partials.map(r => <div key={r.id} role="listitem" className="mist-col" data-statement={r.statementNo} style={{ gap: 8, padding: '8px 0' }}><div className="mist-row"><Mono>{r.statementNo}</Mono><span>{nameOf(r.customerId)} · {uiText("部分可见")}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>{r.sections.flatMap(section => section.lines.map(line => <div className="mist-row" key={section.currency + ':' + line.invoiceId}><Mono>{line.code}</Mono><span className="mist-spacer"/><span>{formatStatementAmount(line.open)} {section.currency}</span></div>))}</div>)}
-      {!records.length && !partials.length && <span className="mist-note">{uiText("尚未生成")}</span>}
+      {!canReadCustomers ? <span className="mist-note">{uiText("需要客户读权后查看对账单")}</span> : !records.length && !partials.length && <span className="mist-note">{uiText("尚未生成")}</span>}
     </div>
     {(history.length > 8 || partialHistory.length > 8) && <div style={{ padding: '0 22px 14px' }}><Button size="sm" variant="quiet" disabled={isBusy} onClick={() => setVisibleCount(count => hasMore ? count + 8 : 8)}>{uiText(hasMore ? "更多记录" : "收起记录")}</Button></div>}
     {pdfPreview.dialog}

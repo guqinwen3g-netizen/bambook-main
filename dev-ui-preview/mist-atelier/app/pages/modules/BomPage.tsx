@@ -10,7 +10,8 @@ import { useRouteDraft } from './useRouteDraft';
 import { downloadModuleCsv, ModuleEditorPage, ModuleWorkbench, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { sanitizeExportFilename } from '../../runtime/exportRequests';
 import { CURRENCIES, withCurrent } from '../../runtime/tradeOptions';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { PlatformErrorNotice, platformField, platformLabel, platformMoney, PlatformSourceOrder, platformStatus, platformStr, usePlatform } from './platformShared';
 
 function costNumber(v: ModuleValues, key: string, label: string) {
@@ -297,7 +298,7 @@ function ReferenceCostPage() {
   const canReadCustomers = w.session.hasPermission('relations:read');
   const canReadSuppliers = w.session.hasPermission('suppliers:read');
   const hiddenCounterparties = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    () => (w.state ? collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(w.state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
     [w.state, canReadCustomers, canReadSuppliers],
   );
   const maskBomText = React.useCallback(
@@ -305,8 +306,8 @@ function ReferenceCostPage() {
     [hiddenCounterparties],
   );
   const stripBomHiddenForSearch = React.useCallback(
-    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties, '') : (raw || '')),
-    [hiddenCounterparties],
+    (raw?: string) => stripHiddenCounterpartyNames(raw, hiddenCounterparties, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenCounterparties, canReadCustomers, canReadSuppliers],
   );
   const isBomProtected = (r?: PlatformBom) => Boolean(
     r && (!canReadCustomers || !canReadSuppliers) && (
@@ -318,7 +319,9 @@ function ReferenceCostPage() {
   livePermsRef.current = { canReadCustomers, canReadSuppliers };
   const anchorEntriesFor = (r?: PlatformBom, targetState = w.state, includeInactive = false) => {
     const perms = livePermsRef.current;
-    const liveHidden = collectHiddenCounterpartyNames(targetState, perms);
+    const liveHidden = targetState
+      ? collectHiddenTextTokens(targetState, perms, hiddenSideContactData(targetState, perms.canReadCustomers, perms.canReadSuppliers).hiddenTerms)
+      : [];
     const maskAnchor = (raw?: string) => (raw && liveHidden.length ? replaceHiddenCounterpartyNames(raw, liveHidden) : (raw || ''));
     return [
       ...(targetState?.orders ?? [])

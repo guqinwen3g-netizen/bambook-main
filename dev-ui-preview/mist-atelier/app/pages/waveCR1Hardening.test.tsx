@@ -48,7 +48,7 @@ describe('Wave CR1 Frontend Hardening (CR1-01..CR1-10)', () => {
     expect(recMasked.refMasked).toBe(true);
 
     const fwSrc = read('FinanceWorkspace.tsx');
-    expect(fwSrc).toContain('r.refMasked ? \'\' : r.ref');
+    expect(fwSrc).toContain('r.refMasked ? \'\' : stripRecordSearch(r.ref)');
     expect(fwSrc).toContain('maskAllocationBasis(a.payerBasis)');
     expect(fwSrc).toContain('!(canReadSuppliers && canReadCustomers && !claimsHidden && !payablesHidden)');
   });

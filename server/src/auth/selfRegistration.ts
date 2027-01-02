@@ -123,9 +123,9 @@ export function selfRegistrationRouter(options: Options) {
     }
     try {
       const select = { id: true, name: true, settings: true } as const;
-      const exact = await options.prisma.company.findMany({ where: { status: 'active', name: { equals: q, mode: 'insensitive' } }, select, take: 2 });
+      const exact = await options.prisma.company.findMany({ where: { status: 'active', name: { equals: q, mode: 'insensitive' } }, select, orderBy: { id: 'asc' }, take: 2 });
       // Read a second prefix candidate solely to detect ambiguity; never expose a candidate list.
-      const rows = exact.length ? exact : await options.prisma.company.findMany({ where: { status: 'active', name: { startsWith: q, mode: 'insensitive' } }, select, take: 2 });
+      const rows = exact.length ? exact : await options.prisma.company.findMany({ where: { status: 'active', name: { startsWith: q, mode: 'insensitive' } }, select, orderBy: { id: 'asc' }, take: 2 });
       const matches = matchingCompany(q, rows);
       return res.json({ ok: true, companies: matches.map(row => ({ id: row.id, name: row.name, business: businessOf(row.settings) })) });
     } catch (error) {
