@@ -265,7 +265,7 @@ describe('Wave CI1 前端权限脱敏、风控与交互闭环回归 (CI1-01..CI1
     expect(csSrc).toContain('if (!canReadCustomers) abortPendingOpens();');
     const hpSrc = fs.readFileSync(path.join(pagesDir, 'HomePage.tsx'), 'utf8');
     const evSrc = fs.readFileSync(path.join(pagesDir, '../runtime/eventVisibility.ts'), 'utf8');
-    expect(hpSrc).toContain('collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers })');
+    expect(hpSrc).toContain('collectHiddenTextTokens(');
     expect(hpSrc).toContain('visibleWorkspaceEvents(state?.events');
     expect(evSrc).toContain('replaceHiddenCounterpartyNames(event.text, hiddenNames)');
     expect(evSrc).toContain('canOpenMistView');

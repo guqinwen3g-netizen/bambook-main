@@ -276,11 +276,24 @@ describe('Wave CM1 Frontend Hardening (CM1-01..CM1-10)', () => {
     expect(mailText).not.toContain('隐秘北欧客户甲');
     expect(mailText).toContain('已隐藏');
 
-    // CustomerMailPanel masks hidden supplier name when !suppliers:read
+    // CustomerMailPanel excludes bilateral hidden-supplier mail and masks hidden supplier name in customer mail when !suppliers:read
+    s.email.messages.push({
+      id: 'em-2', accountId: 'acc-1', folder: 'inbox', read: true, starred: false, important: false,
+      subject: '客户来信提及 活跃精纺厂甲 工艺参考',
+      from: { name: '隐秘北欧客户甲', address: 'buyer@nordic.example' },
+      to: [{ name: '主邮箱', address: 'me@co.example' }],
+      cc: [],
+      body: '参考 活跃精纺厂甲 的样布手感。',
+      at: '2026-06-16T06:00:00Z',
+      links: [{ kind: 'customer', id: 'c-sec' }],
+      attachments: [], followUpTaskIds: [], submissions: [], category: { label: '', source: 'none' },
+    } as any);
     bridge.deniedPerms = new Set(['suppliers:read']);
     renderNode(<CustomerMailPanel customer={s.customers[0]} state={s} />);
     const panelText = host.textContent || '';
     expect(panelText).not.toContain('活跃精纺厂甲');
+    expect(panelText).not.toContain('色卡');
+    expect(panelText).toContain('客户来信提及');
     expect(panelText).toContain('已隐藏');
   });
 

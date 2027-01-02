@@ -11,6 +11,7 @@ import {platformBusinessDate} from '../../../../server/src/shared/mistPlatform';
 import {safeBusinessDate} from '../runtime/businessClock';
 import {isCalendarDay} from '../../../../server/src/shared/mistBusinessClock';
 import {stableJson} from '../../../../server/src/shared/stableJson';
+import {collectHiddenTextTokens,replaceHiddenCounterpartyNames} from '../runtime/riskPrivacy';
 import type {DevelopmentTaskProposalReview} from './developmentTaskProposalDetails';
 const titles:Record<string,string>={'development.reference.add':'引用参考实物','development.reference.remove':'撤回参考实物','development.reference.dispatch':'参考实物借送工厂','development.reference.return':'参考实物归还'};
 const keys=(v:unknown,allowed:string[])=>!!v&&typeof v==='object'&&!Array.isArray(v)&&Object.keys(v).every(k=>allowed.includes(k));
@@ -25,13 +26,16 @@ export function developmentReferenceSourceFingerprint(command:DevelopmentReferen
  return stableJson([access?.writableDevIds.includes(p.devId)===true,command.type==='development.reference.add'?access?.writableSampleIds.includes(command.payload.sampleId):undefined,ids.map(id=>caps.find(c=>c.referenceId===id)),developmentReferenceReadKeys(state,command).map(path=>[path,valueAt(state,path)])]);
 }
 /** Current response capability is authority only for UI review, never a model-supplied snapshot or a source grant. */
-export function developmentReferenceProposalDetails(command:AgentProposalCommandBody,state:MistState|null|undefined,access:DevelopmentReferenceAccess|undefined,now?:string,visibility?:{canReadSuppliers?:boolean}):DevelopmentTaskProposalReview|null{
+export function developmentReferenceProposalDetails(command:AgentProposalCommandBody,state:MistState|null|undefined,access:DevelopmentReferenceAccess|undefined,now?:string,visibility?:{canReadSuppliers?:boolean;canReadCustomers?:boolean}):DevelopmentTaskProposalReview|null{
  const canReadSuppliers=visibility?.canReadSuppliers??true;
- const title=titles[command.type];if(!title)return null;const unavailable=(reason='参考实物资料已变化或当前不可办理'):DevelopmentTaskProposalReview=>({title,reason,rows:[],fingerprint:''});
+ const canReadCustomers=visibility?.canReadCustomers??true;
+ const hiddenNames=collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers});
+ const maskText=(raw:string)=>hiddenNames.length?replaceHiddenCounterpartyNames(raw,hiddenNames,'已隐藏'):raw;
+ const title=titles[command.type];if(!title)return null;const unavailable=(reason='参考实物资料已变化或当前不可办理'):DevelopmentTaskProposalReview=>({title,reason:maskText(reason),rows:[],fingerprint:''});
  if(!state||!access)return unavailable('参考资料尚未读取，请重新读取');const p=command.payload,dev=state.devs.find(d=>d.id===p?.devId);if(!dev||!access.writableDevIds.includes(dev.id))return unavailable();
  if((command.type==='development.reference.dispatch'||command.type==='development.reference.return')&&(!keys(p.delivery,['kind','recipient','address','carrier','trackingNo','evidence'])||p.note!==undefined&&(typeof p.note!=='string'||p.note.length>1000)))return unavailable();
  if(command.type==='development.reference.dispatch'&&!keys(p.postage,['amount','currency','zeroReason']))return unavailable();
- const rows:DevelopmentTaskProposalReview['rows']=[],caps=access.referencesByDev[dev.id]||[],selectedCaps:unknown[]=[],add=(field:string,value:string)=>rows.push({field,path:'referenceReview.'+rows.length,value});add('开发案',dev.code+' · '+dev.name);
+ const rows:DevelopmentTaskProposalReview['rows']=[],caps=access.referencesByDev[dev.id]||[],selectedCaps:unknown[]=[],add=(field:string,value:string)=>rows.push({field,path:'referenceReview.'+rows.length,value:maskText(value)});add('开发案',dev.code+' · '+dev.name);
  const refs=dev.sampleReferences||[],samples=state.fulfillment.samples,at=now||state.settings.businessClock?.at||new Date().toISOString(),today=safeBusinessDate(at);
  const facts=(s:FulfillmentSample)=>{add('实物',s.code+' · '+s.name);add('形态规格',[s.category,s.form,s.size,s.color].filter(Boolean).join(' · '));add('原登记量',s.quantity+' '+s.unit);add('当前可用',s.available+' '+s.unit);add('原来源',origin(state,s));};
  const deliveryRows=(value:any)=>{const d=normalizeDevelopmentDelivery(value);add('交接方式',d.kind==='courier'?'快递':'当面交接');add('收件人',canReadSuppliers?d.recipient:'已隐藏');add('收件地址',canReadSuppliers?d.address:'已隐藏');if(d.kind==='courier'){add('快递公司',d.carrier);add('运单号',d.trackingNo);}else add('交接依据',d.evidence);};

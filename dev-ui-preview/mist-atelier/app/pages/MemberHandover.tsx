@@ -14,6 +14,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { businessWhen } from './modules/pageKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { maxValidRevision } from './modules/useRevisionLock';
 
 type RevisionToken = { scope: string; epoch: number; expectedRevision: number | undefined };
@@ -30,6 +31,16 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
   const locale = useInterfaceLanguage();
   const workspace = useMistWorkspace();
   const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = React.useCallback((raw?: string | null) => {
+    if (!raw) return '';
+    return hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw;
+  }, [hiddenNames]);
   const scopeKey = `${session?.sessionKey || session?.user?.id || ''}\0${workspace.workspace?.id ?? ''}`;
   const renderedRevision = validRevision(workspace.workspace?.revision);
   const scopeRef = React.useRef(scopeKey);
@@ -189,14 +200,14 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
     </div>
     {fromId && <div className="mist-col" data-handover-preview>
       <span className="mist-note">{uiText("将交接：")}{[...Object.entries(counts).map(([k, n]) => `${uiText(MIST_OWNED_KIND_LABEL[k as keyof typeof MIST_OWNED_KIND_LABEL])} ${n}`), ...(extraOwnedCount > 0 ? [ui`其他协作资产 ${extraOwnedCount}`] : [])].join(locale === 'en-US' ? ', ' : '、') || uiText('无负责对象')}{uiText("；未完成待办 ")}{tasks}{uiText(" 条")}{deliveries > 0 && ui`；待接收内部交付 ${deliveries} 笔`}</span>
-      {owned.slice(0, 12).map(o => <small key={o.kind + o.id + o.role}>{uiText(o.role)} · {o.label}</small>)}
+      {owned.slice(0, 12).map(o => <small key={o.kind + o.id + o.role}>{uiText(o.role)} · {maskText(o.label)}</small>)}
       {owned.length > 12 && <small>{locale === 'en-US' ? `…and ${owned.length - 12} more` : `…另有 ${owned.length - 12} 项`}</small>}
-      {blockers.length > 0 && <Banner tone="warn" title={uiText("须先处理")}>{blockers.map(b => uiText(b)).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
+      {blockers.length > 0 && <Banner tone="warn" title={uiText("须先处理")}>{blockers.map(b => maskText(uiText(b))).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
     </div>}
     <Field label={uiText("交接原因")} full><TextArea aria-label={uiText("成员交接原因")} value={reason} disabled={controlsLocked} onChange={e => { const nextReason = e.target.value; if (!fromId && !toId && !nextReason) draftRevisionRef.current = null; else if (draftRevisionRef.current === null && nextReason) draftRevisionRef.current = captureRevision(); setReason(nextReason); }} /></Field>
     {error && <FailureNotice title={"交接未完成"} detail={error} />}
     <div className="mist-row"><span className="mist-note" data-handover-reason>{uiText(blocked || '交接后新负责人收到“接手业务”待办')}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} data-ai-sensitive="true" onClick={() => void submit()}>{uiText("整体交接")}</Button></div>
-    {records.length > 0 && <div className="mist-col"><b>{uiText("交接记录")}</b>{records.map(r => <small key={r.id}>{locale === 'en-US' ? `${when(r.at)} · ${r.actor}: ${r.from} → ${r.to}, ${r.objects.length} items, ${r.tasks} tasks · ${r.reason}` : `${when(r.at)} · ${r.actor}：${r.from} → ${r.to}，${r.objects.length} 项、待办 ${r.tasks} 条 · ${r.reason}`}</small>)}</div>}
+    {records.length > 0 && <div className="mist-col"><b>{uiText("交接记录")}</b>{records.map(r => <small key={r.id}>{locale === 'en-US' ? `${when(r.at)} · ${r.actor}: ${r.from} → ${r.to}, ${r.objects.length} items, ${r.tasks} tasks · ${maskText(r.reason)}` : `${when(r.at)} · ${r.actor}：${r.from} → ${r.to}，${r.objects.length} 项、待办 ${r.tasks} 条 · ${maskText(r.reason)}`}</small>)}</div>}
     {unsaved.dialog}
   </FormSection>;
 }

@@ -5,7 +5,7 @@ import type { MistState } from '../shared/mistWorkspace';
 import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import type { AgentAuditDetail, AgentAuditEntry, AgentAuditVisibleChange } from '../shared/mistAgentAudit';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel } from '../shared/mistAgentAudit';
-import { MIST_READ_SECTIONS, canReadBomCost, canReadFabricCost, isPlainObject, maskAgentBankValue, maskQuotationProfitText, maskSensitiveCommandInput, projectBomRecord, unwrapProposalCommand } from './access';
+import { MIST_READ_SECTIONS, canReadBomCost, canReadFabricCost, canReadSupplierBank, collectCompanyBankMaskHints, collectSupplierBankMaskHints, filterSupplierBankHintsForHuman, isPlainObject, maskAgentBankValue, maskExplicitSwiftLabels, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSensitiveCommandInput, projectBomRecord, unwrapProposalCommand } from './access';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import { AGENT_OBJECT_TYPES, maskFabricCostCalcResult } from './agentRead';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, agentAuditReceiptId, redactAgentAuditValue, type AgentCommandAudit, type AgentAuditChange } from './agentAudit';
@@ -441,6 +441,26 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
   if(hasSnapshotChanges){ids(before,known);ids(after,known);}
   const old=project(before),next=hasSnapshotChanges?project(after):old, allowed:AgentAuditVisibleChange[]=[];
   let restricted=false, system=false;
+  const needHumanSupplierBankMask = !isAgent && !canReadSupplierBank(actor);
+  const hoistedCompBankHints = needHumanSupplierBankMask ? collectCompanyBankMaskHints(current) : null;
+  const hoistedHumanSupBankHints = needHumanSupplierBankMask
+    ? filterSupplierBankHintsForHuman(collectSupplierBankMaskHints(current), hoistedCompBankHints)
+    : null;
+  const maskDeltaBank = (val: unknown, depth = 0): unknown => {
+    if (depth > 12) return '[RedactedObject]';
+    if (typeof val === 'string') {
+      return maskLabeledBankAccounts(
+        maskExplicitSwiftLabels(
+          maskKnownBankHintsOnly(val, hoistedHumanSupBankHints?.accountNos ?? [], hoistedHumanSupBankHints?.swifts ?? []),
+          hoistedCompBankHints?.swifts ?? [],
+        ),
+        hoistedCompBankHints?.accountNos ?? [],
+      );
+    }
+    if (Array.isArray(val)) return val.map(item => maskDeltaBank(item, depth + 1));
+    if (plain(val)) return Object.fromEntries(Object.entries(val as Record<string, unknown>).map(([k, v]) => [k, maskDeltaBank(v, depth + 1)]));
+    return val;
+  };
   for(const c of a.changes){
     if(SYSTEM.has(c.path[0]?.slice(2))){system=true;continue;}
     if(!knownPermission(c.path,actor)||currentlyHidden(c.path,current,visible)){restricted=true;continue;}
@@ -468,6 +488,8 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
       }
       if(projected!==undefined&&isAgent){
         projected=maskAgentBankValue(projected,lastKey);
+      }else if(projected!==undefined&&needHumanSupplierBankMask){
+        projected=maskDeltaBank(projected);
       }
       if(projected===undefined){record[side+'Restricted' as 'beforeRestricted']=true;restricted=true;}
       else {record[side]=redactAgentAuditValue(projected);hasValue=true;if(!same(c[side],projected)){record[side+'Restricted' as 'beforeRestricted']=true;restricted=true;}}
@@ -510,7 +532,17 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
         if(provenProfile)safeSettings.companyProfile=provenProfile;
       }
       if(typeof body.payload.bankChangeReason==='string'){
-        safeSettings.bankChangeReason=body.payload.bankChangeReason;
+        let reason=body.payload.bankChangeReason;
+        if(needHumanSupplierBankMask){
+          reason=maskLabeledBankAccounts(
+            maskExplicitSwiftLabels(
+              maskKnownBankHintsOnly(reason,hoistedHumanSupBankHints?.accountNos??[],hoistedHumanSupBankHints?.swifts??[]),
+              hoistedCompBankHints?.swifts??[],
+            ),
+            hoistedCompBankHints?.accountNos??[],
+          );
+        }
+        safeSettings.bankChangeReason=reason;
       }
       if(Object.keys(safeSettings).length)proven={...(proven||{}),...safeSettings};
     }

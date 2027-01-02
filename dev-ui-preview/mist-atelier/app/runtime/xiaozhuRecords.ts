@@ -1,6 +1,6 @@
 /** 小竹回答里的编号、客户名自动链到对应记录：只匹配当前账号已读到的记录，不猜。 */
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
-import { isRiskSourceHidden } from './riskPrivacy';
+import { collectHiddenTextTokens, isRiskSourceHidden, replaceHiddenCounterpartyNames } from './riskPrivacy';
 
 export type RecordRef = { text: string; view: string; id: string; section?: string };
 export function recordIndex(
@@ -10,6 +10,13 @@ export function recordIndex(
 ): RecordRef[] {
   if (!state) return [];
   const s: any = state, out: RecordRef[] = [], seen = new Set<string>();
+  const canReadCustomers = vis?.canReadCustomers ?? (!canOpen || canOpen({ text: '____', view: 'crm', id: '_' }));
+  const canReadSuppliers = vis?.canReadSuppliers ?? (!canOpen || canOpen({ text: '____', view: 'suppliers', id: '_' }));
+  const hiddenTokens = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers });
+  const hasHiddenText = (raw: unknown): boolean => {
+    if (typeof raw !== 'string' || !raw.trim()) return false;
+    return hiddenTokens.length > 0 && replaceHiddenCounterpartyNames(raw, hiddenTokens) !== raw;
+  };
   const add = (text: unknown, view: string, id: unknown, section?: string) => {
     if (typeof text !== 'string' || typeof id !== 'string') return;
     const t = text.trim();
@@ -22,8 +29,13 @@ export function recordIndex(
   };
   for (const o of s.orders ?? []) add(o.code, 'orders/detail', o.id);
   for (const d of s.devs ?? []) add(d.code, 'development/detail', d.id);
-  for (const c of s.customers ?? []) { add(c.code, 'crm', c.id); add(c.name, 'crm', c.id); }
-  for (const op of s.crm?.opportunities ?? []) if (op.customerId) { add(op.code, 'crm', op.customerId, 'opportunities'); add(op.title, 'crm', op.customerId, 'opportunities'); }
+  if (canReadCustomers) {
+    for (const c of s.customers ?? []) { add(c.code, 'crm', c.id); add(c.name, 'crm', c.id); }
+    for (const op of s.crm?.opportunities ?? []) if (op.customerId) {
+      add(op.code, 'crm', op.customerId, 'opportunities');
+      if (!hasHiddenText(op.title)) add(op.title, 'crm', op.customerId, 'opportunities');
+    }
+  }
   for (const pr of s.market?.products ?? []) add(pr.sku, 'products', pr.id);
   for (const pd of s.productions ?? []) add(pd.code, 'production-board', pd.id);
   for (const p of s.fulfillment?.purchases ?? []) add(p.code, 'procurement', p.id);
@@ -51,14 +63,14 @@ export function recordIndex(
   }
   for (const bm of s.platform?.boms ?? []) add(bm.code, 'bom', bm.id);
   for (const cl of s.platform?.claims ?? []) add(cl.code, 'claims', cl.id);
-  const canReadCustomers = vis?.canReadCustomers ?? (!canOpen || canOpen({ text: '____', view: 'crm', id: '_' }));
-  const canReadSuppliers = vis?.canReadSuppliers ?? (!canOpen || canOpen({ text: '____', view: 'suppliers', id: '_' }));
   for (const rk of s.platform?.risks ?? []) {
     if (isRiskSourceHidden(state, rk.source, { canReadCustomers, canReadSuppliers }, rk.signalKey)) continue;
     add(rk.code, 'risks', rk.id);
   }
   for (const q of s.market?.quotations ?? []) add(q.code, 'quotations', q.id);
-  for (const sp of s.market?.suppliers ?? []) { add(sp.code, 'suppliers', sp.id); add(sp.name, 'suppliers', sp.id); }
+  if (canReadSuppliers) {
+    for (const sp of s.market?.suppliers ?? []) { add(sp.code, 'suppliers', sp.id); add(sp.name, 'suppliers', sp.id); }
+  }
   return out.sort((a, b) => b.text.length - a.text.length);
 }
 export const escapeSourceLabel = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');

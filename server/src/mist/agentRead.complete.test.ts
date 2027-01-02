@@ -39,10 +39,11 @@ it('returns to the exact development version or order line rather than the curre
 });
 it('finds a development draft by its business fields and reads the exact draft with attachment references',()=>{
  const s=state();s.drafts.push({id:'draft',values:{name:'羊毛大衣',style:'NW-31',customer:'Northwind',fabric:'80% wool'},fileIds:['source'],updatedAt:'2026-11-11',ownerId:'sales'} as any);s.files.push({id:'source',name:'RFQ.docx',mimeType:'application/octet-stream',size:100} as any);
- const permitted={...actor,permissions:['products:read']};
+ const permitted={...actor,permissions:['products:read','relations:read']};
  expect(agentQuery(s,permitted,{type:'development_draft',q:'NW-31'}).results.map(r=>r.id)).toEqual(['draft']);
  expect(agentQuery(s,permitted,{type:'development_draft',q:'draft'}).results.map(r=>r.id)).toEqual(['draft']);
  const result=agentGet(s,permitted,'development_draft','draft');expect(result.link).toContain('view=development%2Fnew');expect(result.link).toContain('id=draft');expect(result.data).toEqual(s.drafts[0]);expect(result.label).toBe('羊毛大衣');expect(result.attachments?.[0].fileId).toBe('source');
+ const noCustResult=agentGet(s,{...actor,permissions:['products:read']},'development_draft','draft');expect((noCustResult.data as any).values.customer).toBe('已隐藏');
  expect(()=>agentGet(s,{...actor,permissionCeiling:[]},'development_draft','draft')).toThrow('无权读取');
 });
 

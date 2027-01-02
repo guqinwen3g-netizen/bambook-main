@@ -19,6 +19,7 @@ import { FileName } from '../../runtime/files';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { visibleEntityEvents } from '../../runtime/eventVisibility';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 export const documentTypeLabel = (type: FulfillmentDocument['type']) => type === 'OTHER' ? uiText('其他') : type;
 export const today = businessToday;
 export const localNow = () => businessInputValue();
@@ -66,19 +67,23 @@ function orderLineDistinguishers(line: MistState['orderLines'][number] | undefin
     shortNote,
   ].filter(Boolean);
 }
-export function productionOptionLabel(s: MistState, p: MistState['productions'][number], canReadSuppliers = true): string {
-  const objectTitle = fulfillmentSourceObjectTitle(s, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId, productionId: p.id });
+export function productionOptionLabel(s: MistState, p: MistState['productions'][number], canReadSuppliers = true, canReadCustomers = true): string {
+  const hidden = collectHiddenTextTokens(s, { canReadCustomers, canReadSuppliers });
+  const maskText = (raw: string) => (hidden.length ? replaceHiddenCounterpartyNames(raw, hidden) : raw);
+  const objectTitle = maskText(fulfillmentSourceObjectTitle(s, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId, productionId: p.id }));
   const branchCode = fulfillmentBranchCode(s, p.id);
   const line = s.orderLines.find(row => row.id === p.lineId);
-  const factoryPart = canReadSuppliers && p.factory && p.factory !== '已隐藏' ? p.factory : '';
-  return [objectTitle, branchCode, factoryPart, ...orderLineDistinguishers(line)].filter(Boolean).join(' · ');
+  const factoryPart = canReadSuppliers && p.factory && p.factory !== '已隐藏' ? maskText(p.factory) : '';
+  return [objectTitle, branchCode, factoryPart, ...orderLineDistinguishers(line).map(maskText)].filter(Boolean).join(' · ');
 }
-export function sourceOptions(s: MistState | null, versions = true, canReadSuppliers = true) {
+export function sourceOptions(s: MistState | null, versions = true, canReadSuppliers = true, canReadCustomers = true) {
+  const hidden = collectHiddenTextTokens(s, { canReadCustomers, canReadSuppliers });
+  const maskText = (raw?: string | null) => (raw && hidden.length ? replaceHiddenCounterpartyNames(raw, hidden) : raw || '');
   return [
     emptyOption,
-    ...(versions ? s?.versions.filter(v => v.returnedAt).map(v => ({ value: 'version:' + v.id, label: [s.devs.find(d => d.id === v.devId)?.code, v.label, canReadSuppliers && v.factory && v.factory !== '已隐藏' ? v.factory : ''].filter(Boolean).join(' · ') })) || [] : []),
-    ...(s?.orderLines.map(l => ({ value: 'line:' + l.id, label: [s.orders.find(o => o.id === l.orderId)?.code, l.style, l.name, ...orderLineDistinguishers(l)].filter(Boolean).join(' · ') })) || []),
-    ...(s?.productions.filter(p => !p.closed).map(p => ({ value: 'production:' + p.id, label: productionOptionLabel(s, p, canReadSuppliers) })) || []),
+    ...(versions ? s?.versions.filter(v => v.returnedAt).map(v => ({ value: 'version:' + v.id, label: [s.devs.find(d => d.id === v.devId)?.code, v.label, canReadSuppliers && v.factory && v.factory !== '已隐藏' ? maskText(v.factory) : ''].filter(Boolean).join(' · ') })) || [] : []),
+    ...(s?.orderLines.map(l => ({ value: 'line:' + l.id, label: [s.orders.find(o => o.id === l.orderId)?.code, maskText(l.style), maskText(l.name), ...orderLineDistinguishers(l).map(maskText)].filter(Boolean).join(' · ') })) || []),
+    ...(s?.productions.filter(p => !p.closed).map(p => ({ value: 'production:' + p.id, label: productionOptionLabel(s, p, canReadSuppliers, canReadCustomers) })) || []),
   ];
 }
 export function parseSource(s: MistState, value: string): Exclude<FulfillmentSource, {
@@ -109,11 +114,19 @@ function useSafeOptionalMistSession() {
 
 export function SourceLink({ source,sampleId }: {
     source: FulfillmentSampleSource;sampleId?:string;
-}) { const { state } = useMistWorkspace(), { go } = useNav(), session = useSafeOptionalMistSession(); if (!state)
-    return null; if (source.kind === 'manual') return <span>{source.description}</span>;
+}) { const { state } = useMistWorkspace(), { go } = useNav(), session = useSafeOptionalMistSession();
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = (raw: string) => (hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw);
+  if (!state) return null;
+  if (source.kind === 'manual') return <span>{maskText(source.description)}</span>;
   const targetView = source.kind === 'orderLine' ? View.Orders : View.Development;
   const canOpen = !session?.canAccessView || session.canAccessView(targetView);
-  const label = fulfillmentSourceLabel(state, source);
+  const label = maskText(fulfillmentSourceLabel(state, source));
   if (!canOpen) return <span>{label}</span>;
   if(source.kind==='developmentIncoming')return <TextLink onClick={()=>go('development/detail',source.devId,{section:sampleId?'incoming:'+sampleId:'incoming-receipt:'+source.receiptId})}>{label}</TextLink>; return <TextLink onClick={() => source.kind === 'version' ? go('development/detail', source.devId, { versionId: source.versionId }) : go('orders/detail', source.orderId, { orderLineId: source.lineId, productionId: source.productionId })}>{label}</TextLink>; }
 export function shipmentReturnTarget(state:MistState|null,shipment:FulfillmentShipment){
@@ -367,13 +380,24 @@ export function RecordFiles({ ids, onAttach, onPrint }: {
 }) {
   useInterfaceLanguage();
   const { state, downloadFile, pending, pendingCreate, saving } = useMistWorkspace();
+  const session = useSafeOptionalMistSession();
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const formatFileName = React.useCallback(
+    (name: string) => hiddenNames.length ? replaceHiddenCounterpartyNames(name, hiddenNames) : name,
+    [hiddenNames],
+  );
   const { failure, setFailure, busy, staged, owned, add, verify } = useRecordFileUpload(ids, onAttach);
   const unavailable = state ? [...new Set(ids)].filter(id => !state.files.some(file => file.id === id)).length : 0;
   return <div className="mist-section">
     {owned && !saving && <Banner tone="warn" title={uiText("附件上传结果待核对")} actions={<Button disabled={busy} onClick={() => void verify()}>{uiText("核对并关联")}</Button>}>{uiText(failure || '核对后关联到本记录，不会重复上传。')}</Banner>}
     {failure && !owned && <FailureNotice title={"附件未完成保存"} detail={failure} />}
     {unavailable > 0 && <Pill tone="neutral">{ui`${unavailable}份附件不可读`}</Pill>}
-    {ids.map(id => { const f = state?.files.find(f => f.id === id); return f ? <div className="mist-row" key={id}><FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /><TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>{onPrint&&f.mimeType==='application/pdf'&&<TextLink aria-label={ui`打印 ${f.name}`} onClick={()=>onPrint(f)}>{uiText("打印")}</TextLink>}</div> : null; })}
+    {ids.map(id => { const f = state?.files.find(f => f.id === id); const maskedName = f ? formatFileName(f.name) : ''; const safeFile = f ? { ...f, name: maskedName } : null; return f && safeFile ? <div className="mist-row" key={id}><FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} formatName={formatFileName} /><TextLink icon={Download} onClick={() => void downloadFile(safeFile).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>{onPrint&&f.mimeType==='application/pdf'&&<TextLink aria-label={ui`打印 ${maskedName}`} onClick={()=>onPrint(safeFile)}>{uiText("打印")}</TextLink>}</div> : null; })}
     {onAttach && <UploadZone disabled={busy || saving || !!pendingCreate || (!!pending && !owned)} onFiles={files => { if (!busy && !saving && !pendingCreate && (!pending || owned)) void add(files); }}/>}
     {!!staged.length && <Button disabled={busy || saving || !!pending || !!pendingCreate || !onAttach} onClick={() => void add([])}>{uiText("重试关联已上传附件")}</Button>}
   </div>;
@@ -456,8 +480,18 @@ export function DraftFiles({ ids, onChange, onBusyChange, onFilesUploaded, disab
         }
       }
     };
+    const canReadCustomers = !session || session.hasPermission('relations:read');
+    const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+    const hiddenDraftNames = React.useMemo(
+      () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+      [state, canReadCustomers, canReadSuppliers],
+    );
+    const maskDraftFileName = React.useCallback(
+      (name: string) => (hiddenDraftNames.length ? replaceHiddenCounterpartyNames(name, hiddenDraftNames) : name),
+      [hiddenDraftNames],
+    );
     return <div className="mist-col" style={{ gap: 6 }}>{failure && <FailureNotice title={"附件未上传"} detail={failure} />}
-        {ids.map(id => { const f = state?.files.find(file => file.id === id); return <div className="mist-row" key={id}>{f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /> : <span>{uiText("附件已不可见")}</span>}{f && <TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>}{!removeDisabled && <TextLink onClick={() => onChange(idsRef.current.filter(x => x !== id))}>{uiText("移除")}</TextLink>}</div>; })}
+        {ids.map(id => { const f = state?.files.find(file => file.id === id); const safeFile = f ? { ...f, name: maskDraftFileName(f.name) } : null; return <div className="mist-row" key={id}>{f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} formatName={maskDraftFileName} /> : <span>{uiText("附件已不可见")}</span>}{safeFile && <TextLink icon={Download} onClick={() => void downloadFile(safeFile).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>}{!removeDisabled && <TextLink onClick={() => onChange(idsRef.current.filter(x => x !== id))}>{uiText("移除")}</TextLink>}</div>; })}
         {!disabled && <UploadZone disabled={zoneDisabled} hint={uiText(busy ? '正在上传…' : hint)} onFiles={files => { if (!zoneDisabled) void add(files); }} />}</div>;
 }
 const CUSTOMS_EVENT_STATUS: Record<string, string> = {

@@ -2,13 +2,18 @@ import type {AgentProposalCommandBody} from '../../../../server/src/shared/mistA
 import type {MistState} from '../../../../server/src/shared/mistWorkspace';
 import {confirmShippingSampleBasis,shippingSampleSourceSnapshot,shipmentHasDeparted,type ShippingSampleBasisInput} from '../../../../server/src/shared/mistShipmentSampleCustody';
 import {stableJson} from '../../../../server/src/shared/stableJson';
+import {collectHiddenTextTokens,replaceHiddenCounterpartyNames} from '../runtime/riskPrivacy';
 
 export type ShippingSampleProposalReview={title:string;reason:string;rows:Array<{field:string;path:string;value:string}>;fingerprint:string};
 const exactKeys=(value:unknown,allowed:string[])=>!!value&&typeof value==='object'&&!Array.isArray(value)&&Object.keys(value).every(key=>allowed.includes(key));
 /** Current server-projected state and current session write authority only; a proposal never grants its own capability. */
-export function shippingSampleProposalDetails(command:AgentProposalCommandBody,state:MistState|null|undefined,canWrite:boolean):ShippingSampleProposalReview|null{
+export function shippingSampleProposalDetails(command:AgentProposalCommandBody,state:MistState|null|undefined,canWrite:boolean,visibility?:{canReadCustomers?:boolean;canReadSuppliers?:boolean}):ShippingSampleProposalReview|null{
  if(command.type!=='fulfillment.samples.shippingBasis')return null;
- const title='确认样品数量口径',blocked=(reason:string):ShippingSampleProposalReview=>({title,reason,rows:[],fingerprint:''});
+ const canReadCustomers=visibility?.canReadCustomers??true;
+ const canReadSuppliers=visibility?.canReadSuppliers??true;
+ const hiddenNames=collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers});
+ const maskText=(raw:string)=>hiddenNames.length?replaceHiddenCounterpartyNames(raw,hiddenNames,'已隐藏'):raw;
+ const title='确认样品数量口径',blocked=(reason:string):ShippingSampleProposalReview=>({title,reason:maskText(reason),rows:[],fingerprint:''});
  if(!state)return blocked('正在读取样品资料，请稍后核对');
  if(canWrite!==true)return blocked('当前账号不能确认样品数量口径');
  const p=command.payload;
@@ -26,7 +31,7 @@ export function shippingSampleProposalDetails(command:AgentProposalCommandBody,s
   const preview={...state,fulfillment:{...state.fulfillment,samples:state.fulfillment.samples.map(row=>row.id===sample.id?structuredClone(row):row),sampleMovements:[...state.fulfillment.sampleMovements]}};
   confirmShippingSampleBasis(preview,p as unknown as ShippingSampleBasisInput,{id:()=> 'proposal-preview',now:state.settings.businessClock?.at||sample.createdAt,actorName:'确认预览'});
  }catch(error){return blocked(error instanceof Error?error.message:'数量口径当前不可办理，请重新核对');}
- const rows:ShippingSampleProposalReview['rows']=[],add=(field:string,value:string)=>rows.push({field,path:'shippingSampleReview.'+rows.length,value});
+ const rows:ShippingSampleProposalReview['rows']=[],add=(field:string,value:string)=>rows.push({field,path:'shippingSampleReview.'+rows.length,value:maskText(value)});
  add('样品',sample.code);add('实物数量',sample.quantity+' '+sample.unit);add('出运批次',shipment.code);add('数量口径',p.kind==='included'?'大货内随本批出运':'独立实物（不占本批大货）');add('补记',shipmentHasDeparted(shipment)?'是':'否');
  if(p.kind==='independent')add('独立实物来源与保管依据',String(p.independentSource).trim());add('确认依据',String(p.evidence).trim());
  const fileIds=p.fileIds as string[];if(fileIds.length)add('附件',fileIds.map(id=>state.files.find(f=>f.id===id)!.name).join('；'));

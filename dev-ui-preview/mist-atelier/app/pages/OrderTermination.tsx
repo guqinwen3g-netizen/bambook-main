@@ -8,11 +8,19 @@ import { ORDER_CANCEL_ALTERNATIVE, orderCancelBlockers, type OrderGovernanceFiel
 import { isLineClosed } from '../../../../server/src/shared/mistOrderClosure';
 import { OrderChangeImpactList } from './OrderChangeImpactList';
 import { businessWhen } from './modules/pageKit';
+import * as mistWorkspace from '../runtime/workspace';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { isRevisionConflictError } from './modules/useRevisionLock';
 import { isOrderWritableInScope } from './modules/PricingPage';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+
+function useSafeOptionalMistWorkspace() {
+  return Object.prototype.hasOwnProperty.call(mistWorkspace, 'useOptionalMistWorkspace')
+    ? mistWorkspace.useOptionalMistWorkspace()
+    : undefined;
+}
 
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
 type Governed = MistOrder & { governance?: OrderGovernanceFields };
@@ -35,10 +43,23 @@ export function orderLocked(order: Governed) {
 }
 
 /** Order termination state as one status line under the header: what happened, why, who and when (Beijing time). */
-export function OrderTerminationBanner({ order }: { order: Governed }) {
+export function OrderTerminationBanner({ order, state: propState }: { order: Governed; state?: MistState | null }) {
+  const session = useOptionalMistSession();
+  const ws = useSafeOptionalMistWorkspace();
+  const state = propState ?? ws?.state;
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskReason = (raw?: string | null) => {
+    if (!raw) return '';
+    return hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw;
+  };
   const g = order.governance, t = g?.termination, c = g?.cancellation;
   const line = (tone: 'neutral' | 'bad' | 'warn', title: string, reason: string, role: string, name: string, at?: string) =>
-    <Banner variant="status" tone={tone} title={uiText(title)} preserveText>{[reason, name && `${uiText(role)} ${name}`, at && businessWhen(at)].filter(Boolean).join(' · ')}</Banner>;
+    <Banner variant="status" tone={tone} title={uiText(title)} preserveText>{[maskReason(reason), name && `${uiText(role)} ${name}`, at && businessWhen(at)].filter(Boolean).join(' · ')}</Banner>;
   if (g?.status === 'void') return line('neutral', '已作废', t?.reason || '', '作废人', t?.byName || '', t?.at);
   if (g?.status === 'cancelled') return line('bad', '已取消', t?.reason || c?.reason || '', '批准人', c?.decidedName || t?.byName || '', t?.at);
   if (c?.status === 'pending') return line('warn', '取消审批中', c.reason, '申请人', c.requesterName, c.requestedAt);
@@ -75,6 +96,15 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
   const prevTargetRef = React.useRef({ workspaceId, sessionScope, orderId: order.id });
   const orderInScope = isOrderWritableInScope(order, state, workspace?.access, session?.user?.id || '');
   const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = React.useCallback((raw?: string | null) => {
+    if (!raw) return '';
+    return hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw;
+  }, [hiddenNames]);
   const hasWritePermission = session?.hasPermission('orders:write') !== false && orderInScope;
   const hadWritePermissionRef = React.useRef(hasWritePermission);
   if (hasWritePermission) hadWritePermissionRef.current = true;
@@ -193,9 +223,9 @@ export function OrderTerminationButton({ state, order, busy, run, go }: { state:
       {activeMode === 'void'
         ? <Banner variant="notice" tone="warn" title={uiText("作废后订单只读")}>{uiText("记录保留，停止采购与履约。")}</Banner>
         : blockers.length
-          ? <><Banner variant="notice" tone="bad" title={uiText(ORDER_CANCEL_ALTERNATIVE)}>{ui`${blockers.join('；')}。`}</Banner>
+          ? <><Banner variant="notice" tone="bad" title={uiText(ORDER_CANCEL_ALTERNATIVE)}>{ui`${blockers.map(b => maskText(b)).join('；')}。`}</Banner>
             {/* ord34：列出尚未出足的条目，直接到条目详情结案。 */}
-            <div className="mist-col">{openLines(state, order).map(row => <div key={row.line.id} className="mist-row mist-module-actions"><span>{row.line.name} · {row.line.style}</span><span className="mist-note">{ui`未出运 ${row.left} ${row.line.unit}`}</span><span className="mist-spacer" /><Button size="sm" disabled={working || busy} onClick={() => { unsaved.release(); expectedRevisionRef.current = undefined; setFailedAfterSubmit(false); setOpen(false); go('orders/detail', order.id, { orderLineId: row.line.id }); }}>{uiText('去结案')}</Button></div>)}</div></>
+            <div className="mist-col">{openLines(state, order).map(row => <div key={row.line.id} className="mist-row mist-module-actions"><span>{maskText(row.line.name)} · {maskText(row.line.style)}</span><span className="mist-note">{ui`未出运 ${row.left} ${row.line.unit}`}</span><span className="mist-spacer" /><Button size="sm" disabled={working || busy} onClick={() => { unsaved.release(); expectedRevisionRef.current = undefined; setFailedAfterSubmit(false); setOpen(false); go('orders/detail', order.id, { orderLineId: row.line.id }); }}>{uiText('去结案')}</Button></div>)}</div></>
           : <Banner variant="notice" tone="warn" title={uiText("取消须经订单审批人批准")}>{uiText("审批期间暂停新的采购、生产与出运。")}</Banner>}
       {changePending && <Banner variant="notice" tone="warn" title={uiText("有待审批的变更")}>{uiText("请先处理变更审批，再申请取消。")}</Banner>}
       {activeMode === 'cancel' && <KeyValue items={[{ label: '订单', value: `${order.code} · ${canReadCustomers ? order.customer : uiText('已隐藏')}` }, { label: '交期', value: order.due }]} />}

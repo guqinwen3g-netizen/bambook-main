@@ -21,7 +21,7 @@ import { useImeEnterGuard } from './modules/useImeEnterGuard';
 import { isRevisionConflictError, validRevision } from './modules/useRevisionLock';
 import { isOrderWritableInScope } from './modules/PricingPage';
 import { isQuotationWriteOutOfScope } from './modules/QuotationsPage';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { View } from '../../../../types';
 
 const dayKey = (date: Date) => businessDate(date);
@@ -195,10 +195,13 @@ export function CalendarPage() {
     && (typeof session.hasPermission !== 'function' || session.hasPermission('seasons:read'))
     && !hiddenSections.has('seasons');
   const hiddenCounterpartyNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
     [state, canReadCustomers, canReadSuppliers],
   );
-  const maskCalendarText = (raw?: string) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : '');
+  const maskCalendarText = (raw?: string) => {
+    if (!raw) return '';
+    return hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : raw;
+  };
   const isEventTextMasked = (ev?: Pick<MistCalendarEvent, 'title' | 'note'> | null) =>
     Boolean(ev && (maskCalendarText(ev.title) !== (ev.title || '') || maskCalendarText(ev.note) !== (ev.note || '')));
   const canOpenTarget = React.useCallback((target?: MistTarget) => canOpenCalendarTarget(target, {
@@ -264,10 +267,10 @@ export function CalendarPage() {
     return ids;
   }, [isRestrictedScope, manageableCustomerIds, collabOpps, state, isDevWritable, access, me]);
   const targets: Array<{value:string;label:string;target:MistTarget}>= [
-    ...(state?.devs.filter(dev=>isDevWritable(dev)).map(dev=>({value:`development:${dev.id}`,label:`${dev.code} · ${dev.name}`,target:{view:'development/detail',id:dev.id,versionId:dev.currentVersionId||undefined}}))||[]),
+    ...(state?.devs.filter(dev=>isDevWritable(dev)).map(dev=>({value:`development:${dev.id}`,label:`${dev.code} · ${maskCalendarText(dev.name)}`,target:{view:'development/detail',id:dev.id,versionId:dev.currentVersionId||undefined}}))||[]),
     ...(state?.orders.filter(order=>isOrderWritableInScope(order,state,access,me)).map(order=>({value:`order:${order.id}`,label:canReadCustomers&&order.customer?`${order.code} · ${order.customer}`:order.code,target:{view:'orders/detail',id:order.id}}))||[]),
     ...(canReadCustomers ? activeCustomers(state).filter(c=>!allowedCustomerIds||allowedCustomerIds.has(c.id)).map(c=>({value:`customer:${c.id}`,label:ui`客户 · ${c.name}`,target:{view:'crm',id:c.id,customerId:c.id} as MistTarget})) : []),
-    ...(state?.market.suppliers.map(x=>({value:`supplier:${x.id}`,label:ui`供应商 · ${x.name}`,target:{view:'suppliers',id:x.id} as MistTarget}))||[]),
+    ...(canReadSuppliers ? (state?.market.suppliers.map(x=>({value:`supplier:${x.id}`,label:ui`供应商 · ${x.name}`,target:{view:'suppliers',id:x.id} as MistTarget}))||[]) : []),
     ...(state?.market.quotations.filter(q=>!state||!isQuotationWriteOutOfScope(q,state,access,me)).map(q=>({value:`quotation:${q.id}`,label:ui`报价 · ${q.code}`,target:{view:'quotations',id:q.id,detail:'full'} as MistTarget}))||[]),
     ...(state?.fulfillment.shipments.filter(x=>x.state!=='cancelled'&&(!allowedCustomerIds||(x.customerId&&allowedCustomerIds.has(x.customerId))||(x.lines??[]).some(l=>isOrderWritableInScope(state?.orders.find(o=>o.id===l.orderId),state,access,me)))).map(x=>({value:`shipment:${x.id}`,label:canReadCustomers&&x.customer?ui`出运 · ${x.code} · ${x.customer}`:ui`出运 · ${x.code}`,target:{view:'shipments',id:x.id} as MistTarget}))||[]),
   ].filter(choice => canOpenTarget(choice.target));
@@ -419,7 +422,7 @@ export function CalendarPage() {
     <Dialog open={!!deleteId&&deleteId===activeEditing} onClose={()=>{if(!busy)setDeleteId(null);}} tone="bad"
       title={state?.calendar.find(e=>e.id===deleteId)?.repeat?uiText('删除整组重复日程？'):uiText('删除日程？')}
       footer={<><Button disabled={busy} onClick={()=>setDeleteId(null)}>{uiText('取消')}</Button><Button variant="danger" disabled={busy||saving||hasPending} onClick={()=>void remove()}>{uiText('删除')}</Button></>}>
-      <p>{state?.calendar.find(e=>e.id===deleteId)?.title}</p>
+      <p>{maskCalendarText(state?.calendar.find(e=>e.id===deleteId)?.title)}</p>
     </Dialog>
     {unsaved.dialog}
   </MistPage>;

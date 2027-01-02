@@ -601,6 +601,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       } else {
         orderBy.push({ isOrganization: 'desc' }, { lastInteraction: 'desc' }, { name: 'asc' });
       }
+      orderBy.push({ id: 'asc' });
 
       const [items, total] = await Promise.all([
         (prisma as any).relation.findMany({ where, orderBy, take: limit, skip: offset }),

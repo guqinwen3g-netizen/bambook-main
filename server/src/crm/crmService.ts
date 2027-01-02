@@ -1621,14 +1621,14 @@ export function createCrmService(prisma: PrismaClient) {
           { validUntil: { gte: today } },
         ],
       },
-      orderBy: [{ evaluatedAt: 'desc' }, { createdAt: 'desc' }],
+      orderBy: [{ evaluatedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
     });
   }
 
   async function listCustomerTierHistory(relationId: string): Promise<CustomerTier[]> {
     return prisma.customerTier.findMany({
       where: { relationId, deletedAt: null },
-      orderBy: [{ evaluatedAt: 'desc' }, { createdAt: 'desc' }],
+      orderBy: [{ evaluatedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
       take: 200,
     });
   }

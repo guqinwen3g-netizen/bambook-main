@@ -128,13 +128,14 @@ export function hiddenSideContactData(
 }
 
 export function messageTouchesHiddenSide(
-  state: MistState,
+  state: MistState | null | undefined,
   message: EmailMessage,
   canReadCustomers: boolean,
   canReadSuppliers: boolean,
   hiddenEmails: { customerEmails: Set<string>; supplierEmails: Set<string> },
 ): boolean {
   if (canReadCustomers && canReadSuppliers) return false;
+  if (!state) return true;
   const dual = dualIdentityIds(state);
   const participants = [
     message.from?.address,

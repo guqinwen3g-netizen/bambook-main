@@ -332,7 +332,7 @@ describe('Wave CL2 — Backend 0-DDL Security, Privacy, Bounded Queries & Exposu
   it('CL2-06: assistant.ts masks broker/supplier tokens and prevents search oracle on customs, production, and claim facts', () => {
     const src = readFileSync(resolve(process.cwd(), 'src/mist/assistant.ts'), 'utf8');
     expect(src).toContain("const safeBroker = canViewSuppliers ? c.broker : (c.broker ? '已隐藏' : '');");
-    expect(src).toContain('redactSupplierWarehouseText(String(c.note), [c.broker])');
+    expect(src).toContain('redactScopedFactText(String(c.note), [c.broker])');
     expect(src).toContain('...(canViewSuppliers ? [c.broker] : [])');
     expect(src).toContain('redactScopedFactText(p.risk, [p.factory])');
     expect(src).toContain('redactScopedFactText(hold.reason, [p.factory])');

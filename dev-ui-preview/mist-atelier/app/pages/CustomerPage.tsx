@@ -37,6 +37,8 @@ import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapsh
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { visibleEntityEvents } from '../runtime/eventVisibility';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData, messageTouchesHiddenSide } from './ConfirmationEmailPicker';
 const CUSTOMER_CREDIT_LIMIT_RE = /^\d{1,12}(?:\.\d{1,2})?$/;
 function parseCustomerCreditLimit(raw: string): number | null {
   const trimmed = raw.trim();
@@ -100,7 +102,21 @@ export function CustomerPage() {
   const { state, loading, saving, error, run, refresh, downloadFile, workspace, pending, pendingCreate, dismissError, getLiveRevision } = useMistWorkspace();
   const hasPending = Boolean(pending || pendingCreate);
   const unavailable = loading || !state;
-  const filePreview = useFilePreview();
+  const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const hiddenSide = React.useMemo(
+    () => hiddenSideContactData(state, canReadCustomers, canReadSuppliers),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const hiddenSupplierTokens = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers: true, canReadSuppliers }, hiddenSide.hiddenTerms),
+    [state, canReadSuppliers, hiddenSide.hiddenTerms],
+  );
+  const maskCustomerSupplierText = React.useCallback((raw?: string | null) => {
+    if (!raw) return '';
+    return hiddenSupplierTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenSupplierTokens) : raw;
+  }, [hiddenSupplierTokens]);
+  const filePreview = useFilePreview({ formatName: maskCustomerSupplierText });
   const members = workspaceMembers(workspace, state, session.user);
   const requestedId = route.id ?? route.customerId;
   const customer = requestedId ? state?.customers.find(item => item.id === requestedId) : undefined;
@@ -113,8 +129,6 @@ export function CustomerPage() {
   const canCreate = session.hasPermission('relations:write'), canDevelop=session.hasPermission('products:write')&&canOpenView(View.Development), canQuote=session.hasPermission('quotations:write')&&canOpenView(View.Quotations), canOrder=session.hasPermission('orders:write')&&canOpenView(View.Orders), canShipments=session.hasPermission('shipments:read')&&canOpenView(View.Shipments), canMail=session.hasPermission('emails:write')&&canOpenView(View.Emails);
   const canReadFinance = canOpenView(View.PaymentVouchers), canReadQuotes = canOpenView(View.Quotations) && session.hasPermission('quotations:read'), canReadOrders = canOpenView(View.Orders) && session.hasPermission('orders:read'), canReadShipments = canOpenView(View.Shipments) && session.hasPermission('shipments:read'), canReadDev = canOpenView(View.Development) && session.hasPermission('products:read');
   const canReadCrm = session.hasPermission('crm:read');
-  const canReadCustomers = session.hasPermission('relations:read');
-  const canReadSuppliers = session.hasPermission('suppliers:read');
   const [followUpSignal, setFollowUpSignal] = React.useState(0);
   const manageableCustomers = workspace?.access?.manageableCustomerIds;
   const canMaintainCustomer = Boolean(customer) && canCreate && (manageableCustomers ? manageableCustomers.includes(customer!.id) : !!session.localMode || canChangeOwner || customer?.ownerId === session.user?.id);
@@ -256,7 +270,13 @@ export function CustomerPage() {
   const shipments = (state?.fulfillment?.shipments ?? []).filter(s => s.customerId === customer?.id && s.state !== 'cancelled');
   const plannedShippingPlans = (((state?.fulfillment as { shippingPlans?: Array<{ id: string; customerId: string; state: string; domain: string; lines: Array<{ orderId: string; lineId: string }> }> } | undefined)?.shippingPlans) ?? []).filter(p => p.customerId === customer?.id && p.state === 'planned');
   const canReadEmails = typeof session?.hasPermission !== 'function' || session.hasPermission('emails:read');
-  const mails = canReadEmails ? (state?.email?.messages ?? []).filter(m => m.folder !== 'trash' && m.links.some(l => l.kind === 'customer' && l.id === customer?.id)) : [];
+  const mails = canReadEmails
+    ? (state?.email?.messages ?? []).filter(m =>
+        m.folder !== 'trash'
+        && m.links.some(l => l.kind === 'customer' && l.id === customer?.id)
+        && !messageTouchesHiddenSide(state, m, canReadCustomers, canReadSuppliers, hiddenSide)
+      )
+    : [];
   const fileIds = new Set([
     ...(canReadDev ? devs.flatMap(dev => dev.fileIds) : []),
     ...events.flatMap(event => event.fileIds),
@@ -331,6 +351,11 @@ export function CustomerPage() {
   const saveProfile = async () => {
     if (!canMaintainCustomer || !edit || busy || busyRef.current) return;
     if (!edit.name.trim()) { showFailure(uiText('请填写客户名称')); return; }
+    const sinceTrimmed = (edit.since ?? '').trim();
+    if (sinceTrimmed && !isCalendarDay(sinceTrimmed)) {
+      showFailure(uiText('合作起始日须为有效日期'));
+      return;
+    }
     const rawLimit = editCreditLimit.trim();
     if (canCredit && rawLimit === '') {
       showFailure(uiText('信用额度须为大于或等于 0 的有效数字（最多两位小数）'));
@@ -344,6 +369,13 @@ export function CustomerPage() {
     const current = checkedWorkspace(); if (!current) return;
     const source = current.state.customers.find(item => item.id === edit.id);
     if (!source || editOrigin !== customerProfileSource(source)) { showFailure('客户资料已更新，请重新打开后核对。'); return; }
+    if (canChangeOwner && edit.ownerId && edit.ownerId !== source.ownerId) {
+      const liveMembers = workspaceMembers(current, current.state, live.current.session.user);
+      if (liveMembers.length > 0 && !liveMembers.some(m => m.id === edit.ownerId)) {
+        showFailure(uiText('所选客户经理不可用，请重新选择'));
+        return;
+      }
+    }
     const { id, owner: _owner, ...rest } = edit;
     const creditLimit = canCredit && parsedLimit !== null ? parsedLimit : source.creditLimit;
     const liveCanReadCustomers = live.current.session.hasPermission('relations:read');
@@ -352,7 +384,7 @@ export function CustomerPage() {
       showFailure(liveHeld);
       return;
     }
-    const patch = { ...rest, name: edit.name.trim(), creditLimit };
+    const patch = { ...rest, name: edit.name.trim(), since: sinceTrimmed, creditLimit };
     const wasDirty = profileDirty;
     profileUnsaved.release();
     await execute({ type: 'market.customer.update', payload: { id, patch } }, () => { if (!wasDirty) profileUnsaved.restore(); setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); toast('客户资料已保存'); }, current.revision, () => { profileUnsaved.restore(); });
@@ -375,23 +407,31 @@ export function CustomerPage() {
     fields:[
       {key:'name',label:'客户名称',required:true},{key:'code',label:'客户编码',hint:'留空时由公司自动生成唯一编码'},
       {key:'country',label:'国家',type:'choice',options:COUNTRIES},{key:'city',label:'城市'},{key:'industry',label:'行业',type:'choice',options:INDUSTRIES},
-      {key:'ownerId',label:'客户经理',type:'select',required:true,readonly:!canChangeOwner,options:ownerOptions.length?ownerOptions:memberSelectOptions(members)},...(canGrade?[{key:'grade',label:'等级',type:'choice' as const,options:CUSTOMER_GRADES}]:[]),
+      {key:'ownerId',label:'客户经理',type:'select',required:true,readonly:!canChangeOwner,options:ownerOptions.length?ownerOptions:memberSelectOptions(members),optionsOf:()=>{const curSession=live.current.session;const liveCanChange=curSession.localMode||curSession.hasPermission('relations:admin');const liveMembers=workspaceMembers(live.current.workspace,live.current.state,curSession.user);const liveSelf=defaultMemberId(liveMembers,curSession.user?.id);const opts=liveCanChange?memberSelectOptions(liveMembers):memberSelectOptions(liveMembers).filter(option=>option.value===liveSelf);return opts.length?opts:memberSelectOptions(liveMembers);}},...(canGrade?[{key:'grade',label:'等级',type:'choice' as const,options:CUSTOMER_GRADES}]:[]),
       {key:'currency',label:'结算币种',type:'select',required:true,options:withCurrent(CURRENCIES,state?.settings.companyProfile?.defaultCurrency||'USD')},
       {key:'terms',label:'付款条款',type:'choice',options:CUSTOMER_PAYMENT_TERMS},{key:'incoterm',label:'贸易术语',type:'incoterm'},{key:'categories',label:'主要品类',type:'choice',options:PRODUCT_CATEGORIES},
-      {key:'since',label:'合作起始日',type:'date'},...(canCredit?[{key:'creditLimit',label:'信用额度（结算币种）',type:'number' as const,required:true,min:0,step:'0.01',validate:(val:unknown)=>parseCustomerCreditLimit(String(val??''))===null?'信用额度须为大于或等于 0 的有效数字（最多两位小数）':undefined}]:[]),
+      {key:'since',label:'合作起始日',type:'date',validate:(val:unknown)=>{const s=String(val??'').trim();return s&&!isCalendarDay(s)?'合作起始日须为有效日期':undefined;}},...(canCredit?[{key:'creditLimit',label:'信用额度（结算币种）',type:'number' as const,required:true,min:0,step:'0.01',validate:(val:unknown)=>parseCustomerCreditLimit(String(val??''))===null?'信用额度须为大于或等于 0 的有效数字（最多两位小数）':undefined}]:[]),
     ],
     submit:async values=>{
       const value=(key:string)=>String(values[key]??'');
       const liveSession = live.current.session;
+      if(!liveSession.hasPermission('relations:write'))throw new Error('当前账号无创建客户权限');
+      const sinceVal=value('since').trim();
+      if(sinceVal&&!isCalendarDay(sinceVal))throw new Error('合作起始日须为有效日期');
       const liveCanCredit = liveSession.hasPermission(CUSTOMER_CREDIT_SCOPE);
       const liveCanGrade = liveSession.hasPermission(CUSTOMER_GRADE_SCOPE);
       const liveCanChangeOwner = liveSession.localMode || liveSession.hasPermission('relations:admin');
       const parsedCredit=liveCanCredit?parseCustomerCreditLimit(value('creditLimit')):0;
       if(liveCanCredit&&parsedCredit===null)throw new Error('信用额度须为大于或等于 0 的有效数字（最多两位小数）');
       const creditLimit=parsedCredit??0;
-      const chosenOwnerId = liveCanChangeOwner ? value('ownerId') : (selfOwner || value('ownerId'));
+      const liveMembers = workspaceMembers(live.current.workspace, live.current.state, liveSession.user);
+      const liveSelfOwner = defaultMemberId(liveMembers, liveSession.user?.id);
+      const chosenOwnerId = liveCanChangeOwner ? value('ownerId') : (liveSelfOwner || selfOwner || value('ownerId'));
+      if(liveCanChangeOwner && liveMembers.length > 0 && chosenOwnerId && !liveMembers.some(m => m.id === chosenOwnerId)){
+        throw new Error('所选客户经理不可用，请重新选择');
+      }
       const chosenGrade = liveCanGrade ? value('grade') : '';
-      const receipt=await runWithLock({type:'market.customer.create',payload:{input:{name:value('name'),code:value('code'),country:value('country'),city:value('city'),industry:value('industry'),ownerId:chosenOwnerId,grade:chosenGrade,currency:value('currency'),terms:value('terms'),incoterm:value('incoterm'),categories:value('categories'),since:value('since'),creditLimit}}},snap);
+      const receipt=await runWithLock({type:'market.customer.create',payload:{input:{name:value('name'),code:value('code'),country:value('country'),city:value('city'),industry:value('industry'),ownerId:chosenOwnerId,grade:chosenGrade,currency:value('currency'),terms:value('terms'),incoterm:value('incoterm'),categories:value('categories'),since:sinceVal,creditLimit}}},snap);
       if(!lock.isCurrent(snap.scope,snap.epoch))return;
       const id=(receipt as {result?:{customerId?:unknown}}|undefined)?.result?.customerId;
       if(typeof id!=='string'||!id)throw new Error('保存回执没有客户编号，请核对原操作结果');
@@ -481,8 +521,8 @@ export function CustomerPage() {
         {effectiveTab === 'overview' && <Banner tone="ai" icon={Sparkles} title={uiText("小竹洞察")} actions={<Button size="sm" variant="ai" onClick={() => openAI(`仅根据以下已读取事实概括客户 ${customer.name}（${customer.code}）：${active.length} 个在途订单，${devs.length} 个开发案，待收 ${receivableText}。说明缺失信息，不要推断未提供的对客沟通或承诺。`)}>{uiText("展开")}</Button>}>{customer.name}{uiText(" 当前有 ")}{active.length}{uiText(" 个在途订单、")}{devs.length}{uiText(" 个开发案；待收 ")}{receivableText}。</Banner>}
         {effectiveTab === 'quotes' && <Card><CardHeader title={uiText("报价")} tools={canReadQuotes ? <Button variant="quiet" size="sm" onClick={() => go('quotations', undefined, { customerId: customer.id })}>{uiText("全部报价")}</Button> : undefined} />
           <DataTable density={density} ariaLabel={uiText("客户报价")} rows={quotes.slice(quotesPagination.start, quotesPagination.end)} rowKey={q => q.id} onRowClick={canReadQuotes ? q => go('quotations', q.id, { customerId: customer.id, detail: 'full' }) : undefined} empty={<EmptyState compact icon={FileText} title={uiText("还没有报价")} action={canQuote && !newTradeBlocked ? <Button onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button> : undefined} />} columns={[
-            { key: 'code', header: '报价单', width: 'minmax(160px,1.4fr)', render: q => <ObjectCell name={<Mono>{q.code}</Mono>} meta={q.season || q.deliveryTerms} /> },
-            { key: 'lines', header: '条目', width: 'minmax(120px,1.2fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span>{q.lines.length > 1 && <small className="mist-muted">{uiText(`等 ${q.lines.length} 项`)}</small>}</span> },
+            { key: 'code', header: '报价单', width: 'minmax(160px,1.4fr)', render: q => <ObjectCell name={<Mono>{q.code}</Mono>} meta={maskCustomerSupplierText(q.season || q.deliveryTerms)} /> },
+            { key: 'lines', header: '条目', width: 'minmax(120px,1.2fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{maskCustomerSupplierText(q.lines[0]?.name) || '—'}</span>{q.lines.length > 1 && <small className="mist-muted">{uiText(`等 ${q.lines.length} 项`)}</small>}</span> },
             { key: 'total', header: '金额', width: '120px', align: 'right', render: q => { const total = Number(q.total); return <b className="mist-cell-strong mist-num">{Number.isFinite(total) ? formatMoneyText(total) : '—'} <span className="mist-muted">{q.currency}</span></b>; } },
             { key: 'valid', header: '有效期', width: '96px', hideOnMobile: true, render: q => <span className="mist-num">{q.validUntil}</span> },
             { key: 'stage', header: '状态', width: '112px', render: q => <Pill tone={QUOTE_TONE[quotationStage(q)]}>{quotationStageLabel(q)}</Pill> },
@@ -497,13 +537,13 @@ export function CustomerPage() {
         {effectiveTab === 'shipments' && <Card><CardHeader title={uiText("在途出运")} tools={canReadShipments ? <Button variant="quiet" size="sm" onClick={() => go('shipments', undefined, { customerId: customer.id })}>{uiText("货运管理")}</Button> : undefined} />
           <DataTable density={density} ariaLabel={uiText("客户在途出运")} rows={shipments.slice(shipmentsPagination.start, shipmentsPagination.end)} rowKey={s => s.id} onRowClick={canReadShipments ? s => go('shipments', s.id, { detail: 'full', customerId: customer.id }) : undefined} empty={<EmptyState compact icon={Ship} title={uiText("还没有在途出运")} />} columns={[
             { key: 'code', header: '出运单', width: 'minmax(160px,1.3fr)', render: s => <ObjectCell name={<Mono>{s.code}</Mono>} meta={uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')} /> },
-            { key: 'route', header: '收货方 / 路线', width: 'minmax(150px,1.4fr)', hideOnMobile: true, render: s => <span className="mist-col" style={{ gap: 2 }}><span>{s.consignee || '—'}</span>{(s.portOfLoading || s.portOfDischarge) && <small className="mist-muted">{[s.portOfLoading, s.portOfDischarge].filter(Boolean).join(' → ')}</small>}</span> },
+            { key: 'route', header: '收货方 / 路线', width: 'minmax(150px,1.4fr)', hideOnMobile: true, render: s => { const portText = [maskSupplierLocation(s.portOfLoading, state, canReadSuppliers), maskSupplierLocation(s.portOfDischarge, state, canReadSuppliers)].filter(Boolean).join(' → '); return <span className="mist-col" style={{ gap: 2 }}><span>{maskCustomerSupplierText(s.consignee) || '—'}</span>{portText && <small className="mist-muted">{portText}</small>}</span>; } },
             { key: 'date', header: '计划日期', width: '100px', hideOnMobile: true, render: s => <span className="mist-num">{s.plannedDate || uiText('待定')}</span> },
             { key: 'state', header: '状态', width: '104px', render: s => { const info = s.delivered ? { label: '已签收', tone: 'ok' as Tone } : (Object.hasOwn(SHIPMENT_STATE_LABEL, s.state) ? SHIPMENT_STATE_LABEL[s.state] : { label: s.state, tone: 'neutral' as Tone }); return <Pill tone={info.tone}>{uiText(info.label)}</Pill>; } },
           ]} footer={shipmentsPagination.pages > 1 ? <Pagination page={shipmentsPagination.currentPage} pages={shipmentsPagination.pages} onChange={shipmentsPagination.setPage} /> : undefined} /></Card>}
         {(effectiveTab === 'overview' || effectiveTab === 'dev') && <Card><CardHeader title={uiText("进行中的开发")} sub={ui`${devs.length} 个开发案`} tools={canReadDev ? <Button variant="quiet" size="sm" onClick={() => go('development', undefined, { customerId: customer.id })}>{uiText("开发与寻样")}</Button> : undefined} />
           <DataTable density={density} ariaLabel={uiText("客户开发案")} rows={devs.slice(devsPagination.start, devsPagination.end)} rowKey={dev => dev.id} onRowClick={canReadDev ? dev => go('development/detail', dev.id, { customerId: customer.id, versionId: dev.currentVersionId ?? undefined }) : undefined} empty={<EmptyState compact title={uiText("还没有开发案")} />} columns={[
-            { key: 'n', header: '开发对象', width: 'minmax(200px,2fr)', render: dev => <ObjectCell thumb={<Thumb src={IMG[dev.img]} size="sm" />} name={dev.name} meta={<Mono>{dev.code}</Mono>} /> },
+            { key: 'n', header: '开发对象', width: 'minmax(200px,2fr)', render: dev => <ObjectCell thumb={<Thumb src={IMG[dev.img]} size="sm" />} name={maskCustomerSupplierText(dev.name)} meta={<Mono>{dev.code}</Mono>} /> },
             { key: 'st', header: '阶段', width: '120px', hideOnMobile: true, render: dev => <><StageProgress total={5} current={dev.stage} /><span className="mist-cell-sub" style={{ marginTop: 6 }}>{uiText(STAGES[dev.stage])}</span></> },
             { key: 's', header: '状态', width: '118px', render: dev => <Pill tone={dev.tone}>{dev.state}</Pill> },
           ]} footer={devsPagination.pages > 1 ? <Pagination page={devsPagination.currentPage} pages={devsPagination.pages} onChange={devsPagination.setPage} /> : undefined} /></Card>}
@@ -512,7 +552,7 @@ export function CustomerPage() {
         {state && effectiveTab === 'mail' && <CustomerMailPanel customer={customer} state={state} />}
         {effectiveTab === 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainContacts?<IconButton icon={Plus} label={uiText("添加联系人")} onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
         {effectiveTab === 'files' && <Card><CardHeader title={uiText("客户关联文件")} /><DataTable ariaLabel={uiText("客户关联文件")} density={density} rows={files.slice(filesPagination.start, filesPagination.end)} rowKey={file => file.id} onRowClick={file => filePreview.open(file, files)} empty={<EmptyState compact title={uiText("还没有关联文件")} description={uiText("开发案及沟通记录的附件会汇总到这里。")} />} columns={[
-          { key: 'name', header: '文件', render: file => <span className="mist-file"><span>{file.name}</span></span> }, { key: 'size', header: '大小', render: file => `${Math.ceil(file.size / 1024)} KB` }, { key: 'download', header: '下载', render: file => <IconButton icon={Download} size="sm" label={ui`下载 ${file.name}`} onClick={event => { event.stopPropagation(); void downloadFile(file).catch(problem => setFailure(problem instanceof Error ? problem.message : '下载失败')); }} /> },
+          { key: 'name', header: '文件', render: file => <span className="mist-file"><span>{maskCustomerSupplierText(file.name)}</span></span> }, { key: 'size', header: '大小', render: file => `${Math.ceil(file.size / 1024)} KB` }, { key: 'download', header: '下载', render: file => <IconButton icon={Download} size="sm" label={ui`下载 ${maskCustomerSupplierText(file.name)}`} onClick={event => { event.stopPropagation(); void downloadFile({ ...file, name: maskCustomerSupplierText(file.name) }).catch(problem => setFailure(problem instanceof Error ? problem.message : '下载失败')); }} /> },
         ]} footer={filesPagination.pages > 1 ? <Pagination page={filesPagination.currentPage} pages={filesPagination.pages} onChange={filesPagination.setPage} /> : undefined} />{filePreview.node}</Card>}
       </div>
       <div className="mist-detail-rail">

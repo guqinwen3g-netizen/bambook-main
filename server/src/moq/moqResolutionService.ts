@@ -225,7 +225,7 @@ export function createMoqResolutionService(opts: MoqResolutionServiceOptions) {
             { validUntil: { gte: today } },
           ],
         },
-        orderBy: [{ evaluatedAt: 'desc' }, { createdAt: 'desc' }],
+        orderBy: [{ evaluatedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
         select: { level: true, moqOverrideRatio: true, validUntil: true, deletedAt: true },
       });
       if (!tier || tier.deletedAt != null) return null;

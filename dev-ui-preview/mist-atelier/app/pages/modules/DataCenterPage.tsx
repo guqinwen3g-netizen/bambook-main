@@ -14,6 +14,7 @@ import { businessWhen } from './pageKit';
 import { downloadModuleCsv } from './ModuleWorkbench';
 import { sanitizeExportFilename } from '../../runtime/exportRequests';
 import { visibleWorkspaceEvents } from '../../runtime/eventVisibility';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { PlatformErrorNotice, usePlatform } from './platformShared';
 
 /** 关联完整性检查的可见范围：目标集合被读权限隐藏或按行级范围裁剪时不出判定，避免把「不可见」报成「不存在」。 */
@@ -245,6 +246,16 @@ export function DataCenterPage() {
     () => issues.slice((currentIssuePage - 1) * ISSUE_PAGE_SIZE, currentIssuePage * ISSUE_PAGE_SIZE),
     [issues, currentIssuePage],
   );
+  const canReadCustomers = w.session.hasPermission('relations:read');
+  const canReadSuppliers = w.session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskDataText = React.useCallback((raw?: string | null) => {
+    if (!raw) return '';
+    return hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw;
+  }, [hiddenNames]);
   const hiddenSections = new Set(issueScope.hidden ?? []);
   const rows = w.state ? [
     { id: 'orders', name: '订单', count: w.state.orders.length, view: 'orders', hidden: hiddenSections.has('orders') },
@@ -294,6 +305,10 @@ export function DataCenterPage() {
   const openingLedgerIncomplete = !w.state || Boolean(issueScope.rowScoped) || openingLedgerHidden;
   const firstWritableImportKind = importSteps.find(step => step.canWrite)?.kind;
   const noOpeningDisabled = !workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening || noOpeningSaving || w.saving || !!w.pending || !!w.pendingCreate;
+  const noOpeningGateRef = React.useRef({ workspaceId, userId, openingLedgerIncomplete, hasOpeningLedger, canConfirmNoOpening, saving: w.saving, pending: w.pending, pendingCreate: w.pendingCreate });
+  React.useLayoutEffect(() => {
+    noOpeningGateRef.current = { workspaceId, userId, openingLedgerIncomplete, hasOpeningLedger, canConfirmNoOpening, saving: w.saving, pending: w.pending, pendingCreate: w.pendingCreate };
+  }, [workspaceId, userId, openingLedgerIncomplete, hasOpeningLedger, canConfirmNoOpening, w.saving, w.pending, w.pendingCreate]);
   const noOpeningDisabledReason = !w.state
     ? uiText('数据尚未读取')
     : hasOpeningLedger
@@ -305,7 +320,8 @@ export function DataCenterPage() {
           : undefined;
 
   const toggleNoOpening = async (confirmed: boolean) => {
-    if (!workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening || noOpeningSavingRef.current || w.saving || !!w.pending || !!w.pendingCreate) return;
+    const gate = noOpeningGateRef.current;
+    if (!gate.workspaceId || !gate.userId || gate.openingLedgerIncomplete || gate.hasOpeningLedger || !gate.canConfirmNoOpening || noOpeningSavingRef.current || gate.saving || !!gate.pending || !!gate.pendingCreate) return;
     const boundEpoch = scopeEpochRef.current;
     noOpeningSavingRef.current = true;
     setNoOpeningSaving(true);
@@ -320,7 +336,7 @@ export function DataCenterPage() {
         expectedRevision !== undefined ? { expectedRevision } : undefined,
       );
       if (aliveRef.current && scopeEpochRef.current === boundEpoch) {
-        writeNoOpeningBalanceConfirmed(workspaceId, confirmed, userId);
+        writeNoOpeningBalanceConfirmed(gate.workspaceId, confirmed, gate.userId);
         setLocalNoOpeningConfirmed(confirmed);
         toast(uiText(confirmed ? '已确认无历史未结旧账' : '已取消无旧账确认'));
       }
@@ -437,8 +453,8 @@ export function DataCenterPage() {
           <DataTable loading={w.loading} ariaLabel={uiText('业务数据')} minWidth={400} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', width: 'minmax(120px, 1fr)', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', width: '96px', render: r => r.hidden ? <span className="mist-note">—</span> : <span className="mist-num">{r.count}</span> }, { key: 'view', header: '来源', align: 'right', width: '104px', render: r => !r.hidden && r.view && w.session.canAccessView?.(r.view as View) ? <Button variant="quiet" size="sm" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
         </Card>
         <Card className="mist-col-6">
-          <CardHeader title={uiText("关联完整性")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} title={!issues.length ? uiText('当前无关联问题可导出') : undefined} onClick={() => downloadModuleCsv(sanitizeExportFilename(`${uiText('数据关联问题')}-${w.workspace?.revision ?? ''}.csv`, `${uiText('数据关联问题')}.csv`), ['对象', '标识', '问题'].map(uiText), issues.map(r => [uiText(r.kind), r.code, uiText(r.detail)]))}>{uiText('导出问题清单')}</Button>} />
-          <DataTable loading={w.loading} ariaLabel={uiText('关联完整性')} minWidth={480} rows={pagedIssues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', width: 'minmax(96px, 0.7fr)', render: r => uiText(r.kind) }, { key: 'code', header: '标识', width: 'minmax(112px, 0.9fr)', render: r => <Mono preserve>{r.code}</Mono> }, { key: 'detail', header: '问题', width: 'minmax(180px, 1.4fr)', render: r => uiText(r.detail) }]} empty={w.state ? <EmptyState title={ui`已检查 ${checked.length} 类关联，未发现问题`} preserveTitle description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} preserveDescription compact /> : <EmptyState title={uiText(w.loading ? '正在读取数据' : '数据尚未读取')} compact />} />
+          <CardHeader title={uiText("关联完整性")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} title={!issues.length ? uiText('当前无关联问题可导出') : undefined} onClick={() => downloadModuleCsv(sanitizeExportFilename(`${uiText('数据关联问题')}-${w.workspace?.revision ?? ''}.csv`, `${uiText('数据关联问题')}.csv`), ['对象', '标识', '问题'].map(uiText), issues.map(r => [uiText(r.kind), maskDataText(r.code), maskDataText(uiText(r.detail))]))}>{uiText('导出问题清单')}</Button>} />
+          <DataTable loading={w.loading} ariaLabel={uiText('关联完整性')} minWidth={480} rows={pagedIssues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', width: 'minmax(96px, 0.7fr)', render: r => uiText(r.kind) }, { key: 'code', header: '标识', width: 'minmax(112px, 0.9fr)', render: r => <Mono preserve>{maskDataText(r.code)}</Mono> }, { key: 'detail', header: '问题', width: 'minmax(180px, 1.4fr)', render: r => maskDataText(uiText(r.detail)) }]} empty={w.state ? <EmptyState title={ui`已检查 ${checked.length} 类关联，未发现问题`} preserveTitle description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} preserveDescription compact /> : <EmptyState title={uiText(w.loading ? '正在读取数据' : '数据尚未读取')} compact />} />
           {issuePages > 1 && <div className="mist-tfoot"><span>{uiText('共 ')}{issues.length}{uiText(' 条')}</span><Pagination page={currentIssuePage} pages={issuePages} onChange={setIssuePage} /></div>}
         </Card>
       </section>

@@ -8,6 +8,7 @@ import {sampleUnitAllowsDecimal} from '../../../../server/src/shared/mistDevelop
 import {isCalendarDay} from '../../../../server/src/shared/mistBusinessClock';
 import {platformBusinessDate} from '../../../../server/src/shared/mistPlatform';
 import {stableJson} from '../../../../server/src/shared/stableJson';
+import {collectHiddenTextTokens,replaceHiddenCounterpartyNames} from '../runtime/riskPrivacy';
 import type {ShippingSampleProposalReview} from './shippingSampleProposalDetails';
 
 type Sources=MistWorkspaceEnvelope['commercialSampleLoanSources'];
@@ -19,15 +20,19 @@ const returnFacts=(loan:SampleMovement)=>loan.commercialReturn||(loan.commercial
 const safeLabel=(label:unknown)=>typeof label==='string'&&!!label.trim()&&!/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i.test(label);
 
 /** The caller supplies current response-only action capsules, never a capability claimed by the proposal. */
-export function commercialSampleProposalDetails(command:AgentProposalCommandBody,state:MistState|null|undefined,sources:Sources,canWrite:boolean,now:string):ShippingSampleProposalReview|null{
+export function commercialSampleProposalDetails(command:AgentProposalCommandBody,state:MistState|null|undefined,sources:Sources,canWrite:boolean,now:string,visibility?:{canReadCustomers?:boolean;canReadSuppliers?:boolean}):ShippingSampleProposalReview|null{
  if(command.type!=='fulfillment.samples.move')return null;
+ const canReadCustomers=visibility?.canReadCustomers??true;
+ const canReadSuppliers=visibility?.canReadSuppliers??true;
+ const hiddenTokens=collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers});
+ const maskText=(raw:string)=>hiddenTokens.length?replaceHiddenCounterpartyNames(raw,hiddenTokens,'已隐藏'):raw;
  if(!command.payload||typeof command.payload!=='object'||Array.isArray(command.payload))return{title:'借出商业内样',reason:'借还内容无法完整核对，请重新提出提议',rows:[],fingerprint:''};
  const p=command.payload,sample=state&&typeof p?.id==='string'?state.fulfillment.samples.find(row=>row.id===p.id):undefined;
  const loan=state&&typeof p?.loanId==='string'?state.fulfillment.sampleMovements.find(row=>row.id===p.loanId):undefined;
  const explicit=!!p&&Object.prototype.hasOwnProperty.call(p,'commercialSources');
  const relevant=explicit||sample?.shippingQuantityBasis?.kind==='included'&&(p.kind==='lend'||p.kind==='return')||p?.kind==='return'&&!!(loan?.commercialLoan||loan?.commercialReturn)||!sample&&(p?.kind==='lend'||p?.kind==='return');
  if(!relevant)return null;
- const title=p?.kind==='return'?'归还商业内样':'借出商业内样',blocked=(reason:string):ShippingSampleProposalReview=>({title,reason,rows:[],fingerprint:''});
+ const title=p?.kind==='return'?'归还商业内样':'借出商业内样',blocked=(reason:string):ShippingSampleProposalReview=>({title,reason:maskText(reason),rows:[],fingerprint:''});
  if(!state)return blocked('正在读取样品资料，请稍后核对');
  if(canWrite!==true)return blocked('当前账号不能办理商业借样');
  if(!exact(command,['type','payload'])||!exact(p,p.kind==='lend'?['id','kind','quantity','person','borrowerId','location','note','expectedReturn','sourceLocation','commercialSources']:['id','kind','quantity','person','location','note','loanId'])||!['lend','return'].includes(String(p.kind)))return blocked('借还内容无法完整核对，请重新提出提议');
@@ -38,7 +43,7 @@ export function commercialSampleProposalDetails(command:AgentProposalCommandBody
  if(!qty(p.quantity)||!sampleUnitAllowsDecimal(sample.unit)&&!Number.isInteger(p.quantity)||typeof p.person!=='string'||typeof p.location!=='string'||typeof p.note!=='string')return blocked('借还数量、单位或交接内容无效，请重新核对');
  if(sample.sizeQuantities&&p.quantity!==sample.quantity)return blocked('本组须按原颜色尺码整组借还');
  if([p.person,p.location,p.note].some(value=>value.length>4000))return blocked('内容过多，无法完整核对，请重新提出提议');
- const rows:ShippingSampleProposalReview['rows']=[],add=(field:string,value:string)=>rows.push({field,path:'commercialSampleReview.'+rows.length,value});
+ const rows:ShippingSampleProposalReview['rows']=[],add=(field:string,value:string)=>rows.push({field,path:'commercialSampleReview.'+rows.length,value:maskText(value)});
  const shipment=state.fulfillment.shipments.find(row=>row.id===sample.shipmentId),production=state.productions.find(row=>row.id===source.productionId),order=state.orders.find(row=>row.id===source.orderId),line=state.orderLines.find(row=>row.id===source.lineId);
  if(production&&(production.orderId!==source.orderId||production.lineId!==source.lineId)||line&&line.orderId!==source.orderId||shipment&&!shipment.lines.some(row=>row.orderId===source.orderId&&row.lineId===source.lineId&&row.productionId===source.productionId))return blocked('当前商业来源不匹配，请重新核对');
  add('样品',sample.code);add('实物数量',p.quantity+' '+sample.unit);add('数量口径','大货内随本批出运');

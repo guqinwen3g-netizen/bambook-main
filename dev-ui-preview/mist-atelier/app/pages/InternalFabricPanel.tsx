@@ -12,6 +12,7 @@ import { orderLocked } from './OrderTermination';
 import type { ClosableLine } from '../../../../server/src/shared/mistOrderClosure';
 import { isOrderWritableInScope } from './modules/PricingPage';
 import { maxValidRevision, useRevisionLock, validRevision, type RevisionLockSnapshot } from './modules/useRevisionLock';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 
 type Props = { order: MistOrder; line: MistOrderLine; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void };
 export function sumMetres(values: string[]): string {
@@ -28,6 +29,16 @@ export function sumMetres(values: string[]): string {
 
 export function InternalFabricPanel({ order, line, go }: Props) {
   const workspace = useMistWorkspace(), session = useOptionalMistSession(), toast = useToast(), state = workspace.state;
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = React.useCallback((raw?: string | null) => {
+    if (!raw) return '';
+    return hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw;
+  }, [hiddenNames]);
   const members = workspaceMembers(workspace.workspace, state, session?.user);
   // This projected directory is only for local choices. Each command rechecks current account status on the server.
   const context = { actorId: session?.user?.id, actorName: session?.user?.displayName || '', members: members.map(member => ({ ...member, active: true })) };
@@ -73,7 +84,12 @@ export function InternalFabricPanel({ order, line, go }: Props) {
   const allocationDeliveries=deliveries.filter(row=>row.delivery.allocationId===activeAllocation?.id&&row.delivery.allocationRevision===activeAllocation?.revision);
   const accepted = Number(sumMetres(allocationDeliveries.map(row => row.accepted))), shortReady = !!state && !!activeAllocation && allocationDeliveries.length > 0 && allocationDeliveries.every(row => row.pending === '0' && row.outstanding === row.accepted) && accepted < Number(activeAllocation.shortClosure?.accepted ?? activeAllocation.metres);
   const canShortClose = canWrite && shortReady && order.ownerId === session?.user?.id;
-  const shortUnsaved = useUnsavedGuard({ dirty: shortClosing && canShortClose && !workspace.pending && !workspace.pendingCreate && shortReason.trim() !== '' && !busy });
+  const canWriteRef = React.useRef(canWrite);
+  const canShortCloseRef = React.useRef(canShortClose);
+  canWriteRef.current = canWrite;
+  canShortCloseRef.current = canShortClose;
+  const shortDirty = shortClosing && canShortClose && !workspace.pending && !workspace.pendingCreate && shortReason.trim() !== '' && !busy;
+  const shortUnsaved = useUnsavedGuard({ dirty: shortDirty });
   const requestShortClose = () => {
     if (busy || lock.current || workspace.saving) return;
     shortUnsaved.guard(() => {
@@ -117,7 +133,7 @@ export function InternalFabricPanel({ order, line, go }: Props) {
     });
   };
   const apply = async (cancel: boolean) => {
-    if (blocked || lock.current || !canWrite) return;
+    if (blocked || lock.current || !canWriteRef.current) return;
     let amount = '';
     if (!cancel) {
       if (!selected) { setFailure('请选择内部面料'); return; }
@@ -128,6 +144,8 @@ export function InternalFabricPanel({ order, line, go }: Props) {
     const snap = snapRef.current ?? (snapRef.current = revLock.capture());
     if (!revLock.isCurrent(snap.scope, snap.epoch)) { setFailure('当前上下文已切换，请重新操作'); return; }
     const bound = scope; lock.current = true; setBusy(true); setFailure('');
+    const wasEditDirty = !cancel && editDirty;
+    if (wasEditDirty) editUnsaved.release();
     try {
       const cmd = cancel
         ? { type: 'order.fabric.cancel' as const, payload: { id: activeAllocation!.id, expectedRevision: activeAllocation!.revision } }
@@ -144,6 +162,7 @@ export function InternalFabricPanel({ order, line, go }: Props) {
       }
     } catch (error) {
       if (live.current && currentScope.current === bound) {
+        if (wasEditDirty) editUnsaved.restore();
         revLock.refreshOnConflict(snap, error);
         setFailure(error instanceof Error ? error.message : '分配未保存');
       }
@@ -163,20 +182,20 @@ export function InternalFabricPanel({ order, line, go }: Props) {
     {(failure || candidateError || sourceError) && <Banner variant="notice" tone="bad" title={uiText('面料分配未完成')}>{failure || candidateError || sourceError}</Banner>}
     {isSource ? <>
       <Facts cols={2} items={[{ label: '接收负责人', value: order.governance?.contract.receiver || uiText('待确认') }, { label: '已分配', value: allocatedMetresSummary === null ? uiText('待核对') : `${allocatedMetresSummary} ${uiUnit('米')}` }, { label: '剩余', value: sourceError ? uiText('待核对') : `${remaining} ${uiUnit('米')}` }]} />
-      {rows.length ? rows.map(row => { const destination=workspace.workspace?.scopedFabricDestinations?.[line.id]?.find(item=>item.allocationId===row.id); const targetOrder = state.orders.find(item => item.id === row.orderId), targetLine = state.orderLines.find(item => item.id === row.lineId); const eff = safeEffectiveMetres(row); return <div className="mist-row" key={row.id} style={{ gap: 8, flexWrap: 'wrap' }}><span>{targetOrder?.code || destination?.orderCode || uiText('成衣订单')} · {targetLine?.style || targetLine?.name || destination?.lineStyle || destination?.lineName || uiText('条目')}</span><span className="mist-spacer" /><span>{eff === null ? uiText('待核对') : `${eff} ${uiUnit('米')}`}{row.shortClosure ? ` · ${uiText('短结')} ${row.shortClosure.quantity} ${uiUnit('米')}` : ''}</span>{targetOrder&&targetLine&&<Button variant="quiet" onClick={() => go('orders/detail', row.orderId, { orderLineId: row.lineId, section: 'garment' })}>{uiText('查看成衣条目')}</Button>}</div>; }) : <EmptyState compact title={uiText('暂无成衣分配')} />}
+      {rows.length ? rows.map(row => { const destination=workspace.workspace?.scopedFabricDestinations?.[line.id]?.find(item=>item.allocationId===row.id); const targetOrder = state.orders.find(item => item.id === row.orderId), targetLine = state.orderLines.find(item => item.id === row.lineId); const eff = safeEffectiveMetres(row); return <div className="mist-row" key={row.id} style={{ gap: 8, flexWrap: 'wrap' }}><span>{targetOrder?.code || destination?.orderCode || uiText('成衣订单')} · {maskText(targetLine?.style || targetLine?.name || destination?.lineStyle || destination?.lineName) || uiText('条目')}</span><span className="mist-spacer" /><span>{eff === null ? uiText('待核对') : `${eff} ${uiUnit('米')}`}{row.shortClosure ? ` · ${uiText('短结')} ${row.shortClosure.quantity} ${uiUnit('米')}` : ''}</span>{targetOrder&&targetLine&&<Button variant="quiet" onClick={() => go('orders/detail', row.orderId, { orderLineId: row.lineId, section: 'garment' })}>{uiText('查看成衣条目')}</Button>}</div>; }) : <EmptyState compact title={uiText('暂无成衣分配')} />}
     </> : <>
-      {activeAllocation && <><Facts cols={2} items={[{ label: '面料订单', value: sourceOrder ? <Mono>{sourceOrder.code}</Mono> : sourceHint?.orderCode || uiText('来源不可用') }, { label: '面料条目', value: sourceLine ? `${sourceLine.style} · ${sourceLine.name}` : sourceHint?.lineName || uiText('来源不可用') }, { label: '本单分配', value: `${activeAllocation.metres} ${uiUnit('米')}` }, ...(activeAllocation.shortClosure?[{label:'短结不补发',value:`${activeAllocation.shortClosure.quantity} ${uiUnit('米')} · ${uiText('实收')} ${activeAllocation.shortClosure.accepted} ${uiUnit('米')}`}]:[]), { label: '来源剩余', value: (() => { try { return `${internalFabricRemaining(state, activeAllocation.fabricLineId)} ${uiUnit('米')}`; } catch { const eff = safeEffectiveMetres(activeAllocation); const remNum = sourceHint ? Number(sourceHint.remaining) : NaN; const effNum = eff !== null ? Number(eff) : NaN; return sourceHint && Number.isFinite(remNum) && Number.isFinite(effNum) ? `${Math.max(0,Math.round((remNum-effNum)*10000)/10000)} ${uiUnit('米')}` : uiText('待核对'); } })() }]} />{sourceOrder&&<Button variant="quiet" onClick={() => go('orders/detail', activeAllocation.fabricOrderId, { orderLineId: activeAllocation.fabricLineId, section: 'fabric' })}>{uiText('查看面料来源')}</Button>}</>}
-      {materialBlocker && !orderLocked(order) && <Banner variant="notice" tone="warn" title={uiText('用料待落实')}>{materialBlocker}</Banner>}
+      {activeAllocation && <><Facts cols={2} items={[{ label: '面料订单', value: sourceOrder ? <Mono>{sourceOrder.code}</Mono> : sourceHint?.orderCode || uiText('来源不可用') }, { label: '面料条目', value: sourceLine ? `${maskText(sourceLine.style)} · ${maskText(sourceLine.name)}` : maskText(sourceHint?.lineName) || uiText('来源不可用') }, { label: '本单分配', value: `${activeAllocation.metres} ${uiUnit('米')}` }, ...(activeAllocation.shortClosure?[{label:'短结不补发',value:`${activeAllocation.shortClosure.quantity} ${uiUnit('米')} · ${uiText('实收')} ${activeAllocation.shortClosure.accepted} ${uiUnit('米')}`}]:[]), { label: '来源剩余', value: (() => { try { return `${internalFabricRemaining(state, activeAllocation.fabricLineId)} ${uiUnit('米')}`; } catch { const eff = safeEffectiveMetres(activeAllocation); const remNum = sourceHint ? Number(sourceHint.remaining) : NaN; const effNum = eff !== null ? Number(eff) : NaN; return sourceHint && Number.isFinite(remNum) && Number.isFinite(effNum) ? `${Math.max(0,Math.round((remNum-effNum)*10000)/10000)} ${uiUnit('米')}` : uiText('待核对'); } })() }]} />{sourceOrder&&<Button variant="quiet" onClick={() => go('orders/detail', activeAllocation.fabricOrderId, { orderLineId: activeAllocation.fabricLineId, section: 'fabric' })}>{uiText('查看面料来源')}</Button>}</>}
+      {materialBlocker && !orderLocked(order) && <Banner variant="notice" tone="warn" title={uiText('用料待落实')}>{maskText(materialBlocker)}</Banner>}
       {canWrite && !editing && <div className="mist-row" style={{ gap: 8 }}><Button disabled={blocked || physicallyCommitted || !!activeAllocation?.shortClosure || !!candidateError} title={physicallyCommitted ? uiText('已发料，须先退回') : undefined} onClick={startEdit}>{uiText(activeAllocation ? '调整分配' : '分配面料')}</Button>{activeAllocation && <Button variant="quiet" disabled={blocked || physicallyCommitted || !!activeAllocation.shortClosure} title={physicallyCommitted ? uiText('已发料，须先退回') : undefined} onClick={() => { setFailure(''); cancelSnapRef.current = revLock.capture(); setCancelling(true); }}>{uiText('取消分配')}</Button>}{shortReady&&order.ownerId===session?.user?.id&&<Button onClick={()=>{setFailure('');shortUnsaved.restore();shortSnapRef.current=revLock.capture();setShortClosing(true);}} disabled={blocked}>{uiText('确认短料不补发')}</Button>}</div>}
       {editing && <>
-        {candidates.length ? <FormGrid><Field label={uiText('内部面料')} required><Select aria-label={uiText('内部面料')} value={fabricLineId} disabled={blocked} placeholder={uiText('选择内部面料')} options={candidates.map(row => ({ value: row.fabricLineId, label: `${row.orderCode} · ${row.lineName}`, preserveLabel: true }))} onChange={event => setFabricLineId(event.target.value)} /></Field><Field label={uiText('分配米数')} required><TextInput aria-label={uiText('分配米数')} type="number" min="0.0001" step="0.0001" value={metres} disabled={blocked} onChange={event => setMetres(event.target.value)} /></Field></FormGrid> : <EmptyState compact title={uiText('暂无可用内部面料')} />}
+        {candidates.length ? <FormGrid><Field label={uiText('内部面料')} required><Select aria-label={uiText('内部面料')} value={fabricLineId} disabled={blocked} placeholder={uiText('选择内部面料')} options={candidates.map(row => ({ value: row.fabricLineId, label: `${row.orderCode} · ${maskText(row.lineName)}`, preserveLabel: true }))} onChange={event => setFabricLineId(event.target.value)} /></Field><Field label={uiText('分配米数')} required><TextInput aria-label={uiText('分配米数')} type="number" min="0.0001" step="0.0001" value={metres} disabled={blocked} onChange={event => setMetres(event.target.value)} /></Field></FormGrid> : <EmptyState compact title={uiText('暂无可用内部面料')} />}
         {selected && <Facts cols={2} items={[{ label: '面料数量', value: `${selected.quantity} ${uiUnit('米')}` }, { label: '可分配', value: `${selected.remaining} ${uiUnit('米')}` }]} />}
         <div className="mist-row" style={{ gap: 8 }}><Button disabled={blocked || !canWrite || !selected} loading={busy} onClick={() => void apply(false)}>{uiText('保存分配')}</Button><Button variant="quiet" disabled={busy} onClick={closeEdit}>{uiText('收起')}</Button></div>
       </>}
       <Dialog open={cancelling} title={uiText('取消面料分配')} onClose={() => { if (!busy) { cancelSnapRef.current = null; setCancelling(false); } }} footer={<><Button disabled={busy} onClick={() => { cancelSnapRef.current = null; setCancelling(false); }}>{uiText('返回')}</Button><Button variant="danger" disabled={blocked || !canWrite} loading={busy} onClick={() => void apply(true)}>{uiText('确认取消分配')}</Button></>}>
-        {failure && <Banner tone="bad" title={uiText('取消未完成')}>{failure}</Banner>}{activeAllocation && <Facts items={[{ label: '面料', value: `${sourceOrder?.code || ''} · ${sourceLine?.style || ''}` }, { label: '释放米数', value: `${activeAllocation.metres} ${uiUnit('米')}` }]} />}
+        {failure && <Banner tone="bad" title={uiText('取消未完成')}>{failure}</Banner>}{activeAllocation && <Facts items={[{ label: '面料', value: `${sourceOrder?.code || ''} · ${maskText(sourceLine?.style)}` }, { label: '释放米数', value: `${activeAllocation.metres} ${uiUnit('米')}` }]} />}
       </Dialog>
-      <Dialog open={shortClosing} title={uiText('确认短料不补发')} onClose={requestShortClose} footer={<><Button disabled={busy || workspace.saving} onClick={requestShortClose}>{uiText('返回')}</Button><Button variant="primary" disabled={blocked||!canShortClose||!shortReason.trim()} loading={busy} onClick={()=>{if(blocked||!canShortClose||!activeAllocation||!shortReason.trim()||lock.current)return;const snap=shortSnapRef.current??(shortSnapRef.current=revLock.capture());if(!revLock.isCurrent(snap.scope,snap.epoch)){setFailure('当前上下文已切换，请重新操作');return;}const bound=scope;lock.current=true;setBusy(true);setFailure('');const cmd={type:'order.fabric.shortClose' as const,payload:{id:activeAllocation.id,expectedRevision:activeAllocation.revision,reason:shortReason}};void (snap.expectedRevision!==undefined?workspace.run(cmd,{expectedRevision:snap.expectedRevision}):workspace.run(cmd)).then(receipt=>{if(live.current&&currentScope.current===bound){if(snap.expectedRevision!==undefined||maxValidRevision(workspaceRef.current.getLiveRevision?.(),workspaceRef.current.workspace?.revision)!==undefined){revLock.recordReceipt(snap.expectedRevision,receipt,snap.scope,snap.epoch);}shortSnapRef.current=null;shortUnsaved.release();setShortClosing(false);setShortReason('');toast('已登记不补发');}}).catch(error=>{if(live.current&&currentScope.current===bound){revLock.refreshOnConflict(snap,error);setFailure(error instanceof Error?error.message:'短料未结案');}}).finally(()=>{if(live.current&&currentScope.current===bound){lock.current=false;setBusy(false);}});}}>{uiText('确认结案')}</Button></>}>
+      <Dialog open={shortClosing} title={uiText('确认短料不补发')} onClose={requestShortClose} footer={<><Button disabled={busy || workspace.saving} onClick={requestShortClose}>{uiText('返回')}</Button><Button variant="primary" disabled={blocked||!canShortClose||!shortReason.trim()} loading={busy} onClick={()=>{if(blocked||!canShortCloseRef.current||!activeAllocation||!shortReason.trim()||lock.current)return;const snap=shortSnapRef.current??(shortSnapRef.current=revLock.capture());if(!revLock.isCurrent(snap.scope,snap.epoch)){setFailure('当前上下文已切换，请重新操作');return;}const bound=scope;const wasShortDirty=shortDirty;if(wasShortDirty)shortUnsaved.release();lock.current=true;setBusy(true);setFailure('');const cmd={type:'order.fabric.shortClose' as const,payload:{id:activeAllocation.id,expectedRevision:activeAllocation.revision,reason:shortReason}};void (snap.expectedRevision!==undefined?workspace.run(cmd,{expectedRevision:snap.expectedRevision}):workspace.run(cmd)).then(receipt=>{if(live.current&&currentScope.current===bound){if(snap.expectedRevision!==undefined||maxValidRevision(workspaceRef.current.getLiveRevision?.(),workspaceRef.current.workspace?.revision)!==undefined){revLock.recordReceipt(snap.expectedRevision,receipt,snap.scope,snap.epoch);}shortSnapRef.current=null;shortUnsaved.release();setShortClosing(false);setShortReason('');toast('已登记不补发');}}).catch(error=>{if(live.current&&currentScope.current===bound){if(wasShortDirty)shortUnsaved.restore();revLock.refreshOnConflict(snap,error);setFailure(error instanceof Error?error.message:'短料未结案');}}).finally(()=>{if(live.current&&currentScope.current===bound){lock.current=false;setBusy(false);}});}}>{uiText('确认结案')}</Button></>}>
         {failure&&<Banner tone="bad" title={uiText('短料未结案')}>{failure}</Banner>}<Facts cols={2} items={[{label:'原分配',value:`${activeAllocation?.metres || 0} ${uiUnit('米')}`},{label:'已接收',value:`${accepted} ${uiUnit('米')}`},{label:'不补发',value:`${Math.round((Number(activeAllocation?.metres || 0)-accepted)*10000)/10000} ${uiUnit('米')}`}]}/><fieldset className="mist-form-lock" disabled={blocked || !canShortClose}><Field label={uiText('不补发依据')} required><TextArea aria-label={uiText('不补发依据')} disabled={blocked || !canShortClose} value={shortReason} onChange={event=>setShortReason(event.target.value)} /></Field></fieldset>
       </Dialog>
       {shortUnsaved.dialog}

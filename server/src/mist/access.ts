@@ -365,6 +365,38 @@ export function collectSupplierBankMaskHints(state: MistState): { accountNos: st
   }
   return { accountNos: [...accountNos], swifts: [...swifts] };
 }
+/** 人类非 Agent 模式下剔除本公司与供应商共享的银行账号/SWIFT（如共享开户行 SWIFT），防止误掩码本公司合法可见银行信息。 */
+export function filterSupplierBankHintsForHuman(
+  supplierHints: { accountNos?: readonly string[]; swifts?: readonly string[] } | null | undefined,
+  companyHints: { accountNos?: readonly string[]; swifts?: readonly string[] } | null | undefined,
+): { accountNos: string[]; swifts: string[] } {
+  const allowedAcc = new Set((companyHints?.accountNos ?? []).map(s => (typeof s === 'string' ? s.replace(/[\s-]+/g, '').toUpperCase() : '')).filter(Boolean));
+  const allowedSw = new Set((companyHints?.swifts ?? []).map(s => (typeof s === 'string' ? s.trim().toUpperCase() : '')).filter(Boolean));
+  return {
+    accountNos: [...new Set((supplierHints?.accountNos ?? []).filter((a): a is string => typeof a === 'string' && Boolean(a.trim())))]
+      .filter(a => !allowedAcc.has(a.replace(/[\s-]+/g, '').toUpperCase())),
+    swifts: [...new Set((supplierHints?.swifts ?? []).filter((s): s is string => typeof s === 'string' && Boolean(s.trim())))]
+      .filter(s => !allowedSw.has(s.trim().toUpperCase())),
+  };
+}
+function maskAccountNumbersPreserving(text: string, preservedAccountNos: readonly string[]): string {
+  const normalized = [...new Set(preservedAccountNos.map(a => (typeof a === 'string' ? a.replace(/[\s-]+/g, '') : '')).filter(c => c.length >= 6))]
+    .sort((a, b) => b.length - a.length);
+  if (!normalized.length) return maskAccountNumbersInText(text);
+  const saved: string[] = [];
+  let protectedText = text;
+  for (const compact of normalized) {
+    const flex = compact.split('').map(escapeRegExp).join('[\\s-]*');
+    protectedText = protectedText.replace(new RegExp(`(?<![A-Za-z0-9*-])${flex}(?![A-Za-z0-9-])`, 'gi'), match => {
+      const idx = saved.push(match) - 1;
+      return `\u0000COACC_${idx}\u0000`;
+    });
+  }
+  const masked = maskAccountNumbersInText(protectedText);
+  return saved.length
+    ? masked.replace(/\u0000COACC_(\d+)\u0000/g, (_m, rawIdx: string) => saved[Number(rawIdx)] ?? '')
+    : masked;
+}
 export function maskKnownBankHintsOnly(text: string, accountNos: readonly string[], swifts: readonly string[]): string {
   let out = text;
   for (const swift of swifts) {
@@ -459,6 +491,7 @@ function maskSupplierBankPayload(
   rawSwift?: string | string[],
   seen?: WeakSet<object>,
   budget: MaskVisitBudget = { count: 0 },
+  preserveCompanyHints?: { accountNos: string[]; swifts: string[] },
 ): unknown {
   const accountNos = Array.isArray(rawAccountNo) ? rawAccountNo : (typeof rawAccountNo === 'string' && rawAccountNo ? [rawAccountNo] : []);
   const swifts = Array.isArray(rawSwift) ? rawSwift : (typeof rawSwift === 'string' && rawSwift ? [rawSwift] : []);
@@ -471,7 +504,21 @@ function maskSupplierBankPayload(
   };
   if (seen) void seen;
   const walk = (node: unknown, depth: number, preserveCommandType: boolean): { value: unknown; minBackEdge: number; hitLimit: boolean } => {
-    if (typeof node === 'string') return { value: maskSupplierBankTextWithHints(node, ctx.accountNos, ctx.swifts), minBackEdge: Infinity, hitLimit: false };
+    if (typeof node === 'string') {
+      if (preserveCompanyHints) {
+        let masked = maskKnownBankHintsOnly(node, ctx.accountNos, ctx.swifts);
+        masked = maskLabeledBankAccounts(
+          maskExplicitSwiftLabels(masked, preserveCompanyHints.swifts),
+          preserveCompanyHints.accountNos,
+        );
+        masked = maskAccountNumbersPreserving(masked, preserveCompanyHints.accountNos);
+        return { value: masked, minBackEdge: Infinity, hitLimit: false };
+      }
+      const masked = maskLabeledBankAccounts(
+        maskExplicitSwiftLabels(maskSupplierBankTextWithHints(node, ctx.accountNos, ctx.swifts)),
+      );
+      return { value: masked, minBackEdge: Infinity, hitLimit: false };
+    }
     if (!node || typeof node !== 'object') return { value: node, minBackEdge: Infinity, hitLimit: false };
     if (!Array.isArray(node) && !isPlainObject(node)) return { value: redactNonPlainObject(node), minBackEdge: Infinity, hitLimit: false };
     if (++budget.count > MAX_MASK_NODE_VISITS) return { value: '[RedactedObject]', minBackEdge: Infinity, hitLimit: true };
@@ -2969,18 +3016,108 @@ export function maskFabricCostInput(
   );
 }
 
-export function maskSupplierBankInput(type: string, payload: Record<string, unknown>, includeCompanySettings = false): Record<string, unknown> {
+export function maskSupplierBankInput(
+  type: string,
+  payload: Record<string, unknown>,
+  includeCompanySettings = false,
+  options?: { state?: MistState },
+): Record<string, unknown> {
+  const stateSupHints = options?.state ? collectSupplierBankMaskHints(options.state) : null;
+  const companyHintsAll = options?.state ? collectCompanyBankMaskHints(options.state) : undefined;
+  const companyHints = !includeCompanySettings ? companyHintsAll : undefined;
+  const mergeHints = (base: { accountNos: string[]; swifts: string[] }) => {
+    const combined = {
+      accountNos: [...new Set([
+        ...base.accountNos,
+        ...(stateSupHints?.accountNos ?? []),
+        ...(includeCompanySettings ? (companyHintsAll?.accountNos ?? []) : []),
+      ])],
+      swifts: [...new Set([
+        ...base.swifts,
+        ...(stateSupHints?.swifts ?? []),
+        ...(includeCompanySettings ? (companyHintsAll?.swifts ?? []) : []),
+      ])],
+    };
+    return includeCompanySettings ? combined : filterSupplierBankHintsForHuman(combined, companyHints);
+  };
   if (typeof type !== 'string') {
-    const hints = collectSupplierBankHints(payload);
-    return maskSupplierBankPayload(payload, hints.accountNos, hints.swifts) as Record<string, unknown>;
+    const hints = mergeHints(collectSupplierBankHints(payload));
+    return maskSupplierBankPayload(payload, hints.accountNos, hints.swifts, undefined, { count: 0 }, companyHints) as Record<string, unknown>;
   }
   const unwrapped = unwrapProposalCommand(type, payload);
   const failClosed = unwrapped.tooDeep || unwrapped.invalid || !type.trim();
   const isBank = isSupplierBankOrPayableCommand(unwrapped.targetType)
     || (includeCompanySettings && unwrapped.targetType === 'settings.update');
-  if (!isBank && !(failClosed && (type === 'agent.proposal.create' || !type.trim()))) return payload;
-  const hints = collectSupplierBankHints(payload);
-  return maskSupplierBankPayload(payload, hints.accountNos, hints.swifts) as Record<string, unknown>;
+  const COMPANY_PROFILE_BANK_KEYS = new Set(['bankAccount', 'bankName', 'swift', 'bankAddress']);
+  const maskNonBankProseDeep = (
+    root: Record<string, unknown>,
+    redactString: (raw: string) => string,
+    skipCompanyProfileBankKeys: boolean,
+  ): Record<string, unknown> => {
+    const budget: MaskVisitBudget = { count: 0 };
+    const active = new WeakSet<object>();
+    const walk = (node: unknown, depth: number, inCompanyProfile: boolean): unknown => {
+      if (typeof node === 'string') return node ? redactString(node) : node;
+      if (!node || typeof node !== 'object') return node;
+      if (!Array.isArray(node) && !isPlainObject(node)) return redactNonPlainObject(node);
+      if (++budget.count > MAX_MASK_NODE_VISITS) return '[RedactedObject]';
+      if (active.has(node)) return '[Circular]';
+      if (depth >= MAX_MASK_RECURSION_DEPTH) return '[RedactedObject]';
+      active.add(node);
+      try {
+        if (Array.isArray(node)) {
+          let changed = false;
+          const mapped = node.map(item => {
+            const nextItem = walk(item, depth + 1, false);
+            if (nextItem !== item) changed = true;
+            return nextItem;
+          });
+          return changed ? mapped : node;
+        }
+        let changed = false;
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(node)) {
+          if (k === 'type' && typeof v === 'string') {
+            out[k] = v;
+            continue;
+          }
+          if (skipCompanyProfileBankKeys && inCompanyProfile && COMPANY_PROFILE_BANK_KEYS.has(k)) {
+            out[k] = v;
+            continue;
+          }
+          const nextV = walk(v, depth + 1, k === 'companyProfile');
+          if (nextV !== v) changed = true;
+          out[k] = nextV;
+        }
+        return changed ? out : node;
+      } finally {
+        active.delete(node);
+      }
+    };
+    const res = walk(root, 0, false);
+    return isPlainObject(res) ? res : root;
+  };
+  if (!isBank && !(failClosed && (type === 'agent.proposal.create' || !type.trim()))) {
+    if (!options?.state && !includeCompanySettings) return payload;
+    const hints = mergeHints({ accountNos: [], swifts: [] });
+    const redactProse = (raw: string) => {
+      if (includeCompanySettings) {
+        return maskLabeledBankAccounts(
+          maskExplicitSwiftLabels(maskKnownBankHintsOnly(raw, hints.accountNos, hints.swifts)),
+        );
+      }
+      return maskLabeledBankAccounts(
+        maskExplicitSwiftLabels(
+          maskKnownBankHintsOnly(raw, hints.accountNos, hints.swifts),
+          companyHints?.swifts ?? [],
+        ),
+        companyHints?.accountNos ?? [],
+      );
+    };
+    return maskNonBankProseDeep(payload, redactProse, !includeCompanySettings && unwrapped.targetType === 'settings.update');
+  }
+  const hints = mergeHints(collectSupplierBankHints(payload));
+  return maskSupplierBankPayload(payload, hints.accountNos, hints.swifts, undefined, { count: 0 }, companyHints) as Record<string, unknown>;
 }
 
 export type SharedMailMaskContext = {
@@ -3235,7 +3372,78 @@ function maskSupplierPrivacyInput(type: string, payload: Record<string, unknown>
   );
 }
 
-/** 统一敏感命令输入掩码入口：覆盖计税依据、采购单价、内部供料加成、报价成本、产品成本/来源价、面料核价、供应商隐私、银行账户与共享邮箱。 */
+const CUSTOMER_PRIVACY_CORE_DROP_KEYS = new Set([
+  'customer', 'customerId', 'customerName', 'consignee', 'payer',
+  'customerEmail', 'customerPhone', 'customerAddress', 'buyerName', 'buyerEmail',
+]);
+const CUSTOMER_PRIVACY_DELIVERY_DROP_KEYS = new Set([
+  ...CUSTOMER_PRIVACY_CORE_DROP_KEYS, 'recipient', 'address',
+]);
+const isCustomerPrivacyCommand = (type?: string) => Boolean(
+  typeof type === 'string' && (
+    type.startsWith('market.customer.')
+    || type.startsWith('crm.')
+    || type.startsWith('market.lead.')
+    || type.startsWith('market.lookbook.')
+    || type.startsWith('market.quotation.')
+    || type.startsWith('order.')
+    || type.startsWith('fulfillment.shipment.')
+    || type.startsWith('fulfillment.shippingPlan.')
+    || type.startsWith('fulfillment.shippingTerms.')
+    || type.startsWith('fulfillment.sampleRequest.')
+    || type.startsWith('sample.request.')
+    || type.startsWith('invoice.')
+    || type.startsWith('receipt.')
+    || type.startsWith('finance.')
+    || type.startsWith('platform.claim.')
+    || type.startsWith('platform.credit.')
+    || type.startsWith('development.')
+    || type === 'market.relation.linkCustomer'
+    || type.startsWith('market.contact.')
+  ),
+);
+const isCustomerDeliveryPrivacyCommand = (type?: string) => Boolean(
+  typeof type === 'string' && (
+    type.startsWith('market.customer.')
+    || type.startsWith('market.lead.')
+    || type.startsWith('fulfillment.shipment.')
+    || type.startsWith('fulfillment.sampleRequest.')
+    || type.startsWith('sample.request.')
+  ),
+);
+function maskCustomerPrivacyInput(
+  type: string,
+  payload: Record<string, unknown>,
+  actor: TokenPayload,
+  state?: MistState,
+): Record<string, unknown> {
+  const hiddenCustomerNames = state ? collectHiddenPartyNamesForActor(state, actor).customerNames : [];
+  const maskCustText = (s: string) => (hiddenCustomerNames.length ? replaceKnownPartyNames(s, hiddenCustomerNames) : s);
+  let out = maskProposalAwareInput(
+    type,
+    payload,
+    isCustomerPrivacyCommand,
+    (targetType, value, failClosed, seen, budget) => {
+      const keys = (failClosed || isCustomerDeliveryPrivacyCommand(targetType))
+        ? CUSTOMER_PRIVACY_DELIVERY_DROP_KEYS
+        : CUSTOMER_PRIVACY_CORE_DROP_KEYS;
+      return stripKeysAndMaskText(value, keys, maskCustText, {
+        preserveCommandType: true,
+        keepEmptyHiddenValues: !failClosed,
+        seen,
+        budget,
+      });
+    },
+  );
+  if (hiddenCustomerNames.length > 0 && out === payload) {
+    out = stripKeysAndMaskText(out, new Set(), maskCustText, {
+      preserveCommandType: true,
+    }) as Record<string, unknown>;
+  }
+  return out;
+}
+
+/** 统一敏感命令输入掩码入口：覆盖计税依据、采购单价、内部供料加成、报价成本、产品成本/来源价、面料核价、客户/供应商隐私、银行账户与共享邮箱。 */
 export function maskSensitiveCommandInput(
   actor: TokenPayload,
   type: string,
@@ -3257,11 +3465,14 @@ export function maskSensitiveCommandInput(
     out = maskFabricCostInput(type, out, { canSeeSupplierQuote: hasScope(actor, 'suppliers:read') });
     out = maskPricingFabricCostInput(type, out);
   }
+  if (!hasScope(actor, 'relations:read')) {
+    out = maskCustomerPrivacyInput(type, out, actor, options?.state);
+  }
   if (!hasScope(actor, 'suppliers:read')) {
     out = maskSupplierPrivacyInput(type, out);
   }
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
-  if (!canReadSupplierBank(actor) || isAgent) out = maskSupplierBankInput(type, out, isAgent);
+  if (!canReadSupplierBank(actor) || isAgent) out = maskSupplierBankInput(type, out, isAgent, { state: options?.state });
   if (shouldMaskSharedMailForActor(actor)) {
     const ctx = options?.sharedMailCtx ?? buildSharedMailMaskContext(options?.state, actor.userId, isAgent);
     out = maskSharedMailCostInput(type, out, actor, ctx);
@@ -6132,12 +6343,18 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     }
   }
   if (!supplierBankVisible) {
-    const supplierAccountNos = (state.market?.suppliers || [])
+    const rawSupplierAccountNos = (state.market?.suppliers || [])
       .flatMap(s => (s.bankAccounts || []).map(b => b.accountNo))
       .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
-    const supplierSwifts = (state.market?.suppliers || [])
+    const rawSupplierSwifts = (state.market?.suppliers || [])
       .flatMap(s => (s.bankAccounts || []).map(b => b.swift))
       .filter((v): v is string => typeof v === 'string' && v.trim().length > 0);
+    const compHintsForSupBlock = !isAgentPrincipal ? collectCompanyBankMaskHints(state) : null;
+    const humanSupHints = !isAgentPrincipal
+      ? filterSupplierBankHintsForHuman({ accountNos: rawSupplierAccountNos, swifts: rawSupplierSwifts }, compHintsForSupBlock)
+      : { accountNos: rawSupplierAccountNos, swifts: rawSupplierSwifts };
+    const supplierAccountNos = humanSupHints.accountNos;
+    const supplierSwifts = humanSupHints.swifts;
     sharedMailBankAccountHints.push(...supplierAccountNos);
     sharedMailBankSwiftHints.push(...supplierSwifts);
     if (next.market?.suppliers?.some(s => s.bankAccounts?.length)) {
@@ -6166,9 +6383,18 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       });
     }
     if (next.notifications?.length) {
+      const maskNoticeBank = (raw: string): string => {
+        if (isAgentPrincipal) return maskSupplierBankTextWithHints(raw, supplierAccountNos, supplierSwifts);
+        const step1 = maskKnownBankHintsOnly(raw, supplierAccountNos, supplierSwifts);
+        const step2 = maskLabeledBankAccounts(
+          maskExplicitSwiftLabels(step1, compHintsForSupBlock?.swifts ?? []),
+          compHintsForSupBlock?.accountNos ?? [],
+        );
+        return maskAccountNumbersPreserving(step2, compHintsForSupBlock?.accountNos ?? []);
+      };
       next.notifications = next.notifications.map(n => {
-        const nextTitle = maskSupplierBankTextWithHints(n.title, supplierAccountNos, supplierSwifts);
-        const nextDetail = typeof n.detail === 'string' ? maskSupplierBankTextWithHints(n.detail, supplierAccountNos, supplierSwifts) : n.detail;
+        const nextTitle = maskNoticeBank(n.title);
+        const nextDetail = typeof n.detail === 'string' ? maskNoticeBank(n.detail) : n.detail;
         if (nextTitle === n.title && nextDetail === n.detail) return n;
         return { ...n, title: nextTitle, ...(typeof nextDetail === 'string' ? { detail: nextDetail } : {}) };
       });
@@ -6422,6 +6648,12 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             ...s,
             ...(typeof s.subject === 'string' ? { subject: maskProseSharedText(s.subject) as string } : {}),
             ...(typeof s.body === 'string' ? { body: maskProseSharedText(s.body) as string } : {}),
+            ...(Array.isArray(s.attempts) ? {
+              attempts: s.attempts.map(a => a && typeof a.message === 'string' ? { ...a, message: maskProseSharedText(a.message) as string } : a),
+            } : {}),
+            ...(Array.isArray(s.recipients) ? {
+              recipients: s.recipients.map(r => r && typeof r.reply === 'string' ? { ...r, reply: maskProseSharedText(r.reply) as string } : r),
+            } : {}),
           }
         : s)
       : emailScope.sends;
@@ -7663,6 +7895,9 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   const cq2HideSupplierBank = !supplierBankVisible;
   const cq2CompanyBankHints = (cq2HideCompanyBank || cq2HideSupplierBank) ? collectCompanyBankMaskHints(state) : null;
   const cq2SupplierBankHints = cq2HideSupplierBank ? collectSupplierBankMaskHints(state) : null;
+  const cq2HumanSupplierBankHints = !cq2HideCompanyBank && cq2HideSupplierBank && cq2SupplierBankHints
+    ? filterSupplierBankHintsForHuman(cq2SupplierBankHints, cq2CompanyBankHints)
+    : null;
   const cq2MergedAgentBankHints = cq2HideCompanyBank
     ? {
       accountNos: [...new Set([...(cq2CompanyBankHints?.accountNos || []), ...(cq2SupplierBankHints?.accountNos || [])])],
@@ -7679,10 +7914,10 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           out = maskSupplierBankTextWithHints(out, cq2MergedAgentBankHints.accountNos, cq2MergedAgentBankHints.swifts);
         }
         out = maskSupplierBankSummary(out);
-      } else if (cq2HideSupplierBank && cq2SupplierBankHints) {
+      } else if (cq2HideSupplierBank && cq2HumanSupplierBankHints) {
         out = maskLabeledBankAccounts(
           maskExplicitSwiftLabels(
-            maskKnownBankHintsOnly(out, cq2SupplierBankHints.accountNos, cq2SupplierBankHints.swifts),
+            maskKnownBankHintsOnly(out, cq2HumanSupplierBankHints.accountNos, cq2HumanSupplierBankHints.swifts),
             cq2CompanyBankHints?.swifts ?? [],
           ),
           cq2CompanyBankHints?.accountNos ?? [],
@@ -7691,7 +7926,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     }
     return out;
   };
-  if ((cq2HideCust || cq2HideSup) && next.sampleRequests?.length) {
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.sampleRequests?.length) {
     next.sampleRequests = next.sampleRequests.map(sr => ({
       ...sr,
       ...(cq2HideCust ? {
@@ -7700,8 +7935,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         recipient: sr.recipient ? '已隐藏' : sr.recipient,
         address: sr.address ? '已隐藏' : sr.address,
       } : {}),
-      ...(typeof sr.description === 'string' && sr.description ? { description: cq2RedactText(sr.description) } : {}),
-      ...(typeof sr.note === 'string' && sr.note ? { note: cq2RedactText(sr.note) } : {}),
+      ...(typeof sr.description === 'string' && sr.description ? { description: cq2RedactText(sr.description, true) } : {}),
+      ...(typeof sr.note === 'string' && sr.note ? { note: cq2RedactText(sr.note, true) } : {}),
       ...(Array.isArray(sr.shipments) ? {
         shipments: sr.shipments.map(sh => {
           const rec = sh as Record<string, any>;
@@ -7709,20 +7944,20 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             ...sh,
             ...(cq2HideCust && 'recipient' in rec ? { recipient: rec.recipient ? '已隐藏' : rec.recipient } : {}),
             ...(cq2HideCust && 'address' in rec ? { address: rec.address ? '已隐藏' : rec.address } : {}),
-            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
           };
         }),
       } : {}),
     }));
   }
-  if ((cq2HideCust || cq2HideSup) && next.fulfillment?.shippingTerms?.length) {
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.fulfillment?.shippingTerms?.length) {
     next.fulfillment = {
       ...next.fulfillment,
       shippingTerms: next.fulfillment.shippingTerms.map(st => ({
         ...st,
         ...(cq2HideCust && typeof st.consignee === 'string' && st.consignee ? { consignee: '已隐藏' } : {}),
-        ...(typeof st.evidence === 'string' && st.evidence ? { evidence: cq2RedactText(st.evidence) } : {}),
-        ...(typeof (st as { note?: string }).note === 'string' && (st as { note?: string }).note ? { note: cq2RedactText((st as { note?: string }).note!) } : {}),
+        ...(typeof st.evidence === 'string' && st.evidence ? { evidence: cq2RedactText(st.evidence, true) } : {}),
+        ...(typeof (st as { note?: string }).note === 'string' && (st as { note?: string }).note ? { note: cq2RedactText((st as { note?: string }).note!, true) } : {}),
       })),
     };
   }
@@ -8089,22 +8324,22 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       }),
     };
   }
-  if ((cq2HideCust || cq2HideSup) && next.devs?.some(d => d.trimTasks?.length)) {
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.devs?.some(d => d.trimTasks?.length)) {
     next.devs = next.devs.map(d => (
       d.trimTasks?.length
         ? {
             ...d,
             trimTasks: d.trimTasks.map(task => ({
               ...task,
-              ...(typeof task.requirements === 'string' && task.requirements ? { requirements: cq2RedactText(task.requirements) } : {}),
-              ...(typeof task.contact === 'string' && task.contact ? { contact: cq2RedactText(task.contact) } : {}),
-              ...(typeof task.supplierName === 'string' && task.supplierName && task.supplierName !== PROCUREMENT_PRICE_MASKED_TEXT ? { supplierName: cq2RedactText(task.supplierName) } : {}),
+              ...(typeof task.requirements === 'string' && task.requirements ? { requirements: cq2RedactText(task.requirements, true) } : {}),
+              ...(typeof task.contact === 'string' && task.contact ? { contact: cq2RedactText(task.contact, true) } : {}),
+              ...(typeof task.supplierName === 'string' && task.supplierName && task.supplierName !== PROCUREMENT_PRICE_MASKED_TEXT ? { supplierName: cq2RedactText(task.supplierName, true) } : {}),
               ...(task.confirmed ? {
                 confirmed: {
                   ...task.confirmed,
-                  ...(typeof task.confirmed.name === 'string' && task.confirmed.name ? { name: cq2RedactText(task.confirmed.name) } : {}),
-                  ...(typeof task.confirmed.specification === 'string' && task.confirmed.specification ? { specification: cq2RedactText(task.confirmed.specification) } : {}),
-                  ...(typeof task.confirmed.color === 'string' && task.confirmed.color ? { color: cq2RedactText(task.confirmed.color) } : {}),
+                  ...(typeof task.confirmed.name === 'string' && task.confirmed.name ? { name: cq2RedactText(task.confirmed.name, true) } : {}),
+                  ...(typeof task.confirmed.specification === 'string' && task.confirmed.specification ? { specification: cq2RedactText(task.confirmed.specification, true) } : {}),
+                  ...(typeof task.confirmed.color === 'string' && task.confirmed.color ? { color: cq2RedactText(task.confirmed.color, true) } : {}),
                 },
               } : {}),
               ...(Array.isArray(task.notices) ? {
@@ -8113,10 +8348,10 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
                   ...(notice.snapshot ? {
                     snapshot: {
                       ...notice.snapshot,
-                      ...(typeof notice.snapshot.devName === 'string' && notice.snapshot.devName ? { devName: cq2RedactText(notice.snapshot.devName) } : {}),
-                      ...(typeof notice.snapshot.requirements === 'string' && notice.snapshot.requirements ? { requirements: cq2RedactText(notice.snapshot.requirements) } : {}),
-                      ...(typeof notice.snapshot.contact === 'string' && notice.snapshot.contact ? { contact: cq2RedactText(notice.snapshot.contact) } : {}),
-                      ...(typeof notice.snapshot.supplier === 'string' && notice.snapshot.supplier && notice.snapshot.supplier !== PROCUREMENT_PRICE_MASKED_TEXT ? { supplier: cq2RedactText(notice.snapshot.supplier) } : {}),
+                      ...(typeof notice.snapshot.devName === 'string' && notice.snapshot.devName ? { devName: cq2RedactText(notice.snapshot.devName, true) } : {}),
+                      ...(typeof notice.snapshot.requirements === 'string' && notice.snapshot.requirements ? { requirements: cq2RedactText(notice.snapshot.requirements, true) } : {}),
+                      ...(typeof notice.snapshot.contact === 'string' && notice.snapshot.contact ? { contact: cq2RedactText(notice.snapshot.contact, true) } : {}),
+                      ...(typeof notice.snapshot.supplier === 'string' && notice.snapshot.supplier && notice.snapshot.supplier !== PROCUREMENT_PRICE_MASKED_TEXT ? { supplier: cq2RedactText(notice.snapshot.supplier, true) } : {}),
                     },
                   } : {}),
                 })),
@@ -8701,34 +8936,435 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         };
       });
     }
-    if (next.events?.some(e => e.entityType === 'letterOfCredit' || e.entityType === 'fx' || e.entityType === 'payment' || e.entityType === 'bankAccount' || e.entityType === 'email' || Boolean((e as { sourceEmailId?: string }).sourceEmailId))) {
-      next.events = next.events.map(e => (
-        (e.entityType === 'letterOfCredit' || e.entityType === 'fx' || e.entityType === 'payment' || e.entityType === 'bankAccount' || e.entityType === 'email' || Boolean((e as { sourceEmailId?: string }).sourceEmailId)) && typeof e.text === 'string' && e.text
-          ? { ...e, text: cq2RedactText(e.text, true) }
-          : e
-      ));
+    if (next.orderLines?.length) {
+      next.orderLines = next.orderLines.map(ln => {
+        const rec = ln as Record<string, any>;
+        return {
+          ...ln,
+          ...(typeof ln.style === 'string' && ln.style ? { style: cq2RedactText(ln.style, true) } : {}),
+          ...(typeof ln.name === 'string' && ln.name ? { name: cq2RedactText(ln.name, true) } : {}),
+          ...(typeof rec.specification === 'string' && rec.specification ? { specification: cq2RedactText(rec.specification, true) } : {}),
+          ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+          ...(rec.closure && typeof rec.closure === 'object' ? {
+            closure: {
+              ...rec.closure,
+              ...(typeof rec.closure.reason === 'string' && rec.closure.reason ? { reason: cq2RedactText(rec.closure.reason, true) } : {}),
+              ...(typeof rec.closure.note === 'string' && rec.closure.note ? { note: cq2RedactText(rec.closure.note, true) } : {}),
+            },
+          } : {}),
+          ...(Array.isArray(rec.closures) ? {
+            closures: rec.closures.map((cl: any) => !cl || typeof cl !== 'object' ? cl : {
+              ...cl,
+              ...(typeof cl.reason === 'string' && cl.reason ? { reason: cq2RedactText(cl.reason, true) } : {}),
+              ...(typeof cl.note === 'string' && cl.note ? { note: cq2RedactText(cl.note, true) } : {}),
+            }),
+          } : {}),
+          ...(Array.isArray(rec.overShips) ? {
+            overShips: rec.overShips.map((os: any) => !os || typeof os !== 'object' ? os : {
+              ...os,
+              ...(typeof os.reason === 'string' && os.reason ? { reason: cq2RedactText(os.reason, true) } : {}),
+              ...(typeof os.note === 'string' && os.note ? { note: cq2RedactText(os.note, true) } : {}),
+            }),
+          } : {}),
+        };
+      });
+    }
+    if (next.internalDeliveries?.length) {
+      next.internalDeliveries = next.internalDeliveries.map(d => ({
+        ...d,
+        ...(typeof d.style === 'string' && d.style ? { style: cq2RedactText(d.style, true) } : {}),
+        ...(typeof d.lineName === 'string' && d.lineName ? { lineName: cq2RedactText(d.lineName, true) } : {}),
+        ...(typeof d.location === 'string' && d.location
+          ? { location: cq2HideSup && d.source?.kind === 'receipt' ? PROCUREMENT_PRICE_MASKED_TEXT : cq2RedactText(d.location, true) }
+          : {}),
+        ...(d.created && typeof d.created.evidence === 'string' && d.created.evidence
+          ? { created: { ...d.created, evidence: cq2RedactText(d.created.evidence, true) } }
+          : {}),
+        ...(Array.isArray(d.checks) ? {
+          checks: d.checks.map(ck => ({
+            ...ck,
+            ...(typeof ck.evidence === 'string' && ck.evidence ? { evidence: cq2RedactText(ck.evidence, true) } : {}),
+            ...(ck.reversed && typeof ck.reversed.evidence === 'string' && ck.reversed.evidence
+              ? { reversed: { ...ck.reversed, evidence: cq2RedactText(ck.reversed.evidence, true) } }
+              : {}),
+          })),
+        } : {}),
+        ...(Array.isArray(d.returns) ? {
+          returns: d.returns.map(rt => (
+            typeof rt.evidence === 'string' && rt.evidence ? { ...rt, evidence: cq2RedactText(rt.evidence, true) } : rt
+          )),
+        } : {}),
+        ...(d.cancelled && typeof d.cancelled.evidence === 'string' && d.cancelled.evidence
+          ? { cancelled: { ...d.cancelled, evidence: cq2RedactText(d.cancelled.evidence, true) } }
+          : {}),
+      }));
+    }
+    if (next.productions?.length) {
+      next.productions = next.productions.map(prod => {
+        const rec = prod as Record<string, any>;
+        return {
+          ...prod,
+          ...(typeof prod.name === 'string' && prod.name ? { name: cq2RedactText(prod.name, true) } : {}),
+          ...(typeof prod.risk === 'string' && prod.risk ? { risk: cq2RedactText(prod.risk, true) } : {}),
+          ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+          ...(prod.closed && typeof prod.closed.reason === 'string' && prod.closed.reason
+            ? { closed: { ...prod.closed, reason: cq2RedactText(prod.closed.reason, true) } }
+            : {}),
+        };
+      });
+    }
+    if (next.fulfillment?.receipts?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        receipts: next.fulfillment.receipts.map(rc => {
+          const rec = rc as Record<string, any>;
+          return {
+            ...rc,
+            ...(typeof rc.location === 'string' && rc.location ? { location: cq2RedactText(rc.location, true) } : {}),
+            ...(typeof rc.evidence === 'string' && rc.evidence ? { evidence: cq2RedactText(rc.evidence, true) } : {}),
+            ...(rec.reversed && typeof rec.reversed.reason === 'string' && rec.reversed.reason
+              ? { reversed: { ...rec.reversed, reason: cq2RedactText(rec.reversed.reason, true) } }
+              : {}),
+            ...(Array.isArray(rec.returns) ? {
+              returns: rec.returns.map((rt: any) => rt && typeof rt.evidence === 'string' && rt.evidence ? { ...rt, evidence: cq2RedactText(rt.evidence, true) } : rt),
+            } : {}),
+            ...(Array.isArray(rec.postReceiptRejections) ? {
+              postReceiptRejections: rec.postReceiptRejections.map((pr: any) => !pr || typeof pr !== 'object' ? pr : {
+                ...pr,
+                ...(typeof pr.location === 'string' && pr.location ? { location: cq2RedactText(pr.location, true) } : {}),
+                ...(typeof pr.evidence === 'string' && pr.evidence ? { evidence: cq2RedactText(pr.evidence, true) } : {}),
+              }),
+            } : {}),
+            ...(rc.materialDelivery ? {
+              materialDelivery: {
+                ...rc.materialDelivery,
+                ...(rc.materialDelivery.confirmation && typeof rc.materialDelivery.confirmation.evidence === 'string' && rc.materialDelivery.confirmation.evidence
+                  ? { confirmation: { ...rc.materialDelivery.confirmation, evidence: cq2RedactText(rc.materialDelivery.confirmation.evidence, true) } }
+                  : {}),
+                ...(Array.isArray(rc.materialDelivery.receivingChecks) ? {
+                  receivingChecks: rc.materialDelivery.receivingChecks.map((ck: any) => (
+                    ck && typeof ck.evidence === 'string' && ck.evidence ? { ...ck, evidence: cq2RedactText(ck.evidence, true) } : ck
+                  )),
+                } : {}),
+              },
+            } : {}),
+          };
+        }),
+      };
+    }
+    if (next.fulfillment?.customs?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        customs: next.fulfillment.customs.map(c => {
+          const rec = c as Record<string, any>;
+          return {
+            ...c,
+            ...(typeof c.origin === 'string' && c.origin ? { origin: cq2RedactText(c.origin, true) } : {}),
+            ...(typeof c.tradeMode === 'string' && c.tradeMode ? { tradeMode: cq2RedactText(c.tradeMode, true) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(typeof rec.evidence === 'string' && rec.evidence ? { evidence: cq2RedactText(rec.evidence, true) } : {}),
+            ...(Array.isArray(rec.amendments) ? {
+              amendments: rec.amendments.map((am: any) => !am || typeof am !== 'object' ? am : {
+                ...am,
+                ...(typeof am.reason === 'string' && am.reason ? { reason: cq2RedactText(am.reason, true) } : {}),
+                ...(typeof am.note === 'string' && am.note ? { note: cq2RedactText(am.note, true) } : {}),
+                ...(typeof am.evidence === 'string' && am.evidence ? { evidence: cq2RedactText(am.evidence, true) } : {}),
+              }),
+            } : {}),
+          };
+        }),
+      };
+    }
+    if (next.fulfillment?.stock?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        stock: next.fulfillment.stock.map(st => {
+          const rec = st as Record<string, any>;
+          return {
+            ...st,
+            ...(typeof st.name === 'string' && st.name ? { name: cq2RedactText(st.name, true) } : {}),
+            ...(typeof st.location === 'string' && st.location ? { location: cq2RedactText(st.location, true) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(Array.isArray(rec.positions) ? {
+              positions: rec.positions.map((pos: any) => pos && typeof pos.location === 'string' && pos.location ? { ...pos, location: cq2RedactText(pos.location, true) } : pos),
+            } : {}),
+            ...(rec.otherReceipt && typeof rec.otherReceipt === 'object' ? {
+              otherReceipt: {
+                ...rec.otherReceipt,
+                ...(typeof rec.otherReceipt.source === 'string' && rec.otherReceipt.source ? { source: cq2RedactText(rec.otherReceipt.source, true) } : {}),
+                ...(typeof rec.otherReceipt.evidence === 'string' && rec.otherReceipt.evidence ? { evidence: cq2RedactText(rec.otherReceipt.evidence, true) } : {}),
+              },
+            } : {}),
+          };
+        }),
+      };
+    }
+    if (next.fulfillment?.stockMovements?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        stockMovements: next.fulfillment.stockMovements.map(mv => {
+          const rec = mv as Record<string, any>;
+          return {
+            ...mv,
+            ...(typeof rec.location === 'string' && rec.location ? { location: cq2RedactText(rec.location, true) } : {}),
+            ...(typeof rec.sourceLocation === 'string' && rec.sourceLocation ? { sourceLocation: cq2RedactText(rec.sourceLocation, true) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(rec.quarantineDisposition && typeof rec.quarantineDisposition === 'object' ? {
+              quarantineDisposition: {
+                ...rec.quarantineDisposition,
+                ...(typeof rec.quarantineDisposition.evidence === 'string' && rec.quarantineDisposition.evidence
+                  ? { evidence: cq2RedactText(rec.quarantineDisposition.evidence, true) }
+                  : {}),
+                ...(rec.quarantineDisposition.recoveryDecision && typeof rec.quarantineDisposition.recoveryDecision.reason === 'string' && rec.quarantineDisposition.recoveryDecision.reason
+                  ? { recoveryDecision: { ...rec.quarantineDisposition.recoveryDecision, reason: cq2RedactText(rec.quarantineDisposition.recoveryDecision.reason, true) } }
+                  : {}),
+                ...(Array.isArray(rec.quarantineDisposition.recoveryHistory) ? {
+                  recoveryHistory: rec.quarantineDisposition.recoveryHistory.map((h: any) => !h || typeof h !== 'object' ? h : {
+                    ...h,
+                    ...(typeof h.reason === 'string' && h.reason ? { reason: cq2RedactText(h.reason, true) } : {}),
+                    ...(typeof h.revokeReason === 'string' && h.revokeReason ? { revokeReason: cq2RedactText(h.revokeReason, true) } : {}),
+                  }),
+                } : {}),
+                ...(Array.isArray(rec.quarantineDisposition.financeReviews) ? {
+                  financeReviews: rec.quarantineDisposition.financeReviews.map((fr: any) => !fr || typeof fr !== 'object' ? fr : {
+                    ...fr,
+                    ...(typeof fr.evidence === 'string' && fr.evidence ? { evidence: cq2RedactText(fr.evidence, true) } : {}),
+                    ...(typeof fr.note === 'string' && fr.note ? { note: cq2RedactText(fr.note, true) } : {}),
+                    ...(fr.reversed && typeof fr.reversed.reason === 'string' && fr.reversed.reason
+                      ? { reversed: { ...fr.reversed, reason: cq2RedactText(fr.reversed.reason, true) } }
+                      : {}),
+                  }),
+                } : {}),
+              },
+            } : {}),
+          };
+        }),
+      };
+    }
+    if (next.fulfillment?.stockTransfers?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        stockTransfers: next.fulfillment.stockTransfers.map(tr => {
+          const rec = tr as Record<string, any>;
+          return {
+            ...tr,
+            ...(typeof rec.fromLocation === 'string' && rec.fromLocation ? { fromLocation: cq2RedactText(rec.fromLocation, true) } : {}),
+            ...(typeof rec.toLocation === 'string' && rec.toLocation ? { toLocation: cq2RedactText(rec.toLocation, true) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+          };
+        }),
+      };
+    }
+    if (next.fulfillment?.stockCounts?.length) {
+      next.fulfillment = {
+        ...next.fulfillment,
+        stockCounts: next.fulfillment.stockCounts.map(sc => {
+          const rec = sc as Record<string, any>;
+          return {
+            ...sc,
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(Array.isArray(rec.lines) ? {
+              lines: rec.lines.map((ln: any) => ln && typeof ln.location === 'string' && ln.location ? { ...ln, location: cq2RedactText(ln.location, true) } : ln),
+            } : {}),
+            ...(rec.decision && typeof rec.decision.note === 'string' && rec.decision.note
+              ? { decision: { ...rec.decision, note: cq2RedactText(rec.decision.note, true) } }
+              : {}),
+          };
+        }),
+      };
+    }
+    if (next.platform?.claimGoods?.length) {
+      next.platform = {
+        ...next.platform,
+        claimGoods: next.platform.claimGoods.map(g => {
+          const rec = g as Record<string, any>;
+          return {
+            ...g,
+            ...(typeof rec.name === 'string' && rec.name ? { name: cq2RedactText(rec.name, true) } : {}),
+            ...(typeof rec.style === 'string' && rec.style ? { style: cq2RedactText(rec.style, true) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(typeof rec.location === 'string' && rec.location ? { location: cq2RedactText(rec.location, true) } : {}),
+            ...(Array.isArray(g.repairDispatches) ? {
+              repairDispatches: g.repairDispatches.map(d => {
+                const dRec = d as Record<string, any>;
+                return {
+                  ...d,
+                  ...(typeof d.warehouseName === 'string' && d.warehouseName ? { warehouseName: cq2RedactText(d.warehouseName, true) } : {}),
+                  ...(typeof dRec.originWarehouseName === 'string' && dRec.originWarehouseName ? { originWarehouseName: cq2RedactText(dRec.originWarehouseName, true) } : {}),
+                  ...(typeof dRec.originLocation === 'string' && dRec.originLocation ? { originLocation: cq2RedactText(dRec.originLocation, true) } : {}),
+                  ...(typeof d.address === 'string' && d.address ? { address: cq2RedactText(d.address, true) } : {}),
+                  ...(typeof d.recipient === 'string' && d.recipient ? { recipient: cq2RedactText(d.recipient, true) } : {}),
+                  ...(typeof d.basis === 'string' && d.basis ? { basis: cq2RedactText(d.basis, true) } : {}),
+                  ...(typeof dRec.location === 'string' && dRec.location ? { location: cq2RedactText(dRec.location, true) } : {}),
+                  ...(typeof dRec.reference === 'string' && dRec.reference ? { reference: cq2RedactText(dRec.reference, true) } : {}),
+                  ...(d.returned ? {
+                    returned: {
+                      ...d.returned,
+                      ...(typeof d.returned.warehouseName === 'string' && d.returned.warehouseName ? { warehouseName: cq2RedactText(d.returned.warehouseName, true) } : {}),
+                      ...(typeof d.returned.recipient === 'string' && d.returned.recipient ? { recipient: cq2RedactText(d.returned.recipient, true) } : {}),
+                      ...(typeof d.returned.basis === 'string' && d.returned.basis ? { basis: cq2RedactText(d.returned.basis, true) } : {}),
+                      ...(typeof (d.returned as any).location === 'string' && (d.returned as any).location ? { location: cq2RedactText((d.returned as any).location, true) } : {}),
+                      ...(typeof (d.returned as any).reference === 'string' && (d.returned as any).reference ? { reference: cq2RedactText((d.returned as any).reference, true) } : {}),
+                    },
+                  } : {}),
+                };
+              }),
+            } : {}),
+            ...(Array.isArray(g.repairs) ? {
+              repairs: g.repairs.map((rp: any) => !rp || typeof rp !== 'object' ? rp : {
+                ...rp,
+                ...(typeof rp.note === 'string' && rp.note ? { note: cq2RedactText(rp.note, true) } : {}),
+                ...(typeof rp.reason === 'string' && rp.reason ? { reason: cq2RedactText(rp.reason, true) } : {}),
+                ...(typeof rp.basis === 'string' && rp.basis ? { basis: cq2RedactText(rp.basis, true) } : {}),
+                ...(typeof rp.evidence === 'string' && rp.evidence ? { evidence: cq2RedactText(rp.evidence, true) } : {}),
+              }),
+            } : {}),
+            ...(Array.isArray(g.events) ? {
+              events: g.events.map((ev: any) => !ev || typeof ev !== 'object' ? ev : {
+                ...ev,
+                ...(typeof ev.note === 'string' && ev.note ? { note: cq2RedactText(ev.note, true) } : {}),
+                ...(typeof ev.text === 'string' && ev.text ? { text: cq2RedactText(ev.text, true) } : {}),
+              }),
+            } : {}),
+          };
+        }),
+      };
+    }
+    if (next.email) {
+      const cq2PersonalAccountIds = new Set(
+        (state.email?.accounts || [])
+          .filter(acc => !isAgentPrincipal && acc.kind === 'personal' && Boolean(acc.ownerId) && acc.ownerId === actor.userId)
+          .map(acc => acc.id),
+      );
+      const isCq2SharedAccount = (accountId?: string) => !accountId || !cq2PersonalAccountIds.has(accountId);
+      const redactEmailReview = (review: any) => !review || typeof review !== 'object' ? review : {
+        ...review,
+        ...(Array.isArray(review.fields) ? {
+          fields: review.fields.map((f: any) => !f || typeof f !== 'object' ? f : {
+            ...f,
+            ...(typeof f.value === 'string' && f.value ? { value: cq2RedactText(f.value, true) } : {}),
+            ...(typeof f.quote === 'string' && f.quote ? { quote: cq2RedactText(f.quote, true) } : {}),
+          }),
+        } : {}),
+        ...(typeof review.note === 'string' && review.note ? { note: cq2RedactText(review.note, true) } : {}),
+      };
+      next.email = {
+        ...next.email,
+        ...(Array.isArray(next.email.messages) && next.email.messages.length ? {
+          messages: next.email.messages.map(m => {
+            if (!isCq2SharedAccount(m.accountId)) return m;
+            const nextSubject = typeof m.subject === 'string' && m.subject ? cq2RedactText(m.subject, true) : m.subject;
+            const nextBody = typeof m.body === 'string' && m.body ? cq2RedactText(m.body, true) : m.body;
+            return {
+              ...m,
+              subject: nextSubject,
+              body: nextBody,
+              ...(nextSubject !== m.subject || nextBody !== m.body ? { contentMasked: true } : {}),
+              ...(Array.isArray(m.attachments) && m.attachments.length ? {
+                attachments: m.attachments.map(att => typeof att?.name === 'string' && att.name ? { ...att, name: cq2RedactText(att.name, true) } : att),
+              } : {}),
+              ...(m.analysis ? {
+                analysis: {
+                  ...m.analysis,
+                  ...(typeof m.analysis.summary === 'string' && m.analysis.summary ? { summary: cq2RedactText(m.analysis.summary, true) } : {}),
+                  fields: (m.analysis.fields || []).map(f => ({
+                    ...f,
+                    ...(typeof f.value === 'string' && f.value ? { value: cq2RedactText(f.value, true) } : {}),
+                    ...(typeof f.quote === 'string' && f.quote ? { quote: cq2RedactText(f.quote, true) } : {}),
+                  })),
+                  warnings: (m.analysis.warnings || []).map(w => typeof w === 'string' && w ? cq2RedactText(w, true) : w),
+                },
+              } : {}),
+              ...(m.extractionReview ? { extractionReview: redactEmailReview(m.extractionReview) } : {}),
+              ...(Array.isArray(m.extracted) && m.extracted.length ? {
+                extracted: m.extracted.map(item => typeof item?.value === 'string' && item.value ? { ...item, value: cq2RedactText(item.value, true) } : item),
+              } : {}),
+              ...(Array.isArray(m.submissions) && m.submissions.length ? {
+                submissions: m.submissions.map(sub => ({
+                  ...sub,
+                  ...(sub.review ? { review: redactEmailReview(sub.review) } : {}),
+                  ...(sub.resolution && typeof sub.resolution.note === 'string' && sub.resolution.note
+                    ? { resolution: { ...sub.resolution, note: cq2RedactText(sub.resolution.note, true) } }
+                    : {}),
+                })),
+              } : {}),
+            };
+          }),
+        } : {}),
+        ...(Array.isArray(next.email.drafts) && next.email.drafts.length ? {
+          drafts: next.email.drafts.map(d => {
+            if (!isCq2SharedAccount(d.accountId)) return d;
+            const nextSubject = typeof d.subject === 'string' && d.subject ? cq2RedactText(d.subject, true) : d.subject;
+            const nextBody = typeof d.body === 'string' && d.body ? cq2RedactText(d.body, true) : d.body;
+            return {
+              ...d,
+              subject: nextSubject,
+              body: nextBody,
+              ...(nextSubject !== d.subject || nextBody !== d.body ? { contentMasked: true } : {}),
+            };
+          }),
+        } : {}),
+        ...(Array.isArray(next.email.sends) && next.email.sends.length ? {
+          sends: next.email.sends.map(s => {
+            if (!isCq2SharedAccount(s.accountId)) return s;
+            return {
+              ...s,
+              ...(typeof s.subject === 'string' && s.subject ? { subject: cq2RedactText(s.subject, true) } : {}),
+              ...(typeof s.body === 'string' && s.body ? { body: cq2RedactText(s.body, true) } : {}),
+              ...(Array.isArray(s.attempts) ? {
+                attempts: s.attempts.map(a => a && typeof a.message === 'string' && a.message ? { ...a, message: cq2RedactText(a.message, true) } : a),
+              } : {}),
+              ...(Array.isArray(s.recipients) ? {
+                recipients: s.recipients.map(r => r && typeof r.reply === 'string' && r.reply ? { ...r, reply: cq2RedactText(r.reply, true) } : r),
+              } : {}),
+            };
+          }),
+        } : {}),
+        ...(Array.isArray(next.email.templates) && next.email.templates.length ? {
+          templates: next.email.templates.map(t => {
+            const nextSubject = typeof t.subject === 'string' && t.subject ? cq2RedactText(t.subject, true) : t.subject;
+            const nextBody = typeof t.body === 'string' && t.body ? cq2RedactText(t.body, true) : t.body;
+            return {
+              ...t,
+              subject: nextSubject,
+              body: nextBody,
+              ...(nextSubject !== t.subject || nextBody !== t.body ? { contentMasked: true } : {}),
+            };
+          }),
+        } : {}),
+      };
     }
   }
-  if (next.tasks?.length || next.platform?.assistantDrafts?.length) {
+  if (next.tasks?.length || next.platform?.assistantDrafts?.length || next.notifications?.length || next.calendar?.length || next.events?.length) {
     const cq2HideProfit = !hasScope(actor, 'sensitive:profit' as PermissionScope);
     const cq2HideQuoteCost = !canReadQuotationCost(actor);
     const cq2HideFabCost = !canReadFabricCost(actor);
     const cq2HideProcPrice = !canReadProcurementPrice(actor);
     const cq2HideTaxBase = !hasScope(actor, 'sensitive:tax_base' as PermissionScope);
     if (cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank || cq2HideProfit || cq2HideQuoteCost || cq2HideFabCost || cq2HideProcPrice || cq2HideTaxBase) {
-      const redactTaskLine = (raw: string): string => {
+      const REBATE_PROSE_HINT_RE = /退税|计税依据|应退税|export\s*rebate|tax\s*rebate/i;
+      const isRebateTarget = (target: unknown): boolean => {
+        if (!target || typeof target !== 'object') return false;
+        const t = target as { view?: unknown; section?: unknown };
+        return t.view === 'tax-rebate' || t.section === 'rebate';
+      };
+      const redactTaskLine = (raw: string, isRebateContext = false): string => {
         let out = cq2RedactText(raw, true);
         if (cq2HideProfit) out = maskInternalSupplyMarkupText(maskQuotationProfitText(out));
         if (cq2HideQuoteCost) out = maskExplicitQuotationCostText(out);
         if (cq2HideFabCost) out = maskExplicitFabricCostText(out);
         if (cq2HideProcPrice) out = maskExplicitProcurementPriceText(out);
-        if (cq2HideTaxBase) out = maskTaxBaseText(maskExplicitTaxBaseText(out));
+        if (cq2HideTaxBase) {
+          out = maskExplicitTaxBaseText(out);
+          if (isRebateContext || REBATE_PROSE_HINT_RE.test(raw)) out = maskTaxBaseText(out);
+        }
         return out;
       };
       if (next.tasks?.length) {
         next.tasks = next.tasks.map(t => {
-          const nextTitle = typeof t.title === 'string' && t.title ? redactTaskLine(t.title) : t.title;
-          const nextNote = typeof t.note === 'string' && t.note ? redactTaskLine(t.note) : t.note;
+          const reb = isRebateTarget((t as { target?: unknown }).target);
+          const nextTitle = typeof t.title === 'string' && t.title ? redactTaskLine(t.title, reb) : t.title;
+          const nextNote = typeof t.note === 'string' && t.note ? redactTaskLine(t.note, reb) : t.note;
           if (nextTitle === t.title && nextNote === t.note) return t;
           return { ...t, title: nextTitle, ...(nextNote !== undefined ? { note: nextNote } : {}) };
         });
@@ -8742,6 +9378,31 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             ...(typeof d.content === 'string' && d.content ? { content: redactTaskLine(d.content) } : {}),
           })),
         };
+      }
+      if (next.notifications?.length) {
+        next.notifications = next.notifications.map(n => {
+          const reb = isRebateTarget((n as { target?: unknown }).target);
+          const nextTitle = typeof n.title === 'string' && n.title ? redactTaskLine(n.title, reb) : n.title;
+          const nextDetail = typeof n.detail === 'string' && n.detail ? redactTaskLine(n.detail, reb) : n.detail;
+          if (nextTitle === n.title && nextDetail === n.detail) return n;
+          return { ...n, title: nextTitle, ...(nextDetail !== undefined ? { detail: nextDetail } : {}) };
+        });
+      }
+      if (next.calendar?.length) {
+        next.calendar = next.calendar.map(ev => {
+          const reb = isRebateTarget((ev as { target?: unknown }).target);
+          const nextTitle = typeof ev.title === 'string' && ev.title ? redactTaskLine(ev.title, reb) : ev.title;
+          const nextNote = typeof ev.note === 'string' && ev.note ? redactTaskLine(ev.note, reb) : ev.note;
+          if (nextTitle === ev.title && nextNote === ev.note) return ev;
+          return { ...ev, title: nextTitle, ...(nextNote !== undefined ? { note: nextNote } : {}) };
+        });
+      }
+      if (next.events?.length) {
+        next.events = next.events.map(e => {
+          if (typeof e.text !== 'string' || !e.text) return e;
+          const nextText = redactTaskLine(e.text, e.entityType === 'rebate');
+          return nextText === e.text ? e : { ...e, text: nextText };
+        });
       }
     }
   }

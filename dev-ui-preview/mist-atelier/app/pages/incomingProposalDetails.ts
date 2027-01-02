@@ -6,7 +6,7 @@ import {sampleLoanRemaining} from '../../../../server/src/shared/mistFulfillment
 import {isServiceSupplier,productionSupplierUnavailableReason,supplierBusinessDay} from '../../../../server/src/shared/mistSupplierStatus';
 import {relationHoldReason,supplierRelationArchivedReason} from '../../../../server/src/shared/mistRelationHold';
 import {stableJson} from '../../../../server/src/shared/stableJson';
-import {collectHiddenCounterpartyNames,replaceHiddenCounterpartyNames} from '../runtime/riskPrivacy';
+import {collectHiddenTextTokens,replaceHiddenCounterpartyNames} from '../runtime/riskPrivacy';
 
 type Row={field:string;path:string;value:string};
 export type IncomingProposalDetails={title:string;reason:string;rows:Row[];fingerprint:string};
@@ -30,7 +30,7 @@ export function incomingProposalDetails(command:AgentProposalCommandBody,state:M
  const body=command as DevelopmentIncomingCommand;
  const sanitizeMessage=(raw:string)=>{
   if(canReadSuppliers&&canReadCustomers)return raw;
-  const hidden=collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers});
+  const hidden=collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers});
   return hidden.length?replaceHiddenCounterpartyNames(raw,hidden,'已隐藏'):raw;
  };
  if(dispatch){
@@ -47,7 +47,7 @@ export function incomingProposalDetails(command:AgentProposalCommandBody,state:M
   }
  }
  try{let serial=0;applyDevelopmentIncomingCommand(structuredClone(state),body,{id:()=>`incoming-review-${++serial}`,actorId:'incoming-review',actorName:'本人',now});}catch(e){return blocked(sanitizeMessage(e instanceof Error?e.message:'来样资料无法核对'));}
- const rows:Row[]=[],add=(field:string,value:unknown)=>rows.push({field,path:'incoming.'+rows.length,value:String(value??'').trim()||'未记录'});
+ const rows:Row[]=[],add=(field:string,value:unknown)=>rows.push({field,path:'incoming.'+rows.length,value:sanitizeMessage(String(value??'').trim()||'未记录')});
  const customerInitiated=developmentInitiator(dev.values)==='customer';
  const maskProvider=(value:unknown)=>(customerInitiated&&!canReadCustomers)?'已隐藏':value;
  add('开发案',dev.code+' · '+dev.name);if(receive)add('提供方',customerInitiated?(canReadCustomers?dev.customer:'已隐藏'):dev.values.requester);

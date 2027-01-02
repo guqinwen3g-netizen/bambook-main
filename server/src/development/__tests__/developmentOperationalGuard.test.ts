@@ -6,7 +6,7 @@ function db(event: any = null) {
 describe('development operational lifecycle guard',()=>{
  it('allows existing cases without fabricated lifecycle records',async()=>{
   const tx=db();expect(await guard(tx,'d','stage')).toBeNull();
-  expect(tx.developmentLifecycleEvent.findFirst).toHaveBeenCalledWith({where:{developmentCaseId:'d'},orderBy:{revision:'desc'}});
+  expect(tx.developmentLifecycleEvent.findFirst).toHaveBeenCalledWith({where:{developmentCaseId:'d'},orderBy:[{revision:'desc'},{id:'desc'}]});
  });
  it.each(['update','stage','sample','convert'] as const)('blocks paused and closed %s',async operation=>{
   await expect(guard(db({state:'paused'}),'d',operation)).rejects.toMatchObject({code:'DEVELOPMENT_PAUSED',status:409});

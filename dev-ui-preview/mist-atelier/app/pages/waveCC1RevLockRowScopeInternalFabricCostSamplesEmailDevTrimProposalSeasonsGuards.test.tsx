@@ -144,9 +144,9 @@ describe('Wave CC1 — maxValidRevision across 14 pages, row-scope fail-closed w
   it('CC1-08: TrimCatalogDetails masks supplier maker & supplierInformation without suppliers:read and ProductParts shows 已隐藏 without relations:read', () => {
     const trimSrc = readPage('modules/TrimCatalogDetails.tsx');
     expect(trimSrc).toContain('makerHiddenBySupplier');
-    expect(trimSrc).toContain("label:r.id===maker?.id&&makerHiddenBySupplier?uiText('已隐藏'):r.name");
+    expect(trimSrc).toContain("label:r.id===liveMaker?.id&&liveMakerHidden?uiText('已隐藏'):r.name");
     expect(trimSrc).toContain("value:(!canSeeMaker||makerHiddenBySupplier)?uiText('已隐藏'):maker.name");
-    expect(trimSrc).toContain("f.key==='supplierInformation'&&!canSeeSuppliers?uiText('已隐藏'):profile.parameters[f.key]");
+    expect(trimSrc).toContain("f.key==='supplierInformation'&&!canSeeSuppliers?uiText('已隐藏'):maskTrimText(profile.parameters[f.key])");
 
     const partsSrc = readPage('modules/ProductParts.tsx');
     expect(partsSrc).toContain("const canReadCustomers = session.hasPermission('relations:read');");

@@ -7,6 +7,7 @@ import { impactStateLabel, orderChangeImpact } from '../../../../server/src/shar
 import type { OrderGovernanceLine } from '../../../../server/src/shared/mistOrderGovernance';
 import { formatOrderQuantity as q } from './orderAmounts';
 import { useOptionalMistSession } from '../runtime/auth';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { View } from '../../../../types';
 
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
@@ -14,7 +15,16 @@ type Go = (view: string, id?: string, target?: Record<string, string | undefined
 export function OrderChangeImpactList({ state, order, lines, go, note, due, guideKey }: { state: MistState; order: MistOrder; lines: OrderGovernanceLine[]; go: Go; note?: string; /** 拟议交期；与当前交期不同时提示交期核对 */ due?: string; guideKey?: string }) {
   const locale = useInterfaceLanguage();
   const session = useOptionalMistSession();
+  const canReadCustomers = !session || session.hasPermission('relations:read');
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = React.useCallback((raw?: string | null) => {
+    if (!raw) return '';
+    return hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw;
+  }, [hiddenNames]);
   const canOpenView = (view: View) => !session?.canAccessView || session.canAccessView(view);
   const sep = locale === 'en-US' ? '; ' : '；';
   const impact = orderChangeImpact(state, order, lines);
@@ -31,18 +41,18 @@ export function OrderChangeImpactList({ state, order, lines, go, note, due, guid
     : <Pill tone="neutral">{uiText(label)}</Pill>;
   return <section className="mist-col" style={{ gap: 8 }} aria-label={uiText("影响清单")} data-change-impact data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText("影响清单") : undefined}>
     <b className="mist-h3">{uiText("影响清单")}</b>
-    <span className="mist-note">{note || `${defaultNote}${sep}${uiText('不会自动改采购、生产或出运数据。')}`}</span>
+    <span className="mist-note">{maskText(note) || `${defaultNote}${sep}${uiText('不会自动改采购、生产或出运数据。')}`}</span>
     {shown.map(line => {
       const unitLabel = uiUnit(line.unit);
       const unitSuffix = unitLabel ? ` ${unitLabel}` : '';
       return <div key={line.lineId} className="mist-col" style={{ gap: 4 }} data-impact-line={line.lineId}>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
-          <b>{line.label}</b>
+          <b>{maskText(line.label)}</b>
           <span className="mist-muted">{line.removed ? uiText('拟删除') : line.before !== null && line.before === line.after ? `${q(line.before)}${unitSuffix} · ${uiText('数量不变')}` : `${line.before === null ? uiText('新增') : q(line.before)} → ${line.after === null ? '—' : q(line.after)}${unitSuffix}`}</span>
           <span className="mist-spacer" />
           <Pill tone="neutral">{ui`下限 ${`${q(line.floor)}${unitSuffix}`}（已完工 ${q(line.completed)} · 已排出运 ${q(line.shipped)}）`}</Pill>
         </div>
-        {line.warning && <Banner variant="notice" tone="warn" title={uiText("需同步调整生产分配")}>{line.warning}</Banner>}
+        {line.warning && <Banner variant="notice" tone="warn" title={uiText("需同步调整生产分配")}>{maskText(line.warning)}</Banner>}
         <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>
           {line.purchases.map(p => <React.Fragment key={p.id}>{link(View.Procurement, <>{uiText("采购 ")}<Mono>{p.code}</Mono> · {impactStateLabel(p.state)} · {q(p.quantity)} {uiText(p.unit)}</>, () => go('procurement', p.id, { orderLineId: line.lineId }))}</React.Fragment>)}
           {line.productions.map(p => <React.Fragment key={p.id}>{link(View.ProductionBoard, <>{uiText("生产 ")}<Mono>{p.code}</Mono> · {canReadSuppliers ? p.factory : uiText('已隐藏')} · {impactStateLabel(p.col)}{uiText(" · 分配 ")}{q(p.qty)}{uiText(" · 已完工 ")}{q(p.completed)}</>, () => go('production-board', undefined, { productionId: p.id, orderLineId: line.lineId }))}</React.Fragment>)}

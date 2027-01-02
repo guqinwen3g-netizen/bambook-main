@@ -1,12 +1,13 @@
 import { addToMap, mapNumber } from '../../../../server/src/shared/numericMap';
 import { LoadingRows } from '../PageLoading';
-import { FabricCandidates, type FabricCandidateDraft } from './FabricCandidates';
+import { FabricCandidates, validateFabricCandidateRows, type FabricCandidateDraft } from './FabricCandidates';
 import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../runtime/exportRequests';
 import {businessDate,businessNow,businessToday} from '../runtime/businessClock';
 import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
-import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../server/src/shared/mistRelationHold';
+import { isServiceSupplier, supplierBusinessDay, supplierUnavailableReason } from '../../../../server/src/shared/mistSupplierStatus';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 /** T2: original list/preview and board compositions, using the shared Mist workspace. */
 import React from 'react';
 import {developmentDomain,developmentInitiator,developmentInitiatorLabel} from '../../../../server/src/shared/mistDevelopmentDomain';
@@ -123,7 +124,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   const englishReady=isEnglishCatalogueLoaded();
   const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,pendingCreate,recover,saving,workspace,getLiveRevision}=useMistWorkspace();const hasPending=Boolean(pending||pendingCreate);const toast=useToast();const session = useOptionalMistSession();const canWrite=!!session?.hasPermission('products:write');const canReadSuppliers=!session||session.hasPermission('suppliers:read');const canReadCustomers=!session||session.hasPermission('relations:read');const canEditCandidatePrice=!session||session.hasPermission('procurement:write')||session.hasPermission('reports:admin');const members=workspaceMembers(workspace,state,session?.user);
   const liveStateRef=React.useRef(state);liveStateRef.current=state;
-  const hiddenCounterparties=React.useMemo(()=>collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers}),[state,canReadCustomers,canReadSuppliers]);
+  const hiddenCounterparties=React.useMemo(()=>collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers}),[state,canReadCustomers,canReadSuppliers]);
   const maskDevText=React.useCallback((raw?:string)=>(raw&&hiddenCounterparties.length?replaceHiddenCounterpartyNames(raw,hiddenCounterparties):(raw||'')),[hiddenCounterparties]);
   const stripDevHiddenForSearch=React.useCallback((raw?:string)=>(raw&&hiddenCounterparties.length?replaceHiddenCounterpartyNames(raw,hiddenCounterparties,''):(raw||'')),[hiddenCounterparties]);
   const [q,setQ]=React.useState(''),[stage,setStage]=React.useState<StageFilter>(-1),[owner,setOwner]=React.useState('all'),[customer,setCustomer]=React.useState(route.customerId||'all'),[initiator,setInitiator]=React.useState('all'),[category,setCategory]=React.useState('all'),[mode,setMode]=React.useState<'list'|'board'>('list'),[selected,setSelected]=React.useState<string|null>(null),[sort,setSort]=React.useState<DataTableSort|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');
@@ -275,6 +276,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
       maskDevText(f.name)!==(f.name||'')
       ||maskDevText(f.request)!==(f.request||'')
       ||maskDevText(f.answer)!==(f.answer||'')
+      ||(f.candidates||[]).some(c=>maskDevText(c.article)!==(c.article||'')||maskDevText(c.note)!==(c.note||''))
     ),
   ),[canReadCustomers,canReadSuppliers,maskDevText]);
   const fabricProtected=isFabricProtected(selectedFabric);
@@ -362,16 +364,17 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
         const activeFabric=liveFabric??selectedFabric;
         const chosenId=fabricForm.chosen||activeFabric?.chosenCandidateId||activeFabric?.candidates?.[0]?.id;
         const chosenCand=chosenId?activeFabric?.candidates?.find(c=>c.id===chosenId):undefined;
+        const day=supplierBusinessDay(businessNow());
         if(chosenCand?.supplierId&&liveState){
-          const rel=(liveState.market?.relations||[]).find(r=>r.supplierId===chosenCand.supplierId);
           const sup=(liveState.market?.suppliers||[]).find(s=>s.id===chosenCand.supplierId);
-          if(rel?.status==='archived'||sup?.status==='paused'||sup?.status==='blocked'){setFailure('所选候选供应商已停用或不可用，不能确认寻样结果');return;}
+          if(sup&&(isServiceSupplier(sup)||(sup.status&&supplierUnavailableReason(sup,day)))){setFailure('所选候选供应商已停用或不可用，不能确认寻样结果');return;}
+          if(supplierRelationArchivedReason(liveState,chosenCand.supplierId,!canReadSuppliers)){setFailure('所选候选供应商已停用或不可用，不能确认寻样结果');return;}
           const held=relationHoldReason(liveState,{supplierId:chosenCand.supplierId},!canReadSuppliers);
           if(held){setFailure(held);return;}
         }
         if(chosenCand?.productId&&liveState){
           const prod=(liveState.market?.products||[]).find(p=>p.id===chosenCand.productId);
-          if(!prod||prod.status==='archived'){setFailure('所选候选面料档案已归档或不存在，不能确认寻样结果');return;}
+          if(!prod||prod.status!=='active'||prod.category!=='fabric'){setFailure('所选候选面料档案已归档或不存在，不能确认寻样结果');return;}
         }
       }
     }
@@ -379,9 +382,40 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     let receipt:unknown;
     if(action==='create')receipt=await runWithRevision({type:'fabric.create',payload:{name:fabricForm.name,request:fabricForm.request,ownerId:fabricForm.ownerId,due:trimmedDue}},effectiveRevision);
     else if(action==='answer'&&fabricId){
-      const validCandidates=fabricForm.candidates.filter(c=>c.supplierId&&c.article.trim()).map(c=>canEditCandidatePrice?c:{...c,price:''});
+      const validCandidates=fabricForm.candidates.filter(c=>c.supplierId&&c.article.trim()).map(c=>canEditCandidatePrice?{...c,currency:((c.currency||'').trim()||'CNY').toUpperCase()}:{...c,price:'',currency:((c.currency||'').trim()||'CNY').toUpperCase()});
       const candidatesChanged=candidatesSnapshot(fabricForm.candidates)!==initialCandidatesRef.current;
       const includeCandidates=canEditCandidates&&(candidatesChanged||(!fabricForm.answer.trim()&&validCandidates.length>0));
+      if(includeCandidates){
+        const candErr=validateFabricCandidateRows(validCandidates,canEditCandidatePrice);
+        if(candErr){if(isSameScope()){fabricUnsaved.restore();setFailure(candErr);}return;}
+        const curState=liveStateRef.current;
+        if(curState){
+          const day=supplierBusinessDay(businessNow());
+          for(const cand of validCandidates){
+            const sup=(curState.market?.suppliers||[]).find(s=>s.id===cand.supplierId);
+            if(sup&&(isServiceSupplier(sup)||(sup.status&&supplierUnavailableReason(sup,day)))){
+              if(isSameScope()){fabricUnsaved.restore();setFailure('所选候选供应商已停用或不可用，请重新选择');}
+              return;
+            }
+            if(supplierRelationArchivedReason(curState,cand.supplierId,!canReadSuppliers)){
+              if(isSameScope()){fabricUnsaved.restore();setFailure('所选候选供应商已停用或不可用，请重新选择');}
+              return;
+            }
+            const held=relationHoldReason(curState,{supplierId:cand.supplierId},!canReadSuppliers);
+            if(held){
+              if(isSameScope()){fabricUnsaved.restore();setFailure(held);}
+              return;
+            }
+            if(cand.productId){
+              const prod=(curState.market?.products||[]).find(p=>p.id===cand.productId);
+              if(!prod||prod.status!=='active'||prod.category!=='fabric'){
+                if(isSameScope()){fabricUnsaved.restore();setFailure('所选候选面料档案已归档或不可用，请重新选择');}
+                return;
+              }
+            }
+          }
+        }
+      }
       receipt=await runWithRevision({type:'fabric.answer',payload:{id:fabricId,answer:fabricForm.answer,fileIds:fabricForm.fileIds,...(includeCandidates?{candidates:validCandidates}:{})}},effectiveRevision);
     }
     else if(action==='update'&&fabricId)receipt=await runWithRevision({type:'fabric.update',payload:{id:fabricId,name:fabricForm.name,request:fabricForm.request,ownerId:fabricForm.ownerId,due:trimmedDue}},effectiveRevision);
@@ -445,7 +479,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
       {fabricId&&sourcingEditable&&<Field label={uiText("取消原因")}><TextInput aria-label={uiText("取消原因")} disabled={writeLocked} value={fabricForm.cancelReason} onChange={event=>setFabricForm(form=>({...form,cancelReason:event.target.value}))} /></Field>}
       {selectedFabric?.cancelled&&<Banner tone="neutral" title={uiText("已取消")} preserveText>{maskDevText(selectedFabric.cancelled.reason)}</Banner>}
       {fabricId&&sourcingEditable&&<UploadZone disabled={writeLocked||!canWrite} hint={uiText("上传候选面料资料")} onFiles={files=>{if(!writeLocked&&canWrite)void uploadAnswer(files);}} />}
-      {fabricForm.fileIds.map(id=>{const file=fileById.get(id);return file?<div className="mist-row mist-section" key={id}><FileName file={file} files={fabricForm.fileIds.map(x=>fileById.get(x))}/><TextLink disabled={busy} onClick={()=>void downloadFile(file).catch(cause=>setFailure(String(cause)))}>{uiText("下载")}</TextLink>{sourcingEditable&&<TextLink disabled={writeLocked} onClick={()=>setFabricForm(form=>({...form,fileIds:form.fileIds.filter(item=>item!==id)}))}>{uiText("移除")}</TextLink>}</div>:<div className="mist-row mist-section" key={id}><span className="mist-muted">{ui`附件不可用（${id}）`}</span><span className="mist-spacer" />{sourcingEditable&&<TextLink disabled={writeLocked} onClick={()=>setFabricForm(form=>({...form,fileIds:form.fileIds.filter(item=>item!==id)}))}>{uiText("移除")}</TextLink>}</div>;})}
+      {fabricForm.fileIds.map(id=>{const file=fileById.get(id);return file?<div className="mist-row mist-section" key={id}><FileName file={file} files={fabricForm.fileIds.map(x=>fileById.get(x))} formatName={maskDevText}/><TextLink disabled={busy} onClick={()=>void downloadFile({ ...file, name: maskDevText(file.name) }).catch(cause=>setFailure(String(cause)))}>{uiText("下载")}</TextLink>{sourcingEditable&&<TextLink disabled={writeLocked} onClick={()=>setFabricForm(form=>({...form,fileIds:form.fileIds.filter(item=>item!==id)}))}>{uiText("移除")}</TextLink>}</div>:<div className="mist-row mist-section" key={id}><span className="mist-muted">{ui`附件不可用（${id}）`}</span><span className="mist-spacer" />{sourcingEditable&&<TextLink disabled={writeLocked} onClick={()=>setFabricForm(form=>({...form,fileIds:form.fileIds.filter(item=>item!==id)}))}>{uiText("移除")}</TextLink>}</div>;})}
     </Dialog>
     {fabricUnsaved.dialog}
   </MistPage>;

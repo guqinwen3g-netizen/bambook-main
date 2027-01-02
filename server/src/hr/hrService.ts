@@ -1195,7 +1195,7 @@ export function createHrService(prisma: PrismaClient) {
     return typeof db.$transaction === 'function' ? db.$transaction(runInTx) : runInTx(db);
   }
 
-  async function computeRunTotals(runId: string, client: any = db) {
+  async function computeRunTotals(runId: string, client: any = db, rejectNegative = false) {
     const items = await client.payrollItem.findMany({ where: { runId }, orderBy: { id: 'asc' }, take: HR_QUERY_CAP + 1 });
     if (items.length > HR_QUERY_CAP) {
       throw hrQueryCapError('工资明细记录超出汇总安全上限，请联系管理员核对');
@@ -1204,6 +1204,9 @@ export function createHrService(prisma: PrismaClient) {
     for (const i of items) {
       if (typeof i?.net !== 'number' || !Number.isFinite(i.net)) {
         throw new HrError('VALIDATION_FAILED', `工资明细 ${i?.id || ''} 实发金额缺失或无效，无法汇总工资单`);
+      }
+      if (rejectNegative && i.net < 0) {
+        throw new HrError('VALIDATION_FAILED', '工资单存在负实发明细，请先核对调整后再确认');
       }
       totalNetCents += Math.round(i.net * 100);
     }
@@ -1260,25 +1263,37 @@ export function createHrService(prisma: PrismaClient) {
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT "id" FROM "PayrollRun" WHERE "id" = ${runId} FOR NO KEY UPDATE`;
       }
-      const run = await tx.payrollRun.findUnique({ where: { id: runId }, include: { items: true } });
+      const run = await tx.payrollRun.findUnique({ where: { id: runId } });
       if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
       if (run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 可确认（当前 ${run.status}）`);
-      if (run.items.length === 0) throw new HrError('VALIDATION_FAILED', '空工资单不可确认，请先生成明细');
-      if (run.items.some((i: any) => typeof i.net === 'number' && i.net < 0)) {
-        throw new HrError('VALIDATION_FAILED', '工资单存在负实发明细，请先核对调整后再确认');
-      }
-      const totals = typeof tx.payrollItem?.findMany === 'function'
-        ? await computeRunTotals(runId, tx)
-        : (() => {
-            let totalNetCents = 0;
-            for (const i of run.items) {
-              if (typeof i?.net !== 'number' || !Number.isFinite(i.net)) {
-                throw new HrError('VALIDATION_FAILED', `工资明细 ${i?.id || ''} 实发金额缺失或无效，无法汇总工资单`);
+      let totals: { totalNet: number; headcount: number };
+      if (Array.isArray(run.items)) {
+        if (run.items.length === 0) throw new HrError('VALIDATION_FAILED', '空工资单不可确认，请先生成明细');
+        if (run.items.some((i: any) => typeof i.net === 'number' && i.net < 0)) {
+          throw new HrError('VALIDATION_FAILED', '工资单存在负实发明细，请先核对调整后再确认');
+        }
+        totals = typeof tx.payrollItem?.findMany === 'function'
+          ? await computeRunTotals(runId, tx, true)
+          : (() => {
+              let totalNetCents = 0;
+              for (const i of run.items) {
+                if (typeof i?.net !== 'number' || !Number.isFinite(i.net)) {
+                  throw new HrError('VALIDATION_FAILED', `工资明细 ${i?.id || ''} 实发金额缺失或无效，无法汇总工资单`);
+                }
+                totalNetCents += Math.round(i.net * 100);
               }
-              totalNetCents += Math.round(i.net * 100);
-            }
-            return { totalNet: totalNetCents / 100, headcount: run.items.length };
-          })();
+              return { totalNet: totalNetCents / 100, headcount: run.items.length };
+            })();
+      } else {
+        if (typeof tx.payrollItem?.findFirst === 'function') {
+          const negative = await tx.payrollItem.findFirst({ where: { runId, net: { lt: 0 } }, select: { id: true } });
+          if (negative) {
+            throw new HrError('VALIDATION_FAILED', '工资单存在负实发明细，请先核对调整后再确认');
+          }
+        }
+        totals = await computeRunTotals(runId, tx, true);
+        if (totals.headcount === 0) throw new HrError('VALIDATION_FAILED', '空工资单不可确认，请先生成明细');
+      }
       const changed = await tx.payrollRun.updateMany({
         where: { id: runId, status: 'Draft' },
         data: { ...totals, status: 'Confirmed', confirmedAt: new Date() },
@@ -1385,18 +1400,61 @@ export function createHrService(prisma: PrismaClient) {
   async function listPerformanceCycles() {
     const cycles = await db.performanceCycle.findMany({
       orderBy: [{ period: 'desc' }, { id: 'desc' }],
-      include: { reviews: true },
       take: 101,
     });
     if (cycles.length > 100) {
       throw hrQueryCapError('绩效考核周期超出单次查询安全上限（100 条），请联系管理员归档');
     }
-    return cycles.map((c: any) => ({
-      ...c,
-      reviewCount: c.reviews.length,
-      confirmedCount: c.reviews.filter((r: any) => r.status === 'Confirmed').length,
-      reviews: undefined,
-    }));
+    const needCounts = cycles.filter((c: any) => !Array.isArray(c.reviews)).map((c: any) => c.id);
+    const totalByCycle = new Map<string, number>();
+    const confirmedByCycle = new Map<string, number>();
+    if (needCounts.length > 0) {
+      if (typeof (db as any).performanceReview?.groupBy === 'function') {
+        const CHUNK = 200;
+        for (let i = 0; i < needCounts.length; i += CHUNK) {
+          const chunk = needCounts.slice(i, i + CHUNK);
+          const grouped = await (db as any).performanceReview.groupBy({
+            by: ['cycleId', 'status'],
+            where: { cycleId: { in: chunk } },
+            _count: { _all: true },
+          });
+          for (const g of grouped) {
+            const cnt = typeof g?._count?._all === 'number' ? g._count._all : 0;
+            totalByCycle.set(g.cycleId, (totalByCycle.get(g.cycleId) ?? 0) + cnt);
+            if (g.status === 'Confirmed') {
+              confirmedByCycle.set(g.cycleId, (confirmedByCycle.get(g.cycleId) ?? 0) + cnt);
+            }
+          }
+        }
+      } else if (typeof (db as any).performanceReview?.count === 'function') {
+        await Promise.all(
+          needCounts.map(async (cycleId: string) => {
+            const [total, confirmed] = await Promise.all([
+              (db as any).performanceReview.count({ where: { cycleId } }),
+              (db as any).performanceReview.count({ where: { cycleId, status: 'Confirmed' } }),
+            ]);
+            totalByCycle.set(cycleId, total);
+            confirmedByCycle.set(cycleId, confirmed);
+          }),
+        );
+      }
+    }
+    return cycles.map((c: any) => {
+      if (Array.isArray(c.reviews)) {
+        return {
+          ...c,
+          reviewCount: c.reviews.length,
+          confirmedCount: c.reviews.filter((r: any) => r.status === 'Confirmed').length,
+          reviews: undefined,
+        };
+      }
+      return {
+        ...c,
+        reviewCount: totalByCycle.get(c.id) ?? 0,
+        confirmedCount: confirmedByCycle.get(c.id) ?? 0,
+        reviews: undefined,
+      };
+    });
   }
 
   /** 录入/更新评定（自评阶段）：upsert by (cycleId,userId)，仅 Draft 可改；kpi 数组结构化校验 */

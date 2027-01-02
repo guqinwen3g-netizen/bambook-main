@@ -1,7 +1,8 @@
 import type { MistState, MistTarget } from '../../../../server/src/shared/mistWorkspace';
 import { canOpenMistView } from '../routeAccess';
 import type { View } from '../../../../types';
-import { collectHiddenCounterpartyNames, isRiskSourceHidden, replaceHiddenCounterpartyNames } from './riskPrivacy';
+import { collectHiddenTextTokens, isRiskSourceHidden, replaceHiddenCounterpartyNames } from './riskPrivacy';
+import { hiddenSideContactData, messageTouchesHiddenSide } from '../pages/ConfirmationEmailPicker';
 
 const ADMIN_GOVERNANCE_ENTITY_TYPES = new Set(['workspace', 'teamScope', 'settings', 'company', 'seal', 'hr', 'department', 'role', 'user', 'admin']);
 const ADMIN_GOVERNANCE_EVENT_RE = /^(?:启用|停用|修改)印章|管理业务线|调整小组「|成员交接：|更新公司资料|配置审批资格|新增成员|停用成员|启用成员/;
@@ -41,6 +42,10 @@ export function workspaceEventAccessMeta(
   const { state, hiddenKeys, hasPermission } = ctx;
   const canReadCustomers = hasPermission('relations:read');
   const canReadSuppliers = hasPermission('suppliers:read');
+  const canReadCost = hasPermission('sensitive:cost') || hasPermission('pricing:read') || hasPermission('pricing:admin') || hasPermission('reports:admin') || hasPermission('quotations:approve');
+  const canReadBomCost = hasPermission('sensitive:cost') || hasPermission('bom:write') || hasPermission('bom:admin') || hasPermission('reports:admin');
+  const canReadFabricCost = hasPermission('sensitive:cost') || hasPermission('pricing:admin');
+  const canReadProfit = hasPermission('sensitive:profit');
   const claimsHidden = hiddenKeys.has('claims') || !hasPermission('aftersales:read');
   const canAI = ctx.canAI ?? (hasPermission('ai:chat') && !ctx.platformOperator && !ctx.platformCompany);
 
@@ -124,12 +129,12 @@ export function workspaceEventAccessMeta(
       return {
         target: { view: 'orders', id: event.entityId },
         hiddenKey: 'orderCosts',
-        blocked: !hasPermission('invoices:read') || !hasPermission('vouchers:read'),
+        blocked: !hasPermission('invoices:read') || !hasPermission('vouchers:read') || !canReadCost,
       };
     case 'bom':
-      return { target: { view: 'bom', id: event.entityId }, hiddenKey: 'bom', blocked: !hasPermission('bom:read') };
+      return { target: { view: 'bom', id: event.entityId }, hiddenKey: 'bom', blocked: !hasPermission('bom:read') || !canReadBomCost };
     case 'pricing':
-      return { target: { view: 'pricing', id: event.entityId }, hiddenKey: 'pricing', blocked: !hasPermission('pricing:read') };
+      return { target: { view: 'pricing', id: event.entityId }, hiddenKey: 'pricing', blocked: !hasPermission('pricing:read') || !canReadFabricCost || !canReadProfit };
     case 'claim':
     case 'credit':
       return { target: { view: 'claims', id: event.entityId }, hiddenKey: 'claims', blocked: claimsHidden };
@@ -172,15 +177,39 @@ export function workspaceEventAccessMeta(
     case 'quotation':
       return { target: { view: 'quotations', id: event.entityId }, hiddenKey: 'quotations', blocked: !hasPermission('quotations:read') };
     case 'campaign':
+      return { target: { view: 'marketing', id: event.entityId }, hiddenKey: 'marketing', blocked: !hasPermission('marketing:read') };
     case 'lead':
     case 'lookbook':
-      return { target: { view: 'marketing', id: event.entityId }, hiddenKey: 'marketing', blocked: !hasPermission('marketing:read') };
+      return { target: { view: 'marketing', id: event.entityId }, hiddenKey: 'marketing', blocked: !hasPermission('marketing:read') || !canReadCustomers };
     case 'season':
     case 'trend':
     case 'show':
       return { target: { view: 'seasons', id: event.entityId }, hiddenKey: 'seasons', blocked: !hasPermission('seasons:read') };
-    case 'email':
-      return { target: { view: 'emails', id: event.entityId }, hiddenKey: 'email', blocked: !hasPermission('emails:read') };
+    case 'email': {
+      if (!hasPermission('emails:read')) {
+        return { target: { view: 'emails', id: event.entityId }, hiddenKey: 'email', blocked: true };
+      }
+      if (!canReadCustomers || !canReadSuppliers) {
+        const hiddenSide = hiddenSideContactData(state, canReadCustomers, canReadSuppliers);
+        const msg = event.entityId ? (state?.email?.messages || []).find(m => m.id === event.entityId) : undefined;
+        if (msg) {
+          if (messageTouchesHiddenSide(state, msg, canReadCustomers, canReadSuppliers, hiddenSide)) {
+            return { target: { view: 'emails', id: event.entityId }, hiddenKey: 'email', blocked: true };
+          }
+        } else {
+          const isKnownAccountOrTemplate = Boolean(
+            event.entityId && (
+              (state?.email?.accounts || []).some(a => a.id === event.entityId)
+              || (state?.email?.templates || []).some(t => t.id === event.entityId)
+            ),
+          );
+          if (!isKnownAccountOrTemplate) {
+            return { target: { view: 'emails', id: event.entityId }, hiddenKey: 'email', blocked: true };
+          }
+        }
+      }
+      return { target: { view: 'emails', id: event.entityId }, hiddenKey: 'email', blocked: false };
+    }
     case 'employee':
       return { target: { view: 'hr', id: event.entityId }, hiddenKey: 'employees', blocked: !hasPermission('hr:read') };
     case 'assistant':
@@ -251,7 +280,7 @@ export function isWorkspaceEventVisible(
   );
 }
 
-/** 过滤并脱敏工作区事件流：无权对象或未知事件类型默认隐藏（fail-closed），自由文本中的隐藏客商名统一脱敏。 */
+/** 过滤并脱敏工作区事件流：无权对象或未知事件类型默认隐藏（fail-closed），自由文本中的隐藏客商名、联系人邮箱与供应商地点统一脱敏。 */
 export function visibleWorkspaceEvents(
   events: readonly WorkspaceEventRow[] | null | undefined,
   ctx: EventVisibilityContext,
@@ -259,7 +288,8 @@ export function visibleWorkspaceEvents(
   if (!events?.length) return [];
   const canReadCustomers = ctx.hasPermission('relations:read');
   const canReadSuppliers = ctx.hasPermission('suppliers:read');
-  const hiddenNames = collectHiddenCounterpartyNames(ctx.state, { canReadCustomers, canReadSuppliers });
+  const hiddenContactTerms = hiddenSideContactData(ctx.state, canReadCustomers, canReadSuppliers).hiddenTerms;
+  const hiddenNames = collectHiddenTextTokens(ctx.state, { canReadCustomers, canReadSuppliers }, hiddenContactTerms);
   const out: WorkspaceEventRow[] = [];
   for (const event of events) {
     if (!isWorkspaceEventVisible(event, ctx)) continue;
@@ -274,7 +304,7 @@ export type EntityEventVisibility = {
   canReadSuppliers: boolean;
 };
 
-/** 详情页单实体时间线统一脱敏与过滤入口：按实体匹配规则过滤后，统一对自由文本中的隐藏客户/供应商名称脱敏。 */
+/** 详情页单实体时间线统一脱敏与过滤入口：按实体匹配规则过滤后，统一对自由文本中的隐藏客户/供应商名称、联系人邮箱与供应商地点脱敏。 */
 export function visibleEntityEvents(
   state: MistState | null | undefined,
   matcher: (event: WorkspaceEventRow) => boolean,
@@ -282,7 +312,8 @@ export function visibleEntityEvents(
 ): WorkspaceEventRow[] {
   const events = state?.events;
   if (!events?.length) return [];
-  const hiddenNames = collectHiddenCounterpartyNames(state, vis);
+  const hiddenContactTerms = hiddenSideContactData(state, vis.canReadCustomers, vis.canReadSuppliers).hiddenTerms;
+  const hiddenNames = collectHiddenTextTokens(state, vis, hiddenContactTerms);
   const out: WorkspaceEventRow[] = [];
   for (const event of events) {
     if (!matcher(event)) continue;

@@ -18,6 +18,7 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 import { isRevisionConflictError } from './useRevisionLock';
 import { View } from '../../../../../types';
 import { visibleEntityEvents } from '../../runtime/eventVisibility';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 export const marketLabels: Record<string, string> = {
   active: '使用中', archived: '已归档', Archived: '已归档', blocked: '已停用',
@@ -230,10 +231,20 @@ function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: Mar
   const busy = op.busy || upload.busy || w.saving, canChange = !locked && !busy && !hasPending;
   const retry = staged.length > 0 && !locked && !hasPending;
   const replace = async (fileIds: string[]) => { await save(fileIds); upload.clearStaged(); };
+  const canReadCustomers = !w.session || typeof w.session.hasPermission !== 'function' || w.session.hasPermission('relations:read');
+  const canReadSuppliers = !w.session || typeof w.session.hasPermission !== 'function' || w.session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskFileName = React.useCallback(
+    (name: string) => (hiddenNames.length ? replaceHiddenCounterpartyNames(name, hiddenNames) : name),
+    [hiddenNames],
+  );
   const content = <>
     {upload.owned && !w.saving && <Banner tone="warn" title={uiText('附件上传结果待核对')} actions={<Button disabled={busy || locked} onClick={() => void op.execute(upload.verify)}>{uiText('核对并关联')}</Button>} />}
     {!upload.owned && (upload.failure || op.error) && <Banner tone="bad" title={uiText("附件未保存")} actions={retry ? <Button size="sm" disabled={busy} onClick={() => void op.execute(() => upload.add([]))}>{uiText("重试关联已上传附件")}</Button> : undefined}>{upload.failure || op.error}</Banner>}
-    {ids.map(id => { const f = w.state?.files.find(f => f.id === id), role = kind === 'product' ? imageRole(w.state?.files, ids, id) : undefined; return f ? <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }} key={id}><FileName file={f} files={ids.map(x => w.state?.files.find(y => y.id === x))} label={uiText(staged.includes(id) ? `${f.name} · 待关联` : undefined)} />{kind === 'product' && <ImageRoleTag files={w.state?.files} ids={ids} id={id} />}<span className="mist-spacer" />{canChange && role === 'supplement' && <TextLink data-ai-sensitive="true" onClick={() => void op.execute(() => replace(withPrimaryImage(ids, id)))}>{uiText("设为主图")}</TextLink>}<TextLink onClick={() => void op.execute(() => w.downloadFile(f))}>{uiText("下载")}</TextLink>{canChange && <TextLink onClick={() => void op.execute(() => replace(ids.filter(x => x !== id)))}>{uiText("移除")}</TextLink>}</div> : <p key={id}>{uiText("附件暂不可用")}</p>; })}
+    {ids.map(id => { const f = w.state?.files.find(f => f.id === id), role = kind === 'product' ? imageRole(w.state?.files, ids, id) : undefined; const masked = f ? maskFileName(f.name) : ''; const safeFile = f ? { ...f, name: masked } : null; return f && safeFile ? <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }} key={id}><FileName file={f} files={ids.map(x => w.state?.files.find(y => y.id === x))} formatName={maskFileName} label={staged.includes(id) ? `${masked} · ${uiText('待关联')}` : masked} />{kind === 'product' && <ImageRoleTag files={w.state?.files} ids={ids} id={id} />}<span className="mist-spacer" />{canChange && role === 'supplement' && <TextLink data-ai-sensitive="true" onClick={() => void op.execute(() => replace(withPrimaryImage(ids, id)))}>{uiText("设为主图")}</TextLink>}<TextLink onClick={() => void op.execute(() => w.downloadFile(safeFile))}>{uiText("下载")}</TextLink>{canChange && <TextLink onClick={() => void op.execute(() => replace(ids.filter(x => x !== id)))}>{uiText("移除")}</TextLink>}</div> : <p key={id}>{uiText("附件暂不可用")}</p>; })}
     {!locked && <UploadZone disabled={!canChange} title={uiText(busy ? '附件处理中' : kind === 'product' ? imageUploadTitle(w.state?.files, ids) : '选择实际文件上传')} onFiles={files => { if (canChange) void op.execute(() => upload.add(files)); }} />}
   </>;
   return bare ? <div className="mist-col" style={{ gap: 10 }}>{content}</div> : <Card><CardHeader title={uiText("附件与凭据")} /><CardBody>{content}</CardBody></Card>;
@@ -361,5 +372,12 @@ export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'c
       throw error;
     }
   };
-  return <><div className="mist-row mist-module-actions">{row.productIds.map(id => { const label = w.market.products.find(p => p.id === id)?.name || uiText('产品档案'); return canOpenProducts ? <Button key={id} onClick={() => w.go('products', id)}>{label}</Button> : <Pill key={id} tone="neutral" preserveLabel>{label}</Pill>; })}{canWrite && <Button onClick={openDialog}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open && canWrite} title={uiText("管理关联产品")} onClose={requestCloseDialog} footer={<><Button disabled={op.busy} onClick={requestCloseDialog}>{uiText(hasPending ? "关闭" : "取消")}</Button><Button variant="primary" loading={op.busy} disabled={!canWrite || op.busy || w.saving || hasPending} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")} preserveText>{uiText(op.error)}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={`${p.sku} · ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}`} preserveLabel checked={selected.includes(p.id)} disabled={!canWrite || op.busy || w.saving || hasPending || (p.status === 'archived' && !selected.includes(p.id))} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog>{unsaved.dialog}</>;
+  const canReadCustomers = !w.session || typeof w.session.hasPermission !== 'function' || w.session.hasPermission('relations:read');
+  const canReadSuppliers = !w.session || typeof w.session.hasPermission !== 'function' || w.session.hasPermission('suppliers:read');
+  const hiddenProductNames = React.useMemo(
+    () => collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskProductName = (name?: string) => (name && hiddenProductNames.length ? replaceHiddenCounterpartyNames(name, hiddenProductNames) : name || '');
+  return <><div className="mist-row mist-module-actions">{row.productIds.map(id => { const rawName = w.market.products.find(p => p.id === id)?.name; const label = rawName ? maskProductName(rawName) : uiText('产品档案'); return canOpenProducts ? <Button key={id} onClick={() => w.go('products', id)}>{label}</Button> : <Pill key={id} tone="neutral" preserveLabel>{label}</Pill>; })}{canWrite && <Button onClick={openDialog}>{uiText("管理关联产品")}</Button>}</div><Dialog open={open && canWrite} title={uiText("管理关联产品")} onClose={requestCloseDialog} footer={<><Button disabled={op.busy} onClick={requestCloseDialog}>{uiText(hasPending ? "关闭" : "取消")}</Button><Button variant="primary" loading={op.busy} disabled={!canWrite || op.busy || w.saving || hasPending} onClick={() => void op.execute(save)}>{uiText("保存关联")}</Button></>}>{op.error && <Banner tone="bad" title={uiText("关联未保存")} preserveText>{uiText(op.error)}</Banner>}{allowed.length ? <FormGrid cols={1}>{allowed.map(p => <Checkbox key={p.id} label={`${p.sku} · ${maskProductName(p.name)}${p.status === 'archived' ? uiText('（已归档）') : ''}`} preserveLabel checked={selected.includes(p.id)} disabled={!canWrite || op.busy || w.saving || hasPending || (p.status === 'archived' && !selected.includes(p.id))} onChange={checked => setSelected(ids => checked ? [...ids, p.id] : ids.filter(id => id !== p.id))} />)}</FormGrid> : <EmptyState title={uiText("没有可关联的产品")} description={uiText("先建立产品档案后再选择。")} />}</Dialog>{unsaved.dialog}</>;
 }

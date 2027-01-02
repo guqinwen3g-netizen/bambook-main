@@ -587,10 +587,18 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
             const chunk = affectedUserIds.slice(i, i + BATCH_CHUNK);
             if (typeof (tx as any).$queryRaw === 'function') {
               await (tx as any).$queryRaw`
-                SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+                SELECT u."id" FROM "UserAccount" u
+                INNER JOIN "CompanyMember" cm ON cm."userId" = u."id"
+                WHERE u."id" = ANY(${chunk}::text[]) AND u."deletedAt" IS NULL AND cm."companyId" = ${id}::uuid
+                ORDER BY u."id" ASC FOR NO KEY UPDATE OF u
               `;
             }
-            const accounts = await tx.userAccount.findMany({ where: { id: { in: chunk }, deletedAt: null }, select: { id: true, metadata: true }, orderBy: { id: 'asc' }, take: chunk.length });
+            const accounts = await tx.userAccount.findMany({
+              where: { id: { in: chunk }, deletedAt: null, companyMembers: { some: { companyId: id } } },
+              select: { id: true, metadata: true },
+              orderBy: { id: 'asc' },
+              take: chunk.length,
+            });
             const byId = new Map(accounts.map(a => [a.id, a.metadata]));
             for (const uid of chunk) {
               if (!byId.has(uid)) continue;

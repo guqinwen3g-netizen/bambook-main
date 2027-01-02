@@ -20,14 +20,33 @@ export const COMPANY_SYSTEM_ROLE_CODES: string[] = [
  * 已存在的公司岗位保持原配置，重复调用不能补回公司有意撤销的权限。
  */
 export async function provisionCompanyRoles(tx: Prisma.TransactionClient, companyId: string): Promise<number> {
-  const existing = await tx.role.findMany({ where: { id: { in: COMPANY_SYSTEM_ROLE_CODES.map(code => `${code}@${companyId}`) } }, select: { id: true, companyId: true } });
+  const roleIds = COMPANY_SYSTEM_ROLE_CODES.map(code => `${code}@${companyId}`);
+  const existing = await tx.role.findMany({
+    where: { id: { in: roleIds } },
+    select: { id: true, companyId: true },
+    orderBy: { id: 'asc' },
+    take: COMPANY_SYSTEM_ROLE_CODES.length + 1,
+  });
+  if (existing.length > COMPANY_SYSTEM_ROLE_CODES.length) throw new Error('公司岗位数量异常，请核对角色数据。');
   if (existing.some(role => role.companyId !== companyId)) throw new Error('公司岗位标识冲突。');
   const existingIds = new Set(existing.map(role => role.id));
   const pending = COMPANY_SYSTEM_ROLE_CODES.filter(code => !existingIds.has(`${code}@${companyId}`)).map(code => ({ code: code as SystemRoleId, scopes: getDatabaseSeedScopeListForRole(code as SystemRoleId) }));
   if (!pending.length) return 0;
   const scopes = [...new Set(pending.flatMap(role => role.scopes))];
   await tx.permission.createMany({ data: scopes.map(scope => ({ id: randomUUID(), scope, description: PERMISSION_SCOPES[scope as keyof typeof PERMISSION_SCOPES] })), skipDuplicates: true });
-  const catalog = new Map((await tx.permission.findMany({ where: { scope: { in: scopes } }, select: { id: true, scope: true } })).map(permission => [permission.scope, permission.id]));
+  const catalog = new Map<string, string>();
+  const PERMISSION_CHUNK = 200;
+  for (let i = 0; i < scopes.length; i += PERMISSION_CHUNK) {
+    const chunk = scopes.slice(i, i + PERMISSION_CHUNK);
+    const perms = await tx.permission.findMany({
+      where: { scope: { in: chunk } },
+      select: { id: true, scope: true },
+      orderBy: { id: 'asc' },
+      take: chunk.length + 1,
+    });
+    if (perms.length > chunk.length) throw new Error('权限目录记录数量异常，请核对权限数据。');
+    for (const permission of perms) catalog.set(permission.scope, permission.id);
+  }
   for (const { code, scopes: grants } of pending) {
     const id = `${code}@${companyId}`, meta = SYSTEM_ROLE_META[code];
     await tx.role.create({ data: { id, companyId, code, name: meta.name, description: meta.description, isSystem: true } });

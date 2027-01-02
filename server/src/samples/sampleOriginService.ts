@@ -410,9 +410,25 @@ export async function sampleOriginLockHints(db: any, sampleIds: string[]): Promi
   return { caseIds: ids([...rows.map((row: any) => row.sourceSnapshot?.batch?.caseId), ...seals.map((row: any) => row.developmentCaseId), ...batches.map((row: any) => row.developmentCaseId)]), sealIds, batchIds };
 }
 export async function lockSampleOriginParents(tx: any, hints: SampleOriginLockHints): Promise<void> {
-  for (const id of ids(hints.caseIds)) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "DevelopmentCase" WHERE "id"=${id} FOR UPDATE`);
-  for (const id of ids(hints.sealIds)) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SealSample" WHERE "id"=${id} FOR UPDATE`);
-  for (const id of ids(hints.batchIds)) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SampleBatch" WHERE "id"=${id} FOR UPDATE`);
+  const caseIds = ids(hints.caseIds);
+  const sealIds = ids(hints.sealIds);
+  const batchIds = ids(hints.batchIds);
+  if (caseIds.length > ORIGIN_BULK_CAP || sealIds.length > ORIGIN_BULK_CAP || batchIds.length > ORIGIN_BULK_CAP) {
+    originOverflow('样品来源加锁记录数量超出安全上限，请联系管理员核对');
+  }
+  const LOCK_CHUNK = 200;
+  for (let i = 0; i < caseIds.length; i += LOCK_CHUNK) {
+    const chunk = caseIds.slice(i, i + LOCK_CHUNK);
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "DevelopmentCase" WHERE "id" IN (${Prisma.join(chunk)}) ORDER BY "id" ASC FOR UPDATE`);
+  }
+  for (let i = 0; i < sealIds.length; i += LOCK_CHUNK) {
+    const chunk = sealIds.slice(i, i + LOCK_CHUNK);
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SealSample" WHERE "id" IN (${Prisma.join(chunk)}) ORDER BY "id" ASC FOR UPDATE`);
+  }
+  for (let i = 0; i < batchIds.length; i += LOCK_CHUNK) {
+    const chunk = batchIds.slice(i, i + LOCK_CHUNK);
+    await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "SampleBatch" WHERE "id" IN (${Prisma.join(chunk)}) ORDER BY "id" ASC FOR UPDATE`);
+  }
 }
 export async function loadSampleOriginCommand(tx: any, caseId: string, command: SampleOriginCommand) {
   if (!command || Object.keys(command).some(key => !['batchId','sourceRound','expectedUpdatedAt','expectedHistoryRevision','expectedFactoryId','expectedEventId','expectedContentFingerprint'].includes(key))

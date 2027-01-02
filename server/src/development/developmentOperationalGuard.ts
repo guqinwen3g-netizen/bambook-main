@@ -30,7 +30,7 @@ export async function assertDevelopmentOperationalWrite(
   const rows = await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "DevelopmentCase" WHERE "id" = ${caseId} AND "deletedAt" IS NULL FOR UPDATE`);
   if (!rows.length) reject('NOT_FOUND', '开发案不存在或已删除');
   const event = await tx.developmentLifecycleEvent.findFirst({
-    where: { developmentCaseId: caseId }, orderBy: { revision: 'desc' },
+    where: { developmentCaseId: caseId }, orderBy: [{ revision: 'desc' }, { id: 'desc' }],
   });
   if (operation === 'delete' && event) reject('LIFECYCLE_HISTORY_EXISTS', '已有暂停、恢复或结案历史，不能删除开发案');
   if (event?.state === 'paused') reject('DEVELOPMENT_PAUSED', '开发已暂停，请先明确恢复后再修改开发内容');

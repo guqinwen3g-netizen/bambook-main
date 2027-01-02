@@ -258,6 +258,82 @@ export function maskSupplierLocation(
   return raw;
 }
 
+/** 收集无权查看供应商时需脱敏的供应商地址与供应商托管仓名称（按长度降序）。 */
+export function collectHiddenSupplierLocationTokens(
+  state: MistState | null | undefined,
+  canReadSuppliers: boolean,
+): string[] {
+  if (canReadSuppliers || !state) return [];
+  const tokens = new Set<string>();
+  for (const s of state.market?.suppliers || []) {
+    const addr = typeof s?.address === 'string' ? s.address.trim() : '';
+    if (addr.length >= 4) tokens.add(addr);
+  }
+  for (const w of state.fulfillment?.warehouses || []) {
+    if (!w?.name) continue;
+    if (w.custodian === 'supplier' || Boolean(w.supplierId)) {
+      const wn = w.name.trim();
+      if (wn.length >= 2) tokens.add(wn);
+    }
+  }
+  return [...tokens].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * 合并隐藏往来方名称、供应商地址/托管仓与可选扩展敏感词（如联系人邮箱），按长度降序去重，
+ * 供单趟正则脱敏使用，避免短公司名先替换破坏复合地址或邮箱匹配。
+ */
+export function collectHiddenTextTokens(
+  state: MistState | null | undefined,
+  vis: CounterpartyDisplayVisibility,
+  extraTerms?: readonly string[],
+): string[] {
+  const tokens = new Set<string>(collectHiddenCounterpartyNames(state, vis));
+  for (const loc of collectHiddenSupplierLocationTokens(state, vis.canReadSuppliers)) tokens.add(loc);
+  if (extraTerms?.length) {
+    for (const term of extraTerms) {
+      const t = typeof term === 'string' ? term.trim() : '';
+      if (t.length >= 2) tokens.add(t);
+    }
+  }
+  return [...tokens].sort((a, b) => b.length - a.length);
+}
+
+/** 单趟脱敏自由文本中的隐藏往来方名称、供应商地址/托管仓与可选扩展敏感词。 */
+export function maskHiddenText(
+  raw: string | null | undefined,
+  state: MistState | null | undefined,
+  vis: CounterpartyDisplayVisibility,
+  opts?: { extraTerms?: readonly string[]; placeholder?: string },
+): string {
+  if (!raw) return '';
+  const tokens = collectHiddenTextTokens(state, vis, opts?.extraTerms);
+  return tokens.length ? replaceHiddenCounterpartyNames(raw, tokens, opts?.placeholder ?? uiText('已隐藏')) : raw;
+}
+
+/** 单趟剥离搜索索引中的隐藏往来方名称、供应商地址/托管仓与可选扩展敏感词（不注入「已隐藏」占位词）。 */
+export function stripHiddenTextForSearch(
+  raw: string | null | undefined,
+  state: MistState | null | undefined,
+  vis: CounterpartyDisplayVisibility,
+  opts?: { extraTerms?: readonly string[]; stripPlaceholders?: boolean },
+): string {
+  if (!raw) return '';
+  const tokens = collectHiddenTextTokens(state, vis, opts?.extraTerms);
+  return stripHiddenCounterpartyNames(raw, tokens, { stripPlaceholders: opts?.stripPlaceholders });
+}
+
+/** 自由文本中的供应商地址与供应商托管仓内联脱敏：保留句子其余可读内容，同时避免自有仓前缀绕过。 */
+export function maskSupplierLocationsInText(
+  raw: string,
+  state: MistState | null | undefined,
+  canReadSuppliers: boolean,
+): string {
+  if (canReadSuppliers || !raw || !state) return raw;
+  const tokens = collectHiddenSupplierLocationTokens(state, canReadSuppliers);
+  return tokens.length ? replaceHiddenCounterpartyNames(raw, tokens) : raw;
+}
+
 /** 共享 QC 检查地点脱敏：隐藏供应商地址/名/托管仓及外协工厂现场，豁免自有仓、3PL 服务商仓与内部样品间。 */
 export function maskQcLocation(
   location: string | null | undefined,

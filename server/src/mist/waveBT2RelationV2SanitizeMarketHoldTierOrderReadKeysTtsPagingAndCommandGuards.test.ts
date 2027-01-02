@@ -356,10 +356,10 @@ describe('Wave BT2 — RelationV2 error sanitization & CAS, Market customer hold
     expect(okTier.validUntil).toBe('2026-12-31');
 
     await crm.getActiveCustomerTier('rel-1');
-    expect(findFirstArgs.orderBy).toEqual([{ evaluatedAt: 'desc' }, { createdAt: 'desc' }]);
+    expect(findFirstArgs.orderBy).toEqual([{ evaluatedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }]);
 
     await crm.listCustomerTierHistory('rel-1');
-    expect(findManyArgs.orderBy).toEqual([{ evaluatedAt: 'desc' }, { createdAt: 'desc' }]);
+    expect(findManyArgs.orderBy).toEqual([{ evaluatedAt: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }]);
   });
 
   it('BT2-06 & BT2-07: erpReadKeys emits item-scoped keys for market commands (preserving concurrent contact.save across distinct customers) and fxRevaluations/periodCloses/serial keys for finance commands', () => {

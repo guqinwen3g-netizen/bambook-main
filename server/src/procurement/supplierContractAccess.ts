@@ -107,12 +107,25 @@ export async function authorizeSupplierSources(tx: SupplierContractTx, prior: To
   if (before.length !== ids.length) return supplierFail('NOT_FOUND', '来源条目不存在或不在当前业务范围。', 404);
   let scope = await freshOrderLineScope(tx, actor);
   const orderIds = [...new Set(before.map(line => line.orderId))].sort(compareCodePoint);
-  for (const id of orderIds) {
-    if (!await tx.order.findFirst({ where: { id, deletedAt: null, AND: [scope] } })) return supplierFail('NOT_FOUND', '来源订单不存在或不在当前业务范围。', 404);
+  if (typeof tx.order.findMany === 'function') {
+    const preOrders = await tx.order.findMany({ where: { id: { in: orderIds }, deletedAt: null, AND: [scope] }, select: { id: true }, orderBy: { id: 'asc' }, take: orderIds.length + 1 });
+    if (preOrders.length > orderIds.length) return supplierFail('AUTHORIZATION_UNAVAILABLE', '来源订单数据异常，请联系管理员核对。', 503);
+    if (preOrders.length !== orderIds.length) return supplierFail('NOT_FOUND', '来源订单不存在或不在当前业务范围。', 404);
+  } else {
+    for (const id of orderIds) {
+      if (!await tx.order.findFirst({ where: { id, deletedAt: null, AND: [scope] } })) return supplierFail('NOT_FOUND', '来源订单不存在或不在当前业务范围。', 404);
+    }
   }
   if (options.lock) {
-    for (const id of orderIds) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Order" WHERE "id" = ${id} FOR UPDATE`);
-    for (const id of ids) await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "OrderLine" WHERE "id" = ${id} FOR UPDATE`);
+    const LOCK_CHUNK = 200;
+    for (let i = 0; i < orderIds.length; i += LOCK_CHUNK) {
+      const chunk = orderIds.slice(i, i + LOCK_CHUNK);
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "Order" WHERE "id" IN (${Prisma.join(chunk)}) ORDER BY "id" ASC FOR UPDATE`);
+    }
+    for (let i = 0; i < ids.length; i += LOCK_CHUNK) {
+      const chunk = ids.slice(i, i + LOCK_CHUNK);
+      await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "OrderLine" WHERE "id" IN (${Prisma.join(chunk)}) ORDER BY "id" ASC FOR UPDATE`);
+    }
     actor = await freshSupplierActor(tx, prior, options.mode);
     scope = await freshOrderLineScope(tx, actor);
   }
@@ -140,8 +153,55 @@ export async function authorizeSupplierSources(tx: SupplierContractTx, prior: To
   if (memberships.length > 500) {
     return supplierFail('AUTHORIZATION_UNAVAILABLE', '业务小组成员记录超出安全上限，请联系管理员核对。', 503);
   }
+  const orderById = new Map<string, any>();
+  if (typeof tx.order.findMany === 'function') {
+    const lockedOrders = await tx.order.findMany({ where: { id: { in: orderIds }, deletedAt: null, AND: [scope] }, orderBy: { id: 'asc' }, take: orderIds.length + 1 });
+    if (lockedOrders.length > orderIds.length) return supplierFail('AUTHORIZATION_UNAVAILABLE', '来源订单数据异常，请联系管理员核对。', 503);
+    for (const o of lockedOrders) orderById.set(o.id, o);
+  } else {
+    for (const oid of orderIds) {
+      const o = await tx.order.findFirst({ where: { id: oid, deletedAt: null, AND: [scope] } });
+      if (o) orderById.set(o.id, o);
+    }
+  }
+  const checkPendingApprovals = options.mode !== 'read' && options.businessGates !== false;
+  const pendingApprovalOrderIds = new Set<string>();
+  const latestApprovedByOrderId = new Map<string, any>();
+  if (typeof tx.approvalRequest?.findMany === 'function') {
+    const APPROVAL_CAP = 2000;
+    const [pendingRows, approvedRows] = await Promise.all([
+      checkPendingApprovals
+        ? tx.approvalRequest.findMany({
+            where: { actionType: 'order:main_approval', targetType: 'Order', targetId: { in: orderIds }, status: 'pending' },
+            select: { targetId: true },
+            orderBy: { id: 'asc' },
+            take: APPROVAL_CAP + 1,
+          })
+        : Promise.resolve([]),
+      tx.approvalRequest.findMany({
+        where: { actionType: 'order:main_approval', targetType: 'Order', targetId: { in: orderIds }, status: 'approved' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: APPROVAL_CAP + 1,
+      }),
+    ]);
+    if (pendingRows.length > APPROVAL_CAP || approvedRows.length > APPROVAL_CAP) {
+      return supplierFail('AUTHORIZATION_UNAVAILABLE', '来源主单审批记录超出安全上限，请联系管理员核对。', 503);
+    }
+    for (const row of pendingRows) if (row.targetId) pendingApprovalOrderIds.add(row.targetId);
+    for (const row of approvedRows) {
+      if (row.targetId && !latestApprovedByOrderId.has(row.targetId)) latestApprovedByOrderId.set(row.targetId, row);
+    }
+  } else {
+    for (const oid of orderIds) {
+      if (checkPendingApprovals && await tx.approvalRequest.findFirst({ where: { actionType: 'order:main_approval', targetType: 'Order', targetId: oid, status: 'pending' }, select: { id: true } })) {
+        pendingApprovalOrderIds.add(oid);
+      }
+      const main = await tx.approvalRequest.findFirst({ where: { actionType: 'order:main_approval', targetType: 'Order', targetId: oid, status: 'approved' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+      if (main) latestApprovedByOrderId.set(oid, main);
+    }
+  }
   for (const line of lines.sort((a, b) => compareCodePoint(a.id, b.id))) {
-    const order = await tx.order.findFirst({ where: { id: line.orderId, deletedAt: null, AND: [scope] } });
+    const order = orderById.get(line.orderId);
     if (!order) return supplierFail('NOT_FOUND', '来源订单不存在或不在当前业务范围。', 404);
     const family = String(order.businessLine || order.type || '').toLowerCase();
     if (family !== 'fabric' && family !== 'garment') return supplierFail('SOURCE_DOMAIN_UNKNOWN', '来源订单业务域尚未明确。', 409);
@@ -149,12 +209,12 @@ export async function authorizeSupplierSources(tx: SupplierContractTx, prior: To
       && (!actor.companyId || row.team.department?.companyId === actor.companyId)
       && teamBusinessFamilies(row.team).includes(family)))
       return supplierFail('FORBIDDEN', '须由准确来源条目的实际对应业务组经办。', 403);
-    if (options.mode !== 'read' && options.businessGates !== false) {
-      if (await tx.approvalRequest.findFirst({ where: { actionType: 'order:main_approval', targetType: 'Order', targetId: order.id, status: 'pending' }, select: { id: true } }))
+    if (checkPendingApprovals) {
+      if (pendingApprovalOrderIds.has(order.id))
         return supplierFail('SOURCE_APPROVAL_PENDING', '来源主单审批处理中，供应商业务写入已冻结。', 409);
       if (order.status === 'Cancelled' || order.status === 'Archived') return supplierFail('SOURCE_INACTIVE', '来源订单已取消或归档。', 409);
     }
-    const main = await tx.approvalRequest.findFirst({ where: { actionType: 'order:main_approval', targetType: 'Order', targetId: order.id, status: 'approved' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
+    const main = latestApprovedByOrderId.get(order.id);
     const mainFingerprint = supplierObject(main?.payload).contentFingerprint;
     if (options.businessGates !== false && options.formal && (!main || order.status === 'Pending' || typeof mainFingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(mainFingerprint)))
       return supplierFail('SOURCE_NOT_APPROVED', '形成供应商承诺前，所有来源主单须有真实有效的批准依据。', 409);

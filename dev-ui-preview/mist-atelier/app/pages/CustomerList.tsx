@@ -13,6 +13,7 @@ import { businessToday, safeBusinessDate } from '../runtime/businessClock';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
 import { useOptionalMistSession } from '../runtime/auth';
 import { useOptionalMistWorkspace } from '../runtime/workspace';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 
 type Row = MistCustomer & { lastOrder: string; openOrders: number; archived: boolean };
 const FINISHED_ORDER_STATES = new Set(['已作废', '已取消', '已出运', '履约完成', '已完成', '待收尾款', '内部交付完成', '已交接']);
@@ -136,8 +137,15 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
     owners: [...new Map(all.map(o => [o.ownerId, o.owner])).entries()],
     months: [...new Set(all.map(expectedMonth).filter(Boolean))].sort(),
   }), [all]);
+  const boardSession = useOptionalMistSession();
+  const canReadSuppliers = !boardSession || boardSession.hasPermission('suppliers:read');
+  const hiddenSupNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers: true, canReadSuppliers }),
+    [state, canReadSuppliers],
+  );
+  const maskOppTitle = (raw: string) => (hiddenSupNames.length ? replaceHiddenCounterpartyNames(raw, hiddenSupNames, uiText('已隐藏')) : raw);
   const columns: Column<CrmOpportunity>[] = [
-    { key: 't', header: '商机', width: 'minmax(180px,2fr)', render: o => <ObjectCell name={o.title} meta={name(o.customerId)} />, sortValue: OPPORTUNITY_SORT_COLS[0].sortValue },
+    { key: 't', header: '商机', width: 'minmax(180px,2fr)', render: o => <ObjectCell name={maskOppTitle(o.title)} meta={name(o.customerId)} />, sortValue: OPPORTUNITY_SORT_COLS[0].sortValue },
     { key: 's', header: '阶段', width: '90px', render: o => <Pill>{CRM_STAGE_LABEL[o.stage]}</Pill>, sortValue: OPPORTUNITY_SORT_COLS[1].sortValue },
     { key: 'a', header: '预计金额', width: '140px', align: 'right', render: o => { const amount = Number(o.amount); return Number.isFinite(amount) ? `${amount.toLocaleString()} ${o.currency}` : '—'; }, sortValue: OPPORTUNITY_SORT_COLS[2].sortValue },
     { key: 'd', header: '预计成交', width: '110px', render: o => o.expectedDate, sortValue: OPPORTUNITY_SORT_COLS[3].sortValue },

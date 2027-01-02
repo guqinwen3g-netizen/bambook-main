@@ -7,7 +7,7 @@ import { useOptionalMistSession } from '../runtime/auth';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { field, text,RecordFiles } from './modules/fulfillmentKit';
 import { RecordDisclosure, shortWhen } from './modules/pageKit';
-import { maskSupplierLocation } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { isRevisionConflictError } from './modules/useRevisionLock';
 
 const validRevision = (revision: unknown): number | undefined =>
@@ -22,7 +22,16 @@ const parseQtyMinor = (raw: unknown): bigint | null => {
 
 export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] }) {
   const workspace = useMistWorkspace(), session = useOptionalMistSession();
+  const canReadCustomers = !session || session.hasPermission('relations:read');
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(workspace.state, { canReadCustomers, canReadSuppliers }),
+    [workspace.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = React.useCallback((raw?: string | null) => {
+    if (!raw) return '';
+    return hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw;
+  }, [hiddenNames]);
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
   const activeRowKeyRef = React.useRef<string | null>(null);
   const scopeKey = `${workspace.workspace?.id ?? ''}\0${session?.sessionKey ?? session?.user?.id ?? ''}`;
@@ -106,6 +115,13 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
     && !!workspace.state
     && materialReceiverIds(workspace.state, row).includes(currentUserId)
     && canOrdersWrite;
+  const rowsRef = React.useRef(rows);
+  rowsRef.current = rows;
+  const canReceiveRef = React.useRef<(kind: MaterialDeliveryRow['kind'], id: string) => boolean>(() => false);
+  canReceiveRef.current = (kind, id) => {
+    const liveRow = rowsRef.current.find(r => r.kind === kind && r.id === id);
+    return Boolean(liveRow && rowCanReceive(liveRow));
+  };
   React.useEffect(() => {
     if (!dialog || !activeRowKeyRef.current || workspace.saving || workspace.pending || workspace.pendingCreate) return;
     const target = rows.find(r => `${r.kind}:${r.id}` === activeRowKeyRef.current);
@@ -159,8 +175,10 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
           title: '物料点收', submitLabel: '保存点收', fields: [field('acceptedQuantity', '接收数量', 'number'), field('rejectedQuantity', '拒收数量', 'number'), field('evidence', '工厂点收依据', 'textarea')],
           initialValues: { acceptedQuantity: '', rejectedQuantity: 0, evidence: '' },
           submit: values => {
+            if (!canReceiveRef.current(row.kind, row.id)) throw new Error('当前无权点收该物料交接');
+            const liveRow = rowsRef.current.find(r => r.kind === row.kind && r.id === row.id);
             const acceptedMinor = parseQtyMinor(values.acceptedQuantity), rejectedMinor = parseQtyMinor(values.rejectedQuantity);
-            const pendingMinor = parseQtyMinor(row.pending);
+            const pendingMinor = parseQtyMinor(liveRow?.pending ?? row.pending);
             if (acceptedMinor === null || rejectedMinor === null || pendingMinor === null) throw new Error('接收与拒收数量须为非负有效数字，最多 4 位小数');
             if (acceptedMinor + rejectedMinor <= 0n) throw new Error('接收与拒收数量至少有一项大于零');
             if (acceptedMinor + rejectedMinor > pendingMinor) throw new Error('本次点收超过待接收数量');
@@ -168,13 +186,16 @@ export function MaterialDeliveryPanel({ rows }: { rows: MaterialDeliveryRow[] })
           },
         } : {
           title: '确认物料接收', submitLabel: '确认接收', fields: [field('evidence', '工厂点收依据', 'textarea')], initialValues: { evidence: '' },
-          submit: values => runLocked({ type: 'fulfillment.materials.confirm', payload: { id: row.id, kind: row.kind, evidence: text(values, 'evidence') } }),
+          submit: values => {
+            if (!canReceiveRef.current(row.kind, row.id)) throw new Error('当前无权确认该物料接收');
+            return runLocked({ type: 'fulfillment.materials.confirm', payload: { id: row.id, kind: row.kind, evidence: text(values, 'evidence') } });
+          },
         });
       };
       return <div className="mist-col" key={row.kind + row.id} data-material-delivery={row.id}>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Mono preserve>{purchase?.code || row.sourcePurchaseCode || uiText('来源采购')}</Mono><span>{row.kind === 'direct' ? row.quantity : row.outstanding} {uiUnit(row.unit)}</span><Pill tone={row.outstanding === '0' ? 'neutral' : row.pending !== '0' || row.rejected !== '0' ? 'warn' : 'ok'}>{uiText(status)}</Pill></div>
         <Facts cols={2} items={[{ label: '加工单', value: contract?.code || uiText('来源不可用') }, { label: '加工厂', value: canReadSuppliers ? row.delivery.supplier : uiText('已隐藏') }, { label: '接收负责人', value: receiver }, { label: '已接收', value: `${row.accepted} ${uiUnit(row.unit)}` }, { label: '已拒收', value: `${row.rejected} ${uiUnit(row.unit)}` }, { label: '待接收', value: `${row.pending} ${uiUnit(row.unit)}` }, ...(row.returned !== '0' ? [{ label: '已退回', value: `${row.returned} ${uiUnit(row.unit)}` }] : [])]} />
-        <RecordDisclosure title="交接记录"><Facts cols={2} items={[{ label: '路径', value: uiText(row.kind === 'issue' ? '仓库发料' : '供应商直送') }, { label: '交接地点', value: maskSupplierLocation(row.location, workspace.state, canReadSuppliers, { factory: row.delivery.supplier, isFactorySite: row.kind === 'direct' }) }, { label: '发料日期', value: shortWhen(row.at) }]} /><p>{row.evidence}</p>{!!row.fileIds?.length&&<RecordFiles ids={row.fileIds}/>}{row.delivery.confirmation && <><div>{row.delivery.confirmation.actor} · {shortWhen(row.delivery.confirmation.at)}</div><p>{row.delivery.confirmation.evidence}</p></>}{row.delivery.receivingChecks?.map(check => <div className="mist-col" key={check.id}><div>{check.actor} · {shortWhen(check.at)}</div><Facts cols={2} items={[{ label: '接收数量', value: `${check.acceptedQuantity} ${uiUnit(row.unit)}` }, { label: '拒收数量', value: `${check.rejectedQuantity} ${uiUnit(row.unit)}` }]} /><p>{check.evidence}</p></div>)}</RecordDisclosure>
+        <RecordDisclosure title="交接记录"><Facts cols={2} items={[{ label: '路径', value: uiText(row.kind === 'issue' ? '仓库发料' : '供应商直送') }, { label: '交接地点', value: maskSupplierLocation(row.location, workspace.state, canReadSuppliers, { factory: row.delivery.supplier, isFactorySite: row.kind === 'direct' }) }, { label: '发料日期', value: shortWhen(row.at) }]} /><p>{maskText(row.evidence)}</p>{!!row.fileIds?.length&&<RecordFiles ids={row.fileIds}/>}{row.delivery.confirmation && <><div>{row.delivery.confirmation.actor} · {shortWhen(row.delivery.confirmation.at)}</div><p>{maskText(row.delivery.confirmation.evidence)}</p></>}{row.delivery.receivingChecks?.map(check => <div className="mist-col" key={check.id}><div>{check.actor} · {shortWhen(check.at)}</div><Facts cols={2} items={[{ label: '接收数量', value: `${check.acceptedQuantity} ${uiUnit(row.unit)}` }, { label: '拒收数量', value: `${check.rejectedQuantity} ${uiUnit(row.unit)}` }]} /><p>{maskText(check.evidence)}</p></div>)}</RecordDisclosure>
         {canReceive
           ? <Button disabled={locked} onClick={receive}>{uiText(partial ? '登记点收' : '确认接收')}</Button>
           : row.pending !== '0' && !row.delivery.confirmation && <span className="mist-note" data-receive-owner-hint>{ui`待订单负责人（${receiver || uiText('指定接收人')}）登记点收`}</span>}

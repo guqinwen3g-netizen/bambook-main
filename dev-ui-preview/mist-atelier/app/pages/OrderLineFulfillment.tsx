@@ -19,6 +19,7 @@ import { shipmentStage, shipmentStageLabel } from './modules/ShipmentsPage';
 import { useOptionalMistSession } from '../runtime/auth';
 import * as mistWorkspace from '../runtime/workspace';
 import { isRevisionConflictError, validRevision } from './modules/useRevisionLock';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import type { View } from '../../../../types';
 
 function useSafeOptionalMistWorkspace() {
@@ -45,6 +46,14 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   const wsLocked = Boolean(ws?.saving || ws?.pending || ws?.pendingCreate);
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canReadCustomers = !session || session.hasPermission('relations:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = React.useCallback((raw?: string | null) => {
+    if (!raw) return '';
+    return hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : raw;
+  }, [hiddenNames]);
   const maxLiveRev = () => {
     const revs = [validRevision(ws?.getLiveRevision?.()), validRevision(workspaceRevision), validRevision(ws?.workspace?.revision)].filter((r): r is number => r !== undefined);
     return revs.length ? Math.max(...revs) : undefined;
@@ -98,8 +107,8 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   return <div className="mist-col" style={{ gap: 14 }} data-line-fulfillment={line.id}>
     <Facts cols={2} items={[
       { label: '订单 · 客户', value: <><Mono>{order.code}</Mono> · {canReadCustomers ? order.customer : (order.customer ? uiText('已隐藏') : '—')}</> },
-      { label: 'PO / 合同号', value: contract?.kind === 'internal' ? contract.internalPurpose || uiText('内部用途待填') : contract?.poNumber || uiText('待补充') },
-      { label: order.type === 'fabric' ? '面料规格与分色' : '规格 / 分色分码', value: <><span>{spec || `${line.style} · ${line.name}`}</span><span className="mist-cell-sub" data-line-breakdown-summary>{breakdownSummary((line as MistOrderLine & { breakdown?: OrderLineBreakdown }).breakdown, displayUnit)}</span></> },
+      { label: 'PO / 合同号', value: contract?.kind === 'internal' ? maskText(contract.internalPurpose) || uiText('内部用途待填') : maskText(contract?.poNumber) || uiText('待补充') },
+      { label: order.type === 'fabric' ? '面料规格与分色' : '规格 / 分色分码', value: <><span>{maskText(spec || `${line.style} · ${line.name}`)}</span><span className="mist-cell-sub" data-line-breakdown-summary>{maskText(breakdownSummary((line as MistOrderLine & { breakdown?: OrderLineBreakdown }).breakdown, displayUnit))}</span></> },
       { label: '订单数量', value: fmtQty(line.qty) },
       { label: '履约模式', value: order.type==='garment'?garmentFulfillmentLabel(line):lineTrackLabel(order, directFabric) },
       ...(order.type==='garment'?[{label:'CMT 包含',value:cmtIncludedLabel(line)}]:[]),
@@ -109,13 +118,13 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
         : { label: '工厂分支', value: factories.length ? factories.join(listSep) : uiText('尚未开立生产') },
     ]} />
     <div className="mist-col" style={{ gap: 8 }}>
-      {closure && <Banner variant="status" tone={closure.status === 'closed' ? 'ok' : closure.status === 'pending' ? 'warn' : 'bad'} title={uiText(closure.status === 'closed' ? '条目已结案' : closure.status === 'pending' ? '结案待审批' : '结案申请已退回')}><span data-line-closure={closure.status}>{closureLabel(closure)}</span>{closure.status !== 'rejected' && <span className="mist-note">{uiText(" · 不能再建出运或改数量；")}{uiText(CLOSE_SETTLEMENT_HINT)}</span>}</Banner>}
+      {closure && <Banner variant="status" tone={closure.status === 'closed' ? 'ok' : closure.status === 'pending' ? 'warn' : 'bad'} title={uiText(closure.status === 'closed' ? '条目已结案' : closure.status === 'pending' ? '结案待审批' : '结案申请已退回')}><span data-line-closure={closure.status}>{maskText(closureLabel(closure))}</span>{closure.status !== 'rejected' && <span className="mist-note">{uiText(" · 不能再建出运或改数量；")}{uiText(CLOSE_SETTLEMENT_HINT)}</span>}</Banner>}
       <div className="mist-row"><b className="mist-h3">{uiText("阶段轨迹")}</b><span className="mist-spacer" />{closed?<Pill tone="neutral">{uiText('条目已结案')}</Pill>:orderLocked(order)?<Pill tone="neutral">{uiText(order.state)}</Pill>:current ? <Pill tone={current.state === 'blocked' ? 'bad' : 'accent'}>{uiText("当前：")}{uiText(current.label)}</Pill> : <Pill tone="ok">{uiText("已完成出运")}</Pill>}</div>
       <nav className="mist-line-track" aria-label={uiText("条目阶段")} style={{ ['--mist-steps' as string]: stages.length }}>
         {stages.map(stage => <button key={stage.key} type="button" data-state={closed?(stage.state==='done'?'done':undefined):stage.state === 'todo' ? undefined : stage.state === 'now' && stage.key !== current?.key ? 'partial' : stage.state} aria-current={stage.key === current?.key ? 'step' : undefined} aria-pressed={stage.key === open?.key} onClick={() => setOpenKey(stage.key)}><b>{uiText(stage.label)}</b><small>{stage.caption ? uiText(stage.caption) : (closed&&stage.state!=='done'?uiText('未完成'):uiText(STATE_LABEL[stage.state]))}</small></button>)}
       </nav>
       {open && <div className="mist-col" style={{ gap: 6 }} data-stage-open={open.key}>
-        {open.state === 'blocked'&&!closed ? <Banner variant="notice" tone="bad" title={ui`${open.label}受阻`} actions={sourceTarget(open) && <Button onClick={sourceTarget(open)!}>{uiText("去处理")}</Button>}>{open.reason}</Banner>
+        {open.state === 'blocked'&&!closed ? <Banner variant="notice" tone="bad" title={ui`${open.label}受阻`} actions={sourceTarget(open) && <Button onClick={sourceTarget(open)!}>{uiText("去处理")}</Button>}>{maskText(open.reason)}</Banner>
           : <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><span className="mist-note">{uiText(open.label)} · {closed?uiText(open.state==='done'?'已完成':'未完成'):uiText(STATE_LABEL[open.state])}{open.caption ? ` · ${uiText(open.caption)}` : ''}{uiText(!closed&&open.key !== current?.key && open.state === 'todo' ? '（前序阶段完成后解锁）' : '')}</span><span className="mist-spacer" />{(!closed||open.target?.id)&&sourceTarget(open) && <Button variant="quiet" onClick={sourceTarget(open)!}>{uiText("查看来源记录")}</Button>}</div>}
       </div>}
     </div>
@@ -131,8 +140,8 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
         { label: '范围判断（含已排未离港）', value: <span data-line-verdict={tolerance.verdict} className={tolerance.verdict === 'within' ? undefined : 'mist-tone-warn'}>{!tolerance.planned ? uiText('尚未排出运') : tolerance.verdict === 'within' ? uiText('在允许范围内') : tolerance.verdict === 'over' ? ui`超出溢装上限 ${q(tolerance.planned - tolerance.max)} ${displayUnit}`.replace(/\s{2,}/g, ' ').trim() : ui`低于短装下限 ${q(tolerance.min - tolerance.planned)} ${displayUnit}`.replace(/\s{2,}/g, ' ').trim()}</span> },
         { label: '已批准超量额度', value: <span data-line-overship-approved>{approvedOverShip(line) > tolerance.max ? ui`累计可出 ${q(approvedOverShip(line))} ${displayUnit}（超出溢装上限 ${fmtQty(approvedOverShip(line) - tolerance.max)}）`.replace(/ +（/g, '（').replace(/ +\(/g, ' (').replace(/\s{2,}/g, ' ').trim() : uiText('无')}</span> },
       ]} />
-      <OrderClosureHistory line={line}/>
-      {((line as ClosableLine).overShips || []).length > 0 && <div className="mist-col" style={{ gap: 4 }} role="list" aria-label={uiText("超量出运审批记录")}>{((line as ClosableLine).overShips || []).map(r => <div key={r.id} role="listitem" data-overship-request={r.status} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Pill tone={r.status === 'approved' ? 'ok' : r.status === 'pending' ? 'warn' : 'bad'}>{uiText("超量出运")}</Pill><span className="mist-muted">{localizedOverShipLabel(r, displayUnit)}</span><span className="mist-spacer" /><span className="mist-note">{r.requesterName}{uiText(r.decidedName ? ` → ${r.decidedName}` : '')}</span></div>)}</div>}
+      <OrderClosureHistory line={line} state={state}/>
+      {((line as ClosableLine).overShips || []).length > 0 && <div className="mist-col" style={{ gap: 4 }} role="list" aria-label={uiText("超量出运审批记录")}>{((line as ClosableLine).overShips || []).map(r => <div key={r.id} role="listitem" data-overship-request={r.status} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Pill tone={r.status === 'approved' ? 'ok' : r.status === 'pending' ? 'warn' : 'bad'}>{uiText("超量出运")}</Pill><span className="mist-muted">{maskText(localizedOverShipLabel(r, displayUnit))}</span><span className="mist-spacer" /><span className="mist-note">{r.requesterName}{uiText(r.decidedName ? ` → ${r.decidedName}` : '')}</span></div>)}</div>}
       {shipping.shipments.length > 0 && <div className="mist-col" style={{ gap: 4 }}>{shipping.shipments.map(row => {
         const full = state.fulfillment?.shipments.find(s => s.id === row.id);
         const stageText = full
