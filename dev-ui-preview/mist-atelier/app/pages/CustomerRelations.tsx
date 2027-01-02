@@ -1,6 +1,7 @@
 import { isRecognizedMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
 import { mistInvoiceCustomerId } from '../../../../server/src/shared/mistOpeningBalance';
-import { businessInputInstant } from '../runtime/businessClock';
+import { businessInputInstant, businessNow } from '../runtime/businessClock';
+import { isCalendarDay, parseStrictBusinessInstant } from '../../../../server/src/shared/mistBusinessClock';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
 /** 客户档案补充：跟进记录、商机与邮件（只读汇总）。全部来自公司状态，命令写入服务端。 */
@@ -10,7 +11,7 @@ import { Banner, Button, Card, CardHeader, DataTable, Drawer, EmptyState, Facts,
 import type { MistCustomer, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { CRM_COLLECTION_LEVEL_LABEL, CRM_LINK_LABEL, CRM_METHOD_LABEL, CRM_STAGE_LABEL, crmLinkTarget, type CrmFollowUp, type CrmLink, type CrmOpportunity, type CrmStage } from '../../../../server/src/shared/mistCrm';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
-import { emptyOption, field, localNow, text } from './modules/fulfillmentKit';
+import { emptyOption, field, localNow, text, today } from './modules/fulfillmentKit';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runtime/members';
@@ -154,7 +155,12 @@ export function FollowUpPanel({ customer, state, can, canCollaborate, compact, o
   }, [can, canCollaborate, access, customer.id, state, meId]);
   const liveWorkRef = React.useRef(work);
   const canRef = React.useRef(canCollabRecordFollowUp);
-  React.useLayoutEffect(() => { liveWorkRef.current = work; canRef.current = canCollabRecordFollowUp; }, [work, canCollabRecordFollowUp]);
+  const canVoidMetaRef = React.useRef({ can, canCollabRecordFollowUp, meId, state, access });
+  React.useLayoutEffect(() => {
+    liveWorkRef.current = work;
+    canRef.current = canCollabRecordFollowUp;
+    canVoidMetaRef.current = { can, canCollabRecordFollowUp, meId, state, access };
+  }, [work, canCollabRecordFollowUp, can, meId, state, access]);
   const lock = useRevisionLock(scopeKey, renderedRevision, () => { setDialog(null); }, () => {
     const g = validRevision(liveWorkRef.current.getLiveRevision?.());
     const p = validRevision(liveWorkRef.current.workspace?.revision);
@@ -180,14 +186,35 @@ export function FollowUpPanel({ customer, state, can, canCollaborate, compact, o
   const customerArchived = (state.market?.relations || []).some(r => r.customerId === customer.id && r.status === 'archived');
   const archivedFollowUpHint = '客户已停用，请先恢复客户档案';
   const isLiveCustomerArchived = () => ((liveWorkRef.current.state ?? state).market?.relations || []).some(r => r.customerId === customer.id && r.status === 'archived');
-  const voidSpec = (row: CrmFollowUp, snap: LockSnapshot): ModuleEditorSpec => ({ title: '作废跟进记录', submitLabel: '作废此条', submitVariant: 'danger', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => runWithLock({ type: 'crm.followUp.void', payload: { id: row.id, reason: text(v, 'reason') } }, snap) });
+  const canVoidRowLive = (row: CrmFollowUp) => {
+    const m = canVoidMetaRef.current;
+    return m.can || Boolean(m.canCollabRecordFollowUp && m.meId && (row as { actorId?: string }).actorId === m.meId);
+  };
+  const voidSpec = (row: CrmFollowUp, snap: LockSnapshot): ModuleEditorSpec => ({ title: '作废跟进记录', submitLabel: '作废此条', submitVariant: 'danger', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' }, submit: v => {
+    if (!canVoidRowLive(row)) throw new Error('当前账号无权作废该条跟进记录');
+    return runWithLock({ type: 'crm.followUp.void', payload: { id: row.id, reason: text(v, 'reason') } }, snap);
+  } });
   const nextOpen = rows.filter(row => !row.voided).map(row => state.tasks.find(task => task.id === row.nextTaskId)).filter(task => task && !task.done).sort((a, b) => a!.due.localeCompare(b!.due))[0];
+  const buildFollowUpLinkOptions = () => {
+    const m = canVoidMetaRef.current;
+    const liveState = liveWorkRef.current.state ?? m.state;
+    return [{ value: '', label: '不关联' }, ...linkOptions(liveState, customer.id, true, { access: liveWorkRef.current.workspace?.access ?? m.access, meId: m.meId })];
+  };
   const spec = (snap: LockSnapshot): ModuleEditorSpec => ({ title: '记录跟进', submitLabel: '保存跟进', description: customer.name, preserveDescription: true,
-    fields: [field('method', '方式', 'select', true, Object.entries(CRM_METHOD_LABEL).map(([value, label]) => ({ value, label }))), field('at', '实际时间', 'datetime-local'), field('content', '跟进内容', 'textarea'), { ...field('nextDate', '下次跟进日', 'date', false), hint: '留空表示暂不安排' }, field('link', '关联对象', 'select', false, [{ value: '', label: '不关联' }, ...linkOptions(state, customer.id, true, { access, meId })])],
+    fields: [field('method', '方式', 'select', true, Object.entries(CRM_METHOD_LABEL).map(([value, label]) => ({ value, label }))), field('at', '实际时间', 'datetime-local'), field('content', '跟进内容', 'textarea'), { ...field('nextDate', '下次跟进日', 'date', false), hint: '留空表示暂不安排' }, { ...field('link', '关联对象', 'select', false, buildFollowUpLinkOptions()), optionsOf: () => buildFollowUpLinkOptions() }],
     initialValues: { method: 'call', at: localNow(), content: '', nextDate: '', link: '' },
     submit: v => {
       if (isLiveCustomerArchived()) throw new Error(uiText(archivedFollowUpHint));
-      return runWithLock({ type: 'crm.followUp.save', payload: { customerId: customer.id, method: text(v, 'method') as CrmFollowUp['method'], content: text(v, 'content'), at: businessInputInstant(text(v, 'at')), nextDate: text(v, 'nextDate'), link: parseLink(text(v, 'link')) } }, snap);
+      const atIso = businessInputInstant(text(v, 'at'));
+      const atMs = parseStrictBusinessInstant(atIso);
+      if (atMs === null) throw new Error(uiText('跟进时间格式无效'));
+      if (atMs > businessNow().getTime() + 60000) throw new Error(uiText('跟进时间须为已发生的实际时间'));
+      const nextDateVal = text(v, 'nextDate');
+      if (nextDateVal) {
+        if (!isCalendarDay(nextDateVal)) throw new Error(uiText('下次跟进日格式无效'));
+        if (nextDateVal < today()) throw new Error(uiText('下次跟进日不能早于今天'));
+      }
+      return runWithLock({ type: 'crm.followUp.save', payload: { customerId: customer.id, method: text(v, 'method') as CrmFollowUp['method'], content: text(v, 'content'), at: atIso, nextDate: nextDateVal, link: parseLink(text(v, 'link')) } }, snap);
     } });
   const workBusy = work.saving || !!work.pending || !!work.pendingCreate;
   React.useEffect(() => { if (!canCollabRecordFollowUp && !workBusy) setDialog(null); }, [canCollabRecordFollowUp, workBusy]);
@@ -240,7 +267,10 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
   const canWriteAnyOpp = canCreateOpp || Boolean(canCollaborate && (state.crm?.opportunities ?? []).some(o => o.customerId === customer.id && isCrmOpportunityWritable(o, access, meId)));
   const liveWorkRef = React.useRef(work);
   const canRef = React.useRef(canWriteAnyOpp);
-  React.useLayoutEffect(() => { liveWorkRef.current = work; canRef.current = canWriteAnyOpp; }, [work, canWriteAnyOpp]);
+  const canChangeOwnerRef = React.useRef(canChangeOwner);
+  const liveSessionRef = React.useRef(session);
+  const liveMembersRef = React.useRef(members);
+  React.useLayoutEffect(() => { liveWorkRef.current = work; canRef.current = canWriteAnyOpp; canChangeOwnerRef.current = canChangeOwner; liveSessionRef.current = session; liveMembersRef.current = members; }, [work, canWriteAnyOpp, canChangeOwner, session, members]);
   const lock = useRevisionLock(scopeKey, renderedRevision, () => { closeOppDialog(); setPicked(null); }, () => {
     const g = validRevision(liveWorkRef.current.getLiveRevision?.());
     const p = validRevision(liveWorkRef.current.workspace?.revision);
@@ -283,7 +313,7 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
   const canWriteSelectedOpp = Boolean(selected && (can || (canCollaborate && isCrmOpportunityWritable(selected, access, meId))));
   const totals = openOpportunityTotals(rows);
   const invalidOpen = invalidOpenOpportunities(rows);
-  const canReadLinkKind = (kind: 'development' | 'quotation' | 'order') => !session || session.hasPermission(kind === 'development' ? 'products:read' : kind === 'quotation' ? 'quotations:read' : 'orders:read');
+  const canReadLinkKind = (kind: 'development' | 'quotation' | 'order', s = session) => !s || s.hasPermission(kind === 'development' ? 'products:read' : kind === 'quotation' ? 'quotations:read' : 'orders:read');
   const pickOptions = (kind: 'development' | 'quotation' | 'order', row?: CrmOpportunity) => [
     emptyOption,
     ...(canReadLinkKind(kind)
@@ -302,12 +332,13 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
     const visibleDevIds = new Set(pickOptions('development', row).map(o => o.value).filter(Boolean));
     const visibleQuoteIds = new Set(pickOptions('quotation', row).map(o => o.value).filter(Boolean));
     const visibleOrderIds = new Set(pickOptions('order', row).map(o => o.value).filter(Boolean));
+    const buildOwnerOptions = () => memberSelectOptions(liveMembersRef.current, { current: row ? { id: row.ownerId, name: row.owner } : undefined });
     return { title: row ? '编辑商机' : '新建商机', submitLabel: row ? '保存商机' : '建立商机', description: customer.name, preserveDescription: true,
-    fields: [field('title', '商机名称'), field('domain', '业务板块', 'select', true, [{ value: 'garment', label: '成衣' }, { value: 'fabric', label: '面料' }]), { ...field('amount', '预计金额'), hint: '最多两位小数' }, { ...field('currency', '币种', 'choice', true, withCurrent(CURRENCIES, customer.currency)), strict: true }, field('expectedDate', '预计成交日', 'date'), { ...field('ownerId', '负责人', 'select', true, memberSelectOptions(members, { current: row ? { id: row.ownerId, name: row.owner } : undefined })), readonly: !canChangeOwner },
+    fields: [field('title', '商机名称'), field('domain', '业务板块', 'select', true, [{ value: 'garment', label: '成衣' }, { value: 'fabric', label: '面料' }]), { ...field('amount', '预计金额'), hint: '最多两位小数' }, { ...field('currency', '币种', 'choice', true, withCurrent(CURRENCIES, customer.currency)), strict: true }, field('expectedDate', '预计成交日', 'date'), { ...field('ownerId', '负责人', 'select', true, buildOwnerOptions()), optionsOf: () => buildOwnerOptions(), readonly: !canChangeOwner },
       // mar21：一个商机可关联多轮开发、报价与多张订单，逐项勾选。
       ...(['development', 'quotation', 'order'] as const).flatMap(kind => pickOptions(kind, row).filter(o => o.value).map(o => ({ ...field(`${kind}:${o.value}`, o.label, 'checkbox', false) }))), field('note', '说明', 'textarea', false)],
     initialValues: { title: row?.title || '', domain: row?.domain || 'garment', amount: row?.amount || '', currency: row?.currency || customer.currency, expectedDate: row?.expectedDate || '', ownerId: row?.ownerId || (members.some(m => m.id === customer.ownerId) ? customer.ownerId : defaultMemberId(members, session?.user?.id)), ...Object.fromEntries([...(row?.devIds || []).filter(id => visibleDevIds.has(id)).map(id => `development:${id}`), ...(row?.quotationIds || []).filter(id => visibleQuoteIds.has(id)).map(id => `quotation:${id}`), ...(row?.orderIds || []).filter(id => visibleOrderIds.has(id)).map(id => `order:${id}`)].map(k => [k, true])), orderId: row?.orderIds.find(id => visibleOrderIds.has(id)) || '', note: row?.note || '' },
-    submit: async v => { if (isLiveCustomerArchived()) throw new Error(uiText(archivedHint)); const amount = text(v, 'amount'); if (parseMinorUnits(amount) === null) throw new Error(uiText('预计金额须为最多两位小数的非负数')); const pickedIds = (kind: string) => Object.keys(v).filter(k => k.startsWith(kind + ':') && v[k] === true).map(k => k.slice(kind.length + 1)); const defaultOwnerId = row?.ownerId || (members.some(m => m.id === customer.ownerId) ? customer.ownerId : defaultMemberId(members, session?.user?.id)); const receipt = await runWithLock({ type: 'crm.opportunity.save', payload: { ...(row ? { id: row.id } : {}), input: { customerId: customer.id, title: text(v, 'title'), domain: text(v, 'domain') as CrmOpportunity['domain'], amount, currency: text(v, 'currency'), expectedDate: text(v, 'expectedDate'), ownerId: canChangeOwner ? text(v, 'ownerId') : defaultOwnerId, note: text(v, 'note'), ...(canReadLinkKind('development') ? { devIds: pickedIds('development') } : !row ? { devIds: [] } : {}), ...(canReadLinkKind('quotation') ? { quotationIds: pickedIds('quotation') } : !row ? { quotationIds: [] } : {}), ...(canReadLinkKind('order') ? { orderIds: pickedIds('order') } : !row ? { orderIds: [] } : {}) } } }, snap); if (!lock.isCurrent(snap.scope, snap.epoch)) return; const id = (receipt as { result?: { id?: unknown } } | undefined)?.result?.id; if (typeof id === 'string') setPicked(id); } };
+    submit: async v => { if (isLiveCustomerArchived()) throw new Error(uiText(archivedHint)); const amount = text(v, 'amount'); if (parseMinorUnits(amount) === null) throw new Error(uiText('预计金额须为最多两位小数的非负数')); const expectedDateVal = text(v, 'expectedDate'); if (!isCalendarDay(expectedDateVal)) throw new Error(uiText('预计成交日格式无效')); const liveSess = liveSessionRef.current; const liveMembers = liveMembersRef.current; const pickedIds = (kind: string) => Object.keys(v).filter(k => k.startsWith(kind + ':') && v[k] === true).map(k => k.slice(kind.length + 1)); const defaultOwnerId = row?.ownerId || (liveMembers.some(m => m.id === customer.ownerId) ? customer.ownerId : defaultMemberId(liveMembers, liveSess?.user?.id)); const receipt = await runWithLock({ type: 'crm.opportunity.save', payload: { ...(row ? { id: row.id } : {}), input: { customerId: customer.id, title: text(v, 'title'), domain: text(v, 'domain') as CrmOpportunity['domain'], amount, currency: text(v, 'currency'), expectedDate: expectedDateVal, ownerId: canChangeOwnerRef.current ? text(v, 'ownerId') : defaultOwnerId, note: text(v, 'note'), ...(canReadLinkKind('development', liveSess) ? { devIds: pickedIds('development') } : !row ? { devIds: [] } : {}), ...(canReadLinkKind('quotation', liveSess) ? { quotationIds: pickedIds('quotation') } : !row ? { quotationIds: [] } : {}), ...(canReadLinkKind('order', liveSess) ? { orderIds: pickedIds('order') } : !row ? { orderIds: [] } : {}) } } }, snap); if (!lock.isCurrent(snap.scope, snap.epoch)) return; const id = (receipt as { result?: { id?: unknown } } | undefined)?.result?.id; if (typeof id === 'string') setPicked(id); } };
   };
   const reopenSpec = (row: CrmOpportunity, snap: LockSnapshot): ModuleEditorSpec => ({ title: ui`重新打开 ${row.title}`, preserveTitle: true, submitLabel: '重新打开', fields: [field('stage', '重开阶段', 'select', true, (['intent', 'sampling', 'quoting'] as const).map(value => ({ value, label: CRM_STAGE_LABEL[value] }))), field('note', '重开原因', 'textarea')], initialValues: { stage: 'quoting', note: '' },
     submit: v => {
@@ -324,6 +355,22 @@ export function OpportunityPanel({ customer, state, can, canCollaborate }: { cus
         if (stage === 'won') {
           const hold = liveCustomerHold();
           if (hold) throw new Error(uiText(hold));
+          const liveState = liveWorkRef.current.state ?? state;
+          const liveAccess = liveWorkRef.current.workspace?.access;
+          const liveOrdersHidden = Boolean(liveAccess?.hidden?.some(h => h.key === 'orders'));
+          const liveRow = liveState.crm.opportunities.find(item => item.id === row.id) ?? row;
+          if (!liveRow.orderIds.length) throw new Error(uiText('请先关联实际订单，再标记为已下单'));
+          // 仅当关联订单全部在本地可见（未隐藏且未被行级裁剪）时做本地已批准预检；存在未投影订单时交由服务端权威校验，不误拦。
+          const allLinkedOrdersVisible = canReadLinkKind('order', liveSessionRef.current)
+            && !liveOrdersHidden
+            && liveRow.orderIds.every(orderId => liveState.orders.some(o => o.id === orderId));
+          if (allLinkedOrdersVisible) {
+            const hasApprovedOrder = liveRow.orderIds.some(orderId => {
+              const order = liveState.orders.find(o => o.id === orderId && o.customerId === liveRow.customerId);
+              return Boolean(order && (!order.governance || order.governance.status === 'approved') && order.governance?.cancellation?.status !== 'pending' && order.state !== '已取消' && order.state !== '已作废');
+            });
+            if (!hasApprovedOrder) throw new Error(uiText('关联订单须存在至少一笔有效且已批准的订单，才能标记为已下单'));
+          }
         }
       }
       return runWithLock({ type: 'crm.opportunity.stage', payload: { id: row.id, stage, note: text(v, 'note') } }, snap);

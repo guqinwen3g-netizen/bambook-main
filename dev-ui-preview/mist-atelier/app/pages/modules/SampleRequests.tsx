@@ -11,8 +11,9 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { useNav } from '../../nav';
 import { activeCustomers } from '../../runtime/activeCustomers';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { CURRENCIES } from '../../runtime/tradeOptions';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { SAMPLE_COUNT_UNITS, SAMPLE_MEASURED_UNITS, sampleUnitAllowsDecimal } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import { mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 const SAMPLE_UNIT_VALUES = [...new Set([...SAMPLE_MEASURED_UNITS, ...SAMPLE_COUNT_UNITS.fabric, ...SAMPLE_COUNT_UNITS.garment])];
@@ -169,6 +170,14 @@ export function SampleRequests() {
   const can = session.hasPermission('products:write'), room = can && session.hasPermission('sample:room:write'), locked = saving || !!pending || !!pendingCreate;
   const sessionRef = React.useRef(session);
   sessionRef.current = session;
+  const liveStateRef = React.useRef(state);
+  liveStateRef.current = state;
+  const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadCustomersRef = React.useRef(canReadCustomers);
+  canReadCustomersRef.current = canReadCustomers;
+  const canReadSuppliersRef = React.useRef(canReadSuppliers);
+  canReadSuppliersRef.current = canReadSuppliers;
   const dialogPermRef = React.useRef<'can' | 'room' | null>(null);
   const openDialog = React.useCallback((spec: ModuleEditorSpec, perm: 'can' | 'room') => {
     dialogPermRef.current = perm;
@@ -186,10 +195,6 @@ export function SampleRequests() {
       if (!allowed) closeDialog();
     }
   }, [saving, can, room, editor.spec, editor.open, dialog, closeDialog]);
-  const canReadCustomers = session.hasPermission('relations:read');
-  const canReadSuppliers = session.hasPermission('suppliers:read');
-  const canReadCustomersRef = React.useRef(canReadCustomers);
-  canReadCustomersRef.current = canReadCustomers;
   const hiddenSections = React.useMemo(() => new Set(workspace?.access?.hidden?.map(section => section.key) ?? []), [workspace?.access?.hidden]);
   const ordersHidden = hiddenSections.has('orders');
   const hiddenCounterparties = React.useMemo(
@@ -384,34 +389,89 @@ export function SampleRequests() {
   };
   const fulfillSpec = (r: MistSampleRequest, s: MistState): ModuleEditorSpec => {
     const runLocked = captureRun();
-    const blocker = fulfillBlockerFor(r, s);
     const left = Math.max(0, Math.round((r.quantity - sampleRequestSent(r)) * 10000) / 10000);
-    const samples = s.fulfillment.samples.filter(x => x.source.kind!=='developmentIncoming'&&x.unit === r.unit && x.available > 0 && isPhysicalSampleWritable(x, s)), positions = new Map(samples.map(sample => [sample.id, fulfillmentPositions(sample).filter(position => position.available > 0)]));
-    const positionKey = (sampleId: string) => 'position:' + sampleId;
-    const options = samples.map(x => { const unit = uiUnit(x.unit); const avail = unit ? ui`可用 ${x.available} ${unit}` : ui`可用 ${x.available}`; return { value: x.id, label: `${x.code} · ${maskReqText(x.name)}${x.color ? ' · ' + x.color : ''} · ${avail}${fulfillmentPositions(x).length > 1 ? ` · ${uiText('多个位置')}` : ''}`, preserveLabel: true }; });
+    const liveData = () => {
+      const liveState = liveStateRef.current ?? s;
+      const liveReq = readSampleRequests(liveState).find(x => x.id === r.id) ?? r;
+      const liveSamples = liveState.fulfillment.samples.filter(x => x.source.kind !== 'developmentIncoming' && x.unit === liveReq.unit && x.available > 0 && isPhysicalSampleWritable(x, liveState));
+      const livePositions = new Map(liveSamples.map(sample => [sample.id, fulfillmentPositions(sample).filter(position => position.available > 0)]));
+      return { liveState, liveReq, liveSamples, livePositions };
+    };
+    const buildSampleOptions = () => {
+      const { liveState, liveSamples } = liveData();
+      const hidden = collectHiddenCounterpartyNames(liveState, {
+        canReadCustomers: canReadCustomersRef.current,
+        canReadSuppliers: canReadSuppliersRef.current,
+      });
+      const maskLive = (raw?: string) => (raw && hidden.length ? replaceHiddenCounterpartyNames(raw, hidden) : (raw || ''));
+      return [emptyOption, ...liveSamples.map(x => {
+        const unit = uiUnit(x.unit);
+        const avail = unit ? ui`可用 ${x.available} ${unit}` : ui`可用 ${x.available}`;
+        return { value: x.id, label: `${x.code} · ${maskLive(x.name)}${x.color ? ' · ' + x.color : ''} · ${avail}${fulfillmentPositions(x).length > 1 ? ` · ${uiText('多个位置')}` : ''}`, preserveLabel: true };
+      })];
+    };
+    const buildPositionOptions = (sampleId: string) => {
+      if (!sampleId) return [{ value: '', label: '请先选择寄出样品' }];
+      const { liveState, liveSamples, livePositions } = liveData();
+      const sample = liveSamples.find(x => x.id === sampleId);
+      const list = livePositions.get(sampleId) || [];
+      const u = uiUnit(sample?.unit || r.unit);
+      return [{ value: '', label: '请选择位置' }, ...list.map((position, index) => ({
+        value: String(index),
+        label: `${maskSupplierLocation(position.location, liveState, canReadSuppliersRef.current) || uiText('位置未记录')} · ${u ? ui`可用 ${position.available} ${u}` : ui`可用 ${position.available}`}`,
+        preserveLabel: true,
+      }))];
+    };
     // Position indices are form-local, so a real empty location remains selectable.
-    const selectedPosition = (v: ModuleValues) => { const id = text(v, 'sampleId'), value = String(v[positionKey(id)] ?? ''); return /^\d+$/.test(value) ? positions.get(id)?.[Number(value)] : undefined; };
+    const selectedPosition = (v: ModuleValues) => {
+      const { livePositions } = liveData();
+      const id = text(v, 'sampleId'), value = String(v.position ?? '');
+      return /^\d+$/.test(value) ? livePositions.get(id)?.[Number(value)] : undefined;
+    };
     const fulfillIssue = (v: ModuleValues) => {
-      if (blocker) return blocker;
+      const { liveState, liveReq } = liveData();
+      if (liveReq.state !== 'open') return '该申请已寄出或已取消';
+      const liveBlocker = fulfillBlockerFor(liveReq, liveState);
+      if (liveBlocker) return liveBlocker;
       const pos = selectedPosition(v);
       if (!pos) return '请选择本次实际出库位置';
       const rawQty = String(v.quantity ?? '').trim();
       if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty) || !(Number(rawQty) > 0)) return '本次数量须为正数且最多四位小数';
       const qtyNum = Number(rawQty);
-      if (!sampleUnitAllowsDecimal(r.unit) && !Number.isInteger(qtyNum)) return '按件计量的寄出数量须为正整数';
-      if (Math.round(qtyNum * 10000) > Math.round(pos.available * 10000)) return '所选位置的可用数量不足';
+      if (!sampleUnitAllowsDecimal(liveReq.unit) && !Number.isInteger(qtyNum)) return '按件计量的寄出数量须为正整数';
+      const qtyScaled = Math.round(qtyNum * 10000);
+      if (qtyScaled > Math.round(pos.available * 10000)) return '所选位置的可用数量不足';
+      const alreadySentScaled = liveReq.shipments.reduce((sum, item) => sum + Math.round(item.quantity * 10000), 0);
+      const reqScaled = Math.round(liveReq.quantity * 10000);
+      if (alreadySentScaled + qtyScaled > reqScaled) {
+        const rem = Math.max(0, (reqScaled - alreadySentScaled) / 10000);
+        return `累计寄出数量不能超过申请数量（剩余待寄 ${rem} ${liveReq.unit}）`;
+      }
       return '';
     };
     return { title: `据单寄出 ${r.code}`, submitLabel: '登记寄出',
-      fields: [field('sampleId', '寄出样品', 'select', true, [emptyOption, ...options]), ...samples.map(sample => { const u = uiUnit(sample.unit); return { ...field(positionKey(sample.id), '本次出库位置', 'select', true, [{ value: '', label: '请选择位置' }, ...positions.get(sample.id)!.map((position, index) => ({ value: String(index), label: `${position.location || uiText('位置未记录')} · ${u ? ui`可用 ${position.available} ${u}` : ui`可用 ${position.available}`}`, preserveLabel: true }))]), when: { key: 'sampleId', values: [sample.id] } }; }), { ...field('quantity', uiUnit(r.unit) ? ui`本次数量（${uiUnit(r.unit)}）` : uiText('本次数量'), 'number'), min: 0.0001, step: 'any' }, field('carrier', '快递公司', 'text', false), field('trackingNo', '运单号', 'text', false), field('complete', '本次寄完', 'checkbox', false)],
-      initialValues: { sampleId: '', quantity: left || r.quantity, carrier: '', trackingNo: '', complete: true },
-      derive: (key, value) => key === 'sampleId' ? Object.fromEntries(samples.map(sample => [positionKey(sample.id), sample.id === value && positions.get(sample.id)!.length === 1 ? '0' : ''])) : {},
+      fields: [
+        { ...field('sampleId', '寄出样品', 'select', true, buildSampleOptions()), optionsOf: () => buildSampleOptions() },
+        { ...field('position', '本次出库位置', 'select', true, buildPositionOptions('')), optionsOf: values => buildPositionOptions(text(values, 'sampleId')) },
+        { ...field('quantity', uiUnit(r.unit) ? ui`本次数量（${uiUnit(r.unit)}）` : uiText('本次数量'), 'number'), min: 0.0001, step: 'any' },
+        field('carrier', '快递公司', 'text', false),
+        field('trackingNo', '运单号', 'text', false),
+        field('complete', '本次寄完', 'checkbox', false),
+      ],
+      initialValues: { sampleId: '', position: '', quantity: left || r.quantity, carrier: '', trackingNo: '', complete: true },
+      derive: (key, value) => {
+        if (key !== 'sampleId') return {};
+        const sid = String(value ?? '');
+        const { livePositions } = liveData();
+        return { position: sid && livePositions.get(sid)?.length === 1 ? '0' : '' };
+      },
       issue: fulfillIssue,
       submit: async v => {
         if (!sessionRef.current.hasPermission('products:write') || !sessionRef.current.hasPermission('sample:room:write')) throw new Error('当前账号没有样品间寄出权限');
-        if (!isSampleRequestWritable(r)) throw new Error('当前索样不在可操作范围内');
-        const chosenSample = s.fulfillment.samples.find(x => x.id === text(v, 'sampleId'));
-        if (!isPhysicalSampleWritable(chosenSample, s)) throw new Error('所选实物样品不在当前可维护范围内');
+        const { liveState, liveReq } = liveData();
+        if (!isSampleRequestWritable(liveReq)) throw new Error('当前索样不在可操作范围内');
+        const chosenSample = liveState.fulfillment.samples.find(x => x.id === text(v, 'sampleId'));
+        if (!isPhysicalSampleWritable(chosenSample, liveState)) throw new Error('所选实物样品不在当前可维护范围内');
         const issueMsg = fulfillIssue(v);
         if (issueMsg) throw new Error(issueMsg);
         await runLocked({ type: 'sample.request.fulfill', payload: { id: r.id, sampleId: text(v, 'sampleId'), sourceLocation: selectedPosition(v)!.location, quantity: Number(String(v.quantity ?? '').trim()), carrier: text(v, 'carrier'), trackingNo: text(v, 'trackingNo'), complete: v.complete === true } });
@@ -444,7 +504,38 @@ export function SampleRequests() {
     return { title: `开具样品费 · ${r.fee?.amount} ${r.fee?.currency}`, submitLabel: '开票',
     onFilesUploaded: runLocked.noteSelfUpload,
     fields: [field('number', '发票编号'), field('due', '到期日', 'date'), field('files', '发票原件', 'files')], initialValues: { number: '', due: today(), files: '' },
-    submit: v => { if (!sessionRef.current.hasPermission('products:write')) throw new Error('当前账号没有索样办理权限'); if (!isSampleRequestWritable(r)) throw new Error('当前索样不在可操作范围内'); return runLocked({ type: 'sample.request.invoice', payload: { id: r.id, number: text(v, 'number'), due: text(v, 'due'), fileIds: moduleFileIds(v.files) } }); } };
+    submit: v => {
+      if (!sessionRef.current.hasPermission('products:write')) throw new Error('当前账号没有索样办理权限');
+      const liveState = liveStateRef.current;
+      const liveReq = liveState ? (readSampleRequests(liveState).find(x => x.id === r.id) ?? r) : r;
+      if (!isSampleRequestWritable(liveReq)) throw new Error('当前索样不在可操作范围内');
+      if (liveReq.state !== 'sent') throw new Error('样品寄出后才能开具样品费');
+      if (!liveReq.fee || !(liveReq.fee.amount > 0)) throw new Error('该申请不收样品费或样品费金额无效');
+      if (liveState && liveReq.fee.invoiceId && liveState.invoices.some(i => i.id === liveReq.fee!.invoiceId && !i.voidedAt && i.financeStatus !== 'rejected')) {
+        throw new Error('样品费已开票');
+      }
+      if (liveState) {
+        if ((liveState.market?.relations || []).some(rel => rel.customerId === liveReq.customerId && rel.status === 'archived')) {
+          throw new Error('客户已停用，不能开具样品费发票');
+        }
+        const held = relationHoldReason(liveState, { customerId: liveReq.customerId }, !canReadCustomersRef.current);
+        if (held) throw new Error(held);
+      }
+      const numberVal = text(v, 'number').trim();
+      if (!numberVal) throw new Error('请填写发票编号');
+      const dueVal = text(v, 'due').trim();
+      if (!isCalendarDay(dueVal)) throw new Error('到期日格式无效');
+      if (dueVal < today()) throw new Error('到期日不能早于开票日期');
+      if (liveState) {
+        const numberKey = numberVal.toUpperCase();
+        if (liveState.invoices.some(i => !i.voidedAt && i.code.trim().toUpperCase() === numberKey)) {
+          throw new Error('发票编号已使用');
+        }
+      }
+      const fileIds = moduleFileIds(v.files);
+      if (!fileIds.length) throw new Error('请上传发票原件');
+      return runLocked({ type: 'sample.request.invoice', payload: { id: r.id, number: numberVal, due: dueVal, fileIds } });
+    } };
   };
 
   if (editor.spec) return editor.view;

@@ -189,7 +189,7 @@ it('W68-Fix-C: rejects cleared or invalid amount and presentationDays in amendme
   expect(() => amendSpec.submit({ ...base, tolerancePct: '11' })).toThrow('金额容差比例须为 0–10 的整数');
   expect(run).not.toHaveBeenCalled();
 
-  await amendSpec.submit({ ...base, tolerancePct: '0' });
+  await amendSpec.submit({ ...base, amount: '51000', tolerancePct: '0' });
   await amendSpec.submit({ ...base, tolerancePct: '10' });
   run.mockClear();
 

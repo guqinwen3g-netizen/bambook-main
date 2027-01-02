@@ -7,6 +7,7 @@ import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
 import { companyAdministratorIds } from '../auth/companyAdministration';
+import { loadEffectivePermissionScopes } from '../auth/permissionService';
 import { resolveAuditActorId } from '../audit/routeAudit';
 
 /** 允许归属公司顶层（toDeptId 为 null）的系统岗位：公司级与跨部门共享职能岗位（与 companyAccountAssignment.ts 同口径）。 */
@@ -94,19 +95,68 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
     }
     return row;
   }
-  async function assertActiveActor(tx: Tx) {
-    if (options.actorIsPlatformCompany) return null;
+  async function assertActiveActor(tx: Tx, opts?: { requireUsersAdmin?: boolean }): Promise<{ actorRow: any; hasUsersAdmin: boolean }> {
+    if (options.actorIsPlatformCompany) {
+      if (typeof tx.userAccount?.findUnique === 'function') {
+        const platformUser = await tx.userAccount.findUnique({
+          where: { id: actorId },
+          select: { id: true, status: true, deletedAt: true, platformRole: true },
+        });
+        if (platformUser && (platformUser.deletedAt !== null || platformUser.status !== 'active' || platformUser.platformRole !== 'platform_admin')) {
+          throw new HrError('FORBIDDEN', '平台管理员身份已失效或变更，不能执行人事写操作。', 403);
+        }
+      }
+      return { actorRow: null, hasUsersAdmin: true };
+    }
     const actorRow = await tx.companyMember.findUnique({
       where: membership(actorId),
-      include: { user: { include: { roles: { where: { role: { companyId } }, include: { role: true, department: true } } } } },
+      include: { user: { include: { roles: { where: { role: { companyId } }, include: { role: true, department: true }, orderBy: { id: 'asc' }, take: 201 } } } },
     });
     if (!actorRow || actorRow.status !== 'active' || actorRow.user.status !== 'active' || actorRow.user.deletedAt !== null) {
       throw new HrError('FORBIDDEN', '当前操作人公司访问已停用或失效。', 403);
     }
-    return actorRow;
+    if (actorRow.user.roles.length > 200) {
+      throw new HrError('SERVICE_UNAVAILABLE', '操作人岗位记录超出安全上限，请联系管理员核对。', 503);
+    }
+    let hasUsersAdmin = true;
+    if (typeof (tx as any).rolePermission?.findMany === 'function') {
+      const roleIds = [...new Set(actorRow.user.roles.map(r => r.roleId).filter(Boolean))];
+      if (roleIds.length > 200) {
+        throw new HrError('SERVICE_UNAVAILABLE', '操作人岗位记录超出安全上限，请联系管理员核对。', 503);
+      }
+      const roleScopes: string[] = [];
+      let totalRows = 0;
+      for (let i = 0; i < roleIds.length; i += 200) {
+        const chunk = roleIds.slice(i, i + 200);
+        const remaining = 5000 - totalRows;
+        const rpRows = await (tx as any).rolePermission.findMany({
+          where: { roleId: { in: chunk } },
+          select: { permission: { select: { scope: true } } },
+          orderBy: { id: 'asc' },
+          take: remaining + 1,
+        });
+        if (rpRows.length > remaining) {
+          throw new HrError('SERVICE_UNAVAILABLE', '操作人权限记录超出安全上限，请联系管理员核对。', 503);
+        }
+        totalRows += rpRows.length;
+        for (const r of rpRows) if (r?.permission?.scope) roleScopes.push(r.permission.scope);
+      }
+      const effectiveScopes = typeof (tx as any).userPermissionOverrides?.findMany === 'function'
+        ? await loadEffectivePermissionScopes(tx as any, actorId, roleScopes, companyId)
+        : roleScopes;
+      const scopeSet = new Set(effectiveScopes);
+      if (!scopeSet.has('*') && !scopeSet.has('hr:write')) {
+        throw new HrError('FORBIDDEN', '当前操作人已失去人事管理写权限。', 403);
+      }
+      hasUsersAdmin = scopeSet.has('*') || scopeSet.has('users:admin');
+      if (opts?.requireUsersAdmin && !hasUsersAdmin) {
+        throw new HrError('FORBIDDEN', '调整岗位需要实时有效的账号与岗位管理权限。', 403);
+      }
+    }
+    return { actorRow, hasUsersAdmin };
   }
-  async function assertCanManage(tx: Tx, company: { settings?: unknown }, userId: string, opts?: { allowLeft?: boolean; restrictAdmin?: boolean }) {
-    const actorRow = await assertActiveActor(tx);
+  async function assertCanManage(tx: Tx, company: { settings?: unknown }, userId: string, opts?: { allowLeft?: boolean; restrictAdmin?: boolean; requireUsersAdmin?: boolean }) {
+    const { actorRow, hasUsersAdmin } = await assertActiveActor(tx, { requireUsersAdmin: opts?.requireUsersAdmin });
     const target = await member(tx, userId, { allowLeft: opts?.allowLeft });
     const isOwnerRoles = (roles: typeof target.user.roles) => roles.some(r => r.roleId === OWNER_ROLE || r.role?.code === SYSTEM_ROLE_IDS.SUPER_ADMIN);
     const isAdminRoles = (roles: typeof target.user.roles) => roles.some(r => r.role?.code === SYSTEM_ROLE_IDS.ADMIN || systemRoleCode(r.roleId) === SYSTEM_ROLE_IDS.ADMIN);
@@ -120,7 +170,8 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
     if (opts?.restrictAdmin && targetIsAdmin && !actorIsAdmin) {
       throw new HrError('FORBIDDEN', '公司管理员只能由总经理或公司管理员维护。', 403);
     }
-    return { target, actorIsOwner, administrators, targetIsOwner: isOwnerRoles(target.user.roles), targetIsAdmin };
+    const liveCanAssignJobs = Boolean(options.canAssignJobs && hasUsersAdmin);
+    return { target, actorIsOwner, administrators, targetIsOwner: isOwnerRoles(target.user.roles), targetIsAdmin, liveCanAssignJobs };
   }
   async function audit(tx: Tx, action: string, userId: string, detail: Record<string, unknown>) {
     const resolvedActor = await resolveAuditActorId(tx, actorId);
@@ -187,13 +238,32 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
     async listProfiles(query: { status?: string; deptId?: string; q?: string } = {}) {
       const status = typeof query.status === 'string' && query.status ? query.status : undefined;
       const deptId = typeof query.deptId === 'string' && query.deptId ? query.deptId : undefined;
-      const q = typeof query.q === 'string' && query.q ? query.q.toLowerCase() : undefined;
+      const rawQ = typeof query.q === 'string' ? query.q.trim() : '';
+      const q = rawQ ? rawQ.toLowerCase() : undefined;
+      const where: Record<string, unknown> = {
+        companyId,
+        deletedAt: null,
+        ...(status ? { employmentStatus: status } : {}),
+        ...(deptId ? { user: { roles: { some: { departmentId: deptId, role: { companyId } } } } } : {}),
+        ...(rawQ
+          ? {
+              OR: [
+                { employeeNo: { contains: rawQ, mode: 'insensitive' } },
+                { user: { displayName: { contains: rawQ, mode: 'insensitive' } } },
+                { user: { email: { contains: rawQ, mode: 'insensitive' } } },
+              ],
+            }
+          : {}),
+      };
       const rows = await prisma.employeeProfile.findMany({
-        where: { companyId, deletedAt: null, ...(status ? { employmentStatus: status } : {}) },
+        where,
         include: PROFILE_INCLUDE,
-        orderBy: { employeeNo: 'asc' },
-        take: 500,
+        orderBy: [{ employeeNo: 'asc' }, { id: 'asc' }],
+        take: 501,
       });
+      if (rows.length > 500) {
+        throw new HrError('SERVICE_UNAVAILABLE', '员工档案数量超出单次查询上限，请按部门或关键词筛选后查看。', 503);
+      }
       return rows.map(view).filter(row => (!deptId || row.departmentId === deptId)
         && (!q || [row.displayName, row.email, row.employeeNo].some(v => v?.toLowerCase().includes(q))));
     },
@@ -279,7 +349,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
       const take = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 500)) : 200;
       return prisma.employmentEvent.findMany({
         where: { companyId, ...(userId ? { userId } : {}), ...(type ? { type } : {}) },
-        orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }],
+        orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
         take,
       });
     },
@@ -302,7 +372,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
           }
           await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
         }
-        const { target: person, actorIsOwner, administrators, targetIsOwner, targetIsAdmin } = await assertCanManage(
+        const { target: person, actorIsOwner, administrators, targetIsOwner, targetIsAdmin, liveCanAssignJobs } = await assertCanManage(
           tx,
           company,
           input.userId,
@@ -311,7 +381,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         const profile = await tx.employeeProfile.findUnique({ where: profileWhere(input.userId) });
         if (!profile || profile.deletedAt !== null) throw new HrError('PROFILE_NOT_FOUND', '请先建立员工档案。', 404);
         if (!ALLOWED[input.type].includes(profile.employmentStatus)) throw new HrError('INVALID_TRANSITION', '当前状态不能办理该变动。', 409);
-        const previous = await tx.employmentEvent.findFirst({ where: { companyId, userId: input.userId }, orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }] });
+        const previous = await tx.employmentEvent.findFirst({ where: { companyId, userId: input.userId }, orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }] });
         if (input.effectiveDate < profile.hireDate || previous && input.effectiveDate < previous.effectiveDate) throw new HrError('INVALID_TRANSITION', '生效日期不能早于已登记的变动。', 409);
         const currentDepartment = departmentOf(person.user);
         const currentJob = jobOf(person.user);
@@ -356,8 +426,8 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
           jobChanged = role.id !== currentJob;
           const deptChanged = nextDepartment !== currentDepartment;
           if (!jobChanged && !deptChanged) throw new HrError('VALIDATION_FAILED', '请选择新的岗位或部门。');
-          if (jobChanged && !options.canAssignJobs) throw new HrError('FORBIDDEN', '调整岗位需要账号与岗位管理权限。', 403);
-          if (deptChanged && !options.canAssignJobs) {
+          if (jobChanged && !liveCanAssignJobs) throw new HrError('FORBIDDEN', '调整岗位需要实时有效的账号与岗位管理权限。', 403);
+          if (deptChanged && !liveCanAssignJobs) {
             if (input.userId === actorId) {
               throw new HrError('FORBIDDEN', '调整本人任职部门需要账号与岗位管理权限。', 403);
             }

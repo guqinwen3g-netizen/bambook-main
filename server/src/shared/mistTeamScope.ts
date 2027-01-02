@@ -185,21 +185,30 @@ export type TeamScopePreview = {
   warnings: string[];
 };
 /** 设置时的即时预览：当前匹配结果与明细（明细最多 200 条）；客户整户条件同时含面料与成衣时给出过宽提醒，是否收窄由设置人决定。 */
-export function previewTeamScope(state: MistState, scope: Pick<MistTeamScope, 'conditions' | 'picks' | 'exclusions'>): TeamScopePreview {
+export function previewTeamScope(
+  state: MistState,
+  scope: Pick<MistTeamScope, 'conditions' | 'picks' | 'exclusions'>,
+  options?: { hideCustomerNames?: boolean; allowedKinds?: ReadonlySet<TeamScopeNodeKind> },
+): TeamScopePreview {
   const graph = buildTeamScopeGraph(state), resolved = resolveTeamScope(state, scope, graph);
   const zero = () => ({ opportunity: 0, development: 0, quotation: 0, order: 0 }), counts = zero(), readonlyCounts = zero(), byLine = { fabric: 0, garment: 0, none: 0 };
   const items: TeamScopePreview['items'] = [];
   for (const [set, access] of [[resolved.collaborate, 'collaborate'], [resolved.readonly, 'readonly']] as const) for (const k of set) {
     const node = graph.nodes.get(k)!; (access === 'collaborate' ? counts : readonlyCounts)[node.kind]++;
     if (access === 'collaborate') { if (!node.lines.length) byLine.none++; for (const line of node.lines) byLine[line]++; }
-    if (items.length < 200) items.push({ kind: node.kind, id: node.id, code: node.code, name: node.name, access });
+    if ((!options?.allowedKinds || options.allowedKinds.has(node.kind)) && items.length < 200) {
+      items.push({ kind: node.kind, id: node.id, code: node.code, name: node.name, access });
+    }
   }
   const warnings: string[] = [];
   const customers = new Map((state.customers ?? []).map(c => [c.id, c.name]));
   for (const c of scope.conditions) if (c.customerId && !c.line && !c.supplierId) {
     const lines = new Set<TeamScopeLine>();
     for (const node of graph.nodes.values()) if (nodeMatches(node, c)) for (const line of node.lines) lines.add(line);
-    if (lines.size > 1) warnings.push(`「${customers.get(c.customerId) || c.customerId}${c.season ? ' · ' + c.season : ''} · 全部」同时包含面料和成衣业务；如只需一条业务线，可改为限定面料或成衣。`);
+    if (lines.size > 1) {
+      const custLabel = options?.hideCustomerNames ? '所选客户' : (customers.get(c.customerId) || c.customerId);
+      warnings.push(`「${custLabel}${c.season ? ' · ' + c.season : ''} · 全部」同时包含面料和成衣业务；如只需一条业务线，可改为限定面料或成衣。`);
+    }
   }
   return { counts, readonlyCounts, byLine, records: Object.fromEntries(Object.entries(resolved.records).map(([path, ids]) => [path, ids.size])), items, warnings };
 }

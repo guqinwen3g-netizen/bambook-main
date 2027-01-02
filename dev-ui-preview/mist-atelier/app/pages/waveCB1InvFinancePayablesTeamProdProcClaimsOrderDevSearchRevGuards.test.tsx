@@ -140,8 +140,9 @@ describe('Wave CB1 — Inventory/Finance/Payables/TeamScopes/Products/Procuremen
     const maskedFinance = financeRecords(state, false);
     expect(maskedFinance.find(r => r.id === 'pay-sup-1')?.party).toBe('已隐藏');
     expect(maskedFinance.find(r => r.id === 'pay-rev-1')?.party).toBe('已隐藏');
-    expect(maskedFinance.find(r => r.id === 'pay-other-1')?.party).toBe('顺丰快递');
+    expect(maskedFinance.find(r => r.id === 'pay-other-1')?.party).toBe('已隐藏');
     expect(financeRecords(state, true).find(r => r.id === 'pay-sup-1')?.party).toBe('机密印染供应商');
+    expect(financeRecords(state, true).find(r => r.id === 'pay-other-1')?.party).toBe('顺丰快递');
 
     // CostEvidence: commitment fallback supplier masking + reversalOf supplier payment excluded from unassigned
     state.payments.push({ id: 'pay-rev-by-id', code: 'PV-004', payee: '机密印染供应商', ref: '人工冲回', reversalOf: 'pay-sup-1', date: '2026-12-12', amount: -1200, currency: 'CNY', method: 'bank' } as any);

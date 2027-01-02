@@ -1,8 +1,8 @@
 import { isCalendarDay } from './mistBusinessClock';
-import { developmentDomain } from './mistDevelopmentDomain';
+import { developmentDomain, developmentInitiator } from './mistDevelopmentDomain';
 import { applyMarketCommand } from './mistMarket';
 import { relationHoldReason } from './mistRelationHold';
-import { isServiceSupplier, productionSupplierUnavailableReason, supplierBusinessDay } from './mistSupplierStatus';
+import { productionSupplierUnavailableReason, supplierBusinessDay } from './mistSupplierStatus';
 import { stableJson } from './stableJson';
 import { MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistDev, MistFile, MistState } from './mistWorkspace';
@@ -88,10 +88,35 @@ export function trimNoticeCurrent(state: MistState, dev: MistDev, task: GarmentT
   return stableJson(snapshotContent(notice.snapshot)) === stableJson(noticeContent(state, dev, task));
 }
 
+function assertTrimTaskPartiesWritable(
+  state: MistState,
+  dev: MistDev,
+  supplier: MistState['market']['suppliers'][number] | undefined,
+  ctx: MistContext,
+  options?: { skipSupplierStatusCheck?: boolean },
+): void {
+  if (!supplier) throw new MistCommandError('PRECONDITION', '请选择在用供应商');
+  if (!options?.skipSupplierStatusCheck) {
+    const supplierBlocked = productionSupplierUnavailableReason(supplier, supplierBusinessDay(ctx.now))
+      || ((state.market.relations || []).some(r => r.supplierId === supplier.id && r.status === 'archived') ? '供应商关系档案已归档，请先恢复后再关联' : undefined)
+      || relationHoldReason(state, { supplierId: supplier.id });
+    if (supplierBlocked) throw new MistCommandError('PRECONDITION', supplierBlocked);
+  }
+  if (developmentInitiator(dev.values) !== 'internal' && dev.customerId) {
+    if ((state.market.relations || []).some(r => r.customerId === dev.customerId && r.status === 'archived')) {
+      throw new MistCommandError('PRECONDITION', '客户已停用，请先恢复客户档案再办理辅料任务');
+    }
+    const custHeld = relationHoldReason(state, { customerId: dev.customerId });
+    if (custHeld) throw new MistCommandError('PRECONDITION', custHeld);
+  }
+}
+
 export function prepareTrimTaskNotice(state: MistState, input: { devId: string; taskId: string }, ctx: MistContext): TrimNoticeSnapshot {
   if (!ctx.can?.('suppliers:read')) throw new MistCommandError('FORBIDDEN', '没有供应商资料读取权限', 403);
   const { dev, task } = taskTarget(state, input.devId, input.taskId);
   if (!task || task.confirmed) throw new MistCommandError('PRECONDITION', '只能为待确认的辅料任务生成通知单');
+  const supplier = state.market.suppliers.find(row => row.id === task.supplierId);
+  assertTrimTaskPartiesWritable(state, dev, supplier, ctx);
   if (trimNoticeCurrent(state, dev, task)) throw new MistCommandError('PRECONDITION', '本次通知单已生成，请下载原件');
   return {
     ...noticeContent(state, dev, task),
@@ -104,16 +129,10 @@ function saveRequest(state: MistState, input: Extract<GarmentTrimTaskCommand, { 
   if (!ctx.can?.('suppliers:read')) throw new MistCommandError('FORBIDDEN', '没有供应商资料读取权限', 403);
   if (prior?.confirmed) throw new MistCommandError('PRECONDITION', '已确认的辅料任务不能修改');
   const supplier = state.market.suppliers.find(row => row.id === input.supplierId);
-  if (!supplier) throw new MistCommandError('PRECONDITION', '请选择在用供应商');
-  const retainingSupplier = !!prior && prior.supplierId === supplier.id;
-  if (retainingSupplier) {
-    if (isServiceSupplier(supplier)) throw new MistCommandError('PRECONDITION', '服务商不能作为生产供应商');
-  } else {
-    const blocked = productionSupplierUnavailableReason(supplier, supplierBusinessDay(ctx.now))
-      || ((state.market.relations || []).some(r => r.supplierId === supplier.id && r.status === 'archived') ? '供应商关系档案已归档，请先恢复后再关联' : undefined)
-      || relationHoldReason(state, { supplierId: supplier.id });
-    if (blocked) throw new MistCommandError('PRECONDITION', blocked);
-  }
+  assertTrimTaskPartiesWritable(state, dev, supplier, ctx, {
+    skipSupplierStatusCheck: Boolean(prior && prior.supplierId === supplier?.id),
+  });
+  const activeSupplier = supplier!;
   const quantity = text(input.quantity, '数量', 24);
   if (!/^\d{1,9}(?:\.\d{1,4})?$/.test(quantity) || Number(quantity) <= 0) {
     throw new MistCommandError('VALIDATION', '数量须为正数，最多四位小数');
@@ -123,7 +142,7 @@ function saveRequest(state: MistState, input: Extract<GarmentTrimTaskCommand, { 
   }
   return {
     id: prior?.id ?? ctx.id(), code: prior?.code ?? dev.code + '-TL' + String((dev.trimTasks?.length ?? 0) + 1).padStart(2, '0'),
-    requirements: text(input.requirements, '开发要求', 3000), supplierId: supplier.id, supplierName: supplier.name,
+    requirements: text(input.requirements, '开发要求', 3000), supplierId: activeSupplier.id, supplierName: activeSupplier.name,
     contact: text(input.contact, '联系人', 120, false), quantity, unit: text(input.unit, '单位', 24), dueDate: input.dueDate,
     fileIds: attachments(state, input.fileIds), notices: prior?.notices ?? [],
   };
@@ -221,18 +240,38 @@ export function trimTaskReadKeys(state: MistState, command: { type: string; payl
         ? matchedRelations.map(r => ['k:market', 'k:relations', 'i:' + r.id])
         : [['k:market', 'k:relations']])
     : [];
+  const customerId = typeof dev.customerId === 'string' ? dev.customerId.trim() : '';
+  const matchedCustomerRelations = customerId
+    ? (state.market.relations ?? []).filter(r => r.customerId === customerId)
+    : [];
+  const customerRelationKeys = customerId
+    ? (matchedCustomerRelations.length > 0
+        ? matchedCustomerRelations.map(r => ['k:market', 'k:relations', 'i:' + r.id])
+        : [['k:market', 'k:relations']])
+    : [];
   const fileIds = 'fileIds' in input && Array.isArray(input.fileIds)
     ? input.fileIds.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
     : command.type === 'development.trimTask.notice'
       ? (task?.fileIds ?? [])
       : [];
   const fileKeys = [...new Set(fileIds)].map(id => ['k:files', 'i:' + id]);
-  return [
+  const dedupedKeys: string[][] = [];
+  const seenKeys = new Set<string>();
+  const pushKey = (k: string[]) => {
+    const sig = k.join('\0');
+    if (seenKeys.has(sig)) return;
+    seenKeys.add(sig);
+    dedupedKeys.push(k);
+  };
+  for (const k of [
     ['k:devs', 'i:' + dev.id, 'k:trimTasks'], ['k:devs', 'i:' + dev.id, 'k:closure'],
-    ['k:devs', 'i:' + dev.id, 'k:billing'], ['k:settings', 'k:companyProfile'],
+    ['k:devs', 'i:' + dev.id, 'k:billing'], ['k:devs', 'i:' + dev.id, 'k:values'],
+    ['k:devs', 'i:' + dev.id, 'k:customerId'], ['k:settings', 'k:companyProfile'],
     ...(supplierId ? [['k:market', 'k:suppliers', 'i:' + supplierId]] : []),
     ...relationKeys,
+    ...customerRelationKeys,
     ...(command.type === 'development.trimTask.catalog' ? [['k:market', 'k:products']] : []),
     ...fileKeys,
-  ];
+  ]) pushKey(k);
+  return dedupedKeys;
 }

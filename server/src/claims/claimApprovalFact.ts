@@ -226,7 +226,14 @@ export async function readClaimApprovedFact(tx: any, disposition: any, claimCase
   if (companyScope.mode === 'missing_fail_closed') claimRefusal('当前会话未绑定有效公司，无法核验索赔批准事实');
   const companyId = companyScope.companyId;
   await tx.$queryRawUnsafe('SELECT id FROM "ApprovalRequest" WHERE "actionType" = $1 AND "targetType" = $2 AND "targetId" = $3 FOR UPDATE', CLAIM_APPROVAL_ACTION, CLAIM_APPROVAL_TARGET, disposition.id);
-  const rows = await tx.approvalRequest.findMany({ where: { actionType: CLAIM_APPROVAL_ACTION, targetType: CLAIM_APPROVAL_TARGET, targetId: disposition.id }, orderBy: { createdAt: 'desc' }, take: 200 });
+  const rows = await tx.approvalRequest.findMany({
+    where: { actionType: CLAIM_APPROVAL_ACTION, targetType: CLAIM_APPROVAL_TARGET, targetId: disposition.id },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+    take: 201,
+  });
+  if (rows.length > 200) {
+    throw new ClaimTransactionError({ code: 'SERVICE_UNAVAILABLE', message: '索赔审批记录数量超出安全上限，请联系管理员核对' });
+  }
   const matching = rows.filter((row: any) => {
     if (row.status !== 'approved') return false;
     try { assertClaimSnapshot(row, disposition, claimCase); return true; } catch (error) { if (error instanceof ClaimTransactionError) return false; throw error; }
@@ -246,16 +253,22 @@ export async function readClaimApprovedFact(tx: any, disposition: any, claimCase
       OR: [{ targetType: 'ApprovalRequest', targetId: approval.id }, { detail: { path: ['approvalId'], equals: approval.id } }],
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    take: 50,
+    take: 51,
   });
+  if (directAudits.length > 50) {
+    throw new ClaimTransactionError({ code: 'SERVICE_UNAVAILABLE', message: '索赔审批审计记录超出安全上限，请联系管理员核对' });
+  }
   const sysAudits = await tx.auditLog.findMany({
     where: {
       actorId: SYSTEM_AUDIT_ACTOR,
       OR: [{ targetType: 'ApprovalRequest', targetId: approval.id }, { detail: { path: ['approvalId'], equals: approval.id } }],
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    take: 50,
+    take: 51,
   });
+  if (sysAudits.length > 50) {
+    throw new ClaimTransactionError({ code: 'SERVICE_UNAVAILABLE', message: '索赔系统审计记录超出安全上限，请联系管理员核对' });
+  }
   const audits = [...directAudits, ...sysAudits];
   const expected = buildClaimApprovalPayload(disposition, claimCase);
   const validAudits = audits.filter((audit: any) => {

@@ -156,7 +156,7 @@ describe('Wave CG1 前端隐私脱敏与权限竞态回归 (CG1-01..CG1-10)', ()
     const src = fs.readFileSync(path.join(pagesDir, 'modules/SourcingRequests.tsx'), 'utf8');
     expect(src).toContain('const available = canReadSuppliers');
     expect(src).toContain('relationHoldReason(state, { supplierId: preset.id }, !canReadSuppliers)');
-    expect(src).toContain('relationHoldReason(state, { supplierId: sup.id }, !canReadSuppliersRef.current)');
+    expect(src).toContain('relationHoldReason(liveState, { supplierId: liveSup.id }, !canReadSuppliersRef.current)');
     expect(src).toContain("optionsOf: () => [emptyOption, ...invited(r)]");
     expect(src).toContain("canReadSuppliers ? row.quote.supplier : uiText('已隐藏')");
     expect(src).toContain("if (!canReadSuppliersRef.current) throw new Error('当前账号无权选择供应商')");

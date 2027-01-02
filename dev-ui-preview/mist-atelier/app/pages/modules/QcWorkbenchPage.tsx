@@ -1,7 +1,8 @@
-import { businessInputInstant } from '../../runtime/businessClock';
+import { businessInputInstant, businessNow } from '../../runtime/businessClock';
+import { isCalendarDay, parseStrictBusinessInstant } from '../../../../../server/src/shared/mistBusinessClock';
 import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
 import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import { maskQcLocation, maskSupplierLocation } from '../../runtime/riskPrivacy';
+import { collectHiddenCounterpartyNames, maskQcLocation, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 /** QC 工作台：先选面料 / 成衣专业板块，再分样品评审 / 生产检验；任务按工厂与检查地点分组，详情承接报告、门禁与业务恢复。 */
 import React from 'react';
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Download, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Ship, Shirt, UserRoundCheck } from 'lucide-react';
@@ -178,10 +179,10 @@ export function QcWorkbenchPage() {
   const scopeKey = `${curSessionKey}\0${curUserId}\0${curWorkspaceId}`;
   const scopeEpochRef = React.useRef(0);
   const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId, sessionKey: curSessionKey });
-  const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey});
+  const liveSource=React.useRef({state,workspace,session,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey});
   React.useLayoutEffect(() => {
-    liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey};
-  }, [state, workspace?.id, workspace?.revision, scopeKey]);
+    liveSource.current={state,workspace,session,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey};
+  }, [state, workspace, session, workspace?.id, workspace?.revision, scopeKey]);
   const readLiveRevision = () => {
     const g = validRevision(getLiveRevision?.());
     const p = validRevision(liveSource.current.revision);
@@ -226,13 +227,16 @@ export function QcWorkbenchPage() {
     else if (route.orderLineId) { const orderId = state?.orderLines.find(l => l.id === route.orderLineId)?.orderId; const order = state?.orders.find(o => o.id === orderId); if (order) setDomain(order.type); }
   }, [route.id, route.section, route.versionId, route.orderLineId, route.productionId, state?.fulfillment.qcTasks]);
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadCustomers = session.hasPermission('relations:read');
+  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }), [state, canReadCustomers, canReadSuppliers]);
+  const cleanQcSearch = (raw: string) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, '') : raw);
   const scoped = all.filter(t => t.domain === domain && t.kind === kind);
   const needle = query.trim().toLowerCase();
   const searched = scoped.filter(t => {
     if (!needle) return owner === 'all' || (owner === 'mine' ? t.assigneeId === session.user?.id : !t.assigneeId);
     const visibleLoc = maskQcLocation(t.location, t, state, canReadSuppliers);
     const searchableLoc = !canReadSuppliers && Boolean(t.location?.trim()) && visibleLoc === uiText('已隐藏') ? '' : visibleLoc;
-    return `${t.code} ${canReadSuppliers ? t.factory : ''} ${searchableLoc} ${canReadSuppliers ? t.contact : ''} ${t.requestedBy} ${t.assignee} ${state ? fulfillmentSourceObjectTitle(state, t.source) : ''} ${state ? fulfillmentSourceLabel(state, t.source) : ''} ${state ? taskSubject(state, t) : ''}`.toLowerCase().includes(needle)
+    return `${t.code} ${canReadSuppliers ? t.factory : ''} ${searchableLoc} ${canReadSuppliers ? t.contact : ''} ${t.requestedBy} ${t.assignee} ${state ? cleanQcSearch(fulfillmentSourceObjectTitle(state, t.source)) : ''} ${state ? cleanQcSearch(fulfillmentSourceLabel(state, t.source)) : ''} ${state ? cleanQcSearch(taskSubject(state, t)) : ''}`.toLowerCase().includes(needle)
       && (owner === 'all' || (owner === 'mine' ? t.assigneeId === session.user?.id : !t.assigneeId));
   });
   const rows = searched.filter(t => stateFilter === 'all' || t.state === stateFilter);
@@ -475,18 +479,33 @@ export function QcWorkbenchPage() {
     const openedRevision = captureActionRevision();
     const boundScopeKey = liveSource.current.scopeKey;
     const boundEpoch = scopeEpochRef.current;
-    return { title: `转交 ${task.code}`, submitLabel: '转交', fields: [field('assigneeId', '接收QC', 'select', true, [emptyOption, ...memberSelectOptions(workspaceMembers(workspace, state, session.user)).filter(option => option.value !== task.assigneeId)]), field('reason', '转交原因', 'textarea')], initialValues: { assigneeId: '', reason: '' }, submit: values => runLockedAt({ type: 'fulfillment.qc.transfer', payload: { id: task.id, domain: task.domain, assigneeId: text(values, 'assigneeId'), reason: text(values, 'reason') } }, openedRevision, boundScopeKey, boundEpoch) };
+    const buildAssigneeOptions = () => {
+      const live = liveSource.current;
+      const liveTask = live.state?.fulfillment.qcTasks.find(t => t.id === task.id) ?? task;
+      return [emptyOption, ...memberSelectOptions(workspaceMembers(live.workspace, live.state, live.session.user)).filter(option => option.value !== liveTask.assigneeId)];
+    };
+    return { title: `转交 ${task.code}`, submitLabel: '转交', fields: [{ ...field('assigneeId', '接收QC', 'select', true, buildAssigneeOptions()), optionsOf: () => buildAssigneeOptions() }, field('reason', '转交原因', 'textarea')], initialValues: { assigneeId: '', reason: '' }, submit: values => {
+      const assigneeId = text(values, 'assigneeId');
+      if (!assigneeId || !buildAssigneeOptions().some(opt => opt.value === assigneeId)) {
+        throw new Error('所选接收 QC 不在当前可选成员列表中，请重新选择');
+      }
+      return runLockedAt({ type: 'fulfillment.qc.transfer', payload: { id: task.id, domain: task.domain, assigneeId, reason: text(values, 'reason') } }, openedRevision, boundScopeKey, boundEpoch);
+    } };
   };
   const rescheduleSpec = (task: FulfillmentQcTask): ModuleEditorSpec => {
     const baseline=stableJson(task),sourceWorkspaceId=workspace?.id,boundScopeKey=liveSource.current.scopeKey,boundEpoch=scopeEpochRef.current,revisionBox={current:undefined as number|undefined};
     return { title: `改期 ${task.code}`, submitLabel: '改期', description: task.due ? `原检查日 ${task.due}` : undefined, fields: [field('due', '新检查日', 'date'), field('reason', '改期原因', 'textarea')], initialValues: { due: task.due && task.due >= today() ? task.due : today(), reason: '' }, submit: values => {
       const checked=liveSource.current,current=checked.state?.fulfillment.qcTasks.find(value=>value.id===task.id);
       if(!current||checked.workspaceId!==sourceWorkspaceId||checked.scopeKey!==boundScopeKey||scopeEpochRef.current!==boundEpoch||stableJson(current)!==baseline)throw new Error('QC任务已更新，请重新打开后核对');
+      const nextDue = text(values, 'due');
+      if (!isCalendarDay(nextDue)) throw new Error('新检查日格式无效');
+      if (nextDue < today()) throw new Error('新检查日不能早于今天');
+      if (current.due && nextDue === current.due) throw new Error('新检查日与原检查日相同');
       const liveNow=readLiveRevision();
       const checkedRev=revLock.resolveRevision(liveNow)??liveNow;
       if(!checked.workspaceId||checkedRev===undefined)throw new Error('QC资料未读取，请重新打开后核对');
       revisionBox.current=checkedRev;
-      const command:MistCommand={type:'fulfillment.qc.reschedule',payload:{id:task.id,domain:task.domain,due:text(values,'due'),reason:text(values,'reason')}};
+      const command:MistCommand={type:'fulfillment.qc.reschedule',payload:{id:task.id,domain:task.domain,due:nextDue,reason:text(values,'reason')}};
       return runLockedAt(command,revisionBox,boundScopeKey,boundEpoch);
     } };
   };
@@ -503,9 +522,41 @@ export function QcWorkbenchPage() {
     const openedRevision = captureActionRevision();
     const boundScopeKey = liveSource.current.scopeKey;
     const boundEpoch = scopeEpochRef.current;
-    return { title: '新建巡检', submitLabel: '新建巡检', fields: [field('productionId', '生产分支', 'select', true, [emptyOption, ...(state?.productions || []).filter(job => !job.closed && state?.orders.find(o => o.id === job.orderId)?.type === domain && isQcOrderWritable(job.orderId) && state.fulfillment.productionFacts?.some(fact => fact.productionId === job.id && fact.release)).map(job => ({ value: job.id, label: [job.code, safeFactoryText(job.factory)].filter(Boolean).join(' · ') }))]), field('purpose', '巡检目的', 'select', true, [emptyOption, ...patrolPurposes.map(value => ({ value, label: value }))]), field('location', '检查地点'), field('contact', '现场联系人', 'text', false), field('due', '预计检查日', 'date')], initialValues: { productionId: '', purpose: '', location: '', contact: '', due: today() },
+    const boundDomain = domain;
+    const liveEligiblePatrolProductions = () => {
+      const live = liveSource.current;
+      const liveState = live.state;
+      if (!liveState) return [];
+      const liveAccess = live.workspace?.access;
+      const liveUserId = live.session.user?.id || '';
+      const orderOk = (orderId?: string) => !Array.isArray(liveAccess?.manageableCustomerIds) || (Boolean(orderId) && isOrderWritableInScope(liveState.orders.find(o => o.id === orderId), liveState, liveAccess, liveUserId));
+      return (liveState.productions || []).filter(job => {
+        if (job.closed) return false;
+        const ord = liveState.orders.find(o => o.id === job.orderId);
+        if (!ord || ord.type !== boundDomain) return false;
+        if (ord.state === '已取消' || ord.state === '已作废' || ord.governance?.cancellation?.status === 'pending') return false;
+        if (ord.governance && ord.governance.status !== 'approved') return false;
+        return orderOk(job.orderId)
+          && liveState.fulfillment.productionFacts?.some(fact => fact.productionId === job.id && fact.release);
+      });
+    };
+    const buildPatrolProductionOptions = () => {
+      const liveCanReadSup = liveSource.current.session.hasPermission('suppliers:read');
+      const liveFactoryText = (raw?: string) => (liveCanReadSup && raw && raw !== '已隐藏' ? raw : '');
+      return [emptyOption, ...liveEligiblePatrolProductions().map(job => ({ value: job.id, label: [job.code, liveFactoryText(job.factory)].filter(Boolean).join(' · ') }))];
+    };
+    return { title: '新建巡检', submitLabel: '新建巡检', fields: [{ ...field('productionId', '生产分支', 'select', true, buildPatrolProductionOptions()), optionsOf: () => buildPatrolProductionOptions() }, field('purpose', '巡检目的', 'select', true, [emptyOption, ...patrolPurposes.map(value => ({ value, label: value }))]), field('location', '检查地点'), field('contact', '现场联系人', 'text', false), field('due', '预计检查日', 'date')], initialValues: { productionId: '', purpose: '', location: '', contact: '', due: today() },
       submit: async values => {
-        const saved = await runLockedAt({ type: 'fulfillment.qc.patrol', payload: { productionId: text(values, 'productionId'), purpose: text(values, 'purpose'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } }, openedRevision, boundScopeKey, boundEpoch);
+        if (!liveSource.current.session.hasPermission(`qc:${boundDomain}_chain:write`)) {
+          throw new Error('当前账号没有本板块 QC 写入权限');
+        }
+        const dueVal = text(values, 'due');
+        if (!isCalendarDay(dueVal)) throw new Error('预计检查日格式无效');
+        const prodId = text(values, 'productionId');
+        if (!liveEligiblePatrolProductions().some(job => job.id === prodId)) {
+          throw new Error('所选生产分支已关闭、未放行或不在当前板块可维护范围内，请重新选择');
+        }
+        const saved = await runLockedAt({ type: 'fulfillment.qc.patrol', payload: { productionId: prodId, purpose: text(values, 'purpose'), location: text(values, 'location'), contact: text(values, 'contact'), due: dueVal } }, openedRevision, boundScopeKey, boundEpoch);
         if (mountedRef.current && liveSource.current.scopeKey === boundScopeKey && scopeEpochRef.current === boundEpoch) {
           setKind('patrol'); setSelected(String(saved.result.id || ''));
         }
@@ -992,6 +1043,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     if (!result) return uiText('请选择本次专业结论');
     if (!report.trim()) return uiText('请填写报告编号');
     if (!location.trim()) return uiText('请填写实际检查地点');
+    const reviewedMs = parseStrictBusinessInstant(businessInputInstant(at));
+    if (reviewedMs === null) return uiText('实际检查时间格式无效');
+    if (reviewedMs > businessNow().getTime() + 1000) return uiText('实际检查时间不能晚于当前时间');
     if (!opinion.trim()) return uiText('请填写专业意见与影响范围');
     const checked = sizeChecks.filter(check => check.result);
     if(shippingSet&&result!=='reject'&&shippingSet.some(size=>!checked.some(check=>check.size===size.size&&check.inspected.trim()!==''&&Number(check.inspected)===size.quantity)))return uiText('请完成本组船样全部尺码与件数的QC');

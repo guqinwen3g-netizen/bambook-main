@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadSupplierBank, canReadTarget, calendarVisibleTo, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskQuotationCostText, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText, projectReviewTask, projectRiskRowForActor, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadSupplierBank, canReadTarget, calendarVisibleTo, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskQuotationCostText, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText, projectReviewTask, projectRiskRowForActor, replaceKnownPartyNames, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
@@ -1908,12 +1908,7 @@ function collectScopedPendingReviews(state: MistState, actor: TokenPayload): Sco
   const canViewProfit = hasScope(actor, 'sensitive:profit');
   const canReadCustomers = hasScope(actor, 'relations:read');
   const canReadSuppliers = hasScope(actor, 'suppliers:read');
-  const ceilingAllowsSuperAdmin = !actor.permissionCeiling
-    || actor.permissionCeiling.includes('*')
-    || actor.permissionCeiling.includes('users:admin');
-  const isWildcardSuperAdmin = Boolean(
-    ceilingAllowsSuperAdmin && actor.permissions?.includes('*'),
-  );
+  const isWildcardActor = Boolean(actor.permissions?.includes('*'));
   const normalizedState = {
     ...state,
     orders: Array.isArray(state.orders) ? state.orders : [],
@@ -1977,7 +1972,11 @@ function collectScopedPendingReviews(state: MistState, actor: TokenPayload): Sco
     if (task.status !== 'pending') continue;
     const isReviewer = Boolean(task.reviewerIds.includes(actor.userId) && hasScope(actor, task.requiredPermission as any));
     const isRequester = task.requesterId === actor.userId;
-    if (!isReviewer && !isRequester && !isWildcardSuperAdmin) continue;
+    const isSuperAdminObserver = Boolean(
+      isWildcardActor
+      && (!actor.permissionCeiling || actor.permissionCeiling.includes('*') || hasScope(actor, task.requiredPermission as any)),
+    );
+    if (!isReviewer && !isRequester && !isSuperAdminObserver) continue;
     const projectedTask = projectReviewTask(state, task, actor);
     const safeDetails = (projectedTask.details ?? [])
       .filter(d => canViewProfit || !isSensitiveMarginDetail(d))
@@ -2031,7 +2030,15 @@ function buildSummary(state: MistWorkspaceEnvelope['state'], actor: TokenPayload
   return summary;
 }
 
-function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requested: string[], message = '', currentView?: string, pageContext?: MistAssistantPageContext) {
+function sources(
+  workspace: MistWorkspaceEnvelope,
+  actor: TokenPayload,
+  requested: string[],
+  message = '',
+  currentView?: string,
+  pageContext?: MistAssistantPageContext,
+  hiddenPartyHints?: { customerNames?: readonly string[]; supplierNames?: readonly string[] },
+) {
   const state = workspace.state;
   const summary = buildSummary(state, actor);
   type Fact = { source: MistAssistantSource; scope: string | readonly string[]; matchKeys: string[]; orderCodes: string[]; autoSkip?: boolean; data: Record<string, unknown> };
@@ -2214,11 +2221,23 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
   let cachedHiddenCustomerRegexes: RegExp[] | null = null;
   const getHiddenCustomerRegexes = (): RegExp[] => {
     if (cachedHiddenCustomerRegexes !== null) return cachedHiddenCustomerRegexes;
+    const visibleSupplierKeys = !canReadCustomers && canReadSuppliers
+      ? new Set(
+          [
+            ...(state.market?.suppliers ?? []).map(s => (typeof s?.name === 'string' ? s.name.trim().toLowerCase() : '')),
+            ...(state.market?.relations ?? [])
+              .filter(r => r && (Boolean(r.supplierId) || r.category === 'Supplier'))
+              .flatMap(r => [r.name, ...(r.aliases ?? [])])
+              .map(v => (typeof v === 'string' ? v.trim().toLowerCase() : '')),
+          ].filter(Boolean),
+        )
+      : null;
     cachedHiddenCustomerRegexes = canReadCustomers
       ? []
       : [...new Set([
+          ...(hiddenPartyHints?.customerNames ?? []),
           ...(state.customers ?? []).map(c => c?.name),
-          ...(state.orders ?? []).map(o => o?.customer),
+          ...(state.orders ?? []).filter(o => (o as any)?.governance?.contract?.kind !== 'internal').map(o => o?.customer),
           ...(state.invoices ?? []).map(i => i?.customer),
           ...(state.fulfillment?.shipments ?? []).map(s => s?.customer),
           ...(state.fulfillment?.shippingPlans ?? []).map(s => s?.customer),
@@ -2231,7 +2250,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           ...(state.market?.relations ?? [])
             .filter(r => r && (r.customerId || r.category === 'Customer' || (!r.supplierId && r.category !== 'Supplier')))
             .flatMap(r => [r.name, ...(r.supplierRelationSource ? (r.supplierRelationSource.customerAliases ?? []) : (r.aliases ?? []))]),
-        ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 2 && v !== '已隐藏'))]
+        ].map(v => (typeof v === 'string' ? v.trim() : '')).filter(v => v.length >= 2 && v !== '已隐藏' && (!visibleSupplierKeys || !visibleSupplierKeys.has(v.toLowerCase()))))]
           .sort((a, b) => b.length - a.length)
           .map(token => {
             const escaped = token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -2411,6 +2430,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     cachedSupplierWarehouseTokens = [
       ...new Set(
         [
+          ...(hiddenPartyHints?.supplierNames ?? []),
           ...(state.fulfillment?.warehouses ?? [])
             .filter(w => w?.custodian === 'supplier' || Boolean(w?.supplierId))
             .flatMap(w => [w?.name, typeof w?.address === 'string' && w.address.trim().length >= 6 ? w.address : '']),
@@ -4034,7 +4054,15 @@ function trimContinuationHistory(
 // Membership comes from repository.getForAssistant after current company, role and row-scope checks.
 // HTTP callers supply only the question body; a client cannot supply this access envelope.
 export async function runMistAssistant(
-  input: { workspace: MistWorkspaceEnvelope; actor: TokenPayload; body: unknown; signal?: AbortSignal; onDelta?: (chunk: string) => void; preAcquiredUserSlot?: () => void },
+  input: {
+    workspace: MistWorkspaceEnvelope;
+    actor: TokenPayload;
+    body: unknown;
+    hiddenPartyHints?: { customerNames?: readonly string[]; supplierNames?: readonly string[] };
+    signal?: AbortSignal;
+    onDelta?: (chunk: string) => void;
+    preAcquiredUserSlot?: () => void;
+  },
   deps: MistAssistantDependencies = {},
 ): Promise<MistAssistantResult> {
   const { workspace, actor } = input;
@@ -4086,7 +4114,7 @@ export async function runMistAssistant(
       ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: {} as Record<string, number> }
       : isPureSoftwareGuide
         ? { selected: [] as Array<{ source: MistAssistantSource; data: Record<string, unknown> }>, summary: buildSummary(workspace.state, actor) }
-        : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext);
+        : sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext, input.hiddenPartyHints);
     releaseSlot = await lane.acquire(assistantCompanyKey(workspace, actor), controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     const manualView = body.currentView?.split(':')[0];
@@ -4226,8 +4254,20 @@ export async function runMistAssistant(
       finalText = body.locale === 'en-US' ? `${finalText}\n\n(${gateNote})` : `${finalText}\n\n（${gateNote}）`;
     }
     if (!finalText) deny('MIST_ASSISTANT_EMPTY', '模型没有返回可用内容，请重试', 502);
-    const safeText = redactCredentials(finalText);
-    const safeGuideSteps = redactCredentialsDeep(extracted.guideSteps);
+    const hiddenNamesForReply = [
+      ...(!hasScope(actor, 'relations:read') ? (input.hiddenPartyHints?.customerNames ?? []) : []),
+      ...(!hasScope(actor, 'suppliers:read') ? (input.hiddenPartyHints?.supplierNames ?? []) : []),
+    ].filter((n): n is string => typeof n === 'string' && n.trim().length >= 2);
+    const maskReplyParty = (text: string): string => (
+      hiddenNamesForReply.length ? replaceKnownPartyNames(text, hiddenNamesForReply) : text
+    );
+    const safeText = maskReplyParty(redactCredentials(finalText));
+    const safeGuideSteps = redactCredentialsDeep(extracted.guideSteps).map(step => ({
+      ...step,
+      ...(typeof step.title === 'string' ? { title: maskReplyParty(step.title) } : {}),
+      ...(typeof step.tip === 'string' ? { tip: maskReplyParty(step.tip) } : {}),
+      ...(typeof step.value === 'string' ? { value: maskReplyParty(step.value) } : {}),
+    }));
     const clearPureNavSources = safeGuideSteps.length === 1
       && safeGuideSteps[0].action === 'navigate'
       && body.sourceIds.length === 0

@@ -101,6 +101,7 @@ export const ERROR_CODES: Record<string, ErrorCodeSpec> = {
   SCENE_INVOICE_CREATE_FAILED: { status: 500, message: '开票结果暂不可确认，请刷新来源并核对发票记录。' },
   FORBIDDEN: { status: 403, message: '当前账号没有执行此操作的权限。' },
   AUTHORIZATION_UNAVAILABLE: { status: 503, message: '当前权限或数据范围暂时无法核对，请稍后重试。' },
+  SERVICE_UNAVAILABLE: { status: 503, message: '当前服务或记录暂时无法核对，请稍后重试。' },
   OVER_APPLIED: { status: 409, message: '提交金额超过当前可结算余额，请刷新核对。' },
   CLAIM_CASH_REFUND_FAILED: { status: 500, message: '客户退款未能完成，本次未确认任何改动，请稍后重试。' },
   NOT_FOUND: { status: 404, message: '目标记录不存在或已被删除。' },

@@ -59,6 +59,16 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
       companyMember: {
         findMany: vi.fn().mockResolvedValue([{ companyId: COMPANY_A, status: 'active' }]),
         findUnique: vi.fn(async ({ where }: any) => {
+          if (where?.companyId_userId?.userId === 'owner-a') {
+            return {
+              id: 'cm-owner',
+              companyId: COMPANY_A,
+              userId: 'owner-a',
+              status: 'active',
+              company: { id: COMPANY_A, name: '公司A', status: 'active', seatLimit: 50, settings: { administratorIds: ['admin-a'] } },
+              user: { status: 'active', deletedAt: null },
+            };
+          }
           if (where?.companyId_userId?.userId === 'admin-a') {
             return {
               id: 'cm-admin',
@@ -82,6 +92,7 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
       userAccount: {
         findFirst: vi.fn().mockResolvedValue(null),
         findUnique: vi.fn(async ({ where }: any) => {
+          if (where.id === 'owner-a') return { id: 'owner-a', displayName: 'Owner A', email: 'owner@example.com', status: 'active', deletedAt: null, platformRole: null, metadata: {} };
           if (where.id === 'u-pending') return { id: 'u-pending', displayName: '待审员工', email: 'p@example.com', status: 'pending', metadata: {}, primaryDeptId: 'dept-a' };
           if (where.id === 'u-reset') return { id: 'u-reset', displayName: '重置员工', email: 'r@example.com', status: 'active', metadata: {} };
           if (where.id === 'u-new') return { id: 'u-new', displayName: '新员工', email: 'new@example.com', status: 'active', metadata: {} };
@@ -93,7 +104,11 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
       },
       userRole: {
         findFirst: vi.fn().mockResolvedValue(null),
-        findMany: vi.fn().mockResolvedValue([]),
+        findMany: vi.fn(async ({ where }: any) => (
+          where?.userId === 'owner-a'
+            ? [{ userId: 'owner-a', roleId: roleGmA.id, role: roleGmA }]
+            : []
+        )),
         count: vi.fn().mockResolvedValue(0),
         deleteMany: vi.fn().mockResolvedValue({ count: 0 }),
         create: vi.fn().mockResolvedValue({}),
@@ -214,6 +229,12 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
     const tx = {
       $queryRaw: vi.fn(async (strings: TemplateStringsArray, ...values: unknown[]) => {
         const sql = strings.join('?');
+        if (sql.includes('"Company"')) {
+          expect(sql).toContain('FOR NO KEY UPDATE');
+          expect(values).toContain(COMPANY_A);
+          callOrder.push('lock_company');
+          return [{ id: COMPANY_A }];
+        }
         expect(sql).toContain('FOR UPDATE');
         expect(sql).toContain('"Role"');
         expect(values).toContain('role-race');
@@ -261,7 +282,7 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
     expect(res.body).toMatchObject({ ok: false, error: 'ROLE_IN_USE' });
     expect(res.body.message).toContain('并发新增员工');
     expect(prisma.userRole.count).not.toHaveBeenCalled();
-    expect(callOrder).toEqual(['lock_role', 'reload_role', 'tx_count_holders', 'tx_find_holders']);
+    expect(callOrder).toEqual(['lock_company', 'lock_role', 'reload_role', 'tx_count_holders', 'tx_find_holders']);
     expect(tx.knowledgeAcl.deleteMany).not.toHaveBeenCalled();
     expect(tx.agentPolicy.deleteMany).not.toHaveBeenCalled();
     expect(tx.role.delete).not.toHaveBeenCalled();
@@ -511,7 +532,8 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
       .set('Authorization', auth)
       .send({ addPermissions: ['orders:read'] });
     expect(sysPermRes.status).toBe(200);
-    expect(prismaSysPerm.$queryRaw).toHaveBeenCalledTimes(1);
+    // Locks Company FOR NO KEY UPDATE first, then Role FOR UPDATE
+    expect(prismaSysPerm.$queryRaw).toHaveBeenCalledTimes(2);
     expect(prismaSysPerm.rolePermission.upsert).toHaveBeenCalledTimes(1);
     expect(prismaSysPerm.role.findUnique).toHaveBeenLastCalledWith({
       where: { id: 'role-sales' },
@@ -539,7 +561,8 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
       .set('Authorization', auth)
       .send({ addPermissions: ['*'] });
     expect([nameFlipRes.status, nameFlipRes.body.error]).toEqual([400, 'INVALID_PERMISSION']);
-    expect(prismaNameFlip.$queryRaw).toHaveBeenCalledTimes(1);
+    // Locks Company FOR NO KEY UPDATE first, then Role FOR UPDATE
+    expect(prismaNameFlip.$queryRaw).toHaveBeenCalledTimes(2);
     expect(prismaNameFlip.rolePermission.upsert).not.toHaveBeenCalled();
     expect(prismaNameFlip.role.update).not.toHaveBeenCalled();
   });

@@ -1175,24 +1175,30 @@ export function collectHiddenPartyNamesForActor(
 
   const visibleSupplierLower = new Set<string>();
   const visibleCustomerLower = new Set<string>();
+  const addLower = (set: Set<string>, raw: unknown) => {
+    if (typeof raw !== 'string') return;
+    const t = raw.trim();
+    if (t.length >= 2 && t !== '已隐藏') set.add(t.toLowerCase());
+  };
   if (canReadSuppliers) {
-    for (const s of state.market?.suppliers || []) {
-      if (typeof s?.name === 'string' && s.name.trim()) visibleSupplierLower.add(s.name.trim().toLowerCase());
-    }
+    for (const s of state.market?.suppliers || []) addLower(visibleSupplierLower, s?.name);
     for (const r of state.market?.relations || []) {
       if (!r?.supplierId && r?.category !== 'Supplier') continue;
-      if (typeof r.name === 'string' && r.name.trim()) visibleSupplierLower.add(r.name.trim().toLowerCase());
-      for (const a of r.aliases || []) if (typeof a === 'string' && a.trim()) visibleSupplierLower.add(a.trim().toLowerCase());
+      addLower(visibleSupplierLower, r.name);
+      addLower(visibleSupplierLower, (r as any).englishName);
+      for (const a of r.aliases || []) addLower(visibleSupplierLower, a);
+      addLower(visibleSupplierLower, r.supplierRelationSource?.supplierName);
+      for (const a of r.supplierRelationSource?.relation?.aliases || []) addLower(visibleSupplierLower, a);
     }
   }
   if (canReadCustomers) {
-    for (const c of state.customers || []) {
-      if (typeof c?.name === 'string' && c.name.trim()) visibleCustomerLower.add(c.name.trim().toLowerCase());
-    }
+    for (const c of state.customers || []) addLower(visibleCustomerLower, c?.name);
     for (const r of state.market?.relations || []) {
       if (!r?.customerId && r?.category !== 'Customer') continue;
-      if (typeof r.name === 'string' && r.name.trim()) visibleCustomerLower.add(r.name.trim().toLowerCase());
-      for (const a of r.aliases || []) if (typeof a === 'string' && a.trim()) visibleCustomerLower.add(a.trim().toLowerCase());
+      addLower(visibleCustomerLower, r.name);
+      addLower(visibleCustomerLower, (r as any).englishName);
+      for (const a of r.aliases || []) addLower(visibleCustomerLower, a);
+      for (const a of r.supplierRelationSource?.customerAliases || []) addLower(visibleCustomerLower, a);
     }
   }
 
@@ -1204,10 +1210,10 @@ export function collectHiddenPartyNamesForActor(
     if (t.length < 2 || t === '已隐藏' || visibleSupplierLower.has(t.toLowerCase())) return;
     customerSet.add(t);
   };
-  const addSupplier = (raw: unknown) => {
+  const addSupplier = (raw: unknown, minLen = 2) => {
     if (typeof raw !== 'string') return;
     const t = raw.trim();
-    if (t.length < 2 || t === '已隐藏' || visibleCustomerLower.has(t.toLowerCase())) return;
+    if (t.length < minLen || t === '已隐藏' || visibleCustomerLower.has(t.toLowerCase())) return;
     supplierSet.add(t);
   };
 
@@ -1215,27 +1221,117 @@ export function collectHiddenPartyNamesForActor(
     for (const c of state.customers || []) addCustomer(c?.name);
     for (const r of state.market?.relations || []) {
       if (!r?.customerId && r?.category !== 'Customer') continue;
-      addCustomer(r.name);
-      for (const a of r.aliases || []) addCustomer(a);
+      if (!canReadSuppliers || !r.supplierId) {
+        addCustomer(r.name);
+        addCustomer((r as any).englishName);
+        for (const a of r.aliases || []) addCustomer(a);
+      }
+      for (const a of r.supplierRelationSource?.customerAliases || []) addCustomer(a);
     }
     for (const o of state.orders || []) {
       if (o?.governance?.contract?.kind !== 'internal') addCustomer(o?.customer);
     }
-    for (const sr of state.sampleRequests || []) addCustomer(sr?.customer);
+    for (const sr of state.sampleRequests || []) {
+      addCustomer(sr?.customer);
+      addCustomer(sr?.recipient);
+    }
     for (const st of state.fulfillment?.shippingTerms || []) addCustomer(st?.consignee);
+    for (const sh of state.fulfillment?.shipments || []) {
+      addCustomer(sh?.customer);
+      addCustomer((sh as any)?.consignee);
+    }
+    for (const sp of (state.fulfillment as any)?.shippingPlans || []) {
+      addCustomer(sp?.customer);
+      addCustomer(sp?.consignee);
+    }
+    for (const d of state.devs || []) addCustomer(d?.customer);
+    for (const q of state.market?.quotations || []) addCustomer((q as any)?.customer);
     for (const inv of state.invoices || []) addCustomer(inv?.customer);
     for (const lc of state.letterOfCredits || []) addCustomer(lc?.customer);
+    for (const cs of state.customerStatements || []) addCustomer((cs as any)?.customer);
+    for (const cr of state.platform?.credits || []) addCustomer((cr as any)?.customer);
+    for (const stk of (state.fulfillment as any)?.stock || []) addCustomer(stk?.owner);
+    for (const stk of (state.fulfillment as any)?.stockTransferred || []) addCustomer(stk?.owner);
   }
   if (!canReadSuppliers) {
-    for (const s of state.market?.suppliers || []) addSupplier(s?.name);
+    for (const s of state.market?.suppliers || []) {
+      addSupplier(s?.name);
+      addSupplier(s?.address, 6);
+    }
     for (const r of state.market?.relations || []) {
       if (!r?.supplierId && r?.category !== 'Supplier') continue;
-      addSupplier(r.name);
-      for (const a of r.aliases || []) addSupplier(a);
+      if (!canReadCustomers || !r.customerId) {
+        addSupplier(r.name);
+        addSupplier((r as any).englishName);
+        for (const a of r.aliases || []) addSupplier(a);
+      }
+      addSupplier(r.supplierRelationSource?.supplierName);
+      for (const a of r.supplierRelationSource?.relation?.aliases || []) addSupplier(a);
     }
-    for (const p of state.fulfillment?.purchases || []) addSupplier(p?.supplier);
+    for (const p of state.fulfillment?.purchases || []) {
+      addSupplier(p?.supplier);
+      addSupplier(p?.transferredTo?.supplier);
+      addSupplier(p?.transferredFrom?.supplier);
+    }
     for (const prod of state.productions || []) addSupplier(prod?.factory);
-    for (const ver of state.versions || []) addSupplier(ver?.factory);
+    for (const ver of state.versions || []) {
+      addSupplier(ver?.factory);
+      for (const st of ver?.stages || []) addSupplier(st?.factory);
+    }
+    for (const rfq of state.rfqs || []) {
+      for (const q of rfq?.quotes || []) addSupplier(q?.supplier);
+    }
+    for (const fab of state.fabrics || []) {
+      addSupplier((fab as any)?.supplier);
+      for (const c of fab?.candidates || []) addSupplier(c?.supplier);
+    }
+    for (const d of state.devs || []) {
+      addSupplier(d?.factory);
+      for (const t of d?.trimTasks || []) addSupplier(t?.supplierName);
+    }
+    for (const t of state.fulfillment?.qcTasks || []) {
+      addSupplier(t?.factory);
+      for (const disp of (t as any)?.dispositions || []) addSupplier(disp?.factory);
+    }
+    for (const c of state.fulfillment?.customs || []) addSupplier((c as any)?.broker);
+    for (const w of state.fulfillment?.warehouses || []) {
+      if (w && (w.custodian === 'supplier' || Boolean(w.supplierId))) {
+        addSupplier(w.name);
+        addSupplier(w.address, 6);
+      }
+    }
+    for (const list of [
+      state.payables?.bills,
+      state.payables?.settlements,
+      state.payables?.requests,
+      state.payables?.payments,
+      state.payables?.plans,
+      state.payables?.deductions,
+      state.payables?.prepaymentMoves,
+    ]) {
+      for (const x of list || []) addSupplier((x as any)?.supplier);
+    }
+    for (const claim of state.platform?.claims || []) {
+      const coord = (claim as any)?.coordination;
+      for (const n of coord?.notices || []) {
+        addSupplier(n?.supplier);
+        addSupplier(n?.factory);
+      }
+      for (const rec of coord?.recoveries || []) {
+        addSupplier(rec?.supplier);
+        addSupplier(rec?.factory);
+      }
+    }
+    for (const cg of (state.platform as any)?.claimGoods || []) {
+      for (const rd of cg?.repairDispatches || []) {
+        addSupplier(rd?.factory);
+        addSupplier(rd?.supplier);
+      }
+      for (const rp of cg?.repairs || []) {
+        addSupplier(rp?.factory);
+        addSupplier(rp?.supplier);
+      }
+    }
   }
   return {
     customerNames: [...customerSet].sort((a, b) => b.length - a.length),

@@ -8,7 +8,8 @@ import { extractActorFromRequest } from '../auth/middleware';
 import { hasScopeOnRequest, requirePermission } from '../auth/permissionGuard';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
-import { revokeAllSessions } from '../auth/sessionRevocation';
+import { revokeAllSessions, isTokenRevoked } from '../auth/sessionRevocation';
+import { isCurrentSessionRevoked } from '../auth/currentSessionRevocation';
 import { createModuleAuthGuard } from '../auth/moduleGuard';
 import { buildAuditLogQuery, sanitizeAuditLogsForSalaryAccess } from '../audit/entityQuery';
 import { buildEntityAuditCsv } from '../audit/entityCsv';
@@ -557,6 +558,112 @@ export function createAdminRouter(options: AdminRouterOptions) {
    * - 平台未选公司会话（platformOnly）已在上方 router 全局中间件统一拒绝（403 COMPANY_SELECTION_REQUIRED）；
    * - 仅非 platformOnly 且无 companyId 的传统单租户/平台运维独立挂载会话保留原放行语义。
    */
+  const ADMIN_SAFETY_QUERY_CAP = 200;
+  const ADMIN_ROLE_QUERY_CAP = 500;
+  const ADMIN_CHUNK_SIZE = 200;
+
+  async function findManyChunkedIn<T>(
+    ids: readonly string[],
+    fetchChunk: (chunk: string[], take: number) => Promise<T[]>,
+    cap: number,
+    overflowMessage: string,
+  ): Promise<T[]> {
+    const unique = [...new Set(ids.filter(Boolean))];
+    if (!unique.length) return [];
+    const out: T[] = [];
+    for (let i = 0; i < unique.length; i += ADMIN_CHUNK_SIZE) {
+      const chunk = unique.slice(i, i + ADMIN_CHUNK_SIZE);
+      const remaining = cap - out.length;
+      const rows = await fetchChunk(chunk, remaining + 1);
+      if (rows.length > remaining) {
+        throw new RoleWriteRejectedError(overflowMessage, 503, 'SERVICE_UNAVAILABLE');
+      }
+      out.push(...rows);
+    }
+    return out;
+  }
+
+  /**
+   * 在持有 Company/Role 行锁的事务内二次核验操作人仍为活跃总经理（或已进司的活跃平台管理员），
+   * 杜绝 JWT 签发后至写库前期间被降权、停用、移出公司或撤销会话产生的 TOCTOU 竞态。
+   */
+  async function assertLiveOwnerInTx(tx: any, req: Request, companyId: string | null): Promise<void> {
+    const actor = (req as any).actor as {
+      userId?: string;
+      credentialIssuedAt?: number;
+      credentialVersion?: number;
+      sessionId?: string;
+      platformCompany?: { companyId?: string } | null;
+    } | undefined;
+    const actorId = typeof actor?.userId === 'string' ? actor.userId.trim() : '';
+    if (!actorId) throw new RoleWriteRejectedError('登录会话已失效，请重新登录。', 401, 'UNAUTHORIZED');
+    if (typeof tx.userAccount?.findUnique !== 'function') return;
+    const account = await tx.userAccount.findUnique({
+      where: { id: actorId },
+      select: { id: true, status: true, deletedAt: true, platformRole: true, metadata: true },
+    });
+    if (!account || account.deletedAt !== null || account.status !== 'active') {
+      throw new RoleWriteRejectedError('当前操作账号已停用或失效。', 403, 'FORBIDDEN');
+    }
+    if (
+      (actor?.credentialIssuedAt !== undefined || actor?.credentialVersion !== undefined)
+      && isTokenRevoked(account.metadata, actor.credentialIssuedAt, actor.credentialVersion)
+    ) {
+      throw new RoleWriteRejectedError('登录会话已失效，请重新登录。', 401, 'SESSION_REVOKED');
+    }
+    if (actor?.sessionId && typeof tx.authSessionRevocation?.findUnique === 'function') {
+      const revoked = await isCurrentSessionRevoked(tx, actor as any);
+      if (revoked) throw new RoleWriteRejectedError('当前设备登录已退出，请重新登录。', 401, 'SESSION_REVOKED');
+    }
+    const isPlatformCompanyActor = Boolean(companyId && actor?.platformCompany?.companyId === companyId);
+    if (isPlatformCompanyActor) {
+      if (account.platformRole !== 'platform_admin') {
+        throw new RoleWriteRejectedError('平台管理员资格已变更，无权执行该操作。', 403, 'FORBIDDEN');
+      }
+      return;
+    }
+    if (companyId) {
+      if (typeof tx.companyMember?.findUnique === 'function') {
+        const mem = await tx.companyMember.findUnique({
+          where: { companyId_userId: { companyId, userId: actorId } },
+          select: { status: true },
+        });
+        if (!mem || mem.status !== 'active') {
+          throw new RoleWriteRejectedError('当前操作人已不在本公司在职成员中。', 403, 'FORBIDDEN');
+        }
+      }
+      if (typeof tx.userRole?.findMany === 'function') {
+        const actorRoles = await tx.userRole.findMany({
+          where: { userId: actorId, role: { companyId } },
+          include: { role: true },
+          orderBy: { id: 'asc' },
+          take: ADMIN_SAFETY_QUERY_CAP + 1,
+        });
+        if (actorRoles.length > ADMIN_SAFETY_QUERY_CAP) {
+          throw new RoleWriteRejectedError('操作人岗位记录超出安全上限，请联系管理员核对。', 503, 'SERVICE_UNAVAILABLE');
+        }
+        const stillOwner = actorRoles.some((ur: any) => ur.role ? isSuperAdminRole(ur.role) : systemRoleCode(ur.roleId) === SYSTEM_ROLE_IDS.SUPER_ADMIN);
+        if (!stillOwner) {
+          throw new RoleWriteRejectedError('总经理资格已变更，无权执行该操作。', 403, 'FORBIDDEN');
+        }
+      }
+    } else if (typeof tx.userRole?.findMany === 'function') {
+      const actorRoles = await tx.userRole.findMany({
+        where: { userId: actorId },
+        include: { role: true },
+        orderBy: { id: 'asc' },
+        take: ADMIN_SAFETY_QUERY_CAP + 1,
+      });
+      if (actorRoles.length > ADMIN_SAFETY_QUERY_CAP) {
+        throw new RoleWriteRejectedError('操作人岗位记录超出安全上限，请联系管理员核对。', 503, 'SERVICE_UNAVAILABLE');
+      }
+      const stillOwner = actorRoles.some((ur: any) => ur.role ? isSuperAdminRole(ur.role) : systemRoleCode(ur.roleId) === SYSTEM_ROLE_IDS.SUPER_ADMIN);
+      if (!stillOwner) {
+        throw new RoleWriteRejectedError('总经理资格已变更，无权执行该操作。', 403, 'FORBIDDEN');
+      }
+    }
+  }
+
   router.use('/users/:id', async (req: Request, res: Response, next) => {
     try {
       const companyId = actorCompanyId(req);
@@ -566,7 +673,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
       const links = await options.prisma.companyMember.findMany({
         where: { userId: req.params.id, status: { in: ['active', 'pending', 'suspended'] } },
         select: { companyId: true },
+        orderBy: { id: 'asc' },
+        take: ADMIN_SAFETY_QUERY_CAP + 1,
       });
+      if (links.length > ADMIN_SAFETY_QUERY_CAP) {
+        return res.status(503).json({ ok: false, error: 'COMPANY_CHECK_FAILED', message: '账号所属公司记录超出安全上限，请联系平台管理员核对。' });
+      }
       if (!links.length) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '账号不存在。' });
       if (!links.some((link) => link.companyId === companyId)) {
         return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '账号不存在。' });
@@ -791,7 +903,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
             await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
           }
           if (resolvedRoles.length > 0 && typeof tx.role?.findMany === 'function') {
-            const txRoles = await tx.role.findMany({ where: { id: { in: resolvedRoles.map(r => r.id) }, companyId }, select: { id: true } });
+            const txRoles = await findManyChunkedIn(
+              resolvedRoles.map(r => r.id),
+              (chunk, take) => tx.role.findMany({ where: { id: { in: chunk }, companyId }, select: { id: true }, orderBy: { id: 'asc' }, take }),
+              ADMIN_ROLE_QUERY_CAP,
+              '岗位校验数据超出安全上限，请稍后重试。',
+            );
             if (txRoles.length !== resolvedRoles.length) {
               throw new RoleWriteRejectedError('岗位不存在。', 400, 'INVALID_ROLE');
             }
@@ -853,11 +970,21 @@ export function createAdminRouter(options: AdminRouterOptions) {
             const memberships = await tx.companyMember.findMany({
               where: { userId: currentExisting.id },
               select: { companyId: true, status: true },
+              orderBy: { id: 'asc' },
+              take: ADMIN_SAFETY_QUERY_CAP + 1,
             });
+            if (memberships.length > ADMIN_SAFETY_QUERY_CAP) {
+              throw new RoleWriteRejectedError('账号公司成员记录超出安全上限，请联系管理员核对。', 503, 'SERVICE_UNAVAILABLE');
+            }
             const existingRoles = await tx.userRole.findMany({
               where: { userId: currentExisting.id },
               include: { role: true },
+              orderBy: { id: 'asc' },
+              take: ADMIN_SAFETY_QUERY_CAP + 1,
             });
+            if (existingRoles.length > ADMIN_SAFETY_QUERY_CAP) {
+              throw new RoleWriteRejectedError('账号现有岗位记录超出安全上限，请联系管理员核对。', 503, 'SERVICE_UNAVAILABLE');
+            }
             const exclusivelyCurrentCompany =
               memberships.length > 0 &&
               memberships.every(m => m.companyId === companyId && m.status === 'suspended') &&
@@ -1168,7 +1295,14 @@ export function createAdminRouter(options: AdminRouterOptions) {
         throw new RoleWriteRejectedError('待审批或已拒绝账号不能重置密码。', 409, 'ACCOUNT_NOT_READY');
       }
       if (companyId && typeof tx.companyMember?.findMany === 'function') {
-        const memberships = await tx.companyMember.findMany({ where: { userId: id } });
+        const memberships = await tx.companyMember.findMany({
+          where: { userId: id },
+          orderBy: { id: 'asc' },
+          take: ADMIN_SAFETY_QUERY_CAP + 1,
+        });
+        if (memberships.length > ADMIN_SAFETY_QUERY_CAP) {
+          throw new RoleWriteRejectedError('账号公司成员记录超出安全上限，请联系管理员核对。', 503, 'SERVICE_UNAVAILABLE');
+        }
         const own = memberships.find((m: any) => m.companyId === companyId);
         if (!own || !['active', 'suspended'].includes(own.status)) {
           throw new RoleWriteRejectedError(
@@ -1347,7 +1481,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
             const memberships = await tx.companyMember.findMany({
               where: { userId: id, status: { in: ['active', 'pending', 'suspended'] } },
               select: { companyId: true },
+              orderBy: { id: 'asc' },
+              take: ADMIN_SAFETY_QUERY_CAP + 1,
             });
+            if (memberships.length > ADMIN_SAFETY_QUERY_CAP) {
+              throw new RoleWriteRejectedError('账号公司成员记录超出安全上限，请联系管理员核对。', 503, 'SERVICE_UNAVAILABLE');
+            }
             if (memberships.some((m: { companyId: string }) => m.companyId !== companyId)) {
               throw new RoleWriteRejectedError('跨公司账号的身份资料由本人或平台管理员维护。', 403, 'PLATFORM_ACCOUNT_REQUIRED');
             }
@@ -1356,8 +1495,16 @@ export function createAdminRouter(options: AdminRouterOptions) {
             }
           }
           const targetRoles = typeof tx.userRole?.findMany === 'function'
-            ? await tx.userRole.findMany({ where: { userId: id, role: { companyId } }, include: { role: true } })
+            ? await tx.userRole.findMany({
+                where: { userId: id, role: { companyId } },
+                include: { role: true },
+                orderBy: { id: 'asc' },
+                take: ADMIN_SAFETY_QUERY_CAP + 1,
+              })
             : [];
+          if (targetRoles.length > ADMIN_SAFETY_QUERY_CAP) {
+            throw new RoleWriteRejectedError('目标账号岗位记录超出安全上限，请联系管理员核对。', 503, 'SERVICE_UNAVAILABLE');
+          }
           const isTargetSuperAdmin = targetRoles.some((ur: any) => ur.role && isSuperAdminRole(ur.role));
           const isTargetAdmin = isTargetSuperAdmin || targetRoles.some((ur: any) => ur.role && systemRoleCode(ur.role.id) === SYSTEM_ROLE_IDS.ADMIN);
           const company = typeof tx.company?.findUnique === 'function'
@@ -1426,7 +1573,15 @@ export function createAdminRouter(options: AdminRouterOptions) {
             }
           }
         } else if (typeof tx.userRole?.findMany === 'function' && typeof tx.userRole?.count === 'function') {
-          const targetRoles = await tx.userRole.findMany({ where: { userId: id }, include: { role: true } });
+          const targetRoles = await tx.userRole.findMany({
+            where: { userId: id },
+            include: { role: true },
+            orderBy: { id: 'asc' },
+            take: ADMIN_SAFETY_QUERY_CAP + 1,
+          });
+          if (targetRoles.length > ADMIN_SAFETY_QUERY_CAP) {
+            throw new RoleWriteRejectedError('目标账号岗位记录超出安全上限，请联系管理员核对。', 503, 'SERVICE_UNAVAILABLE');
+          }
           const isTargetSuperAdmin = targetRoles.some((ur: any) => ur.role && isSuperAdminRole(ur.role));
           if (isTargetSuperAdmin) {
             const otherSuperAdmins = await tx.userRole.count({
@@ -1808,7 +1963,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
           const otherLinks = await tx.companyMember.findMany({
             where: { userId: id, companyId: { not: rejectingCompanyId }, status: { in: ['active', 'pending', 'suspended'] } },
             select: { companyId: true },
+            orderBy: { id: 'asc' },
+            take: ADMIN_SAFETY_QUERY_CAP + 1,
           });
+          if (otherLinks.length > ADMIN_SAFETY_QUERY_CAP) {
+            throw new RoleWriteRejectedError('账号公司成员记录超出安全上限，请联系管理员核对。', 503, 'SERVICE_UNAVAILABLE');
+          }
           hasOtherCompanyMemberships = Array.isArray(otherLinks) && otherLinks.some((row: any) => row?.companyId && row.companyId !== rejectingCompanyId);
         }
       }
@@ -1922,7 +2082,15 @@ export function createAdminRouter(options: AdminRouterOptions) {
         }
         const resolved = Array.from(resolvedMap.values());
         if (id === (req as any).actor?.userId && typeof tx.userRole?.findMany === 'function') {
-          const previousLinks = await tx.userRole.findMany({ where: { userId: id }, include: { role: true } });
+          const previousLinks = await tx.userRole.findMany({
+            where: { userId: id },
+            include: { role: true },
+            orderBy: { id: 'asc' },
+            take: ADMIN_SAFETY_QUERY_CAP + 1,
+          });
+          if (previousLinks.length > ADMIN_SAFETY_QUERY_CAP) {
+            throw new RoleWriteRejectedError('账号现有岗位记录超出安全上限，请联系管理员核对。', 503, 'SERVICE_UNAVAILABLE');
+          }
           const hadOwner = previousLinks.some((ur: any) => ur.role ? isSuperAdminRole(ur.role) : systemRoleCode(ur.roleId) === SYSTEM_ROLE_IDS.SUPER_ADMIN);
           const wantsOwner = resolved.some(role => isSuperAdminRole(role));
           if (hadOwner && !wantsOwner) {
@@ -1994,7 +2162,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const companyId = actorCompanyId(req);
     const conflict = await roleNameConflict(input.name, undefined, companyId);
     if (conflict) return res.status(409).json({ ok: false, error: 'DUPLICATE_ROLE_NAME', message: `已有同名岗位「${conflict}」，请换一个名称。` });
-    const permissions = await options.prisma.permission.findMany({ where: { scope: { in: scopes } } });
+    const permissions = await findManyChunkedIn(
+      scopes,
+      (chunk, take) => options.prisma.permission.findMany({ where: { scope: { in: chunk } }, orderBy: { id: 'asc' }, take }),
+      ADMIN_PERMISSION_TAKE_LIMIT,
+      '权限目录数量超出安全上限，请稍后重试。',
+    );
     const unknown = scopes.filter(scope => !permissions.some(p => p.scope === scope));
     if (unknown.length) return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '包含未收录的权限项，请刷新权限目录后重试。' });
     const id = `role-custom-${crypto.randomBytes(6).toString('hex')}`;
@@ -2004,6 +2177,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
           // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除与并发 Role 行锁写审计事务的 AB-BA 40P01 死锁。
           await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
         }
+        await assertLiveOwnerInTx(tx, req, companyId);
         if (typeof tx.role?.findMany === 'function') {
           const txConflict = await roleNameConflict(input.name, undefined, companyId, tx);
           if (txConflict) {
@@ -2053,6 +2227,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
           // 使用 FOR NO KEY UPDATE（与 AuditLog_companyId_fkey 的 FOR KEY SHARE 兼容），消除与并发 Role 行锁写审计事务的 AB-BA 40P01 死锁。
           await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
         }
+        await assertLiveOwnerInTx(tx, req, companyId);
         if (typeof (tx as any).$queryRaw === 'function') {
           await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} FOR UPDATE`;
         }
@@ -2106,7 +2281,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const companyId = actorCompanyId(req);
     try {
       await options.prisma.$transaction(async tx => {
-        // 先锁定 Role 行串行化并发删角色与分配角色（PostgreSQL INSERT UserRole 需对父 Role 行加 FOR KEY SHARE，与 FOR UPDATE 互斥），消除 TOCTOU 竞态。
+        // 先按全局锁序锁 Company，再锁 Role 行串行化并发删角色与分配角色（PostgreSQL INSERT UserRole 需对父 Role 行加 FOR KEY SHARE，与 FOR UPDATE 互斥），消除 TOCTOU 竞态。
+        if (companyId && typeof (tx as any).$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+        }
+        await assertLiveOwnerInTx(tx, req, companyId);
         if (typeof (tx as any).$queryRaw === 'function') {
           await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} FOR UPDATE`;
         }
@@ -2452,7 +2631,18 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const resolvedAddPerms: Array<{ id: string; scope: string }> = [];
     if (addScopes.length) {
       if (typeof options.prisma.permission.findMany === 'function') {
-        const found = await options.prisma.permission.findMany({ where: { scope: { in: addScopes } } });
+        let found: Array<{ id: string; scope: string }>;
+        try {
+          found = await findManyChunkedIn(
+            addScopes,
+            (chunk, take) => options.prisma.permission.findMany({ where: { scope: { in: chunk } }, orderBy: { id: 'asc' }, take }),
+            ADMIN_PERMISSION_TAKE_LIMIT,
+            '权限目录数量超出安全上限，请稍后重试。',
+          );
+        } catch (e: any) {
+          if (e instanceof RoleWriteRejectedError) return sendRoleWriteRejected(res, e);
+          throw e;
+        }
         const byScope = new Map(found.map(p => [p.scope, p]));
         if (addScopes.some(scope => !byScope.has(scope))) {
           return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '包含未收录的权限项，请刷新权限目录后重试。' });
@@ -2472,6 +2662,10 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const revokedUserIds: string[] = [];
     try {
       await options.prisma.$transaction(async tx => {
+        if (companyId && typeof (tx as any).$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+        }
+        await assertLiveOwnerInTx(tx, req, companyId);
         if (typeof (tx as any).$queryRaw === 'function') {
           await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${id} FOR NO KEY UPDATE`;
         }
@@ -2508,9 +2702,17 @@ export function createAdminRouter(options: AdminRouterOptions) {
         }
         if (removeScopes.length) {
           if (typeof tx.permission?.findMany === 'function') {
-            const removePerms = await tx.permission.findMany({ where: { scope: { in: removeScopes } }, select: { id: true } });
+            const removePerms = await findManyChunkedIn(
+              removeScopes,
+              (chunk, take) => tx.permission.findMany({ where: { scope: { in: chunk } }, select: { id: true }, orderBy: { id: 'asc' }, take }),
+              ADMIN_PERMISSION_TAKE_LIMIT,
+              '权限目录数量超出安全上限，请稍后重试。',
+            );
             if (removePerms.length) {
-              await tx.rolePermission.deleteMany({ where: { roleId: id, permissionId: { in: removePerms.map(p => p.id) } } });
+              for (let i = 0; i < removePerms.length; i += ADMIN_CHUNK_SIZE) {
+                const chunkIds = removePerms.slice(i, i + ADMIN_CHUNK_SIZE).map(p => p.id);
+                await tx.rolePermission.deleteMany({ where: { roleId: id, permissionId: { in: chunkIds } } });
+              }
             }
           } else {
             for (const scope of removeScopes) {

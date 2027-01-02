@@ -22,6 +22,7 @@ import { downloadMistCsv } from './OrderListPage';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { payableSources, supplierPayableSummary } from '../../../../server/src/shared/mistPayables';
 import { monthLocked } from '../../../../server/src/shared/mistPeriodClose';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 export { FinancePayables } from './FinancePayables';
 
 /** 精确十进制转有符号整数分（非负且不超过两位小数优先走 parseMoneyMinor；支持负数与 3+ 位小数半入；超界或异常值返回 null 而非抛异常）。 */
@@ -116,7 +117,7 @@ const PAGE_SIZE = 20;
 type FinanceRecordFilter = 'all' | 'receipt' | 'payment' | 'unassigned';
 const recordFilter = (section?: string): FinanceRecordFilter => { const value=section?.split(':')[1]; return value==='receipt'||value==='payment'||value==='unassigned'?value:'all'; };
 const recordSection = (filter: FinanceRecordFilter) => filter==='all'?'records':`records:${filter}`;
-type FinanceRecord = { id: string; code: string; date: string; party: string; partyMasked?: boolean; amount: number; currency: string; ref: string; direction: 'receipt' | 'payment'; receipt?: MistReceipt; payment?: MistPayment };
+type FinanceRecord = { id: string; code: string; date: string; party: string; partyMasked?: boolean; amount: number; currency: string; ref: string; refMasked?: boolean; direction: 'receipt' | 'payment'; receipt?: MistReceipt; payment?: MistPayment };
 export type FinanceRecordsVisibility = {
   canReadSuppliers?: boolean;
   canReadCustomers?: boolean;
@@ -160,6 +161,16 @@ export function financeRecords(
   for (const app of state?.platform?.creditApplications || []) {
     if (app.paymentId) customerRefundPaymentIds.add(app.paymentId);
   }
+  const hiddenPartyNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const maskRecordRef = (rawRef: string | undefined, maskedPartyName?: string): { ref: string; refMasked: boolean } => {
+    const raw = rawRef || '';
+    if (!raw) return { ref: '', refMasked: false };
+    const extra = maskedPartyName && maskedPartyName.trim().length >= 2 ? [maskedPartyName.trim()] : [];
+    const tokens = extra.length ? [...new Set([...hiddenPartyNames, ...extra])].sort((a, b) => b.length - a.length) : hiddenPartyNames;
+    if (!tokens.length) return { ref: raw, refMasked: false };
+    const masked = replaceHiddenCounterpartyNames(raw, tokens, uiText('已隐藏'));
+    return { ref: masked, refMasked: masked !== raw };
+  };
   return [
     ...(state?.receipts || []).map(r => {
       const isFactoryRecovery = factoryRecoveryReceiptIds.has(r.id);
@@ -167,7 +178,8 @@ export function financeRecords(
       const hidePayer = !canReadCustomers
         || (isFactoryRecovery && (!canReadSuppliers || claimsHidden || !state?.platform))
         || (!isCustomerLinked && (!canReadSuppliers || claimsHidden || !state?.platform));
-      return { id: r.id, code: r.code, date: r.date, party: hidePayer ? (r.payer ? uiText('已隐藏') : '') : r.payer, ...(hidePayer && r.payer ? { partyMasked: true } : {}), amount: r.amount, currency: r.currency, ref: r.ref, direction: 'receipt' as const, receipt: r };
+      const { ref, refMasked } = maskRecordRef(r.ref, hidePayer ? r.payer : undefined);
+      return { id: r.id, code: r.code, date: r.date, party: hidePayer ? (r.payer ? uiText('已隐藏') : '') : r.payer, ...(hidePayer && r.payer ? { partyMasked: true } : {}), amount: r.amount, currency: r.currency, ref, ...(refMasked ? { refMasked: true } : {}), direction: 'receipt' as const, receipt: r };
     }),
     ...(state?.payments || []).map(p => {
       const revHit = /^冲回 (\S+)/.exec(p.ref || '');
@@ -180,8 +192,9 @@ export function financeRecords(
         ? (!canReadSuppliers || payablesHidden)
         : isCustomerRefund
           ? (!canReadCustomers || claimsHidden)
-          : (payablesHidden || claimsHidden || (!state?.payables && !canReadSuppliers) || (!state?.platform && !canReadCustomers));
-      return { id: p.id, code: p.code, date: p.date, party: hidePayee ? (p.payee ? uiText('已隐藏') : '') : p.payee, ...(hidePayee && p.payee ? { partyMasked: true } : {}), amount: p.amount, currency: p.currency, ref: p.ref, direction: 'payment' as const, payment: p };
+          : !(canReadSuppliers && canReadCustomers && !claimsHidden && !payablesHidden);
+      const { ref, refMasked } = maskRecordRef(p.ref, hidePayee ? p.payee : undefined);
+      return { id: p.id, code: p.code, date: p.date, party: hidePayee ? (p.payee ? uiText('已隐藏') : '') : p.payee, ...(hidePayee && p.payee ? { partyMasked: true } : {}), amount: p.amount, currency: p.currency, ref, ...(refMasked ? { refMasked: true } : {}), direction: 'payment' as const, payment: p };
     }),
   ].sort((a, b) => b.date.localeCompare(a.date) || a.code.localeCompare(b.code));
 }
@@ -209,10 +222,12 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     );
   }, [canReadSuppliers, state?.platform?.claims]);
   const canShowPartialPayer = (receiptId: string) => canReadCustomers && (canReadSuppliers || (!claimsHidden && Boolean(state?.platform) && !factoryRecoveryReceiptIds?.has(receiptId)));
+  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }), [state, canReadCustomers, canReadSuppliers]);
+  const maskAllocationBasis = (raw?: string) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, uiText('已隐藏')) : (raw || ''));
   const rows = financeRecords(state, { canReadSuppliers, canReadCustomers, claimsHidden, payablesHidden }), partials = (state?.partialReceipts ?? []).filter(r => (direction === 'all' || direction === 'receipt') && (currency === 'all' || currency === r.currency) && (!query.trim() || `${r.code} ${canShowPartialPayer(r.id) ? r.payer : ''} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase()))), currencies = [...new Set([...rows.map(r => r.currency), ...(state?.partialReceipts ?? []).map(r => r.currency)])].sort();
   const knownAccounts=new Set((state?.bankAccounts||[]).map(a=>a.id));
   const isUnassigned=(r:FinanceRecord)=>!knownAccounts.has((r.receipt||r.payment)?.accountId||'');
-  const shown = rows.filter(r => (direction === 'all' || (direction==='unassigned'?accountsVisible&&isUnassigned(r):r.direction === direction)) && (currency === 'all' || r.currency === currency) && (!query.trim() || `${r.code} ${r.partyMasked ? '' : r.party} ${r.ref} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase())));
+  const shown = rows.filter(r => (direction === 'all' || (direction==='unassigned'?accountsVisible&&isUnassigned(r):r.direction === direction)) && (currency === 'all' || r.currency === currency) && (!query.trim() || `${r.code} ${r.partyMasked ? '' : r.party} ${r.refMasked ? '' : r.ref} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase())));
   const [page, setPage] = React.useState(1);
   const pageFilterKey = `${session.sessionKey}\0${workspace.workspace?.id ?? ''}\0${direction}\0${currency}\0${query}`;
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
@@ -244,7 +259,7 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
       ...(current.receipt ? [{label:'查看收款核销',onClick:()=>onReceipt(current.id)},...(allocations.length&&canReconcile?[{label:'核销冲回',onClick:()=>onReceipt(current.id)}]:[])] : supplierPayment ? [{label:'查看应付分配',onClick:()=>go('payment-vouchers',supplierPayment.id,{section:'payables'})},{label:'去应付详情冲回',onClick:()=>go('payment-vouchers',supplierPayment.id,{section:'payables'}),hidden:!canWrite||!canReconcile}] : refundClaim && canOpenClaims ? [{label:'查看索赔案件',onClick:()=>go('claims',refundClaim.id)}] : []),
     ]} />
     {current.receipt && <DetailBlock title={uiText("到账用途")}><Facts items={[{ label: '当前未分配', value: money(current.receipt.remaining, current.currency) }, { label: '原始到账', value: money(current.amount, current.currency) }]} />
-      {allocations.map(a => { const i = state?.invoices.find(i => i.id === a.invoiceId); return <div className="mist-col" key={a.id}><div className="mist-row mist-module-actions"><Mono preserve>{i?.code || uiText('来源票据未找到')}</Mono><span className="mist-num">{money(a.amount, a.currency)}</span>{i && <Button size="sm" data-ai-sensitive="false" onClick={() => go('payment-vouchers', i.id)}>{uiText("查看票据")}</Button>}</div><span className="mist-note">{a.createdAt} · {a.actor}{a.payerBasis ? ` · ${a.payerBasis}` : ''}</span></div>; })}
+      {allocations.map(a => { const i = state?.invoices.find(i => i.id === a.invoiceId); const safeBasis = maskAllocationBasis(a.payerBasis); return <div className="mist-col" key={a.id}><div className="mist-row mist-module-actions"><Mono preserve>{i?.code || uiText('来源票据未找到')}</Mono><span className="mist-num">{money(a.amount, a.currency)}</span>{i && <Button size="sm" data-ai-sensitive="false" onClick={() => go('payment-vouchers', i.id)}>{uiText("查看票据")}</Button>}</div><span className="mist-note">{a.createdAt} · {a.actor}{safeBasis ? ` · ${safeBasis}` : ''}</span></div>; })}
       {factoryUses.map(use=><div className="mist-row" style={{ flexWrap: 'wrap' }} key={use.id}><span>{uiText('工厂补偿')} · {use.claimCode}</span><span>{money(use.amount,use.currency)}</span>{canOpenClaims && <Button size="sm" data-ai-sensitive="false" onClick={()=>go('claims',use.claimId)}>{uiText('查看索赔案件')}</Button>}</div>)}
     </DetailBlock>}
     {!current.receipt&&<Facts items={[{label:'业务来源',value:paymentPurpose}]}/>}

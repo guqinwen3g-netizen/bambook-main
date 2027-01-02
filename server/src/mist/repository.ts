@@ -46,7 +46,7 @@ import { deliveryContractId, materialDeliveryRows } from '../shared/mistInternal
 import { readFileTextWindow } from './agentFileWindow';
 import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, canReadFabricCost, maskCommandOutputResult, maskCommandOutputText, projectReviewTask, projectReviewEscalation, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, canReadQuotationCost, canReadProcurementPrice, canReadSupplierBank, collectCompanyBankMaskHints, collectSupplierBankMaskHints, collectHiddenPartyNamesForActor, maskSupplierBankTextWithHints, maskSharedMailProseForActor, replaceKnownPartyNames, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, type FabricCostCalcInput } from '../shared/mistFabricCosting';
-import { maskFabricCostCalcResult, MAX_AGENT_QUERY_OFFSET } from './agentRead';
+import { maskFabricCostCalcResult, MAX_AGENT_QUERY_OFFSET, registerAgentReadHiddenPartyHints } from './agentRead';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
 import { payablesCommandPermissions, financialDisposalViews, effectivePaymentRequestReviewers, type PaymentTierAuthority } from '../shared/mistPayables';
 import { MIST_FINANCE_SCOPES } from '../shared/mistFinancePermissions';
@@ -7549,8 +7549,8 @@ export class MistRepository {
   async agentTaskHistory(prior:TokenPayload,workspaceId:string,taskId:string,cursor:unknown){if(isAgentActor(prior))fail('FORBIDDEN','任务记录只供本人查看',403);return this.transact(async db=>{const actor=await this.taskAccess(db,prior,workspaceId);return taskHistory(db,actor,workspaceId,taskId,cursor);});}
   async agentIdentityHistory(prior:TokenPayload,workspaceId:string,id:string,cursor?:unknown){return this.transact(async db=>{const{row,actor}=await this.own(db,prior,workspaceId);return identityHistory(db,this.identityManager(actor,row),workspaceId,id,cursor);});}
   /** 工作助手读取：与 get 相同的进入与权限/范围投影规则，跳过前端专属重型派生，同时返回重新加载后的执行者供逐类型复核。 */
-  async getForAgent(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id);const workspace=this.aiReadView(row,actor,{includeAgentReadContext:true});AGENT_READ_SNAPSHOT.set(workspace,{workspaceId:row.id,userId:actor.userId,revision:workspace.revision});return {workspace,actor};});}
-  async getForAssistant(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id,'ai:chat',false,false,false,false,true);const canRel=hasScope(actor,'relations:read'),canSup=hasScope(actor,'suppliers:read');const activeCust=canRel&&!canSup?new Set([...(row.state.customers??[]).map(c=>c?.name),...(row.state.market?.relations??[]).filter(r=>r&&(Boolean(r.customerId)||r.category==='Customer')).flatMap(r=>[r.name,...(Array.isArray(r.aliases)?r.aliases:[])])].map(v=>typeof v==='string'?v.trim().toLowerCase():'').filter(Boolean)):null;const activeSup=!canRel&&canSup?new Set([...(row.state.market?.suppliers??[]).map(s=>s?.name),...(row.state.market?.relations??[]).filter(r=>r&&(Boolean(r.supplierId)||r.category==='Supplier')).flatMap(r=>[r.name,...(Array.isArray(r.aliases)?r.aliases:[]),r.supplierRelationSource?.supplierName,...(r.supplierRelationSource?.relation?.aliases??[])])].map(v=>typeof v==='string'?v.trim().toLowerCase():'').filter(Boolean)):null;const collect=(raw:unknown[],skip:Set<string>|null)=>[...new Set(raw.map(v=>typeof v==='string'?v.trim():'').filter(v=>v.length>=2&&v!=='已隐藏'&&(!skip||!skip.has(v.toLowerCase()))))];const customerNames=!canRel?collect([...(row.state.customers??[]).map(c=>c?.name),...(row.state.market?.relations??[]).filter(r=>r&&(Boolean(r.customerId)||r.category==='Customer')&&(!canSup||!r.supplierId)).flatMap(r=>[r.name,(r as any).englishName,...(r.aliases??[])]),...(row.state.orders??[]).map(o=>o?.customer),...(row.state.invoices??[]).map(i=>i?.customer),...(row.state.sampleRequests??[]).flatMap(sr=>[sr?.customer,sr?.recipient]),...(row.state.letterOfCredits??[]).map(lc=>lc?.customer),...(row.state.fulfillment?.shipments??[]).flatMap(sh=>[sh?.customer,(sh as any)?.consignee]),...(row.state.fulfillment?.shippingTerms??[]).map(st=>st?.consignee),...(row.state.devs??[]).map(d=>d?.customer)],activeSup):[];const supplierNames=!canSup?collect([...(row.state.market?.suppliers??[]).map(s=>s?.name),...(row.state.market?.relations??[]).filter(r=>r&&(Boolean(r.supplierId)||r.category==='Supplier')&&(!canRel||!r.customerId)).flatMap(r=>[r.name,(r as any).englishName,...(r.aliases??[]),r.supplierRelationSource?.supplierName,...(r.supplierRelationSource?.relation?.aliases??[])]),...(row.state.fulfillment?.purchases??[]).map(p=>p?.supplier),...(row.state.productions??[]).map(p=>p?.factory),...(row.state.rfqs??[]).flatMap(r=>(r?.quotes??[]).map(q=>q?.supplier)),...(row.state.fabrics??[]).flatMap(f=>(f?.candidates??[]).map(c=>c?.supplier)),...(row.state.devs??[]).flatMap(d=>[d?.factory,...(d?.trimTasks??[]).map(t=>t?.supplierName)]),...(row.state.versions??[]).map(v=>v?.factory),...(row.state.fulfillment?.customs??[]).map(c=>(c as any)?.broker),...(row.state.fulfillment?.warehouses??[]).filter(w=>w&&(w.custodian==='supplier'||Boolean(w.supplierId))).map(w=>w.name),...[row.state.payables?.bills,row.state.payables?.settlements,row.state.payables?.requests,row.state.payables?.payments,row.state.payables?.plans,row.state.payables?.deductions,row.state.payables?.prepaymentMoves].flatMap(list=>(list??[]).map(x=>(x as any)?.supplier))],activeCust):[];return {workspace:this.aiReadView(row,actor,{includeAgentReadContext:false}),actor,hiddenPartyHints:{customerNames,supplierNames}};});}
+  async getForAgent(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id);const workspace=this.aiReadView(row,actor,{includeAgentReadContext:true});const hints=collectHiddenPartyNamesForActor(row.state,actor);if(hints.customerNames.length||hints.supplierNames.length){registerAgentReadHiddenPartyHints(workspace.state,hints);}AGENT_READ_SNAPSHOT.set(workspace,{workspaceId:row.id,userId:actor.userId,revision:workspace.revision});return {workspace,actor};});}
+  async getForAssistant(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id,'ai:chat',false,false,false,false,true);const hiddenPartyHints=collectHiddenPartyNamesForActor(row.state,actor);return {workspace:this.aiReadView(row,actor,{includeAgentReadContext:false}),actor,hiddenPartyHints};});}
   async getDailyBrief(
     prior: TokenPayload,
     workspaceId: string,
@@ -9865,6 +9865,17 @@ export class MistRepository {
       const isOwnerRead = !companyRow(row) && row.ownerId === actor.userId;
       const authorities = new Map<string, NonNullable<MistContext['authority']> | null>();
       const nowMs = Date.now();
+      const reviewHidden = collectHiddenPartyNamesForActor(row.state, actor);
+      const reviewHiddenList = [...reviewHidden.customerNames, ...reviewHidden.supplierNames];
+      const reviewBankHints = !canReadSupplierBank(actor) ? collectSupplierBankMaskHints(row.state) : null;
+      const reviewCompanyBankHints = isAgentActor(actor) ? collectCompanyBankMaskHints(row.state) : null;
+      const projectReviewFileName = (rawName: string): string => {
+        let out = maskSharedMailProseForActor(rawName, actor);
+        if (reviewHiddenList.length) out = replaceKnownPartyNames(out, reviewHiddenList);
+        if (reviewBankHints) out = maskSupplierBankTextWithHints(out, reviewBankHints.accountNos, reviewBankHints.swifts);
+        if (reviewCompanyBankHints) out = maskSupplierBankTextWithHints(out, reviewCompanyBankHints.accountNos, reviewCompanyBankHints.swifts);
+        return out;
+      };
       for (const task of this.reviews(row.state)) {
         const hasPerm = hasScope(actor, task.requiredPermission as any);
         const inFrozen = task.reviewerIds.includes(actor.userId);
@@ -9893,7 +9904,7 @@ export class MistRepository {
             ...(escalation ? { escalation } : {}),
             canEscalate: false,
             signatureRequired: mistCommandRequiresSignature({ type: REVIEW_COMMAND_BY_KIND[task.kind], payload: { decision: 'approved' } }),
-            files: (task.fileIds || []).filter(id => !denied.has(id)).flatMap(id => { const file = row.state.files.find(f => f.id === id); return file ? [{ id: file.id, name: file.name, size: file.size }] : []; }),
+            files: (task.fileIds || []).filter(id => !denied.has(id)).flatMap(id => { const file = row.state.files.find(f => f.id === id); return file ? [{ id: file.id, name: projectReviewFileName(file.name), size: file.size }] : []; }),
             ...signatureFields,
             ...projectedTask,
           });
@@ -9919,7 +9930,7 @@ export class MistRepository {
           ...(escalation ? { escalation } : {}),
           canEscalate,
           signatureRequired: mistCommandRequiresSignature({ type: REVIEW_COMMAND_BY_KIND[task.kind], payload: { decision: 'approved' } }),
-          files: (task.fileIds || []).filter(id => !denied.has(id)).flatMap(id => { const file = row.state.files.find(f => f.id === id); return file ? [{ id: file.id, name: file.name, size: file.size }] : []; }),
+          files: (task.fileIds || []).filter(id => !denied.has(id)).flatMap(id => { const file = row.state.files.find(f => f.id === id); return file ? [{ id: file.id, name: projectReviewFileName(file.name), size: file.size }] : []; }),
           ...signatureFields,
           ...projectedTask,
           ...(effective.fallbackActive ? { reviewerIds: effective.reviewerIds } : {}),
@@ -9994,14 +10005,22 @@ export class MistRepository {
       const signatureIds=this.reviewSignatureFileIds(row.state,task!,await this.signatureReceiptFacts(db,row));
       if(!((task!.fileIds||[]).includes(fileId)||signatureIds.includes(fileId))||sealFileIds(row.state).has(fileId))fail('FILE_NOT_FOUND','附件不在提交的审批快照中',404);
       const file=row.state.files.find((f:MistStoredFile)=>f.id===fileId);if(!file)fail('FILE_NOT_FOUND','附件不存在',404);
-      return file;
+      const hidden=collectHiddenPartyNamesForActor(row.state,actor);
+      const hiddenList=[...hidden.customerNames,...hidden.supplierNames];
+      const bankHints=!canReadSupplierBank(actor)?collectSupplierBankMaskHints(row.state):null;
+      const companyBankHints=isAgentActor(actor)?collectCompanyBankMaskHints(row.state):null;
+      let safeName=maskSharedMailProseForActor(file.name,actor);
+      if(hiddenList.length)safeName=replaceKnownPartyNames(safeName,hiddenList);
+      if(bankHints)safeName=maskSupplierBankTextWithHints(safeName,bankHints.accountNos,bankHints.swifts);
+      if(companyBankHints)safeName=maskSupplierBankTextWithHints(safeName,companyBankHints.accountNos,companyBankHints.swifts);
+      return {file,safeName};
     });
-    const file=await authorizeReviewFile();
-    const bytes=await this.files.read(workspaceId,file);
+    const first=await authorizeReviewFile();
+    const bytes=await this.files.read(workspaceId,first.file);
     // 磁盘读完后再短事务复核审批权限与原件元数据，避免长时间持 Serializable 事务做文件 I/O。
     const current=await authorizeReviewFile();
-    if(current.storageKey!==file.storageKey||current.size!==file.size||current.mimeType!==file.mimeType)fail('FILE_NOT_FOUND','附件不存在',404);
-    return {file:current,bytes};
+    if(current.file.storageKey!==first.file.storageKey||current.file.size!==first.file.size||current.file.mimeType!==first.file.mimeType)fail('FILE_NOT_FOUND','附件不存在',404);
+    return {file:{...current.file,name:current.safeName},bytes};
   }
   async reviewReceipt(prior:TokenPayload,workspaceId:string,requestId:string){return this.transact(async db=>{
     const actor=await this.authorize(db,prior);requestIdentifier(requestId);
@@ -10259,13 +10278,31 @@ export class MistRepository {
     });
   }
   async teamScopes(prior: TokenPayload, workspaceId: string) {
+    if (isAgentActor(prior)) fail('FORBIDDEN', '小组数据范围配置仅允许本人直接会话查看', 403);
     return this.transact(async db => {
       const { actor, row } = await this.own(db, prior, workspaceId, 'hr:write'), stored = row.state.teamScopes ?? [];
+      if (isAgentActor(actor)) fail('FORBIDDEN', '小组数据范围配置仅允许本人直接会话查看', 403);
       const dataScope = scopeOf(row);
       const { allowed: teams } = await scopedCompanyTeams(db, row.companyId, actor, dataScope);
       const visibleForScopes = dataScope ? scopedVisibility(row.state, dataScope, false) : null;
       const allowedCustomers = dataScope && visibleForScopes ? writableScopeCustomers(row.state, dataScope, visibleForScopes) : null;
       const evalState = dataScope ? applyDataScope(row.state, dataScope, actor.userId) : row.state;
+      const hidden = collectHiddenPartyNamesForActor(row.state, actor);
+      const hiddenList = [...hidden.customerNames, ...hidden.supplierNames];
+      const bankHints = !canReadSupplierBank(actor) ? collectSupplierBankMaskHints(row.state) : null;
+      const canReadKind = {
+        opportunity: hasScope(actor, 'crm:read'),
+        development: hasScope(actor, 'products:read'),
+        quotation: hasScope(actor, 'quotations:read'),
+        order: hasScope(actor, 'orders:read'),
+      } as const;
+      const maskTeamScopeNote = (raw: string | undefined): string => {
+        if (!raw) return raw || '';
+        let out = maskSharedMailProseForActor(raw, actor);
+        if (hiddenList.length) out = replaceKnownPartyNames(out, hiddenList);
+        if (bankHints) out = maskSupplierBankTextWithHints(out, bankHints.accountNos, bankHints.swifts);
+        return out;
+      };
       const kindToCollection: Record<string, string> = {
         opportunity: 'crm.opportunities',
         development: 'devs',
@@ -10291,17 +10328,33 @@ export class MistRepository {
                 const picks = (rawScope.picks || []).filter(keepRef);
                 const exclusions = (rawScope.exclusions || []).filter(keepRef);
                 return { ...rawScope, conditions, picks, exclusions, history: [] };
-              })() : rawScope)
+              })() : {
+                ...rawScope,
+                history: Array.isArray(rawScope.history)
+                  ? rawScope.history.map(h => ({ ...h, note: maskTeamScopeNote(h.note) }))
+                  : [],
+              })
             : null;
-          return { ...team, scope, counts: scope ? previewTeamScope(evalState, scope).counts : null };
+          const rawCounts = scope ? previewTeamScope(evalState, scope).counts : null;
+          const counts = rawCounts
+            ? {
+                opportunity: canReadKind.opportunity ? rawCounts.opportunity : 0,
+                development: canReadKind.development ? rawCounts.development : 0,
+                quotation: canReadKind.quotation ? rawCounts.quotation : 0,
+                order: canReadKind.order ? rawCounts.order : 0,
+              }
+            : null;
+          return { ...team, scope, counts };
         }),
       };
     });
   }
   /** 设置范围时的即时预览：用与保存相同的校验，在最新完整数据（受限岗位为本人数据范围裁剪状态）上匹配，不写库。 */
   async previewTeamScope(prior: TokenPayload, workspaceId: string, input: unknown) {
+    if (isAgentActor(prior)) fail('FORBIDDEN', '小组数据范围预览仅允许本人直接会话操作', 403);
     return this.transact(async db => {
       const { actor, row } = await this.own(db, prior, workspaceId, 'hr:write');
+      if (isAgentActor(actor)) fail('FORBIDDEN', '小组数据范围预览仅允许本人直接会话操作', 403);
       const dataScope = scopeOf(row);
       const requestedTeamId = input && typeof input === 'object' && !Array.isArray(input) && typeof (input as { teamId?: unknown }).teamId === 'string'
         ? (input as { teamId: string }).teamId
@@ -10322,7 +10375,78 @@ export class MistRepository {
           fail('FORBIDDEN', '受限岗位的小组条件须限定在本人数据范围内的客户', 403);
         }
       }
-      return { teamId: team.id, revision: row.revision, preview: previewTeamScope(evalState, scope) };
+      const canReadRelations = hasScope(actor, 'relations:read');
+      const canReadKind = {
+        opportunity: hasScope(actor, 'crm:read'),
+        development: hasScope(actor, 'products:read'),
+        quotation: hasScope(actor, 'quotations:read'),
+        order: hasScope(actor, 'orders:read'),
+      } as const;
+      const allowedKinds = new Set(
+        (Object.entries(canReadKind) as Array<[keyof typeof canReadKind, boolean]>)
+          .filter(([, ok]) => ok)
+          .map(([k]) => k),
+      );
+      const rawPreview = previewTeamScope(evalState, scope, { hideCustomerNames: !canReadRelations, allowedKinds });
+      const hidden = collectHiddenPartyNamesForActor(row.state, actor);
+      const hiddenList = [...hidden.customerNames, ...hidden.supplierNames];
+      const bankHints = !canReadSupplierBank(actor) ? collectSupplierBankMaskHints(row.state) : null;
+      const recordPathPerm: Record<string, string> = {
+        productions: 'orders:read',
+        invoices: 'invoices:read',
+        internalFabricAllocations: 'orders:read',
+        'fulfillment.purchases': 'procurement:read',
+        'fulfillment.receipts': 'procurement:read',
+        'fulfillment.stock': 'inventory:read',
+        'fulfillment.documents': 'documents:read',
+        'fulfillment.qcTasks': 'qc:read',
+        'fulfillment.packing': 'shipments:read',
+        'fulfillment.shipments': 'shipments:read',
+        'fulfillment.customs': 'customs:read',
+        letterOfCredits: 'finance:read',
+        receipts: 'finance:read',
+        'orderFunding.assignments': 'finance:read',
+        'platform.pricing': 'quotations:read',
+        'platform.risks': 'orders:read',
+        'platform.claims': 'aftersales:read',
+        'platform.claimGoods': 'aftersales:read',
+        'platform.credits': 'aftersales:read',
+        rfqs: 'procurement:read',
+      };
+      const maskPreviewText = (raw: string): string => {
+        if (!raw) return raw;
+        let out = maskSharedMailProseForActor(raw, actor);
+        if (hiddenList.length) out = replaceKnownPartyNames(out, hiddenList);
+        if (bankHints) out = maskSupplierBankTextWithHints(out, bankHints.accountNos, bankHints.swifts);
+        return out;
+      };
+      const filteredRecords = Object.fromEntries(
+        Object.entries(rawPreview.records).filter(([recordPath]) => {
+          const perm = recordPathPerm[recordPath];
+          return perm ? hasScope(actor, perm as any) : false;
+        }),
+      );
+      const projectedPreview = {
+        ...rawPreview,
+        counts: {
+          opportunity: canReadKind.opportunity ? rawPreview.counts.opportunity : 0,
+          development: canReadKind.development ? rawPreview.counts.development : 0,
+          quotation: canReadKind.quotation ? rawPreview.counts.quotation : 0,
+          order: canReadKind.order ? rawPreview.counts.order : 0,
+        },
+        readonlyCounts: {
+          opportunity: canReadKind.opportunity ? rawPreview.readonlyCounts.opportunity : 0,
+          development: canReadKind.development ? rawPreview.readonlyCounts.development : 0,
+          quotation: canReadKind.quotation ? rawPreview.readonlyCounts.quotation : 0,
+          order: canReadKind.order ? rawPreview.readonlyCounts.order : 0,
+        },
+        records: filteredRecords,
+        items: rawPreview.items
+          .filter(item => canReadKind[item.kind])
+          .map(item => ({ ...item, name: maskPreviewText(item.name) })),
+        warnings: rawPreview.warnings.map(maskPreviewText),
+      };
+      return { teamId: team.id, revision: row.revision, preview: projectedPreview };
     });
   }
   /** 邮件服务读取：按当前账号的读投影返回（只含本人/授权成员可见的邮箱、邮件与附件），并要求邮件编辑权限。 */

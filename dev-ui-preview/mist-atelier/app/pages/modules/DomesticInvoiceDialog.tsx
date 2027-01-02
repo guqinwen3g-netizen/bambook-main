@@ -6,6 +6,7 @@ import { isActiveMistInvoice, lineAmountMinor, mistMoneyMinor } from '../../../.
 import { lineShipLimit, lineShipmentFacts } from '../../../../../server/src/shared/mistOrderClosure';
 import { DOMESTIC_VAT_RATES, domesticInvoiceEligibleOrders, domesticInvoiceTaxSplit, isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { businessDate, businessToday } from '../../runtime/businessClock';
 import { fmt } from '../../data';
 import { useUnsavedGuard } from './useUnsavedGuard';
@@ -97,6 +98,8 @@ export function DomesticInvoiceDialog({
   const hasPending = Boolean(pending || pendingCreate);
   const session = useOptionalMistSession();
   const canIssueInvoice = session ? session.hasPermission('invoices:write') : true;
+  const canIssueInvoiceRef = React.useRef(canIssueInvoice);
+  canIssueInvoiceRef.current = canIssueInvoice;
   const workspaceId = workspace?.id ?? '';
   const meUserId = session?.user?.id || '';
   const sessionScope = `${session?.sessionKey || ''}:${session?.user?.id || ''}`;
@@ -193,7 +196,7 @@ export function DomesticInvoiceDialog({
     const nextAmountText = remMinor !== null && remMinor > 0 ? (remMinor / 100).toFixed(2) : '';
     const nextVatRate = 13;
     const today = businessToday();
-    const nextDue = picked?.due || today;
+    const nextDue = picked?.due && picked.due >= today ? picked.due : today;
     const nextIssuedAt = today;
     setOrderId(nextOrderId);
     setShipmentId(nextShipmentId);
@@ -251,8 +254,9 @@ export function DomesticInvoiceDialog({
     const next = orders.find(o => o.id === nextId);
     if (next) {
       const rem = orderRemainingMinor(state, next);
+      const today = businessToday();
       setAmountText(rem !== null && rem > 0 ? (rem / 100).toFixed(2) : '');
-      setDue(next.due || businessToday());
+      setDue(next.due && next.due >= today ? next.due : today);
     } else {
       setAmountText('');
     }
@@ -276,6 +280,10 @@ export function DomesticInvoiceDialog({
 
   const handleSubmit = async () => {
     if (busy || busyRef.current) return;
+    if (!canIssueInvoiceRef.current) {
+      setLocalError('当前账号没有开具发票的权限。');
+      return;
+    }
     if (!selectedOrder) {
       setLocalError('请选择纯内销人民币订单。');
       return;
@@ -296,9 +304,57 @@ export function DomesticInvoiceDialog({
       setLocalError(ui`开票金额超过订单尚未开票额度（剩余 ${fmt(remainingMinor / 100, 2)} CNY）。`);
       return;
     }
-    if (!due.trim()) {
+    const dueVal = due.trim();
+    if (!dueVal) {
       setLocalError('请填写到期日。');
       return;
+    }
+    if (!isCalendarDay(dueVal)) {
+      setLocalError('到期日格式无效。');
+      return;
+    }
+    const nowDay = businessToday();
+    const rawIssuedAt = issuedAt.trim();
+    if (rawIssuedAt && !isCalendarDay(rawIssuedAt)) {
+      setLocalError('开票日期格式无效。');
+      return;
+    }
+    const effectiveIssuedAt = rawIssuedAt || nowDay;
+    if (effectiveIssuedAt > nowDay) {
+      setLocalError('开票日期不能晚于今天。');
+      return;
+    }
+    if (dueVal < effectiveIssuedAt) {
+      setLocalError('到期日不能早于开票日期。');
+      return;
+    }
+    const toDay = (value: unknown): string => {
+      if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(value)) return '';
+      if (value.length === 10) return isCalendarDay(value) ? value : '';
+      return Number.isFinite(Date.parse(value)) ? businessDate(value) : '';
+    };
+    const linkedShip = shipmentId ? orderShipments.find(s => s.id === shipmentId) : undefined;
+    if (shipmentId && !linkedShip) {
+      setLocalError('所选发运记录已失效，请重新选择。');
+      return;
+    }
+    const shipDate = toDay(linkedShip?.departedAt);
+    const orderDate = [toDay(selectedOrder.orderDate), toDay(selectedOrder.createdAt)].filter(Boolean).sort()[0] || '';
+    if (shipDate && effectiveIssuedAt < shipDate) {
+      setLocalError(`开票日期 ${effectiveIssuedAt} 不能早于发运日期 ${shipDate}。`);
+      return;
+    }
+    if (!shipDate && orderDate && effectiveIssuedAt < orderDate) {
+      setLocalError(`开票日期 ${effectiveIssuedAt} 不能早于订单日期 ${orderDate}。`);
+      return;
+    }
+    const trimmedVatNo = vatInvoiceNo.trim();
+    if (trimmedVatNo) {
+      const normalizedVatNo = trimmedVatNo.toUpperCase();
+      if ((state.invoices || []).some(i => !i.voidedAt && i.financeStatus !== 'rejected' && typeof i.vatInvoiceNo === 'string' && i.vatInvoiceNo.trim().toUpperCase() === normalizedVatNo)) {
+        setLocalError('该税务发票号已被其他有效发票使用。');
+        return;
+      }
     }
     const epoch = opEpochRef.current;
     busyRef.current = true;
@@ -468,6 +524,7 @@ export function DomesticInvoiceDialog({
               <TextInput
                 aria-label={uiText('开票日期')}
                 type="date"
+                max={businessToday()}
                 value={issuedAt}
                 disabled={submitBusy}
                 onChange={event => setIssuedAt(event.target.value)}

@@ -219,7 +219,11 @@ describe('Wave AU2 backend 0-DDL masking, handover, admin/org lock & ERP invaria
     const tx = {
       $queryRaw: queryRaw,
       userAccount: {
-        findUnique: vi.fn(async () => ({ id: 'u-target', companyId: null, primaryDeptId: 'dept-1', metadata: {}, deletedAt: null })),
+        findUnique: vi.fn(async ({ where }: any) => (
+          where?.id === 'u-admin'
+            ? { id: 'u-admin', status: 'active', deletedAt: null, platformRole: null, metadata: {} }
+            : { id: 'u-target', status: 'active', companyId: null, primaryDeptId: 'dept-1', metadata: {}, deletedAt: null }
+        )),
         findMany: vi.fn(async () => [{ id: 'u-target', metadata: { credentialVersion: 'v1' } }]),
         update: userUpdate,
       },
@@ -235,7 +239,11 @@ describe('Wave AU2 backend 0-DDL masking, handover, admin/org lock & ERP invaria
         update: vi.fn(async () => ({})),
       },
       userRole: {
-        findMany: vi.fn(async () => [{ userId: 'u-target', roleId: 'role-sales', role: { id: 'role-sales', name: '业务员' } }]),
+        findMany: vi.fn(async ({ where }: any) => (
+          where?.userId === 'u-admin'
+            ? [{ userId: 'u-admin', roleId: 'role-super-admin@co-1', role: { id: 'role-super-admin@co-1', code: 'role-super-admin', name: '总经理' } }]
+            : [{ userId: 'u-target', roleId: 'role-sales', role: { id: 'role-sales', name: '业务员' } }]
+        )),
         deleteMany: vi.fn(async () => ({})),
         create: vi.fn(async () => ({})),
       },

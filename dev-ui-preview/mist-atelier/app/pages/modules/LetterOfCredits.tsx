@@ -6,6 +6,7 @@ import { Ban, FilePen, Landmark, Plus, SearchX, Send, Stamp } from 'lucide-react
 import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pagination, Pill, TextLink, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistOrder, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { mistMoneyMinor, rebateReceiptUsedMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { claimRecoveryReceiptUsedMinor } from '../../../../../server/src/shared/mistClaimRecoveryReceipts';
 import { LC_RESULT_LABEL, LC_STATUS_LABEL, lcAlerts, lcAvailableMinor, lcLinkedReceiptIds, lcPresentationSourceProblem, readLetterOfCredits, type LcAmendField, type LcPresentationResult, type LcStatus, type MistLcPresentation, type MistLetterOfCredit } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
@@ -319,10 +320,13 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
           throw new Error('交单期须为 1–365 的整数');
         }
       }
+      const nowDay = today();
       const issueDate = text(v, 'issueDate');
       const latestShipmentDate = text(v, 'latestShipmentDate');
       const expiryDate = text(v, 'expiryDate');
-      if (issueDate && issueDate > day) throw new Error('开证日不能晚于今日');
+      if (issueDate && (!isCalendarDay(issueDate) || issueDate > nowDay)) throw new Error(!isCalendarDay(issueDate) ? '开证日格式无效' : '开证日不能晚于今日');
+      if (latestShipmentDate && !isCalendarDay(latestShipmentDate)) throw new Error('最晚装运日格式无效');
+      if (expiryDate && !isCalendarDay(expiryDate)) throw new Error('有效期格式无效');
       if (latestShipmentDate && issueDate && latestShipmentDate < issueDate) throw new Error('最晚装运日不能早于开证日');
       if (expiryDate && latestShipmentDate && expiryDate < latestShipmentDate) throw new Error('有效期不能早于最晚装运日');
       const pickedOrders = lcOrders.filter(o => v[`order:${o.id}`] === true);
@@ -355,21 +359,23 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     fields: [field('date', '修改书日期', 'date'), { ...field('amount', `金额（${lc.currency}）`, 'number'), min: 0.01, step: '0.01' }, field('tolerancePct', '金额容差 %', 'number'), field('latestShipmentDate', '最晚装运日', 'date'), field('expiryDate', '有效期', 'date'), field('presentationDays', '交单期（天）', 'number'), field('partialShipment', '允许分批装运', 'checkbox', false), field('transhipment', '允许转运', 'checkbox', false), field('documentsRequired', '单据要求', 'textarea', false), field('note', '修改说明', 'textarea', false)],
     initialValues: { date: day, amount: String(lc.amount), tolerancePct: String(lc.tolerancePct), latestShipmentDate: lc.latestShipmentDate, expiryDate: lc.expiryDate, presentationDays: String(lc.presentationDays), partialShipment: lc.partialShipment, transhipment: lc.transhipment, documentsRequired: lc.documentsRequired, note: '' },
     submit: v => {
+      const liveState = liveLinkStateRef.current.state;
+      const liveLc = (liveState ? readLetterOfCredits(liveState).find(x => x.id === lc.id) : undefined) ?? lc;
       const changes: Partial<Record<LcAmendField, unknown>> = {};
       const nextAmountRaw = num(v, 'amount');
       const nextAmount = nextAmountRaw === '' ? NaN : Number(nextAmountRaw);
       if (!/^\d{1,12}(\.\d{1,2})?$/.test(nextAmountRaw) || !Number.isFinite(nextAmount) || nextAmount <= 0) throw new Error('信用证金额须为大于 0 的有效数字（最多两位小数）');
-      if (nextAmount !== lc.amount) changes.amount = nextAmountRaw;
+      if (nextAmount !== liveLc.amount) changes.amount = nextAmountRaw;
       const nextTolerance = num(v, 'tolerancePct');
       const nextToleranceNum = Number(nextTolerance);
       if (!/^\d+$/.test(nextTolerance) || !Number.isInteger(nextToleranceNum) || nextToleranceNum < 0 || nextToleranceNum > 10) {
         throw new Error('金额容差比例须为 0–10 的整数');
       }
-      if (nextToleranceNum !== lc.tolerancePct) changes.tolerancePct = nextTolerance;
+      if (nextToleranceNum !== liveLc.tolerancePct) changes.tolerancePct = nextTolerance;
+      const nowDay = today();
       const amendDate = text(v, 'date');
-      if (amendDate > day) throw new Error('修改书日期不能晚于今日');
-      const liveState = liveLinkStateRef.current.state;
-      const liveLc = (liveState ? readLetterOfCredits(liveState).find(x => x.id === lc.id) : undefined) ?? lc;
+      if (!isCalendarDay(amendDate)) throw new Error('修改书日期格式无效');
+      if (amendDate > nowDay) throw new Error('修改书日期不能晚于今日');
       if (liveState && liveLc.customerId) {
         if ((liveState.market?.relations || []).some(r => r.customerId === liveLc.customerId && r.status === 'archived')) {
           throw new Error('客户已停用，不能修改信用证');
@@ -382,17 +388,20 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       if (prevAmendDate && amendDate < prevAmendDate) throw new Error(`修改书日期不能早于前次修改书日期 ${prevAmendDate}`);
       const nextLatestShipmentDate = text(v, 'latestShipmentDate');
       const nextExpiryDate = text(v, 'expiryDate');
-      if (lc.issueDate && nextLatestShipmentDate < lc.issueDate) throw new Error('最晚装运日不能早于开证日');
+      if (!isCalendarDay(nextLatestShipmentDate)) throw new Error('最晚装运日格式无效');
+      if (!isCalendarDay(nextExpiryDate)) throw new Error('有效期格式无效');
+      if (liveLc.issueDate && nextLatestShipmentDate < liveLc.issueDate) throw new Error('最晚装运日不能早于开证日');
       if (nextExpiryDate < nextLatestShipmentDate) throw new Error('有效期不能早于最晚装运日');
-      if (nextLatestShipmentDate !== lc.latestShipmentDate) changes.latestShipmentDate = nextLatestShipmentDate;
-      if (nextExpiryDate !== lc.expiryDate) changes.expiryDate = nextExpiryDate;
+      if (nextLatestShipmentDate !== liveLc.latestShipmentDate) changes.latestShipmentDate = nextLatestShipmentDate;
+      if (nextExpiryDate !== liveLc.expiryDate) changes.expiryDate = nextExpiryDate;
       const nextPresentationDaysRaw = num(v, 'presentationDays');
       const nextPresentationDays = nextPresentationDaysRaw === '' ? NaN : Number(nextPresentationDaysRaw);
       if (!Number.isFinite(nextPresentationDays) || nextPresentationDays < 1 || nextPresentationDays > 365 || !Number.isInteger(nextPresentationDays)) throw new Error('交单期须为 1–365 的整数');
-      if (nextPresentationDays !== lc.presentationDays) changes.presentationDays = nextPresentationDaysRaw;
-      if ((v.partialShipment === true) !== lc.partialShipment) changes.partialShipment = v.partialShipment === true;
-      if ((v.transhipment === true) !== lc.transhipment) changes.transhipment = v.transhipment === true;
-      if (text(v, 'documentsRequired').trim() !== lc.documentsRequired) changes.documentsRequired = text(v, 'documentsRequired');
+      if (nextPresentationDays !== liveLc.presentationDays) changes.presentationDays = nextPresentationDaysRaw;
+      if ((v.partialShipment === true) !== liveLc.partialShipment) changes.partialShipment = v.partialShipment === true;
+      if ((v.transhipment === true) !== liveLc.transhipment) changes.transhipment = v.transhipment === true;
+      if (text(v, 'documentsRequired').trim() !== liveLc.documentsRequired) changes.documentsRequired = text(v, 'documentsRequired');
+      if (!Object.keys(changes).length) throw new Error('信用证条款未发生变化');
       return revLock.runLocked(run, { type: 'lc.amend', payload: { id: lc.id, date: amendDate, changes, note: text(v, 'note') } }, openedRevision);
     } });
   const isLcWritable = (lc: MistLetterOfCredit) =>
@@ -421,9 +430,12 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     initialValues: (() => { const only = presentable(lc).length === 1 ? presentable(lc)[0] : undefined, issued = only ? (state?.fulfillment.documents || []).filter(d => d.shipmentId === only.id && d.status === 'issued') : [];
       return { shipmentId: only?.id || '', shipmentDate: day, presentedAt: day, amount: '', documents: issued.length ? issued.map(d => `${DOCUMENT_TYPE_LABEL[d.type]} ${d.number}`).join('\n') + (lc.documentsRequired ? `\n—\n${lc.documentsRequired}` : '') : lc.documentsRequired, discrepancies: '' }; })(),
     submit: v => {
+      const nowDay = today();
       const shipmentDate = text(v, 'shipmentDate');
       const presentedAt = text(v, 'presentedAt');
-      if (presentedAt > day) throw new Error('交单日不能晚于今日');
+      if (!isCalendarDay(shipmentDate)) throw new Error('装运日格式无效');
+      if (!isCalendarDay(presentedAt)) throw new Error('交单日格式无效');
+      if (presentedAt > nowDay) throw new Error('交单日不能晚于今日');
       if (presentedAt < shipmentDate) throw new Error('交单日不能早于装运日');
       const rawAmount = num(v, 'amount');
       if (!/^\d{1,12}(\.\d{1,2})?$/.test(rawAmount) || !(Number(rawAmount) > 0)) {
@@ -463,8 +475,10 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     fields: [field('result', '银行结论', 'select', true, (['complying', 'discrepant', 'honoured', 'refused'] as const).map(value => ({ value, label: LC_RESULT_LABEL[value] }))), field('date', '银行通知日', 'date'), field('discrepancies', '不符点', 'textarea', false), { ...field('honouredAmount', `承付金额（${lc.currency}）`, 'number', false), min: 0.01, step: '0.01', hint: '留空按交单金额' }, field('note', '银行通知摘要', 'textarea', false)],
     initialValues: { result: p.result === 'pending' ? 'complying' : 'honoured', date: day, discrepancies: p.discrepancies, honouredAmount: '', note: '' },
     submit: v => {
+      const nowDay = today();
       const noticeDate = text(v, 'date');
-      if (noticeDate > day) throw new Error('银行通知日不能晚于今日');
+      if (!isCalendarDay(noticeDate)) throw new Error('银行通知日格式无效');
+      if (noticeDate > nowDay) throw new Error('银行通知日不能晚于今日');
       const liveState = liveLinkStateRef.current.state;
       const liveLc = (liveState ? readLetterOfCredits(liveState).find(x => x.id === lc.id) : undefined) ?? lc;
       const liveRow = liveLc.presentations.find(x => x.id === p.id) ?? p;
@@ -499,8 +513,28 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     } });
   const cancelSpec = (lc: MistLetterOfCredit, openedRevision: RevisionBox): ModuleEditorSpec => ({
     title: '注销信用证', submitLabel: '注销', submitVariant: 'danger', description: `${lc.lcNo} · 注销后不能再修改或交单；已承付记录保留。`,
-    fields: [field('date', '注销日', 'date'), field('reason', '注销原因', 'textarea')], initialValues: { date: day, reason: '' },
-    submit: v => revLock.runLocked(run, { type: 'lc.cancel', payload: { id: lc.id, date: text(v, 'date'), reason: text(v, 'reason') } }, openedRevision) });
+    fields: [field('date', '注销日', 'date'), field('reason', '注销原因', 'textarea')], initialValues: { date: today(), reason: '' },
+    submit: v => {
+      const nowDay = today();
+      const cancelDate = text(v, 'date');
+      if (!isCalendarDay(cancelDate)) throw new Error('注销日格式无效');
+      if (cancelDate > nowDay) throw new Error('注销日不能晚于今日');
+      const liveState = liveLinkStateRef.current.state;
+      const liveLc = (liveState ? readLetterOfCredits(liveState).find(x => x.id === lc.id) : undefined) ?? lc;
+      if (liveLc.cancelled) throw new Error('信用证已注销');
+      if (liveLc.presentations.some(x => x.result === 'pending' || x.result === 'complying' || x.result === 'discrepant')) {
+        throw new Error('还有未承付或未拒付的交单，不能注销');
+      }
+      const earliestCancelDate = [
+        liveLc.issueDate,
+        ...(liveLc.amendments || []).map(a => a.date),
+        ...(liveLc.presentations || []).flatMap(x => [x.presentedAt, x.resultAt || '', x.discrepancyAction?.date || '']),
+      ].filter(Boolean).sort().at(-1) || '';
+      if (earliestCancelDate && cancelDate < earliestCancelDate) {
+        throw new Error(`注销日不能早于 ${earliestCancelDate}`);
+      }
+      return revLock.runLocked(run, { type: 'lc.cancel', payload: { id: lc.id, date: cancelDate, reason: text(v, 'reason') } }, openedRevision);
+    } });
 
   const columns: Column<MistLetterOfCredit>[] = [
     { key: 'lc', header: '信用证', width: 'minmax(160px,1.4fr)', render: lc => <div className="mist-col" style={{ gap: 2 }}><Mono>{lc.lcNo}</Mono><small className="mist-muted">{lc.code} · {lc.issuingBank}</small></div> },
@@ -533,8 +567,38 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     return [emptyOption, ...rowsForLink.map(r => ({ value: r.id, label: `${r.code} · ${showPayer ? r.payer : uiText('已隐藏')} · ${r.amount} ${r.currency} · ${r.date}`, preserveLabel: true }))];
   };
   const openReceiptLink = openLink ?? open;
-  const actionSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 不符点处理`, submitLabel: '登记', fields: [field('kind', '处理方式', 'select', true, [{ value: 'waiverRequested', label: '请申请人接受不符点' }, { value: 'corrected', label: '更正单据重新交单' }, { value: 'collection', label: '改为托收' }]), field('date', '处理日', 'date'), field('note', '处理说明', 'textarea')], initialValues: { kind: p.discrepancyAction?.kind || 'waiverRequested', date: day, note: '' }, submit: v => revLock.runLocked(run, { type: 'lc.discrepancy.action', payload: { id: lc.id, presentationId: p.id, kind: text(v, 'kind') as 'waiverRequested' | 'corrected' | 'collection', date: text(v, 'date'), note: text(v, 'note') } }, openedRevision) });
-  const linkSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [{ ...field('receiptId', '到账流水', 'select', true, buildLinkReceiptOptions(lc.id, p.id)), optionsOf: () => buildLinkReceiptOptions(lc.id, p.id) }], initialValues: { receiptId: '' }, submit: v => revLock.runLocked(run, { type: 'lc.receipt.link', payload: { id: lc.id, presentationId: p.id, receiptId: text(v, 'receiptId') } }, openedRevision) });
+  const actionSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 不符点处理`, submitLabel: '登记', fields: [field('kind', '处理方式', 'select', true, [{ value: 'waiverRequested', label: '请申请人接受不符点' }, { value: 'corrected', label: '更正单据重新交单' }, { value: 'collection', label: '改为托收' }]), field('date', '处理日', 'date'), field('note', '处理说明', 'textarea')], initialValues: { kind: p.discrepancyAction?.kind || 'waiverRequested', date: today(), note: '' }, submit: v => {
+    const nowDay = today();
+    const kind = text(v, 'kind') as 'waiverRequested' | 'corrected' | 'collection';
+    const actionDate = text(v, 'date');
+    if (!isCalendarDay(actionDate)) throw new Error('处理日格式无效');
+    if (actionDate > nowDay) throw new Error('处理日不能晚于今日');
+    const liveState = liveLinkStateRef.current.state;
+    const liveLc = (liveState ? readLetterOfCredits(liveState).find(x => x.id === lc.id) : undefined) ?? lc;
+    if (liveLc.cancelled) throw new Error('信用证已取消，不能登记不符点处理');
+    const liveRow = liveLc.presentations.find(x => x.id === p.id) ?? p;
+    if (liveRow.result !== 'discrepant') throw new Error('当前交单状态不是不符点，不能登记不符点处理');
+    const earliest = liveRow.resultAt || liveRow.presentedAt;
+    if (earliest && actionDate < earliest) throw new Error(`处理日不能早于不符点通知日 ${earliest}`);
+    if (kind === 'corrected') {
+      if (liveLc.expiryDate && actionDate > liveLc.expiryDate) throw new Error('信用证已过有效期，不能重新交单');
+      if (liveRow.deadline && actionDate > liveRow.deadline) throw new Error(`已过交单期截止 ${liveRow.deadline}，不能更正重交`);
+    }
+    return revLock.runLocked(run, { type: 'lc.discrepancy.action', payload: { id: lc.id, presentationId: p.id, kind, date: actionDate, note: text(v, 'note') } }, openedRevision);
+  } });
+  const linkSpec = (lc: MistLetterOfCredit, p: MistLcPresentation, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `第 ${p.no} 次交单 · 关联到账`, submitLabel: '关联', fields: [{ ...field('receiptId', '到账流水', 'select', true, buildLinkReceiptOptions(lc.id, p.id)), optionsOf: () => buildLinkReceiptOptions(lc.id, p.id) }], initialValues: { receiptId: '' }, submit: v => {
+    const live = liveLinkStateRef.current;
+    if (!live.canLinkReceipt) throw new Error('当前账号没有关联到账权限');
+    const liveState = live.state;
+    const liveLc = (liveState ? readLetterOfCredits(liveState).find(x => x.id === lc.id) : undefined) ?? lc;
+    if (liveState && !liveLc.orderIds.every(oid => isOrderWritableInScope(liveState.orders.find(o => o.id === oid), liveState, live.access, live.userId))) {
+      throw new Error('该信用证不在当前账号可操作范围内');
+    }
+    const receiptId = text(v, 'receiptId');
+    const liveOpts = buildLinkReceiptOptions(lc.id, p.id);
+    if (!receiptId || !liveOpts.some(o => o.value === receiptId)) throw new Error('所选到账流水当前不可用于关联，请重新选择');
+    return revLock.runLocked(run, { type: 'lc.receipt.link', payload: { id: lc.id, presentationId: p.id, receiptId } }, openedRevision);
+  } });
   const selectedLcWritable = selected ? isLcWritable(selected) : false;
   const detail = selected && state ? <LcDetail lc={selected} state={state} day={day} can={can && selectedLcWritable} canLinkReceipt={canLinkReceipt && selectedLcWritable} canReadCustomers={canReadCustomers} locked={locked} run={run} onShipment={onShipment}
       onAmend={() => open(amendSpec(selected, revLock.captureBox()))} onPresent={() => open(presentSpec(selected, revLock.captureBox()))} onResult={p => open(resultSpec(selected, p, revLock.captureBox()))} onCancel={() => open(cancelSpec(selected, revLock.captureBox()))} onAction={p => open(actionSpec(selected, p, revLock.captureBox()))} onLink={p => openReceiptLink(linkSpec(selected, p, revLock.captureBox()))} presentable={presentable(selected).length} />

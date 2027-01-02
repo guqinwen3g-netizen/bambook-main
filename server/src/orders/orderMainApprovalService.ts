@@ -10,7 +10,7 @@ import type { TokenPayload } from '../auth/service';
 import { authorizeOrderLineWrite, currentOrderLineWriteActor, isOrderLineStorageConflict } from './orderLineWriteAccess';
 import { approvalReviewContentVersion } from '../approvals/approvalReviewContent';
 import { orderMainSnapshotFingerprint, readOrderMainApprovalAccess, readOrderMainRejection, readOrderMainWithdrawal, verifyOrderMainFrozenEvidence } from './orderMainApprovalEvidence';
-import { hasScope } from '../auth/permissionService';
+import { hasScope, loadEffectivePermissionScopes } from '../auth/permissionService';
 import { freshOrderLineScope } from './orderLineWriteAccess';
 import { currentInternalDemand, isInternalOrderPurpose } from './internalOrderFacts';
 import { normalizeGarmentFulfillment } from './internalFabricPolicy';
@@ -176,7 +176,10 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
     if (!visible) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '关联订单不存在或不在当前可读范围。');
     const items = await prisma.approvalRequest.findMany({ where: { actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId },
       include: { requester: { select: { id: true, displayName: true } }, reviewer: { select: { id: true, displayName: true } } },
-      orderBy: { createdAt: 'desc' }, take: 200 });
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 201 });
+    if (items.length > 200) {
+      throw new OrderMainApprovalError('ORDER_APPROVAL_HISTORY_OVERFLOW', 503, '订单审批历史记录超出安全上限，请联系管理员核对。');
+    }
     return Promise.all(items.map(async row => ({ ...row, ...await readOrderMainRejection(prisma, row), ...await readOrderMainWithdrawal(prisma, row) })));
   }
 
@@ -198,6 +201,71 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
     return prisma.$transaction(async (tx: any) => {
       if (!companyId && typeof tx.company?.count === 'function' && await tx.company.count() > 0) {
         throw new OrderMainApprovalError('FORBIDDEN', 403, '多租户环境必须指定公司上下文后才能调整审批授权名单。');
+      }
+      if (companyId && typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+      }
+      if (companyId && typeof tx.company?.findUnique === 'function') {
+        const companyRow = await tx.company.findUnique({ where: { id: companyId }, select: { status: true } });
+        if (!companyRow || companyRow.status !== 'active') {
+          throw new OrderMainApprovalError('COMPANY_INACTIVE', 409, '公司已停用或不存在，不能调整审批授权名单。');
+        }
+      }
+      if (input.actorId && typeof tx.userAccount?.findUnique === 'function') {
+        const actorAccount = await tx.userAccount.findUnique({
+          where: { id: input.actorId },
+          select: { id: true, status: true, deletedAt: true, platformRole: true },
+        });
+        if (!actorAccount || actorAccount.deletedAt !== null || actorAccount.status !== 'active') {
+          throw new OrderMainApprovalError('FORBIDDEN', 403, '当前操作账号已停用或失效，不能调整审批授权名单。');
+        }
+        if (actorAccount.platformRole !== 'platform_admin') {
+          if (companyId && typeof tx.companyMember?.findUnique === 'function') {
+            const actorMember = await tx.companyMember.findUnique({
+              where: { companyId_userId: { companyId, userId: input.actorId } },
+              select: { status: true },
+            });
+            if (!actorMember || actorMember.status !== 'active') {
+              throw new OrderMainApprovalError('FORBIDDEN', 403, '当前操作人已不在本公司在职成员中，不能调整审批授权名单。');
+            }
+          }
+          if (typeof tx.userRole?.findMany === 'function' && typeof tx.rolePermission?.findMany === 'function') {
+            const actorRoles = await tx.userRole.findMany({
+              where: { userId: input.actorId, ...(companyId ? { role: { companyId } } : {}) },
+              select: { roleId: true },
+              orderBy: { id: 'asc' },
+              take: 201,
+            });
+            if (actorRoles.length > 200) {
+              throw new OrderMainApprovalError('SERVICE_UNAVAILABLE', 503, '操作人岗位记录超出安全上限，请联系管理员核对。');
+            }
+            const roleIds = [...new Set(actorRoles.map((r: any) => r?.roleId).filter((id: unknown): id is string => typeof id === 'string' && Boolean(id)))];
+            const roleScopes: string[] = [];
+            let totalRows = 0;
+            for (let i = 0; i < roleIds.length; i += 200) {
+              const chunk = roleIds.slice(i, i + 200);
+              const remaining = 5000 - totalRows;
+              const rpRows = await tx.rolePermission.findMany({
+                where: { roleId: { in: chunk } },
+                select: { permission: { select: { scope: true } } },
+                orderBy: { id: 'asc' },
+                take: remaining + 1,
+              });
+              if (rpRows.length > remaining) {
+                throw new OrderMainApprovalError('SERVICE_UNAVAILABLE', 503, '操作人权限记录超出安全上限，请联系管理员核对。');
+              }
+              totalRows += rpRows.length;
+              for (const r of rpRows) if (r?.permission?.scope) roleScopes.push(r.permission.scope);
+            }
+            const effectiveScopes = typeof tx.userPermissionOverrides?.findMany === 'function'
+              ? await loadEffectivePermissionScopes(tx, input.actorId, roleScopes, companyId ?? undefined)
+              : roleScopes;
+            const scopeSet = new Set(effectiveScopes);
+            if (!scopeSet.has('*') && !scopeSet.has('users:admin')) {
+              throw new OrderMainApprovalError('FORBIDDEN', 403, '当前操作人已失去主单审批授权管理权限。');
+            }
+          }
+        }
       }
       const users = await tx.userAccount.findMany({ where: { id: { in: userIds }, ...(companyId ? activeCompanyUser(companyId) : { status: 'active', deletedAt: null }) }, select: { id: true }, orderBy: { id: 'asc' }, take: userIds.length + 1 });
       if (users.length !== userIds.length) throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_INVALID_USER', 400, companyId ? '授权列表只能选择本公司在职成员。' : '授权列表包含停用、删除或不存在的账号。');

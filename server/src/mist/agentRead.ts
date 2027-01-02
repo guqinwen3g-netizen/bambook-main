@@ -126,14 +126,11 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
     path: ['pendingReviews'],
     view: 'approvals',
     flatten: (state, actor) => {
-      const ceilingAllowsSuperAdmin = !actor?.permissionCeiling
-        || actor.permissionCeiling.includes('*')
-        || actor.permissionCeiling.includes('users:admin');
-      const isWildcardSuperAdmin = Boolean(
-        actor && ceilingAllowsSuperAdmin && actor.permissions?.includes('*'),
-      );
+      const isWildcardActor = Boolean(actor && actor.permissions?.includes('*'));
       let reviewTasks: MistReviewTask[];
-      const hiddenSupNames = actor && !hasScope(actor, 'suppliers:read') ? collectKnownSupplierNames(state) : undefined;
+      const hiddenSupNames = actor && !hasScope(actor, 'suppliers:read')
+        ? [...new Set([...collectKnownSupplierNames(state), ...(AGENT_READ_STATE_HINTS.get(state)?.supplierNames ?? [])])].sort((a, b) => b.length - a.length)
+        : undefined;
       const normalizedState = {
         ...state,
         orders: Array.isArray(state.orders) ? state.orders : [],
@@ -192,7 +189,12 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
           const task = actor ? projectReviewTask(state, rawTask, actor) : rawTask;
           const isReviewer = Boolean(actor && task.reviewerIds.includes(actor.userId) && hasScope(actor, task.requiredPermission as any));
           const isRequester = Boolean(actor && task.requesterId === actor.userId);
-          if (actor && !isReviewer && !isRequester && !isWildcardSuperAdmin) return [];
+          const isSuperAdminObserver = Boolean(
+            isWildcardActor
+            && actor
+            && (!actor.permissionCeiling || actor.permissionCeiling.includes('*') || hasScope(actor, rawTask.requiredPermission as any)),
+          );
+          if (actor && !isReviewer && !isRequester && !isSuperAdminObserver) return [];
           const visibleFileIds = task.fileIds?.length
             ? (restrictedFiles ? task.fileIds.filter(fid => !restrictedFiles.has(fid)) : task.fileIds)
             : [];
@@ -422,7 +424,10 @@ function collectKnownCustomerNames(state: MistState, excludeActiveSuppliers = fa
     add((r as any).englishName);
     for (const alias of r.aliases || []) add(alias);
   }
-  for (const o of state.orders || []) add(o?.customer);
+  for (const o of state.orders || []) {
+    if ((o as any)?.governance?.contract?.kind === 'internal') continue;
+    add(o?.customer);
+  }
   for (const q of state.market?.quotations || []) add((q as any)?.customer);
   for (const inv of state.invoices || []) add(inv?.customer);
   for (const sr of state.sampleRequests || []) {
@@ -462,11 +467,30 @@ function redactSupplierTokens(text: string, supplierNames: readonly string[]): s
   return text.replace(new RegExp(patterns.join('|'), 'gi'), '已隐藏');
 }
 
+const AGENT_READ_STATE_HINTS = new WeakMap<MistState, { customerNames: string[]; supplierNames: string[] }>();
+
+/** 挂载原始未投影态下收集的隐藏客户/供应商名表，供 agentRead 在已投影 workspace.state 上精确补全脱敏。 */
+export function registerAgentReadHiddenPartyHints(
+  state: MistState | null | undefined,
+  hints: { customerNames: readonly string[]; supplierNames: readonly string[] },
+): void {
+  if (!state) return;
+  AGENT_READ_STATE_HINTS.set(state, {
+    customerNames: [...hints.customerNames],
+    supplierNames: [...hints.supplierNames],
+  });
+}
+
 function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
   const hasConfiguredEmailAccounts = (state.email?.accounts?.length ?? 0) > 0;
   const emailScope = actor && hasConfiguredEmailAccounts ? emailVisibleScope(state.email, actor.userId) : null;
-  const hiddenSupplierNames = actor && !hasScope(actor, 'suppliers:read') ? collectKnownSupplierNames(state) : undefined;
-  const hiddenCustomerNames = actor && !hasScope(actor, 'relations:read') ? collectKnownCustomerNames(state, hasScope(actor, 'suppliers:read')) : undefined;
+  const rawHints = AGENT_READ_STATE_HINTS.get(state);
+  const hiddenSupplierNames = actor && !hasScope(actor, 'suppliers:read')
+    ? [...new Set([...collectKnownSupplierNames(state), ...(rawHints?.supplierNames ?? [])])].sort((a, b) => b.length - a.length)
+    : undefined;
+  const hiddenCustomerNames = actor && !hasScope(actor, 'relations:read')
+    ? [...new Set([...collectKnownCustomerNames(state, hasScope(actor, 'suppliers:read')), ...(rawHints?.customerNames ?? [])])].sort((a, b) => b.length - a.length)
+    : undefined;
   const isEmailTargetVisible = (target?: { view?: string; id?: string }): boolean =>
     !(target?.view === 'emails' && target.id && emailScope && !emailScope.entityIds.has(target.id));
   if (type.flatten) return type.flatten(state, actor).filter(r => r && typeof r === 'object' && typeof r.id === 'string').map(row => mailReadRecord(type.type, row, actor, hiddenSupplierNames, state, undefined, hiddenCustomerNames));

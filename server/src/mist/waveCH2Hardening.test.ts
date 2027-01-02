@@ -452,7 +452,7 @@ describe('Wave CH2 后端 0-DDL 深度加固回归 (CH2-01..CH2-10)', () => {
       '../claims/claimApprovalFact.ts',
     ]) {
       const src = fs.readFileSync(path.resolve(__dirname, rel), 'utf8');
-      expect(src).toContain('take: 200');
+      expect(src).toMatch(/take:\s*20[01]/);
     }
     expect(fs.readFileSync(path.resolve(__dirname, '../moq/moqApprovalBasis.ts'), 'utf8')).toContain('take: MOQ_APPROVAL_CAP + 1');
     expect(fs.readFileSync(path.resolve(__dirname, '../moq/moqValidationService.ts'), 'utf8')).toContain('take: MOQ_PENDING_CAP + 1');

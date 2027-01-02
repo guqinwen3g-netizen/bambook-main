@@ -24,6 +24,7 @@ import { partitionApiKeys, redactKey } from './apiKeySafety';
 export interface AgentPrincipalActor {
   userId: string;
   displayName: string;
+  companyId?: string;
   roles: string[];
   permissions: string[];
   /** Current role and personal-grant queries completed successfully. */
@@ -43,9 +44,28 @@ function splitList(value: string | undefined): string[] {
  * 解析 key → 账号 的映射。优先多主体配置，回退单主体配置。
  * 返回空数组表示未配置（fail-closed）。
  */
-export function parseAgentPrincipalBindings(): Array<{ apiKey: string; userId: string }> {
-  const bindings: Array<{ apiKey: string; userId: string }> = [];
-  const rawBindings: Array<{ apiKey: string; userId: string }> = [];
+function parsePrincipalTarget(rawTarget: string):
+  | { ok: true; userId: string; companyId?: string }
+  | { ok: false; reason: 'empty_user_id' | 'empty_company_id' | 'invalid_target_format' } {
+  const trimmed = rawTarget.trim();
+  const atIdx = trimmed.indexOf('@');
+  if (atIdx < 0) {
+    if (!trimmed) return { ok: false, reason: 'empty_user_id' };
+    return { ok: true, userId: trimmed };
+  }
+  if (trimmed.indexOf('@', atIdx + 1) >= 0) {
+    return { ok: false, reason: 'invalid_target_format' };
+  }
+  const userId = trimmed.slice(0, atIdx).trim();
+  const companyId = trimmed.slice(atIdx + 1).trim();
+  if (!userId) return { ok: false, reason: 'empty_user_id' };
+  if (!companyId) return { ok: false, reason: 'empty_company_id' };
+  return { ok: true, userId, companyId };
+}
+
+export function parseAgentPrincipalBindings(): Array<{ apiKey: string; userId: string; companyId?: string }> {
+  const bindings: Array<{ apiKey: string; userId: string; companyId?: string }> = [];
+  const rawBindings: Array<{ apiKey: string; userId: string; companyId?: string }> = [];
   const seenKeys = new Set<string>();
   const mapEntries = splitList(process.env.BAMBOOK_AGENT_API_KEY_MAP);
   for (let index = 0; index < mapEntries.length; index++) {
@@ -60,15 +80,17 @@ export function parseAgentPrincipalBindings(): Array<{ apiKey: string; userId: s
       continue;
     }
     const apiKey = entry.slice(0, idx).trim();
-    const userId = entry.slice(idx + 1).trim();
-    if (!apiKey || !userId) {
-      logger.warn('[agentPrincipal] BAMBOOK_AGENT_API_KEY_MAP 条目格式应为 key=userId，已忽略', {
+    const rawTarget = entry.slice(idx + 1).trim();
+    const parsedTarget = parsePrincipalTarget(rawTarget);
+    if (!apiKey || !parsedTarget.ok) {
+      logger.warn('[agentPrincipal] BAMBOOK_AGENT_API_KEY_MAP 条目格式应为 key=userId 或 key=userId@companyId，已忽略', {
         index,
         length: entry.length,
-        reason: !apiKey ? 'empty_key' : 'empty_user_id',
+        reason: !apiKey ? 'empty_key' : (parsedTarget.ok ? 'empty_key' : parsedTarget.reason),
       });
       continue;
     }
+    const { userId, companyId } = parsedTarget;
     if (seenKeys.has(apiKey)) {
       logger.warn('[agentPrincipal] BAMBOOK_AGENT_API_KEY_MAP 存在重复 API Key，请注意核对配置', {
         index,
@@ -79,7 +101,7 @@ export function parseAgentPrincipalBindings(): Array<{ apiKey: string; userId: s
     } else {
       seenKeys.add(apiKey);
     }
-    rawBindings.push({ apiKey, userId });
+    rawBindings.push({ apiKey, userId, ...(companyId ? { companyId } : {}) });
   }
   if (mapEntries.length > 0) {
     if (rawBindings.length === 0) return bindings;
@@ -99,6 +121,14 @@ export function parseAgentPrincipalBindings(): Array<{ apiKey: string; userId: s
 
   const single = String(process.env.BAMBOOK_AGENT_API_KEY_ACTOR_ID || '').trim();
   if (single) {
+    const parsedSingle = parsePrincipalTarget(single);
+    if (!parsedSingle.ok) {
+      logger.warn('[agentPrincipal] BAMBOOK_AGENT_API_KEY_ACTOR_ID 格式应为 userId 或 userId@companyId，已忽略', {
+        length: single.length,
+        reason: parsedSingle.reason,
+      });
+      return bindings;
+    }
     // 注意：这里**不能**再把 VITE_BAMBOOK_API_KEY 当凭证来源。
     // VITE_ 前缀变量会被 Vite 内联进前端产物（详见 apiKeySafety.ts），
     // 把它绑成 Agent 主体 = 任何人下载 JS 就能拿到某个员工账号的身份。
@@ -114,7 +144,11 @@ export function parseAgentPrincipalBindings(): Array<{ apiKey: string; userId: s
       );
     }
     for (const key of accepted) {
-      bindings.push({ apiKey: key, userId: single });
+      bindings.push({
+        apiKey: key,
+        userId: parsedSingle.userId,
+        ...(parsedSingle.companyId ? { companyId: parsedSingle.companyId } : {}),
+      });
     }
   }
   return bindings;
@@ -124,19 +158,107 @@ export function parseAgentPrincipalBindings(): Array<{ apiKey: string; userId: s
  * 从 DB 加载账号主体：角色 → legacy 角色码 + scope 列表 + 部门。
  * 账号不存在 / 非 active / 已软删除 → 拒绝（返回 null），绝不降级为匿名高权限。
  */
-async function loadPrincipal(prisma: PrismaClient, userId: string): Promise<AgentPrincipalActor | null> {
-  const account = await prisma.userAccount
-    .findFirst({
+const PRINCIPAL_ROLE_CAP = 200;
+const PRINCIPAL_MEMBER_CAP = 200;
+const PRINCIPAL_ROLE_PERM_CHUNK = 200;
+const PRINCIPAL_ROLE_PERM_CAP = 5000;
+
+async function loadPrincipal(
+  prisma: PrismaClient,
+  userId: string,
+  targetCompanyId?: string,
+): Promise<AgentPrincipalActor | null> {
+  let boundCompanyId: string | undefined;
+  let isMultiTenant = false;
+  if (typeof (prisma as any).company?.count === 'function') {
+    try {
+      isMultiTenant = (await prisma.company.count()) > 0;
+    } catch (error) {
+      logger.warn('[agentPrincipal] 多租户检测失败，拒绝绑定', {
+        userId,
+        error: (error as Error).message,
+      });
+      return null;
+    }
+  }
+  if (isMultiTenant) {
+    if (typeof (prisma as any).companyMember?.findMany !== 'function') {
+      logger.warn('[agentPrincipal] 多租户环境缺少 companyMember 查询能力，拒绝绑定', { userId });
+      return null;
+    }
+    let memberships: Array<{ companyId: string }>;
+    try {
+      memberships = await prisma.companyMember.findMany({
+        where: { userId, status: 'active', company: { status: 'active' } },
+        select: { companyId: true },
+        orderBy: { companyId: 'asc' },
+        take: PRINCIPAL_MEMBER_CAP + 1,
+      });
+    } catch (error) {
+      logger.warn('[agentPrincipal] 读取活跃公司归属失败，拒绝绑定', {
+        userId,
+        error: (error as Error).message,
+      });
+      return null;
+    }
+    if (memberships.length > PRINCIPAL_MEMBER_CAP) {
+      logger.warn('[agentPrincipal] 主体账号活跃公司数超出上限，拒绝绑定', { userId });
+      return null;
+    }
+    const activeCompanyIds = [...new Set(memberships.map(m => m.companyId).filter(Boolean))];
+    if (activeCompanyIds.length === 0) {
+      logger.warn('[agentPrincipal] 多租户环境下账号无活跃公司成员资格，拒绝绑定', { userId });
+      return null;
+    }
+    if (targetCompanyId) {
+      if (!activeCompanyIds.includes(targetCompanyId)) {
+        logger.warn('[agentPrincipal] 指定目标公司不在账号活跃成员列表中，拒绝绑定', { userId, targetCompanyId });
+        return null;
+      }
+      boundCompanyId = targetCompanyId;
+    } else if (activeCompanyIds.length === 1) {
+      boundCompanyId = activeCompanyIds[0];
+    } else {
+      logger.warn('[agentPrincipal] 账号归属多家活跃公司且未在 BAMBOOK_AGENT_API_KEY_MAP 中显式指定 @companyId，拒绝绑定', {
+        userId,
+        activeCompanyCount: activeCompanyIds.length,
+      });
+      return null;
+    }
+  } else if (targetCompanyId) {
+    boundCompanyId = targetCompanyId;
+  }
+
+  let account: {
+    id: string;
+    displayName: string;
+    status: string;
+    primaryDeptId: string | null;
+    roles?: Array<{ roleId: string; departmentId: string | null }>;
+  } | null;
+  try {
+    account = await prisma.userAccount.findFirst({
       where: { id: userId, deletedAt: null },
       select: {
         id: true,
         displayName: true,
         status: true,
         primaryDeptId: true,
-        roles: { select: { roleId: true, departmentId: true } },
+        roles: {
+          ...(boundCompanyId ? { where: { role: { companyId: boundCompanyId } } } : {}),
+          select: { roleId: true, departmentId: true },
+          orderBy: { id: 'asc' },
+          take: PRINCIPAL_ROLE_CAP + 1,
+        },
       },
-    })
-    .catch(() => null);
+    });
+  } catch (error) {
+    logger.warn('[agentPrincipal] 读取主体账号失败，拒绝绑定', {
+      userId,
+      error: (error as Error).message,
+    });
+    return null;
+  }
   if (!account) {
     logger.warn('[agentPrincipal] 主体账号不存在或已删除', { userId });
     return null;
@@ -146,20 +268,45 @@ async function loadPrincipal(prisma: PrismaClient, userId: string): Promise<Agen
     return null;
   }
 
-  const roleIds = (account.roles ?? []).map((r) => r.roleId);
+  const rawRoles = account.roles ?? [];
+  if (rawRoles.length > PRINCIPAL_ROLE_CAP) {
+    logger.warn('[agentPrincipal] 主体账号角色数量超出安全上限，拒绝绑定', { userId });
+    return null;
+  }
+  const roleIds = [...new Set(rawRoles.map((r) => r.roleId).filter(Boolean))];
   if (roleIds.length === 0) {
-    logger.warn('[agentPrincipal] 主体账号无任何角色，拒绝绑定（最小权限）', { userId });
+    logger.warn('[agentPrincipal] 主体账号无任何角色，拒绝绑定（最小权限）', { userId, companyId: boundCompanyId });
     return null;
   }
 
   let permissions: string[];
   try {
-    const explicit = await prisma.rolePermission.findMany({
-      where: { roleId: { in: roleIds } },
-      select: { permission: { select: { scope: true } } },
-    });
-    permissions = await loadEffectivePermissionScopes(prisma, account.id,
-      explicit.map(row => row.permission.scope));
+    const explicitScopes: string[] = [];
+    let totalRows = 0;
+    for (let i = 0; i < roleIds.length; i += PRINCIPAL_ROLE_PERM_CHUNK) {
+      const chunk = roleIds.slice(i, i + PRINCIPAL_ROLE_PERM_CHUNK);
+      const remaining = PRINCIPAL_ROLE_PERM_CAP - totalRows;
+      const rows = await prisma.rolePermission.findMany({
+        where: { roleId: { in: chunk } },
+        select: { permission: { select: { scope: true } } },
+        orderBy: { id: 'asc' },
+        take: remaining + 1,
+      });
+      if (rows.length > remaining) {
+        logger.warn('[agentPrincipal] 角色权限记录超出安全上限，拒绝绑定', { userId, companyId: boundCompanyId });
+        return null;
+      }
+      totalRows += rows.length;
+      for (const row of rows) {
+        if (row?.permission?.scope) explicitScopes.push(row.permission.scope);
+      }
+    }
+    permissions = await loadEffectivePermissionScopes(
+      prisma,
+      account.id,
+      explicitScopes,
+      boundCompanyId,
+    );
   } catch (error) {
     // Failed DB loading must not synthesize default-role authority, especially
     // for API-key principals whose key would otherwise retain broad access.
@@ -181,8 +328,8 @@ async function loadPrincipal(prisma: PrismaClient, userId: string): Promise<Agen
   const departmentIds = Array.from(
     new Set(
       [
-        account.primaryDeptId,
-        ...(account.roles ?? []).map((r) => r.departmentId),
+        boundCompanyId ? null : account.primaryDeptId,
+        ...rawRoles.map((r) => r.departmentId),
       ].filter(Boolean) as string[],
     ),
   );
@@ -190,6 +337,7 @@ async function loadPrincipal(prisma: PrismaClient, userId: string): Promise<Agen
   return {
     userId: account.id,
     displayName: account.displayName,
+    ...(boundCompanyId ? { companyId: boundCompanyId } : {}),
     roles,
     roleIds,
     permissions,
@@ -229,13 +377,14 @@ export async function loadAgentApiKeyActors(
   if (bindings.length === 0) return map;
 
   const cache = new Map<string, AgentPrincipalActor | null>();
-  for (const { apiKey, userId } of bindings) {
+  for (const { apiKey, userId, companyId } of bindings) {
     if (!apiKeys.has(apiKey)) {
       logger.warn('[agentPrincipal] 映射中的 API Key 不在 SDK 白名单，已忽略', { userId });
       continue;
     }
-    if (!cache.has(userId)) cache.set(userId, await loadPrincipal(prisma, userId));
-    const actor = cache.get(userId) ?? null;
+    const cacheKey = `${userId}\0${companyId ?? ''}`;
+    if (!cache.has(cacheKey)) cache.set(cacheKey, await loadPrincipal(prisma, userId, companyId));
+    const actor = cache.get(cacheKey) ?? null;
     if (actor) map.set(apiKey, actor);
   }
   return map;

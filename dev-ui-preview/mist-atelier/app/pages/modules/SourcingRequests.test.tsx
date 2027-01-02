@@ -74,8 +74,8 @@ it('S7: requires a new due date when reopening an RFQ whose original due date ha
  const dueField=expiredSpec.fields.find(f=>f.key==='due')!;
  expect(dueField.required).toBe(true);
  expect(expiredSpec.initialValues.due).toBe('');
- await expiredSpec.submit({deadline:'2026-11-20',due:'2026-11-30',reason:'revived'});
- expect(run.mock.calls.at(-1)![0]).toEqual({type:'rfq.reopen',payload:{id:'rfq',deadline:'2026-11-20',due:'2026-11-30',reason:'revived'}});
+ await expiredSpec.submit({deadline:'2099-01-20',due:'2099-01-30',reason:'revived'});
+ expect(run.mock.calls.at(-1)![0]).toEqual({type:'rfq.reopen',payload:{id:'rfq',deadline:'2099-01-20',due:'2099-01-30',reason:'revived'}});
 
  r.due='2099-01-31';
  await render();const futureSpec=await action('重开询价');

@@ -33,7 +33,7 @@ import {
 import type { TokenPayload } from '../auth/service';
 import { claimPage, ClaimVisibilityError, createClaimVisibility, validateClaimSourceFacts } from './claimVisibility';
 
-export type ClaimCode = 'VALIDATION_FAILED' | 'NOT_FOUND' | 'INVALID_STATE' | 'UNSUPPORTED_KIND' | 'INTERNAL_ERROR' | 'AUTHORIZATION_UNAVAILABLE';
+export type ClaimCode = 'VALIDATION_FAILED' | 'NOT_FOUND' | 'INVALID_STATE' | 'UNSUPPORTED_KIND' | 'INTERNAL_ERROR' | 'AUTHORIZATION_UNAVAILABLE' | 'SERVICE_UNAVAILABLE';
 export interface ClaimError { code: ClaimCode; message: string }
 export interface ClaimResult<T = unknown> { ok: boolean; data?: T; error?: ClaimError }
 

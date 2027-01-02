@@ -311,9 +311,12 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     const leaders = await prisma.userRole.findMany({
       where: { ...roleWhere(ADMIN_FALLBACK_ROLE_IDS), userId: { not: requesterId }, user: candidateUserWhere() },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: 500,
+      take: 501,
       select: { userId: true },
     });
+    if (leaders.length > 500) {
+      throw Object.assign(new Error('公司审批领导候选数量超出安全上限，请联系管理员核对'), { code: 'SERVICE_UNAVAILABLE', statusCode: 503 });
+    }
     for (const leader of leaders) chain.add(leader.userId);
     return { ...primary, reviewerIds: [...chain] };
   }
@@ -360,9 +363,12 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
         const managers = await prisma.userRole.findMany({
           where: { departmentId: current.id, ...roleWhere([SYSTEM_ROLE_IDS.SALES_MANAGER]), user: candidateUserWhere() },
           orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-          take: 200,
+          take: 201,
           select: { userId: true },
         });
+        if (managers.length > 200) {
+          throw Object.assign(new Error('部门审批主管候选数量超出安全上限，请联系管理员核对'), { code: 'SERVICE_UNAVAILABLE', statusCode: 503 });
+        }
         for (const manager of managers) ids.add(manager.userId);
       }
       cursor = current.parentId;
@@ -371,9 +377,12 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     const leaders = await prisma.userRole.findMany({
       where: { ...roleWhere(ADMIN_FALLBACK_ROLE_IDS), user: candidateUserWhere() },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: 500,
+      take: 501,
       select: { userId: true },
     });
+    if (leaders.length > 500) {
+      throw Object.assign(new Error('公司主单审批领导候选数量超出安全上限，请联系管理员核对'), { code: 'SERVICE_UNAVAILABLE', statusCode: 503 });
+    }
     for (const leader of leaders) ids.add(leader.userId);
     if (!ids.size) throw noReviewerError(requesterId, departmentSnapshotId, '没有符合当前业务资格的部门负责人或公司领导');
     return { reviewerIds: [...ids], departmentSnapshotId };

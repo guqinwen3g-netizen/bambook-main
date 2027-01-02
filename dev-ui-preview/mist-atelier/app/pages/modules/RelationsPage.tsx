@@ -23,6 +23,7 @@ import { customerHandoverScope, customerHandovers } from '../../../../../server/
 import { relationBusiness } from '../../../../../server/src/shared/mistRelationBusiness';
 import { CAPACITY_UNITS, COUNTRIES, CURRENCIES, CUSTOMER_GRADES, CUSTOMER_PAYMENT_TERMS, INDUSTRIES, PRODUCT_CATEGORIES, withCurrent } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { isRevisionConflictError, maxValidRevision, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 
 type Identity = 'all' | 'customer' | 'supplier' | 'agent' | 'partner' | 'other';
@@ -112,9 +113,31 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     }
   }, [canReadSuppliers, identity, flagFilter]);
   const all = (state?.market.relations || []).filter(r => canReadSuppliers || !((r.supplierId || r.category === 'Supplier') && !r.customerId));
+  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers: true, canReadSuppliers }), [state, canReadSuppliers]);
+  const maskRelationText = React.useCallback((raw: string | undefined) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, uiText('已隐藏')) : (raw || '')), [hiddenPartyNames]);
+  const cleanRelationSearch = React.useCallback((raw: string | undefined) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, '') : (raw || '')), [hiddenPartyNames]);
+  const visibleAliases = React.useCallback((r: MarketRelation): string[] => {
+    if (canReadSuppliers) return r.aliases;
+    const base = r.supplierRelationSource ? r.supplierRelationSource.customerAliases : r.aliases;
+    if (!hiddenPartyNames.length) return base;
+    return base
+      .map(a => replaceHiddenCounterpartyNames(a, hiddenPartyNames, uiText('已隐藏')))
+      .filter(a => Boolean(a) && a !== uiText('已隐藏') && a !== '已隐藏');
+  }, [canReadSuppliers, hiddenPartyNames]);
+  const searchableAliases = React.useCallback((r: MarketRelation): string[] => {
+    if (canReadSuppliers) return r.aliases;
+    const base = r.supplierRelationSource ? r.supplierRelationSource.customerAliases : r.aliases;
+    if (!hiddenPartyNames.length) return base;
+    return base
+      .map(a => replaceHiddenCounterpartyNames(a, hiddenPartyNames, '').trim())
+      .filter(Boolean);
+  }, [canReadSuppliers, hiddenPartyNames]);
   const customer = (r: MarketRelation) => state?.customers.find(c => c.id === r.customerId);
   const supplier = (r: MarketRelation) => (canReadSuppliers ? state?.market.suppliers.find(s => s.id === r.supplierId) : undefined);
-  const business = React.useMemo(() => new Map(all.map(r => [r.id, relationBusiness(state, r)])), [state, all, interfaceLocale()]);
+  const business = React.useMemo(
+    () => new Map(all.map(r => [r.id, relationBusiness(state, canReadSuppliers ? r : { ...r, supplierId: '' })])),
+    [state, all, canReadSuppliers, interfaceLocale()],
+  );
   const needle = query.trim().toLowerCase();
   const manageableCustomers = workspace?.access?.manageableCustomerIds;
   const isCustomerMasked = (r: MarketRelation) => !!r.customerId && !!manageableCustomers && !manageableCustomers.includes(r.customerId);
@@ -123,7 +146,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     if ((statusFilter !== 'any' && r.status !== statusFilter) || !flagged(r, flagFilter)) return false;
     if (!needle) return true;
     const linkedSupplier = supplier(r), contacts = [...(isCustomerMasked(r) ? [] : relationContacts(state, r)), ...(linkedSupplier?.contacts || [])];
-    return [r.name, ...r.aliases, r.country, r.address, customer(r)?.code, linkedSupplier?.code, ...contacts.flatMap(c => [c.name, c.email, c.phone])].filter(Boolean).join(' ').toLowerCase().includes(needle);
+    return [cleanRelationSearch(r.name), ...searchableAliases(r), r.country, cleanRelationSearch(r.address), customer(r)?.code, linkedSupplier?.code, ...contacts.flatMap(c => [c.name, c.email, c.phone])].filter(Boolean).join(' ').toLowerCase().includes(needle);
   });
   const count = (v: Identity) => searched.filter(r => v === 'all' || relationIdentities(r).includes(v)).length;
   const rows = searched.filter(r => identity === 'all' || relationIdentities(r).includes(identity)).sort((a, b) => Number(!!b.hold) - Number(!!a.hold) || a.name.localeCompare(b.name, 'zh'));
@@ -177,16 +200,23 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     if (r) {
       const requireUnmaskedCustomerId = r.customerId || undefined;
       const perm: RelationDialogPerm = isSupplierRelation(r) ? 'relations+suppliers' : 'relations';
+      const displayedAliases = visibleAliases(r);
+      const maskedNote = maskRelationText(r.note);
+      const aliasesProtected = !canReadSuppliers && (
+        r.aliases.some(a => maskRelationText(a) !== a)
+        || (Boolean(r.supplierRelationSource) && r.aliases.length !== r.supplierRelationSource!.customerAliases.length)
+      );
+      const noteProtected = !canReadSuppliers && maskedNote !== (r.note || '');
       return {
         requiredPerm: perm,
         requireUnmaskedCustomerId,
         title: `编辑 ${r.name}`, submitLabel: '保存',
-        initialValues: { category: r.category, name: r.name, country: r.country, address: r.address, aliases: r.aliases.join('、'), note: r.note },
+        initialValues: { category: r.category, name: r.name, country: r.country, address: r.address, aliases: displayedAliases.join('、'), note: maskedNote },
         fields: [
           { key: 'category', label: '关系类别', type: 'select', required: true, readonly: linked(r), options: (linked(r) ? Object.keys(CATEGORY_LABEL) : ['Agent', 'Partner', 'Government', 'Internal', 'Other']).map(k => ({ value: k, label: CATEGORY_LABEL[k as MarketRelation['category']] })) },
           { key: 'name', label: '组织名称', required: !linked(r), readonly: linked(r) },
           { key: 'country', label: '国家地区', type: 'choice', options: COUNTRIES, readonly: linked(r) }, { key: 'address', label: '地址', readonly: linked(r) },
-          { key: 'aliases', label: '别名', hint: '用顿号分隔' }, { key: 'note', label: '偏好与备注', type: 'textarea' },
+          { key: 'aliases', label: '别名', hint: '用顿号分隔', readonly: aliasesProtected }, { key: 'note', label: '偏好与备注', type: 'textarea', readonly: noteProtected },
         ],
         submit: async v => {
           ensureLiveDialogPerm(perm, requireUnmaskedCustomerId);
@@ -195,7 +225,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
           if (!checked.state || checked.loading) throw new Error('关系档案不可用，请重新读取后核对');
           if (!current || profileSource(current) !== source) throw new Error('关系档案已更新，请重新打开后核对');
           if (revision === undefined) throw new Error('关系档案不可用，请重新读取后核对');
-          await runCheckedWithRevision(checked, { type: 'market.relation.save', payload: { id: r.id, input: { name: String(v.name ?? ''), category: String(v.category) as MarketRelation['category'], customerId: r.customerId || '', supplierId: r.supplierId || '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: splitRelationAliases(String(v.aliases ?? '')), note: String(v.note ?? ''), fileIds: current.fileIds || [] } } }, revision, snap);
+          await runCheckedWithRevision(checked, { type: 'market.relation.save', payload: { id: r.id, input: { name: String(v.name ?? ''), category: String(v.category) as MarketRelation['category'], customerId: r.customerId || '', supplierId: r.supplierId || '', country: String(v.country ?? ''), address: String(v.address ?? ''), aliases: aliasesProtected ? (current.aliases || []) : splitRelationAliases(String(v.aliases ?? '')), note: noteProtected ? (current.note || '') : String(v.note ?? ''), fileIds: current.fileIds || [] } } }, revision, snap);
         },
       };
     }
@@ -447,7 +477,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   };
   const identityPills = (r: MarketRelation) => <>{r.customerId && <Pill tone="accent">{uiText("客户")}</Pill>}{canReadSuppliers && r.supplierId && <Pill tone="ok">{uiText("供应商")}</Pill>}{!r.customerId && !(canReadSuppliers && r.supplierId) && <Pill>{CATEGORY_LABEL[r.category]}</Pill>}</>;
   const columns: Column<MarketRelation>[] = [
-    { key: 'name', header: '组织', width: 'minmax(180px,1.4fr)', render: r => <ObjectCell name={r.name} meta={r.aliases.length ? r.aliases.join(' · ') : [customer(r)?.code, supplier(r)?.code].filter(Boolean).join(' · ') || '—'} /> },
+    { key: 'name', header: '组织', width: 'minmax(180px,1.4fr)', render: r => { const aliases = visibleAliases(r); return <ObjectCell name={r.name} meta={aliases.length ? aliases.join(' · ') : [customer(r)?.code, supplier(r)?.code].filter(Boolean).join(' · ') || '—'} />; } },
     { key: 'identity', header: '身份', width: '120px', render: r => <span className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>{identityPills(r)}</span> },
     { key: 'country', header: '地区', width: '80px', hideOnMobile: true, render: r => r.country ? <span>{r.country}</span> : '—' },
     { key: 'contacts', header: '联系人', width: '72px', align: 'right', hideOnMobile: true, render: r => isCustomerMasked(r) && !(canReadSuppliers && r.supplierId) ? <span className="mist-muted">—</span> : <span className="mist-num">{uiText((isCustomerMasked(r) ? 0 : relationContacts(state, r).length) + (canReadSuppliers && r.customerId && r.supplierId ? supplier(r)?.contacts.length || 0 : 0))}</span> },
@@ -466,7 +496,8 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
     : <EmptyState icon={Building2} title={uiText("组织档案")} compact />;
   const summary = selected ? (() => {
     const b = business.get(selected.id), contacts = relationContacts(state, selected), main = contacts.find(c => c.primary);
-    const summaryDesc = [selected.aliases.length ? uiText('别名 ') + selected.aliases.join('、') : '', selected.country].filter(Boolean).join(' · ');
+    const selAliases = visibleAliases(selected);
+    const summaryDesc = [selAliases.length ? uiText('别名 ') + selAliases.join('、') : '', selected.country].filter(Boolean).join(' · ');
     return <PreviewSummary openLabel="打开组织档案" onOpen={() => full.open(selected.id)} data={{
       code: [customer(selected)?.code, supplier(selected)?.code].filter(Boolean).join(' · ') || undefined,
       status: selected.hold ? <Pill tone="bad">{uiText("已冻结")}</Pill> : selected.status === 'archived' ? <Pill>{uiText("已归档")}</Pill> : <Pill tone="ok">{uiText("正常")}</Pill>,
@@ -477,7 +508,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
         { label: '在手业务', value: b?.total ? ui`${b.total} 项` : uiText('无') },
         ...(b?.receivable.length ? [{ label: '未收款', value: b.receivable.map(([c, v]) => `${c} ${v.toLocaleString()}`).join('；') }] : []),
       ],
-      extra: selected.hold ? <Banner tone="bad" title={uiText("往来已冻结")} preserveText>{selected.hold.reason || uiText('报价、订单、采购处不能新增业务。')}</Banner> : undefined,
+      extra: selected.hold ? <Banner tone="bad" title={uiText("往来已冻结")} preserveText>{maskRelationText(selected.hold.reason) || uiText('报价、订单、采购处不能新增业务。')}</Banner> : undefined,
     }} />;
   })() : null;
   const readOnlyBanner = !canCreateAny ? <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有关系档案写权限，可以查看组织、联系人与在手业务。")}</Banner></div> : null;
@@ -485,7 +516,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   return <><MistPage>
     <PageHeader eyebrow={uiText("客户与市场 · 组织关系")} title={uiText("关系智库")}
       actions={<>
-        <Button icon={Download} disabled={unavailable} data-ai-guide="relations.export" data-ai-guide-label={uiText("导出")} onClick={() => downloadModuleCsv('关系智库.csv', ['组织', '身份', '别名', '地区', '地址', '联系人', '在手业务', '状态', '冻结原因'], rows.map(r => { const exportContacts = [...new Set([...(isCustomerMasked(r) ? [] : relationContacts(state, r)), ...(canReadSuppliers && r.customerId && r.supplierId ? supplier(r)?.contacts || [] : [])].map(c => c.name).filter(Boolean))]; return [r.name, relationIdentities(r).filter(i => canReadSuppliers || i !== 'supplier').map(i => ({ customer: '客户', supplier: '供应商', agent: '代理', partner: '合作伙伴', other: '其他' })[i]).join(' + '), r.aliases.join('、'), r.country, r.address, exportContacts.join('、'), business.get(r.id)?.total || 0, r.hold ? '已冻结' : r.status === 'archived' ? '已归档' : '正常', r.hold?.reason || '']; }))}>{uiText("导出")}</Button>
+        <Button icon={Download} disabled={unavailable} data-ai-guide="relations.export" data-ai-guide-label={uiText("导出")} onClick={() => downloadModuleCsv('关系智库.csv', ['组织', '身份', '别名', '地区', '地址', '联系人', '在手业务', '状态', '冻结原因'], rows.map(r => { const exportContacts = [...new Set([...(isCustomerMasked(r) ? [] : relationContacts(state, r)), ...(canReadSuppliers && r.customerId && r.supplierId ? supplier(r)?.contacts || [] : [])].map(c => c.name).filter(Boolean))]; return [r.name, relationIdentities(r).filter(i => canReadSuppliers || i !== 'supplier').map(i => ({ customer: '客户', supplier: '供应商', agent: '代理', partner: '合作伙伴', other: '其他' })[i]).join(' + '), visibleAliases(r).join('、'), r.country, r.address, exportContacts.join('、'), business.get(r.id)?.total || 0, r.hold ? '已冻结' : r.status === 'archived' ? '已归档' : '正常', maskRelationText(r.hold?.reason)]; }))}>{uiText("导出")}</Button>
         {canCreateAny && <Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="relations.create" data-ai-guide-label={uiText("建立关系档案")} onClick={() => setDialog(profileSpec())}>{uiText("建立关系档案")}</Button>}
       </>} />
     {readOnlyBanner}
@@ -536,11 +567,18 @@ function RelationDetail({ r, state, can, canSupplier, canReadSuppliers = true, c
   const canEditRelationContacts = !archived && can && !customerMasked && (!(r.supplierId && !r.customerId) || canSupplier);
   const writeReason = !canEditRelation ? '没有该组织档案写权限' : false;
   const archiveReason = writeReason || (r.status === 'active' && business.total ? `还有在手业务 ${business.total} 项，完成或交接后再归档` : false);
-  const aliasText = r.aliases.join('、');
+  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers: true, canReadSuppliers }), [state, canReadSuppliers]);
+  const maskDetailText = (raw: string | undefined) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, uiText('已隐藏')) : (raw || ''));
+  const displayAliases = canReadSuppliers
+    ? r.aliases
+    : (r.supplierRelationSource ? r.supplierRelationSource.customerAliases : r.aliases)
+        .map(a => (hiddenPartyNames.length ? replaceHiddenCounterpartyNames(a, hiddenPartyNames, uiText('已隐藏')) : a))
+        .filter(a => Boolean(a) && a !== uiText('已隐藏') && a !== '已隐藏');
+  const aliasText = displayAliases.join('、');
   return <DetailBody data-relation-detail={r.id} heading={<div><span className="mist-muted">{[customer?.code, supplier?.code].filter(Boolean).join(' · ') || CATEGORY_LABEL[r.category]}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.name}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}>{identityPills}{r.hold && <Pill tone="bad">{uiText("已冻结")}</Pill>}{r.status === 'archived' && <Pill>{uiText("已归档")}</Pill>}</div>
     {!canEditRelation && showDetailReadOnly && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有该组织档案写权限，档案与往来业务仍可阅读。")}</Banner>}
-    {r.hold && <Banner tone="bad" title={uiText("往来已冻结")} preserveText>{r.hold.reason}<span className="mist-row" style={{gap:16,marginTop:4,flexWrap:'wrap'}}><span>{r.hold.actor}</span><time>{shortWhen(r.hold.at)}</time></span></Banner>}
+    {r.hold && <Banner tone="bad" title={uiText("往来已冻结")} preserveText>{maskDetailText(r.hold.reason)}<span className="mist-row" style={{gap:16,marginTop:4,flexWrap:'wrap'}}><span>{r.hold.actor}</span><time>{shortWhen(r.hold.at)}</time></span></Banner>}
     <ActionBar busy={locked} actions={[
       { label: '编辑档案', icon: Pencil, onClick: onEdit, reason: archivedReason, hidden: !canEditRelation, guideKey: 'relations.edit' },
       { label: '冻结往来', icon: Lock, onClick: () => onHold(true), hidden: !!r.hold||!canHoldRelation, guideKey: 'relations.hold' },
@@ -561,16 +599,16 @@ function RelationDetail({ r, state, can, canSupplier, canReadSuppliers = true, c
         { label: '未收发票', value: business.receivable.length ? <span className="mist-num">{business.receivable.map(([c, v]) => `${c} ${v.toLocaleString('en-US', { minimumFractionDigits: 2 })}`).join(' · ')}</span> : uiText('无') }, { label: '结算条件', value: [customer.terms, customer.incoterm].filter(Boolean).join(' · ') || uiText('未填') }] : []),
       ...(supplier ? [{ label: '供应商类型', value: uiText(supplier.type) }, { label: '交付周期', value: ui`${supplier.leadDays} 天` }] : []),
     ]} />
-    {r.note && <p className="mist-sub">{r.note}</p>}
+    {r.note && <p className="mist-sub">{maskDetailText(r.note)}</p>}
     <DetailBlock title={ui`在手业务 · ${business.total}`}>
       {business.total ? <div className="mist-col" style={{ gap: 0 }} role="list" aria-label={uiText("在手业务")} data-relation-business>
         {business.orders.map(o => <div key={o.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="accent">{uiText("订单")}</Pill><Mono preserve>{o.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{uiText(o.state)}{uiText(" · 交期 ")}{o.due}</span>{canOpenOrders && <Button variant="quiet" onClick={() => onOpen('orders/detail', o.id)}>{uiText("打开")}</Button>}</div>)}
         {business.quotations.map(q => <div key={q.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("报价")}</Pill><Mono preserve>{q.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted"><span className="mist-num">{q.currency} {q.total}</span>{uiText(" · 至 ")}<span className="mist-num">{q.validUntil}</span></span>{canOpenQuotations && <Button variant="quiet" onClick={() => onOpen('quotations', q.id)}>{uiText("打开")}</Button>}</div>)}
         {business.opportunities.map(o => <div key={o.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill>{uiText("商机")}</Pill><span style={{ flex: '1 1 8em', minWidth: 0 }}>{o.title}<small className="mist-cell-sub">{o.owner || uiText('未指定负责人')}{uiText(" · 预计 ")}{o.expectedDate || '—'}</small></span>{canOpenCrm && <Button variant="quiet" onClick={() => onOpen('crm', r.customerId, { customerId: r.customerId })}>{uiText("打开")}</Button>}</div>)}
-        {business.purchases.map(p => <div key={p.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="ok">{uiText("采购")}</Pill><Mono preserve>{p.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{p.description}</span>{canOpenProcurement && <Button variant="quiet" onClick={() => onOpen('procurement', p.id)}>{uiText("打开")}</Button>}</div>)}
+        {canReadSuppliers && business.purchases.map(p => <div key={p.id} role="listitem" className="mist-row mist-quote-line" style={{ gap: 8, padding: '8px 0' }}><Pill tone="ok">{uiText("采购")}</Pill><Mono preserve>{p.code}</Mono><span style={{ flex: '1 1 8em', minWidth: 0 }} className="mist-muted">{p.description}</span>{canOpenProcurement && <Button variant="quiet" onClick={() => onOpen('procurement', p.id)}>{uiText("打开")}</Button>}</div>)}
       </div> : <span className="mist-muted">{uiText("没有在手业务。")}</span>}
     </DetailBlock>
-    {!!r.screenings?.length && <DetailBlock title={uiText('合规筛查')}>{[...r.screenings].reverse().map(x => <div key={x.id} className="mist-row"><span>{x.screenedOn}</span><span>{uiText(({ sanctions: '制裁名单', export_control: '出口管制', annual: '年度合规检查', other: '其他' })[x.kind])}</span><Pill tone={x.result === 'clear' ? 'ok' : x.result === 'hit' ? 'bad' : 'warn'}>{uiText(({ clear: '未命中', hit: '命中', review: '待复核' })[x.result])}</Pill><span className="mist-note">{uiText('复查 ')}{x.nextReview} · {x.basis}</span></div>)}</DetailBlock>}
+    {!!r.screenings?.length && <DetailBlock title={uiText('合规筛查')}>{[...r.screenings].reverse().map(x => <div key={x.id} className="mist-row"><span>{x.screenedOn}</span><span>{uiText(({ sanctions: '制裁名单', export_control: '出口管制', annual: '年度合规检查', other: '其他' })[x.kind])}</span><Pill tone={x.result === 'clear' ? 'ok' : x.result === 'hit' ? 'bad' : 'warn'}>{uiText(({ clear: '未命中', hit: '命中', review: '待复核' })[x.result])}</Pill><span className="mist-note">{uiText('复查 ')}{x.nextReview} · {maskDetailText(x.basis)}</span></div>)}</DetailBlock>}
     <DetailBlock title={uiText(customerMasked && !contacts.length ? (dual ? '客户联系人' : '联系人') : dual ? `客户联系人 · ${contacts.length}` : `联系人 · ${contacts.length}`)} aside={canEditRelationContacts ? <Button variant="quiet" icon={UserPlus} disabled={locked} onClick={() => onContact('relation', r.id, dual ? '客户侧' : r.name)}>{uiText("添加")}</Button> : undefined}>
       <ContactRows contacts={contacts} edit={canEditRelationContacts ? c => onContact('relation', r.id, r.name, c) : undefined} emptyText={customerMasked ? '仅负责人及同组可见。' : '未登记联系人。'} />
     </DetailBlock>
@@ -581,7 +619,7 @@ function RelationDetail({ r, state, can, canSupplier, canReadSuppliers = true, c
       <Timeline events={[...customerHandovers(customer)].reverse().map(h => ({ avatar: h.actor?.trim() || undefined, who: h.fromId && h.fromId === h.toId ? ui`在手业务 → ${h.to}` : `${h.from || uiText('未指定')} → ${h.to}`, when: `${shortWhen(h.at)} · ${h.actor}`, text: `${h.reason}${h.orders.length ? ` · ${ui`订单 ${h.orders.join(interfaceLocale() === 'en-US' ? ', ' : '、')}`}` : ''}${h.opportunities.length ? ` · ${ui`商机 ${h.opportunities.length} 个`}` : ''}${h.tasks ? ` · ${ui`改派待办 ${h.tasks} 条`}` : ''}` }))} />
     </DetailBlock>}
     {!!r.holdHistory?.length && <DetailBlock title={uiText("冻结记录")}>
-      <Timeline events={[...r.holdHistory].reverse().map(h => ({ avatar: h.actor?.trim() || undefined, who: uiText(h.action === 'freeze' ? '冻结' : '解冻'), when: `${shortWhen(h.at)} · ${h.actor}`, text: h.reason }))} />
+      <Timeline events={[...r.holdHistory].reverse().map(h => ({ avatar: h.actor?.trim() || undefined, who: uiText(h.action === 'freeze' ? '冻结' : '解冻'), when: `${shortWhen(h.at)} · ${h.actor}`, text: maskDetailText(h.reason) }))} />
     </DetailBlock>}
     <DetailBlock title={uiText("附件")}>{attachments}</DetailBlock>
     <DetailBlock title={uiText("处理记录")}>{history}</DetailBlock>
