@@ -371,11 +371,11 @@ describe('Wave CL2 — Backend 0-DDL Security, Privacy, Bounded Queries & Exposu
       expect(arg?.orderBy).toBeTruthy();
     }
 
-    // Fail-closed when resolveClaimLeader fallback hits cap
+    // Fail-closed when resolveClaimLeader fallback exceeds cap (CAP + 1 = 501)
     userRoleFindMany.mockClear();
     userRoleFindMany
       .mockResolvedValueOnce([{ departmentId: 'd-1' }])
-      .mockResolvedValueOnce(Array.from({ length: 500 }, () => ({ userId: 'u-admin-1' })));
+      .mockResolvedValueOnce(Array.from({ length: 501 }, () => ({ userId: 'u-admin-1' })));
     await expect(routing.resolveClaimLeader('u-req')).rejects.toThrow();
 
     // quotationBusinessLeader bounded userRole & team queries
@@ -623,8 +623,8 @@ describe('Wave CL2 — Backend 0-DDL Security, Privacy, Bounded Queries & Exposu
     expect(agCr.data.printVersions[0].fileId).toBe('');
     expect(agCr.data.printVersions[0].fileName).toBe('CN-2027-0001-v2.pdf');
 
-    // A-BE-07: tie-breaker orderBy & fail-closed on REQUESTER_ROLE_CAP
+    // A-BE-07: tie-breaker orderBy & fail-closed on REQUESTER_ROLE_CAP (CAP + 1)
     const routingSrc = readFileSync(resolve(process.cwd(), 'src/approvals/approvalRoutingService.ts'), 'utf8');
-    expect(routingSrc).toContain('if (rows.length >= REQUESTER_ROLE_CAP)');
+    expect(routingSrc).toContain('if (rows.length > REQUESTER_ROLE_CAP)');
   });
 });

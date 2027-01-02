@@ -5,9 +5,11 @@ import { developmentCharged, developmentInitiator } from '../../../../server/src
 import { developmentBillingInvoices, developmentBillingStage, developmentFeeSummary, developmentSamplesOf, makingFeeBlocker, unbilledDevelopmentCharges } from '../../../../server/src/shared/mistDevelopmentBilling';
 import type { MistCommand, MistDev, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { isActiveMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
 import { useNav } from '../nav';
 import { useOptionalMistSession } from '../runtime/auth';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { DraftFiles, today } from './modules/fulfillmentKit';
 import { RecordDisclosure } from './modules/pageKit';
 import { OptionInput } from './OptionInput';
@@ -65,14 +67,23 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
   const canWrite = !!session?.hasPermission('products:write') && devWritable;
   const canOpenInvoices = !session?.canAccessView || session.canAccessView(View.Invoices);
   const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const hiddenCounterparties = React.useMemo(
+    () => collectHiddenCounterpartyNames(ws?.state ?? state, { canReadCustomers, canReadSuppliers }),
+    [ws?.state, state, canReadCustomers, canReadSuppliers],
+  );
+  const maskBillingText = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties) : (raw || '')),
+    [hiddenCounterparties],
+  );
   const liveStateRef = React.useRef(ws?.state ?? state);
   React.useLayoutEffect(() => { liveStateRef.current = ws?.state ?? state; }, [ws?.state, state]);
   const liveCanReadCustomersRef = React.useRef(canReadCustomers);
   liveCanReadCustomersRef.current = canReadCustomers;
-  const invoiceCustomerBlocker = (liveState: MistState | null | undefined, hideName: boolean): string => {
+  const invoiceCustomerBlocker = (liveState: MistState | null | undefined, hideName: boolean, forCharge = false): string => {
     if (!dev.customerId || !liveState) return '';
     if ((liveState.market?.relations || []).some(rel => rel.customerId === dev.customerId && rel.status === 'archived')) {
-      return '客户档案已停用，不能开具开发发票';
+      return forCharge ? '客户档案已停用，不能登记客户收费' : '客户档案已停用，不能开具开发发票';
     }
     return relationHoldReason(liveState, { customerId: dev.customerId }, hideName);
   };
@@ -256,22 +267,35 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
   const submit = async () => {
     if (blocked || !canWrite || !valid || lock.current || (action === 'invoice' && summaryDataError)) return;
     const currentDay = today();
+    const liveDev = liveStateRef.current?.devs?.find(d => d.id === dev.id);
     if (action !== 'void' && action !== 'withdraw') {
-      const liveDev = liveStateRef.current?.devs?.find(d => d.id === dev.id);
       if (liveDev?.closure?.kind === 'cancelled') { setFailure('开发案已取消，不能继续登记费用或开票'); return; }
     }
+    if (action === 'charge' && developmentInitiator(dev.values) !== 'internal') {
+      const chargeCustBlocker = invoiceCustomerBlocker(liveStateRef.current, !liveCanReadCustomersRef.current, true);
+      if (chargeCustBlocker) { setFailure(chargeCustBlocker); return; }
+    }
+    const trimmedDate = form.date.trim();
     if (action === 'invoice') {
+      if (liveDev?.billing?.request?.state === 'pending') { setFailure('原申请尚未撤回，请先撤回原申请后再开票'); return; }
       const custBlocker = invoiceCustomerBlocker(liveStateRef.current, !liveCanReadCustomersRef.current);
       if (custBlocker) { setFailure(custBlocker); return; }
-      if (form.date && form.date < currentDay) { setFailure('发票到期日不能早于今天'); return; }
+      if (!isCalendarDay(trimmedDate)) { setFailure('发票到期日格式无效'); return; }
+      if (trimmedDate < currentDay) { setFailure('发票到期日不能早于今天'); return; }
+      const numberKey = form.number.trim().toUpperCase();
+      if ((liveStateRef.current?.invoices || []).some(inv => !inv.voidedAt && inv.code.trim().toUpperCase() === numberKey)) {
+        setFailure('发票编号已被有效发票使用，请更换编号');
+        return;
+      }
     } else if (action === 'expense') {
-      if (form.date && form.date > currentDay) { setFailure('费用发生日期不能晚于今天'); return; }
+      if (!isCalendarDay(trimmedDate)) { setFailure('费用发生日期格式无效'); return; }
+      if (trimmedDate > currentDay) { setFailure('费用发生日期不能晚于今天'); return; }
     }
     let command: MistCommand;
     if (action === 'making') command = { type: 'development.fee.recordMaking', payload: { devId: dev.id, sampleId: form.sampleId, amount: Number(form.amount), currency: form.currency.toUpperCase() } };
-    else if (action === 'expense') command = { type: 'development.expense.add', payload: { devId: dev.id, amount: Number(form.amount), currency: form.currency.toUpperCase(), description: form.description, date: form.date, ...(form.version !== '*' ? { versionId: form.version } : {}) } };
+    else if (action === 'expense') command = { type: 'development.expense.add', payload: { devId: dev.id, amount: Number(form.amount), currency: form.currency.toUpperCase(), description: form.description, date: trimmedDate, ...(form.version !== '*' ? { versionId: form.version } : {}) } };
     else if (action === 'charge') command = { type: 'development.charge.add', payload: { devId: dev.id, versionIds: form.version === '*' ? [...dev.versionIds] : [form.version], description: form.description, amount: Number(form.amount), currency: form.currency.toUpperCase(), evidence: form.evidence } };
-    else if (action === 'invoice') command = { type: 'development.billing.issue', payload: { devId: dev.id, chargeIds: chosen.map(row => row.id), number: form.number.trim(), due: form.date, fileIds } };
+    else if (action === 'invoice') command = { type: 'development.billing.issue', payload: { devId: dev.id, chargeIds: chosen.map(row => row.id), number: form.number.trim(), due: trimmedDate, fileIds } };
     else if (action === 'void') command = { type: 'development.charge.void', payload: { devId: dev.id, chargeId: voidId, reason: form.evidence } };
     else command = { type: 'development.billing.withdraw', payload: { devId: dev.id, reason: form.evidence } };
     const token = {};
@@ -323,18 +347,19 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
     finally { if (lock.current === token) lock.current = null; if (live.current && scopeEpochRef.current === boundEpoch) setBusy(false); }
   };
   const title = action === 'making' ? '登记制作费' : action === 'expense' ? '添加额外费用' : action === 'charge' ? '添加客户收费' : action === 'invoice' ? '开具开发发票' : action === 'void' ? '作废收费项' : '撤回原费用申请';
-  const versionOptions = [{ value: '*', label: '整案' }, ...dev.versionIds.flatMap(id => { const v = state.versions.find(row => row.id === id); return v ? [{ value: id, label: v.label }] : []; })];
+  const versionOptions = [{ value: '*', label: '整案' }, ...dev.versionIds.flatMap(id => { const v = state.versions.find(row => row.id === id); return v ? [{ value: id, label: maskBillingText(v.label) }] : []; })];
   const cancelled = dev.closure?.kind === 'cancelled';
   const cancelledReason = cancelled ? '开发案已取消，不能新增费用或开票' : '';
   const invoiceCustBlocker = invoiceCustomerBlocker(ws?.state ?? state, !canReadCustomers);
-  const chargeBlocker = cancelledReason || (!dev.versionIds.length ? '请先建立开发版本后再登记客户收费' : '');
+  const chargeCustBlocker = developmentInitiator(dev.values) !== 'internal' ? invoiceCustomerBlocker(ws?.state ?? state, !canReadCustomers, true) : '';
+  const chargeBlocker = cancelledReason || chargeCustBlocker || (!dev.versionIds.length ? '请先建立开发版本后再登记客户收费' : '');
   return <Card><CardHeader title={uiText('开发费用')} tools={stage ? <Pill tone={stage.tone}>{uiText(stage.label)}</Pill> : <Pill>{uiText('不向客户收费')}</Pill>} />
     <div className="mist-card-body mist-col">
       {summaryDataError && <Banner variant="status" tone="bad" title={uiText('数据待核对')}>{uiText('开发费用汇总数据异常，请核对费用记录后再开票。')}</Banner>}
       {dev.billing?.request?.state === 'pending' && <Banner variant="notice" tone="warn" title={uiText('原申请需重新核对收费')} actions={canWrite ? <Button disabled={blocked} onClick={() => open('withdraw')}>{uiText('撤回原申请')}</Button> : undefined} />}
       {charged && <><div className="mist-row"><b>{uiText('客户收费')}</b><span className="mist-spacer" />{canWrite && <Button disabled={blocked || !!chargeBlocker} title={uiText(chargeBlocker || undefined)} onClick={() => open('charge')}>{uiText('添加收费项')}</Button>}</div>
-        {(dev.billing?.charges || []).filter(row => !row.voided).map(row => { const unbilled = available.some(item => item.id === row.id); return <div className="mist-row" key={row.id} style={billingRowStyle}>
-          <div style={{ ...billingDescStyle, display: 'flex', alignItems: 'center' }}>{canWrite && unbilled ? <Checkbox label={row.description} preserveLabel checked={selected.includes(row.id)} disabled={blocked} onChange={checked => setSelected(ids => checked ? [...ids, row.id] : ids.filter(id => id !== row.id))} /> : <span>{row.description}</span>}</div>
+        {(dev.billing?.charges || []).filter(row => !row.voided).map(row => { const unbilled = available.some(item => item.id === row.id); const safeDesc = maskBillingText(row.description); return <div className="mist-row" key={row.id} style={billingRowStyle}>
+          <div style={{ ...billingDescStyle, display: 'flex', alignItems: 'center' }}>{canWrite && unbilled ? <Checkbox label={safeDesc} preserveLabel checked={selected.includes(row.id)} disabled={blocked} onChange={checked => setSelected(ids => checked ? [...ids, row.id] : ids.filter(id => id !== row.id))} /> : <span>{safeDesc}</span>}</div>
           <div style={billingMetaStyle}><span style={billingAmountStyle}>{money(row.amount, row.currency)}</span><span style={billingPillWrapStyle}><Pill>{uiText(unbilled ? '未开票' : '已开票')}</Pill></span>{canWrite && unbilled && <Button size="sm" variant="quiet" disabled={blocked} onClick={() => { setVoidId(row.id); open('void'); }}>{uiText('作废此条')}</Button>}</div>
         </div>; })}
         {!(dev.billing?.charges || []).length && <span className="mist-note">{uiText('暂无收费项')}</span>}
@@ -344,7 +369,7 @@ export function DevBillingCard({ state, dev, disabled, pending, run }: Props) {
       <RecordDisclosure title="本案支出">
         {summary.totals.map(row => <p key={row.currency}>{money(row.amount, row.currency)}</p>)}
         {samples.map(sample => { const fee = dev.billing?.makingFees.find(row => row.sampleId === sample.id); const feeBlocker = cancelledReason || makingFeeBlocker(state, dev, sample.id) || ''; return <div className="mist-row" key={sample.id} style={billingRowStyle}><span style={billingDescStyle}>{sample.form} <Mono preserve>{sample.code}</Mono></span>{(fee || canWrite) && <span style={{ ...billingAmountStyle, marginLeft: 'auto' }}>{fee ? money(fee.amount, fee.currency) : <Button size="sm" disabled={blocked || !!feeBlocker} title={uiText(feeBlocker || undefined)} onClick={() => open('making', sample.id)}>{uiText('登记制作费')}</Button>}</span>}</div>; })}
-        {summary.lines.filter(row => row.kind !== 'making').map(row => {const expense=dev.billing?.expenses?.find(expense=>expense.id===row.refId),source=expense?.sourceDispatchId;const visible=source&&incomingAccess?.readableDevIds.includes(dev.id)&&state.fulfillment.sampleMovements.some(move=>move.incomingTransfer?.dispatchId===source&&move.incomingTransfer.devId===dev.id);return <p key={row.refId} style={{ overflowWrap: 'anywhere' }}>{row.versionLabel} · {row.label} · <span style={{ whiteSpace: 'nowrap' }}>{money(row.amount, row.currency)}</span>{visible&&<TextLink onClick={()=>document.getElementById('mist-incoming-dispatch-'+source)?.scrollIntoView({block:'center',behavior:'smooth'})}>{uiText('查看来样寄单')}</TextLink>}</p>;})}
+        {summary.lines.filter(row => row.kind !== 'making').map(row => {const expense=dev.billing?.expenses?.find(expense=>expense.id===row.refId),source=expense?.sourceDispatchId;const visible=source&&incomingAccess?.readableDevIds.includes(dev.id)&&state.fulfillment.sampleMovements.some(move=>move.incomingTransfer?.dispatchId===source&&move.incomingTransfer.devId===dev.id);return <p key={row.refId} style={{ overflowWrap: 'anywhere' }}>{row.versionLabel} · {maskBillingText(row.label)} · <span style={{ whiteSpace: 'nowrap' }}>{money(row.amount, row.currency)}</span>{visible&&<TextLink onClick={()=>document.getElementById('mist-incoming-dispatch-'+source)?.scrollIntoView({block:'center',behavior:'smooth'})}>{uiText('查看来样寄单')}</TextLink>}</p>;})}
         {canWrite && <Button disabled={blocked || cancelled} title={uiText(cancelledReason || undefined)} onClick={() => open('expense')}>{uiText('添加额外费用')}</Button>}
       </RecordDisclosure>
     </div>

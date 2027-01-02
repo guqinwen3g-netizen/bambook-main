@@ -1294,7 +1294,7 @@ describe('W114: admin findMany take bounds and audit export quota', () => {
     } as any)}`;
 
     expect((await request(app).get('/admin/roles').set('Authorization', ownerAuth)).status).toBe(200);
-    expect(prisma.role.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
+    expect(prisma.role.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 501, orderBy: { id: 'asc' } }));
 
     expect((await request(app).delete('/admin/roles/role-custom-1').set('Authorization', ownerAuth)).status).toBe(200);
     expect(prisma.userRole.count).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -1308,19 +1308,19 @@ describe('W114: admin findMany take bounds and audit export quota', () => {
     expect(prisma.userRole.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 5, orderBy: { id: 'asc' } }));
 
     expect((await request(app).get('/admin/knowledge-acl').set('Authorization', ownerAuth)).status).toBe(200);
-    expect(prisma.knowledgeDocument.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { createdAt: 'desc' } }));
-    expect(prisma.role.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
-    expect(prisma.department.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1000, orderBy: { name: 'asc' } }));
+    expect(prisma.knowledgeDocument.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 501, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }));
+    expect(prisma.role.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 501, orderBy: { id: 'asc' } }));
+    expect(prisma.department.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1001, orderBy: [{ name: 'asc' }, { id: 'asc' }] }));
 
     expect((await request(app).get('/admin/permissions').set('Authorization', ownerAuth)).status).toBe(200);
-    expect(prisma.permission.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1000, orderBy: { scope: 'asc' } }));
+    expect(prisma.permission.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 1001, orderBy: [{ scope: 'asc' }, { id: 'asc' }] }));
 
     expect((await request(app).get('/admin/tool-permissions').set('Authorization', ownerAuth)).status).toBe(200);
-    expect(prisma.agentTool.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
-    expect(prisma.role.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
+    expect(prisma.agentTool.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 501, orderBy: { id: 'asc' } }));
+    expect(prisma.role.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 501, orderBy: { id: 'asc' } }));
 
     expect((await request(app).get('/admin/knowledge-documents').set('Authorization', ownerAuth)).status).toBe(200);
-    expect(prisma.knowledgeDocument.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { createdAt: 'desc' } }));
+    expect(prisma.knowledgeDocument.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 501, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] }));
   });
 
   it('GET /audit-logs/export stops at MAX without over-fetching a full extra page', async () => {

@@ -89,7 +89,19 @@ export async function setSupplierApprovalAuthority(params: { prisma: PrismaClien
   return params.prisma.$transaction(async tx => {
     const started = await beginSupplierCommand(tx, command);
     const { companyId, scope } = supplierAuthorityScope(started.actor.companyId), configId = `${scope}::${key}`;
+    if (!companyId) {
+      const companyCount = typeof (tx as any).company?.count === 'function' ? await (tx as any).company.count() : 0;
+      if (typeof companyCount === 'number' && companyCount > 0) {
+        return supplierFail('FORBIDDEN', '多租户模式下必须绑定公司会话，不能修改全局供应商审批名单。', 403);
+      }
+    }
     await tx.$queryRaw(Prisma.sql`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`supplier-authority:${configId}`}, 0))) AS supplier_authority_lock`);
+    if (companyId && typeof (tx as any).company?.findUnique === 'function') {
+      const companyRow = await (tx as any).company.findUnique({ where: { id: companyId }, select: { status: true } });
+      if (companyRow === null || (companyRow && companyRow.status !== 'active')) {
+        return supplierFail('COMPANY_INACTIVE', '当前公司已停用或不可用，无法修改供应商审批名单。', 409);
+      }
+    }
     const replay = await replaySupplierCommand(tx, command, started.fingerprint); if (replay) return replay;
     const previous = await tx.systemConfig.findUnique({ where: { id: configId } });
     const previousVersion = previous ? previous.version : 0;

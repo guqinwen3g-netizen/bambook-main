@@ -440,7 +440,7 @@ export function buildDailyBriefFacts(
       ...(!canReadRelations
         ? [
             ...(state.customers ?? []).map(c => c?.name),
-            ...(state.orders ?? []).map(o => o?.customer),
+            ...(state.orders ?? []).filter(o => o?.governance?.contract?.kind !== 'internal').map(o => o?.customer),
             ...(state.invoices ?? []).map(i => i?.customer),
             ...(state.fulfillment?.shipments ?? []).map(s => s?.customer),
             ...(state.fulfillment?.shippingPlans ?? []).map(s => s?.customer),

@@ -341,11 +341,14 @@ export function OrderCreatePage() {
       for (const line of lines) { const originErr = lineOriginProblem(line); if (originErr) return originErr; }
     }
     if (section === 'items' && lines.some(line => requiresIntegerGarmentQty(form.type, line.unit) && !Number.isInteger(line.qty))) return '成衣订单数量须为整数';
+    if (section === 'items' && lines.some(line => line.due?.trim() && !isCalendarDay(line.due.trim()))) return '条目交期格式无效';
     if (section === 'items' && lines.some(line => line.note !== undefined && line.note.trim().length > 300)) return '条目备注最多 300 字';
     if (section === 'items' && amounts.error) return amounts.error;
     if (section === 'plan' && (!form.due || !form.ownerId)) return '请填写交期和负责人。';
+    if (section === 'plan' && !isCalendarDay(form.due.trim())) return '交期格式无效';
+    if (section === 'plan' && form.orderDate.trim() && !isCalendarDay(form.orderDate.trim())) return '下单日期格式无效';
     if (section === 'plan' && !canChangeOwner && viewerOwner && form.ownerId !== viewerOwner) return '当前账号无权将订单负责人指定为其他成员';
-    if (section === 'plan' && form.orderDate.trim() && isCalendarDay(form.orderDate.trim()) && isCalendarDay(form.due.trim()) && form.due.trim() < form.orderDate.trim()) return '交期不得早于下单日期';
+    if (section === 'plan' && form.orderDate.trim() && form.due.trim() < form.orderDate.trim()) return '交期不得早于下单日期';
     if (section === 'plan' && contract.kind === 'external' && contract.depositPercent !== null && contract.depositPercent !== undefined && (!Number.isFinite(contract.depositPercent) || contract.depositPercent < 0 || contract.depositPercent > 100)) return '定金比例须在 0–100 之间';
     if (section === 'plan' && contract.kind === 'external' && contract.paymentMethod === 'TT' && (contract.preShipmentPercent === undefined || contract.preShipmentPercent === null || !Number.isFinite(contract.preShipmentPercent))) return '请填写出运前累计收款比例（无需预收填 0）';
     if (section === 'plan' && contract.kind === 'external' && contract.paymentMethod === 'TT' && contract.preShipmentPercent !== null && contract.preShipmentPercent !== undefined) {

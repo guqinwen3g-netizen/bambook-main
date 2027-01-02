@@ -268,7 +268,7 @@ describe('Wave CG2 后端 0-DDL 深度加固回归 (CG2-01..CG2-10)', () => {
     ).rejects.toMatchObject({ code: 'CONFLICT' });
     expect(findMany).toHaveBeenCalledWith(expect.objectContaining({
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-      take: 50,
+      take: 51,
     }));
 
     // A-1: 即使 unknownActorClaim 也是 SYSTEM_AUDIT_ACTOR，仍必须阻断绕过

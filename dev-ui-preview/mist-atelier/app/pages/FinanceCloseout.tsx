@@ -6,10 +6,13 @@ import {businessNow, safeBusinessDate} from '../runtime/businessClock';
 import React from 'react';
 import { Banner, Button, Facts, Field, FormGrid, Mono, Pill, Select, TextArea, TextInput } from '../../../../components/mist';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { billRequestedUnpaidMinor, deductibleRecoveries, invoiceableSettlements, prepaymentTransferTargets, purchasePrepaymentReadback, type PayableBillView, type PayablesCommand, type PrepaymentMove, type SupplierDeduction } from '../../../../server/src/shared/mistPayables';
 import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { stableJson } from '../../../../server/src/shared/stableJson';
+import { useOptionalMistSession } from '../runtime/auth';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { DetailBlock } from './modules/pageKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FieldGroup } from './FinanceSettlements';
@@ -150,6 +153,13 @@ export function DeductionDialog({ bill, state, busy, inFlight, allowed, canReadS
 
 /** 剩余预付处理：退款（供应商退回到账）或转抵到同一供应商的其他合同。 */
 export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, allowed, canReadSuppliers = true, isPurchaseWritable, failure, failureIsServer, onClose, execute, onDone }: Common & { kind: 'refund' | 'transfer'; purchaseId: string; canReadSuppliers?: boolean; isPurchaseWritable?: (purchaseId?: string) => boolean }) {
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskCloseoutText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || ''));
   const po = state.fulfillment.purchases.find(p => p.id === purchaseId), day = platformBusinessDate(businessNow());
   let r: ReturnType<typeof purchasePrepaymentReadback> | null = null;
   let targets: ReturnType<typeof prepaymentTransferTargets> = [];
@@ -200,6 +210,7 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, 
     if (!reason.trim()) return setLocal(kind === 'refund' ? '请填写退款说明。' : '请填写转抵依据，例如双方邮件确认。');
     if (kind === 'refund') {
       if (!date || !reference.trim()) return setLocal('请填写到账日期和银行流水号。');
+      if (!isCalendarDay(date)) return setLocal('到账日期格式无效。');
       if (date > day) return setLocal('到账日期不能晚于今日。');
       setLocal(''); execute({ type: 'payable.prepayment.refund', payload: { purchaseId, amount: value / 100, date, reference, reason } }, () => { unsaved.release(); onDone(); }); return;
     }
@@ -215,7 +226,7 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, 
       {dataError && <Banner tone="bad" title={uiText("数据待核对")}>{uiText("合同预付金额数据异常，暂不能办理退款或转抵。")}</Banner>}
       {message && <Banner tone="bad" title={uiText("还不能保存")}>{renderBannerMessage(local, failure, failureIsServer)}</Banner>}
       <fieldset className="mist-form-lock mist-col" disabled={formLocked}>
-        {kind === 'transfer' && (targets.length ? <Field label={uiText("转入合同")} required><Select aria-label={uiText("转入合同")} disabled={formLocked} value={target} options={targets.map(t => ({ value: t.id, label: `${t.code} · ${t.description} · ${fmtQty(t.quantity, t.unit)}`, preserveLabel: true }))} onChange={e => setTarget(e.target.value)} /></Field>
+        {kind === 'transfer' && (targets.length ? <Field label={uiText("转入合同")} required><Select aria-label={uiText("转入合同")} disabled={formLocked} value={target} options={targets.map(t => ({ value: t.id, label: `${t.code} · ${maskCloseoutText(t.description)} · ${fmtQty(t.quantity, t.unit)}`, preserveLabel: true }))} onChange={e => setTarget(e.target.value)} /></Field>
           : <Banner tone="warn" title={uiText("没有可转入的合同")}>{uiText("这家供应商没有其他已批准、同币种、未最终结算的合同；可改为登记退款。")}</Banner>)}
         <FormGrid>
           <Field label={uiText(kind === 'refund' ? '退款金额' : '转抵金额')} required><TextInput aria-label={uiText(kind === 'refund' ? '退款金额' : '转抵金额')} disabled={formLocked} type="number" min="0.01" step="0.01" value={amount} onChange={e => setAmount(e.target.value)} /></Field>
@@ -230,6 +241,14 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, inFlight, 
 
 /** 合同预付去向：已付、已抵扣、退款、转入转出与剩余；最终结算后才可退款或转抵。 */
 export function PrepaymentResidual({ state, purchaseId, busy, canRefund, canMove, onRefund, onTransfer, onReverse }: { state: MistState; purchaseId: string; busy: boolean; canRefund: boolean; canMove: boolean; onRefund: () => void; onTransfer: () => void; onReverse: (move: PrepaymentMove) => void }) {
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskResidualText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || ''));
   const po = state.fulfillment.purchases.find(p => p.id === purchaseId), cur = po?.currency || '';
   if (!po) return null;
   let r: ReturnType<typeof purchasePrepaymentReadback>;
@@ -244,10 +263,10 @@ export function PrepaymentResidual({ state, purchaseId, busy, canRefund, canMove
   const closed = r.residualAfterFinal > 0 || r.moves.some(m => m.purchaseId === purchaseId);
   return <DetailBlock title={uiText("合同预付去向")}>
     <Facts items={[{ label: '已付预付', value: money(r.paid, cur) }, ...(r.transferredIn ? [{ label: '其他合同转入', value: money(r.transferredIn, cur) }] : []), { label: '结算已抵扣', value: money(r.applied, cur) }, ...(r.refunded ? [{ label: '供应商已退回', value: money(r.refunded, cur) }] : []), ...(r.transferredOut ? [{ label: '已转抵到其他合同', value: money(r.transferredOut, cur) }] : []), { label: '剩余预付', value: money(r.available, cur) }]} />
-    {r.cancelled && <Banner variant="status" tone={r.available > 0 ? 'warn' : 'neutral'} title={uiText("合同已取消")}>{r.cancelled.actor} · {fmtDay(r.cancelled.at)} · {r.cancelled.reason.replace(/[.。]+$/, '')}{interfaceLocale() === 'en-US' ? '. ' : '。'}{r.cancelled.prepayment === 'refund' ? (r.available > 0 ? ui`业务员选择让工厂退款：待退回 ${money(r.available, cur)}，到账后登记退款。` : uiText('业务员选择让工厂退款：已全部退回。')) : r.cancelled.prepayment === 'transfer' ? (r.available > 0 ? ui`业务员选择转抵到 ${r.cancelled.targetPurchaseCode}，请财务办理转抵 ${money(r.available, cur)}。` : ui`业务员选择转抵到 ${r.cancelled.targetPurchaseCode}，已处理完毕。`) : uiText('取消时没有已付预付。')}</Banner>}
+    {r.cancelled && <Banner variant="status" tone={r.available > 0 ? 'warn' : 'neutral'} title={uiText("合同已取消")}>{r.cancelled.actor} · {fmtDay(r.cancelled.at)} · {maskResidualText(r.cancelled.reason).replace(/[.。]+$/, '')}{interfaceLocale() === 'en-US' ? '. ' : '。'}{r.cancelled.prepayment === 'refund' ? (r.available > 0 ? ui`业务员选择让工厂退款：待退回 ${money(r.available, cur)}，到账后登记退款。` : uiText('业务员选择让工厂退款：已全部退回。')) : r.cancelled.prepayment === 'transfer' ? (r.available > 0 ? ui`业务员选择转抵到 ${r.cancelled.targetPurchaseCode}，请财务办理转抵 ${money(r.available, cur)}。` : ui`业务员选择转抵到 ${r.cancelled.targetPurchaseCode}，已处理完毕。`) : uiText('取消时没有已付预付。')}</Banner>}
     {r.residualAfterFinal > 0 && !r.cancelled && <Banner variant="notice" tone="warn" title={uiText("最终结算后仍有剩余预付")}>{uiText("请确认退款到账后登记，或转抵其他合同。")}</Banner>}
     {r.moves.map(m => { const out = m.purchaseId === purchaseId; const allowReverse = m.kind === 'refund' ? canRefund : canMove; return <div className="mist-row mist-module-actions" key={m.id} data-prepayment-move={m.id}><Mono>{m.code}</Mono>
-      <span className="mist-note">{m.kind === 'refund' ? ui`退款 · ${m.date} · ${m.reference}` : out ? ui`转抵到 ${m.targetPurchaseCode}` : ui`由 ${m.purchaseCode} 转入`} · {m.actor} · {fmtDay(m.at)}</span><span className="mist-spacer" />
+      <span className="mist-note">{m.kind === 'refund' ? ui`退款 · ${m.date} · ${maskResidualText(m.reference)}` : out ? ui`转抵到 ${m.targetPurchaseCode}` : ui`由 ${m.purchaseCode} 转入`} · {m.actor} · {fmtDay(m.at)}</span><span className="mist-spacer" />
       <span className="mist-num">{out ? '−' : '+'}{money(m.amount, m.currency)}</span>
       {m.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : out && <Button size="sm" disabled={busy || !allowReverse} title={uiText(!allowReverse ? (m.kind === 'refund' ? '需要付款登记和核销权限' : '需要核销权限（财务）') : undefined)} onClick={() => onReverse(m)}>{uiText("冲回")}</Button>}</div>; })}
     {closed && r.available > 0 && <div className="mist-row" style={{ flexWrap: 'wrap' }}>
@@ -257,9 +276,17 @@ export function PrepaymentResidual({ state, purchaseId, busy, canRefund, canMove
 }
 
 /** 票据上的索赔扣款明细。 */
-export function DeductionList({ rows, busy, canReverse, onReverse, onClaim }: { rows: SupplierDeduction[]; busy: boolean; canReverse: boolean; onReverse: (d: SupplierDeduction) => void; onClaim?: (claimId: string) => void }) {
+export function DeductionList({ rows, state, busy, canReverse, onReverse, onClaim }: { rows: SupplierDeduction[]; state?: MistState; busy: boolean; canReverse: boolean; onReverse: (d: SupplierDeduction) => void; onClaim?: (claimId: string) => void }) {
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskRef = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || ''));
   if (!rows.length) return null;
-  return <DetailBlock title={uiText("索赔扣款")}>{rows.map(d => <div className="mist-row mist-module-actions" key={d.id} data-deduction={d.id} style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}><div className="mist-row" style={{ flex: '1 1 240px', minWidth: 0, gap: 8 }}><Mono>{d.code}</Mono><span className="mist-note">{d.claimCode} · {d.reference} · {d.actor} · {fmtDay(d.at)}</span></div><div className="mist-row" style={{ flex: '0 0 auto', marginLeft: 'auto', gap: 8, flexWrap: 'nowrap' }}><span className="mist-num">{money(d.amount, d.currency)}</span>
+  return <DetailBlock title={uiText("索赔扣款")}>{rows.map(d => <div className="mist-row mist-module-actions" key={d.id} data-deduction={d.id} style={{ alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}><div className="mist-row" style={{ flex: '1 1 240px', minWidth: 0, gap: 8 }}><Mono>{d.code}</Mono><span className="mist-note">{d.claimCode} · {maskRef(d.reference)} · {d.actor} · {fmtDay(d.at)}</span></div><div className="mist-row" style={{ flex: '0 0 auto', marginLeft: 'auto', gap: 8, flexWrap: 'nowrap' }}><span className="mist-num">{money(d.amount, d.currency)}</span>
     {d.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : <Button size="sm" disabled={busy || !canReverse} title={uiText(!canReverse ? '需要核销权限（财务）' : undefined)} onClick={() => onReverse(d)}>{uiText("冲回扣款")}</Button>}
     {onClaim && <Button size="sm" onClick={() => onClaim(d.claimId)}>{uiText("查看案件")}</Button>}</div></div>)}</DetailBlock>;
 }

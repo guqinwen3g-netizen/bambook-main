@@ -4056,7 +4056,9 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           supplierId: '',
           supplierName: PROCUREMENT_PRICE_MASKED_TEXT,
           contact: '',
+          fileIds: [],
           supplierMasked: true,
+          ...(task.confirmed ? { confirmed: { ...task.confirmed, fileIds: [] } } : {}),
           notices: (task.notices || []).map(notice => ({
             ...notice,
             fileId: '',
@@ -4064,6 +4066,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
               ...notice.snapshot,
               supplier: PROCUREMENT_PRICE_MASKED_TEXT,
               contact: '',
+              attachments: [],
             },
           })),
         })),
@@ -7408,6 +7411,101 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       };
     });
   }
+  const projectGeneratedDocRecord = <T extends Record<string, any>>(
+    g: T,
+    fallbackNumber?: string,
+    opts?: { maskFileNameForCustomer?: boolean; maskRowCustomerCode?: boolean },
+  ): T => {
+    const snap = g.snapshot as Record<string, any> | undefined;
+    const redactBilingual = (b: any) => (
+      b && typeof b === 'object'
+        ? {
+            ...b,
+            ...(typeof b.zh === 'string' && b.zh ? { zh: cq2RedactText(b.zh, true) } : {}),
+            ...(typeof b.en === 'string' && b.en ? { en: cq2RedactText(b.en, true) } : {}),
+          }
+        : b
+    );
+    const nextSnap = snap ? {
+      ...snap,
+      ...(snap.title ? { title: redactBilingual(snap.title) } : {}),
+      ...(Array.isArray(snap.paragraphs) ? {
+        paragraphs: snap.paragraphs.map((para: any) => (
+          para && typeof para === 'object'
+            ? {
+                ...para,
+                ...(para.title ? { title: redactBilingual(para.title) } : {}),
+                ...(typeof para.text === 'string' ? { text: cq2RedactText(para.text, true) } : {}),
+              }
+            : para
+        )),
+      } : {}),
+      ...(Array.isArray(snap.parties) ? {
+        parties: snap.parties.map((party: any) => ({
+          ...party,
+          ...(typeof party?.name === 'string' && party.name ? { name: cq2RedactText(party.name, true) } : {}),
+          ...(typeof party?.detail === 'string' && party.detail ? { detail: cq2RedactText(party.detail, true) } : {}),
+        })),
+      } : {}),
+      ...(Array.isArray(snap.facts) ? {
+        facts: snap.facts.map((fact: any) => (
+          typeof fact?.value === 'string' && fact.value ? { ...fact, value: cq2RedactText(fact.value, true) } : fact
+        )),
+      } : {}),
+      ...(Array.isArray(snap.signatures) ? {
+        signatures: snap.signatures.map((sig: any) => (
+          typeof sig?.name === 'string' && sig.name ? { ...sig, name: cq2RedactText(sig.name, true) } : sig
+        )),
+      } : {}),
+      ...(snap.table && (Array.isArray(snap.table.rows) || Array.isArray(snap.table.totals)) ? {
+        table: {
+          ...snap.table,
+          ...(Array.isArray(snap.table.rows) ? {
+            rows: snap.table.rows.map((row: any) => {
+              if (Array.isArray(row)) {
+                return row.map((cell: any) => (typeof cell === 'string' && cell ? cq2RedactText(cell, true) : cell));
+              }
+              if (row && typeof row === 'object') {
+                const nextRow: Record<string, unknown> = { ...row };
+                for (const [k, v] of Object.entries(row)) {
+                  if (opts?.maskRowCustomerCode && cq2HideCust && k === 'code' && typeof v === 'string' && v) {
+                    nextRow[k] = '已隐藏';
+                  } else if (typeof v === 'string' && v) {
+                    nextRow[k] = cq2RedactText(v, true);
+                  }
+                }
+                return nextRow;
+              }
+              return row;
+            }),
+          } : {}),
+          ...(Array.isArray(snap.table.totals) ? {
+            totals: snap.table.totals.map((tot: any) => (
+              tot && typeof tot === 'object'
+                ? {
+                    ...tot,
+                    ...(tot.label ? { label: redactBilingual(tot.label) } : {}),
+                    ...(typeof tot.value === 'string' && tot.value ? { value: cq2RedactText(tot.value, true) } : {}),
+                  }
+                : tot
+            )),
+          } : {}),
+        },
+      } : {}),
+    } : undefined;
+    const hideCustFileName = opts?.maskFileNameForCustomer ?? cq2HideCust;
+    return {
+      ...g,
+      ...(typeof g.fileName === 'string'
+        ? (hideCustFileName
+          ? { fileName: `${g.number || fallbackNumber || g.kind || 'DOC'}.pdf` }
+          : cq2HideSup
+            ? { fileName: cq2RedactText(g.fileName, true) }
+            : {})
+        : {}),
+      ...(nextSnap ? { snapshot: nextSnap } : {}),
+    };
+  };
   if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.fulfillment?.documents?.length) {
     next.fulfillment = {
       ...next.fulfillment,
@@ -7441,54 +7539,83 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             ? { financeRejection: { ...doc.financeRejection, reason: cq2RedactText(doc.financeRejection.reason, true) } }
             : {}),
           ...(Array.isArray(doc.generated) ? {
-            generated: doc.generated.map(g => {
-              const snap = g.snapshot as Record<string, any> | undefined;
-              const nextSnap = snap ? {
-                ...snap,
-                ...(Array.isArray(snap.paragraphs) ? {
-                  paragraphs: snap.paragraphs.map((para: any) => (
-                    typeof para?.text === 'string' ? { ...para, text: cq2RedactText(para.text, true) } : para
-                  )),
-                } : {}),
-                ...(Array.isArray(snap.parties) ? {
-                  parties: snap.parties.map((party: any) => ({
-                    ...party,
-                    ...(typeof party?.name === 'string' && party.name ? { name: cq2RedactText(party.name, true) } : {}),
-                    ...(typeof party?.detail === 'string' && party.detail ? { detail: cq2RedactText(party.detail, true) } : {}),
-                  })),
-                } : {}),
-                ...(Array.isArray(snap.facts) ? {
-                  facts: snap.facts.map((fact: any) => (
-                    typeof fact?.value === 'string' && fact.value ? { ...fact, value: cq2RedactText(fact.value, true) } : fact
-                  )),
-                } : {}),
-                ...(snap.table && Array.isArray(snap.table.rows) ? {
-                  table: {
-                    ...snap.table,
-                    rows: snap.table.rows.map((row: any) => (
-                      Array.isArray(row)
-                        ? row.map((cell: any) => (typeof cell === 'string' && cell ? cq2RedactText(cell, true) : cell))
-                        : row
-                    )),
-                  },
-                } : {}),
-              } : undefined;
-              return {
-                ...g,
-                ...(typeof g.fileName === 'string'
-                  ? (cq2HideCust
-                    ? { fileName: `${g.number || doc.number || g.kind || 'DOC'}.pdf` }
-                    : cq2HideSup
-                      ? { fileName: cq2RedactText(g.fileName, true) }
-                      : {})
-                  : {}),
-                ...(nextSnap ? { snapshot: nextSnap as typeof g.snapshot } : {}),
-              };
-            }),
+            generated: doc.generated.map(g => projectGeneratedDocRecord(g, doc.number)),
           } : {}),
         };
       }),
     };
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.orders?.some(o => Array.isArray((o as any).documents) && (o as any).documents.length > 0)) {
+    next.orders = next.orders.map(o => {
+      const docs = (o as any).documents;
+      if (!Array.isArray(docs) || !docs.length) return o;
+      const isInternalOrder = o.governance?.contract?.kind === 'internal';
+      return {
+        ...o,
+        documents: docs.map((g: any) => projectGeneratedDocRecord(g, o.code, { maskFileNameForCustomer: cq2HideCust && !isInternalOrder })),
+      } as typeof o;
+    });
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.market?.lookbooks?.length) {
+    next.market = {
+      ...next.market,
+      lookbooks: next.market.lookbooks.map(lb => ({
+        ...lb,
+        ...(cq2HideCust && lb.customerId ? { customerId: '' } : {}),
+        ...(typeof lb.name === 'string' && lb.name ? { name: cq2RedactText(lb.name, true) } : {}),
+        ...(typeof lb.note === 'string' && lb.note ? { note: cq2RedactText(lb.note, true) } : {}),
+        ...(Array.isArray(lb.snapshots) ? {
+          snapshots: lb.snapshots.map(sn => ({
+            ...sn,
+            ...(typeof sn.name === 'string' && sn.name ? { name: cq2RedactText(sn.name, true) } : {}),
+            ...(typeof sn.specification === 'string' && sn.specification ? { specification: cq2RedactText(sn.specification, true) } : {}),
+            ...(typeof sn.composition === 'string' && sn.composition ? { composition: cq2RedactText(sn.composition, true) } : {}),
+            ...(typeof sn.color === 'string' && sn.color ? { color: cq2RedactText(sn.color, true) } : {}),
+            ...(typeof sn.customerCode === 'string' && sn.customerCode ? { customerCode: cq2HideCust ? '已隐藏' : cq2RedactText(sn.customerCode, true) } : {}),
+          })),
+        } : {}),
+        ...(Array.isArray(lb.documents) ? {
+          documents: lb.documents.map(g => projectGeneratedDocRecord(g, lb.id, { maskRowCustomerCode: true })),
+        } : {}),
+      })),
+    };
+  }
+  if ((cq2HideCust || cq2HideSup) && next.devs?.some(d => d.trimTasks?.length)) {
+    next.devs = next.devs.map(d => (
+      d.trimTasks?.length
+        ? {
+            ...d,
+            trimTasks: d.trimTasks.map(task => ({
+              ...task,
+              ...(typeof task.requirements === 'string' && task.requirements ? { requirements: cq2RedactText(task.requirements) } : {}),
+              ...(typeof task.contact === 'string' && task.contact ? { contact: cq2RedactText(task.contact) } : {}),
+              ...(typeof task.supplierName === 'string' && task.supplierName && task.supplierName !== PROCUREMENT_PRICE_MASKED_TEXT ? { supplierName: cq2RedactText(task.supplierName) } : {}),
+              ...(task.confirmed ? {
+                confirmed: {
+                  ...task.confirmed,
+                  ...(typeof task.confirmed.name === 'string' && task.confirmed.name ? { name: cq2RedactText(task.confirmed.name) } : {}),
+                  ...(typeof task.confirmed.specification === 'string' && task.confirmed.specification ? { specification: cq2RedactText(task.confirmed.specification) } : {}),
+                  ...(typeof task.confirmed.color === 'string' && task.confirmed.color ? { color: cq2RedactText(task.confirmed.color) } : {}),
+                },
+              } : {}),
+              ...(Array.isArray(task.notices) ? {
+                notices: task.notices.map(notice => ({
+                  ...notice,
+                  ...(notice.snapshot ? {
+                    snapshot: {
+                      ...notice.snapshot,
+                      ...(typeof notice.snapshot.devName === 'string' && notice.snapshot.devName ? { devName: cq2RedactText(notice.snapshot.devName) } : {}),
+                      ...(typeof notice.snapshot.requirements === 'string' && notice.snapshot.requirements ? { requirements: cq2RedactText(notice.snapshot.requirements) } : {}),
+                      ...(typeof notice.snapshot.contact === 'string' && notice.snapshot.contact ? { contact: cq2RedactText(notice.snapshot.contact) } : {}),
+                      ...(typeof notice.snapshot.supplier === 'string' && notice.snapshot.supplier && notice.snapshot.supplier !== PROCUREMENT_PRICE_MASKED_TEXT ? { supplier: cq2RedactText(notice.snapshot.supplier) } : {}),
+                    },
+                  } : {}),
+                })),
+              } : {}),
+            })),
+          }
+        : d
+    ));
   }
   if (next.tasks?.length) {
     const cq2HideProfit = !hasScope(actor, 'sensitive:profit' as PermissionScope);

@@ -497,8 +497,11 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         matchesWithdrawActor(row) && row?.detail?.after?.requestKey === input.requestKey;
       const findNewestWithdrawAudit = async (where: any) => {
         if (typeof tx.auditLog?.findMany === 'function') {
-          const rows = await tx.auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+          const rows = await tx.auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 51 });
           if (Array.isArray(rows)) {
+            if (rows.length > 50) {
+              throw new OrderMainApprovalError('AUDIT_EVIDENCE_OVERFLOW', 503, '主单审批撤回审计记录超出安全上限，请联系管理员核对。');
+            }
             const matched = rows.find(isMatchingWithdrawAudit);
             if (matched) return matched;
             if (rows.length > 0) return null;

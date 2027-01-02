@@ -19,6 +19,7 @@ import { useStableKeys } from './modules/useStableKeys';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
+import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 
 const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
 const unitPrice = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${currency}` : '—';
@@ -87,6 +88,18 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
   settlement: SettlementView; state: MistState; me: string; busy: boolean; canSettle: boolean; canConfirm: boolean; canBill: boolean; canReadSuppliers?: boolean;
   onConfirm: () => void; onReason: (kind: 'return-settlement' | 'cancel-settlement' | 'reverse-settlement') => void; onResubmit?: () => void; onBill: () => void; onLinkBill: (id:string) => void; onPurchase?: () => void; children?: React.ReactNode;
 }) {
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const hiddenCustomerNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers: true }),
+    [state, canReadCustomers],
+  );
+  const maskText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || ''));
+  const maskCustText = (raw?: string) => (raw && hiddenCustomerNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCustomerNames) : (raw || ''));
   const moved = st.final && st.state === 'confirmed' && prepaymentMoves(state).some(m => !m.reversed && m.purchaseId === st.purchaseId);
   const receipts = state.fulfillment.receipts.filter(r => st.receiptIds.includes(r.id));
   const own = st.submitterId === me;
@@ -114,13 +127,13 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
           : [{ label: '预付抵扣', value: <>{money(st.confirmation?.prepaymentApplied || 0, st.currency)}{st.confirmation && st.confirmation.prepaymentApplied !== st.confirmation.suggestedPrepayment ? ui`（建议 ${money(st.confirmation.suggestedPrepayment, st.currency)}）` : null}</> }, { label: '抵扣后应付', value: money(st.net, st.currency) }, {label:'已关联票额',value:money(st.invoiced,st.currency)},{label:'待关联票额',value:money(st.uninvoiced,st.currency)}]
         : []),
       ...(st.state === 'pending' ? [{ label: '建议预付抵扣', value: st.dataError ? '—' : <>{money(st.suggested, st.currency)} · {uiText('合同剩余可抵扣')} {money(st.available, st.currency)}</> }] : []),
-      ...(st.note ? [{ label: '结算说明', value: st.note }] : []),
+      ...(st.note ? [{ label: '结算说明', value: maskText(st.note) }] : []),
     ]} />
-    {st.confirmation && (() => { const sep = interfaceLocale() === 'en-US' ? '. ' : '。'; return <Banner variant="status" tone="ok" title={uiText("财务已确认")}>{st.confirmation.actor} · {fmtDay(st.confirmation.at)}{st.confirmation.adjustReason ? <>{sep}{uiText('抵扣调整原因：')}{st.confirmation.adjustReason.replace(/[.。]+$/, '')}</> : null}{st.confirmation.note ? <>{sep}{st.confirmation.note}</> : null}</Banner>; })()}
+    {st.confirmation && (() => { const sep = interfaceLocale() === 'en-US' ? '. ' : '。'; return <Banner variant="status" tone="ok" title={uiText("财务已确认")}>{st.confirmation.actor} · {fmtDay(st.confirmation.at)}{st.confirmation.adjustReason ? <>{sep}{uiText('抵扣调整原因：')}{maskText(st.confirmation.adjustReason).replace(/[.。]+$/, '')}</> : null}{st.confirmation.note ? <>{sep}{maskText(st.confirmation.note)}</> : null}</Banner>; })()}
     {!!st.confirmation?.deductionFileIds?.length && <DetailBlock title={uiText('折让依据')}><RecordFiles ids={st.confirmation.deductionFileIds}/></DetailBlock>}
-    {st.returned && <div data-ai-guide="settlement.returned-banner" data-ai-guide-label={uiText('财务已退回')}><Banner variant="status" tone="bad" title={uiText("财务已退回")}>{st.returned.reason}（{st.returned.actor} · {fmtDay(st.returned.at)}{uiText("）。收货记录已释放，可修正后重新提交。")}</Banner></div>}
-    {st.cancelled && <Banner variant="status" tone="neutral" title={uiText("已撤回")}>{st.cancelled.reason}（{st.cancelled.actor} · {fmtDay(st.cancelled.at)}）</Banner>}
-    {st.reversed && <Banner variant="status" tone="neutral" title={uiText("已冲回")}>{st.reversed.reason}（{st.reversed.actor} · {fmtDay(st.reversed.at)}{uiText("）。原记录保留；收货记录和预付抵扣已释放。")}</Banner>}
+    {st.returned && <div data-ai-guide="settlement.returned-banner" data-ai-guide-label={uiText('财务已退回')}><Banner variant="status" tone="bad" title={uiText("财务已退回")}>{maskText(st.returned.reason)}（{st.returned.actor} · {fmtDay(st.returned.at)}{uiText("）。收货记录已释放，可修正后重新提交。")}</Banner></div>}
+    {st.cancelled && <Banner variant="status" tone="neutral" title={uiText("已撤回")}>{maskText(st.cancelled.reason)}（{st.cancelled.actor} · {fmtDay(st.cancelled.at)}）</Banner>}
+    {st.reversed && <Banner variant="status" tone="neutral" title={uiText("已冲回")}>{maskText(st.reversed.reason)}（{st.reversed.actor} · {fmtDay(st.reversed.at)}{uiText("）。原记录保留；收货记录和预付抵扣已释放。")}</Banner>}
     <ActionBar busy={busy} actions={[
       { label: '确认结算', onClick: onConfirm, guideKey: 'settlement.confirm', reason: !canConfirm ? '需要核销权限（财务）' : st.dataError ? '结算数据待核对，请先核对原始记录后再确认' : own ? '不能复核本人提交的结算，请由其他有财务复核权限的成员处理' : undefined, hidden: !canConfirm || st.state !== 'pending' },
       { label: '退回结算', onClick: () => onReason('return-settlement'), guideKey: 'settlement.return', reason: !canConfirm ? '需要核销权限（财务）' : own ? '不能复核本人提交的结算，请由其他有财务复核权限的成员处理' : undefined, hidden: !canConfirm || st.state !== 'pending' },
@@ -150,19 +163,17 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
     </DetailBlock>}
     <DetailBlock title={uiText("对应收货记录")}>{receipts.map(r => {
       const qc = receiptQcStatus(state, r.id);
-      const rawLoc = (r.location || '').trim();
       const sourcePo = (state.fulfillment.purchases || []).find(p => p.id === (r.purchaseId || st.purchaseId));
       const transferWh = r.factoryTransferId && sourcePo?.warehouseTransfers
         ? state.fulfillment.warehouses.find(w => w.id === sourcePo.warehouseTransfers!.find(t => t.id === r.factoryTransferId)?.warehouseId)
         : undefined;
       const transferHosted = Boolean(transferWh && (transferWh.supplierId || transferWh.custodian === 'supplier'));
-      const supWhNames = canReadSuppliers ? [] : (state.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter((n): n is string => Boolean(n && n !== '已隐藏'));
-      const poSupName = sourcePo?.supplier && sourcePo.supplier !== '已隐藏' ? sourcePo.supplier : '';
-      const safeLoc = !canReadSuppliers && rawLoc && (r.destination === 'supplier' || transferHosted || supWhNames.some(n => rawLoc === n || rawLoc.includes(n)) || (poSupName && rawLoc.includes(poSupName))) ? uiText('已隐藏') : r.location;
-      return <div className="mist-row mist-module-actions" key={r.id}><span>{r.date}</span><span className="mist-note">{safeLoc} · {r.evidence}</span>{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}<span className="mist-spacer" /><span className="mist-num">{uiText("实收 ")}{r.quantity}{r.rejected ? ui` · 拒收 ${r.rejected}` : ''}{fmtUnitSuffix(st.unit)}</span></div>;
+      const locBySupplier = maskSupplierLocation(r.location, state, canReadSuppliers, { factory: sourcePo?.supplier, isFactorySite: r.destination === 'supplier' || transferHosted });
+      const safeLoc = locBySupplier === uiText('已隐藏') ? locBySupplier : maskCustText(locBySupplier);
+      return <div className="mist-row mist-module-actions" key={r.id}><span>{r.date}</span><span className="mist-note">{safeLoc} · {maskText(r.evidence)}</span>{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}<span className="mist-spacer" /><span className="mist-num">{uiText("实收 ")}{r.quantity}{r.rejected ? ui` · 拒收 ${r.rejected}` : ''}{fmtUnitSuffix(st.unit)}</span></div>;
     })}
       {!receipts.length && <span className="mist-note">{uiText(st.receiptIds.length ? "收货记录未找到。" : "短交结案：不含新收货，按已结算数量关闭合同。")}</span>}</DetailBlock>
-    <DetailBlock title={uiText(st.confirmation?.deductionAmount ? '争议记录' : '争议 / 未确认扣款')}>{st.disputes.map((d, i) => { const decided = st.confirmation?.disputeDecisions?.find(row => row.disputeId === d.id); return <div className="mist-row mist-module-actions" key={d.id || i}><span>{d.description}</span>{decided && <Pill tone={decided.decision === 'adopted' ? 'ok' : 'neutral'}>{uiText(decided.decision === 'adopted' ? '已采纳扣款' : '不采纳')}</Pill>}{decided?.reason && <span className="mist-note">{decided.reason}</span>}<span className="mist-spacer" /><span className="mist-num">{money(d.amount, st.currency)}</span></div>; })}
+    <DetailBlock title={uiText(st.confirmation?.deductionAmount ? '争议记录' : '争议 / 未确认扣款')}>{st.disputes.map((d, i) => { const decided = st.confirmation?.disputeDecisions?.find(row => row.disputeId === d.id); return <div className="mist-row mist-module-actions" key={d.id || i}><span>{maskText(d.description)}</span>{decided && <Pill tone={decided.decision === 'adopted' ? 'ok' : 'neutral'}>{uiText(decided.decision === 'adopted' ? '已采纳扣款' : '不采纳')}</Pill>}{decided?.reason && <span className="mist-note">{maskText(decided.reason)}</span>}<span className="mist-spacer" /><span className="mist-num">{money(d.amount, st.currency)}</span></div>; })}
       {!st.disputes.length && <span className="mist-note">{uiText("没有登记争议或扣款。")}</span>}</DetailBlock>
     {uiText(children)}
   </DetailBody>;
@@ -185,6 +196,18 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
   open: boolean; state: MistState | null; initialPurchaseId?: string; initialSettlement?: Pick<SettlementView, 'purchaseId' | 'receiptIds' | 'final' | 'disputes' | 'note'> | null; busy: boolean; inFlight?: boolean; canSettle: boolean; canReadSuppliers?: boolean; isPurchaseWritable?: (purchaseId?: string) => boolean; failure: string; failureIsServer?: boolean; onClose: () => void;
   execute: (command: PayablesCommand, done: (result: Record<string, unknown>) => void, local?: string) => void; onDone: (id: string) => void;
 }) {
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const submitHiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const submitHiddenCustomerNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers: true }),
+    [state, canReadCustomers],
+  );
+  const maskSubmitText = (raw?: string) => (raw && submitHiddenNames.length ? replaceHiddenCounterpartyNames(raw, submitHiddenNames) : (raw || ''));
+  const maskSubmitCustText = (raw?: string) => (raw && submitHiddenCustomerNames.length ? replaceHiddenCounterpartyNames(raw, submitHiddenCustomerNames) : (raw || ''));
   const [draft, setDraft] = React.useState<SubmitDraft>({ purchaseId: '', receipts: {}, final: false, disputes: [], note: '' }), [local, setLocal] = React.useState('');
   const disputeKeys = useStableKeys(draft.disputes.length);
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
@@ -289,16 +312,14 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, initial
           </div>}
           {rows.map(({ receipt: r, settled, pendingReceiver }) => {
             const qc = receiptQcStatus(state, r.id);
-            const rawLoc = (r.location || '').trim();
             const transferWh = r.factoryTransferId && po?.warehouseTransfers
               ? (state?.fulfillment.warehouses || []).find(w => w.id === po.warehouseTransfers!.find(t => t.id === r.factoryTransferId)?.warehouseId)
               : undefined;
             const transferHosted = Boolean(transferWh && (transferWh.supplierId || transferWh.custodian === 'supplier'));
-            const supWhNames = canReadSuppliers ? [] : (state?.fulfillment.warehouses || []).filter(w => Boolean(w.supplierId) || w.custodian === 'supplier').map(w => w.name).filter((n): n is string => Boolean(n && n !== '已隐藏'));
-            const poSupName = po?.supplier && po.supplier !== '已隐藏' ? po.supplier : '';
-            const safeLoc = !canReadSuppliers && rawLoc && (r.destination === 'supplier' || transferHosted || supWhNames.some(n => rawLoc === n || rawLoc.includes(n)) || (poSupName && rawLoc.includes(poSupName))) ? uiText('已隐藏') : r.location;
+            const locBySupplier = maskSupplierLocation(r.location, state, canReadSuppliers, { factory: po?.supplier, isFactorySite: r.destination === 'supplier' || transferHosted });
+            const safeLoc = locBySupplier === uiText('已隐藏') ? locBySupplier : maskSubmitCustText(locBySupplier);
             return <div className="mist-row mist-module-actions" key={r.id} data-settle-receipt={r.id}>
-          <Checkbox checked={!!draft.receipts[r.id] && !settled && !pendingReceiver} disabled={formLocked || settled || pendingReceiver || r.quantity <= 0} onChange={v => setDraft({ ...draft, receipts: { ...draft.receipts, [r.id]: v } })} label={<span>{r.date} · {safeLoc} · {uiText(pendingReceiver ? '交付' : '实收')} {pendingReceiver?(directRows.get(r.id)?.quantity??r.quantity):r.quantity}{pendingReceiver&&directRows.has(r.id)&&<span>{ui` · 已点收 ${directRows.get(r.id)!.accepted} · 待点收 ${directRows.get(r.id)!.pending}`}</span>}{r.rejected ? ui` · 拒收 ${r.rejected}` : ''}{fmtUnitSuffix(po.unit)}{settled ? ` · ${uiText('已在结算中')}` : pendingReceiver ? ` · ${uiText('待接收人点收')}` : r.quantity <= 0 ? ` · ${uiText('无实收')}` : ''}{r.evidence?.trim() && <span className="mist-note"> · {r.evidence.trim()}</span>}</span>} />{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}</div>;
+          <Checkbox checked={!!draft.receipts[r.id] && !settled && !pendingReceiver} disabled={formLocked || settled || pendingReceiver || r.quantity <= 0} onChange={v => setDraft({ ...draft, receipts: { ...draft.receipts, [r.id]: v } })} label={<span>{r.date} · {safeLoc} · {uiText(pendingReceiver ? '交付' : '实收')} {pendingReceiver?(directRows.get(r.id)?.quantity??r.quantity):r.quantity}{pendingReceiver&&directRows.has(r.id)&&<span>{ui` · 已点收 ${directRows.get(r.id)!.accepted} · 待点收 ${directRows.get(r.id)!.pending}`}</span>}{r.rejected ? ui` · 拒收 ${r.rejected}` : ''}{fmtUnitSuffix(po.unit)}{settled ? ` · ${uiText('已在结算中')}` : pendingReceiver ? ` · ${uiText('待接收人点收')}` : r.quantity <= 0 ? ` · ${uiText('无实收')}` : ''}{r.evidence?.trim() && <span className="mist-note"> · {maskSubmitText(r.evidence.trim())}</span>}</span>} />{qc && <Pill tone={qc.tone}>{uiText(qc.label)}</Pill>}</div>;
           })}
           {!rows.length && <span className="mist-note">{uiText("这张合同还没有实际收货记录；先在采购详情登记收货。")}</span>}
           {settleableRows.length > 0 && !chosen.length && !closing && <span className="mist-note">{uiText("请勾选本次要结算的实际收货记录。")}</span>}</div>
@@ -368,6 +389,13 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
     prevCanConfirmRef.current = canConfirm;
     if (had && !canConfirm) { unsaved.release(); onClose(); }
   }, [st, canConfirm, closeLocked, unsaved.release, onClose]);
+  const confirmCanReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const confirmCanReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const confirmHiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers: confirmCanReadCustomers, canReadSuppliers: confirmCanReadSuppliers }),
+    [state, confirmCanReadCustomers, confirmCanReadSuppliers],
+  );
+  const maskConfirmText = (raw?: string) => (raw && confirmHiddenNames.length ? replaceHiddenCounterpartyNames(raw, confirmHiddenNames) : (raw || ''));
   if (!st) return null;
   const value = cents(applied || '0'), deducted = cents(deduction || '0'), gross = parseMoneyMinor(st.amount) ?? Math.round(st.amount * 100), disputed = st.disputes.reduce((sum, row) => sum + (parseMoneyMinor(row.amount) ?? Math.round(row.amount * 100)), 0);
   const net = Math.max(0, gross - (Number.isFinite(deducted) ? deducted : 0)), availableMinor = parseMoneyMinor(st.available) ?? Math.round(st.available * 100), suggested = Math.min(parseMoneyMinor(st.suggested) ?? Math.round(st.suggested * 100), net), changed = value !== suggested, locked = busy || uploading, formLocked = locked || !canConfirm;
@@ -417,13 +445,13 @@ export function SettlementConfirmDialog({ settlement: st, busy, inFlight, canCon
         {undecided > 0 && <Banner variant="notice" tone="warn" title={ui`还有 ${undecided} 笔争议未作决定`} preserveTitle />}
         <SettlementContractContext state={state} purchaseId={st.purchaseId} compact />
         {!!st.disputes.length && <FieldGroup label={uiText('争议决定')} required>
-          <div className="mist-col">{st.disputes.map(row => <div className="mist-col" key={row.id} data-dispute-decision={row.id}>
-            <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><span>{row.description}</span><span className="mist-spacer" /><span className="mist-num">{money(row.amount, st.currency)}</span></div>
+          <div className="mist-col">{st.disputes.map(row => { const safeDesc = maskConfirmText(row.description); return <div className="mist-col" key={row.id} data-dispute-decision={row.id}>
+            <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}><span>{safeDesc}</span><span className="mist-spacer" /><span className="mist-num">{money(row.amount, st.currency)}</span></div>
             <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-              <Select name={`dispute-decision-${row.id}`} aria-label={ui`${row.description} 决定`} value={decisions[row.id]?.decision || ''} disabled={formLocked} options={[{ value: '', label: '请选择' }, { value: 'adopted', label: '采纳并扣款' }, { value: 'declined', label: '不采纳' }]} onChange={e => changeDecision(row.id, e.target.value as '' | 'adopted' | 'declined')} />
-              {decisions[row.id]?.decision === 'declined' && <TextInput name={`dispute-reason-${row.id}`} aria-label={ui`${row.description} 不采纳理由`} value={decisions[row.id]!.reason} disabled={formLocked} onChange={e => setDecisions({ ...decisions, [row.id]: { decision: 'declined', reason: e.target.value } })} />}
+              <Select name={`dispute-decision-${row.id}`} aria-label={ui`${safeDesc} 决定`} value={decisions[row.id]?.decision || ''} disabled={formLocked} options={[{ value: '', label: '请选择' }, { value: 'adopted', label: '采纳并扣款' }, { value: 'declined', label: '不采纳' }]} onChange={e => changeDecision(row.id, e.target.value as '' | 'adopted' | 'declined')} />
+              {decisions[row.id]?.decision === 'declined' && <TextInput name={`dispute-reason-${row.id}`} aria-label={ui`${safeDesc} 不采纳理由`} value={decisions[row.id]!.reason} disabled={formLocked} onChange={e => setDecisions({ ...decisions, [row.id]: { decision: 'declined', reason: e.target.value } })} />}
             </div>
-          </div>)}</div>
+          </div>; })}</div>
         </FieldGroup>}
         {!!st.disputes.length && <Field label={uiText('价款折让金额')} required error={!allowanceSupported ? uiText('请更新服务后再确认价款折让') : undefined}><TextInput aria-label={uiText('价款折让金额')} type="number" min="0" max={Math.min(disputed, gross) / 100} step="0.01" value={deduction} disabled={formLocked || !allowanceSupported} onChange={e => changeDeduction(e.target.value)}/></Field>}
         {deducted > 0 && <Field label={uiText('折让文件')} required><DraftFiles ids={deductionFiles} onChange={setDeductionFiles} onBusyChange={setUploading} onFilesUploaded={onFilesUploaded} disabled={busy || !canConfirm} hint=""/></Field>}

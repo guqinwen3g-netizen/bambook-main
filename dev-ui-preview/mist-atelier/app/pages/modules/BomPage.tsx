@@ -10,6 +10,7 @@ import { useRouteDraft } from './useRouteDraft';
 import { downloadModuleCsv, ModuleEditorPage, ModuleWorkbench, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { sanitizeExportFilename } from '../../runtime/exportRequests';
 import { CURRENCIES, withCurrent } from '../../runtime/tradeOptions';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { PlatformErrorNotice, platformField, platformLabel, platformMoney, PlatformSourceOrder, platformStatus, platformStr, usePlatform } from './platformShared';
 
 function costNumber(v: ModuleValues, key: string, label: string) {
@@ -32,7 +33,7 @@ export function parseBomLines(value: string): PlatformBomLine[] {
   });
 }
 
-function BomSourceAnchors({ row }: { row: PlatformBom }) {
+function BomSourceAnchors({ row, maskText }: { row: PlatformBom; maskText: (raw?: string) => string }) {
   const { state, go, session } = usePlatform();
   const canOpenView = (v: View) => session.canAccessView ? session.canAccessView(v) : true;
   const canOpenOrders = canOpenView(View.Orders);
@@ -57,9 +58,9 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
         row.lineId
           ? (canOpenOrders
             ? <Button key={'o:' + order.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('orders/detail', order.id, { orderLineId: row.lineId })}>
-                {order.code}{line ? ` · ${line.style || line.name}` : ''}<ArrowRight size={14} />
+                {order.code}{line ? ` · ${maskText(line.style || line.name)}` : ''}<ArrowRight size={14} />
               </Button>
-            : <span key={'o:' + order.id} className="mist-muted">{order.code}{line ? ` · ${line.style || line.name}` : ''}</span>)
+            : <span key={'o:' + order.id} className="mist-muted">{order.code}{line ? ` · ${maskText(line.style || line.name)}` : ''}</span>)
           : <PlatformSourceOrder key={'o:' + order.id} id={row.orderId} />,
       );
     } else {
@@ -75,9 +76,9 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
       links.push(
         canOpenProducts
           ? <Button key={'p:' + product.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('products', product.id, { detail: 'full' })}>
-              {uiText('产品')} {product.sku} · {product.name}{product.status === 'archived' ? uiText('（已归档）') : ''}<ArrowRight size={14} />
+              {uiText('产品')} {product.sku} · {maskText(product.name)}{product.status === 'archived' ? uiText('（已归档）') : ''}<ArrowRight size={14} />
             </Button>
-          : <span key={'p:' + product.id} className="mist-muted">{uiText('产品')} {product.sku} · {product.name}{product.status === 'archived' ? uiText('（已归档）') : ''}</span>,
+          : <span key={'p:' + product.id} className="mist-muted">{uiText('产品')} {product.sku} · {maskText(product.name)}{product.status === 'archived' ? uiText('（已归档）') : ''}</span>,
       );
     } else {
       missing.push(
@@ -93,9 +94,9 @@ function BomSourceAnchors({ row }: { row: PlatformBom }) {
       links.push(
         canOpenDevelopment
           ? <Button key={'v:' + version.id} variant="quiet" data-ai-sensitive="false" onClick={() => go('development/detail', dev.id, { versionId: version.id })}>
-              {uiText('开发')} {dev.code} · {version.label}<ArrowRight size={14} />
+              {uiText('开发')} {dev.code} · {maskText(version.label)}<ArrowRight size={14} />
             </Button>
-          : <span key={'v:' + version.id} className="mist-muted">{uiText('开发')} {dev.code} · {version.label}</span>,
+          : <span key={'v:' + version.id} className="mist-muted">{uiText('开发')} {dev.code} · {maskText(version.label)}</span>,
       );
     } else {
       missing.push(
@@ -294,26 +295,60 @@ function ReferenceCostPage() {
   const encodeAnchor = (kind: 'o' | 'p', a: string) => `${kind}:${encodeURIComponent(a)}`;
   const encodePairAnchor = (kind: 'l' | 'v', a: string, b: string) => `${kind}:${encodeURIComponent(a)}:${encodeURIComponent(b)}`;
   const canReadCustomers = w.session.hasPermission('relations:read');
-  const anchorEntriesFor = (r?: PlatformBom) => [
-    ...(w.state?.orders ?? [])
-      .filter(o => (!w.route.customerId || o.customerId === w.route.customerId) && (!isBomOrderTerminated(o) || o.id === r?.orderId) && (isOrderInWriteScope(o) || o.id === r?.orderId))
-      .flatMap(o => {
-        const terminated = isBomOrderTerminated(o);
-        const tag = terminated ? uiText(o.governance?.status === 'void' || o.state === '已作废' ? '（已作废）' : '（已取消）') : '';
-        return [
-          { value: encodeAnchor('o', o.id), label: `${uiText('订单')} ${o.code}${canReadCustomers && o.customer ? ` · ${o.customer}` : ''}${tag}`, payload: { orderId: o.id } },
-          ...(w.state?.orderLines ?? [])
-            .filter(l => l.orderId === o.id && (!terminated || l.id === r?.lineId))
-            .map(l => ({ value: encodePairAnchor('l', o.id, l.id), label: `${uiText('订单')} ${o.code} · ${l.style || l.name}${tag}`, payload: { orderId: o.id, lineId: l.id } })),
-        ];
-      }),
-    ...(w.state?.market.products ?? [])
-      .filter(p => (p.status !== 'archived' || p.id === r?.productId) && (isProductInWriteScope(p) || p.id === r?.productId))
-      .map(p => ({ value: encodeAnchor('p', p.id), label: `${uiText('产品')} ${p.sku} · ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}`, payload: { productId: p.id } })),
-    ...(w.state?.versions ?? [])
-      .filter(v => isDevInWriteScope(w.state?.devs.find(d => d.id === v.devId)) || v.id === r?.versionId)
-      .map(v => ({ value: encodePairAnchor('v', v.devId, v.id), label: `${uiText('开发')} ${w.state?.devs.find(d => d.id === v.devId)?.code || ''} · ${v.label}`, payload: { devId: v.devId, versionId: v.id } })),
-  ];
+  const canReadSuppliers = w.session.hasPermission('suppliers:read');
+  const hiddenCounterparties = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskBomText = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties) : (raw || '')),
+    [hiddenCounterparties],
+  );
+  const stripBomHiddenForSearch = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties, '') : (raw || '')),
+    [hiddenCounterparties],
+  );
+  const isBomProtected = (r?: PlatformBom) => Boolean(
+    r && (!canReadCustomers || !canReadSuppliers) && (
+      maskBomText(r.description) !== (r.description || '')
+      || r.lines.some(l => maskBomText(l.description) !== (l.description || ''))
+    ),
+  );
+  const livePermsRef = React.useRef({ canReadCustomers, canReadSuppliers });
+  livePermsRef.current = { canReadCustomers, canReadSuppliers };
+  const anchorEntriesFor = (r?: PlatformBom, targetState = w.state, includeInactive = false) => {
+    const perms = livePermsRef.current;
+    const liveHidden = collectHiddenCounterpartyNames(targetState, perms);
+    const maskAnchor = (raw?: string) => (raw && liveHidden.length ? replaceHiddenCounterpartyNames(raw, liveHidden) : (raw || ''));
+    return [
+      ...(targetState?.orders ?? [])
+        .filter(o => includeInactive || ((!w.route.customerId || o.customerId === w.route.customerId) && (!isBomOrderTerminated(o) || o.id === r?.orderId) && (isOrderInWriteScope(o) || o.id === r?.orderId)))
+        .flatMap(o => {
+          const terminated = isBomOrderTerminated(o);
+          const tag = terminated ? uiText(o.governance?.status === 'void' || o.state === '已作废' ? '（已作废）' : '（已取消）') : '';
+          return [
+            { value: encodeAnchor('o', o.id), label: `${uiText('订单')} ${o.code}${perms.canReadCustomers && o.customer ? ` · ${o.customer}` : ''}${tag}`, payload: { orderId: o.id } },
+            ...(targetState?.orderLines ?? [])
+              .filter(l => l.orderId === o.id && (includeInactive || !terminated || l.id === r?.lineId))
+              .map(l => ({ value: encodePairAnchor('l', o.id, l.id), label: `${uiText('订单')} ${o.code} · ${maskAnchor(l.style || l.name)}${tag}`, payload: { orderId: o.id, lineId: l.id } })),
+          ];
+        }),
+      ...(targetState?.market.products ?? [])
+        .filter(p => includeInactive || ((p.status !== 'archived' || p.id === r?.productId) && (isProductInWriteScope(p) || p.id === r?.productId)))
+        .map(p => ({ value: encodeAnchor('p', p.id), label: `${uiText('产品')} ${p.sku} · ${maskAnchor(p.name)}${p.status === 'archived' ? uiText('（已归档）') : ''}`, payload: { productId: p.id } })),
+      ...(targetState?.versions ?? [])
+        .filter(v => {
+          if (includeInactive) return true;
+          const dev = targetState?.devs.find(d => d.id === v.devId);
+          return (!dev || dev.closure?.kind !== 'cancelled' || v.id === r?.versionId) && (isDevInWriteScope(dev) || v.id === r?.versionId);
+        })
+        .map(v => {
+          const dev = targetState?.devs.find(d => d.id === v.devId);
+          const cancelledTag = dev?.closure?.kind === 'cancelled' ? uiText('（已取消）') : '';
+          return { value: encodePairAnchor('v', v.devId, v.id), label: `${uiText('开发')} ${dev?.code || ''} · ${maskAnchor(v.label)}${cancelledTag}`, payload: { devId: v.devId, versionId: v.id } };
+        }),
+    ];
+  };
   const anchorOf = (r?: PlatformBom) => {
     if (!r) return '';
     if (r.versionId) {
@@ -330,15 +365,20 @@ function ReferenceCostPage() {
   const isRowCostMasked = (r?: PlatformBom) => Boolean(r && (r.costMasked || !canReadBomCost));
   const canBomWriteRef = React.useRef(canBomWrite);
   canBomWriteRef.current = canBomWrite;
+  const editingRowIdRef = React.useRef<string | null>(null);
   const openForm = (r?: PlatformBom) => {
-    if (workbenchLocked || !canBomWrite || isRowCostMasked(r) || (r && !isBomRowWritable(r))) return;
+    if (workbenchLocked || !canBomWrite || isRowCostMasked(r) || isBomProtected(r) || (r && !isBomRowWritable(r))) return;
     const snap = captureRevision();
-    const entries = anchorEntriesFor(r);
-    const anchorPayloadMap = new Map<string, { orderId?: string; lineId?: string; productId?: string; devId?: string; versionId?: string }>(entries.map(e => [e.value, e.payload]));
+    const initialAnchor = anchorOf(r);
+    const entries = anchorEntriesFor(r, w.state);
+    editingRowIdRef.current = r?.id ?? null;
     setEditor({
       title: r ? '编辑参考成本草稿' : '新建参考成本表',
       fields: [
-        platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...entries.map(({ value, label }) => ({ value, label, preserveLabel: true }))] }),
+        {
+          ...platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...entries.map(({ value, label }) => ({ value, label, preserveLabel: true }))] }),
+          optionsOf: () => [{ value: '', label: '请选择' }, ...anchorEntriesFor(r, wRef.current.state).map(({ value, label }) => ({ value, label, preserveLabel: true }))],
+        },
         platformField('description', '参考成本依据', 'textarea'),
         platformField('currency', '成本币种', 'select', { options: withCurrent(CURRENCIES, r?.currency || defaultCurrency) }),
         platformField('lines', '物料明细', 'textarea', { hint: '每行：物料 | 数量 | 单位 | 损耗% | 单价。单价、数量支持四位小数。' }),
@@ -346,7 +386,7 @@ function ReferenceCostPage() {
         platformField('overhead', '单位其他费用', 'text', { hint: '明确填0或非负数字，最多四位小数。' }),
       ],
       initialValues: {
-        anchor: anchorOf(r),
+        anchor: initialAnchor,
         description: r?.description ?? '',
         currency: r?.currency || defaultCurrency,
         lines: r?.lines.map(l => [l.description, l.quantity, l.unit, l.wastagePercent, l.unitCost].join(' | ')).join('\n') ?? '',
@@ -355,11 +395,38 @@ function ReferenceCostPage() {
       },
       submit: async v => {
         if (!canBomWriteRef.current) throw new Error('当前账号无参考成本编辑权限');
+        const liveState = wRef.current.state;
+        const selectedAnchor = platformStr(v, 'anchor');
+        const allLiveEntries = anchorEntriesFor(r, liveState, true);
+        const liveAnchorPayloadMap = new Map<string, { orderId?: string; lineId?: string; productId?: string; devId?: string; versionId?: string }>(allLiveEntries.map(e => [e.value, e.payload]));
+        const anchorPayload = liveAnchorPayloadMap.get(selectedAnchor) ?? {};
+        const anchorChanged = !r || selectedAnchor !== initialAnchor;
+        if (selectedAnchor && !liveAnchorPayloadMap.has(selectedAnchor)) {
+          throw new Error('所选适用对象已不可用或不存在，请重新选择');
+        }
+        if (anchorChanged && liveState) {
+          if (anchorPayload.orderId) {
+            const ord = liveState.orders.find(o => o.id === anchorPayload.orderId);
+            if (!ord || isBomOrderTerminated(ord)) throw new Error('所选订单已终止或不存在，请重新选择');
+          }
+          if (anchorPayload.productId) {
+            const prod = liveState.market.products.find(p => p.id === anchorPayload.productId);
+            if (!prod || prod.status === 'archived') throw new Error('所选产品已归档或不存在，请重新选择');
+          }
+          if (anchorPayload.versionId || anchorPayload.devId) {
+            const ver = anchorPayload.versionId ? liveState.versions.find(x => x.id === anchorPayload.versionId) : undefined;
+            const devId = anchorPayload.devId || ver?.devId;
+            const dev = devId ? liveState.devs.find(d => d.id === devId) : undefined;
+            if ((anchorPayload.versionId && !ver) || !dev || dev.closure?.kind === 'cancelled') {
+              throw new Error('所选开发案已取消或不存在，请重新选择');
+            }
+          }
+        }
         try {
           return await saveReference({
             type: 'platform.bom.save',
             payload: {
-              id: r?.id, ...(anchorPayloadMap.get(platformStr(v, 'anchor')) ?? {}), description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
+              id: r?.id, ...anchorPayload, description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
               lines: parseBomLines(platformStr(v, 'lines')), labor: costNumber(v, 'labor', '单位人工成本'), overhead: costNumber(v, 'overhead', '单位其他费用'),
             },
           }, snap.expectedRevision, snap.scope, snap.epoch);
@@ -375,9 +442,17 @@ function ReferenceCostPage() {
       },
     });
   };
-  React.useEffect(() => { if (!canBomWrite && !w.saving && !w.pending && !w.pendingCreate) setEditor(null); }, [canBomWrite, w.saving, w.pending, w.pendingCreate]);
+  React.useEffect(() => { if (!canBomWrite && !w.saving && !w.pending && !w.pendingCreate) { editingRowIdRef.current = null; setEditor(null); } }, [canBomWrite, w.saving, w.pending, w.pendingCreate]);
+  React.useEffect(() => {
+    if (!editor || !editingRowIdRef.current || w.saving || w.pending || w.pendingCreate) return;
+    const editingRow = (w.platform?.boms ?? []).find(row => row.id === editingRowIdRef.current);
+    if (editingRow && isBomProtected(editingRow)) {
+      editingRowIdRef.current = null;
+      setEditor(null);
+    }
+  }, [editor, canReadCustomers, canReadSuppliers, w.platform?.boms, w.saving, w.pending, w.pendingCreate]);
   React.useEffect(() => { if (!canBomAdmin && !busy) setConfirm(null); }, [canBomAdmin, busy]);
-  if (editor && (canBomWrite || w.saving || !!w.pending || !!w.pendingCreate)) return <ModuleEditorPage spec={editor} onClose={() => setEditor(null)} />;
+  if (editor && (canBomWrite || w.saving || !!w.pending || !!w.pendingCreate)) return <ModuleEditorPage spec={editor} onClose={() => { editingRowIdRef.current = null; setEditor(null); }} />;
   return <>
     <PlatformErrorNotice />
     <ModuleWorkbench
@@ -386,10 +461,10 @@ function ReferenceCostPage() {
       headerActions={w.session.hasPermission('bom:write') ? <Button variant="primary" icon={Plus} disabled={workbenchLocked} data-ai-sensitive="false" onClick={() => openForm()}>{uiText("新建")}</Button> : undefined}
       toolbar={<Button data-ai-guide="bom.back-orders" data-ai-guide-label={uiText("返回核算工作台")} data-ai-sensitive="false" onClick={() => w.go('bom', undefined, { section: 'orders' })}>{uiText("返回核算工作台")}</Button>}
       rows={rows}
-      searchText={r => JSON.stringify([r.code, r.description, r.currency, platformLabel[r.state]])}
+      searchText={r => JSON.stringify([r.code, stripBomHiddenForSearch(r.description), ...r.lines.map(l => stripBomHiddenForSearch(l.description)), r.currency, platformLabel[r.state]])}
       columns={[
         { key: 'code', header: '参考记录', render: r => <Mono>{r.code}</Mono> },
-        { key: 'description', header: '产品 / 说明', render: r => <span>{r.description}</span> },
+        { key: 'description', header: '产品 / 说明', render: r => <span>{maskBomText(r.description)}</span> },
         { key: 'cost', header: '单位参考成本', align: 'right', render: r => (r.costMasked || !canReadBomCost) ? <span className="mist-muted">{uiText('已隐藏')}</span> : platformMoney(r.total, 4) + ' ' + r.currency },
         { key: 'state', header: '状态', render: r => platformStatus(r.state) },
       ]}
@@ -397,12 +472,12 @@ function ReferenceCostPage() {
         { label: '确认成本版本', sensitive: false, disabled: r => workbenchLocked || r.state !== 'Draft' || !canBomAdmin || !isBomRowWritable(r), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Confirmed', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
         { label: '归档', sensitive: false, disabled: r => workbenchLocked || r.state === 'Archived' || !canBomAdmin || !isBomRowWritable(r), run: r => { const snap = captureRevision(); setError(''); setConfirm({ id: r.id, state: 'Archived', expectedRevision: snap.expectedRevision, scope: snap.scope, epoch: snap.epoch }); } },
       ]}
-      exportRows={(filtered = rows) => downloadModuleCsv(sanitizeExportFilename(`${uiText('参考成本')}.csv`, '参考成本.csv'), ['参考记录', '依据', '币种', '单位参考成本', '状态'].map(uiText), filtered.map(r => [r.code, r.description, r.currency, (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : r.total, uiText(platformLabel[r.state])]))}
+      exportRows={(filtered = rows) => downloadModuleCsv(sanitizeExportFilename(`${uiText('参考成本')}.csv`, '参考成本.csv'), ['参考记录', '依据', '币种', '单位参考成本', '状态'].map(uiText), filtered.map(r => [r.code, maskBomText(r.description), r.currency, (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : r.total, uiText(platformLabel[r.state])]))}
       detail={r => <>
-        {r.state === 'Draft' && w.session.hasPermission('bom:write') && !isRowCostMasked(r) && isBomRowWritable(r) && <div className="mist-row mist-module-actions"><Button icon={Edit3} disabled={workbenchLocked} data-ai-sensitive="false" onClick={() => openForm(r)}>{uiText("编辑")}</Button></div>}
-        <p>{r.description}</p>
-        <BomSourceAnchors row={r} />
-        <DataTable ariaLabel={uiText("物料明细")} rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => <span>{l.description}</span> }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + uiUnit(l.unit) }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : platformMoney(l.unitCost, 4) }]} />
+        {r.state === 'Draft' && w.session.hasPermission('bom:write') && !isRowCostMasked(r) && !isBomProtected(r) && isBomRowWritable(r) && <div className="mist-row mist-module-actions"><Button icon={Edit3} disabled={workbenchLocked} data-ai-sensitive="false" onClick={() => openForm(r)}>{uiText("编辑")}</Button></div>}
+        <p>{maskBomText(r.description)}</p>
+        <BomSourceAnchors row={r} maskText={maskBomText} />
+        <DataTable ariaLabel={uiText("物料明细")} rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => <span>{maskBomText(l.description)}</span> }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + uiUnit(l.unit) }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : platformMoney(l.unitCost, 4) }]} />
         <KeyValue items={[{ label: '人工成本', value: (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : platformMoney(r.labor, 4) }, { label: '其他费用', value: (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : platformMoney(r.overhead, 4) }, { label: '单位总成本', value: (r.costMasked || !canReadBomCost) ? uiText('已隐藏') : platformMoney(r.total, 4) + ' ' + r.currency }]} />
       </>}
     />

@@ -3,7 +3,8 @@ import { randomUUID } from 'node:crypto';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
-import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
+import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
+import { companyAdministratorIds } from '../auth/companyAdministration';
 import { resolveAuditActorId } from '../audit/routeAudit';
 
 export class CompanyAccountError extends Error {
@@ -31,22 +32,66 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
       include: { company: true, user: true },
     });
     if (!member || !['active', 'suspended'].includes(member.status)) throw new CompanyAccountError('账号不存在。', 404, 'NOT_FOUND');
+    const isSuperAdminRoleEntry = (ur: any) => Boolean(
+      ur?.role?.code === SYSTEM_ROLE_IDS.SUPER_ADMIN
+      || ur?.role?.id === `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}`
+      || (typeof ur?.roleId === 'string' && systemRoleCode(ur.roleId) === SYSTEM_ROLE_IDS.SUPER_ADMIN),
+    );
     if (!input.isPlatformCompany) {
+      if (member.company && member.company.status !== undefined && member.company.status !== 'active') {
+        throw new CompanyAccountError('公司已停用，无法变更成员访问状态。', 409, 'COMPANY_INACTIVE');
+      }
       if ((member.user as any)?.platformRole === 'platform_admin') {
         throw new CompanyAccountError('平台管理员账号只能由平台管理员维护。', 403, 'FORBIDDEN');
       }
-      if (input.actorIsOwner === false && typeof tx.userRole?.findMany === 'function') {
+      let liveActorIsOwner = input.actorIsOwner !== false;
+      if (typeof tx.userRole?.findFirst === 'function') {
+        const actorOwnerLink = await tx.userRole.findFirst({
+          where: {
+            userId: input.actorId,
+            role: {
+              companyId: input.companyId,
+              OR: [{ code: SYSTEM_ROLE_IDS.SUPER_ADMIN }, { id: `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}` }],
+            },
+          },
+          select: { id: true },
+        });
+        liveActorIsOwner = input.actorIsOwner !== false && Boolean(actorOwnerLink);
+        const configuredAdmins = companyAdministratorIds((member.company as any)?.settings);
+        const actorCanManage = liveActorIsOwner
+          || configuredAdmins.includes(input.actorId)
+          || Boolean(await tx.userRole.findFirst({
+            where: {
+              userId: input.actorId,
+              role: {
+                companyId: input.companyId,
+                OR: [
+                  { code: { in: [SYSTEM_ROLE_IDS.SUPER_ADMIN, SYSTEM_ROLE_IDS.ADMIN] } },
+                  { id: { in: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}`, `${SYSTEM_ROLE_IDS.ADMIN}@${input.companyId}`] } },
+                  { permissions: { some: { permission: { scope: 'users:admin' } } } },
+                ],
+              },
+            },
+            select: { id: true },
+          }));
+        if (!actorCanManage) {
+          throw new CompanyAccountError('当前账号的管理权限已变更，无权变更成员访问状态。', 403, 'FORBIDDEN');
+        }
+      }
+      if (!liveActorIsOwner && typeof tx.userRole?.findMany === 'function') {
         const currentTargetRoles = await tx.userRole.findMany({
           where: { userId: input.userId, role: { companyId: input.companyId } },
           include: { role: true },
           orderBy: { id: 'asc' },
           take: 201,
         });
-        if (currentTargetRoles.length > 200) {
-          throw new CompanyAccountError('目标账号岗位记录超出安全上限，请联系管理员核对。', 503, 'AUTHORIZATION_UNAVAILABLE');
-        }
-        if (currentTargetRoles.some((ur: any) => ur.role && (ur.role.code === SYSTEM_ROLE_IDS.SUPER_ADMIN || ur.role.id === `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}`))) {
-          throw new CompanyAccountError('老板账号只能由老板本人维护。', 403, 'FORBIDDEN');
+        if (Array.isArray(currentTargetRoles)) {
+          if (currentTargetRoles.length > 200) {
+            throw new CompanyAccountError('目标账号岗位记录超出安全上限，请联系管理员核对。', 503, 'AUTHORIZATION_UNAVAILABLE');
+          }
+          if (currentTargetRoles.some(isSuperAdminRoleEntry)) {
+            throw new CompanyAccountError('老板账号只能由老板本人维护。', 403, 'FORBIDDEN');
+          }
         }
       }
     }
@@ -78,7 +123,7 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
         where: { companyId_userId: { companyId: input.companyId, userId: input.actorId } },
         include: { user: true },
       });
-      if (actorMember === null || (actorMember && (actorMember.status !== 'active' || (actorMember.user && (actorMember.user.status !== 'active' || actorMember.user.deletedAt !== null))))) {
+      if (actorMember === null || (actorMember && (actorMember.status !== 'active' || (actorMember.user && (actorMember.user.status !== 'active' || actorMember.user.deletedAt != null))))) {
         throw new CompanyAccountError('当前账号已无权操作该公司成员。', 401, 'SESSION_REVOKED');
       }
     }

@@ -93,6 +93,7 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
         findFirst: vi.fn().mockResolvedValue(null),
         findUnique: vi.fn(async ({ where }: any) => {
           if (where.id === 'owner-a') return { id: 'owner-a', displayName: 'Owner A', email: 'owner@example.com', status: 'active', deletedAt: null, platformRole: null, metadata: {} };
+          if (where.id === 'admin-a') return { id: 'admin-a', displayName: 'Admin A', email: 'admin@example.com', status: 'active', deletedAt: null, platformRole: null, metadata: {} };
           if (where.id === 'u-pending') return { id: 'u-pending', displayName: '待审员工', email: 'p@example.com', status: 'pending', metadata: {}, primaryDeptId: 'dept-a' };
           if (where.id === 'u-reset') return { id: 'u-reset', displayName: '重置员工', email: 'r@example.com', status: 'active', metadata: {} };
           if (where.id === 'u-new') return { id: 'u-new', displayName: '新员工', email: 'new@example.com', status: 'active', metadata: {} };
@@ -103,7 +104,9 @@ describe('W131 Pkg-B: admin audit companyId, DELETE role TOCTOU, permission vali
         updateMany: vi.fn().mockResolvedValue({ count: 1 }),
       },
       userRole: {
-        findFirst: vi.fn().mockResolvedValue(null),
+        findFirst: vi.fn(async ({ where }: any) => (
+          where?.userId === 'owner-a' ? { id: 'ur-owner-a' } : null
+        )),
         findMany: vi.fn(async ({ where }: any) => (
           where?.userId === 'owner-a'
             ? [{ userId: 'owner-a', roleId: roleGmA.id, role: roleGmA }]

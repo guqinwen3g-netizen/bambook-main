@@ -440,8 +440,8 @@ describe('Wave CH2 后端 0-DDL 深度加固回归 (CH2-01..CH2-10)', () => {
   it('CH2-10: CRM/主单审批/MOQ/索赔/knowledge-acl 有界 findMany 与 deletedAt:null 守卫', () => {
     const crmSrc = fs.readFileSync(path.resolve(__dirname, '../crm/crmService.ts'), 'utf8');
     expect(crmSrc).toContain('where: { id: { in: chunk }, isOrganization: false, deletedAt: null }');
-    expect(crmSrc).toContain('take: 5000');
-    expect(crmSrc).toContain("orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 5000");
+    expect(crmSrc).toContain('const PIPELINE_SCAN_CAP = 5000;');
+    expect(crmSrc).toContain("orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: PIPELINE_SCAN_CAP + 1");
 
     const adminSrc = fs.readFileSync(path.resolve(__dirname, '../admin/route.ts'), 'utf8');
     expect(adminSrc).toContain('where: { document: { deletedAt: null } }');

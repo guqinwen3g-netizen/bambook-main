@@ -1,6 +1,6 @@
 import {TRIMMING_CATEGORIES,validateTrimmingCategoryParameters,type TrimmingCategory,type TrimmingCategoryParameters} from '../_shared/trimmingFields';
 import {isCalendarDay,mistBusinessDate} from './mistBusinessClock';
-import {productionSupplierUnavailableReason} from './mistSupplierStatus';
+import {isServiceSupplier,productionSupplierUnavailableReason} from './mistSupplierStatus';
 import { MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import type {MarketProduct,ProductSource} from './mistMarket';
@@ -8,6 +8,8 @@ import type {MarketProduct,ProductSource} from './mistMarket';
 export type TrimCatalogProfile={category:TrimmingCategory;manufacturerRelationId?:string;parameters:TrimmingCategoryParameters};
 export type TrimQuoteTerms={date:string;unit:string;moqUnit?:string;conditions?:string;fileIds:string[]};
 export type TrimProfileInput={productId:string;category:TrimmingCategory;manufacturerRelationId?:string|null;parameters:TrimmingCategoryParameters};
+
+const ALLOWED_MANUFACTURER_CATEGORIES = new Set(['Supplier', 'Agent', 'Partner']);
 
 export function saveTrimProfile(root:MistState,ctx:MistContext,product:MarketProduct,input:TrimProfileInput):void{
   if(product.category!=='trimming'||product.status!=='active')throw new MistCommandError('PRECONDITION','请选择在用的辅料档案');
@@ -26,12 +28,16 @@ export function saveTrimProfile(root:MistState,ctx:MistContext,product:MarketPro
     else{
       const relation=root.market.relations.find(r=>r.id===input.manufacturerRelationId);
       const isSupplierRelation=Boolean(relation&&(relation.supplierId||relation.category==='Supplier'));
-      if(!relation||relation.status!=='active'||(isSupplierRelation&&!canReadSuppliers))throw new MistCommandError('PRECONDITION','所选生产厂家资料不可用');
-      if(input.manufacturerRelationId!==product.trimProfile?.manufacturerRelationId){
-        if(relation.hold)throw new MistCommandError('PRECONDITION',`${relation.name} 往来已冻结：${relation.hold.reason}`);
-        if(relation.supplierId){
-          const sup=root.market.suppliers.find(s=>s.id===relation.supplierId);
-          const supReason=sup?.status?productionSupplierUnavailableReason(sup,mistBusinessDate(ctx.now)):'';
+      const isAllowedManufacturer=Boolean(relation&&(isSupplierRelation||ALLOWED_MANUFACTURER_CATEGORIES.has(relation.category)));
+      const retainingSame=input.manufacturerRelationId===product.trimProfile?.manufacturerRelationId;
+      if(!relation||relation.status!=='active'||!isAllowedManufacturer||(isSupplierRelation&&!canReadSuppliers))throw new MistCommandError('PRECONDITION','所选生产厂家资料不可用');
+      if(!retainingSame&&relation.hold)throw new MistCommandError('PRECONDITION',`${relation.name} 往来已冻结：${relation.hold.reason}`);
+      if(relation.supplierId){
+        const sup=root.market.suppliers.find(s=>s.id===relation.supplierId);
+        if(!sup)throw new MistCommandError('PRECONDITION','所选生产厂家资料不可用');
+        if(isServiceSupplier(sup))throw new MistCommandError('PRECONDITION','服务商不能作为生产供应商');
+        if(!retainingSame){
+          const supReason=productionSupplierUnavailableReason({...sup,status:sup.status||'active'},mistBusinessDate(ctx.now));
           if(supReason)throw new MistCommandError('PRECONDITION',supReason);
         }
       }

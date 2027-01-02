@@ -1210,13 +1210,13 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         : false;
 
       // 跨域聚合：订单 + 发票 + 收付款（仅 L2 可见且具备对应模块读权时查询）
-      const [orders, invoices, payments] = bizVisible ? await Promise.all([
+      const [rawOrders, invoices, payments] = bizVisible ? await Promise.all([
         canReadOrders
           ? (prisma as any).order.findMany({
               where: { customerRelationId: id, deletedAt: null },
-              select: { id: true, code: true, status: true, type: true, product: true, quantity: true, unit:true, lines:{select:{quantity:true,unit:true}}, quoteAmount: true, dueDate: true, createdAt: true },
-              take: 50,
-              orderBy: { createdAt: 'desc' },
+              select: { id: true, code: true, status: true, type: true, product: true, quantity: true, unit:true, lines:{select:{quantity:true,unit:true,netValue:true}}, totalNet: true, quoteAmount: true, dueDate: true, createdAt: true },
+              take: 51,
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             })
           : Promise.resolve([]),
         canReadInvoices
@@ -1224,7 +1224,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
               where: { customerRelationId: id, deletedAt: null },
               select: { id: true, invoiceNumber: true, type: true, status: true, amount: true, currency: true, issueDate: true, dueDate: true },
               take: 50,
-              orderBy: { createdAt: 'desc' },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             })
           : Promise.resolve([]),
         canReadVouchers
@@ -1232,7 +1232,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
               where: { customerRelationId: id, deletedAt: null },
               select: { voucherNumber: true, type: true, status: true, amount: true, currency: true, paymentDate: true },
               take: 50,
-              orderBy: { createdAt: 'desc' },
+              orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             })
           : Promise.resolve([]),
       ]) : [[], [], []];
@@ -1259,12 +1259,56 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         }
         return { value: Math.round(total * 100) / 100, invalid: false };
       };
-      const orderCount: number | null = canReadOrders ? orders.length : null;
-      const totalOrderAmount: number | null = canReadOrders ? orders.reduce((sum: number, o: any) => sum + orderAmountOf(o), 0) : null;
+      const hasMoreOrders = rawOrders.length > 50;
+      const orders = hasMoreOrders ? rawOrders.slice(0, 50) : rawOrders;
+      let orderCount: number | null = canReadOrders ? orders.length : null;
+      let totalOrderAmount: number | null = canReadOrders ? orders.reduce((sum: number, o: any) => sum + orderAmountOf(o), 0) : null;
       let arTotal: number | null = canReadInvoices ? 0 : null;
       let receiptTotal: number | null = canReadVouchers ? 0 : null;
       let financialTotalsUnavailable = false;
       let summaryTruncated = false;
+      if (bizVisible && canReadOrders) {
+        const hasOrderCount = typeof (prisma as any).order?.count === 'function';
+        const hasOrderAgg = typeof (prisma as any).order?.aggregate === 'function';
+        if (hasOrderCount && hasOrderAgg) {
+          const [cnt, netAgg, fallbackAgg] = await Promise.all([
+            (prisma as any).order.count({ where: { customerRelationId: id, deletedAt: null } }),
+            (prisma as any).order.aggregate({
+              where: { customerRelationId: id, deletedAt: null, totalNet: { not: null } },
+              _sum: { totalNet: true },
+              _count: { _all: true },
+            }),
+            (prisma as any).order.aggregate({
+              where: { customerRelationId: id, deletedAt: null, totalNet: null },
+              _sum: { quoteAmount: true },
+              _count: { _all: true },
+            }),
+          ]);
+          if (typeof cnt === 'number' && Number.isFinite(cnt)) orderCount = cnt;
+          const totalRows = typeof cnt === 'number' && Number.isFinite(cnt) ? cnt : orders.length;
+          if (totalRows === 0) {
+            totalOrderAmount = 0;
+          } else {
+            const rawNetCount = netAgg?._count?._all;
+            const rawFallbackCount = fallbackAgg?._count?._all;
+            const netSum = typeof rawNetCount === 'number' && Number.isFinite(rawNetCount)
+              ? (rawNetCount === 0 ? 0 : parseStrictDbAmount(netAgg?._sum?.totalNet))
+              : null;
+            const fallbackSum = typeof rawFallbackCount === 'number' && Number.isFinite(rawFallbackCount)
+              ? (rawFallbackCount === 0 ? 0 : parseStrictDbAmount(fallbackAgg?._sum?.quoteAmount))
+              : null;
+            if (netSum !== null && fallbackSum !== null) {
+              totalOrderAmount = Math.round((netSum + fallbackSum) * 100) / 100;
+            } else if (hasMoreOrders) {
+              summaryTruncated = true;
+              totalOrderAmount = null;
+            }
+          }
+        } else if (hasMoreOrders) {
+          summaryTruncated = true;
+          totalOrderAmount = null;
+        }
+      }
       if (bizVisible && (canReadInvoices || canReadVouchers)) {
         const hasInvoiceAgg = typeof (prisma as any).invoice?.aggregate === 'function';
         const hasPaymentAgg = typeof (prisma as any).paymentVoucher?.aggregate === 'function';

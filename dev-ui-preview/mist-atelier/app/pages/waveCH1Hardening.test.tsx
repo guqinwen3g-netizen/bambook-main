@@ -242,7 +242,7 @@ describe('Wave CH1 前端权限脱敏与交互边界回归 (CH1-01..CH1-10)', ()
   it('CH1-07: ShippingPlansPanel 收货方仅在权限边沿跃迁时清空（不逐字拦截输入）且重置 factoryFilter', () => {
     const spSrc = fs.readFileSync(path.join(pagesDir, 'modules/ShippingPlansPanel.tsx'), 'utf8');
     expect(spSrc).toContain("if (!canReadSuppliers && factoryFilter !== 'all') setFactoryFilter('all');");
-    expect(spSrc).toContain('if (prev && !canReadCustomers) {');
+    expect(spSrc).toContain('if (!prev && consigneeProtected) {');
     expect(spSrc).not.toContain('if (!canReadCustomers) {\n      if (consignee !==');
   });
 

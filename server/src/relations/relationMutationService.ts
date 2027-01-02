@@ -327,12 +327,15 @@ export async function updateRelation(params: {
         const oldLim = existing.creditLimit === null || existing.creditLimit === undefined ? null : Number(existing.creditLimit);
         const newLim = payload.creditLimit === null || payload.creditLimit === undefined ? null : Number(payload.creditLimit);
         if (oldLim !== newLim) {
+          if (typeof tx.$executeRaw === 'function') {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
+          }
           let frozenOrRevoked = false;
           if (typeof tx.creditLimit?.findFirst === 'function') {
-            const b = await tx.creditLimit.findFirst({ where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } }, select: { id: true, status: true } });
+            const b = await tx.creditLimit.findFirst({ where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } }, orderBy: { id: 'asc' }, select: { id: true, status: true } });
             frozenOrRevoked = Boolean(b && (!b.status || b.status === 'Frozen' || b.status === 'Revoked'));
           } else if (typeof tx.creditLimit?.findMany === 'function') {
-            const rows = await tx.creditLimit.findMany({ where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } } });
+            const rows = await tx.creditLimit.findMany({ where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } }, orderBy: { id: 'asc' }, take: 1 });
             frozenOrRevoked = Array.isArray(rows) && rows.some((r: any) => !r?.status || r.status === 'Frozen' || r.status === 'Revoked');
           }
           if (frozenOrRevoked) throwCoded('CREDIT_FROZEN_OR_REVOKED', 'customer credit limit is frozen or revoked', 409);

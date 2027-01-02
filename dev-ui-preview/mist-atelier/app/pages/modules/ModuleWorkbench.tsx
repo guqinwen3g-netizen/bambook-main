@@ -23,7 +23,7 @@ export const moduleSignature = (value: ModuleValue | undefined): { svg: string }
 /** 合同与资金类批准的手写签字字段（必填，整行）。 */
 export const signatureField = (label = '批准签字'): ModuleField => ({ key: 'signature', label, type: 'signature', required: true });
 export type ModuleValues = Record<string, ModuleValue>;
-type ModuleFieldCondition = {key:string;values:string[]};
+type ModuleFieldCondition = {key:string;values?:string[];notEmpty?:boolean;match?:(value:string,values:ModuleValues)=>boolean};
 /** files：上传后的附件 ID 以逗号分隔存入取值，用 moduleFileIds 读取。 */
 /** signature：当场手写签字，取值为签字 SVG；用 moduleSignature 读取，作为命令的 signature 选项发送（不进命令 payload）。 */
 export const fieldRequired=(f:ModuleField,values:ModuleValues)=>!!f.required||!!f.requiredIf?.(values);
@@ -34,7 +34,7 @@ export type ModuleEditorSpec = {title:string;preserveTitle?:boolean;openRecovere
  * Any unassigned fields remain visible in fallback sections; a partial declaration can never hide data. */
 /** Applicability only: authorization and transaction constraints remain server-owned. */
 export function moduleVisibleFields(spec:ModuleEditorSpec,values:ModuleValues=spec.initialValues){
-  const current={...spec.initialValues,...values};return spec.fields.filter(field=>!field.when||(Array.isArray(field.when)?field.when:[field.when]).every(condition=>condition.values.includes(String(current[condition.key]??''))));
+  const current={...spec.initialValues,...values};return spec.fields.filter(field=>!field.when||(Array.isArray(field.when)?field.when:[field.when]).every(condition=>{const v=String(current[condition.key]??'');if(condition.match)return condition.match(v,current);if(condition.notEmpty)return v.trim().length>0;return (condition.values||[]).includes(v);}));
 }
 function applicableValues(spec:ModuleEditorSpec,values:ModuleValues){
   const result={...values},active=new Set(moduleVisibleFields(spec,values).map(field=>field.key));

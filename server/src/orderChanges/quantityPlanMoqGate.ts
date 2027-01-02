@@ -26,7 +26,8 @@ export async function assertOriginalQuantityDecision(tx:any,approval:any){
  const rawActorId=approval.bossFinalBypassBy??approval.reviewerId;
  const actorId=typeof rawActorId==='string'&&rawActorId.trim()?rawActorId.trim():'';
  if(!actorId)fail();
- const audits=await tx.auditLog.findMany({where:{targetType:'ApprovalRequest',targetId:approval.id},orderBy:[{createdAt:'desc'},{id:'desc'}],take:50});
+ const audits=await tx.auditLog.findMany({where:{targetType:'ApprovalRequest',targetId:approval.id},orderBy:[{createdAt:'desc'},{id:'desc'}],take:51});
+ if(audits.length>50)throw Object.assign(new Error('数量计划审批审计取证超出安全上限，请联系管理员核对'),{code:'AUDIT_EVIDENCE_OVERFLOW',status:503,statusCode:503});
  const facts=audits.filter((a:any)=>{const fact=a.detail?.approvalDecisionFact;const factActor=typeof fact?.decisionActorId==='string'?fact.decisionActorId.trim():'';return matchesVerifiedAuditActor(a,actorId)&&fact?.schemaVersion===1&&fact.status==='approved'&&fact.actionType===approval.actionType&&fact.targetType===approval.targetType&&fact.targetId===approval.targetId&&factActor===actorId&&fact.decidedAt===approval.decidedAt.toISOString()&&fact.contentFingerprint===approval.payload.contentFingerprint;});
  if(facts.length!==1)fail();
 }
@@ -40,7 +41,7 @@ async function currentActor(tx:any,id:string,companyId?:string|null){
 function configFacts(row:any){return {id:row.id,effectiveFrom:row.effectiveFrom.toISOString(),updatedAt:row.updatedAt.toISOString(),fabricDefaultMoq:row.fabricDefaultMoq,garmentDefaultMoq:row.garmentDefaultMoq,capsuleMoq:row.capsuleMoq};}
 async function lockedActiveConfig(tx:any){
  await tx.$queryRawUnsafe('SELECT id FROM "MoqThresholdConfig" WHERE "isActive"=true ORDER BY id FOR UPDATE');
- const cfg=await tx.moqThresholdConfig.findFirst({where:{isActive:true},orderBy:{effectiveFrom:'desc'}});
+ const cfg=await tx.moqThresholdConfig.findFirst({where:{isActive:true},orderBy:[{effectiveFrom:'desc'},{id:'desc'}]});
  if(!cfg||![cfg.fabricDefaultMoq,cfg.garmentDefaultMoq,cfg.capsuleMoq].every(v=>typeof v==='number'&&Number.isFinite(v)&&v>0))throw businessError('CONFLICT','历史订单缺少已核实 MOQ 快照且当前没有有效配置，请先核实配置');
  return cfg;
 }
@@ -98,7 +99,7 @@ export async function requireProposedPlanMoq(tx:any,cr:any,validated:any,approva
  if(proposed.lines.every(line=>line.compliant))return null;
  const approved=await findCurrentMoqApproval(tx,'Order',cr.orderId,proposed,{plannedReference:reference,...(companyId!==undefined?{companyId}:{})});if(approved)return null;
  const payload={policyKey:'moq_exemption',reason:'quantity_change_below_moq',moqBasisVersion:1,moqBasis:proposed.basis,moqBasisHash:proposed.basisHash,plannedQuantityChange:reference,contentFingerprint:''};payload.contentFingerprint=moqApprovalFingerprint(payload);
- const pending=await tx.approvalRequest.findFirst({where:{requesterId:cr.requesterId,targetType:'Order',targetId:cr.orderId,actionType:'order:moq-exemption',status:'pending'},orderBy:{createdAt:'desc'}});
+ const pending=await tx.approvalRequest.findFirst({where:{requesterId:cr.requesterId,targetType:'Order',targetId:cr.orderId,actionType:'order:moq-exemption',status:'pending'},orderBy:[{createdAt:'desc'},{id:'desc'}]});
  if(pending){if(canonicalClaimJson(pending.payload)!==canonicalClaimJson(payload))return {approvalRequestId:pending.id,message:'原 MOQ 未决审批依据不同，请先处理原审批，再申请当前数量计划豁免'};return {approvalRequestId:pending.id,message:'数量变更后低于 MOQ，请先批准该数量计划的 MOQ 豁免'};}
  const approval=await approvalCreateService.createBusinessApproval({client:tx,requesterId:cr.requesterId,targetType:'Order',targetId:cr.orderId,actionType:'order:moq-exemption',risk:'high',...(companyId!==undefined?{companyId}:{}),payload});
  const {actorId:auditActorId,unknownClaim}=await resolveAuditActorId(tx,validated.actor.userId);
@@ -109,7 +110,8 @@ export async function requireProposedPlanMoq(tx:any,cr:any,validated:any,approva
 /** Real approval kernel validates future facts without changing stored business quantity. */
 export async function assertPlannedMoqRequestFact(tx:any,approval:any,cr:any){
  const payload=approval.payload,ref=payload.plannedQuantityChange;
- const rows=await tx.auditLog.findMany({where:{targetType:'ApprovalRequest',targetId:approval.id},orderBy:[{createdAt:'desc'},{id:'desc'}],take:50});
+ const rows=await tx.auditLog.findMany({where:{targetType:'ApprovalRequest',targetId:approval.id},orderBy:[{createdAt:'desc'},{id:'desc'}],take:51});
+ if(rows.length>50)throw Object.assign(new Error('MOQ 数量计划审批审计取证超出安全上限，请联系管理员核对'),{code:'AUDIT_EVIDENCE_OVERFLOW',status:503,statusCode:503});
  const facts=rows.filter((a:any)=>{const fact=a.detail?.plannedQuantityMoqRequestFact;const expectedActor=typeof fact?.creationActorId==='string'&&fact.creationActorId.trim()?fact.creationActorId.trim():'';return a.action==='request_quantity_plan_moq_exemption'&&a.detail?.source==='service:order-change:quantity-moq'&&fact?.schemaVersion===1&&matchesVerifiedAuditActor(a,expectedActor)&&fact.authority?.scope==='order:change_request:apply'&&fact.changeRequestId===cr.id&&fact.orderId===cr.orderId&&fact.requesterId===cr.requesterId&&fact.lineQuantityPlanHash===ref.lineQuantityPlanHash&&fact.originalMoqBasisHash===ref.originalMoqBasisHash&&fact.proposedMoqBasisHash===payload.moqBasisHash&&fact.contentFingerprint===payload.contentFingerprint;});
  if(facts.length!==1)throw businessError('CONFLICT','MOQ 数量计划原申请授权事实未核实（legacy_unverified）');
  return facts[0].detail.plannedQuantityMoqRequestFact;

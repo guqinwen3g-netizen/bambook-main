@@ -73,10 +73,10 @@ export async function resolveQuotationBusinessLeader(
     const rows = await db.userRole.findMany({
       where: { userId: owner.id, role: { companyId } },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: OWNER_ROLE_CAP,
+      take: OWNER_ROLE_CAP + 1,
       select: { departmentId: true },
     });
-    if (rows.length >= OWNER_ROLE_CAP) return fail('报价负责业务员当前公司岗位记录超出安全核验上限，请先核对。');
+    if (rows.length > OWNER_ROLE_CAP) return fail('报价负责业务员当前公司岗位记录超出安全核验上限，请先核对。');
     if (rows.length > 0) {
       const seen = new Set<string>();
       const activeDepts: Array<{ id: string; status: string; companyId: string | null }> = [];
@@ -109,9 +109,9 @@ export async function resolveQuotationBusinessLeader(
     },
     include: { department: true },
     orderBy: { id: 'asc' },
-    take: TEAM_CAP,
+    take: TEAM_CAP + 1,
   });
-  if (teams.length >= TEAM_CAP) return fail('对应业务团队数量超出安全解析上限，请先核对团队归属。');
+  if (teams.length > TEAM_CAP) return fail('对应业务团队数量超出安全解析上限，请先核对团队归属。');
   const candidates = teams.filter((team: any) =>
     (!companyId || team.department?.companyId === companyId)
     && teamBusinessFamilies(team).includes(family));

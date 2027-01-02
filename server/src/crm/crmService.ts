@@ -1407,7 +1407,30 @@ export function createCrmService(prisma: PrismaClient) {
   async function getOpportunityPipelineSummary(opts: { salesRepId?: string } = {}): Promise<Record<string, { count: number; totalAmount: number }>> {
     const where: Record<string, unknown> = { deletedAt: null };
     if (opts.salesRepId) where.salesRepId = opts.salesRepId;
-    const opportunities = await prisma.opportunity.findMany({ where: where as any, select: { stage: true, amount: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 5000 });
+    if (typeof (prisma.opportunity as any)?.groupBy === 'function') {
+      const grouped = await (prisma.opportunity as any).groupBy({
+        by: ['stage'],
+        where,
+        _count: { _all: true },
+        _sum: { amount: true },
+      });
+      if (Array.isArray(grouped)) {
+        const summary: Record<string, { count: number; totalAmount: number }> = {};
+        for (const row of grouped) {
+          if (!row || typeof row.stage !== 'string') continue;
+          summary[row.stage] = {
+            count: Number(row._count?._all ?? 0),
+            totalAmount: Number(row._sum?.amount ?? 0),
+          };
+        }
+        return summary;
+      }
+    }
+    const PIPELINE_SCAN_CAP = 5000;
+    const opportunities = await prisma.opportunity.findMany({ where: where as any, select: { stage: true, amount: true }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: PIPELINE_SCAN_CAP + 1 });
+    if (opportunities.length > PIPELINE_SCAN_CAP) {
+      throw Object.assign(new Error('商机记录超出管线汇总安全上限，请缩小筛选范围后重试'), { code: 'QUERY_LIMIT_EXCEEDED', status: 503, statusCode: 503 });
+    }
     const summary: Record<string, { count: number; totalAmount: number }> = {};
     for (const opp of opportunities) {
       if (!summary[opp.stage]) summary[opp.stage] = { count: 0, totalAmount: 0 };

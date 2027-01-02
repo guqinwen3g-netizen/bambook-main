@@ -38,8 +38,11 @@ const pickNewerAudit = (a: any, b: any): any => {
 };
 async function findNewestMatchingAudit(auditLog: any, where: any, predicate: (row: any) => boolean): Promise<any> {
   if (typeof auditLog?.findMany === 'function') {
-    const rows = await auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+    const rows = await auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 51 });
     if (Array.isArray(rows)) {
+      if (rows.length > 50) {
+        throw Object.assign(new Error('成衣封样审计取证超出安全上限，请联系管理员核对'), { code: 'AUDIT_EVIDENCE_OVERFLOW', status: 503, statusCode: 503 });
+      }
       const matched = rows.find(predicate);
       if (matched) return matched;
       if (rows.length > 0) return null;
@@ -110,7 +113,10 @@ export async function assertNativeGarmentRound(tx: any, round: any, sealed = fal
   if (Number(round.qcReviewedAt) > Number(a.submittedAt) || Number(a.submittedAt) > Number(confirmation.registeredAt)
     || (sealed && Number(confirmation.registeredAt) > Number(a.sealedAt))) reject('CONFLICT', '成衣样品的实际门禁时间不一致，请核对原记录');
   const audits = await tx.auditLog.findMany({ where: { targetType: 'DevelopmentCase', targetId: round.developmentCaseId,
-    action: { in: ['submit_garment_sample_qc', 'confirm_garment_sample'] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+    action: { in: ['submit_garment_sample_qc', 'confirm_garment_sample'] } }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 51 });
+  if (Array.isArray(audits) && audits.length > 50) {
+    throw Object.assign(new Error('成衣轮次审批审计取证超出安全上限，请联系管理员核对'), { code: 'AUDIT_EVIDENCE_OVERFLOW', status: 503, statusCode: 503 });
+  }
   const qc = audits.filter((row: any) => matchesAuditActor(row, round.qcReviewedBy) && row.detail?.source === 'route:samples:garment-gate'
     && row.detail.after?.roundId === round.id && row.detail.after.qcStatus === 'passed'
     && (!row.detail.after.qcReviewedAt || String(row.detail.after.qcReviewedAt) === String(round.qcReviewedAt)));

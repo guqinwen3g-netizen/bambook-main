@@ -120,10 +120,10 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
       const rows = await prisma.userRole.findMany({
         where: { userId: requesterId, role: { companyId } },
         orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-        take: REQUESTER_ROLE_CAP,
+        take: REQUESTER_ROLE_CAP + 1,
         select: { departmentId: true },
       });
-      if (rows.length >= REQUESTER_ROLE_CAP) {
+      if (rows.length > REQUESTER_ROLE_CAP) {
         throw noReviewerError(requesterId, DEPT_NONE, '申请人当前公司岗位记录超出安全核验上限', 'REQUESTER_DEPARTMENT_AMBIGUOUS');
       }
       if (rows.length > 0) {
@@ -426,11 +426,11 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     const rows = await prisma.userRole.findMany({
       where: { ...roleWhere(CLAIM_LEADER_ROLE_IDS), userId: { not: requesterId }, user: candidateUserWhere() },
       orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
-      take: CLAIM_LEADER_CAP,
+      take: CLAIM_LEADER_CAP + 1,
       select: { userId: true },
     });
     const ids = [...new Set(rows.map(row => row.userId))];
-    if (rows.length < CLAIM_LEADER_CAP && ids.length === 1) return { reviewerId: ids[0], route: 'CLAIM_GENERAL_LEADER', departmentSnapshotId };
+    if (rows.length <= CLAIM_LEADER_CAP && ids.length === 1) return { reviewerId: ids[0], route: 'CLAIM_GENERAL_LEADER', departmentSnapshotId };
     throw noReviewerError(requesterId, departmentSnapshotId, '索赔须配置有效 ADMIN 总领导；多位候选时请明确部门领导后重新提交');
   }
 

@@ -1,5 +1,6 @@
 import { addToMap } from '../../../../../server/src/shared/numericMap';
-import { businessInputInstant } from '../../runtime/businessClock';
+import { isCalendarDay, parseStrictBusinessInstant } from '../../../../../server/src/shared/mistBusinessClock';
+import { businessInputInstant, businessNow } from '../../runtime/businessClock';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {fulfillmentDocumentFamily} from '../../../../../server/src/shared/mistFulfillment';
 import {BL_KIND_LABEL,DOCUMENT_TYPE_LABEL,DOCUMENT_TYPES,OWN_DOCUMENT_TYPES,PER_ORDER_TYPES,POST_DEPARTURE_TYPES,isOwnDocumentType,type BillOfLadingKind,type OwnDocumentType} from '../../../../../server/src/shared/mistDocumentTypes';
@@ -310,21 +311,36 @@ export function DocumentCenterPage() {
     (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties) : (raw || '')),
     [hiddenCounterparties],
   );
+  const stripDocHiddenForSearch = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties, '') : (raw || '')),
+    [hiddenCounterparties],
+  );
   const canReadCustomersRef = React.useRef(canReadCustomers);
   canReadCustomersRef.current = canReadCustomers;
+  const canReadSuppliersRef = React.useRef(canReadSuppliers);
+  canReadSuppliersRef.current = canReadSuppliers;
   const prevCanReadCustomersRef = React.useRef(canReadCustomers);
+  const prevCanReadSuppliersRef = React.useRef(canReadSuppliers);
   const editingDraftMaskedRef = React.useRef(false);
   React.useEffect(() => {
-    const had = prevCanReadCustomersRef.current;
+    const hadCust = prevCanReadCustomersRef.current;
+    const hadSup = prevCanReadSuppliersRef.current;
     prevCanReadCustomersRef.current = canReadCustomers;
-    if (had && !canReadCustomers && editingDraftMaskedRef.current && !dialogSubmittingRef.current) {
+    prevCanReadSuppliersRef.current = canReadSuppliers;
+    if (((hadCust && !canReadCustomers) || (hadSup && !canReadSuppliers)) && editingDraftMaskedRef.current && !dialogSubmittingRef.current) {
       editingDraftMaskedRef.current = false;
       setDialog(null);
     }
-  }, [canReadCustomers, setDialog]);
+  }, [canReadCustomers, canReadSuppliers, setDialog]);
   const isDraftProtectedForCustomer = React.useCallback(
-    (d: FulfillmentDocument) => !canReadCustomers && (maskDocText(d.title) !== (d.title || '') || maskDocText(d.content) !== (d.content || '')),
-    [canReadCustomers, maskDocText],
+    (d: FulfillmentDocument) =>
+      (!canReadCustomers || !canReadSuppliers) && (
+        maskDocText(d.title) !== (d.title || '')
+        || maskDocText(d.content) !== (d.content || '')
+        || maskDocText(d.externalIssue?.issuer) !== (d.externalIssue?.issuer || '')
+        || maskDocText(d.externalIssue?.evidence) !== (d.externalIssue?.evidence || '')
+      ),
+    [canReadCustomers, canReadSuppliers, maskDocText],
   );
   const displayCustomer = (raw?: string) => (canReadCustomers ? (raw || '') : (raw ? uiText('已隐藏') : ''));
   const needle = query.trim().toLowerCase();
@@ -333,8 +349,8 @@ export function DocumentCenterPage() {
     if (typeFilter !== 'all' && d.type !== typeFilter) return false;
     if (!needle) return true;
     const ship = shipmentById.get(d.shipmentId);
-    return `${d.number} ${d.externalRef || ''} ${maskDocText(d.title)} ${d.type} ${ship?.code || ''} ${canReadCustomers ? (ship?.customer || '') : ''} ${orderCodeById.get(d.orderId) || ''} ${maskDocText(d.externalIssue?.issuer || '')}`.toLowerCase().includes(needle);
-  }), [inDomain, typeFilter, needle, shipmentById, orderCodeById, canReadCustomers, maskDocText]);
+    return `${d.number} ${d.externalRef || ''} ${stripDocHiddenForSearch(d.title)} ${d.type} ${ship?.code || ''} ${canReadCustomers ? (ship?.customer || '') : ''} ${orderCodeById.get(d.orderId) || ''} ${stripDocHiddenForSearch(d.externalIssue?.issuer || '')}`.toLowerCase().includes(needle);
+  }), [inDomain, typeFilter, needle, shipmentById, orderCodeById, canReadCustomers, stripDocHiddenForSearch]);
   const statusCounts = React.useMemo(() => {
     const out: Record<StatusFilter, number> = { active: 0, draft: 0, issued: 0, void: 0 };
     for (const d of searched) {
@@ -472,30 +488,51 @@ export function DocumentCenterPage() {
       label: row.customer ? `${row.code} · ${canReadCustomersRef.current ? row.customer : uiText('已隐藏')}` : row.code,
     })),
   ];
-  const contractDueTerms=(orderId:string)=>shipmentReceivableDueCondition(orderById.get(orderId)?.governance?.contract)?.terms||'';
-  const ciDueFields:ModuleField[]=[{...field('dueDate','应收到期日','date'),when:[{key:'type',values:['CI']},{key:'orderId',values:fixedDueOrderIds}]},{...field('conditionalDueTerms','合同账期','text',false),readonly:true,when:[{key:'type',values:['CI']},{key:'orderId',values:conditionalDueOrderIds}]}];
+  const contractDueTerms=(orderId:string)=>{
+    const liveState = liveCdIssue.current.state ?? state;
+    const ord = liveState?.orders.find(o => o.id === orderId) ?? orderById.get(orderId);
+    return shipmentReceivableDueCondition(ord?.governance?.contract)?.terms||'';
+  };
+  const isLiveConditionalDueOrder = (orderId: string): boolean => {
+    const liveState = liveCdIssue.current.state ?? state;
+    const ord = liveState?.orders.find(o => o.id === orderId) ?? orderById.get(orderId);
+    return Boolean(ord && !ord.replacementSource && shipmentReceivableDueCondition(ord.governance?.contract));
+  };
+  const isLiveReplacementOrder = (orderId: string): boolean => {
+    const liveState = liveCdIssue.current.state ?? state;
+    const ord = liveState?.orders.find(o => o.id === orderId) ?? orderById.get(orderId);
+    return Boolean(ord?.replacementSource);
+  };
+  const ciDueFields:ModuleField[]=[
+    {...field('dueDate','应收到期日','date'),when:[{key:'type',values:['CI']},{key:'orderId',match:id=>Boolean(id)&&!isLiveReplacementOrder(id)&&!isLiveConditionalDueOrder(id)}]},
+    {...field('conditionalDueTerms','合同账期','text',false),readonly:true,when:[{key:'type',values:['CI']},{key:'orderId',match:id=>Boolean(id)&&isLiveConditionalDueOrder(id)}]},
+  ];
   const orderOptionsForShipment=(shipmentId:string)=>{
-    const ship=shipmentById.get(shipmentId);
-    const ids=ship?[...new Set(ship.lines.map(line=>line.orderId))]:[];
-    return [emptyOption,...(ids.length?ids.map(id=>({value:id,label:orderCode(id)||'订单不可用'})):(state?.orders||[]).filter(o => !state || isOrderWritableInScope(o, state, workspace?.access, meUserId)).map(o=>({value:o.id,label:o.code})))];
+    const liveState = liveCdIssue.current.state ?? state;
+    const ship = liveState?.fulfillment.shipments.find(row => row.id === shipmentId) ?? shipmentById.get(shipmentId);
+    const ids = ship ? [...new Set(ship.lines.map(line => line.orderId))] : [];
+    const codeOf = (id: string) => liveState?.orders.find(o => o.id === id)?.code || orderCode(id) || '订单不可用';
+    return [emptyOption,...(ids.length?ids.map(id=>({value:id,label:codeOf(id)})):(liveState?.orders||[]).filter(o => !liveState || isOrderWritableInScope(o, liveState, workspace?.access, meUserId)).map(o=>({value:o.id,label:o.code})))];
   };
   const dueOrderChange=(key:string,value:unknown,values:Record<string,unknown>)=>{
+    const liveState = liveCdIssue.current.state ?? state;
     if(key==='shipmentId'){
       const shipId=String(value||'');
-      const ship=shipmentById.get(shipId);
+      const ship=liveState?.fulfillment.shipments.find(row=>row.id===shipId)??shipmentById.get(shipId);
       const ids=ship?[...new Set(ship.lines.map(line=>line.orderId))]:[];
       const currentOrder=String(values.orderId||'');
       const nextOrder=ids.length===1?ids[0]:ids.includes(currentOrder)?currentOrder:'';
-      const contract=orderById.get(nextOrder)?.governance?.contract;
-      const firstCi=(f?.documents||[]).find(d=>d.shipmentId===shipId&&d.type==='CI');
-      const nextDue=conditionalDueOrderIdSet.has(nextOrder)?'':firstCi?.dueDate||suggestedReceivableDue(contract?.paymentNote,ship?.transport?.etd||ship?.plannedDate);
+      const contract=(liveState?.orders.find(o=>o.id===nextOrder)??orderById.get(nextOrder))?.governance?.contract;
+      const firstCi=(liveState?.fulfillment.documents||f?.documents||[]).find(d=>d.shipmentId===shipId&&d.type==='CI');
+      const nextDue=isLiveConditionalDueOrder(nextOrder)?'':firstCi?.dueDate||suggestedReceivableDue(contract?.paymentNote,ship?.transport?.etd||ship?.plannedDate);
       return {orderId:nextOrder,conditionalDueTerms:contractDueTerms(nextOrder),dueDate:nextDue};
     }
     const orderId=key==='orderId'?String(value):String(values.orderId||'');
-    const ship=shipmentById.get(String(values.shipmentId||''));
-    const contract=orderById.get(orderId)?.governance?.contract;
+    const shipId=String(values.shipmentId||'');
+    const ship=liveState?.fulfillment.shipments.find(row=>row.id===shipId)??shipmentById.get(shipId);
+    const contract=(liveState?.orders.find(o=>o.id===orderId)??orderById.get(orderId))?.governance?.contract;
     const autoDue=key==='orderId'&&!String(values.dueDate||'')?suggestedReceivableDue(contract?.paymentNote,ship?.transport?.etd||ship?.plannedDate):undefined;
-    return {conditionalDueTerms:contractDueTerms(orderId),...(conditionalDueOrderIdSet.has(orderId)?{dueDate:''}:autoDue?{dueDate:autoDue}:{})};
+    return {conditionalDueTerms:contractDueTerms(orderId),...(isLiveConditionalDueOrder(orderId)?{dueDate:''}:autoDue?{dueDate:autoDue}:{})};
   };
   const docSpec = (d?: FulfillmentDocument, base?: FulfillmentDocument): ModuleEditorSpec => {
     const snap = revLock.capture();
@@ -512,12 +549,18 @@ export function DocumentCenterPage() {
         ...(!fixed || src?.type === 'CI' ? ciDueFields : []),
         field('content', '单据正文', 'textarea'),
       ],
-      initialValues: { shipmentId: src?.shipmentId || (hasContext ? route.section || '' : ''), type: src?.type || 'PL', orderId: src?.orderId || '', number: d?.number || '', externalRef: src?.externalRef || '', title: src?.title || '', dueDate: conditionalDueOrderIds.includes(src?.orderId||'')?'':src?.dueDate||'',conditionalDueTerms:contractDueTerms(src?.orderId||''), content: src?.content || '' },
+      initialValues: { shipmentId: src?.shipmentId || (hasContext ? route.section || '' : ''), type: src?.type || 'PL', orderId: src?.orderId || '', number: d?.number || '', externalRef: src?.externalRef || '', title: src?.title || '', dueDate: isLiveConditionalDueOrder(src?.orderId||'')?'':src?.dueDate||'',conditionalDueTerms:contractDueTerms(src?.orderId||''), content: src?.content || '' },
       derive:dueOrderChange,
       submit: v => {
         const docType = (src?.type || text(v, 'type')) as DocType;
+        const resolvedOrderId = src ? src.orderId : text(v, 'orderId');
+        const conditionalDue = isLiveConditionalDueOrder(resolvedOrderId);
+        const rawDueDate = text(v, 'dueDate').trim();
+        if (docType === 'CI' && !conditionalDue && !isLiveReplacementOrder(resolvedOrderId) && rawDueDate && !isCalendarDay(rawDueDate)) {
+          throw new Error('应收到期日格式无效');
+        }
         const extRef = docType === 'CI' ? text(v, 'externalRef').trim() : undefined;
-        return runWithLock({ type: 'fulfillment.documents.save', payload: { ...(d ? { id: d.id } : {}), ...(base ? { baseDocumentId: base.id } : {}), shipmentId: src?.shipmentId || text(v, 'shipmentId'), orderId: src ? src.orderId : text(v, 'orderId'), type: docType, number: text(v, 'number'), ...(docType === 'CI' ? { externalRef: extRef } : {}), title: text(v, 'title'), dueDate: conditionalDueOrderIds.includes(src?src.orderId:text(v,'orderId'))?'':text(v, 'dueDate'), content: text(v, 'content'), fileIds: d?.fileIds || [] } }, snap);
+        return runWithLock({ type: 'fulfillment.documents.save', payload: { ...(d ? { id: d.id } : {}), ...(base ? { baseDocumentId: base.id } : {}), shipmentId: src?.shipmentId || text(v, 'shipmentId'), orderId: resolvedOrderId, type: docType, number: text(v, 'number'), ...(docType === 'CI' ? { externalRef: extRef } : {}), title: text(v, 'title'), dueDate: conditionalDue ? '' : rawDueDate, content: text(v, 'content'), fileIds: d?.fileIds || [] } }, snap);
       } };
   };
   const generateSpec = (s?: FulfillmentShipment, presetType?: OwnDocumentType, presetOrder?: string): ModuleEditorSpec => {
@@ -558,9 +601,15 @@ export function DocumentCenterPage() {
         return next;
       },
       submit: async v => {
+        const liveState = liveCdIssue.current.state ?? state;
         const shipmentId = target?.id || text(v, 'shipmentId'), type = text(v, 'type') as OwnDocumentType, orderId = PER_ORDER_TYPES.includes(type) ? text(v, 'orderId') : undefined;
-        const blocked = state ? documentGenerationBlocker(state, f?.shipments.find(row => row.id === shipmentId), type, orderId) : null;
+        const blocked = liveState ? documentGenerationBlocker(liveState, liveState.fulfillment.shipments.find(row => row.id === shipmentId), type, orderId) : null;
         if (blocked) throw new Error(blocked);
+        const conditionalDue = isLiveConditionalDueOrder(orderId || '');
+        const rawDueDate = text(v, 'dueDate').trim();
+        if (type === 'CI' && !conditionalDue && !isLiveReplacementOrder(orderId || '') && rawDueDate && !isCalendarDay(rawDueDate)) {
+          throw new Error('应收到期日格式无效');
+        }
         const extRef = type === 'CI' ? text(v, 'externalRef').trim() : '';
         const existingCiDraft = type === 'CI' && orderId ? draftCiOf(shipmentId, orderId) : undefined;
         const includeExternalRef = type === 'CI' && (!!extRef || !!existingCiDraft?.externalRef);
@@ -571,7 +620,7 @@ export function DocumentCenterPage() {
             shipmentId,
             type,
             ...(orderId ? { orderId } : {}),
-            ...(type === 'CI' && !conditionalDueOrderIds.includes(orderId||'') && text(v, 'dueDate') ? { dueDate: text(v, 'dueDate') } : {}),
+            ...(type === 'CI' && !conditionalDue && rawDueDate ? { dueDate: rawDueDate } : {}),
             ...(includeExternalRef ? { externalRef: extRef } : {}),
           },
         }, snap);
@@ -651,20 +700,33 @@ export function DocumentCenterPage() {
       }
     }
     // 指定用印人签发系统生成的单据时可选章盖印；其他人签发不带章，不显示这两项。
+    const sealSelectOptions = (currentState: MistState | null | undefined) => {
+      const list = d.generated?.length ? usableSeals(currentState, session.user?.id) : [];
+      return [{ value: '', label: '不盖章' }, ...list.map(seal => ({ value: seal.id, label: `${seal.name} · ${SEAL_KIND_LABEL[seal.kind]}` }))];
+    };
     const seals = d.generated?.length ? usableSeals(state, session.user?.id) : [];
-    const sealFields: ModuleField[] = seals.length ? [field('sealId', '加盖印章', 'select', false, [{ value: '', label: '不盖章' }, ...seals.map(seal => ({ value: seal.id, label: `${seal.name} · ${SEAL_KIND_LABEL[seal.kind]}` }))]), { ...field('sealReason', '用印事由', 'text', true), when: { key: 'sealId', values: seals.map(seal => seal.id) } }] : [];
+    const sealFields: ModuleField[] = seals.length
+      ? [
+          { ...field('sealId', '加盖印章', 'select', false, sealSelectOptions(state)), optionsOf: () => sealSelectOptions(liveCdIssue.current.state) },
+          { ...field('sealReason', '用印事由', 'text', true), when: { key: 'sealId', notEmpty: true } },
+        ]
+      : [];
     const condition = d.receivableDueCondition;
     const dueText = condition?.terms || (d.dueDate ? ui`到期 ${d.dueDate}` : uiText('到期日未填写'));
     const review = uiText(condition?.kind === 'deliveryAcceptance' ? '待财务核对验收资料' : '待财务确认金额');
     return { title: `签发 ${d.number} · V${d.version}`, submitLabel: '确认签发', ...(ciLines ? { description: ciHasMissingPrice ? ui`将生成应收：${uiText('待核对（缺行单价）')}，${dueText}，${review}。` : ciAmountInvalid || amount === null ? ui`将生成应收：${uiText('待核对（行金额异常）')}，${dueText}，${review}。` : ui`将生成应收 ${order!.currency} ${fmt(amount, 2)}，${dueText}，${review}。` } : {}), fields: sealFields, initialValues: seals.length ? { sealId: '', sealReason: '' } : {},
       submit: async v => {
         if (!canRef.current) throw new Error('当前账号没有单据维护权限');
-        const command={type:'fulfillment.documents.issue' as const,payload:{id:d.id,...(text(v,'sealId')?{sealId:text(v,'sealId'),sealReason:text(v,'sealReason').trim()}:{})}};
+        const chosenSealId = text(v, 'sealId');
+        const command={type:'fulfillment.documents.issue' as const,payload:{id:d.id,...(chosenSealId?{sealId:chosenSealId,sealReason:text(v,'sealReason').trim()}:{})}};
         const checked=liveCdIssue.current;
         const checkedRev=revLock.resolveRevision(maxValidRevision(checked.getLiveRevision?.(),checked.revision));
         if(!revLock.isCurrent(snap.scope,snap.epoch)||!checked.state||!checked.workspaceId||checked.loading||checked.error||checkedRev===undefined)throw new Error('单据资料未读取，请重新打开后核对');
         const current=checked.state.fulfillment.documents.find(row=>row.id===d.id);
         if(checked.workspaceId!==sourceWorkspaceId||!current||current.status!=='draft')throw new Error('单据已更新，请重新打开后核对');
+        if (chosenSealId && !usableSeals(checked.state, session.user?.id).some(seal => seal.id === chosenSealId)) {
+          throw new Error('所选印章当前不可用，请重新选择');
+        }
         const problem=generatedDocumentIssueProblem(checked.state,current);if(problem)throw new Error(problem);
         if(d.type==='CD'&&cdDocumentIssueBasis(checked.state,current)!==cdSource)throw new Error('报关资料或原件已更新，请重新打开后核对');
         dialogSubmittingRef.current = true;
@@ -690,7 +752,13 @@ export function DocumentCenterPage() {
         if (!revLock.isCurrent(snap.scope, snap.epoch) || !checked.state || !checked.workspaceId || checked.loading || checked.error) throw new Error('单据资料未读取，请重新打开后核对');
         const current = checked.state.fulfillment.documents.find(row => row.id === d.id);
         if (checked.workspaceId !== sourceWorkspaceId || !current || current.status !== 'draft') throw new Error('单据已更新，请重新打开后核对');
-        const command = { type: 'fulfillment.documents.archiveExternal' as const, payload: { id: d.id, issuer: text(v, 'issuer'), at: businessInputInstant(text(v, 'at')), evidence: text(v, 'evidence') } };
+        const rawAt = text(v, 'at').trim();
+        if (!rawAt || parseStrictBusinessInstant(rawAt) === null) throw new Error('实际签发时间格式无效');
+        const atIso = businessInputInstant(rawAt);
+        const atMs = parseStrictBusinessInstant(atIso);
+        if (atMs === null) throw new Error('实际签发时间格式无效');
+        if (atMs > businessNow().getTime() + 1000) throw new Error('实际签发时间不能晚于当前时间');
+        const command = { type: 'fulfillment.documents.archiveExternal' as const, payload: { id: d.id, issuer: text(v, 'issuer'), at: atIso, evidence: text(v, 'evidence') } };
         return runWithLock(command, snap);
       },
     };
@@ -726,7 +794,7 @@ export function DocumentCenterPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setTypeFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={FileText} title={uiText(invalidContext ? '来源出运不存在' : hasContext ? '本票还没有单据' : domain === 'fabric' ? '还没有面料出运单据' : '还没有成衣出运单据')} description={invalidContext ? uiText('来源出运不可用') : !hasContext && !shipments.length ? uiText('需先建立出运批次再生成单据') : undefined} action={createButton && !invalidContext && shipments.length ? <Button icon={FilePlus2} disabled={locked} title={uiText(locked ? '正在处理' : undefined)} data-ai-sensitive="false" onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button> : !invalidContext && !hasContext && !shipments.length && canReadShipments ? <Button onClick={() => go('shipments')}>{uiText("前往货运管理")}</Button> : undefined} />;
   const detail = selected && state
-    ? <DocumentDetail doc={selected} state={state} workspaceKey={`${session.sessionKey}:${workspace?.id || ''}`} can={can && isShipmentWritableForDocs(shipmentById.get(selected.shipmentId))} canInvoices={canSeeReceivables} canVoidRecognizedInvoice={canVoidRecognizedInvoice} canReadCustomers={canReadCustomers} draftProtected={isDraftProtectedForCustomer(selected)} maskText={maskDocText} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
+    ? <DocumentDetail doc={selected} state={state} workspaceKey={`${session.sessionKey}:${workspace?.id || ''}`} can={can && isShipmentWritableForDocs(shipmentById.get(selected.shipmentId))} canInvoices={canSeeReceivables} canVoidRecognizedInvoice={canVoidRecognizedInvoice} canReadCustomers={canReadCustomers} canReadSuppliers={canReadSuppliers} draftProtected={isDraftProtectedForCustomer(selected)} maskText={maskDocText} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
         onEdit={() => { if (isDraftProtectedForCustomer(selected)) return; setDialog(docSpec(selected)); }} onVersion={() => { if (isDraftProtectedForCustomer(selected)) return; setDialog(docSpec(undefined, selected)); }} onArchive={() => setDialog(archiveSpec(selected))} onVoid={() => setDialog(voidSpec(selected))}
         onIssue={() => setDialog(issueSpec(selected))} onBl={() => setDialog(blSpec(selected))} onRegenerate={() => setDialog(generateSpec(f?.shipments.find(row => row.id === selected.shipmentId), selected.type as OwnDocumentType, selected.orderId || undefined))}
         onAttach={added => attachFiles(root=>root.fulfillment.documents.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status!=='draft')throw new Error('单据已不在草稿状态，请重新打开后核对附件');return {type:'fulfillment.documents.save',payload:{id:current.id,shipmentId:current.shipmentId,orderId:current.orderId,type:current.type,number:current.number,...(current.externalRef?{externalRef:current.externalRef}:{}),title:current.title,dueDate:current.dueDate,content:current.content,fileIds}};},added)}
@@ -777,8 +845,8 @@ export function DocumentCenterPage() {
   </MistPage>;
 }
 
-function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, canVoidRecognizedInvoice, canReadCustomers = true, draftProtected = false, maskText = raw => raw || '', locked, onPick, onEdit, onVersion, onIssue, onArchive, onVoid, onAttach, onShipment, onInvoice, onOrder, onBl, onRegenerate, onPrint }: {
-  doc: FulfillmentDocument; state: MistState; workspaceKey: string; can: boolean; canInvoices: boolean; canVoidRecognizedInvoice: boolean; canReadCustomers?: boolean; draftProtected?: boolean; maskText?: (raw?: string) => string; locked: boolean; onPick: (d: FulfillmentDocument) => void; onPrint: (file: MistFile) => void;
+function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, canVoidRecognizedInvoice, canReadCustomers = true, canReadSuppliers = true, draftProtected = false, maskText = raw => raw || '', locked, onPick, onEdit, onVersion, onIssue, onArchive, onVoid, onAttach, onShipment, onInvoice, onOrder, onBl, onRegenerate, onPrint }: {
+  doc: FulfillmentDocument; state: MistState; workspaceKey: string; can: boolean; canInvoices: boolean; canVoidRecognizedInvoice: boolean; canReadCustomers?: boolean; canReadSuppliers?: boolean; draftProtected?: boolean; maskText?: (raw?: string) => string; locked: boolean; onPick: (d: FulfillmentDocument) => void; onPrint: (file: MistFile) => void;
   onBl: () => void; onRegenerate: () => void;
   onEdit: () => void; onVersion: () => void; onIssue: () => void; onArchive: () => void; onVoid: () => void; onAttach: (ids: string[]) => Promise<unknown>; onShipment?: () => void; onInvoice: (id: string) => void; onOrder?: (order: MistState['orders'][number]) => void;
 }) {
@@ -802,9 +870,9 @@ function DocumentDetail({ doc: d, state, workspaceKey, can, canInvoices, canVoid
       { label: '归档外部签发原件', icon: Archive, onClick: onArchive, primary: true, guideKey: 'documents.archive-external', reason: blocker || false, hidden: d.status !== 'draft' || OWN(d.type) },
       { label: d.generated?.length ? '重新生成' : '生成文件', icon: FilePlus2, onClick: onRegenerate, reason: regenerateReason || false, hidden: d.status !== 'draft' || !OWN(d.type) },
       { label: '提单信息', icon: Anchor, onClick: onBl, reason: false, hidden: d.type !== 'BL' || d.status === 'void' },
-      { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: !editableShipment ? '出运已离港或已取消' : draftProtected ? '需要客户关系查看权限以编辑含客户信息的草稿' : false, hidden: d.status !== 'draft' },
+      { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: !editableShipment ? '出运已离港或已取消' : draftProtected ? (!canReadCustomers && !canReadSuppliers ? '需要客户与供应商查看权限以编辑含保密信息的草稿' : !canReadCustomers ? '需要客户关系查看权限以编辑含客户信息的草稿' : '需要供应商查看权限以编辑含供应商信息的草稿') : false, hidden: d.status !== 'draft' },
       { label: d.status === 'draft' ? '作废草稿' : '作废当前版本', icon: XCircle, onClick: onVoid, reason: voidReason || false, hidden: d.status === 'void' },
-      { label: '建立新版本', icon: FilePlus2, onClick: onVersion, reason: !editableShipment ? '出运已离港或已取消' : draftProtected ? '需要客户关系查看权限以基于含客户信息的单据新建版本' : false, hidden: d.status === 'draft' || versions[0]?.id !== d.id },
+      { label: '建立新版本', icon: FilePlus2, onClick: onVersion, reason: !editableShipment ? '出运已离港或已取消' : draftProtected ? (!canReadCustomers && !canReadSuppliers ? '需要客户与供应商查看权限以基于含保密信息的单据新建版本' : !canReadCustomers ? '需要客户关系查看权限以基于含客户信息的单据新建版本' : '需要供应商查看权限以基于含供应商信息的单据新建版本') : false, hidden: d.status === 'draft' || versions[0]?.id !== d.id },
     ] as ReasonedAction[]} /> : <span className="mist-note" data-document-owner-hint>{uiText('由单证人员签发或归档')}</span>}
     <Facts items={[
       { label: '出运', value: s ? (onShipment ? <TextLink onClick={onShipment}>{s.code}</TextLink> : <Mono preserve>{s.code}</Mono>) : uiText('出运不可用') },

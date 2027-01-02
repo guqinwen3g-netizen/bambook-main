@@ -31,15 +31,19 @@ import {
   createShippingPlanAvailabilityIndex,
   readShippingPlans,
   shippingPlanLineAvailableQty,
+  shippingPlanLineStats,
   shippingPlanReadiness,
   type FulfillmentShippingPlan,
   type ShippingPlanAvailabilityIndex,
 } from '../../../../../server/src/shared/mistShippingPlan';
-import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
+import { isDomesticOrder, shipmentTradeScopeConflict } from '../../../../../server/src/shared/mistDomesticTrade';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { isLineClosed, lineShipLimit } from '../../../../../server/src/shared/mistOrderClosure';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
+import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { OptionInput } from '../OptionInput';
 import { DISCHARGE_AIRPORTS, DISCHARGE_PORTS } from '../../runtime/tradeOptions';
@@ -65,9 +69,11 @@ const round4 = (n: number) => Math.round(n * 10000) / 10000;
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
-const DISCRETE_GARMENT_UNITS = new Set(['件', '套', '条', '双']);
+const CONTINUOUS_PLAN_UNITS = new Set(['米', '码', '公斤']);
 function requiresIntegerGarmentQty(type: 'garment' | 'fabric' | undefined, unit: string | undefined): boolean {
-  return type === 'garment' && DISCRETE_GARMENT_UNITS.has((unit || '').trim());
+  const u = (unit || '').trim();
+  if (type === 'garment') return u !== '打';
+  return !CONTINUOUS_PLAN_UNITS.has(u);
 }
 
 export function hasMoreThan4Decimals(raw: number | string): boolean {
@@ -471,6 +477,29 @@ export function ShippingPlansPanel({
     setQuery('');
   }, [initialPlanId, allPlans]);
   const displayCustomer = (name?: string) => canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : '');
+  const hiddenCounterparties = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskPlanText = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties) : (raw || '')),
+    [hiddenCounterparties],
+  );
+  const stripHiddenForSearch = React.useCallback(
+    (raw?: string) => (raw && hiddenCounterparties.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterparties, '') : (raw || '')),
+    [hiddenCounterparties],
+  );
+  const maskConsignee = React.useCallback((raw?: string) => {
+    if (!raw) return '';
+    if (!canReadCustomers) return uiText('已隐藏');
+    const locMasked = maskSupplierLocation(raw, state, canReadSuppliers);
+    return locMasked === uiText('已隐藏') ? locMasked : maskPlanText(locMasked);
+  }, [canReadCustomers, canReadSuppliers, state, maskPlanText]);
+  const maskPort = React.useCallback((raw?: string) => {
+    if (!raw) return '';
+    const locMasked = maskSupplierLocation(raw, state, canReadSuppliers);
+    return locMasked === uiText('已隐藏') ? locMasked : maskPlanText(locMasked);
+  }, [canReadSuppliers, state, maskPlanText]);
   const meId = session?.user?.id || '';
   const access = workspace?.access;
   const planMeta = React.useMemo(() => {
@@ -502,7 +531,13 @@ export function ShippingPlansPanel({
           return orderPoNumber(o) || o?.code || '';
         })
         .filter(Boolean);
-      const searchText = `${plan.code} ${canReadCustomers ? plan.customer : ''} ${canReadCustomers ? (plan.consignee || '') : ''} ${plan.portOfDischarge || ''} ${factories.join(' ')} ${orderTextParts.join(' ')}`.toLowerCase();
+      const searchConsignee = canReadCustomers && plan.consignee && maskSupplierLocation(plan.consignee, state, canReadSuppliers) !== uiText('已隐藏')
+        ? stripHiddenForSearch(plan.consignee)
+        : '';
+      const searchPort = plan.portOfDischarge && maskSupplierLocation(plan.portOfDischarge, state, canReadSuppliers) !== uiText('已隐藏')
+        ? stripHiddenForSearch(plan.portOfDischarge)
+        : '';
+      const searchText = `${plan.code} ${canReadCustomers ? plan.customer : ''} ${searchConsignee} ${searchPort} ${factories.join(' ')} ${stripHiddenForSearch(orderTextParts.join(' '))} ${stripHiddenForSearch(plan.note || '')}`.toLowerCase();
       const domestic = plan.lines.some(l => isDomesticOrder(planIndex.ordersById.get(l.orderId)));
       planDerivedById.set(plan.id, {
         factories,
@@ -517,7 +552,7 @@ export function ShippingPlansPanel({
       });
     }
       return { planDerivedById, pendingCount, convertedCount };
-  }, [state, allPlans, planIndex, canReadSuppliers, canReadCustomers]);
+  }, [state, allPlans, planIndex, canReadSuppliers, canReadCustomers, stripHiddenForSearch]);
 
   // 待发余量池：当前数据视野内、当前板块所有未排清的已批准外部订单条目
   const { allPoolRows, poolRowByLineId } = React.useMemo(() => {
@@ -549,7 +584,7 @@ export function ShippingPlansPanel({
         note,
         factories,
         factorySet: new Set(factories),
-        searchText: `${canReadCustomers ? order.customer : ''} ${order.code} ${poNumber} ${line.style} ${line.name} ${factories.join(' ')} ${note}`.toLowerCase(),
+        searchText: `${canReadCustomers ? order.customer : ''} ${order.code} ${stripHiddenForSearch(poNumber)} ${stripHiddenForSearch(line.style)} ${stripHiddenForSearch(line.name)} ${factories.join(' ')} ${stripHiddenForSearch(note)}`.toLowerCase(),
         ordered: stats.ordered,
         limit: stats.limit,
         available: shippingPlanLineAvailableQty(state, line.id, undefined, planIndex.availability ?? undefined),
@@ -563,7 +598,7 @@ export function ShippingPlansPanel({
     const byLineId = new Map<string, PoolRow>();
     for (const row of rows) byLineId.set(row.lineId, row);
       return { allPoolRows: rows, poolRowByLineId: byLineId };
-  }, [state, domain, planIndex, canPlan, access, meId, canReadSuppliers, canReadCustomers]);
+  }, [state, domain, planIndex, canPlan, access, meId, canReadSuppliers, canReadCustomers, stripHiddenForSearch]);
 
   const customerOptions = React.useMemo(() => {
     if (!canReadCustomers) return [{ value: 'all', label: '全部客户' }];
@@ -778,7 +813,7 @@ export function ShippingPlansPanel({
       key: 'consignee',
       header: '拟发收货方',
       width: 'minmax(130px,1.1fr)',
-      render: plan => <span>{canReadCustomers ? (plan.consignee || uiText('待定')) : (plan.consignee ? uiText('已隐藏') : uiText('待定'))}</span>,
+      render: plan => <span>{plan.consignee ? maskConsignee(plan.consignee) : uiText('待定')}</span>,
     },
     {
       key: 'targetDate',
@@ -795,7 +830,7 @@ export function ShippingPlansPanel({
         const isDom = !!planMeta.planDerivedById.get(plan.id)?.domestic;
         return (
           <div className="mist-col" style={{ gap: 2 }}>
-            <span>{plan.portOfDischarge || uiText(isDom ? '待定' : 'FOB 待定')}</span>
+            <span>{plan.portOfDischarge ? maskPort(plan.portOfDischarge) : uiText(isDom ? '待定' : 'FOB 待定')}</span>
             {isDom
               ? <small className="mist-muted">{uiText('国内物流')}</small>
               : plan.mode && <small className="mist-muted">{uiText(plan.mode === 'air' ? '空运' : '海运')}</small>}
@@ -935,7 +970,7 @@ export function ShippingPlansPanel({
         <div className="mist-col" style={{ gap: 2 }}>
           <span>{displayCustomer(row.customer)}</span>
           <small className="mist-muted">
-            {row.poNumber ? `${row.poNumber} · ` : ''}
+            {row.poNumber ? `${maskPlanText(row.poNumber)} · ` : ''}
             {onOpenOrder ? (
               <TextLink onClick={() => onOpenOrder(row.orderId, row.customerId, row.lineId)}>
                 <Mono>{row.orderCode}</Mono>
@@ -953,8 +988,8 @@ export function ShippingPlansPanel({
       width: 'minmax(150px,1.4fr)',
       render: row => (
         <div className="mist-col" style={{ gap: 2 }}>
-          <span>{row.style} · {row.name}</span>
-          {row.note && <small className="mist-muted">{row.note}</small>}
+          <span>{maskPlanText(row.style)} · {maskPlanText(row.name)}</span>
+          {row.note && <small className="mist-muted">{maskPlanText(row.note)}</small>}
         </div>
       ),
     },
@@ -1047,7 +1082,7 @@ export function ShippingPlansPanel({
         <Banner
           variant="status"
           tone="accent"
-          title={ui`已定位待排条目 · ${focusedPoolRow.orderCode} · ${focusedPoolRow.style}（可排 ${focusedPoolRow.remainingOrdered} ${uiUnit(focusedPoolRow.unit)}）`}
+          title={ui`已定位待排条目 · ${focusedPoolRow.orderCode} · ${maskPlanText(focusedPoolRow.style)}（可排 ${focusedPoolRow.remainingOrdered} ${uiUnit(focusedPoolRow.unit)}）`}
           preserveTitle
           actions={
             <Button
@@ -1068,8 +1103,8 @@ export function ShippingPlansPanel({
           tone={focusedLineStats && focusedLineStats.remainingOrdered <= 0 ? 'ok' : 'neutral'}
           title={
             focusedLineStats && focusedLineStats.remainingOrdered <= 0
-              ? ui`条目已全部排完 · ${focusedOrder?.code || ''} · ${focusedLine.style}`
-              : ui`已定位条目 · ${focusedOrder?.code || ''} · ${focusedLine.style}`
+              ? ui`条目已全部排完 · ${focusedOrder?.code || ''} · ${maskPlanText(focusedLine.style)}`
+              : ui`已定位条目 · ${focusedOrder?.code || ''} · ${maskPlanText(focusedLine.style)}`
           }
           preserveTitle
           preserveText
@@ -1251,32 +1286,82 @@ function ShippingPlanEditorDialog({
 }) {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
-  const { workspace, run, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace();
+  const { state: liveWsState, workspace, run, saving, pending, pendingCreate, getLiveRevision } = useMistWorkspace();
+  const liveStateRef = React.useRef(liveWsState ?? state);
+  liveStateRef.current = liveWsState ?? state;
   const dialogSession = useOptionalMistSession();
   const canReadSuppliers = !dialogSession || typeof dialogSession.hasPermission !== 'function' || dialogSession.hasPermission('suppliers:read');
   const canReadCustomers = !dialogSession || typeof dialogSession.hasPermission !== 'function' || dialogSession.hasPermission('relations:read');
   const meId = dialogSession?.user?.id || '';
   const access = workspace?.access;
   const hasPending = Boolean(pending || pendingCreate);
+  const hiddenEditorNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
   const initialConsignee = plan?.consignee || '';
+  const consigneeProtected = Boolean(
+    initialConsignee && (
+      !canReadCustomers
+      || (!canReadSuppliers && maskSupplierLocation(initialConsignee, state, false) !== initialConsignee)
+      || (hiddenEditorNames.length > 0 && replaceHiddenCounterpartyNames(initialConsignee, hiddenEditorNames) !== initialConsignee)
+    ),
+  );
+  const initialPort = plan?.portOfDischarge || '';
+  const portProtected = Boolean(
+    initialPort && (
+      (!canReadSuppliers && maskSupplierLocation(initialPort, state, false) !== initialPort)
+      || (hiddenEditorNames.length > 0 && replaceHiddenCounterpartyNames(initialPort, hiddenEditorNames) !== initialPort)
+    ),
+  );
+  const initialNote = plan?.note || '';
+  const noteProtected = Boolean(
+    initialNote && hiddenEditorNames.length > 0 && replaceHiddenCounterpartyNames(initialNote, hiddenEditorNames) !== initialNote,
+  );
   const [targetDate, setTargetDate] = React.useState(plan?.targetDate || today());
-  const [consignee, setConsignee] = React.useState(canReadCustomers ? initialConsignee : '');
+  const [consignee, setConsignee] = React.useState(consigneeProtected ? '' : initialConsignee);
   const [consigneeTouched, setConsigneeTouched] = React.useState(false);
-  const prevCanReadCustomersRef = React.useRef(canReadCustomers);
+  const prevConsigneeProtectedRef = React.useRef(consigneeProtected);
   React.useEffect(() => {
-    const prev = prevCanReadCustomersRef.current;
-    prevCanReadCustomersRef.current = canReadCustomers;
-    if (prev && !canReadCustomers) {
+    const prev = prevConsigneeProtectedRef.current;
+    prevConsigneeProtectedRef.current = consigneeProtected;
+    if (!prev && consigneeProtected) {
       if (consignee !== '') setConsignee('');
       if (consigneeTouched) setConsigneeTouched(false);
-    } else if (!prev && canReadCustomers && !consigneeTouched) {
+    } else if (prev && !consigneeProtected && !consigneeTouched) {
       setConsignee(initialConsignee);
     }
-  }, [canReadCustomers, consigneeTouched, consignee, initialConsignee]);
-  const effectiveConsignee = !canReadCustomers && !consigneeTouched ? initialConsignee : consignee;
-  const [portOfDischarge, setPortOfDischarge] = React.useState(plan?.portOfDischarge || '');
+  }, [consigneeProtected, consigneeTouched, consignee, initialConsignee]);
+  const effectiveConsignee = consigneeProtected && !consigneeTouched ? initialConsignee : consignee;
+  const [portOfDischarge, setPortOfDischarge] = React.useState(portProtected ? '' : initialPort);
+  const [portTouched, setPortTouched] = React.useState(false);
+  const prevPortProtectedRef = React.useRef(portProtected);
+  React.useEffect(() => {
+    const prev = prevPortProtectedRef.current;
+    prevPortProtectedRef.current = portProtected;
+    if (!prev && portProtected) {
+      if (portOfDischarge !== '') setPortOfDischarge('');
+      if (portTouched) setPortTouched(false);
+    } else if (prev && !portProtected && !portTouched) {
+      setPortOfDischarge(initialPort);
+    }
+  }, [portProtected, portTouched, portOfDischarge, initialPort]);
+  const effectivePort = portProtected && !portTouched ? initialPort : portOfDischarge;
   const [mode, setMode] = React.useState<'sea' | 'air' | ''>(plan?.mode || '');
-  const [note, setNote] = React.useState(plan?.note || '');
+  const [note, setNote] = React.useState(noteProtected ? '' : initialNote);
+  const [noteTouched, setNoteTouched] = React.useState(false);
+  const prevNoteProtectedRef = React.useRef(noteProtected);
+  React.useEffect(() => {
+    const prev = prevNoteProtectedRef.current;
+    prevNoteProtectedRef.current = noteProtected;
+    if (!prev && noteProtected) {
+      if (note !== '') setNote('');
+      if (noteTouched) setNoteTouched(false);
+    } else if (prev && !noteProtected && !noteTouched) {
+      setNote(initialNote);
+    }
+  }, [noteProtected, noteTouched, note, initialNote]);
+  const effectiveNote = noteProtected && !noteTouched ? initialNote : note;
   const [lines, setLines] = React.useState<EditorLine[]>(() => {
     if (plan) {
       return plan.lines.map((l, i) => {
@@ -1331,9 +1416,9 @@ function ShippingPlanEditorDialog({
       stableJson({
         targetDate,
         consignee: effectiveConsignee,
-        portOfDischarge,
+        portOfDischarge: effectivePort,
         mode,
-        note,
+        note: effectiveNote,
         lines: lines.map(row => ({
           orderId: row.orderId,
           lineId: row.lineId,
@@ -1342,7 +1427,7 @@ function ShippingPlanEditorDialog({
           note: row.note,
         })),
       }),
-    [targetDate, effectiveConsignee, portOfDischarge, mode, note, lines],
+    [targetDate, effectiveConsignee, effectivePort, mode, effectiveNote, lines],
   );
   const initialSnapshotRef = React.useRef<string | null>(null);
   if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
@@ -1511,8 +1596,13 @@ function ShippingPlanEditorDialog({
       return;
     }
     setFailure('');
-    if (!targetDate.trim()) {
+    const trimmedTargetDate = targetDate.trim();
+    if (!trimmedTargetDate) {
       setFailure(domesticPlan ? '请填写目标发货日' : '请填写目标船期');
+      return;
+    }
+    if (!isCalendarDay(trimmedTargetDate)) {
+      setFailure(domesticPlan ? '目标发货日格式无效' : '目标船期格式无效');
       return;
     }
     const partialRows = lines
@@ -1553,9 +1643,78 @@ function ShippingPlanEditorDialog({
       setFailure('计划数量最多支持 4 位小数');
       return;
     }
-    if (cleaned.some(l => requiresIntegerGarmentQty(planIndex.ordersById.get(l.orderId)?.type ?? domain, planIndex.orderLinesById.get(l.lineId)?.unit) && !Number.isInteger(l.quantity))) {
-      setFailure('成衣计划数量须为整数');
+    const liveState = liveStateRef.current;
+    const liveOrdersById = new Map(liveState.orders.map(o => [o.id, o]));
+    const liveOrderLinesById = new Map(liveState.orderLines.map(ol => [ol.id, ol]));
+    const badIntegerLine = cleaned.find(l => {
+      const ord = liveOrdersById.get(l.orderId) ?? planIndex.ordersById.get(l.orderId);
+      const ol = liveOrderLinesById.get(l.lineId) ?? planIndex.orderLinesById.get(l.lineId);
+      return requiresIntegerGarmentQty(ord?.type ?? domain, ol?.unit) && !Number.isInteger(l.quantity);
+    });
+    if (badIntegerLine) {
+      const ord = liveOrdersById.get(badIntegerLine.orderId) ?? planIndex.ordersById.get(badIntegerLine.orderId);
+      const ol = liveOrderLinesById.get(badIntegerLine.lineId) ?? planIndex.orderLinesById.get(badIntegerLine.lineId);
+      setFailure((ord?.type ?? domain) === 'garment' ? '成衣计划数量须为整数' : `条目「${ol?.style || ''}」按${ol?.unit || '件'}计，计划数量须为整数`);
       return;
+    }
+    const cleanedOrderIds = cleaned.map(l => l.orderId);
+    const scopeConflict = shipmentTradeScopeConflict(liveState, cleanedOrderIds);
+    if (scopeConflict) {
+      setFailure(scopeConflict);
+      return;
+    }
+    if (new Set(cleanedOrderIds.map(id => Boolean(liveOrdersById.get(id)?.replacementSource))).size > 1) {
+      setFailure('补发货物与销售货物请分开排期');
+      return;
+    }
+    const firstOrder = liveOrdersById.get(cleaned[0].orderId) ?? planIndex.ordersById.get(cleaned[0].orderId);
+    if (firstOrder && cleaned.some(l => {
+      const ord = liveOrdersById.get(l.orderId) ?? planIndex.ordersById.get(l.orderId);
+      return Boolean(ord && (ord.customerId !== firstOrder.customerId || ord.type !== firstOrder.type));
+    })) {
+      setFailure('不同客户或不同业务板块的订单不能合并到同一出运计划');
+      return;
+    }
+    const requestedByLine = new Map<string, number>();
+    for (const l of cleaned) {
+      addToMapRounded(requestedByLine, l.lineId, l.quantity, 4);
+    }
+    for (const [lineId, requested] of requestedByLine.entries()) {
+      const stats = shippingPlanLineStats(liveState, lineId, plan?.id);
+      if (Math.round(requested * 10000) > Math.round(stats.remaining * 10000)) {
+        const ol = liveOrderLinesById.get(lineId) ?? planIndex.orderLinesById.get(lineId);
+        setFailure(`条目「${ol?.style || lineId}」本次计划 ${requested} 超过剩余可排量 ${stats.remaining} ${ol?.unit || ''}`.trim());
+        return;
+      }
+    }
+    let livePlan = plan;
+    if (plan) {
+      const foundLive = (liveState.fulfillment.shippingPlans || []).find(p => p.id === plan.id);
+      if (!foundLive || foundLive.state !== 'planned') {
+        setFailure('出运计划状态已更新，请刷新后核对');
+        return;
+      }
+      livePlan = foundLive;
+    }
+    const exposureIncreased =
+      !livePlan
+      || Boolean(firstOrder && firstOrder.customerId !== livePlan.customerId)
+      || cleaned.some(nl => {
+        const oldMatchedQty = livePlan!.lines
+          .filter(ol => ol.orderId === nl.orderId && ol.lineId === nl.lineId && (ol.productionId || '') === (nl.productionId || ''))
+          .reduce((acc, ol) => acc + ol.quantity, 0);
+        return Math.round(nl.quantity * 10000) > Math.round(oldMatchedQty * 10000);
+      });
+    if (exposureIncreased && firstOrder?.customerId) {
+      if ((liveState.market?.relations || []).some(r => r.status === 'archived' && r.customerId === firstOrder.customerId)) {
+        setFailure('客户已停用，不能新建或调增出运计划');
+        return;
+      }
+      const held = relationHoldReason(liveState, { customerId: firstOrder.customerId }, !canReadCustomers);
+      if (held) {
+        setFailure(held);
+        return;
+      }
     }
     const epoch = opEpochRef.current;
     const capturedScope = activeScopeRef.current;
@@ -1569,12 +1728,12 @@ function ShippingPlanEditorDialog({
         type: 'fulfillment.shippingPlans.save' as const,
         payload: {
           ...(plan ? { id: plan.id } : {}),
-          targetDate: targetDate.trim(),
+          targetDate: trimmedTargetDate,
           ...(effectiveConsignee.trim() ? { consignee: effectiveConsignee.trim() } : {}),
-          ...(portOfDischarge.trim() ? { portOfDischarge: portOfDischarge.trim() } : {}),
+          ...(effectivePort.trim() ? { portOfDischarge: effectivePort.trim() } : {}),
           ...(!domesticPlan && mode ? { mode } : {}),
           lines: cleaned,
-          ...(note.trim() ? { note: note.trim() } : {}),
+          ...(effectiveNote.trim() ? { note: effectiveNote.trim() } : {}),
         },
       };
       const receipt = await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
@@ -1624,18 +1783,19 @@ function ShippingPlanEditorDialog({
             <TextInput aria-label={uiText(domesticPlan ? '目标发货日' : '目标船期')} data-ai-guide="shipping-plans.target-date" data-ai-guide-label={uiText(domesticPlan ? '目标发货日' : '目标船期')} type="date" value={targetDate} onChange={e => setTargetDate(e.target.value)} />
           </Field>
           <Field label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方 / 指定成衣厂')}>
-            <TextInput aria-label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方 / 指定成衣厂')} data-ai-guide="shipping-plans.consignee" data-ai-guide-label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方')} placeholder={!canReadCustomers && !consigneeTouched && initialConsignee ? uiText('已隐藏') : undefined} value={consignee} onChange={e => { setConsignee(e.target.value); setConsigneeTouched(true); }} />
+            <TextInput aria-label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方 / 指定成衣厂')} data-ai-guide="shipping-plans.consignee" data-ai-guide-label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方')} placeholder={consigneeProtected && !consigneeTouched ? uiText('已隐藏') : undefined} value={consignee} onChange={e => { setConsignee(e.target.value); setConsigneeTouched(true); }} />
           </Field>
           <Field label={uiText(domesticPlan ? '目的地' : '拟发目的港')}>
             {domesticPlan ? (
-              <TextInput aria-label={uiText('目的地')} data-ai-guide="shipping-plans.port" data-ai-guide-label={uiText('目的地')} value={portOfDischarge} onChange={e => setPortOfDischarge(e.target.value)} />
+              <TextInput aria-label={uiText('目的地')} data-ai-guide="shipping-plans.port" data-ai-guide-label={uiText('目的地')} placeholder={portProtected && !portTouched ? uiText('已隐藏') : undefined} value={portOfDischarge} onChange={e => { setPortOfDischarge(e.target.value); setPortTouched(true); }} />
             ) : (
               <div data-ai-guide="shipping-plans.port" data-ai-guide-label={uiText('拟发目的港')}>
                 <OptionInput
                   ariaLabel="拟发目的港"
                   options={mode === 'air' ? DISCHARGE_AIRPORTS : DISCHARGE_PORTS}
+                  placeholder={portProtected && !portTouched ? uiText('已隐藏') : undefined}
                   value={portOfDischarge}
-                  onChange={setPortOfDischarge}
+                  onChange={v => { setPortOfDischarge(v); setPortTouched(true); }}
                 />
               </div>
             )}
@@ -1715,7 +1875,7 @@ function ShippingPlanEditorDialog({
         </div>
 
         <Field label={uiText('计划备注')}>
-          <TextArea aria-label={uiText('计划备注')} value={note} onChange={e => setNote(e.target.value)} />
+          <TextArea aria-label={uiText('计划备注')} placeholder={noteProtected && !noteTouched ? uiText('已隐藏') : undefined} value={note} onChange={e => { setNote(e.target.value); setNoteTouched(true); }} />
         </Field>
       </div>
       </fieldset>

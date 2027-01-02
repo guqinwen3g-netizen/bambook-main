@@ -274,7 +274,8 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         };
         let existing: any = null;
         if (typeof db.approvalRequest.findMany === 'function') {
-          const candidates = (await db.approvalRequest.findMany({
+          const DEDUP_PENDING_CAP = 50;
+          const rawCandidates = await db.approvalRequest.findMany({
             where: {
               requesterId: effectiveRequesterId,
               actionType,
@@ -283,9 +284,16 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
               status: 'pending',
               reviewer: reviewerScopeWhere,
             },
-            orderBy: { createdAt: 'desc' },
-            take: 50,
-          })).filter(matchesRequesterClaim);
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+            take: DEDUP_PENDING_CAP + 1,
+          });
+          if (rawCandidates.length > DEDUP_PENDING_CAP) {
+            throw Object.assign(
+              new Error('待审批防重记录超出安全上限，请先处理积压待审单后再提交'),
+              { code: 'APPROVAL_CAPACITY_EXCEEDED', status: 503, statusCode: 503 },
+            );
+          }
+          const candidates = rawCandidates.filter(matchesRequesterClaim);
           if (!effectiveCompanyId) {
             existing = candidates[0] ?? null;
           } else {
@@ -299,12 +307,17 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
             }
             const ownedLegacyDeptIds = new Set<string>();
             if (legacyDeptIds.size > 0 && typeof db.department?.findMany === 'function') {
-              const deptRows = await db.department.findMany({
-                where: { id: { in: [...legacyDeptIds] }, companyId: effectiveCompanyId },
-                select: { id: true },
-              });
-              for (const row of deptRows || []) {
-                if (typeof row?.id === 'string') ownedLegacyDeptIds.add(row.id);
+              const deptIdList = [...legacyDeptIds];
+              const DEPT_CHUNK = 200;
+              for (let i = 0; i < deptIdList.length; i += DEPT_CHUNK) {
+                const chunk = deptIdList.slice(i, i + DEPT_CHUNK);
+                const deptRows = await db.department.findMany({
+                  where: { id: { in: chunk }, companyId: effectiveCompanyId },
+                  select: { id: true },
+                });
+                for (const row of deptRows || []) {
+                  if (typeof row?.id === 'string') ownedLegacyDeptIds.add(row.id);
+                }
               }
             }
             existing = candidates.find(cand => {

@@ -65,8 +65,11 @@ export async function readOrderMainRejection(tx: any, approval: any) {
     const rows = await tx.auditLog.findMany({
       where: { ...baseWhere, actorId: { in: expectedReviewer === SYSTEM_AUDIT_ACTOR ? [SYSTEM_AUDIT_ACTOR] : [expectedReviewer, SYSTEM_AUDIT_ACTOR] } },
       orderBy,
-      take: 50,
+      take: 51,
     });
+    if (Array.isArray(rows) && rows.length > 50) {
+      throw Object.assign(new Error('主单审批退回审计取证超出安全上限，请联系管理员核对'), { code: 'AUDIT_EVIDENCE_OVERFLOW', status: 503, statusCode: 503 });
+    }
     for (const row of Array.isArray(rows) ? rows : []) {
       const rowActor = typeof row?.actorId === 'string' ? row.actorId.trim() : '';
       const claimActor = typeof row?.detail?.unknownActorClaim === 'string' ? row.detail.unknownActorClaim.trim() : '';
@@ -113,7 +116,10 @@ export async function readOrderMainWithdrawal(tx: any, approval: any) {
   };
   let best: { row: any; effectiveActorId: string; after: any } | null = null;
   if (typeof tx.auditLog?.findMany === 'function') {
-    const rows = await tx.auditLog.findMany({ where: baseWhere, orderBy, take: 50 });
+    const rows = await tx.auditLog.findMany({ where: baseWhere, orderBy, take: 51 });
+    if (Array.isArray(rows) && rows.length > 50) {
+      throw Object.assign(new Error('主单审批撤回审计取证超出安全上限，请联系管理员核对'), { code: 'AUDIT_EVIDENCE_OVERFLOW', status: 503, statusCode: 503 });
+    }
     for (const row of Array.isArray(rows) ? rows : []) {
       const candidate = extractValid(row);
       if (!candidate) continue;

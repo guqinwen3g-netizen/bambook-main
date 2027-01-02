@@ -914,6 +914,7 @@ it('W135: captures expectedRevision at dialog open and inline action render desp
 it('W135: QuotationConvertDialog guards dirty quotation switch and drops newly blocked lines on refresh without wiping valid choices', async () => {
   const { QuotationConvertDialog } = await import('./QuotationsPage');
   const q1 = code('QT-26-005');
+  for (const relation of bridge.current.state!.market.relations) if (relation.customerId === q1.customerId) delete relation.hold;
   q1.status = 'Accepted';
   q1.validUntil = '2026-12-31';
   q1.lines = [
@@ -997,6 +998,7 @@ it('W135: QuotationConvertDialog guards dirty quotation switch and drops newly b
 it('W135-fix: untouched QuotationConvertDialog stays clean when refresh blocks a line, and QuotationWorkbench clears dialogs on scope switch', async () => {
   const { QuotationConvertDialog } = await import('./QuotationsPage');
   const q1 = code('QT-26-005');
+  for (const relation of bridge.current.state!.market.relations) if (relation.customerId === q1.customerId) delete relation.hold;
   q1.status = 'Accepted';
   q1.validUntil = '2026-12-31';
   q1.lines = [

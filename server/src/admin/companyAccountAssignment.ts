@@ -56,18 +56,27 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
       await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${input.userId} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${input.companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE`;
     }
     await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+    const lockedCompany = typeof tx.company?.findUnique === 'function'
+      ? await tx.company.findUnique({ where: { id: input.companyId }, select: { status: true, settings: true } })
+      : undefined;
+    if (!input.actorIsPlatform && (lockedCompany === null || (lockedCompany && lockedCompany.status !== undefined && lockedCompany.status !== 'active'))) {
+      throw new CompanyAccountError('公司已停用或不存在，无法维护成员岗位。', 409, 'COMPANY_INACTIVE');
+    }
     if (!input.actorIsPlatform) {
       const actorMember = await tx.companyMember.findUnique({
         where: { companyId_userId: { companyId: input.companyId, userId: input.actorId } },
         include: { user: { select: { status: true, deletedAt: true } } },
       });
-      if (!actorMember || actorMember.status !== 'active' || (actorMember.user && (actorMember.user.status !== 'active' || actorMember.user.deletedAt !== null))) {
+      if (!actorMember || actorMember.status !== 'active' || (actorMember.user && (actorMember.user.status !== 'active' || actorMember.user.deletedAt != null))) {
         throw new CompanyAccountError('当前操作人公司访问已失效。', 403, 'FORBIDDEN');
       }
     }
     const target = await tx.userAccount.findUnique({ where: { id: input.userId } });
     const member = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: input.companyId, userId: input.userId } } });
     if (!target || !member || !['active', 'pending', 'suspended'].includes(member.status)) throw new CompanyAccountError('账号不存在。', 404, 'NOT_FOUND');
+    if (!input.actorIsPlatform && (target as any).platformRole === 'platform_admin') {
+      throw new CompanyAccountError('平台管理员账号只能由平台管理员维护。', 403, 'FORBIDDEN');
+    }
     const previous = await tx.userRole.findMany({
       where: { userId: input.userId, role: { companyId: input.companyId } },
       orderBy: { id: 'asc' },
@@ -93,25 +102,60 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     const hadAdmin = isAdminRole(previous.map(role => role.roleId));
     const wantsAdmin = isAdminRole(roleIds);
     let verifiedActorIsOwner = Boolean(input.actorIsPlatform && input.actorIsOwner);
-    if (!input.actorIsPlatform && input.actorIsOwner && (hadOwner || wantsOwner)) {
+    if (!input.actorIsPlatform) {
+      const configuredAdmins = companyAdministratorIds(lockedCompany?.settings);
       if (input.actorId === input.userId) {
-        verifiedActorIsOwner = hadOwner;
+        const hasLiveAuthLookup = typeof tx.userRole?.findFirst === 'function' || lockedCompany !== undefined;
+        const actorHasCustomAdmin = typeof tx.userRole?.findFirst === 'function'
+          ? Boolean(await tx.userRole.findFirst({
+              where: {
+                userId: input.actorId,
+                role: { companyId: input.companyId, permissions: { some: { permission: { scope: 'users:admin' } } } },
+              },
+              select: { id: true },
+            }))
+          : false;
+        const actorHasUsersAdmin = hadOwner || hadAdmin || configuredAdmins.includes(input.actorId) || actorHasCustomAdmin;
+        const canBootstrapGm = !hadOwner && wantsOwner && await initialGeneralManagerEligibility(tx, input.companyId, input.actorId) === 'allowed';
+        if (hasLiveAuthLookup && !actorHasUsersAdmin && !canBootstrapGm) {
+          throw new CompanyAccountError('当前账号的管理权限已变更，无权维护成员岗位。', 403, 'FORBIDDEN');
+        }
+        verifiedActorIsOwner = Boolean(input.actorIsOwner) && hadOwner;
       } else if (typeof tx.userRole?.findFirst === 'function') {
         const actorOwnerRole = await tx.userRole.findFirst({
-          where: { userId: input.actorId, role: { companyId: input.companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } },
+          where: {
+            userId: input.actorId,
+            role: {
+              companyId: input.companyId,
+              OR: [{ code: SYSTEM_ROLE_IDS.SUPER_ADMIN }, { id: `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}` }],
+            },
+          },
           select: { id: true },
         });
-        verifiedActorIsOwner = Boolean(actorOwnerRole);
-      } else {
-        const actorRoles = await tx.userRole.findMany({
-          where: { userId: input.actorId, role: { companyId: input.companyId } },
-          orderBy: { id: 'asc' },
-          take: 201,
-        });
-        if (actorRoles.length > 200) {
-          throw new CompanyAccountError('操作人岗位记录超出安全上限，请联系管理员核对。', 503, 'AUTHORIZATION_UNAVAILABLE');
+        const actorIsLiveOwner = Boolean(actorOwnerRole);
+        const actorHasUsersAdmin = actorIsLiveOwner
+          || configuredAdmins.includes(input.actorId)
+          || Boolean(await tx.userRole.findFirst({
+            where: {
+              userId: input.actorId,
+              role: {
+                companyId: input.companyId,
+                OR: [
+                  { code: { in: [SYSTEM_ROLE_IDS.SUPER_ADMIN, SYSTEM_ROLE_IDS.ADMIN] } },
+                  { id: { in: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${input.companyId}`, `${SYSTEM_ROLE_IDS.ADMIN}@${input.companyId}`] } },
+                  { permissions: { some: { permission: { scope: 'users:admin' } } } },
+                ],
+              },
+            },
+            select: { id: true },
+          }));
+        const canBootstrapGm = !hadOwner && wantsOwner && await initialGeneralManagerEligibility(tx, input.companyId, input.actorId) === 'allowed';
+        if (!actorHasUsersAdmin && !canBootstrapGm) {
+          throw new CompanyAccountError('当前账号的管理权限已变更，无权维护成员岗位。', 403, 'FORBIDDEN');
         }
-        verifiedActorIsOwner = owns(actorRoles.map(role => role.roleId));
+        verifiedActorIsOwner = Boolean(input.actorIsOwner) && actorIsLiveOwner;
+      } else {
+        verifiedActorIsOwner = Boolean(input.actorIsOwner);
       }
     }
     let initialGeneralManager = false;

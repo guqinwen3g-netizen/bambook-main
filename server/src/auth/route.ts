@@ -973,8 +973,8 @@ export function createAuthRouter(options: AuthRouterOptions) {
       clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
-    if ((payload as any)?.actorKind === 'agent') {
-      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: 'Agent 会话不能修改个人资料。' });
+    if ((payload as any)?.actorKind === 'agent' || (req as any).authSource === 'api-key') {
+      return res.status(403).json({ ok: false, error: 'FORBIDDEN', message: 'Agent 或接口密钥会话不能修改个人资料。' });
     }
 
     const data: any = {};

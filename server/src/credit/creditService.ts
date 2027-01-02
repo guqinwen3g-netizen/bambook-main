@@ -52,6 +52,8 @@ export const CREDIT_ERRORS = {
   INVALID_AMOUNT: 'INVALID_AMOUNT',
   CREDIT_WRITE_FAILED: 'CREDIT_WRITE_FAILED',
   FORBIDDEN: 'FORBIDDEN',
+  NOT_FOUND: 'NOT_FOUND',
+  CREDIT_CAPACITY_EXCEEDED: 'CREDIT_CAPACITY_EXCEEDED',
 } as const;
 
 export type CreditErrorCode = (typeof CREDIT_ERRORS)[keyof typeof CREDIT_ERRORS];
@@ -108,12 +110,21 @@ const NET_AR_EXCLUDED_STATUSES = ['Cancelled', 'Void'];
  */
 const CREDIT_INVOICE_SCAN_BATCH = 2000;
 const CREDIT_LIMIT_FIND_TAKE = 500;
+const MAX_CREDIT_SCAN_PAGES = 500;
+
+function creditCapacityOverflowError(message: string): Error & { code: string; status: number; statusCode: number } {
+  return Object.assign(new Error(message), { code: 'CREDIT_CAPACITY_EXCEEDED', status: 503, statusCode: 503 });
+}
 
 export async function computeNetOpenReceivables(db: any, relationId: string): Promise<Prisma.Decimal> {
   let net = new Prisma.Decimal(0);
   let cursor: string | undefined;
   let anyInvoice = false;
+  let pageCount = 0;
   for (;;) {
+    if (++pageCount > MAX_CREDIT_SCAN_PAGES) {
+      throw creditCapacityOverflowError('客户应收扫描超出安全页数上限，请联系管理员核对');
+    }
     const invoices: Array<{ id: string; amount: any }> = await db.invoice.findMany({
       where: {
         deletedAt: null,
@@ -348,7 +359,11 @@ export function createCreditService(opts: CreditServiceOptions) {
   async function maxOverdueDays(db: any, relationId: string, todayMs: number): Promise<number> {
     let max = 0;
     let cursor: string | undefined;
+    let pageCount = 0;
     for (;;) {
+      if (++pageCount > MAX_CREDIT_SCAN_PAGES) {
+        throw creditCapacityOverflowError('客户逾期应收扫描超出安全页数上限，请联系管理员核对');
+      }
       const invoices: Array<{ id: string; dueDate: any; issueDate: any; amount: any }> = await db.invoice.findMany({
         where: openReceivableWhere({ customerRelationId: relationId }),
         select: { id: true, dueDate: true, issueDate: true, amount: true },
@@ -550,8 +565,11 @@ export function createCreditService(opts: CreditServiceOptions) {
     const activeLimits = await prisma.creditLimit.findMany({
       where: { relationId, status: 'Active', deletedAt: null },
       orderBy: { id: 'asc' },
-      take: CREDIT_LIMIT_FIND_TAKE,
+      take: CREDIT_LIMIT_FIND_TAKE + 1,
     });
+    if (activeLimits.length > CREDIT_LIMIT_FIND_TAKE) {
+      return fail('CREDIT_CAPACITY_EXCEEDED', '客户信用额度记录超出安全上限，请联系管理员核对后再冻结', 503);
+    }
     if (activeLimits.length === 0) {
       const frozen = await prisma.creditLimit.findFirst({
         where: { relationId, status: 'Frozen', deletedAt: null },
@@ -567,13 +585,22 @@ export function createCreditService(opts: CreditServiceOptions) {
         if (typeof tx?.$executeRaw === 'function') {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
         }
+        if (typeof tx?.relation?.findUnique === 'function') {
+          const relRow = await tx.relation.findUnique({ where: { id: relationId }, select: { id: true, deletedAt: true } });
+          if (relRow === null || (relRow && relRow.deletedAt != null)) {
+            throw Object.assign(new Error('客户关系档案不存在或已删除，无法冻结信用额度'), { code: 'RELATION_DELETED', statusCode: 404 });
+          }
+        }
         const txActive = typeof tx?.creditLimit?.findMany === 'function'
           ? await tx.creditLimit.findMany({
               where: { relationId, status: 'Active', deletedAt: null },
               orderBy: { id: 'asc' },
-              take: CREDIT_LIMIT_FIND_TAKE,
+              take: CREDIT_LIMIT_FIND_TAKE + 1,
             })
           : activeLimits;
+        if (txActive.length > CREDIT_LIMIT_FIND_TAKE) {
+          throw creditCapacityOverflowError('客户信用额度记录超出安全上限，请联系管理员核对后再冻结');
+        }
         return transitionLimits(tx, txActive, 'Frozen', {
           actorId: input.actorId,
           reason,
@@ -598,6 +625,12 @@ export function createCreditService(opts: CreditServiceOptions) {
     } catch (e: any) {
       if (e?.code === 'FORBIDDEN' && e?.statusCode === 403) {
         return fail('FORBIDDEN', '当前会话与信用公司上下文无效或不一致', 403);
+      }
+      if (e?.code === 'RELATION_DELETED' && e?.statusCode === 404) {
+        return fail(CREDIT_ERRORS.NOT_FOUND, '客户关系档案不存在或已删除，无法冻结信用额度', 404);
+      }
+      if (e?.code === 'CREDIT_CAPACITY_EXCEEDED' && e?.statusCode === 503) {
+        return fail(CREDIT_ERRORS.CREDIT_CAPACITY_EXCEEDED, '客户信用额度记录超出安全上限，请联系管理员核对后再冻结', 503);
       }
       logger.error('[Credit] 人工冻结事务失败', { relationId, error: e?.message });
       // ★ 收口点错位修复：路由 :132 把 `result.error.message` **原样**转发给客户端 ⇒ 原文拼在这里
@@ -634,8 +667,11 @@ export function createCreditService(opts: CreditServiceOptions) {
     const frozenLimits = await prisma.creditLimit.findMany({
       where: { relationId, status: 'Frozen', deletedAt: null },
       orderBy: { id: 'asc' },
-      take: CREDIT_LIMIT_FIND_TAKE,
+      take: CREDIT_LIMIT_FIND_TAKE + 1,
     });
+    if (frozenLimits.length > CREDIT_LIMIT_FIND_TAKE) {
+      return fail('CREDIT_CAPACITY_EXCEEDED', '客户冻结信用额度记录超出安全上限，请联系管理员核对后再解冻', 503);
+    }
     if (frozenLimits.length === 0) {
       return fail(CREDIT_ERRORS.CREDIT_NOT_FROZEN, `客户 ${relationId} 无 Frozen 信用额度，无需解冻`, 409);
     }
@@ -645,13 +681,22 @@ export function createCreditService(opts: CreditServiceOptions) {
         if (typeof tx?.$executeRaw === 'function') {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
         }
+        if (typeof tx?.relation?.findUnique === 'function') {
+          const relRow = await tx.relation.findUnique({ where: { id: relationId }, select: { id: true, deletedAt: true } });
+          if (relRow === null || (relRow && relRow.deletedAt != null)) {
+            throw Object.assign(new Error('客户关系档案不存在或已删除，无法解冻信用额度'), { code: 'RELATION_DELETED', statusCode: 404 });
+          }
+        }
         const txFrozen = typeof tx?.creditLimit?.findMany === 'function'
           ? await tx.creditLimit.findMany({
               where: { relationId, status: 'Frozen', deletedAt: null },
               orderBy: { id: 'asc' },
-              take: CREDIT_LIMIT_FIND_TAKE,
+              take: CREDIT_LIMIT_FIND_TAKE + 1,
             })
           : frozenLimits;
+        if (txFrozen.length > CREDIT_LIMIT_FIND_TAKE) {
+          throw creditCapacityOverflowError('客户冻结信用额度记录超出安全上限，请联系管理员核对后再解冻');
+        }
         return transitionLimits(tx, txFrozen, 'Active', {
           actorId: input.actorId,
           reason,
@@ -670,6 +715,12 @@ export function createCreditService(opts: CreditServiceOptions) {
     } catch (e: any) {
       if (e?.code === 'FORBIDDEN' && e?.statusCode === 403) {
         return fail('FORBIDDEN', '当前会话与信用公司上下文无效或不一致', 403);
+      }
+      if (e?.code === 'RELATION_DELETED' && e?.statusCode === 404) {
+        return fail(CREDIT_ERRORS.NOT_FOUND, '客户关系档案不存在或已删除，无法解冻信用额度', 404);
+      }
+      if (e?.code === 'CREDIT_CAPACITY_EXCEEDED' && e?.statusCode === 503) {
+        return fail(CREDIT_ERRORS.CREDIT_CAPACITY_EXCEEDED, '客户冻结信用额度记录超出安全上限，请联系管理员核对后再解冻', 503);
       }
       logger.error('[Credit] 手动解冻事务失败', { relationId, error: e?.message });
       // 同 freezeCredit：路由 :157 原样转发 result.error.message ⇒ 原文只进日志。
@@ -695,8 +746,11 @@ export function createCreditService(opts: CreditServiceOptions) {
     const autoFrozen = await prisma.creditLimit.findMany({
       where: { relationId, status: 'Frozen', frozenBy: SYSTEM_CREDIT_ACTOR, deletedAt: null },
       orderBy: { id: 'asc' },
-      take: CREDIT_LIMIT_FIND_TAKE,
+      take: CREDIT_LIMIT_FIND_TAKE + 1,
     });
+    if (autoFrozen.length > CREDIT_LIMIT_FIND_TAKE) {
+      throw creditCapacityOverflowError('系统自动冻结信用额度记录超出安全上限，请联系管理员核对');
+    }
     if (autoFrozen.length === 0) {
       return { thawed: false, thawedIds: [], stillOverdueDays: days };
     }
@@ -705,13 +759,20 @@ export function createCreditService(opts: CreditServiceOptions) {
       if (typeof tx?.$executeRaw === 'function') {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
       }
+      if (typeof tx?.relation?.findUnique === 'function') {
+        const relRow = await tx.relation.findUnique({ where: { id: relationId }, select: { id: true, deletedAt: true } });
+        if (relRow === null || (relRow && relRow.deletedAt != null)) return [] as string[];
+      }
       const txAutoFrozen = typeof tx?.creditLimit?.findMany === 'function'
         ? await tx.creditLimit.findMany({
             where: { relationId, status: 'Frozen', frozenBy: SYSTEM_CREDIT_ACTOR, deletedAt: null },
             orderBy: { id: 'asc' },
-            take: CREDIT_LIMIT_FIND_TAKE,
+            take: CREDIT_LIMIT_FIND_TAKE + 1,
           })
         : autoFrozen;
+      if (txAutoFrozen.length > CREDIT_LIMIT_FIND_TAKE) {
+        throw creditCapacityOverflowError('系统自动冻结信用额度记录超出安全上限，请联系管理员核对');
+      }
       return transitionLimits(tx, txAutoFrozen, 'Active', {
         actorId: SYSTEM_CREDIT_ACTOR,
         reason,
@@ -952,7 +1013,11 @@ export function createCreditService(opts: CreditServiceOptions) {
 
     const byRelation = new Map<string, number>();
     let cursor: string | undefined;
+    let freezeScanPages = 0;
     for (;;) {
+      if (++freezeScanPages > MAX_CREDIT_SCAN_PAGES) {
+        throw creditCapacityOverflowError('逾期自动冻结扫描超出安全页数上限，请联系管理员核对');
+      }
       const invoices: Array<{ id: string; customerRelationId: string | null; dueDate: any; issueDate: any; amount: any }> = await prisma.invoice.findMany({
         where: openReceivableWhere(), // ★ 含 amount>0 守卫：0 元/负额票不冻结客户
         select: { id: true, customerRelationId: true, dueDate: true, issueDate: true, amount: true },
@@ -983,12 +1048,19 @@ export function createCreditService(opts: CreditServiceOptions) {
       const activeLimits = await prisma.creditLimit.findMany({
         where: { relationId, status: 'Active', deletedAt: null },
         orderBy: { id: 'asc' },
-        take: CREDIT_LIMIT_FIND_TAKE,
+        take: CREDIT_LIMIT_FIND_TAKE + 1,
       });
+      if (activeLimits.length > CREDIT_LIMIT_FIND_TAKE) {
+        throw creditCapacityOverflowError('客户信用额度记录超出安全上限，请联系管理员核对');
+      }
       if (!activeLimits.length) continue;
       const scanTxResult = await prisma.$transaction(async (tx: any) => {
         if (typeof tx?.$executeRaw === 'function') {
           await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
+        }
+        if (typeof tx?.relation?.findUnique === 'function') {
+          const relRow = await tx.relation.findUnique({ where: { id: relationId }, select: { id: true, deletedAt: true } });
+          if (relRow === null || (relRow && relRow.deletedAt != null)) return { ids: [] as string[], days: maxDays };
         }
         let txDays = maxDays;
         if (typeof tx?.invoice?.findMany === 'function') {
@@ -999,9 +1071,12 @@ export function createCreditService(opts: CreditServiceOptions) {
           ? await tx.creditLimit.findMany({
               where: { relationId, status: 'Active', deletedAt: null },
               orderBy: { id: 'asc' },
-              take: CREDIT_LIMIT_FIND_TAKE,
+              take: CREDIT_LIMIT_FIND_TAKE + 1,
             })
           : activeLimits;
+        if (liveActiveLimits.length > CREDIT_LIMIT_FIND_TAKE) {
+          throw creditCapacityOverflowError('客户信用额度记录超出安全上限，请联系管理员核对');
+        }
         if (!liveActiveLimits.length) return { ids: [] as string[], days: txDays };
         const reason = `60 天逾期规则自动冻结：应收发票最大逾期 ${txDays} 天（阈值 >${OVERDUE_FREEZE_THRESHOLD_DAYS} 天）`;
         const ids = await transitionLimits(tx, liveActiveLimits, 'Frozen', {
@@ -1056,7 +1131,11 @@ export function createCreditService(opts: CreditServiceOptions) {
     const seenRelationIds = new Set<string>();
     const thawed: Array<{ relationId: string; creditLimitIds: string[] }> = [];
     let cursor: string | undefined;
+    let thawScanPages = 0;
     for (;;) {
+      if (++thawScanPages > MAX_CREDIT_SCAN_PAGES) {
+        throw creditCapacityOverflowError('自动解冻扫描超出安全页数上限，请联系管理员核对');
+      }
       const autoFrozen: Array<{ id: string; relationId: string }> = await prisma.creditLimit.findMany({
         where: { status: 'Frozen', frozenBy: SYSTEM_CREDIT_ACTOR, deletedAt: null },
         select: { id: true, relationId: true },

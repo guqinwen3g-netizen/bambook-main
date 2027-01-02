@@ -186,7 +186,7 @@ describe('Wave CF2: Tenant/Unbound, Audit Bounded Read, DailyBrief/AgentRead/Aud
     ]);
     const rej = await readOrderMainRejection({ auditLog: { findMany: rejFindMany } }, { id: 'apr-1', status: 'rejected', reviewerId: 'u-rev' });
     expect(rejFindMany).toHaveBeenCalledWith(expect.objectContaining({
-      take: 50,
+      take: 51,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }));
     expect(rej).toEqual({ rejectionReason: '最新退回', requestedChanges: '最新改' });
@@ -198,7 +198,7 @@ describe('Wave CF2: Tenant/Unbound, Audit Bounded Read, DailyBrief/AgentRead/Aud
     ]);
     const wd = await readOrderMainWithdrawal({ auditLog: { findMany: wdFindMany } }, { id: 'apr-2', status: 'cancelled' });
     expect(wdFindMany).toHaveBeenCalledWith(expect.objectContaining({
-      take: 50,
+      take: 51,
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     }));
     expect(wd.withdrawnBy).toBe('u-real');

@@ -3105,7 +3105,7 @@ it('W177: hides internalSupply.markupPercent, omits it from save payload, and su
   });
   const editDlg = getByRole(document.body, 'dialog', { name: '编辑订单' });
   await act(async () => {
-    const dueInput = editDlg.querySelector('input[type="date"]') as HTMLInputElement;
+    const dueInput = getByLabelText(editDlg, '交期') as HTMLInputElement;
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dueInput, '2026-12-15');
     dueInput.dispatchEvent(new Event('input', { bubbles: true }));
     dueInput.dispatchEvent(new Event('change', { bubbles: true }));
