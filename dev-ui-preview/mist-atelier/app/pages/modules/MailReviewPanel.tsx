@@ -10,7 +10,7 @@ import { handoffToFreshXiaozhuConversation, stableAssistantStorageScope, useAssi
 import { useNav } from '../../nav';
 import { ui, uiText } from '../../../../../services/interfaceLanguage';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { hiddenSideContactData, messageTouchesHiddenSide } from '../ConfirmationEmailPicker';
 import { DetailBlock, shortWhen } from './pageKit';
 import { XiaozhuLink } from './XiaozhuLink';
@@ -158,10 +158,10 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
     () => hiddenSideContactData(state, canReadCustomers, canReadSuppliers),
     [state, canReadCustomers, canReadSuppliers],
   );
-  const hiddenMailNames = React.useMemo(() => {
-    const base = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
-    return [...new Set([...base, ...hiddenSide.hiddenTerms])].sort((a, b) => b.length - a.length);
-  }, [state, canReadCustomers, canReadSuppliers, hiddenSide]);
+  const hiddenMailNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSide.hiddenTerms),
+    [state, canReadCustomers, canReadSuppliers, hiddenSide],
+  );
   const maskMailText = (raw?: string | null) => (raw && hiddenMailNames.length ? replaceHiddenCounterpartyNames(raw, hiddenMailNames) : raw || '');
   const hasHiddenMailText = (raw?: string | null) => Boolean(raw && hiddenMailNames.length && maskMailText(raw) !== raw);
   const touchesHiddenSide = messageTouchesHiddenSide(state, m, canReadCustomers, canReadSuppliers, hiddenSide);

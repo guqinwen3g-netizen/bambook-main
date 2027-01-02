@@ -354,7 +354,8 @@ describe('createExceptionRequest 审批链（DR-007 统一路由 + P0-15 反链�
     const { service } = makeService(prisma);
     const r = await service.createExceptionRequest({ ...baseCreateInput, companyId: 'comp_1', bypassedApprovalIds: ['ar_old_2', 'ar_old_1', 'ar_old_1'] });
     expect(r.ok).toBe(true);
-    expect(calls.queryRaw.mock.calls.map((c) => c[1])).toEqual(['ar_old_1', 'ar_old_2']);
+    expect(calls.queryRaw).toHaveBeenCalledTimes(1);
+    expect(calls.queryRaw.mock.calls[0]?.[0]?.values).toEqual(['ar_old_1', 'ar_old_2']);
     expect(calls.approvalUpdateMany).toHaveBeenCalledTimes(2);
     expect(calls.approvalUpdateMany).toHaveBeenCalledWith({
       where: { id: 'ar_old_2', status: 'rejected', bypassedApprovalId: null },

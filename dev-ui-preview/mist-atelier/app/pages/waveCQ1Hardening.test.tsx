@@ -66,7 +66,7 @@ describe('Wave CQ1 Frontend Hardening (CQ1-01..CQ1-10)', () => {
     expect(html).toContain('本公司杭州总仓 1架');
 
     const invSrc = readFileSync(pagePath('modules/InventoryPage.tsx'), 'utf8');
-    expect(invSrc).toContain('collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames');
+    expect(invSrc).toContain('collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames');
     expect(invSrc).toContain('searchableLoc(stock.location)');
     expect(invSrc).toContain('safeInitialWarehouseLocation');
     expect(invSrc).toContain('warehouseIdOfStockPosition(f.warehouses || [], stock, loc)');

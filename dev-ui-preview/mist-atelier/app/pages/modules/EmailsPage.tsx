@@ -22,7 +22,8 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { isRevisionConflictError } from './useRevisionLock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { View } from '../../../../../types';
 
@@ -141,7 +142,7 @@ export function documentLinkSuggestions(
 ): DocumentLinkSuggestion[] {
   const canReadSuppliers = options?.canReadSuppliers ?? true;
   const canReadCustomers = options?.canReadCustomers ?? true;
-  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers });
   const maskDevName = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames, uiText('已隐藏')) : (raw || ''));
   const haystack = `${m.subject || ''}\n${m.body || ''}`;
   const tokens = new Set((haystack.match(DOC_CODE_RE) || []).map(token => token.toUpperCase()));
@@ -185,13 +186,9 @@ export function EmailsPage() {
   const can = session.hasPermission('emails:write'), canAdmin = session.hasPermission('emails:admin'), locked = saving || hasPending;
   const canReadCustomers = session.hasPermission('relations:read');
   const canReadSuppliers = session.hasPermission('suppliers:read');
-  const hiddenCounterpartyNames = React.useMemo(
-    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+  const hiddenSide = React.useMemo(
+    () => (state ? hiddenSideContactData(state, canReadCustomers, canReadSuppliers) : undefined),
     [state, canReadCustomers, canReadSuppliers],
-  );
-  const maskMailText = React.useCallback(
-    (raw?: string) => (raw && hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames, uiText('已隐藏')) : (raw || '')),
-    [hiddenCounterpartyNames],
   );
   const hiddenCounterpartyEmails = React.useMemo(() => {
     const out = new Set<string>();
@@ -224,6 +221,7 @@ export function EmailsPage() {
           for (const c of r.contacts || []) addHidden(c.email);
         }
       }
+      for (const em of hiddenSide?.customerEmails || []) addHidden(em);
     }
     if (!canReadSuppliers) {
       for (const s of state.market?.suppliers || []) for (const c of s.contacts || []) addHidden(c.email);
@@ -232,9 +230,18 @@ export function EmailsPage() {
           for (const c of r.contacts || []) addHidden(c.email);
         }
       }
+      for (const em of hiddenSide?.supplierEmails || []) addHidden(em);
     }
     return out;
-  }, [state, canReadCustomers, canReadSuppliers]);
+  }, [state, canReadCustomers, canReadSuppliers, hiddenSide]);
+  const hiddenMailTokens = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, [...hiddenCounterpartyEmails, ...(hiddenSide?.hiddenTerms || [])]) : []),
+    [state, canReadCustomers, canReadSuppliers, hiddenCounterpartyEmails, hiddenSide],
+  );
+  const maskMailText = React.useCallback(
+    (raw?: string) => (raw && hiddenMailTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenMailTokens, uiText('已隐藏')) : (raw || '')),
+    [hiddenMailTokens],
+  );
   const maskMailAddr = React.useCallback(
     (addr?: string) => {
       const trimmed = (addr || '').trim();
@@ -245,33 +252,12 @@ export function EmailsPage() {
     [hiddenCounterpartyEmails, maskMailText],
   );
   const maskMailTextWithEmails = React.useCallback(
-    (raw?: string) => {
-      let out = maskMailText(raw);
-      if (out && hiddenCounterpartyEmails.size > 0) {
-        for (const em of hiddenCounterpartyEmails) {
-          const escaped = em.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          out = out.replace(new RegExp(escaped, 'gi'), uiText('已隐藏'));
-        }
-      }
-      return out;
-    },
-    [hiddenCounterpartyEmails, maskMailText],
+    (raw?: string) => maskMailText(raw),
+    [maskMailText],
   );
   const stripHiddenForSearch = React.useCallback(
-    (raw?: string) => {
-      let out = raw || '';
-      if (out && hiddenCounterpartyNames.length) {
-        out = replaceHiddenCounterpartyNames(out, hiddenCounterpartyNames, '');
-      }
-      if (out && hiddenCounterpartyEmails.size > 0) {
-        for (const em of hiddenCounterpartyEmails) {
-          const escaped = em.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          out = out.replace(new RegExp(escaped, 'gi'), '');
-        }
-      }
-      return out;
-    },
-    [hiddenCounterpartyNames, hiddenCounterpartyEmails],
+    (raw?: string) => stripHiddenCounterpartyNames(raw, hiddenMailTokens, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenMailTokens, canReadCustomers, canReadSuppliers],
   );
   const draftHasHiddenCounterparty = React.useCallback(
     (d: EmailDraft) => {
@@ -675,7 +661,7 @@ export function EmailsPage() {
     if (!file) { setFailure('附件文件不可用，请重新同步'); return; }
     const epoch = scopeEpochRef.current;
     setFailure('');
-    try { await downloadFile(file); }
+    try { await downloadFile({ ...file, name: maskMailTextWithEmails(file.name) }); }
     catch (problem) { if (epoch === scopeEpochRef.current) setFailure(problemText(problem, '附件下载失败，请重试')); }
   };
   const blankInput = (account?: EmailAccount): EmailDraftInput => ({ accountId: account?.id || '', from: account?.address || '', to: '', cc: '', bcc: '', subject: '', body: account?.signature ? `\n\n--\n${account.signature}` : '', template: '', links: [], fileIds: [] });
@@ -998,7 +984,7 @@ export function EmailsPage() {
     {notice && <Banner tone={notice.tone} title={uiText(notice.title)} preserveTitle preserveText actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{uiText(notice.text)}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>
       {nav}
-      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} can={can} locked={locked} hasPending={hasPending} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} canReadLinkKind={canReadLinkKind} allowedCustomerIds={allowedCustomerIds} onFileUploaded={() => { composeUploadStepsRef.current += 1; }} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
+      {compose && state ? <ComposePane key={`${intentScope}:${compose.id || 'new'}:${composeKey}`} state={state} initial={compose} can={can} locked={locked} hasPending={hasPending} sendKeyEpoch={sendKeyEpoch} guardRef={composeGuardRef} canReadLinkKind={canReadLinkKind} allowedCustomerIds={allowedCustomerIds} maskFileName={maskMailTextWithEmails} stripSearch={stripHiddenForSearch} onFileUploaded={() => { composeUploadStepsRef.current += 1; }} onClose={closeCompose} onSave={(input, id) => saveDraft(input, id, compose)} onSend={sendCompose} /> : <>
       <section className="mist-mail-listpane" aria-label={uiText("邮件列表")}>
         <div className="mist-mail-listhead">
           <h2 className="mist-mail-listtitle">{uiText(scopeLabel)}</h2><small className="mist-muted">{rows.length}{uiText(" 封")}</small><span className="mist-spacer" />
@@ -1052,7 +1038,7 @@ function MessageDetail({ message: m, state, can, locked, canOpenView, canReadLin
   const canReadCustomers = checkKind('customer');
   const canReadSuppliers = checkKind('supplier');
   const fallbackNames = React.useMemo(
-    () => (maskMailText ? [] : collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers })),
+    () => (maskMailText ? [] : collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms)),
     [maskMailText, state, canReadCustomers, canReadSuppliers],
   );
   const maskText = (raw?: string) => (maskMailText ? maskMailText(raw) : (raw && fallbackNames.length ? replaceHiddenCounterpartyNames(raw, fallbackNames, uiText('已隐藏')) : (raw || '')));
@@ -1135,7 +1121,7 @@ function MessageDetail({ message: m, state, can, locked, canOpenView, canReadLin
     <div className="mist-mail-body">{maskText(m.body)}</div>
     {m.attachments.length > 0 && <DetailBlock title={ui`附件（${m.attachments.length}）`}>
       {m.attachments.map(file => { const stored = !!file.fileId && state.files.some(row => row.id === file.fileId); const safeFileName = maskText(file.name);
-        return <div key={file.id} className="mist-row mist-mail-attachment"><Paperclip size={14} />{stored ? <FileName file={state.files.find(row => row.id === file.fileId)!} files={m.attachments.map(a => a.fileId ? state.files.find(row => row.id === a.fileId) : undefined)} label={safeFileName} /> : <span className="mist-mail-ellipsis">{safeFileName}</span>}<small className="mist-muted">{sizeText(file.size)}</small><span className="mist-spacer" />
+        return <div key={file.id} className="mist-row mist-mail-attachment"><Paperclip size={14} />{stored ? <FileName file={state.files.find(row => row.id === file.fileId)!} files={m.attachments.map(a => a.fileId ? state.files.find(row => row.id === a.fileId) : undefined)} label={safeFileName} formatName={maskText} /> : <span className="mist-mail-ellipsis">{safeFileName}</span>}<small className="mist-muted">{sizeText(file.size)}</small><span className="mist-spacer" />
           <Button size="sm" icon={Download} disabled={!stored} title={uiText(stored ? undefined : m.example ? '示例附件没有文件内容' : file.omitted || '附件内容未保存，请重新同步')} onClick={() => stored && onDownload(file.fileId!)}>{uiText("下载")}</Button></div>; })}
       {m.example ? <span className="mist-note">{uiText("示例附件无文件，不能下载。")}</span> : m.attachments.filter(file => file.omitted).map(file => <span key={file.id} className="mist-note">{locale === 'en-US' ? `${maskText(file.name)}: ${uiText(file.omitted)}` : `${maskText(file.name)}：${uiText(file.omitted)}`}</span>)}
     </DetailBlock>}
@@ -1186,7 +1172,7 @@ function DraftDetail({ draft: d, state, can, locked, canReadLinkKind, maskMailTe
     <div className="mist-mail-body">{maskText(d.body) || uiText('正文为空')}</div>
     {(d.links.length > 0 || d.fileIds.length > 0) && <DetailBlock title={uiText("关联与附件")}>
       {d.links.map(row => { const targetLabel = emailLinkTarget(state, row, { canReadCustomers, canReadSuppliers })?.label; return <span key={linkKey(row)} className="mist-sub">{uiText(EMAIL_LINK_LABEL[row.kind])} · {targetLabel ? maskText(targetLabel) : uiText('对象已不可用')}</span>; })}
-      {d.fileIds.map(id => { const f = state.files.find(file => file.id === id); return f ? <FileName key={id} file={f} label={maskText(f.name)} files={d.fileIds.map(x => state.files.find(file => file.id === x))} /> : <span key={id} className="mist-sub mist-row" style={{ gap: 4 }}><Paperclip size={12} />{uiText("文件不可用")}</span>; })}
+      {d.fileIds.map(id => { const f = state.files.find(file => file.id === id); return f ? <FileName key={id} file={f} label={maskText(f.name)} formatName={maskText} files={d.fileIds.map(x => state.files.find(file => file.id === x))} /> : <span key={id} className="mist-sub mist-row" style={{ gap: 4 }}><Paperclip size={12} />{uiText("文件不可用")}</span>; })}
     </DetailBlock>}
   </DetailBody>;
 }
@@ -1221,7 +1207,7 @@ function SendDetail({ send: row, state, can, me, locked, maskMailText, onRetry, 
     <Facts items={[{ label: '发件身份', value: row.from }, { label: '发起人', value: `${row.createdBy} · ${when(row.createdAt)}` }]} />
     <DetailBlock title={ui`收件人结果（${recipients.length}）`}>{recipients.map(item => { const safeAddr = maskText(item.address); return <div key={item.address} className="mist-row" data-recipient={safeAddr === item.address ? item.address : undefined} style={{ flexWrap: 'wrap' }}><Pill tone={RECIPIENT_STATUS[item.status].tone}>{uiText(RECIPIENT_STATUS[item.status].label)}</Pill><span className="mist-sub">{safeAddr}</span><small className="mist-muted">{uiText(ROLE_LABEL[item.role])}</small>{item.reply && <small className="mist-muted" style={{ flexBasis: '100%', overflowWrap: 'anywhere' }}>{maskText(item.reply)}</small>}</div>; })}</DetailBlock>
     <div className="mist-mail-body">{maskText(row.body) || uiText('正文为空')}</div>
-    {row.fileIds.length > 0 && <DetailBlock title={ui`附件（${row.fileIds.length}）`}>{row.fileIds.map(id => { const f = state.files.find(file => file.id === id); return f ? <FileName key={id} file={f} files={row.fileIds.map(x => state.files.find(file => file.id === x))} label={maskText(f.name)} /> : <span key={id} className="mist-sub mist-row" style={{ gap: 4 }}><Paperclip size={12} />{uiText("文件不可用")}</span>; })}</DetailBlock>}
+    {row.fileIds.length > 0 && <DetailBlock title={ui`附件（${row.fileIds.length}）`}>{row.fileIds.map(id => { const f = state.files.find(file => file.id === id); return f ? <FileName key={id} file={f} files={row.fileIds.map(x => state.files.find(file => file.id === x))} label={maskText(f.name)} formatName={maskText} /> : <span key={id} className="mist-sub mist-row" style={{ gap: 4 }}><Paperclip size={12} />{uiText("文件不可用")}</span>; })}</DetailBlock>}
     <DetailBlock title={uiText("投递记录")}>{row.attempts.map((attempt, index) => <div key={index} className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={attempt.outcome === 'accepted' || attempt.outcome === 'verified' ? 'ok' : attempt.outcome === 'failed' ? 'bad' : attempt.outcome === 'unknown' || attempt.outcome === 'not_found' || attempt.outcome === 'partial' || attempt.outcome === 'copy_found' ? 'warn' : 'neutral'}>{uiText(ATTEMPT_LABEL[attempt.outcome])}</Pill><span className="mist-sub">{maskText(attempt.message)}</span><span className="mist-spacer" /><small className="mist-muted">{attempt.actor} · {when(attempt.at)}</small></div>)}</DetailBlock>
   </DetailBody>;
 }
@@ -1262,7 +1248,7 @@ export function applyEmailTemplateBody(currentBody: string, templateBody: string
   return `${nextBody}${sigBlock}${quotePart}`;
 }
 
-function ComposePane({ state, initial, can = true, locked, hasPending = false, sendKeyEpoch = 0, guardRef, canReadLinkKind, allowedCustomerIds, onFileUploaded, onClose, onSave, onSend }: { state: MistState; initial: Compose; can?: boolean; locked: boolean; hasPending?: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; canReadLinkKind?: (kind: EmailLinkKind) => boolean; allowedCustomerIds?: ReadonlySet<string> | null; onFileUploaded?: () => void; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
+function ComposePane({ state, initial, can = true, locked, hasPending = false, sendKeyEpoch = 0, guardRef, canReadLinkKind, allowedCustomerIds, maskFileName, stripSearch, onFileUploaded, onClose, onSave, onSend }: { state: MistState; initial: Compose; can?: boolean; locked: boolean; hasPending?: boolean; sendKeyEpoch?: number; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; canReadLinkKind?: (kind: EmailLinkKind) => boolean; allowedCustomerIds?: ReadonlySet<string> | null; maskFileName?: (raw?: string) => string; stripSearch?: (raw?: string) => string; onFileUploaded?: () => void; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
   const locale = useInterfaceLanguage();
   const [v, setV] = React.useState<EmailDraftInput>(initial.input), [showCc, setShowCc] = React.useState(!!(initial.input.cc || initial.input.bcc)), [picking, setPicking] = React.useState(false);
   /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递；人工核对关闭后自动轮换。 */
@@ -1393,7 +1379,9 @@ function ComposePane({ state, initial, can = true, locked, hasPending = false, s
   const blocked = sendBlocked(account) || (!v.to.trim() && !v.cc.trim() && !v.bcc.trim() ? '请填写收件人' : false);
   const [fileQuery, setFileQuery] = React.useState('');
   const fileNeedle = fileQuery.trim().toLowerCase();
-  const matchedFiles = state.files.filter(file => !v.fileIds.includes(file.id) && (!fileNeedle || file.name.toLowerCase().includes(fileNeedle)));
+  const safeFileName = (raw: string) => (maskFileName ? maskFileName(raw) : raw);
+  const cleanFileSearch = (raw: string) => (stripSearch ? stripSearch(raw) : raw);
+  const matchedFiles = state.files.filter(file => !v.fileIds.includes(file.id) && (!fileNeedle || cleanFileSearch(file.name).toLowerCase().includes(fileNeedle)));
   const files = [...state.files.filter(file => v.fileIds.includes(file.id)), ...matchedFiles.slice(0, 60)];
   const filesTruncated = matchedFiles.length > 60;
   return <section className="mist-mail-composer" aria-label={uiText(title)}>
@@ -1410,11 +1398,11 @@ function ComposePane({ state, initial, can = true, locked, hasPending = false, s
       <div className="mist-mail-cbody"><TextArea aria-label={uiText("正文")} disabled={locked || savingDraft || isUploading} rows={14} value={v.body} onChange={event => set('body', event.target.value)} /></div>
     </div></fieldset>
     <datalist id="mist-mail-contacts">{contacts.map(c => <option key={c.email} value={c.email}>{c.label}</option>)}</datalist>
-    {v.fileIds.length > 0 && <div className="mist-mail-cchips" aria-label={uiText("已添加的附件")}>{state.files.filter(file => v.fileIds.includes(file.id)).map((file, idx) => <span key={file.id} className="mist-mail-cchip"><Paperclip size={13} aria-hidden="true" /><span>{file.name}</span><button type="button" disabled={locked || savingDraft || isUploading} data-ai-guide={`email-compose.remove-file.${idx}`} data-ai-guide-label={ui`移除附件 ${file.name}`} aria-label={ui`移除附件 ${file.name}`} onClick={() => toggleFile(file.id, false)}><X size={13} /></button></span>)}</div>}
+    {v.fileIds.length > 0 && <div className="mist-mail-cchips" aria-label={uiText("已添加的附件")}>{state.files.filter(file => v.fileIds.includes(file.id)).map((file, idx) => { const displayName = safeFileName(file.name); return <span key={file.id} className="mist-mail-cchip"><Paperclip size={13} aria-hidden="true" /><span>{displayName}</span><button type="button" disabled={locked || savingDraft || isUploading} data-ai-guide={`email-compose.remove-file.${idx}`} data-ai-guide-label={ui`移除附件 ${displayName}`} aria-label={ui`移除附件 ${displayName}`} onClick={() => toggleFile(file.id, false)}><X size={13} /></button></span>; })}</div>}
     {picking && <div className="mist-mail-cpicker mist-mail-cfiles">
       <div className="mist-row"><span className="mist-eyebrow">{uiText("从公司文件添加附件")}{v.fileIds.length ? <> {ui`· 已选 ${v.fileIds.length}`}</> : ''}</span><span className="mist-spacer" /><TextLink onClick={() => setPicking(false)}>{uiText("完成")}</TextLink></div>
       <SearchField value={fileQuery} onChange={setFileQuery} placeholder={uiText('搜索文件名')} />
-      {files.length ? <div className="mist-col mist-mail-files">{files.map(file => <Checkbox key={file.id} disabled={locked || savingDraft || isUploading} checked={v.fileIds.includes(file.id)} onChange={on => toggleFile(file.id, on)} label={<span>{file.name}</span>} />)}</div> : <span className="mist-note">{uiText("公司还没有文件；请先在业务对象中上传。")}</span>}
+      {files.length ? <div className="mist-col mist-mail-files">{files.map(file => <Checkbox key={file.id} disabled={locked || savingDraft || isUploading} checked={v.fileIds.includes(file.id)} onChange={on => toggleFile(file.id, on)} label={<span>{safeFileName(file.name)}</span>} />)}</div> : <span className="mist-note">{uiText("公司还没有文件；请先在业务对象中上传。")}</span>}
       {filesTruncated && <span className="mist-note">{locale === 'en-US' ? `Showing first 60 / ${matchedFiles.length}` : `仅显示前 60 / ${matchedFiles.length}`}</span>}
     </div>}
     {v.links.length > 0 && <div className="mist-col" style={{ gap: 6, marginTop: 16 }}>

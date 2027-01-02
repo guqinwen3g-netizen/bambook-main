@@ -2,7 +2,8 @@ import { businessInputInstant, businessNow } from '../../runtime/businessClock';
 import { isCalendarDay, parseStrictBusinessInstant } from '../../../../../server/src/shared/mistBusinessClock';
 import { MistPresentedErrorContext } from '../../runtime/errorPresentation';
 import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import { collectHiddenCounterpartyNames, maskQcLocation, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskQcLocation, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 /** QC 工作台：先选面料 / 成衣专业板块，再分样品评审 / 生产检验；任务按工厂与检查地点分组，详情承接报告、门禁与业务恢复。 */
 import React from 'react';
 import { ArrowRight, CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Download, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Ship, Shirt, UserRoundCheck } from 'lucide-react';
@@ -60,9 +61,10 @@ const qcSamplingUnit = (task: FulfillmentQcTask, state?: MistState | null) => {
   const source = task.source;
   return task.incoming?.unit || (source.kind === 'orderLine' ? state?.orderLines.find(line => line.id === source.lineId && line.orderId === source.orderId)?.unit : '') || '件';
 };
-const qcSourceDisplayLabel = (state: MistState, source: FulfillmentSampleSource) => {
+const qcSourceDisplayLabel = (state: MistState, source: FulfillmentSampleSource, maskText?: (raw?: string | null) => string) => {
   const label = fulfillmentSourceLabel(state, source);
-  return source.kind === 'developmentIncoming' ? uiText(label) : label;
+  const out = source.kind === 'developmentIncoming' ? uiText(label) : label;
+  return maskText ? maskText(out) : out;
 };
 
 /** Entry-card numbers per professional domain; never a mixed fabric + garment total. */
@@ -228,7 +230,7 @@ export function QcWorkbenchPage() {
   }, [route.id, route.section, route.versionId, route.orderLineId, route.productionId, state?.fulfillment.qcTasks]);
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const canReadCustomers = session.hasPermission('relations:read');
-  const hiddenPartyNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }), [state, canReadCustomers, canReadSuppliers]);
+  const hiddenPartyNames = React.useMemo(() => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, state ? hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms : undefined), [state, canReadCustomers, canReadSuppliers]);
   const cleanQcSearch = (raw: string) => (raw && hiddenPartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenPartyNames, '') : raw);
   const scoped = all.filter(t => t.domain === domain && t.kind === kind);
   const needle = query.trim().toLowerCase();
@@ -896,6 +898,15 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const hasPending = Boolean(pending || pendingCreate);
   const canWriteQc = session ? session.hasPermission(`qc:${task.domain}_chain:write`) : true;
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const hiddenReportTokens = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, state ? hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms : undefined),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskReportText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenReportTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenReportTokens) : (raw || '')),
+    [hiddenReportTokens],
+  );
   const editorScopeKey = `${session?.sessionKey ?? ''}\0${session?.user?.id ?? ''}\0${workspace?.id ?? ''}\0${task.id}`;
   const [source, setSource]=React.useState(()=>({scopeKey:editorScopeKey,workspaceId:workspace?.id,basis:qcReportSource(state,task.id)}));
   const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,scopeKey:editorScopeKey});
@@ -1172,7 +1183,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const consequence = result === 'reject' ? (task.kind === 'production' ? '不通过将阻断生产，需复验。' : task.kind === 'quarantine' ? '退料继续隔离。' : '样品未通过，待复验。') : result === 'conditional' ? '有保留项待确认。' : '';
   return <MistPage>
     <BackLink onClick={requestClose}>{uiText("返回QC工作台")}</BackLink>
-    <PageHeader description={<span>{state ? `${task.code} · ${qcSourceDisplayLabel(state, task.source)}` : task.code}</span>} eyebrow={ui`${uiText(DOMAIN_LABEL[task.domain])} · ${uiText(KIND_LABEL[task.kind])}`} title={uiText("提交专业QC报告")} />
+    <PageHeader description={<span>{state ? `${task.code} · ${qcSourceDisplayLabel(state, task.source, maskReportText)}` : task.code}</span>} eyebrow={ui`${uiText(DOMAIN_LABEL[task.domain])} · ${uiText(KIND_LABEL[task.kind])}`} title={uiText("提交专业QC报告")} />
     {failure && <FailureNotice title={"报告未保存"} detail={failure} />}
     {missingSizes && <div className="mist-section"><Banner variant="notice" tone="warn" title={uiText("生产尺码未登记")} actions={productionId && canOpenProductionBoard ? <Button onClick={() => unsaved.guard(() => go('production-board', productionId))}>{uiText("查看生产单")}</Button> : undefined}>{uiText("由业务员在生产进度登记尺码与数量后再提交报告。")}</Banner></div>}
     {sampleConcerns.length > 0 && <div className="mist-section"><ProductionSampleNotes checks={sampleConcerns} /></div>}
@@ -1223,9 +1234,9 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
               {ids.map((id, i) => {
                 const f = state?.files.find(file => file.id === id);
                 return <div className="mist-row" key={`${id}:${i}`}>
-                  {f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /> : <span>{uiText('附件已不可见')}</span>}
-                  {f && <TextLink icon={Download} onClick={() => { const boundScope = editorScopeKey; const boundEpoch = scopeEpochRef.current; void downloadFile(f).catch(e => { if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch) setFailure(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('附件下载失败')); }); }}>{uiText('下载')}</TextLink>}
-                  <TextLink aria-label={ui`移除 ${f?.name || id}`} disabled={blocked} onClick={() => setIds(old => old.filter((_, idx) => idx !== i))}>{uiText('移除')}</TextLink>
+                  {f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} formatName={maskReportText} /> : <span>{uiText('附件已不可见')}</span>}
+                  {f && <TextLink icon={Download} onClick={() => { const boundScope = editorScopeKey; const boundEpoch = scopeEpochRef.current; void downloadFile({ ...f, name: maskReportText(f.name) }).catch(e => { if (mountedRef.current && activeScopeRef.current === boundScope && scopeEpochRef.current === boundEpoch) setFailure(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('附件下载失败')); }); }}>{uiText('下载')}</TextLink>}
+                  <TextLink aria-label={ui`移除 ${maskReportText(f?.name) || id}`} disabled={blocked} onClick={() => setIds(old => old.filter((_, idx) => idx !== i))}>{uiText('移除')}</TextLink>
                 </div>;
               })}
             </div>}
@@ -1238,7 +1249,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
           <CardHeader title={uiText("本次检查")} sub={ui`${canReadSuppliers ? (task.factory || uiText('未记录')) : uiText('已隐藏')} · ${maskQcLocation(task.location, task, state, canReadSuppliers)}`} />
           <CardBody><div className="mist-col">
             <Facts cols={2} items={[{ label: '任务', value: <Mono>{task.code}</Mono> }, { label: '预计检查日', value: task.due || uiText('未排期') }, { label: '现场联系人', value: canReadSuppliers ? (task.contact || uiText('未记录')) : uiText('已隐藏') }, { label: '已有报告', value: ui`${previous.length} 份` }]} />
-            <span className="mist-note">{uiText("来源：")}{state ? qcSourceDisplayLabel(state, task.source) : ''}</span>
+            <span className="mist-note">{uiText("来源：")}{state ? qcSourceDisplayLabel(state, task.source, maskReportText) : ''}</span>
           </div></CardBody>
         </Card>
       </div>

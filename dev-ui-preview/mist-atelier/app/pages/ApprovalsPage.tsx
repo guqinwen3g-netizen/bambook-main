@@ -18,7 +18,8 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { reviewSignatureImage, useMistReviews, type MistReview } from '../runtime/reviews';
 import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches } from './AgentProposalDialog';
 import { formatProposalDisplay } from '../runtime/agentProposalDisplay';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData, messageTouchesHiddenSide } from './ConfirmationEmailPicker';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, formatDisplayAmount, useCompactLayout } from './modules/pageKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FailureNotice } from '../runtime/FailureNotice';
@@ -74,10 +75,13 @@ export function sanitizeLocalReviewTask(
     return task;
   }
   const hidden = uiText('已隐藏');
-  const hiddenPartyNames = collectHiddenCounterpartyNames(state, {
-    canReadCustomers: vis.canReadCustomers,
-    canReadSuppliers: vis.canReadSuppliers,
-  });
+  const hiddenSide = hiddenSideContactData(state, vis.canReadCustomers, vis.canReadSuppliers);
+  const hiddenPartyNames = collectHiddenTextTokens(
+    state,
+    { canReadCustomers: vis.canReadCustomers, canReadSuppliers: vis.canReadSuppliers },
+    hiddenSide.hiddenTerms,
+  );
+  const LOCATION_LABELS = new Set(['交付地点', '检查地点', '检验地点', '收货地址', '交付地址', '交货地点', '仓库', '仓库名称', '出库仓库', '入库仓库', '目标仓库']);
 
   const isCommercialReview = task.kind === 'quotation' || task.kind === 'order' || task.kind === 'risk' || task.kind === 'claim' || String(task.kind) === 'orderChange';
   const sanitizeFreeText = (raw: string): string => {
@@ -123,8 +127,23 @@ export function sanitizeLocalReviewTask(
     if (!vis.canReadSuppliers && ['供应商', '工厂', '生产工厂', '受检工厂', '外发工厂', '收款供应商', '维修工厂'].includes(label)) {
       return { ...d, value: value ? hidden : value };
     }
-    if (!vis.canReadEmails && label.startsWith('确认邮件')) {
-      return { ...d, value: uiText('已关联确认邮件（不可查看）') };
+    if (!vis.canReadSuppliers && LOCATION_LABELS.has(label) && value) {
+      const locMasked = maskSupplierLocation(value, state, false);
+      return { ...d, value: replaceHiddenCounterpartyNames(locMasked, hiddenPartyNames, hidden) };
+    }
+    if (label.startsWith('确认邮件')) {
+      if (!vis.canReadEmails) return { ...d, value: uiText('已关联确认邮件（不可查看）') };
+      if ((!vis.canReadCustomers || !vis.canReadSuppliers) && state) {
+        const valueLower = value.toLowerCase();
+        const hitsHiddenMail = (state.email?.messages || []).some(
+          m =>
+            ((m.subject && value.includes(m.subject)) || (m.from?.address && valueLower.includes(m.from.address.toLowerCase())))
+            && messageTouchesHiddenSide(state, m, vis.canReadCustomers, vis.canReadSuppliers, hiddenSide),
+        )
+          || (!vis.canReadCustomers && [...hiddenSide.customerEmails].some(em => em && valueLower.includes(em)))
+          || (!vis.canReadSuppliers && [...hiddenSide.supplierEmails].some(em => em && valueLower.includes(em)));
+        if (hitsHiddenMail) return { ...d, value: uiText('已关联确认邮件（不可查看）') };
+      }
     }
     if (!vis.canReadProcurementPrice && (task.kind === 'procurement' || task.kind === 'procurementAmendment')) {
       if (['单价', '合同金额', '合并总金额', '单价与金额', '原单价', '新单价', '采购金额', '金额'].includes(label)) {
@@ -163,7 +182,17 @@ export function sanitizeLocalReviewTask(
       }
     : task.decision;
 
-  return { ...task, title, details, decision };
+  const rawEsc = (task as MistReviewTask & { escalation?: { reason?: string; [k: string]: unknown } }).escalation;
+  const escalation = rawEsc
+    ? {
+        ...rawEsc,
+        ...(typeof rawEsc.reason === 'string' && rawEsc.reason
+          ? { reason: sanitizeFreeText(rawEsc.reason) }
+          : {}),
+      }
+    : undefined;
+
+  return { ...task, title, details, decision, ...(escalation ? { escalation } : {}) };
 }
 
 /** 按页签筛选：待我审批 = 直属待办 + 已提级 + 超24h自动提级；下级待审 = 高层随时可主动介入的直管待办；我发起的 = 我提交的；已处理 = 已批准 / 已退回；空间内其他 = 我是所有者但不由我审批的待审。 */
@@ -188,9 +217,9 @@ const isStackedDetailValue = (value: unknown): boolean =>
 const tierNote = (r: Pick<Row, 'details'>) => ['审批档位', '审批进度'].map(label => r.details.find(d => d.label === label)?.value).filter(Boolean).join('。');
 
 /** Local submissions use only evidence already present in this company's readable projection. */
-export function projectedReviewEvidence(task: MistReviewTask, state: Pick<MistState, 'files' | 'decisionSignatures'>, tasks: readonly MistReviewTask[], bindings?: readonly MistSignatureReviewBinding[]): Pick<MistReview, 'files' | 'signatureFileId' | 'signatureFileIds'> {
+export function projectedReviewEvidence(task: MistReviewTask, state: Pick<MistState, 'files' | 'decisionSignatures'>, tasks: readonly MistReviewTask[], bindings?: readonly MistSignatureReviewBinding[], formatName?: (name: string) => string): Pick<MistReview, 'files' | 'signatureFileId' | 'signatureFileIds'> {
   const readable = new Map(state.files.map(file => [file.id, file]));
-  const files = [...new Set(task.fileIds || [])].flatMap(id => { const file = readable.get(id); return file ? [{ id, name: file.name, size: file.size }] : []; });
+  const files = [...new Set(task.fileIds || [])].flatMap(id => { const file = readable.get(id); return file ? [{ id, name: formatName ? formatName(file.name) : file.name, size: file.size }] : []; });
   const signatures = (task.decision || task.kind === 'payment')
     ? resolveReviewDecisionSignatures(state, task, tasks, { bindings }).filter(sig => readable.has(sig.fileId))
     : [];
@@ -275,6 +304,14 @@ export function ApprovalsPage() {
   const toggleAllProposals = (checked: boolean) => {
     setSelectedProposalIds(checked ? batchEligibleProposals.map(p => p.id) : []);
   };
+  const approvalHiddenNames = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskApprovalFileName = React.useCallback(
+    (name: string) => (approvalHiddenNames.length ? replaceHiddenCounterpartyNames(name, approvalHiddenNames, uiText('已隐藏')) : name),
+    [approvalHiddenNames],
+  );
   /** 服务端只返回我是所有者或审批人的空间；我在本公司提交、但不是审批人的事项从本公司状态补齐（只读）。 */
   const all = React.useMemo<Row[]>(() => {
     const server: Row[] = reviews.rows;
@@ -293,20 +330,16 @@ export function ApprovalsPage() {
     const mine = tasks.filter(t => t.requesterId === me && !seen.has(current.id + '|' + t.id))
       .map(t => {
         const sanitized = sanitizeLocalReviewTask(t, localVisibility, state);
-        return { ...sanitized, ...projectedReviewEvidence(sanitized, state, tasks, current.signatureReviewBindings), workspaceId: current.id, workspaceName: current.name, revision: current.revision, canDecide: false, local: true };
+        return { ...sanitized, ...projectedReviewEvidence(sanitized, state, tasks, current.signatureReviewBindings, maskApprovalFileName), workspaceId: current.id, workspaceName: current.name, revision: current.revision, canDecide: false, local: true };
       });
     return [...server, ...mine].sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
-  }, [reviews.rows, state, current?.id, current?.revision, current?.name, current?.signatureReviewBindings, me, locale, englishReady, canReadCustomers, canReadSuppliers, canReadSupplierBank, canReadProcurementPrice, canReadProfit, canReadCost, canReadEmails]);
+  }, [reviews.rows, state, current?.id, current?.revision, current?.name, current?.signatureReviewBindings, me, locale, englishReady, canReadCustomers, canReadSuppliers, canReadSupplierBank, canReadProcurementPrice, canReadProfit, canReadCost, canReadEmails, maskApprovalFileName]);
   const compact = useCompactLayout();
   const ready = reviews.loaded && !reviews.readError;
   const counts = { mine: approvalRows(all, 'mine', me).length, standby: approvalRows(all, 'standby', me).length, sent: approvalRows(all, 'sent', me).length, done: approvalRows(all, 'done', me).length, others: approvalRows(all, 'others', me).length };
   const inTab = approvalRows(all, tab, me);
   const kinds = [...new Set(inTab.map(r => r.kind))];
   const q = query.trim().toLowerCase();
-  const approvalHiddenNames = React.useMemo(
-    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
-    [state, canReadCustomers, canReadSuppliers],
-  );
   const stripApprovalSearch = (raw?: string) =>
     stripHiddenCounterpartyNames(raw, approvalHiddenNames, {
       stripPlaceholders: !canReadCustomers || !canReadSuppliers || !canReadSupplierBank || !canReadProcurementPrice || !canReadProfit || !canReadCost,
@@ -498,27 +531,28 @@ export function ApprovalsPage() {
     : null;
   const statusMeta = (status: string) => STATUS[status as Row['status']] ?? { label: status || '未知状态', tone: 'neutral' as const };
   const columns: Column<Row>[] = [
-    { key: 'title', header: '事项', width: 'minmax(220px,2fr)', render: r => <div data-approval-title><ObjectCell name={localizedPageTitle(r.title)} meta={r.roundNumber === undefined ? uiText(APPROVAL_KIND_LABEL[r.kind])
+    { key: 'title', header: '事项', width: 'minmax(220px,2fr)', render: r => <div data-approval-title><ObjectCell name={localizedPageTitle(maskApprovalFileName(r.title))} meta={r.roundNumber === undefined ? uiText(APPROVAL_KIND_LABEL[r.kind])
       : <>{uiText(APPROVAL_KIND_LABEL[r.kind])} · {reviewRoundLabel(r.roundNumber)}</>} /></div> },
     { key: 'requester', header: '发起人', width: '110px', hideOnMobile: true, preserveCell: true, render: r => requester(r) },
     { key: 'at', header: '提交', width: '110px', hideOnMobile: true, render: r => <span className="mist-num">{day(r.submittedAt)}</span> },
     { key: 'status', header: '状态', width: '120px', render: r => <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}><Pill tone={statusMeta(r.status).tone}>{uiText(statusMeta(r.status).label)}</Pill>{queuePill(r)}</div> },
   ];
   const unavailableEvidence = selected ? [...new Set(selected.fileIds || [])].filter(id => !selected.files?.some(file => file.id === id)).length : 0;
-  const detail = selected ? <DetailBody data-approval={selected.id} heading={<h2 className="mist-h2">{localizedPageTitle(selected.title)}</h2>}>
+  const detail = selected ? <DetailBody data-approval={selected.id} heading={<h2 className="mist-h2">{localizedPageTitle(maskApprovalFileName(selected.title))}</h2>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={statusMeta(selected.status).tone}>{uiText(statusMeta(selected.status).label)}</Pill><Pill tone="neutral">{uiText(APPROVAL_KIND_LABEL[selected.kind])}</Pill>{queuePill(selected)}</div>
-    {selected.escalation && <Banner variant="status" tone="accent" preserveTitle title={ui`已由 ${selected.escalation.escalatedByName} 提级上报`}>{selected.escalation.reason} · {when(selected.escalation.escalatedAt)}</Banner>}
+    {selected.escalation && <Banner variant="status" tone="accent" preserveTitle title={ui`已由 ${selected.escalation.escalatedByName} 提级上报`}>{maskApprovalFileName(selected.escalation.reason)} · {when(selected.escalation.escalatedAt)}</Banner>}
     {selected.status === 'pending' && selected.queueRole === 'overdue_escalated' && !selected.escalation && <Banner variant="status" tone="warn" title={uiText('超过 24 小时未处理，已自动提级')}>{uiText('原直管审批人与上级均可立即处理。')}</Banner>}
     <Facts items={[{ label: '发起人', value: requester(selected) }, { label: '提交时间', value: day(selected.submittedAt) }, ...(selected.roundNumber === undefined ? [] : [{ label: '审批轮次', value: reviewRoundLabel(selected.roundNumber) }]), { label: selected.kind==='order'&&selected.id.startsWith('order:')?'提交时审批人':'审批人', value: selected.reviewerIds.includes(me) ? (selected.reviewerIds.length > 1 ? ui`我及另外 ${selected.reviewerIds.length - 1} 人` : uiText('我')) : ui`${selected.reviewerIds.length} 人` }]} />
     {selected.kind === 'payment' && tierNote(selected) && <Banner variant="status" tone={selected.status === 'pending' ? 'warn' : 'neutral'} title={uiText('付款审批档位')}><span data-payment-tier>{tierNote(selected)}</span></Banner>}
     <DetailBlock title={uiText("审批内容")}>{selected.details.length ? <KeyValue items={selected.details.map(item => {
-      const value = item.label === '金额' ? formatDisplayAmount(item.value) : ['处置方式', '退回去向', '审批内容', '订单用途', '客户收款', '溢短装', '数量口径'].includes(item.label) ? uiText(item.value) : item.value;
+      const safeRaw = maskApprovalFileName(item.value);
+      const value = item.label === '金额' ? formatDisplayAmount(safeRaw) : ['处置方式', '退回去向', '审批内容', '订单用途', '客户收款', '溢短装', '数量口径'].includes(item.label) ? uiText(safeRaw) : safeRaw;
       return isStackedDetailValue(value) ? { ...item, value, stacked: true } : { ...item, value };
     })} /> : <span className="mist-note">{uiText("缺少审批内容")}</span>}
       </DetailBlock>
     {selected.status === 'pending' && signatureItems.length > 0 && <DetailBlock title={uiText('已归档前置签字')}><div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>{signatureItems.map(item => <img key={item.fileId} className="mist-signature-archive" src={item.url} alt={uiText('批准签字')} data-approval-signature />)}</div></DetailBlock>}
-    {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '已批准' : '已退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? [{ label: '意见', value: selected.decision.note, ...(isStackedDetailValue(selected.decision.note) ? { stacked: true } : {}) }] : []), ...(signatureItems.length ? [{ label: '签字', value: <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>{signatureItems.map(item => <img key={item.fileId} className="mist-signature-archive" src={item.url} alt={uiText('批准签字')} data-approval-signature />)}</div> }] : [])]} /></DetailBlock>}
-    {(!!selected.files?.length || unavailableEvidence > 0) && <DetailBlock title={uiText("随附依据")}>{unavailableEvidence > 0 && <Pill tone="neutral">{ui`${unavailableEvidence}份附件不可读`}</Pill>}{selected.files?.map(f => <div className="mist-row" key={f.id}><Button size="sm" icon={Paperclip} onClick={() => void reviews.download(selected, f)}>{f.name}</Button></div>)}</DetailBlock>}
+    {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '已批准' : '已退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? (() => { const safeNote = maskApprovalFileName(selected.decision.note); return [{ label: '意见', value: safeNote, ...(isStackedDetailValue(safeNote) ? { stacked: true } : {}) }]; })() : []), ...(signatureItems.length ? [{ label: '签字', value: <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>{signatureItems.map(item => <img key={item.fileId} className="mist-signature-archive" src={item.url} alt={uiText('批准签字')} data-approval-signature />)}</div> }] : [])]} /></DetailBlock>}
+    {(!!selected.files?.length || unavailableEvidence > 0) && <DetailBlock title={uiText("随附依据")}>{unavailableEvidence > 0 && <Pill tone="neutral">{ui`${unavailableEvidence}份附件不可读`}</Pill>}{selected.files?.map(f => { const safeName = maskApprovalFileName(f.name); return <div className="mist-row" key={f.id}><Button size="sm" icon={Paperclip} onClick={() => void reviews.download(selected, { ...f, name: safeName })}>{safeName}</Button></div>; })}</DetailBlock>}
     {selected.status === 'pending' && (!decideReason || !escalateReason) && <Field label={uiText(decideReason ? '提级说明' : '审批意见')} required group>
       <TextArea
         aria-label={uiText(decideReason ? '提级说明' : '审批意见')}

@@ -1289,9 +1289,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       { canAccessView: session.canAccessView, platformOperator: session.user?.platformRole === 'platform_admin', hasPermission: session.hasPermission, hiddenSections },
       REFERENCE_PREVIEW,
     ), [session?.canAccessView, session?.hasPermission, session?.user?.platformRole, hiddenSections]);
+  const canReadDrawerCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadDrawerSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const drawerRecordIndex = React.useMemo(
-    () => recordIndex(state, ref => canOpenAiTarget(ref.view, ref.id, ref.section)),
-    [state, canOpenAiTarget],
+    () => recordIndex(state, ref => canOpenAiTarget(ref.view, ref.id, ref.section), { canReadCustomers: canReadDrawerCustomers, canReadSuppliers: canReadDrawerSuppliers }),
+    [state, canOpenAiTarget, canReadDrawerCustomers, canReadDrawerSuppliers],
   );
   const guideView = resolveGuideViewKey(route);
   React.useEffect(() => {

@@ -90,11 +90,17 @@ export async function lockSupplierCommand(tx: SupplierContractTx, actorId: strin
   await tx.$queryRaw(Prisma.sql`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))) AS supplier_command_lock`);
 }
 export async function lockSupplierContracts(tx: SupplierContractTx, contracts: Array<{ kind: 'purchase' | 'processing'; id: string }>): Promise<void> {
-  for (const entry of [...new Map(contracts.map(row => [`${row.kind}:${row.id}`, row])).values()].sort((a, b) => compareCodePoint(`${a.kind}:${a.id}`, `${b.kind}:${b.id}`))) {
-    const rows = entry.kind === 'purchase'
-      ? await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "PurchaseOrder" WHERE "id" = ${entry.id} AND "deletedAt" IS NULL FOR UPDATE`)
-      : await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "OutsourcingOrder" WHERE "id" = ${entry.id} AND "deletedAt" IS NULL FOR UPDATE`);
-    if (!rows.length) supplierFail('NOT_FOUND', '供应商单据不存在或已失效。', 404);
+  const deduped = [...new Map(contracts.map(row => [`${row.kind}:${row.id}`, row])).values()];
+  if (deduped.length > 200) supplierFail('TOO_MANY_SOURCES', '单次最多锁定 200 份供应商单据。', 400);
+  const processingIds = deduped.filter(row => row.kind === 'processing').map(row => row.id).sort(compareCodePoint);
+  const purchaseIds = deduped.filter(row => row.kind === 'purchase').map(row => row.id).sort(compareCodePoint);
+  if (processingIds.length) {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "OutsourcingOrder" WHERE "id" IN (${Prisma.join(processingIds)}) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR UPDATE`);
+    if (rows.length !== processingIds.length) supplierFail('NOT_FOUND', '供应商单据不存在或已失效。', 404);
+  }
+  if (purchaseIds.length) {
+    const rows = await tx.$queryRaw<Array<{ id: string }>>(Prisma.sql`SELECT "id" FROM "PurchaseOrder" WHERE "id" IN (${Prisma.join(purchaseIds)}) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR UPDATE`);
+    if (rows.length !== purchaseIds.length) supplierFail('NOT_FOUND', '供应商单据不存在或已失效。', 404);
   }
 }
 export async function authorizeSupplierSources(tx: SupplierContractTx, prior: TokenPayload, requestedIds: string[], options: { mode: SupplierAccessMode; lock?: boolean; formal?: boolean; businessGates?: boolean }) {

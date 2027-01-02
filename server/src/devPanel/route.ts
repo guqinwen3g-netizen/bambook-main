@@ -134,15 +134,34 @@ export function createDevPanelRouter(options: { prisma: PrismaClient }) {
   // GET /api/dev/accounts —— 当前库账号列表（供一键切换）
   router.get('/accounts', async (_req: Request, res: Response) => {
     try {
+      const DEV_ACCOUNTS_CAP = 500;
+      const TEAM_MEMBER_CHUNK = 200;
       const accounts = await prisma.userAccount.findMany({
         where: { deletedAt: null },
-        orderBy: [{ status: 'asc' }, { displayName: 'asc' }],
-        include: { roles: { include: { role: true } }, primaryDepartment: { select: { name: true } } },
+        orderBy: [{ status: 'asc' }, { displayName: 'asc' }, { id: 'asc' }],
+        take: DEV_ACCOUNTS_CAP,
+        include: { roles: { orderBy: { id: 'asc' }, take: 100, include: { role: true } }, primaryDepartment: { select: { name: true } } },
       });
-      const memberships = await prisma.teamMember.findMany({
-        where: { userId: { in: accounts.map(a => a.id) }, leftAt: null, team: { deletedAt: null, status: 'active' } },
-        select: { userId: true, role: true, team: { select: { id: true, name: true, leaderId: true } } },
-      });
+      const teamsByUser = new Map<string, Array<{ id: string; name: string; role: 'leader' | 'member' }>>();
+      const accountIds = accounts.map(a => a.id);
+      for (let i = 0; i < accountIds.length; i += TEAM_MEMBER_CHUNK) {
+        const chunk = accountIds.slice(i, i + TEAM_MEMBER_CHUNK);
+        const memberships = await prisma.teamMember.findMany({
+          where: { userId: { in: chunk }, leftAt: null, team: { deletedAt: null, status: 'active' } },
+          orderBy: { id: 'asc' },
+          take: chunk.length * 20,
+          select: { userId: true, role: true, team: { select: { id: true, name: true, leaderId: true } } },
+        });
+        for (const member of memberships) {
+          const listForUser = teamsByUser.get(member.userId) ?? [];
+          listForUser.push({
+            id: member.team.id,
+            name: member.team.name,
+            role: member.team.leaderId === member.userId || member.role === 'leader' ? 'leader' : 'member',
+          });
+          teamsByUser.set(member.userId, listForUser);
+        }
+      }
       const list = (accounts as any[]).map(a => ({
         id: a.id,
         displayName: a.displayName,
@@ -150,10 +169,7 @@ export function createDevPanelRouter(options: { prisma: PrismaClient }) {
         status: a.status,
         avatarUrl: a.avatarUrl,
         department: a.primaryDepartment?.name || null,
-        teams: memberships.filter(member => member.userId === a.id).map(member => ({
-          id: member.team.id, name: member.team.name,
-          role: member.team.leaderId === a.id || member.role === 'leader' ? 'leader' : 'member',
-        })),
+        teams: teamsByUser.get(a.id) ?? [],
         duty: typeof a.metadata?.roleTitle === 'string' ? a.metadata.roleTitle : null,
         roles: (a.roles || []).map((r: any) => r.role?.displayName || r.role?.name).filter(Boolean),
       }));

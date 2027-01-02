@@ -17,7 +17,8 @@ import { dueReportSchedules, REPORT_SCHEDULE_KINDS } from '../../../../server/sr
 import { readShippingPlans } from '../../../../server/src/shared/mistShippingPlan';
 import { isDomesticShipment } from '../../../../server/src/shared/mistDomesticTrade';
 import { formatProposalDisplay } from './agentProposalDisplay';
-import { collectHiddenCounterpartyNames, isRiskSourceHidden, replaceHiddenCounterpartyNames } from './riskPrivacy';
+import { collectHiddenTextTokens, isRiskSourceHidden, replaceHiddenCounterpartyNames } from './riskPrivacy';
+import { hiddenSideContactData, messageTouchesHiddenSide } from '../pages/ConfirmationEmailPicker';
 
 type CanRead = (view: string) => boolean;
 export type MistWorkSource = 'review' | 'agent' | 'qc' | 'shipping' | 'finance' | 'report' | 'material' | 'task' | 'calendar';
@@ -89,7 +90,8 @@ export function accountHandoverPresentation(task:Pick<MistTask,'kind'|'title'>|u
 export function mistMyTasks(state: MistState | null | undefined, options: Pick<MistWorkOptions, 'me' | 'can' | 'canRead' | 'canReadCustomers' | 'canReadSuppliers'>) {
   const canReadCustomers = options.canReadCustomers ?? true;
   const canReadSuppliers = options.canReadSuppliers ?? true;
-  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const hiddenSide = hiddenSideContactData(state, canReadCustomers, canReadSuppliers);
+  const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSide.hiddenTerms);
   return (state?.tasks ?? []).map(task=>{
     const handover=accountHandoverPresentation(task);if(handover)return {...task,title:handover.title};
     if(task.kind==='customer-handover'&&task.target.view==='relations'){
@@ -124,6 +126,31 @@ export function mistMyTasks(state: MistState | null | undefined, options: Pick<M
     return hiddenNames.length ? { ...task, title: replaceHiddenCounterpartyNames(task.title, hiddenNames) } : task;
   }).filter(task => {
     if (!isMyMistTask(task, options)) return false;
+    const baseView = task.target?.view?.split('/')[0];
+    if (baseView === 'emails' && task.target?.id && (!canReadCustomers || !canReadSuppliers)) {
+      const msg = state?.email?.messages?.find(m => m.id === task.target.id);
+      if (msg) {
+        if (messageTouchesHiddenSide(state, msg, canReadCustomers, canReadSuppliers, hiddenSide)) return false;
+      } else {
+        const isAccountOrTemplate = Boolean(
+          (state?.email?.accounts || []).some(a => a.id === task.target.id)
+          || (state?.email?.templates || []).some(t => t.id === task.target.id),
+        );
+        if (!isAccountOrTemplate) return false;
+      }
+    }
+    if (baseView === 'relations' && task.target?.id && task.kind !== 'customer-handover' && task.kind !== 'account-handover' && (!canReadCustomers || !canReadSuppliers)) {
+      const rel = state?.market?.relations?.find(r => r.id === task.target.id);
+      if (rel) {
+        const isSup = Boolean(rel.supplierId || rel.category === 'Supplier');
+        const isCust = Boolean(rel.customerId || rel.category === 'Customer');
+        if (isSup && !isCust && !canReadSuppliers) return false;
+        if (isCust && !isSup && !canReadCustomers) return false;
+        if (isSup && isCust && !canReadCustomers && !canReadSuppliers) return false;
+      } else {
+        return false;
+      }
+    }
     // Once a request exists, the shipment supplies the actionable handoff; keep the original task fact intact.
     const shipmentHandoff = task.kind === 'shipping' && task.permission === MIST_LOGISTICS_DUTY && task.target.view === 'orders/detail';
     return !(shipmentHandoff && options.can?.(MIST_LOGISTICS_DUTY) && options.canRead('shipments')
@@ -171,7 +198,8 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   const canReadCompanyBank = options.canReadCompanyBank ?? (hasExplicitVis && options.can ? options.can('vouchers:write') : true);
   const canReadSupplierBank = options.canReadSupplierBank ?? (hasExplicitVis && options.can ? (options.can('invoices:write') || options.can('vouchers:read') || options.can('vouchers:write')) : true);
   const claimsHidden = options.claimsHidden ?? false;
-  const hiddenCounterpartyNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const hiddenSideQueue = hiddenSideContactData(state, canReadCustomers, canReadSuppliers);
+  const hiddenCounterpartyNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSideQueue.hiddenTerms);
   const maskFreeText = (value?: string) => (value ? replaceHiddenCounterpartyNames(value, hiddenCounterpartyNames) : '');
   const maskSup = (name?: string) => (canReadSuppliers ? (name || '') : (name ? uiText('已隐藏') : ''));
   const maskCust = (name?: string) => (canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : ''));
@@ -179,7 +207,7 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
   const push = (item: Omit<MistWorkItem, 'sourceLabel' | 'module'> & { module?: string }) => items.push({ ...item, sourceLabel: uiText(MIST_WORK_SOURCE_LABEL[item.source]), when: uiText(item.when), module: item.module ?? mistWorkModule(item.target.view) });
   for (const review of reviews.filter(row => row.status === 'pending' && row.canDecide && row.queueRole !== 'higher_standby')) {
     const local = !!workspaceId && review.workspaceId === workspaceId, module = mistWorkModule(review.target?.view);
-    push({ id: `review:${review.workspaceId}|${review.id}`, source: 'review', title: localizedPageTitle(review.title), meta: [review.workspaceName, safeBusinessDate(review.submittedAt)].filter(Boolean).join(' · '), when: '待审批', urgent: true, at: review.submittedAt,
+    push({ id: `review:${review.workspaceId}|${review.id}`, source: 'review', title: maskFreeText(localizedPageTitle(review.title)), meta: [review.workspaceName, safeBusinessDate(review.submittedAt)].filter(Boolean).join(' · '), when: '待审批', urgent: true, at: review.submittedAt,
       target: { view: 'approvals', id: `${review.workspaceId}|${review.id}`, section: 'mine' } as MistTarget, module: local && canRead(module) ? module : 'approvals' });
   }
   if (!state) return items;

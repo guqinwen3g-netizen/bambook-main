@@ -10,7 +10,7 @@ import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { composeIntentScope, setComposeIntent } from '../../runtime/composeIntent';
 import { safeBusinessDate } from '../../runtime/businessClock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { hiddenSideContactData, messageTouchesHiddenSide } from '../ConfirmationEmailPicker';
 import { DetailBlock } from './pageKit';
 
@@ -44,10 +44,10 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
     () => hiddenSideContactData(state, canReadCustomers, canReadSuppliers),
     [state, canReadCustomers, canReadSuppliers],
   );
-  const hiddenNames = React.useMemo(() => {
-    const base = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
-    return [...new Set([...base, ...hiddenSide.hiddenTerms])].sort((a, b) => b.length - a.length);
-  }, [state, canReadCustomers, canReadSuppliers, hiddenSide]);
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }, hiddenSide.hiddenTerms),
+    [state, canReadCustomers, canReadSuppliers, hiddenSide],
+  );
   if (!canReadEmails) return null;
   const allRows = allLinkedEmailsOf(state, link);
   const rows = allRows.slice(0, 20);

@@ -122,6 +122,22 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
         const trackClaimGoods = pathKey === 'k:platform/k:claimGoods';
         const trackOrderExpenses = pathKey === 'k:orderCosts/k:expenses';
         const trackClaims = pathKey === 'k:platform/k:claims';
+        const trackOrders = pathKey === 'k:orders';
+        const trackDevs = pathKey === 'k:devs';
+        const trackVersions = pathKey === 'k:versions';
+        const trackRounds = pathKey === 'k:rounds';
+        const trackRfqs = pathKey === 'k:rfqs';
+        const trackFabrics = pathKey === 'k:fabrics';
+        const trackCustomerStatements = pathKey === 'k:customerStatements';
+        const trackRisks = pathKey === 'k:platform/k:risks';
+        const trackFabricCostSnapshots = pathKey === 'k:platform/k:fabricCostSnapshots';
+        const trackOpportunities = pathKey === 'k:crm/k:opportunities';
+        const trackFollowUps = pathKey === 'k:crm/k:followUps';
+        const trackLeads = pathKey === 'k:market/k:leads';
+        const trackLookbooks = pathKey === 'k:market/k:lookbooks';
+        const trackShippingTerms = pathKey === 'k:fulfillment/k:shippingTerms';
+        const trackEmailDrafts = pathKey === 'k:email/k:drafts';
+        const trackEmailSends = pathKey === 'k:email/k:sends';
         const emitParent = (record: unknown) => {
           if (!plainRecord(record)) return;
           if (trackTopPayments) {
@@ -562,6 +578,109 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
                 if (typeof line.pricingTrialId === 'string' && line.pricingTrialId) add(['k:platform', 'k:pricing', 'i:' + line.pricingTrialId]);
               }
             }
+          } else if (trackOrders) {
+            if (typeof record.customerId === 'string' && record.customerId) add(['k:customers', 'i:' + record.customerId]);
+            if (typeof record.quotationId === 'string' && record.quotationId) add(['k:market', 'k:quotations', 'i:' + record.quotationId]);
+            if (typeof record.originOrderId === 'string' && record.originOrderId) add(['k:orders', 'i:' + record.originOrderId]);
+            if (plainRecord(record.replacementSource)) {
+              if (typeof record.replacementSource.sourceOrderId === 'string' && record.replacementSource.sourceOrderId) add(['k:orders', 'i:' + record.replacementSource.sourceOrderId]);
+              if (typeof record.replacementSource.sourceLineId === 'string' && record.replacementSource.sourceLineId) add(['k:orderLines', 'i:' + record.replacementSource.sourceLineId]);
+              if (typeof record.replacementSource.goodsId === 'string' && record.replacementSource.goodsId) add(['k:platform', 'k:claimGoods', 'i:' + record.replacementSource.goodsId]);
+              if (typeof record.replacementSource.claimId === 'string' && record.replacementSource.claimId) add(['k:platform', 'k:claims', 'i:' + record.replacementSource.claimId]);
+            }
+          } else if (trackDevs) {
+            if (typeof record.customerId === 'string' && record.customerId) add(['k:customers', 'i:' + record.customerId]);
+            if (plainRecord(record.values)) {
+              if (typeof record.values.sourceProductId === 'string' && record.values.sourceProductId) add(['k:market', 'k:products', 'i:' + record.values.sourceProductId]);
+              if (typeof record.values.sourceDevId === 'string' && record.values.sourceDevId) add(['k:devs', 'i:' + record.values.sourceDevId]);
+              if (typeof record.values.sourceVersionId === 'string' && record.values.sourceVersionId) add(['k:versions', 'i:' + record.values.sourceVersionId]);
+            }
+            if (plainRecord(record.billing) && Array.isArray(record.billing.invoices)) {
+              for (const inv of record.billing.invoices) {
+                if (plainRecord(inv) && typeof inv.invoiceId === 'string' && inv.invoiceId) add(['k:invoices', 'i:' + inv.invoiceId]);
+              }
+            }
+          } else if (trackVersions) {
+            if (typeof record.devId === 'string' && record.devId) add(['k:devs', 'i:' + record.devId]);
+            if (typeof record.roundId === 'string' && record.roundId) add(['k:rounds', 'i:' + record.roundId]);
+          } else if (trackRounds) {
+            if (typeof record.devId === 'string' && record.devId) add(['k:devs', 'i:' + record.devId]);
+          } else if (trackRfqs) {
+            if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
+            if (typeof record.lineId === 'string' && record.lineId) add(['k:orderLines', 'i:' + record.lineId]);
+            if (typeof record.devId === 'string' && record.devId) add(['k:devs', 'i:' + record.devId]);
+            if (plainRecord(record.award) && typeof record.award.purchaseId === 'string' && record.award.purchaseId) {
+              add(['k:fulfillment', 'k:purchases', 'i:' + record.award.purchaseId]);
+            }
+          } else if (trackFabrics) {
+            if (Array.isArray(record.candidates)) {
+              for (const cand of record.candidates) {
+                if (!plainRecord(cand)) continue;
+                if (typeof cand.supplierId === 'string' && cand.supplierId) add(['k:market', 'k:suppliers', 'i:' + cand.supplierId]);
+                if (typeof cand.productId === 'string' && cand.productId) add(['k:market', 'k:products', 'i:' + cand.productId]);
+              }
+            }
+          } else if (trackCustomerStatements) {
+            if (typeof record.customerId === 'string' && record.customerId) add(['k:customers', 'i:' + record.customerId]);
+          } else if (trackRisks) {
+            if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
+            if (plainRecord(record.source) && typeof record.source.id === 'string' && record.source.id) {
+              const sk = record.source.kind;
+              const sid = record.source.id;
+              if (sk === 'order') add(['k:orders', 'i:' + sid]);
+              else if (sk === 'invoice') add(['k:invoices', 'i:' + sid]);
+              else if (sk === 'customer') add(['k:customers', 'i:' + sid]);
+              else if (sk === 'supplier') add(['k:market', 'k:suppliers', 'i:' + sid]);
+              else if (sk === 'relation') add(['k:market', 'k:relations', 'i:' + sid]);
+              else if (sk === 'production') add(['k:productions', 'i:' + sid]);
+            }
+          } else if (trackFabricCostSnapshots) {
+            if (typeof record.standardId === 'string' && record.standardId) add(['k:platform', 'k:fabricCostStandards', 'i:' + record.standardId]);
+            if (typeof record.supplierId === 'string' && record.supplierId) add(['k:market', 'k:suppliers', 'i:' + record.supplierId]);
+          } else if (trackOpportunities) {
+            if (typeof record.customerId === 'string' && record.customerId) add(['k:customers', 'i:' + record.customerId]);
+            if (Array.isArray(record.devIds)) {
+              for (const did of record.devIds) if (typeof did === 'string' && did) add(['k:devs', 'i:' + did]);
+            }
+            if (Array.isArray(record.quotationIds)) {
+              for (const qid of record.quotationIds) if (typeof qid === 'string' && qid) add(['k:market', 'k:quotations', 'i:' + qid]);
+            }
+            if (Array.isArray(record.orderIds)) {
+              for (const oid of record.orderIds) if (typeof oid === 'string' && oid) add(['k:orders', 'i:' + oid]);
+            }
+          } else if (trackFollowUps) {
+            if (typeof record.customerId === 'string' && record.customerId) add(['k:customers', 'i:' + record.customerId]);
+            if (plainRecord(record.link) && typeof record.link.id === 'string' && record.link.id) {
+              const lk = record.link.kind;
+              const lid = record.link.id;
+              if (lk === 'development') add(['k:devs', 'i:' + lid]);
+              else if (lk === 'quotation') add(['k:market', 'k:quotations', 'i:' + lid]);
+              else if (lk === 'order') add(['k:orders', 'i:' + lid]);
+              else if (lk === 'opportunity') add(['k:crm', 'k:opportunities', 'i:' + lid]);
+              else if (lk === 'invoice') add(['k:invoices', 'i:' + lid]);
+            }
+            if (typeof record.sourceEmailId === 'string' && record.sourceEmailId) add(['k:email', 'k:messages', 'i:' + record.sourceEmailId]);
+            if (typeof record.nextTaskId === 'string' && record.nextTaskId) add(['k:tasks', 'i:' + record.nextTaskId]);
+          } else if (trackLeads) {
+            if (typeof record.customerId === 'string' && record.customerId) add(['k:customers', 'i:' + record.customerId]);
+            if (typeof record.opportunityId === 'string' && record.opportunityId) add(['k:crm', 'k:opportunities', 'i:' + record.opportunityId]);
+          } else if (trackLookbooks) {
+            if (typeof record.customerId === 'string' && record.customerId) add(['k:customers', 'i:' + record.customerId]);
+            if (Array.isArray(record.productIds)) {
+              for (const pid of record.productIds) if (typeof pid === 'string' && pid) add(['k:market', 'k:products', 'i:' + pid]);
+            }
+          } else if (trackShippingTerms) {
+            if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
+          } else if (trackEmailDrafts) {
+            if (typeof record.accountId === 'string' && record.accountId) add(['k:email', 'k:accounts', 'i:' + record.accountId]);
+            if (typeof record.replyToId === 'string' && record.replyToId) add(['k:email', 'k:messages', 'i:' + record.replyToId]);
+          } else if (trackEmailSends) {
+            if (typeof record.accountId === 'string' && record.accountId) add(['k:email', 'k:accounts', 'i:' + record.accountId]);
+            if (typeof record.draftId === 'string' && record.draftId) add(['k:email', 'k:drafts', 'i:' + record.draftId]);
+            if (typeof record.sentMessageId === 'string' && record.sentMessageId) add(['k:email', 'k:messages', 'i:' + record.sentMessageId]);
+            if (typeof record.replyToId === 'string' && record.replyToId) add(['k:email', 'k:messages', 'i:' + record.replyToId]);
+            if (typeof record.forwardOfId === 'string' && record.forwardOfId) add(['k:email', 'k:messages', 'i:' + record.forwardOfId]);
+            if (typeof record.supersededById === 'string' && record.supersededById) add(['k:email', 'k:sends', 'i:' + record.supersededById]);
           }
         };
         for (const id of new Set([...left.keys(), ...right.keys()])) {
@@ -577,7 +696,7 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
             if (oldAid) add(['k:bankAccounts', 'i:' + oldAid]);
             if (newAid) add(['k:bankAccounts', 'i:' + newAid]);
           }
-          if (changedRecord && (trackTopPayments || trackFxLedger || trackFundingAssignments || trackPayableSubLedger || trackInvoices || trackRebateClaims || trackFinanceReversals || trackAllocations || trackCreditApplications || trackLetterOfCredits || trackShippingPlans || trackShipments || trackPurchases || trackFulfillmentReceipts || trackPacking || trackCustoms || trackDocuments || trackStock || trackReturnReceipts || trackReceivedRecords || trackQcTasks || trackQcReports || trackSamples || trackSampleMovements || trackProductions || trackOrderLines || trackSampleRequests || trackBoms || trackPricing || trackInvoiceDrafts || trackQuotations || trackStockMovements || trackStockTransfers || trackStockCounts || trackInternalFabricAllocations || trackInternalDeliveries || trackCredits || trackClaimGoods || trackOrderExpenses || trackClaims)) {
+          if (changedRecord && (trackTopPayments || trackFxLedger || trackFundingAssignments || trackPayableSubLedger || trackInvoices || trackRebateClaims || trackFinanceReversals || trackAllocations || trackCreditApplications || trackLetterOfCredits || trackShippingPlans || trackShipments || trackPurchases || trackFulfillmentReceipts || trackPacking || trackCustoms || trackDocuments || trackStock || trackReturnReceipts || trackReceivedRecords || trackQcTasks || trackQcReports || trackSamples || trackSampleMovements || trackProductions || trackOrderLines || trackSampleRequests || trackBoms || trackPricing || trackInvoiceDrafts || trackQuotations || trackStockMovements || trackStockTransfers || trackStockCounts || trackInternalFabricAllocations || trackInternalDeliveries || trackCredits || trackClaimGoods || trackOrderExpenses || trackClaims || trackOrders || trackDevs || trackVersions || trackRounds || trackRfqs || trackFabrics || trackCustomerStatements || trackRisks || trackFabricCostSnapshots || trackOpportunities || trackFollowUps || trackLeads || trackLookbooks || trackShippingTerms || trackEmailDrafts || trackEmailSends)) {
             emitParent(x);
             emitParent(y);
           }

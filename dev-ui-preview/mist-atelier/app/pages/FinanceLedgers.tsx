@@ -8,6 +8,7 @@ import { useMistSession } from '../runtime/auth';
 import { useNav } from '../nav';
 import { businessNow } from '../runtime/businessClock';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { AGING_BUCKETS, paymentOutlook, payablesAging, supplierStatement } from '../../../../server/src/shared/mistPayableViews';
 import { monthlyVouchers, VOUCHER_HEADERS, voucherRow } from '../../../../server/src/shared/mistVoucherExport';
 import { downloadModuleXlsx } from './modules/ModuleWorkbench';
@@ -15,7 +16,8 @@ import { useTablePagination } from './modules/pageKit';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
 import { exactSignedMinor } from './FinanceWorkspace';
 import { maskRevalLineRef } from './FinanceBankAccounts';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 import { fmt } from '../data';
 
 export function supplierStatementFilename(supplierName: string | undefined, currency: string, from: string, to: string, businessDate: string): string {
@@ -161,7 +163,10 @@ export function FinanceLedgers() {
       setMonth(lastMonth);
     }
   }, [scopeKey, today, lastMonth]);
-  const invalidDateRange = Boolean(from && to && from > to);
+  const fromTrim = from.trim(), toTrim = to.trim();
+  const invalidDateFormat = Boolean((fromTrim && !isCalendarDay(fromTrim)) || (toTrim && !isCalendarDay(toTrim)));
+  const invalidDateRange = Boolean(!invalidDateFormat && fromTrim && toTrim && fromTrim > toTrim);
+  const invalidStatementDate = invalidDateFormat || invalidDateRange;
   const effectiveSupplierId = prevScopeRef.current === scopeKey ? supplierId : '';
   const outlookView = React.useMemo<{ rows: ReturnType<typeof paymentOutlook>; error: string }>(() => {
     if (!state || payablesHidden || activeTab !== 'outlook') return { rows: [], error: '' };
@@ -180,19 +185,23 @@ export function FinanceLedgers() {
     }
   }, [state, payablesHidden, activeTab, today]);
   const statementView = React.useMemo<{ sections: ReturnType<typeof supplierStatement>; error: string }>(() => {
-    if (!state || payablesHidden || activeTab !== 'statement' || !effectiveSupplierId || invalidDateRange) return { sections: [], error: '' };
+    if (!state || payablesHidden || activeTab !== 'statement' || !effectiveSupplierId || invalidStatementDate) return { sections: [], error: '' };
     try {
-      return { sections: supplierStatement(state, effectiveSupplierId, from, to), error: '' };
+      return { sections: supplierStatement(state, effectiveSupplierId, fromTrim, toTrim), error: '' };
     } catch (err) {
       return { sections: [], error: err instanceof Error ? err.message : '供应商对账单暂不可生成，请检查往来单据' };
     }
-  }, [state, payablesHidden, activeTab, effectiveSupplierId, invalidDateRange, from, to]);
+  }, [state, payablesHidden, activeTab, effectiveSupplierId, invalidStatementDate, fromTrim, toTrim]);
   const voucherPreview = React.useMemo<{ lines: ReturnType<typeof monthlyVouchers>; error: string }>(() => {
     if (!state || activeTab !== 'vouchers') return { lines: [], error: '' };
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return { lines: [], error: '请选择有效月份（YYYY-MM）' };
     try {
       const hidden = uiText('已隐藏');
-      const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+      const hiddenNames = collectHiddenTextTokens(
+        state,
+        { canReadCustomers, canReadSuppliers },
+        hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms,
+      );
       const maskText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames, hidden) : (raw || ''));
       const hideExportRebate = !canReadTaxBase || !canReadExportRebate;
       const needsProjection = !canReadSuppliers || !canReadCustomers || claimsHidden || payablesHidden || !canReadTaxBase || !canReadExportRebate || hiddenNames.length > 0;
@@ -365,10 +374,10 @@ export function FinanceLedgers() {
       {activeTab === 'aging' && (agingView.error ? <Banner tone="warn" title={uiText('应付账龄暂不可汇总')}>{uiText(agingView.error)}</Banner> : <AgingTableSection aging={aging} scopeKey={scopeKey} canReadSuppliers={canReadSuppliers} />)}
       {activeTab === 'statement' && <>
         <FormGrid><Field label={uiText('供应商')}><Select aria-label={uiText('对账供应商')} value={effectiveSupplierId} onChange={e => setSupplierId(e.target.value)} options={[{ value: '', label: '请选择' }, ...suppliers.map(([id, name]) => ({ value: id, label: name, preserveLabel: true }))]} /></Field><Field label={uiText('起')}><TextInput aria-label={uiText('对账起始日')} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText('止')}><TextInput aria-label={uiText('对账截止日')} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field></FormGrid>
-        {invalidDateRange && <Banner tone="warn" title={uiText('对账起始日不能晚于截止日')} />}
+        {invalidStatementDate && <Banner tone="warn" title={uiText(invalidDateFormat ? '对账日期无效' : '对账起始日不能晚于截止日')} />}
         {statementView.error && <Banner tone="warn" title={uiText('供应商对账单暂不可生成')}>{uiText(statementView.error)}</Banner>}
-        {!statementView.error && statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={canReadSuppliers ? suppliers.find(([id]) => id === effectiveSupplierId)?.[1] : undefined} from={from} to={to} today={today} scopeKey={`${scopeKey}\0${effectiveSupplierId}`} />)}
-        {effectiveSupplierId && !invalidDateRange && !statementView.error && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
+        {!statementView.error && statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={canReadSuppliers ? suppliers.find(([id]) => id === effectiveSupplierId)?.[1] : undefined} from={fromTrim} to={toTrim} today={today} scopeKey={`${scopeKey}\0${effectiveSupplierId}`} />)}
+        {effectiveSupplierId && !invalidStatementDate && !statementView.error && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
       {activeTab === 'vouchers' && <VoucherPreviewSection lines={voucherPreview.lines} error={voucherPreview.error} taxMaskedBlocked={taxMaskedBlocked} partialScopeBlocked={payablesHidden || claimsHidden || !canReadExportRebate} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
     </div>

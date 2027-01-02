@@ -22,7 +22,7 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 import { isRevisionConflictError } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const money = (v: number) => Number.isFinite(v) ? v.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—';
 const cnyText = (v: number | null) => v === null || !Number.isFinite(v) ? '—' : money(v);
@@ -228,7 +228,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
   const canReadSuppliersRef = React.useRef(canReadSuppliers);
   canReadSuppliersRef.current = canReadSuppliers;
   const hiddenCounterpartyNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskCostText = (raw?: string) => (raw && hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : raw || '');
@@ -367,7 +367,12 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     return '';
   };
   const payingIsCny = paying ? paying.currency.trim().toUpperCase() === 'CNY' : true;
-  const payDueError = paying && payForm.due && payForm.due < paying.date ? '付款到期日不能早于费用日期' : '';
+  const payDueTrimmed = payForm.due.trim();
+  const payDueError = paying && payDueTrimmed
+    ? (!isCalendarDay(payDueTrimmed)
+        ? '付款到期日无效'
+        : (payDueTrimmed < paying.date ? '付款到期日不能早于费用日期' : ''))
+    : '';
   const payTaxError = (() => {
     if (!paying || !payingIsCny) return '';
     const raw = payForm.taxAmount.trim();
@@ -421,7 +426,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, inFlight, ru
     setPayableBusy(true);
     setPayError('');
     try {
-      const cmd = { type: 'cost.expense.payable', payload: { id: paying.id, supplierId: payForm.supplierId, invoiceNo: payForm.invoiceNo, due: payForm.due, taxAmount: payingIsCny ? payForm.taxAmount.trim() : '' } } as MistCommand;
+      const cmd = { type: 'cost.expense.payable', payload: { id: paying.id, supplierId: payForm.supplierId, invoiceNo: payForm.invoiceNo, due: payDueTrimmed, taxAmount: payingIsCny ? payForm.taxAmount.trim() : '' } } as MistCommand;
       const receipt = usedRevision === undefined ? await run(cmd) : await run(cmd, { expectedRevision: usedRevision });
       if (!live.current || activeScopeRef.current !== boundScope || epoch !== epochRef.current) return;
       payUnsaved.release();

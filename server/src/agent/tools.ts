@@ -124,10 +124,14 @@ export async function ensureDefaultAgentTools(prisma: PrismaClient) {
   for (const tool of DEFAULT_AGENT_TOOLS) {
     for (const roleId of tool.allowedRoles) referenced.add(roleId);
   }
-  const existing = await prisma.role.findMany({
-    where: { id: { in: [...referenced] } },
-    select: { id: true },
-  });
+  const existing = referenced.size > 0
+    ? await prisma.role.findMany({
+        where: { id: { in: [...referenced] } },
+        select: { id: true },
+        orderBy: { id: 'asc' },
+        take: referenced.size + 1,
+      })
+    : [];
   const existingIds = new Set(existing.map((r) => r.id));
   for (const roleId of referenced) {
     if (existingIds.has(roleId)) continue;

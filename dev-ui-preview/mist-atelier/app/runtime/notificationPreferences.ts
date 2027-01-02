@@ -2,7 +2,8 @@ import {mistActivityTitle} from './activityLabels';
 import {isRecognizedMistInvoice,mistMoneyMinor} from '../../../../server/src/shared/mistWorkspacePure';
 import type {MistNotification,MistState,MistTarget} from '../../../../server/src/shared/mistWorkspace';
 import {uiText} from '../../../../services/interfaceLanguage';
-import {collectHiddenCounterpartyNames,isRiskSourceHidden,replaceHiddenCounterpartyNames,stripHiddenCounterpartyNames} from './riskPrivacy';
+import {collectHiddenTextTokens,isRiskSourceHidden,replaceHiddenCounterpartyNames,stripHiddenCounterpartyNames} from './riskPrivacy';
+import {hiddenSideContactData,messageTouchesHiddenSide} from '../pages/ConfirmationEmailPicker';
 
 type CanRead=(view:string)=>boolean;
 export type NotificationVisibilityOptions={
@@ -33,13 +34,41 @@ const currentTarget=(item:MistNotification):MistNotification=>item?.target?.view
 const targetBlockedByVisibility=(
   state:MistState,
   target:MistTarget,
-  vis:{canReadCustomers:boolean;canReadSuppliers:boolean;canReadCrm:boolean;hiddenSet:ReadonlySet<string>;payablesHidden:boolean;claimsHidden:boolean},
+  vis:{canReadCustomers:boolean;canReadSuppliers:boolean;canReadCrm:boolean;hiddenSet:ReadonlySet<string>;payablesHidden:boolean;claimsHidden:boolean;hiddenSide?:ReturnType<typeof hiddenSideContactData>},
 ):boolean=>{
   if(target.section==='payables'&&vis.payablesHidden)return true;
   const base=target.view.split('/')[0];
   if(base==='claims'&&vis.claimsHidden)return true;
   if(base==='suppliers'&&(!vis.canReadSuppliers||vis.hiddenSet.has('suppliers')))return true;
-  if(base==='relations'&&(!vis.canReadCustomers||vis.hiddenSet.has('relations')))return true;
+  if(base==='relations'){
+    const rel=target.id?state.market?.relations?.find(r=>r.id===target.id):undefined;
+    if(rel){
+      const isSup=Boolean(rel.supplierId||rel.category==='Supplier');
+      const isCust=Boolean(rel.customerId||rel.category==='Customer');
+      if(isSup&&!isCust&&(!vis.canReadSuppliers||vis.hiddenSet.has('suppliers')))return true;
+      if(isCust&&!isSup&&(!vis.canReadCustomers||vis.hiddenSet.has('relations')))return true;
+      if(isSup&&isCust&&!(vis.canReadCustomers&&!vis.hiddenSet.has('relations'))&&!(vis.canReadSuppliers&&!vis.hiddenSet.has('suppliers')))return true;
+    }else if(target.id&&(!vis.canReadCustomers||!vis.canReadSuppliers||vis.hiddenSet.has('relations')||vis.hiddenSet.has('suppliers'))){
+      return true;
+    }else if(!vis.canReadCustomers||vis.hiddenSet.has('relations')){
+      return true;
+    }
+  }
+  if(base==='emails'){
+    if(vis.hiddenSet.has('email'))return true;
+    if(target.id&&(!vis.canReadCustomers||!vis.canReadSuppliers)){
+      const msg=state.email?.messages?.find(m=>m.id===target.id);
+      if(msg){
+        if(messageTouchesHiddenSide(state,msg,vis.canReadCustomers,vis.canReadSuppliers,vis.hiddenSide??hiddenSideContactData(state,vis.canReadCustomers,vis.canReadSuppliers)))return true;
+      }else{
+        const isAccountOrTemplate=Boolean(
+          (state.email?.accounts||[]).some(a=>a.id===target.id)
+          ||(state.email?.templates||[]).some(t=>t.id===target.id),
+        );
+        if(!isAccountOrTemplate)return true;
+      }
+    }
+  }
   if(base==='crm'&&(!vis.canReadCustomers||!vis.canReadCrm||vis.hiddenSet.has('crm')))return true;
   if(base==='risks'){
     if(vis.hiddenSet.has('risks'))return true;
@@ -57,8 +86,9 @@ export function visibleMistNotifications(state:MistState|null|undefined,canRead:
   const canReadCrm=options?.can?options.can('crm:read'):true;
   const payablesHidden=options?.payablesHidden??(hiddenSet.has('payables')||(options?.can?!options.can('invoices:read')||!options.can('vouchers:read'):false));
   const claimsHidden=options?.claimsHidden??(hiddenSet.has('claims')||(options?.can?!options.can('aftersales:read'):false));
-  const vis={canReadCustomers,canReadSuppliers,canReadCrm,hiddenSet,payablesHidden,claimsHidden};
-  const hiddenNames=collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers});
+  const hiddenSide=hiddenSideContactData(state,canReadCustomers,canReadSuppliers);
+  const vis={canReadCustomers,canReadSuppliers,canReadCrm,hiddenSet,payablesHidden,claimsHidden,hiddenSide};
+  const hiddenNames=collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers},hiddenSide.hiddenTerms);
   const seen = new Set<string>();
   const combined: MistNotification[] = [];
   for (const raw of [...(state.notifications || []), ...personal]) {
@@ -108,8 +138,9 @@ export function mistDailyDigest(state:MistState|null|undefined,today:string,canR
   const canReadCrm=options?.can?options.can('crm:read'):true;
   const payablesHidden=options?.payablesHidden??(hiddenSet.has('payables')||(options?.can?!options.can('invoices:read')||!options.can('vouchers:read'):false));
   const claimsHidden=options?.claimsHidden??(hiddenSet.has('claims')||(options?.can?!options.can('aftersales:read'):false));
-  const vis={canReadCustomers,canReadSuppliers,canReadCrm,hiddenSet,payablesHidden,claimsHidden};
-  const hiddenNames=collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers});
+  const hiddenSide=hiddenSideContactData(state,canReadCustomers,canReadSuppliers);
+  const vis={canReadCustomers,canReadSuppliers,canReadCrm,hiddenSet,payablesHidden,claimsHidden,hiddenSide};
+  const hiddenNames=collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers},hiddenSide.hiddenTerms);
   const me=options?.me;
   const can=options?.can;
   const items:MistDigestItem[]=[];

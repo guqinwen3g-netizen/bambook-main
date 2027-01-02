@@ -65,7 +65,7 @@ function date(value: unknown, label: string): asserts value is string {
   }
 }
 const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
-const PROFILE_INCLUDE = { user: { include: { roles: { include: { role: true, department: true } } } } } as const;
+const PROFILE_INCLUDE = { user: { include: { roles: { orderBy: { id: 'asc' }, take: 100, include: { role: true, department: true } } } } } as const;
 
 /** 岗位与权限角色是同一对象：员工档案和在职变动里的“岗位”都指公司岗位（Role），旧 JobPosition 只保留历史名称。 */
 export function createCompanyEmploymentService(prisma: PrismaClient, companyId: string, actorId: string, options: { canAssignJobs?: boolean; actorIsPlatformCompany?: boolean } = {}) {
@@ -87,7 +87,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
   }
   async function member(tx: Tx, userId: string, opts?: { allowLeft?: boolean }) {
     const row = await tx.companyMember.findUnique({
-      where: membership(userId), include: { user: { include: { roles: { where: { role: { companyId } }, include: { role: true, department: true } } } } },
+      where: membership(userId), include: { user: { include: { roles: { where: { role: { companyId } }, orderBy: { id: 'asc' }, take: 100, include: { role: true, department: true } } } } },
     });
     const allowedStatuses = opts?.allowLeft ? ['active', 'suspended', 'left'] : ['active', 'suspended'];
     if (!row || !allowedStatuses.includes(row.status) || row.user.deletedAt !== null) {

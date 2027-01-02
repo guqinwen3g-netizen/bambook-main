@@ -15,6 +15,8 @@ import { agentConnectionEndpoint } from './AgentConnections';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { withRequestDeadline } from '../runtime/requestDeadline';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 
 const LABEL:Record<AgentTaskView['state'],string>={queued:'待领取',running:'执行中',waiting_time:'等待继续',waiting_condition:'等待资料变化',waiting_human:'待本人确认',paused:'已暂停',succeeded:'执行结束',failed:'执行失败',cancelled:'已停止',expired:'已到期',budget_exhausted:'达到限额',access_changed:'权限已变化'};
 const TRAIL_ICON={read:Search,write:PenLine,ask:HelpCircle,wait:Clock,note:Check};
@@ -42,6 +44,14 @@ export function AgentTasks(props:TaskPanelProps){
 function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpdate,chatLed}:TaskPanelProps&{workspaceId:string}){
  const w=useMistWorkspace(),session=useMistSession(),nav=useNav(),toast=useToast(),base='/api/mist/workspaces/'+encodeURIComponent(workspaceId)+'/agent-tasks',endpoint=agentConnectionEndpoint(location.origin);
  const hiddenSections=React.useMemo(()=>new Set((w.workspace?.access?.hidden??[]).map(sec=>sec.key)),[w.workspace?.access?.hidden]);
+ const canReadCustomers=!session||typeof session.hasPermission!=='function'||session.hasPermission('relations:read');
+ const canReadSuppliers=!session||typeof session.hasPermission!=='function'||session.hasPermission('suppliers:read');
+ const hiddenTaskTokens=React.useMemo(()=>{
+  if(!w.state||(canReadCustomers&&canReadSuppliers))return [];
+  const hiddenSide=hiddenSideContactData(w.state,canReadCustomers,canReadSuppliers);
+  return collectHiddenTextTokens(w.state,{canReadCustomers,canReadSuppliers},hiddenSide.hiddenTerms);
+ },[w.state,canReadCustomers,canReadSuppliers]);
+ const maskTaskText=React.useCallback((raw?:string|null)=>(raw&&hiddenTaskTokens.length?replaceHiddenCounterpartyNames(raw,hiddenTaskTokens):(raw||'')),[hiddenTaskTokens]);
  const canOpenView=(target:string|{view:string;id?:string;section?:string})=>!session?.canAccessView||canOpenMistView(target,{canAccessView:session.canAccessView,platformOperator:session.user?.platformRole==='platform_admin',hasPermission:session.hasPermission,hiddenSections},false);
  const [platformAvailable,setPlatformAvailable]=React.useState(false);
  const [page,setPage]=React.useState<AgentTaskPage>({items:[],nextCursor:null}),[identities,setIdentities]=React.useState<AgentIdentityView[]>([]),[loading,setLoading]=React.useState(true),[error,setError]=React.useState('');
@@ -196,6 +206,8 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
  };
  React.useEffect(()=>{if(routeTaskId)void openDetail(routeTaskId);},[routeTaskId,base]);
  const active=identities.filter(i=>i.state==='active'),aiUnavailable=identities.some(i=>i.state==='invalid'&&i.canIssue===false),create=plan?.kind==='create'?plan:null,answer=plan?.kind==='answer'?plan:null;
+ const liveIdentitiesRef=React.useRef(identities);liveIdentitiesRef.current=identities;
+ const livePlatformRef=React.useRef(platformAvailable);livePlatformRef.current=platformAvailable;
  const taskUnsaved=useUnsavedGuard({dirty:Boolean((create&&(create.name.trim()||create.instructions.trim()))||(answer&&answer.answer.trim()))&&!busy&&!uncertain});
  const taskUnsavedReleaseRef=React.useRef(taskUnsaved.release);
  taskUnsavedReleaseRef.current=taskUnsaved.release;
@@ -203,7 +215,13 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
  const closePlan=()=>{if(busyRef.current||busy)return;taskUnsaved.guard(()=>{writeGeneration.current++;writeAbort.current?.abort();setPlan(null);setCredential(null);setConfirmCloseCredential(false);setFailure('');setUncertain(false);});};
  const dismissCredential=()=>{setConfirmCloseCredential(false);setCredential(null);};
  const submit=async()=>{
-  if(!plan||busyRef.current||busy)return;const epoch=++writeGeneration.current,abort=new AbortController();writeAbort.current=abort;busyRef.current=true;setBusy(true);setFailure('');
+  if(!plan||busyRef.current||busy)return;
+  if(plan.kind==='create'&&!uncertain){
+   const chosen=liveIdentitiesRef.current.find(i=>i.state==='active'&&i.id===plan.identityId);
+   if(!chosen){setFailure('所选Agent连接已停用或失效，请重新选择');return;}
+   if(plan.executor==='platform'&&!livePlatformRef.current){setFailure('平台执行暂不可用');return;}
+  }
+  const epoch=++writeGeneration.current,abort=new AbortController();writeAbort.current=abort;busyRef.current=true;setBusy(true);setFailure('');
   const url=plan.kind==='create'?base:base+'/'+encodeURIComponent(plan.row.id)+'/'+plan.kind;
   const body=plan.kind==='create'?{requestId:plan.requestId,identityId:plan.identityId,name:plan.name,instructions:plan.instructions,...(plan.executor==='platform'?{executor:'platform',locale:interfaceLocale()}:{})}:plan.kind==='answer'?{requestId:plan.requestId,version:plan.row.version,questionId:plan.questionId,answer:plan.answer}:{requestId:plan.requestId,version:plan.row.version};
   try{const result=await mistApiRequest(url,{method:'POST',body:JSON.stringify(body),signal:abort.signal});if(!alive.current||epoch!==writeGeneration.current)return;
@@ -228,7 +246,7 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
   if(!originalTarget||!canOpenOriginal)return;
   nav.go(originalTarget.view,originalTarget.id,originalTarget.target);
  };
- const columns:Column<AgentTaskView>[]=[{key:'name',header:uiText('任务'),render:r=><div className="mist-col"><span className="mist-cell-strong">{r.name}</span><span className="mist-cell-sub">{r.identityName}</span></div>},{key:'state',header:uiText('状态'),width:'118px',render:r=><Pill tone={tone(r.state)}>{uiText(statusLabel(r))}</Pill>},{key:'usage',header:uiText('业务操作'),width:'90px',render:r=><span>{r.stepsUsed} / {r.stepLimit}</span>,hideOnMobile:true},...(rowAction?[{key:'act',header:'',width:'90px',render:rowAction}]:[])];
+ const columns:Column<AgentTaskView>[]=[{key:'name',header:uiText('任务'),render:r=><div className="mist-col"><span className="mist-cell-strong">{maskTaskText(r.name)}</span><span className="mist-cell-sub">{r.identityName}</span></div>},{key:'state',header:uiText('状态'),width:'118px',render:r=><Pill tone={tone(r.state)}>{uiText(statusLabel(r))}</Pill>},{key:'usage',header:uiText('业务操作'),width:'90px',render:r=><span>{r.stepsUsed} / {r.stepLimit}</span>,hideOnMobile:true},...(rowAction?[{key:'act',header:'',width:'90px',render:rowAction}]:[])];
  const control=(row:AgentTaskView)=><div className="mist-row" data-wrap>
   {row.executor!=='platform'&&!['succeeded','failed','cancelled','expired','budget_exhausted','access_changed'].includes(row.state)&&<Button disabled={!endpoint||busy} data-ai-sensitive="false" onClick={()=>begin({kind:'issue',requestId:crypto.randomUUID(),row})}>{uiText('连接Agent')}</Button>}
   {row.state==='paused'&&<Button disabled={busy} data-ai-sensitive="false" onClick={()=>begin({kind:'resume',requestId:crypto.randomUUID(),row})}>{uiText('继续任务')}</Button>}
@@ -241,7 +259,7 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
   {!error&&connectionError&&<FailureNotice title="Agent连接读取失败" detail={connectionError} />}
   {(!error||page.items.length>0)&&<DataTable ariaLabel={uiText('Agent任务')} loading={loading} columns={columns} rows={page.items} rowKey={r=>r.id} minWidth={300} onRowClick={r=>void openDetail(r.id)} empty={<EmptyState icon={Bot} title={uiText(active.length||rowAction||chatLed?'暂无任务':'暂无可用的Agent连接')} action={!active.length&&!rowAction&&!chatLed?<Button data-ai-sensitive="false" onClick={onConnections}>{uiText('管理连接')}</Button>:undefined}/>} />}
   {page.nextCursor&&<Button loading={loadingMore} disabled={loadingMore||loading} onClick={()=>void load(true)}>{uiText('加载更多')}</Button>}
-  <Drawer open={!!detailTarget} onClose={closeDetail} title={detail?.name??uiText('任务')} preserveTitle footer={detail&&detail.canControl?control(detail):undefined}>
+  <Drawer open={!!detailTarget} onClose={closeDetail} title={detail?maskTaskText(detail.name):uiText('任务')} preserveTitle footer={detail&&detail.canControl?control(detail):undefined}>
    {opening&&!detail&&<Skeleton/>}
    {detailError&&detailTarget&&<FailureNotice title="任务详情读取失败" detail={detailError} retry={()=>void openDetail(detailTarget)}/>}
    {detail&&<div className="mist-col"><div className="mist-row"><Pill tone={tone(detail.state)}>{uiText(statusLabel(detail))}</Pill>
@@ -257,10 +275,10 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
       {label:uiText('业务操作'),value:`${detail.stepsUsed} / ${detail.stepLimit}`},
       {label:uiText('累计执行 / 上限'),value:`${duration(detail.runtimeUsedMs)} / ${duration(detail.runtimeLimitMs)}`},
     ]} />
-    {(detail.waitingFor||detail.resumeAt||detail.wakeReason)&&<KeyValue items={[...(detail.waitingFor?[{label:uiText('等待资料'),value:detail.waitingFor.label}]:[]),...(detail.resumeAt?[{label:uiText(detail.waitingFor?'等待截止':'计划继续'),value:time(detail.resumeAt)}]:[]),...(detail.wakeReason?[{label:uiText('继续原因'),value:uiText(detail.wakeReason==='changed'?'资料已变化':'到达最晚时间')}]:[])]}/>}
+    {(detail.waitingFor||detail.resumeAt||detail.wakeReason)&&<KeyValue items={[...(detail.waitingFor?[{label:uiText('等待资料'),value:maskTaskText(detail.waitingFor.label)}]:[]),...(detail.resumeAt?[{label:uiText(detail.waitingFor?'等待截止':'计划继续'),value:time(detail.resumeAt)}]:[]),...(detail.wakeReason?[{label:uiText('继续原因'),value:uiText(detail.wakeReason==='changed'?'资料已变化':'到达最晚时间')}]:[])]}/>}
     {canOpenOriginal&&<Button data-ai-sensitive="false" onClick={openOriginal}>{uiText('查看原资料')}</Button>}
-    {detail.instructions&&<div className="mist-col"><span className="mist-label">{uiText('任务内容')}</span><p className="mist-sub">{detail.instructions}</p></div>}
-    {detail.executionIssue&&<Banner tone="bad" title={uiText(detail.executionIssue.code==='model_response_invalid'?'模型响应无效':'模型暂不可用')}>{detail.executionIssue.retryAt?uiText('下次重试')+' '+time(detail.executionIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')} preserveText>{detail.checkpoint}</Banner>}
+    {detail.instructions&&<div className="mist-col"><span className="mist-label">{uiText('任务内容')}</span><p className="mist-sub">{maskTaskText(detail.instructions)}</p></div>}
+    {detail.executionIssue&&<Banner tone="bad" title={uiText(detail.executionIssue.code==='model_response_invalid'?'模型响应无效':'模型暂不可用')}>{detail.executionIssue.retryAt?uiText('下次重试')+' '+time(detail.executionIssue.retryAt):undefined}</Banner>}{detail.checkpoint&&<Banner tone="ai" title={uiText('最近检查点')} preserveText>{maskTaskText(detail.checkpoint)}</Banner>}
     {!!detail.trail?.length&&<div className="mist-col" data-task-trail>
       <span className="mist-label">{uiText('办理过程')}</span>
       <ol className="mist-xz-steps">
@@ -272,27 +290,28 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
             <Icon icon={TRAIL_ICON[step.kind]} size="xs"/>
             <div className="mist-xz-step-body">
               {canOpenStepRef&&ref&&view
-                ?<button type="button" className="mist-xz-ref" onClick={()=>nav.go(view,ref.id,ref.section?{section:ref.section}:undefined)}>{uiText(step.label)}</button>
-                :<span>{uiText(step.label)}</span>}
-              {step.progress&&<p>{step.progress}</p>}
+                ?<button type="button" className="mist-xz-ref" onClick={()=>nav.go(view,ref.id,ref.section?{section:ref.section}:undefined)}>{uiText(maskTaskText(step.label))}</button>
+                :<span>{uiText(maskTaskText(step.label))}</span>}
+              {step.progress&&<p>{maskTaskText(step.progress)}</p>}
               {!!step.refs?.length&&<p>{step.refs.map(({id,label:refLabel,type,view:refView,section},idx)=>{
                 const targetView=refView??TRAIL_VIEW[type];
                 const canOpenRefItem=Boolean(targetView&&canOpenView({view:targetView,id,section}));
+                const safeRefLabel=maskTaskText(refLabel);
                 return <React.Fragment key={id}>
                   {idx>0&&' · '}
                   {canOpenRefItem&&targetView
-                    ?<button type="button" className="mist-xz-ref" onClick={()=>nav.go(targetView,id,section?{section}:undefined)}>{refLabel}</button>
-                    :refLabel}
+                    ?<button type="button" className="mist-xz-ref" onClick={()=>nav.go(targetView,id,section?{section}:undefined)}>{safeRefLabel}</button>
+                    :safeRefLabel}
                 </React.Fragment>;
               })}</p>}
-              {step.detail&&<p>{uiText(step.detail)}</p>}
+              {step.detail&&<p>{uiText(maskTaskText(step.detail))}</p>}
             </div>
           </li>;
         })}
       </ol>
     </div>}
-    {detail.result&&<Card><CardHeader title={uiText('Agent执行报告')}/><CardBody><XiaozhuMarkdown text={detail.result} index={recordIndex(w.state,ref=>canOpenView({view:ref.view,id:ref.id,section:ref.section}))} onOpen={(view,id,target)=>{if(canOpenView({view,id,section:target?.section}))nav.go(view,id,target);}}/></CardBody></Card>}
-    {(detail.questions??[]).map(q=><div className="mist-col" key={q.id}><span className="mist-label">{uiText(q.answeredAt?'Agent提问':'待补充资料')}</span><p className="mist-sub">{q.question}</p>{q.answer&&<><span className="mist-label">{uiText('本人答复')}</span><p className="mist-sub">{q.answer}</p></>}{!q.answeredAt&&detail.canControl&&['waiting_human','paused'].includes(detail.state)&&<Button data-ai-sensitive="false" onClick={()=>begin({kind:'answer',row:detail,questionId:q.id,answer:'',requestId:crypto.randomUUID()})}>{uiText('补充资料')}</Button>}</div>)}
+    {detail.result&&<Card><CardHeader title={uiText('Agent执行报告')}/><CardBody><XiaozhuMarkdown text={maskTaskText(detail.result)} index={recordIndex(w.state,ref=>canOpenView({view:ref.view,id:ref.id,section:ref.section}),{canReadCustomers,canReadSuppliers})} onOpen={(view,id,target)=>{if(canOpenView({view,id,section:target?.section}))nav.go(view,id,target);}}/></CardBody></Card>}
+    {(detail.questions??[]).map(q=><div className="mist-col" key={q.id}><span className="mist-label">{uiText(q.answeredAt?'Agent提问':'待补充资料')}</span><p className="mist-sub">{maskTaskText(q.question)}</p>{q.answer&&<><span className="mist-label">{uiText('本人答复')}</span><p className="mist-sub">{maskTaskText(q.answer)}</p></>}{!q.answeredAt&&detail.canControl&&['waiting_human','paused'].includes(detail.state)&&<Button data-ai-sensitive="false" onClick={()=>begin({kind:'answer',row:detail,questionId:q.id,answer:'',requestId:crypto.randomUUID()})}>{uiText('补充资料')}</Button>}</div>)}
     {detail.state==='waiting_human'&&detail.waitingProposalIds.length>0&&canOpenView('cockpit')&&<Button data-ai-sensitive="false" onClick={()=>nav.go('cockpit')}>{uiText('查看待确认事项')}</Button>}
     <Button variant="quiet" icon={Copy} onClick={()=>void copy(detail.id)}>{uiText('复制任务编号')}</Button>
     {history.items.map((event,i)=><div className="mist-row" key={i}><span>{uiText(ACTION[event.action]??event.action)}</span><span className="mist-spacer"/><span className="mist-sub">{event.actorName} · {time(event.at)}</span></div>)}{historyError&&<FailureNotice title="任务记录读取失败" detail={historyError} retry={()=>void readDetailHistory(detail.id,history.nextCursor)}/>}
@@ -301,12 +320,12 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
   </Drawer>
   <Dialog open={!!plan} onClose={closePlan} title={uiText(create?'新建任务':answer?'补充资料':plan?.kind==='issue'?'连接Agent':plan?.kind==='pause'?'暂停任务':plan?.kind==='resume'?'继续任务':'停止任务')} footer={<><Button disabled={busy} onClick={closePlan}>{uiText(uncertain?'关闭':'取消')}</Button><Button variant={plan?.kind==='cancel'?'danger':'primary'} loading={busy} disabled={busy||!!create&&(!create.identityId||!create.name.trim()||!create.instructions.trim()||create.executor==='platform'&&!platformAvailable)||!!answer&&!answer.answer.trim()} onClick={()=>void submit()}>{uiText(uncertain?'核对原操作':create?'安排任务':answer?'提交答复':plan?.kind==='issue'?'生成任务连接':'确认')}</Button></>}>
    <div className="mist-col">{failure&&<Banner tone="bad" title={uiText(failure)} preserveTitle/>}
-    {create?.executor==='platform'&&!platformAvailable&&<Banner tone="bad" title={uiText('平台执行暂不可用')}/>}<fieldset className="mist-form-lock" disabled={uncertain||busy}>{create?<FormGrid><Field label={uiText('执行方式')} required full><Select value={create.executor} disabled={uncertain||busy} options={[{value:'external',label:uiText('外部客户端')},{value:'platform',label:uiText('平台执行')}]} onChange={e=>setPlan({...create,executor:e.target.value as 'external'|'platform'})}/></Field><Field label={uiText('Agent连接')} required full><Select value={create.identityId} disabled={uncertain||busy} onChange={e=>setPlan({...create,identityId:e.target.value})} placeholder={uiText('请选择连接')} options={active.map(i=>({value:i.id,label:`${i.name} · ${uiText(i.mode==='read'?'只读':'可办理')}`,preserveLabel:true}))}/></Field><Field label={uiText('任务名称')} required full><TextInput value={create.name} disabled={uncertain||busy} onChange={e=>setPlan({...create,name:e.target.value})} maxLength={60}/></Field><Field label={uiText('任务内容')} required full><TextArea value={create.instructions} disabled={uncertain||busy} onChange={e=>setPlan({...create,instructions:e.target.value})} maxLength={4000} rows={5}/></Field></FormGrid>:answer?<><KeyValue items={[{label:uiText('任务'),value:answer.row.name}]} /><p className="mist-sub">{answer.row.questions?.find(q=>q.id===answer.questionId)?.question}</p><Field label={uiText('答复')} required><TextArea value={answer.answer} disabled={uncertain||busy} onChange={e=>setPlan({...answer,answer:e.target.value})} maxLength={4000} rows={5}/></Field></>:plan&&'row'in plan?<><KeyValue items={[{label:uiText('任务'),value:plan.row.name},{label:uiText('当前状态'),value:uiText(statusLabel(plan.row))}]} />{plan.kind==='cancel'&&<p className="mist-sub">{uiText('停止后不再续办，已办理的业务保留。')}</p>}{plan.kind==='issue'&&plan.row.state==='running'&&<p className="mist-sub">{uiText('重新连接将中断当前执行器。')}</p>}</>:null}</fieldset>
+    {create?.executor==='platform'&&!platformAvailable&&<Banner tone="bad" title={uiText('平台执行暂不可用')}/>}<fieldset className="mist-form-lock" disabled={uncertain||busy}>{create?<FormGrid><Field label={uiText('执行方式')} required full><Select value={create.executor} disabled={uncertain||busy} options={[{value:'external',label:uiText('外部客户端')},{value:'platform',label:uiText('平台执行')}]} onChange={e=>setPlan({...create,executor:e.target.value as 'external'|'platform'})}/></Field><Field label={uiText('Agent连接')} required full><Select value={create.identityId} disabled={uncertain||busy} onChange={e=>setPlan({...create,identityId:e.target.value})} placeholder={uiText('请选择连接')} options={active.map(i=>({value:i.id,label:`${i.name} · ${uiText(i.mode==='read'?'只读':'可办理')}`,preserveLabel:true}))}/></Field><Field label={uiText('任务名称')} required full><TextInput value={create.name} disabled={uncertain||busy} onChange={e=>setPlan({...create,name:e.target.value})} maxLength={60}/></Field><Field label={uiText('任务内容')} required full><TextArea value={create.instructions} disabled={uncertain||busy} onChange={e=>setPlan({...create,instructions:e.target.value})} maxLength={4000} rows={5}/></Field></FormGrid>:answer?<><KeyValue items={[{label:uiText('任务'),value:maskTaskText(answer.row.name)}]} /><p className="mist-sub">{maskTaskText(answer.row.questions?.find(q=>q.id===answer.questionId)?.question)}</p><Field label={uiText('答复')} required><TextArea value={answer.answer} disabled={uncertain||busy} onChange={e=>setPlan({...answer,answer:e.target.value})} maxLength={4000} rows={5}/></Field></>:plan&&'row'in plan?<><KeyValue items={[{label:uiText('任务'),value:maskTaskText(plan.row.name)},{label:uiText('当前状态'),value:uiText(statusLabel(plan.row))}]} />{plan.kind==='cancel'&&<p className="mist-sub">{uiText('停止后不再续办，已办理的业务保留。')}</p>}{plan.kind==='issue'&&plan.row.state==='running'&&<p className="mist-sub">{uiText('重新连接将中断当前执行器。')}</p>}</>:null}</fieldset>
    </div>
   </Dialog>
   {taskUnsaved.dialog}
   <Dialog open={!!credential} onClose={()=>setConfirmCloseCredential(true)} title={uiText('任务连接')} footer={<><Button onClick={()=>setConfirmCloseCredential(true)}>{uiText('关闭')}</Button><Button icon={Copy} disabled={!credential||!endpoint} onClick={()=>credential&&endpoint&&void copy(JSON.stringify({mcpServers:{'bambook-task':{url:endpoint,headers:{'x-bambook-task-control':credential.token}}}},null,2))}>{uiText('复制配置')}</Button></>}>
-   {credential&&<FormGrid><Field label={uiText('连接地址')} full><TextInput value={endpoint??''} readOnly/></Field><Field label={uiText('连接凭据')} full><TextInput type="password" value={credential.token} readOnly/></Field><KeyValue items={[{label:uiText('任务'),value:credential.item.name},{label:uiText('有效期至'),value:time(credential.item.expiresAt)}]}/></FormGrid>}
+   {credential&&<FormGrid><Field label={uiText('连接地址')} full><TextInput value={endpoint??''} readOnly/></Field><Field label={uiText('连接凭据')} full><TextInput type="password" value={credential.token} readOnly/></Field><KeyValue items={[{label:uiText('任务'),value:maskTaskText(credential.item.name)},{label:uiText('有效期至'),value:time(credential.item.expiresAt)}]}/></FormGrid>}
   </Dialog>
   <Dialog open={!!credential&&confirmCloseCredential} onClose={()=>setConfirmCloseCredential(false)} title={uiText('关闭任务连接？')} description={uiText('此凭据仅显示一次，关闭后将无法再次查看。')} tone="warn" footer={<><Button variant="quiet" onClick={()=>setConfirmCloseCredential(false)}>{uiText('继续查看')}</Button><Button variant="danger" onClick={dismissCredential}>{uiText('确认关闭')}</Button></>}/>
  </div>;

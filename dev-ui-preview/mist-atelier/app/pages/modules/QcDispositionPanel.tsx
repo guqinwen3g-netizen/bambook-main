@@ -15,7 +15,7 @@ import { DetailBlock, shortWhen } from './pageKit';
 import { isOrderWritableInScope } from './PricingPage';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { InlineReviewBar } from '../InlineReviewBar';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 
 const STATUS: Record<QcDisposition['status'], { label: string; tone: Tone }> = { open: { label: '已登记', tone: 'neutral' }, pending: { label: '待审批', tone: 'warn' }, approved: { label: '已批准', tone: 'ok' }, rejected: { label: '已退回', tone: 'bad' } };
@@ -55,7 +55,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canReadCustomers = !session || session.hasPermission('relations:read');
   const hiddenCounterparties = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskText = React.useCallback(
@@ -307,8 +307,8 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
           {form.fileIds.map((id, i) => {
             const f = state.files.find(file => file.id === id);
             return <div className="mist-row" key={`${id}:${i}`}>
-              {f ? <FileName file={f} files={form.fileIds.map(x => state.files.find(y => y.id === x))} /> : <span>{uiText('附件已不可见')}</span>}
-              {f && <TextLink icon={Download} onClick={() => { const capturedScope = actionScope; const capturedEpoch = scopeEpochRef.current; void downloadFile(f).catch(e => { if (mountedRef.current && activeScopeRef.current === capturedScope && scopeEpochRef.current === capturedEpoch) setError(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('附件下载失败')); }); }}>{uiText('下载')}</TextLink>}
+              {f ? <FileName file={f} files={form.fileIds.map(x => state.files.find(y => y.id === x))} formatName={maskText} /> : <span>{uiText('附件已不可见')}</span>}
+              {f && <TextLink icon={Download} onClick={() => { const capturedScope = actionScope; const capturedEpoch = scopeEpochRef.current; void downloadFile({ ...f, name: maskText(f.name) }).catch(e => { if (mountedRef.current && activeScopeRef.current === capturedScope && scopeEpochRef.current === capturedEpoch) setError(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('附件下载失败')); }); }}>{uiText('下载')}</TextLink>}
               <TextLink aria-label={ui`移除 ${maskText(f?.name) || id}`} disabled={disabled} onClick={() => setForm(previous => previous && { ...previous, fileIds: previous.fileIds.filter((_, idx) => idx !== i) })}>{uiText('移除')}</TextLink>
             </div>;
           })}

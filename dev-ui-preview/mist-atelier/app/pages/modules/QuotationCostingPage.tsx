@@ -31,7 +31,7 @@ import { FormFooter,
 } from "../../../../../components/mist";
 import type { PlatformBom } from "../../../../../server/src/shared/mistPlatform";
 import type { MistState } from "../../../../../server/src/shared/mistWorkspace";
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from "../../runtime/riskPrivacy";
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from "../../runtime/riskPrivacy";
 import {
   calculateQuoteCosting,
   quoteCostTarget,
@@ -151,7 +151,7 @@ function Snapshot({
   const profitHidden = profitHiddenProp || !session.hasPermission("sensitive:profit");
   const supplierHidden = supplierHiddenProp || !session.hasPermission("suppliers:read");
   const canOpenSuppliers = !supplierHidden && (session.canAccessView ? session.canAccessView(View.Suppliers) : true);
-  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers: !supplierHidden });
+  const hiddenNames = collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers: !supplierHidden });
   const maskText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || ""));
   return (
     <Card data-cost-snapshot={r.id}>
@@ -336,7 +336,7 @@ export function QuotationCostingPage() {
   const supplierHidden = !session.hasPermission("suppliers:read");
   const canReadCustomers = session.hasPermission("relations:read");
   const hiddenCounterparties = React.useMemo(
-    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers: !supplierHidden }),
+    () => collectHiddenTextTokens(w.state, { canReadCustomers, canReadSuppliers: !supplierHidden }),
     [w.state, canReadCustomers, supplierHidden],
   );
   const maskCostText = React.useCallback(

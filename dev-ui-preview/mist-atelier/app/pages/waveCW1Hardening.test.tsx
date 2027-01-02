@@ -19,7 +19,7 @@ describe('Wave CW1 Frontend Hardening (CW1-01..CW1-10)', () => {
 
   it('CW1-02: MailReviewPanel wires riskPrivacy across analysis/review/submissions/prompts and extends maskedReadOnly to counterparty gates', () => {
     const src = readAppFile('pages/modules/MailReviewPanel.tsx');
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('replaceHiddenCounterpartyNames');
     expect(src).toContain('analysisHasHidden');
     expect(src).toContain('!canReadCustomers || !canReadSuppliers');

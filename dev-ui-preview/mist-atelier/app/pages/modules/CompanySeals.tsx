@@ -15,6 +15,7 @@ import { FileName } from '../../runtime/files';
 import { businessWhen } from './pageKit';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { isRevisionConflictError } from './useRevisionLock';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 export type SealKind = 'company' | 'contract' | 'finance' | 'customs' | 'other';
 /** fileId 只下发给公司管理员和该章用印人；其他成员看到的行没有 fileId。 */
@@ -182,6 +183,16 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
       setFailure('');
     }
   }, [canManage, state, saving, uploading]);
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenSealTokens = React.useMemo(
+    () => (state ? collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskSealText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenSealTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenSealTokens) : (raw || '')),
+    [hiddenSealTokens],
+  );
   if (!state) return null;
   // 与负责人选择同一份公司名册（含公司库创建人），只能从在册成员中指定用印人。
   const seals = sealsOf(state), uses = sealUsesOf(state), members = workspaceMembers(workspace.workspace, state, session?.user);
@@ -332,10 +343,10 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     { key: 'doc', header: '单据', width: 'minmax(140px,1.2fr)', render: u => {
       // Review only the explicitly projected stamped PDF, never infer a newer file.
       const file=!workspace.loading&&u.fileId?state.files.find(file=>file.id===u.fileId&&file.mimeType==='application/pdf'):undefined;
-      return file?<FileName file={file} label={<Mono preserve>{u.documentNumber}</Mono>} />:<Mono preserve>{u.documentNumber}</Mono>;
+      return file?<FileName file={file} formatName={maskSealText} label={<Mono preserve>{u.documentNumber}</Mono>} />:<Mono preserve>{u.documentNumber}</Mono>;
     } },
     { key: 'actor', header: '用印人', width: '96px', render: u => <span>{u.actor}</span> },
-    { key: 'reason', header: '事由', width: 'minmax(160px,2fr)', render: u => <span>{u.reason}</span> },
+    { key: 'reason', header: '事由', width: 'minmax(160px,2fr)', render: u => <span>{maskSealText(u.reason)}</span> },
   ];
   return <>
     <FormSection title={uiText('印章')}>

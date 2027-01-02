@@ -803,7 +803,7 @@ export function createHrService(prisma: PrismaClient) {
     const take = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 500)) : 200;
     return db.employmentEvent.findMany({
       where,
-      orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }],
+      orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }, { id: 'desc' }],
       take,
     });
   }

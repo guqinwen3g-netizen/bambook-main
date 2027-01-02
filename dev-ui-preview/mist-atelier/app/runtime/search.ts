@@ -1,7 +1,8 @@
 import type {MistOrderLine,MistState} from '../../../../server/src/shared/mistWorkspace';
 import {uiText} from '../../../../services/interfaceLanguage';
 import type {RouteTarget} from '../nav';
-import {collectHiddenCounterpartyNames,isRiskSourceHidden,maskSupplierLocation,replaceHiddenCounterpartyNames,stripHiddenCounterpartyNames} from './riskPrivacy';
+import {collectHiddenTextTokens,isRiskSourceHidden,maskSupplierLocation,replaceHiddenCounterpartyNames,stripHiddenCounterpartyNames} from './riskPrivacy';
+import {hiddenSideContactData} from '../pages/ConfirmationEmailPicker';
 export type MistSearchRecord={view:string;id:string;group:string;label:string;hint:string;keywords:string;searchText?:string;target?:RouteTarget};
 export type MistSearchOptions={canCreateDevelopment?:boolean;canReadCustomers?:boolean;canReadSuppliers?:boolean;hiddenSections?:ReadonlySet<string>};
 /** Search follows the current workspace only; callers must supply canAccessView (fail-closed if missing). */
@@ -15,7 +16,8 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
  const canCustomer=(options?.canReadCustomers!==undefined?options.canReadCustomers:(canAccessView('relations')||canAccessView('crm')))&&!isHidden('relations');
  const canSupplier=(options?.canReadSuppliers!==undefined?options.canReadSuppliers:canAccessView('suppliers'))&&!isHidden('suppliers');
  const safeSup=(val:unknown)=>canSupplier&&typeof val==='string'&&val&&val!=='已隐藏'?val:'';
- const hiddenNames=collectHiddenCounterpartyNames(s,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier});
+ const hiddenContactTerms=hiddenSideContactData(s,canCustomer,canSupplier).hiddenTerms;
+ const hiddenNames=collectHiddenTextTokens(s,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier},hiddenContactTerms);
  const maskText=(val:unknown)=>{
   const str=typeof val==='string'?val:'';
   return str&&hiddenNames.length?replaceHiddenCounterpartyNames(str,hiddenNames,uiText('已隐藏')):str;
@@ -80,7 +82,8 @@ export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>
  const isHidden=(key:string)=>Boolean(hidden?.has(key));
  const canCustomer=(options?.canReadCustomers!==undefined?options.canReadCustomers:(canAccessView('relations')||canAccessView('crm')))&&!isHidden('relations');
  const canSupplier=(options?.canReadSuppliers!==undefined?options.canReadSuppliers:canAccessView('suppliers'))&&!isHidden('suppliers');
- const hiddenNames=collectHiddenCounterpartyNames(s,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier});
+ const hiddenContactTerms=hiddenSideContactData(s,canCustomer,canSupplier).hiddenTerms;
+ const hiddenNames=collectHiddenTextTokens(s,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier},hiddenContactTerms);
  const maskText=(val:unknown)=>{
   const str=typeof val==='string'?val:'';
   return str&&hiddenNames.length?replaceHiddenCounterpartyNames(str,hiddenNames,uiText('已隐藏')):str;

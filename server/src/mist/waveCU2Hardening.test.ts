@@ -244,7 +244,7 @@ describe('Wave CU2 Backend 0-DDL Hardening (CU2-01..CU2-10)', () => {
 
     const repoSrc = readServerFile('mist/repository.ts');
     expect(repoSrc).toContain('const rawFileName = verified.file.name');
-    expect(repoSrc).toContain('maskLabeledBankAccounts(maskExplicitSwiftLabels(maskKnownBankHintsOnly(rawText, accountNos, swifts), companySwifts), companyAccountNos)');
+    expect(repoSrc).toContain('maskKnownBankHintsOnly(rawText, effectiveHumanBankHints?.accountNos ?? [], effectiveHumanBankHints?.swifts ?? [])');
     expect(repoSrc).toContain('skipGenericBankNumberMask: useHintsOnly');
   });
 

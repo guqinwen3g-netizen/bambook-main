@@ -2,7 +2,8 @@ import type { AgentProposal } from '../../../../server/src/shared/mistAgentPropo
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { ui, uiText, uiUnit } from '../../../../services/interfaceLanguage';
 import { orderAmounts } from '../pages/orderAmounts';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from './riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames } from './riskPrivacy';
+import { hiddenSideContactData } from '../pages/ConfirmationEmailPicker';
 
 /** 对提议 summary 行按 trim 后精确去重，保持首次出现顺序并忽略空白行。 */
 export function dedupeProposalSummary(summary: readonly string[] | undefined): string[] {
@@ -135,7 +136,11 @@ export function formatProposalDisplay(
   const { type, payload } = proposal.command;
   const p = (payload && typeof payload === 'object' ? payload : {}) as Record<string, unknown>;
   const maskedLabel = uiText('已隐藏');
-  const hiddenLiterals: string[] = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+  const hiddenLiterals: string[] = collectHiddenTextTokens(
+    state,
+    { canReadCustomers, canReadSuppliers },
+    hiddenSideContactData(state, canReadCustomers, canReadSuppliers).hiddenTerms,
+  );
   const trackHidden = (raw: string) => {
     const clean = raw.trim();
     if (clean && !hiddenLiterals.includes(clean)) {

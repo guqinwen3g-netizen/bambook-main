@@ -28,6 +28,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { isOrderWritableInScope } from './modules/PricingPage';
 import { maxValidRevision } from './modules/useRevisionLock';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import {
   downloadOrderImportTemplate,
   parseOrderImportRows,
@@ -330,6 +331,12 @@ export function OrderExcelImportDialog({
   const applyParsedMatrix = React.useCallback(
     (matrix: unknown[][], nextDefaults: OrderImportDefaults, date1904?: boolean) => {
       if (!workspace.state) return;
+      const trimmedDue = (nextDefaults.due ?? '').trim();
+      if (trimmedDue && !isCalendarDay(trimmedDue)) {
+        setParsed(null);
+        setReadError(uiText('默认交期无效'));
+        return;
+      }
       const next = parseOrderImportRows(matrix, {
         state: workspace.state,
         members,
@@ -458,8 +465,14 @@ export function OrderExcelImportDialog({
     onClose();
   };
 
+  const defaultDueTrimmed = (defaults.due ?? '').trim();
+  const defaultDueInvalid = Boolean(defaultDueTrimmed && !isCalendarDay(defaultDueTrimmed));
   const workspaceBlocked = workspace.saving || !!workspace.pending || !!workspace.pendingCreate;
   const runImport = async () => {
+    if (defaultDueInvalid) {
+      setReadError(uiText('默认交期无效'));
+      return;
+    }
     if (!canWrite || !parsed || !parsed.validGroups.length || importing || runningRef.current || parsingRef.current || workspaceBlocked) {
       return;
     }
@@ -609,7 +622,7 @@ export function OrderExcelImportDialog({
   const showDefaultsBar =
     !results &&
     !!activeMatrix &&
-    ((blockedOnlyByCustomer && canReadCustomers) || (!!parsed && (showCustomerDefault || showSeasonDefault || showDueDefault || showPoDefault)));
+    ((blockedOnlyByCustomer && canReadCustomers) || defaultDueInvalid || (!!parsed && (showCustomerDefault || showSeasonDefault || showDueDefault || showPoDefault)));
 
   const orderColumns: Column<ParsedOrderGroup>[] = [
     {
@@ -1095,7 +1108,7 @@ export function OrderExcelImportDialog({
                 </Field>
               )}
               {showDueDefault && (
-                <Field label={uiText('默认交期')}>
+                <Field label={uiText('默认交期')} error={defaultDueInvalid ? uiText('默认交期无效') : undefined}>
                   <TextInput
                     aria-label={uiText('默认交期')}
                     type="date"

@@ -29,7 +29,7 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import type { PrismaClient, Prisma } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { logger } from '../lib/logger';
 import {
   EXCEPTION_CATEGORIES,
@@ -630,8 +630,10 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
           throw new ExceptionAbortError(fail('AUTHORIZATION_UNAVAILABLE', '绑定被绕过审批单数量超出单次核验上限', 503));
         }
         if (typeof tx.$queryRaw === 'function') {
-          for (const id of [...bypassedApprovalIds].sort()) {
-            await tx.$queryRaw`SELECT "id" FROM "ApprovalRequest" WHERE "id" = ${id} FOR UPDATE`;
+          const sortedBypassIds = [...bypassedApprovalIds].sort();
+          for (let offset = 0; offset < sortedBypassIds.length; offset += EXC_QUERY_CHUNK_SIZE) {
+            const chunk = sortedBypassIds.slice(offset, offset + EXC_QUERY_CHUNK_SIZE);
+            await tx.$queryRaw(Prisma.sql`SELECT "id" FROM "ApprovalRequest" WHERE "id" IN (${Prisma.join(chunk)}) ORDER BY "id" ASC FOR UPDATE`);
           }
         }
         const approvals: any[] = [];
@@ -1211,6 +1213,10 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     const companyId = resolvedCompany.companyId;
     try {
       const updated = await prisma.$transaction(async (tx: any) => {
+        const pre = await tx.dr013ExceptionRequest.findUnique({ where: { id: exceptionId } });
+        if (!pre || pre.deletedAt || !(await belongsToCompany(tx, pre, companyId))) {
+          throw new ExceptionAbortError(fail(EXCEPTION_ERRORS.EXCEPTION_NOT_FOUND, `例外申请 ${exceptionId} 不存在`, 404));
+        }
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT "id" FROM "Dr013ExceptionRequest" WHERE "id" = ${exceptionId} FOR UPDATE`;
         }
@@ -1361,6 +1367,10 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     const now = new Date();
     try {
       const updated = await prisma.$transaction(async (tx: any) => {
+        const pre = await tx.dr013ExceptionRequest.findUnique({ where: { id: exceptionId } });
+        if (!pre || pre.deletedAt || !(await belongsToCompany(tx, pre, companyId))) {
+          throw new ExceptionAbortError(fail(EXCEPTION_ERRORS.EXCEPTION_NOT_FOUND, `例外申请 ${exceptionId} 不存在`, 404));
+        }
         if (typeof tx.$queryRaw === 'function') {
           await tx.$queryRaw`SELECT "id" FROM "Dr013ExceptionRequest" WHERE "id" = ${exceptionId} FOR UPDATE`;
         }

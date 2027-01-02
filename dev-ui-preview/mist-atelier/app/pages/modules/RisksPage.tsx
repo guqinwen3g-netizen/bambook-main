@@ -24,7 +24,8 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
 import { isQuotationWriteOutOfScope } from './QuotationsPage';
-import { collectHiddenCounterpartyNames, isRiskSourceHidden, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, isRiskSourceHidden, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData } from '../ConfirmationEmailPicker';
 
 type Tab = 'signals' | 'ledger';
 type LedgerFilter = 'open' | 'escalated' | 'closed' | 'all';
@@ -45,7 +46,9 @@ export type RiskDisplayVisibility = {
 };
 
 export function collectHiddenRiskNames(state: MistState | null, vis: RiskDisplayVisibility): string[] {
-  return collectHiddenCounterpartyNames(state, vis);
+  if (!state || (vis.canReadCustomers && vis.canReadSuppliers)) return [];
+  const hiddenSide = hiddenSideContactData(state, vis.canReadCustomers, vis.canReadSuppliers);
+  return collectHiddenTextTokens(state, vis, hiddenSide.hiddenTerms);
 }
 
 const replaceHiddenRiskNames = (raw: string, names: readonly string[], hidden: string): string =>
@@ -392,12 +395,16 @@ export function RisksPage() {
     ...(canAll && canReadSuppliers && !isRowScoped ? [{ value: 'supplier', label: '供应商' }] : []),
   ];
   const manualOptionsRef = React.useRef({
+    canAll,
+    me,
     manualKindOptions,
     orderOptions: [] as Array<{ value: string; label: string; preserveLabel: boolean }>,
     customerOptions: [] as Array<{ value: string; label: string; preserveLabel: boolean }>,
     supplierOptions: [] as Array<{ value: string; label: string; preserveLabel: boolean }>,
   });
   manualOptionsRef.current = {
+    canAll,
+    me,
     manualKindOptions,
     orderOptions: ownOrders.map(o => ({ value: o.id, label: canReadCustomers && o.customer ? `${o.code} · ${o.customer}` : o.code, preserveLabel: true })),
     customerOptions: ownCustomers.map(c => ({ value: c.id, label: c.name, preserveLabel: true })),
@@ -459,8 +466,20 @@ export function RisksPage() {
       { key: 'title', label: '风险标题', required: true }, { key: 'level', label: '风险等级', type: 'select', hint: s ? '不能低于预警等级；严重为高风险，关闭须经部门主管审批' : '严重为高风险，关闭须经部门主管审批', options: (['critical', 'warning', 'info'] as const).filter(l => !s || levelRank[l] <= levelRank[s.level]).map(l => ({ value: l, label: LEVEL[l].label })) },
       { key: 'owner', label: '负责人', required: true, readonly: !canAll, hint: canAll ? '单一主负责人，统筹各岗位处理' : '登记本人客户或订单的风险，负责人为本人；需转交请联系主管' }, { key: 'basis', label: '事实与依据', type: 'textarea', required: true }],
     submit: async v => {
-      const base = { title: String(v.title ?? ''), level: String(v.level) as RiskRecord['level'], owner: canAll ? String(v.owner ?? '') : me, basis: String(v.basis ?? '') };
-      const r = await runWithLock(s ? { type: 'platform.risk.save', payload: { ...base, type: s.type, source: { kind: s.source.kind, id: s.source.id }, signalKey: s.key } } : { type: 'platform.risk.save', payload: { ...base, type: String(v.type) as RiskType, source: { kind: (String(v.sourceKind || 'order')) as 'order' | 'customer' | 'supplier', id: String((v.sourceKind === 'customer' ? v.customerId : v.sourceKind === 'supplier' ? v.supplierId : v.orderId) ?? '') } } }, snap, guard);
+      const opts = manualOptionsRef.current;
+      const base = { title: String(v.title ?? ''), level: String(v.level) as RiskRecord['level'], owner: opts.canAll ? String(v.owner ?? '') : opts.me, basis: String(v.basis ?? '') };
+      let manualSource: { kind: 'order' | 'customer' | 'supplier'; id: string } | undefined;
+      if (!s) {
+        const sourceKind = String(v.sourceKind || 'order') as 'order' | 'customer' | 'supplier';
+        const sourceId = String((sourceKind === 'customer' ? v.customerId : sourceKind === 'supplier' ? v.supplierId : v.orderId) ?? '').trim();
+        const kindAllowed = opts.manualKindOptions.some(item => item.value === sourceKind);
+        const list = sourceKind === 'customer' ? opts.customerOptions : sourceKind === 'supplier' ? opts.supplierOptions : opts.orderOptions;
+        if (!kindAllowed || !sourceId || !list.some(item => item.value === sourceId)) {
+          throw new Error('所选风险来源已不可用，请重新选择');
+        }
+        manualSource = { kind: sourceKind, id: sourceId };
+      }
+      const r = await runWithLock(s ? { type: 'platform.risk.save', payload: { ...base, type: s.type, source: { kind: s.source.kind, id: s.source.id }, signalKey: s.key } } : { type: 'platform.risk.save', payload: { ...base, type: String(v.type) as RiskType, source: manualSource! } }, snap, guard);
       if (!lock.isCurrent(snap.scope, snap.epoch)) return;
       const id = (r as { result?: { id?: unknown } } | undefined)?.result?.id;
       if (typeof id === 'string' && id) {

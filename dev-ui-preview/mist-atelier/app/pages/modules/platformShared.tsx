@@ -13,6 +13,7 @@ import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import type { ModuleField, ModuleValues } from './ModuleWorkbench';
 import { FileName } from '../../runtime/files';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 export const platformMoney = (n: number, digits = 2) => (!Number.isFinite(n) ? '—' : new Intl.NumberFormat(interfaceLocale(), { minimumFractionDigits: digits, maximumFractionDigits: digits }).format(n));
 
@@ -59,14 +60,24 @@ export function PlatformSourceOrder({ id }: { id: string }) {
 }
 
 export function PlatformSourceFiles({ ids }: { ids: string[] }) {
-  const { state, downloadFile } = usePlatform();
+  const { state, session, downloadFile } = usePlatform();
   const [error, setError] = useRouteDraft('');
+  const canReadCustomers = typeof session.hasPermission === 'function' ? session.hasPermission('relations:read') : true;
+  const canReadSuppliers = typeof session.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true;
+  const hiddenTokens = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskName = React.useCallback(
+    (raw: string) => (raw && hiddenTokens.length ? replaceHiddenCounterpartyNames(raw, hiddenTokens) : raw),
+    [hiddenTokens],
+  );
   return <>
     {error && <FailureNotice title={"附件读取失败"} detail={error} />}
     {ids.map(id => {
       const file = state?.files.find(f => f.id === id);
       return file
-        ? <div className="mist-file-row" key={id}><FileName file={file} files={ids.map(x => state?.files.find(f => f.id === x))} /><Button variant="quiet" size="sm" onClick={() => void downloadFile(file).catch(e => setError(e.message))}>{uiText("下载")}</Button></div>
+        ? <div className="mist-file-row" key={id}><FileName file={file} files={ids.map(x => state?.files.find(f => f.id === x))} formatName={maskName} /><Button variant="quiet" size="sm" onClick={() => void downloadFile({ ...file, name: maskName(file.name) }).catch(e => setError(e.message))}>{uiText("下载")}</Button></div>
         : <span key={id}>{uiText("附件已不可见")}</span>;
     })}
   </>;

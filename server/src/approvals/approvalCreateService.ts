@@ -314,6 +314,8 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
                 const deptRows = await db.department.findMany({
                   where: { id: { in: chunk }, companyId: effectiveCompanyId },
                   select: { id: true },
+                  orderBy: { id: 'asc' },
+                  take: chunk.length + 1,
                 });
                 for (const row of deptRows || []) {
                   if (typeof row?.id === 'string') ownedLegacyDeptIds.add(row.id);

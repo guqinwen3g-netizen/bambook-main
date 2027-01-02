@@ -16,7 +16,7 @@ import { today } from './fulfillmentKit';
 import { DetailBlock, DetailBody, ListDetail } from './pageKit';
 import { safeBusinessDate } from '../../runtime/businessClock';
 import { fabricStageBalance } from '../../../../../server/src/shared/mistFabricStage';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const PAGE_SIZE = 20;
 type Domain = FulfillmentPurchase['domain'];
@@ -68,7 +68,7 @@ export function LocalMesPage() {
   const canReadSuppliers = typeof session.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true;
   const canReadCustomers = typeof session.hasPermission === 'function' ? session.hasPermission('relations:read') : true;
   const hiddenMesNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskMesText = React.useCallback(
@@ -152,9 +152,7 @@ function LocalMesDetail({ purchase: p, state, orderCode, go, canReadSuppliers, c
   const maskLocation = (raw?: string | null) => {
     if (!raw) return '';
     const loc = maskSupplierLocation(raw, state, canReadSuppliers, { factory: p.supplier });
-    const masked = maskText(loc);
-    if (!canReadCustomers && masked !== raw && masked.includes(uiText('已隐藏'))) return masked;
-    return masked;
+    return maskText(loc);
   };
   const receipts = state.fulfillment.receipts.filter(receipt => receipt.purchaseId === p.id && !receipt.reversed), production = state.productions.find(row => row.sourcePurchaseId === p.id);
   const rejected = Math.round(receipts.reduce((sum, receipt) => sum + (receipt.rejected || 0), 0) * 10000) / 10000, st = STAGE[stageOfContract(p, state)];

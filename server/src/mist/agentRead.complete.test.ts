@@ -54,12 +54,13 @@ function legacyClosedDevelopment(){
  const submitted=applyMistCommand(s,{type:'development.submit',payload:{values,fileIds:[]}},context),created=submitted.result as any;s=submitted.state;
  s=applyMistCommand(s,{type:'development.close',payload:{devId:created.devId,kind:'cancelled',reason:'客户暂缓',...retainFixtureFactoryTasks(s,created.devId)}},context).state;
  const dev=s.devs.find(d=>d.id===created.devId)!,event=s.events[0];delete dev.closure!.id;delete event.developmentLifecycle;
- return{s,dev,event,context,permitted:{...actor,permissions:['products:read','suppliers:read']} as TokenPayload};
+ return{s,dev,event,context,permitted:{...actor,permissions:['products:read','suppliers:read','relations:read']} as TokenPayload};
 }
 it('exposes a unique legacy closure source outside development data so the machine can use its exact reopen token',()=>{
  const {s,dev,event,context,permitted}=legacyClosedDevelopment(),before=structuredClone(s),result=agentGet(s,permitted,'development',dev.id);
  expect((result as any).reopenSource).toEqual({closureId:event.id,expectedVersionId:dev.currentVersionId});
  const {img:_image,...visible}=dev;expect(result.data).toEqual(visible);expect(result.data).not.toHaveProperty('reopenSource');expect(s).toEqual(before);expect(dev.closure!.id).toBeUndefined();
+ const noCustDev=agentGet(s,{...actor,permissions:['products:read','suppliers:read']} as TokenPayload,'development',dev.id);expect((noCustDev.data as any).customer).toBe('已隐藏');expect((noCustDev.data as any).customerId).toBe('');
  const tracked=collectTaskSources({workspace:{revision:12},object:result},s,[]).find(ref=>ref.path==='devs'&&ref.id===dev.id);
  expect(tracked?.fullReadHash).toBe(taskReadHash(visible));
  expect(agentQuery(s,permitted,{type:'development',q:dev.code}).results[0].summary).not.toHaveProperty('reopenSource');

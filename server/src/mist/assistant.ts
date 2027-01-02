@@ -4236,34 +4236,57 @@ export async function runMistAssistant(
             ...(softwareGuide.length ? { softwareGuide: softwareGuide.map(g => ({ title: g.title, module: g.module, source: g.source, steps: g.content })) } : {}),
             ...(usePageTargets ? { currentPageTargets: body.pageTargets } : {}),
           };
-    const hideSupplierBankInAssistant = !canReadSupplierBank(actor);
+    const isAgentAssistant = isAgentActor(actor);
+    const hideSupplierBankInAssistant = !canReadSupplierBank(actor) || isAgentAssistant;
     const isLightAssistantPath = isFastContinuation || isPureUiAction || isSimpleGreeting || isUiFormAction || isPureSoftwareGuide;
     const localBankHints = hideSupplierBankInAssistant && !isLightAssistantPath && !input.supplierBankHints
       ? collectSupplierBankMaskHints(workspace.state)
       : null;
-    const bankAccountNosForAssistant = hideSupplierBankInAssistant
-      ? [...new Set([...(localBankHints?.accountNos ?? []), ...(input.supplierBankHints?.accountNos ?? [])])]
-      : [];
-    const bankSwiftsForAssistant = hideSupplierBankInAssistant
-      ? [...new Set([...(localBankHints?.swifts ?? []), ...(input.supplierBankHints?.swifts ?? [])])]
-      : [];
+    const companyBankHintsForAssistant = hideSupplierBankInAssistant && !isLightAssistantPath
+      ? collectCompanyBankMaskHints(workspace.state)
+      : null;
+    const rawAssistantBankHints = hideSupplierBankInAssistant
+      ? {
+          accountNos: [...new Set([...(localBankHints?.accountNos ?? []), ...(input.supplierBankHints?.accountNos ?? [])])],
+          swifts: [...new Set([...(localBankHints?.swifts ?? []), ...(input.supplierBankHints?.swifts ?? [])])],
+        }
+      : { accountNos: [], swifts: [] };
+    const effectiveAssistantBankHints = hideSupplierBankInAssistant
+      ? (isAgentAssistant
+        ? {
+            accountNos: [...new Set([...rawAssistantBankHints.accountNos, ...(companyBankHintsForAssistant?.accountNos ?? [])])],
+            swifts: [...new Set([...rawAssistantBankHints.swifts, ...(companyBankHintsForAssistant?.swifts ?? [])])],
+          }
+        : filterSupplierBankHintsForHuman(rawAssistantBankHints, companyBankHintsForAssistant))
+      : { accountNos: [], swifts: [] };
+    const bankAccountNosForAssistant = effectiveAssistantBankHints.accountNos;
+    const bankSwiftsForAssistant = effectiveAssistantBankHints.swifts;
     const hasBankHintsForAssistant = bankAccountNosForAssistant.length > 0 || bankSwiftsForAssistant.length > 0;
-    const maskAssistantBankText = (text: string): string => (
-      hasBankHintsForAssistant
+    const maskAssistantBankText = (text: string): string => {
+      let out = hasBankHintsForAssistant
         ? maskKnownBankHintsOnly(text, bankAccountNosForAssistant, bankSwiftsForAssistant)
-        : text
-    );
+        : text;
+      if (isAgentAssistant) {
+        out = maskSupplierBankSummary(maskExplicitSwiftLabels(out));
+      } else if (hideSupplierBankInAssistant) {
+        out = maskLabeledBankAccounts(
+          maskExplicitSwiftLabels(out, companyBankHintsForAssistant?.swifts ?? []),
+          companyBankHintsForAssistant?.accountNos ?? [],
+        );
+      }
+      return out;
+    };
     const hiddenNamesForReply = [
       ...(!hasScope(actor, 'relations:read') ? (input.hiddenPartyHints?.customerNames ?? []) : []),
       ...(!hasScope(actor, 'suppliers:read') ? (input.hiddenPartyHints?.supplierNames ?? []) : []),
     ].filter((n): n is string => typeof n === 'string' && n.trim().length >= 2);
     const maskReplyParty = (text: string): string => {
       let out = hiddenNamesForReply.length ? replaceKnownPartyNames(text, hiddenNamesForReply) : text;
-      if (hasBankHintsForAssistant) out = maskAssistantBankText(out);
+      if (hideSupplierBankInAssistant) out = maskAssistantBankText(out);
       return out;
     };
     const maskBankDeep = (value: unknown): unknown => {
-      if (!hasBankHintsForAssistant) return value;
+      if (!hideSupplierBankInAssistant) return value;
       if (typeof value === 'string') return maskAssistantBankText(value);
       if (Array.isArray(value)) return value.map(maskBankDeep);
       if (value && typeof value === 'object') {
@@ -4276,7 +4299,7 @@ export async function runMistAssistant(
       return value;
     };
     const facts = maskBankDeep(redactCredentialsDeep(rawFacts));
-    const needsStreamPartyMask = hiddenNamesForReply.length > 0 || hasBankHintsForAssistant;
+    const needsStreamPartyMask = hiddenNamesForReply.length > 0 || hideSupplierBankInAssistant;
     const partyStreamHold = needsStreamPartyMask
       ? Math.min(
           128,
@@ -4284,7 +4307,7 @@ export async function runMistAssistant(
             ...hiddenNamesForReply.map(s => s.length),
             ...bankAccountNosForAssistant.map(s => s.length * 2),
             ...bankSwiftsForAssistant.map(s => s.length * 2),
-            8,
+            hideSupplierBankInAssistant ? 32 : 8,
           ) + 4,
         )
       : 0;

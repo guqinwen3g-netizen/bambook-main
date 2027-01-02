@@ -15,7 +15,7 @@
  *
  * 敏感配置：encrypted=true，DB 里看到的是 "hexiv.hexcipher.hextag"；History 里 valueFrom/To 存 `***MASKED***`（sensitiveMasked=true），避免泄露
  */
-import { PrismaClient } from '@prisma/client';
+import { Prisma, PrismaClient } from '@prisma/client';
 import crypto from 'crypto';
 
 // ────────────────────────────────────────────────────────────────────
@@ -412,19 +412,27 @@ export function createSystemConfigService(prisma: PrismaClient) {
     if (!Array.isArray(items)) {
       throw new Error('[SystemConfig] batchSet: items must be an array');
     }
+    if (items.length > 500) {
+      throw new Error('[SystemConfig] batchSet: exceeds 500-item limit');
+    }
     for (const it of items) {
       if (!it || typeof it !== 'object' || typeof it.key !== 'string' || !it.key.trim()) {
         throw new Error('[SystemConfig] batchSet: invalid item');
       }
     }
     const sortedIds = [...new Set(items.map(it => idOf(normalizeScope(it.scope), it.key)))].sort();
+    if (sortedIds.length > 500) {
+      throw new Error('[SystemConfig] batchSet: exceeds 500-key limit');
+    }
     const db = prisma as any;
     const touchedIds: string[] = [];
     const runBatch = async (client: any) => {
       const inInteractiveTx = typeof client.$transaction !== 'function';
-      if (inInteractiveTx && typeof client.$queryRaw === 'function') {
-        for (const lockId of sortedIds) {
-          await client.$queryRaw`SELECT "id" FROM "SystemConfig" WHERE "id" = ${lockId} FOR UPDATE`;
+      if (inInteractiveTx && typeof client.$queryRaw === 'function' && sortedIds.length > 0) {
+        const LOCK_CHUNK = 200;
+        for (let offset = 0; offset < sortedIds.length; offset += LOCK_CHUNK) {
+          const chunk = sortedIds.slice(offset, offset + LOCK_CHUNK);
+          await client.$queryRaw(Prisma.sql`SELECT "id" FROM "SystemConfig" WHERE "id" IN (${Prisma.join(chunk)}) ORDER BY "id" ASC FOR UPDATE`);
         }
       }
       let created = 0;

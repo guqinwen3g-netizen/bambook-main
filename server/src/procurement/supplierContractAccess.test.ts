@@ -98,11 +98,12 @@ describe('supplier contract fresh exact source authority', () => {
       .rejects.toMatchObject({ code: 'AUTHORIZATION_UNAVAILABLE', statusCode: 503 });
   });
   it('locks supplier contracts in deterministic code-point order', async () => {
-    const seen: string[] = [];
+    const seen: string[][] = [];
     const tx: any = {
       $queryRaw: vi.fn(async (query: any) => {
-        seen.push(String(query.values?.[0] ?? ''));
-        return [{ id: 'ok' }];
+        const vals = (query.values ?? []).map((v: unknown) => String(v));
+        seen.push(vals);
+        return vals.map((id: string) => ({ id }));
       }),
     };
     await lockSupplierContracts(tx, [
@@ -110,6 +111,6 @@ describe('supplier contract fresh exact source authority', () => {
       { kind: 'purchase', id: 'B' },
       { kind: 'processing', id: 'z' },
     ]);
-    expect(seen).toEqual(['z', 'B', 'a']);
+    expect(seen).toEqual([['z'], ['B', 'a']]);
   });
 });

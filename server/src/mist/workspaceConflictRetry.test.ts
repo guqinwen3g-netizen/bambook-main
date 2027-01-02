@@ -323,7 +323,7 @@ describe('多人保存冲突自动重试：只在最新状态上重新执行可�
     expect(mistChangeKeys(
       { fulfillment: { productionFacts: [{ productionId: 'p1', pct: 10 }], shippingTerms: [{ orderId: 'o1', mode: 'sea' }] } },
       { fulfillment: { productionFacts: [{ productionId: 'p1', pct: 10 }, { productionId: 'p2', pct: 20 }], shippingTerms: [{ orderId: 'o1', mode: 'sea' }, { orderId: 'o2', mode: 'air' }] } },
-    )).toEqual([['k:fulfillment', 'k:productionFacts', 'i:p2'], ['k:fulfillment', 'k:shippingTerms', 'i:o2']]);
+    )).toEqual([['k:fulfillment', 'k:productionFacts', 'i:p2'], ['k:fulfillment', 'k:shippingTerms', 'i:o2'], ['k:orders', 'i:o2']]);
     expect(mistChangeKeys(
       { memberGroups: [{ userId: 'u1', groups: ['fabric'] }], members: [{ userId: 'u1', name: '甲' }] },
       { memberGroups: [{ userId: 'u1', groups: ['fabric'] }, { userId: 'u2', groups: ['garment'] }], members: [{ userId: 'u1', name: '甲' }, { userId: 'u2', name: '乙' }] },

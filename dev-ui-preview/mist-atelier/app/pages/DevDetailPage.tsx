@@ -55,7 +55,8 @@ import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { visibleEntityEvents } from '../runtime/eventVisibility';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { hiddenSideContactData } from './ConfirmationEmailPicker';
 
 export function localConfirmationTime(date=businessNow()){return businessInputValue(date);}
 function parseBusinessInputMs(raw:string):number{
@@ -144,7 +145,7 @@ export function DevDetailPage(){
   canReadSuppliersRef.current=canReadProductSuppliers;
   const prevCanReadCustomersRef=React.useRef(canReadCustomers);
   const prevCanReadSuppliersRef=React.useRef(canReadProductSuppliers);
-  const devHiddenNames=React.useMemo(()=>collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers:canReadProductSuppliers}),[state,canReadCustomers,canReadProductSuppliers]);
+  const devHiddenNames=React.useMemo(()=>collectHiddenTextTokens(state,{canReadCustomers,canReadSuppliers:canReadProductSuppliers},state?hiddenSideContactData(state,canReadCustomers,canReadProductSuppliers).hiddenTerms:undefined),[state,canReadCustomers,canReadProductSuppliers]);
   const maskDevText=(raw?:string)=>(raw&&devHiddenNames.length?replaceHiddenCounterpartyNames(raw,devHiddenNames):raw||'');
   const devGoalHasHidden=Boolean(dev?.goal&&devHiddenNames.length&&maskDevText(dev.goal)!==dev.goal);
   const devGoalHasHiddenRef=React.useRef(devGoalHasHidden);
@@ -546,9 +547,9 @@ export function DevDetailPage(){
   const noticeFile=(fileId:string)=>state?.files.find(file=>file.id===fileId);
   const downloadScopedFile=(file:NonNullable<ReturnType<typeof noticeFile>>)=>{
     const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current;
-    void downloadFile(file).catch(cause=>{if(live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope)setFailure(cause instanceof Error?cause.message:String(cause));});
+    void downloadFile({...file,name:maskDevText(file.name)}).catch(cause=>{if(live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope)setFailure(cause instanceof Error?cause.message:String(cause));});
   };
-  const downloadNotice=(fileId:string)=>{const file=noticeFile(fileId);if(!file){toast('通知单文件不可用或无权读取');return;}const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current;void downloadFile(file).catch(cause=>{if(live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope)toast(cause instanceof Error?cause.message:'通知单下载失败');});};
+  const downloadNotice=(fileId:string)=>{const file=noticeFile(fileId);if(!file){toast('通知单文件不可用或无权读取');return;}const epoch=scopeEpochRef.current,originalScope=activeScopeRef.current;void downloadFile({...file,name:maskDevText(file.name)}).catch(cause=>{if(live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope)toast(cause instanceof Error?cause.message:'通知单下载失败');});};
   /** 打印：取归档原件，新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
   const printNotice=(fileId:string)=>{
     const file=noticeFile(fileId);if(!file){toast('通知单文件不可用或无权读取');return;}
@@ -556,9 +557,10 @@ export function DevDetailPage(){
     const isSameScope=()=>live.current&&scopeEpochRef.current===epoch&&activeScopeRef.current===originalScope&&scope.current===legacyScope;
     const controller=new AbortController();
     printAbortRef.current.add(controller);
+    const safeNoticeName=maskDevText(file.name);
     void pdfPreview.open({
-      title:file.name||'开发通知单',
-      filename:file.name||'development-notice.pdf',
+      title:safeNoticeName||'开发通知单',
+      filename:safeNoticeName||'development-notice.pdf',
       isCurrent:isSameScope,
       loadBlob:async()=>{
         if(typeof readFile==='function'){
@@ -678,7 +680,7 @@ export function DevDetailPage(){
         {state&&<DevRoundsCard state={state} dev={dev} versionId={version?.id} busy={busy} writeLocked={writeLocked} canReadSuppliers={canReadProductSuppliers} onSelect={id=>chooseVersion(id,()=>reveal('mist-dev-version'))} compareIds={compareIds} onToggleCompare={(id,checked)=>updateCompare(checked?[...compareIds.filter(item=>item!==id),id]:compareIds.filter(item=>item!==id))} onCompare={()=>{setCompareOpen(true);reveal('mist-dev-compare',true);}} onClearCompare={()=>updateCompare([])} onCreate={canWrite?()=>{dialogRevisionRef.current=liveRevision();dialogSelfStepsRef.current=0;setRoundAddedFactory(null);setFailure('');setRoundInitial(undefined);setDialog('round');}:undefined} onEditRequirements={canWrite?round=>{roundEditRevisionRef.current=liveRevision();setFailure('');setRoundEdit(round);}:undefined} onSync={canWrite?target=>void syncRoundTask(target):undefined}/>}
         {fabricDomain&&<Card><CardHeader title={uiText("面料开发目标规格")}/><KeyValue items={[{label:'分类',value:maskDevText(dev.values.category)||uiText('待核实')},{label:'本版工厂要求',value:maskDevText(version?.note)||uiText('待记录')},{label:'目标成分',value:maskDevText(fabricRequirements?.composition)||uiText('待工厂分析')},{label:'克重原值',value:`${fabricRequirements?.weightValue||uiText('待分析')} ${fabricRequirements?.weightUnit||''}`},{label:'幅宽原值',value:`${fabricRequirements?.widthValue||uiText('待分析')} ${fabricRequirements?.widthUnit||''}`},{label:'纱支 / 组织',value:`${maskDevText(fabricRequirements?.yarn)||uiText('待分析')} / ${maskDevText(fabricRequirements?.weave)||uiText('待分析')}`},{label:'用途 / 手感',value:`${maskDevText(fabricRequirements?.usage)||'—'} / ${maskDevText(fabricRequirements?.handle)||'—'}`},{label:'后整理 / 性能',value:`${maskDevText(fabricRequirements?.finish)||'—'} / ${maskDevText(fabricRequirements?.performance)||'—'}`}]}/></Card>}
         <Card id="mist-dev-goal"><CardHeader title={uiText("开发目标")} /><p className="mist-sub" style={{padding:'10px 22px 20px',fontSize:13.5}}>{maskDevText(dev.goal)||uiText('尚未填写开发目标')}</p></Card>
-        <Card id="mist-dev-sample"><CardHeader title={uiText("版本附件")} />{files.length?files.map(file=><div className="mist-row" key={file!.id} style={{padding:'10px 22px'}}><FileName file={file!} files={files} label={maskDevText(file!.name)} /><ImageRoleTag files={state?.files} ids={version?.fileIds||dev.fileIds} id={file!.id} /><span className="mist-spacer" /><TextLink icon={Download} onClick={()=>downloadScopedFile(file!)}>{uiText("下载")}</TextLink></div>):<EmptyState compact title={uiText("本版暂无附件")} />}</Card>
+        <Card id="mist-dev-sample"><CardHeader title={uiText("版本附件")} />{files.length?files.map(file=><div className="mist-row" key={file!.id} style={{padding:'10px 22px'}}><FileName file={file!} files={files} label={maskDevText(file!.name)} formatName={maskDevText} /><ImageRoleTag files={state?.files} ids={version?.fileIds||dev.fileIds} id={file!.id} /><span className="mist-spacer" /><TextLink icon={Download} onClick={()=>downloadScopedFile(file!)}>{uiText("下载")}</TextLink></div>):<EmptyState compact title={uiText("本版暂无附件")} />}</Card>
       </div>
       <div>
         <Card clip id="mist-dev-confirmation" style={version&&!version.qc&&!version.qcDecision?{order:1}:undefined}>
@@ -702,7 +704,7 @@ export function DevDetailPage(){
           {/* Workbench reports retain generic measurements; do not hide them or assume a garment unit for fabric. */}
           {fabricDomain&&measurements.length>0&&<MeasurementTable rows={measurements} unit="" />}
           {fabricDomain&&!version?.qc?.fabricMeasurements?.length&&!measurements.length&&<p className="mist-note">{uiText("暂无实测记录")}</p>}
-          {version?.qc?<><KeyValue items={[{label:'报告',value:maskDevText(state?.files.find(file=>file.id===version.qc!.report)?.name||version.qc.report)},{label:'评审意见',value:maskDevText(version.qc.opinion)||uiText('未记录')}]} />{state?.files.find(file=>file.id===version.qc!.report)&&<CardFooter><FileName file={state.files.find(file=>file.id===version.qc!.report)!} label={uiText("预览本版报告")} /><TextLink icon={Download} onClick={()=>downloadScopedFile(state.files.find(file=>file.id===version.qc!.report)!)}>{uiText("下载本版报告")}</TextLink></CardFooter>}</>:<CardFooter><span className="mist-note">{uiText("暂无 QC 报告")}</span></CardFooter>}
+          {version?.qc?<><KeyValue items={[{label:'报告',value:maskDevText(state?.files.find(file=>file.id===version.qc!.report)?.name||version.qc.report)},{label:'评审意见',value:maskDevText(version.qc.opinion)||uiText('未记录')}]} />{state?.files.find(file=>file.id===version.qc!.report)&&<CardFooter><FileName file={state.files.find(file=>file.id===version.qc!.report)!} label={uiText("预览本版报告")} formatName={maskDevText} /><TextLink icon={Download} onClick={()=>downloadScopedFile(state.files.find(file=>file.id===version.qc!.report)!)}>{uiText("下载本版报告")}</TextLink></CardFooter>}</>:<CardFooter><span className="mist-note">{uiText("暂无 QC 报告")}</span></CardFooter>}
           {!!version?.qcHistory?.length&&<div className="mist-section"><CardHeader title={uiText("历次 QC")} /><Timeline events={version.qcHistory.slice().reverse().map(item=>({who:item.reviewer,when:businessWhen(item.reviewedAt),text:`${safeQcLabel(item.result)} · ${maskDevText(item.report)}\n${maskDevText(item.opinion)||uiText('未记录意见')}${item.decision?`\n${uiText('处理')}${interfaceLocale()==='en-US'?': ':'：'}${uiText(item.decision.kind==='rework'?'整改复检':item.decision.kind==='abandon'?'放弃本版':'重新打样')}${item.decision.note?` · ${maskDevText(item.decision.note)}`:''}`:''}`}))} /></div>}
         </Card>
         {state&&version&&<DevSampleFormsCard state={state} dev={dev} version={version} disabled={busy} pending={hasPending} canWrite={canWrite} run={run}/>}

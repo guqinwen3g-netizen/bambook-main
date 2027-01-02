@@ -14,7 +14,8 @@ import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
 import { mistCommandPermission, type MistState, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import type { MistDataScope } from '../shared/mistDataScope';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
-import { canReadFabricCost, canReadProcurementPrice, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText } from './access';
+import { canReadFabricCost, canReadProcurementPrice, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, filterSupplierBankHintsForHuman, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText } from './access';
+import { isAgentActor } from './agentDelegation';
 import { readableCommand } from './agentAuditRead';
 import { getMistAssistantStatus, resolveAssistantRoleFromActor, type MistAssistantDependencies, type MistAssistantRole } from './assistant';
 import { redactCredentials } from './redactCredentials';
@@ -429,19 +430,25 @@ export function buildDailyBriefFacts(
   const canReadProcPrice = canReadProcurementPrice(actor);
   const canReadQuotationCost = hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
   const canReadFabCost = canReadFabricCost(actor);
-  const isAgentBrief = (actor as { actorKind?: unknown }).actorKind === 'agent';
+  const isAgentBrief = isAgentActor(actor) || (actor as { actorKind?: unknown }).actorKind === 'agent';
   const canReadBank = canReadSupplierBank(actor) && !isAgentBrief;
-  const briefCompanyHints = !canReadBank && !isAgentBrief ? collectCompanyBankMaskHints(state) : null;
-  const briefCompanySwifts = briefCompanyHints?.swifts ?? [];
-  const briefCompanyAccountNos = briefCompanyHints?.accountNos ?? [];
+  const briefCompanyHints = !canReadBank ? collectCompanyBankMaskHints(state) : null;
+  const briefCompanySwifts = !isAgentBrief ? (briefCompanyHints?.swifts ?? []) : [];
+  const briefCompanyAccountNos = !isAgentBrief ? (briefCompanyHints?.accountNos ?? []) : [];
   const briefBankHints = !canReadBank
     ? (() => {
         const localSup = collectSupplierBankMaskHints(state);
-        const localCo = isAgentBrief ? collectCompanyBankMaskHints(state) : { accountNos: [], swifts: [] };
-        return {
-          accountNos: [...new Set([...(options?.supplierBankHints?.accountNos ?? []), ...localSup.accountNos, ...localCo.accountNos])],
-          swifts: [...new Set([...(options?.supplierBankHints?.swifts ?? []), ...localSup.swifts, ...localCo.swifts])],
+        const rawSup = {
+          accountNos: [...new Set([...(options?.supplierBankHints?.accountNos ?? []), ...localSup.accountNos])],
+          swifts: [...new Set([...(options?.supplierBankHints?.swifts ?? []), ...localSup.swifts])],
         };
+        if (isAgentBrief) {
+          return {
+            accountNos: [...new Set([...rawSup.accountNos, ...(briefCompanyHints?.accountNos ?? [])])],
+            swifts: [...new Set([...rawSup.swifts, ...(briefCompanyHints?.swifts ?? [])])],
+          };
+        }
+        return filterSupplierBankHintsForHuman(rawSup, briefCompanyHints);
       })()
     : null;
   const activeCustNameSet = new Set(
@@ -528,7 +535,7 @@ export function buildDailyBriefFacts(
     if (!canReadQuotationCost) out = maskExplicitQuotationCostText(out);
     if (!canReadFabCost) out = maskExplicitFabricCostText(out);
     if (!canReadProcPrice) out = maskExplicitProcurementPriceText(out);
-    if (!canReadTaxBase) out = maskTaxBaseText(maskExplicitTaxBaseText(out));
+    if (!canReadTaxBase) out = maskExplicitTaxBaseText(out);
     if (!canReadBank) {
       out = isAgentBrief
         ? maskSupplierBankSummary(maskExplicitSwiftLabels(maskKnownBankHintsOnly(out, briefBankHints?.accountNos ?? [], briefBankHints?.swifts ?? [])))
@@ -552,7 +559,7 @@ export function buildDailyBriefFacts(
   let hasActionableBusinessApproval = false;
   for (const o of readableOrders) {
     if (o.governance?.status === 'cancelled' || o.governance?.status === 'void') continue;
-    const orderCustSuffix = canReadRelations && o.customer ? ` · ${o.customer}` : '';
+    const orderCustSuffix = canReadRelations && o.customer ? ` · ${redactBriefText(o.customer)}` : '';
     if (o.governance?.status === 'pending') {
       pendingApprovalLabels.push(cleanText(`${o.code}${orderCustSuffix}`, 60));
       const pendingRound = Array.isArray(o.governance.rounds)
@@ -610,7 +617,7 @@ export function buildDailyBriefFacts(
   }
   for (const q of readableQuotations) {
     if (q.approval?.status === 'pending') {
-      const cust = customerNameById.get(q.customerId) || '';
+      const cust = redactBriefText(customerNameById.get(q.customerId) || '');
       pendingApprovalLabels.push(cleanText(`${q.code}${cust ? ` · ${cust}` : ''}`, 60));
       const reviewers = q.approval.reviewerIds?.length
         ? q.approval.reviewerIds
@@ -663,7 +670,7 @@ export function buildDailyBriefFacts(
       'purchase_approvals',
       hasActionablePurchaseApproval ? 'high' : 'normal',
       locale === 'en-US' ? `${pendingPurchases.length} purchase contract${pendingPurchases.length > 1 ? 's' : ''} pending approval` : `${pendingPurchases.length} 份采购合同待审批`,
-      `${cleanText(firstPurchase.code, 30)}${canReadSuppliers && firstPurchase.supplier ? ` · ${cleanText(firstPurchase.supplier, 36)}` : ''}`,
+      `${cleanText(firstPurchase.code, 30)}${canReadSuppliers && firstPurchase.supplier ? ` · ${cleanText(redactBriefText(firstPurchase.supplier), 36)}` : ''}`,
       { view: 'approvals' },
     );
   }
@@ -723,7 +730,7 @@ export function buildDailyBriefFacts(
       'shipments_pending_accept',
       'high',
       locale === 'en-US' ? `${pendingLogisticsShipments.length} shipment${pendingLogisticsShipments.length > 1 ? 's' : ''} awaiting logistics acceptance` : `${pendingLogisticsShipments.length} 票出运单待物流接手`,
-      `${cleanText(first.code, 30)}${canReadRelations && first.customer ? ` · ${cleanText(first.customer, 36)}` : ''}`,
+      `${cleanText(first.code, 30)}${canReadRelations && first.customer ? ` · ${cleanText(redactBriefText(first.customer), 36)}` : ''}`,
       { view: 'shipments', id: first.id },
     );
   }
@@ -737,7 +744,7 @@ export function buildDailyBriefFacts(
       'shipments',
       'normal',
       locale === 'en-US' ? `${weekShipments.length} shipment${weekShipments.length > 1 ? 's' : ''} scheduled this week` : `本周 ${weekShipments.length} 票计划出运`,
-      `${cleanText(first.code, 30)}${canReadRelations && first.customer ? ` · ${cleanText(first.customer, 36)}` : ''} (${safeDay(first.plannedDate) || today})`,
+      `${cleanText(first.code, 30)}${canReadRelations && first.customer ? ` · ${cleanText(redactBriefText(first.customer), 36)}` : ''} (${safeDay(first.plannedDate) || today})`,
       { view: 'shipments', id: first.id },
     );
   }
@@ -749,7 +756,7 @@ export function buildDailyBriefFacts(
       'customs_pending',
       'normal',
       locale === 'en-US' ? `${pendingCustoms.length} customs declaration${pendingCustoms.length > 1 ? 's' : ''} pending` : `${pendingCustoms.length} 票报关单待申报/放行`,
-      `${cleanText(first.code, 30)}${first.declarationNo ? ` · ${cleanText(first.declarationNo, 36)}` : ''}`,
+      `${cleanText(first.code, 30)}${first.declarationNo ? ` · ${cleanText(redactBriefText(first.declarationNo), 36)}` : ''}`,
       { view: 'customs', id: first.id },
     );
   }
@@ -832,7 +839,7 @@ export function buildDailyBriefFacts(
       'receivables_overdue',
       'high',
       locale === 'en-US' ? `${overdueInvoices.length} overdue receivable${overdueInvoices.length > 1 ? 's' : ''}` : `${overdueInvoices.length} 张应收发票已逾期`,
-      `${cleanText(first.code, 30)}${canReadRelations && first.customer ? ` · ${cleanText(first.customer, 36)}` : ''}`,
+      `${cleanText(first.code, 30)}${canReadRelations && first.customer ? ` · ${cleanText(redactBriefText(first.customer), 36)}` : ''}`,
       { view: 'payment-vouchers', id: first.id },
     );
   }
@@ -857,7 +864,7 @@ export function buildDailyBriefFacts(
       'unmatched_receipts',
       'normal',
       locale === 'en-US' ? `${unmatchedReceipts.length} unmatched bank receipt${unmatchedReceipts.length > 1 ? 's' : ''}` : `${unmatchedReceipts.length} 笔银行到账待核销`,
-      `${cleanText(first.code, 30)}${canShowPayer && first.payer ? ` · ${cleanText(first.payer, 36)}` : ''}${amountSuffix}`,
+      `${cleanText(first.code, 30)}${canShowPayer && first.payer ? ` · ${cleanText(redactBriefText(first.payer), 36)}` : ''}${amountSuffix}`,
       { view: 'payment-vouchers', id: first.id },
     );
   }
@@ -889,7 +896,7 @@ export function buildDailyBriefFacts(
   });
   if (expiringQuotes.length > 0) {
     const first = expiringQuotes[0];
-    const cust = customerNameById.get(first.customerId) || '';
+    const cust = redactBriefText(customerNameById.get(first.customerId) || '');
     addFact(
       'quotations',
       'normal',
@@ -913,7 +920,7 @@ export function buildDailyBriefFacts(
   if (unreadEmails.length > 0) {
     const first = unreadEmails[0];
     const firstAcc = first.accountId ? emailAccountById.get(first.accountId) : undefined;
-    const isSharedMailbox = !firstAcc || firstAcc.kind === 'shared' || !firstAcc.ownerId || firstAcc.ownerId !== actor.userId;
+    const isSharedMailbox = isAgentBrief || !firstAcc || firstAcc.kind !== 'personal' || !firstAcc.ownerId || firstAcc.ownerId !== actor.userId;
     const canFallbackSender = !isSharedMailbox || (canReadRelations && canReadSuppliers);
     const fallbackSender = canFallbackSender
       ? (first.from?.name || first.from?.address || '')
@@ -981,7 +988,7 @@ export function buildDailyBriefFacts(
       'orders',
       'info',
       locale === 'en-US' ? `${activeOrders.length} active order${activeOrders.length > 1 ? 's' : ''} in progress` : `${activeOrders.length} 张在途订单履约中`,
-      `${cleanText(first.code, 28)}${canReadRelations && first.customer ? ` · ${cleanText(first.customer, 36)}` : ''}`,
+      `${cleanText(first.code, 28)}${canReadRelations && first.customer ? ` · ${cleanText(redactBriefText(first.customer), 36)}` : ''}`,
       { view: 'orders/detail', id: first.id },
     );
   }

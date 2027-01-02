@@ -4,6 +4,7 @@ import type { MistCalendarEvent, MistState, MistTarget } from '../../../../serve
 import type { View } from '../../../../types';
 import { canOpenMistView } from '../routeAccess';
 import { isRiskSourceHidden } from './riskPrivacy';
+import { hiddenSideContactData, messageTouchesHiddenSide } from '../pages/ConfirmationEmailPicker';
 
 export type CalendarTargetVisibilityContext = {
   state?: MistState | null;
@@ -91,9 +92,34 @@ export function canOpenCalendarTarget(
     }
     return true;
   }
+  if (base === 'relations' && target.id && ctx.state) {
+    const rel = ctx.state.market?.relations?.find(r => r.id === target.id);
+    if (rel) {
+      const isSup = Boolean(rel.supplierId || rel.category === 'Supplier');
+      const isCust = Boolean(rel.customerId || rel.category === 'Customer');
+      if (isSup && !isCust) return canReadSuppliers && !hiddenSections?.has('suppliers');
+      if (isCust && !isSup) return canReadCustomers && !hiddenSections?.has('relations');
+      if (isSup && isCust) return (canReadCustomers && !hiddenSections?.has('relations')) || (canReadSuppliers && !hiddenSections?.has('suppliers'));
+    } else if (!canReadCustomers || !canReadSuppliers || hiddenSections?.has('relations') || hiddenSections?.has('suppliers')) {
+      return false;
+    }
+  }
   const rule = CALENDAR_TARGET_SCOPE[base];
   if (rule?.hiddenKey && hiddenSections?.has(rule.hiddenKey)) return false;
   if (rule?.perms?.some(perm => !hasPerm(perm))) return false;
+  if (base === 'emails' && target.id && (!canReadCustomers || !canReadSuppliers) && ctx.state) {
+    const hiddenSide = hiddenSideContactData(ctx.state, canReadCustomers, canReadSuppliers);
+    const msg = ctx.state.email?.messages?.find(m => m.id === target.id);
+    if (msg) {
+      if (messageTouchesHiddenSide(ctx.state, msg, canReadCustomers, canReadSuppliers, hiddenSide)) return false;
+    } else {
+      const isAccountOrTemplate = Boolean(
+        (ctx.state.email?.accounts || []).some(a => a.id === target.id)
+        || (ctx.state.email?.templates || []).some(t => t.id === target.id),
+      );
+      if (!isAccountOrTemplate) return false;
+    }
+  }
   if (base === 'risks') {
     if (target.id) {
       const riskRow = ctx.state?.platform?.risks?.find(r => r.id === target.id);

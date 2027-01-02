@@ -36,7 +36,7 @@ import { LinkedEmailsBlock } from './LinkedEmailsBlock';
 import { OptionInput } from '../OptionInput';
 import { ConfirmationEmailPicker } from '../ConfirmationEmailPicker';
 import { seasonOptions, splitIncoterm } from '../../runtime/tradeOptions';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { FabricCostSnapshotDetailCard } from './FabricCostingPanel';
 
 /** 报价金额是十进制字符串；只在显示时加千分位，导出与计算仍用原值。 */
@@ -210,7 +210,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const canSeeMarginSignal = session.hasPermission('sensitive:profit') && session.hasPermission('sensitive:cost');
   const hiddenCounterparties = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskQuoteText = React.useCallback(
@@ -426,7 +426,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   };
   const generateDocument = (q: MarketQuotation, draft: boolean, expectedRevision = readLiveRevision()) => void act(() => runWithRevision({ type: 'market.quotation.document', payload: { id: q.id, draft } }, expectedRevision));
   const docFile = (fileId: string) => state?.files.find(f => f.id === fileId);
-  const downloadDocument = (fileId: string) => { const file = docFile(fileId); if (!file) { setFailure('报价单文件不可用或无权读取'); return; } void act(() => downloadFile(file)); };
+  const downloadDocument = (fileId: string) => { const file = docFile(fileId); if (!file) { setFailure('报价单文件不可用或无权读取'); return; } void act(() => downloadFile({ ...file, name: maskQuoteText(file.name) })); };
   /** 重新打印：取归档原件，新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
   const printDocument = (fileId: string) => {
     const file = docFile(fileId); if (!file) { setFailure('报价单文件不可用或无权读取'); return; }
@@ -437,9 +437,10 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       const controller = new AbortController();
       printAbortRef.current.add(controller);
       try {
+        const safeDocName = maskQuoteText(file.name);
         await pdfPreview.open({
-          title: file.name || '报价单',
-          filename: file.name || 'quotation.pdf',
+          title: safeDocName || '报价单',
+          filename: safeDocName || 'quotation.pdf',
           isCurrent: () => isScopeCurrent(boundScope, boundEpoch) && routeIdRef.current === boundRouteId,
           loadBlob: async () => {
             if (typeof readFile === 'function') {
@@ -784,7 +785,7 @@ export function QuotationConvertDialog({
   const convertCanReadCustomers = !convertSession || typeof convertSession.hasPermission !== 'function' || convertSession.hasPermission('relations:read');
   const convertCanReadSuppliers = !convertSession || typeof convertSession.hasPermission !== 'function' || convertSession.hasPermission('suppliers:read');
   const convertHiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers: convertCanReadCustomers, canReadSuppliers: convertCanReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers: convertCanReadCustomers, canReadSuppliers: convertCanReadSuppliers }),
     [state, convertCanReadCustomers, convertCanReadSuppliers],
   );
   const maskConvertText = (raw?: string) => (raw && convertHiddenNames.length ? replaceHiddenCounterpartyNames(raw, convertHiddenNames) : (raw || ''));
@@ -940,7 +941,7 @@ export function QuotationConvertDialog({
               const file = state?.files.find(f => f.id === id);
               return (
                 <div key={id} className="mist-row" style={{ gap: 8 }}>
-                  {file ? <FileName file={file} /> : <span>{uiText('附件已上传')}</span>}
+                  {file ? <FileName file={file} formatName={maskConvertText} /> : <span>{uiText('附件已上传')}</span>}
                   <span className="mist-spacer" />
                   {!disabled && <Button size="sm" variant="quiet" onClick={() => setConfirmationFileIds(ids => ids.filter(item => item !== id))}>{uiText('移除')}</Button>}
                 </div>
@@ -1015,7 +1016,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   const canReadCustomers = typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const canReadSuppliers = typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const detailHiddenNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers }),
     [state, canReadCustomers, canReadSuppliers],
   );
   const maskDetailText = React.useCallback(
@@ -1157,9 +1158,9 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       {missingIssuer && <div className="mist-col" style={{ gap: 8 }} data-quote-company-missing><Banner tone="warn" title={uiText("缺少公司抬头，暂不能生成报价单")}>{uiText(canMaintainCompany ? '在系统设置 → 公司资料中填写公司中文抬头并保存，回到本报价后即可生成；已生成的报价单不受影响。' : '公司资料由公司所有者维护，请联系所有者在系统设置 → 公司资料中补全。')}</Banner>{canMaintainCompany && canOpenSettings && <div className="mist-row"><Button size="sm" icon={Building2} onClick={() => onOpen('settings', q.id, { section: 'company' })}>{uiText("去维护公司资料")}</Button></div>}</div>}
       <div className="mist-col" style={{ gap: 0 }} data-quote-documents role="list" aria-label={ui`${q.code} 报价单文件`}>{documents.length ? documents.map(d => <div key={d.id} role="listitem" className="mist-row" style={{ gap: 8, flexWrap: 'wrap', padding: '8px 0' }} data-quote-document={d.draft ? 'draft' : 'formal'}>
         <Pill tone={d.draft ? 'warn' : 'ok'}>{uiText(d.draft ? '草稿水印版' : '正式版')}</Pill><Pill tone="accent">{'V' + d.revision}</Pill>
-        <span className="mist-col" style={{ gap: 0, minWidth: 0 }}>{state.files.find(f => f.id === d.fileId) ? <FileName file={state.files.find(f => f.id === d.fileId)!} label={maskDetailText(d.fileName)} /> : <span style={{ overflowWrap: 'anywhere' }}>{maskDetailText(d.fileName)}</span>}<small className="mist-muted">{d.generatedBy} · {shortWhen(d.generatedAt)}</small></span>
+        <span className="mist-col" style={{ gap: 0, minWidth: 0 }}>{state.files.find(f => f.id === d.fileId) ? <FileName file={state.files.find(f => f.id === d.fileId)!} label={maskDetailText(d.fileName)} formatName={maskDetailText} /> : <span style={{ overflowWrap: 'anywhere' }}>{maskDetailText(d.fileName)}</span>}<small className="mist-muted">{d.generatedBy} · {shortWhen(d.generatedAt)}</small></span>
         <span className="mist-spacer" />
-        <PreviewButton size="md" file={state.files.find(f => f.id === d.fileId)} />
+        <PreviewButton size="md" file={state.files.find(f => f.id === d.fileId)} formatName={maskDetailText} />
         <Button variant="quiet" icon={Download} onClick={() => onDownloadDocument(d.fileId)}>{uiText("下载")}</Button>
         <Button variant="quiet" icon={Printer} onClick={() => onPrintDocument(d.fileId)}>{uiText("打印")}</Button>
       </div>) : <span className="mist-muted">{uiText("尚未生成报价单。")}</span>}</div>

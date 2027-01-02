@@ -921,7 +921,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const where: any = { AND: whereClauses };
     const usersRaw = await options.prisma.userAccount.findMany({
       where,
-      include: { roles: { ...(companyId ? { where: { role: { companyId } } } : {}), include: { role: true, department: true } }, primaryDepartment: true, _count: { select: { companyMembers: { where: { status: { in: ['active', 'pending', 'suspended'] } } } } }, ...(companyId ? { companyMembers: { where: { companyId }, select: { status: true } } } : {}) },
+      include: { roles: { ...(companyId ? { where: { role: { companyId } } } : {}), orderBy: { id: 'asc' }, take: 100, include: { role: true, department: true } }, primaryDepartment: true, _count: { select: { companyMembers: { where: { status: { in: ['active', 'pending', 'suspended'] } } } } }, ...(companyId ? { companyMembers: { where: { companyId }, select: { status: true } } } : {}) },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: pagination.take + 1,
       ...(pagination.skip !== undefined ? { skip: pagination.skip } : {}),
@@ -2432,7 +2432,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     // 公司管理员只看到本公司角色；历史会话（无公司）保持原行为。
     const roles = await options.prisma.role.findMany({
       where: companyId ? { companyId } : {},
-      include: { permissions: { include: { permission: true } } },
+      include: { permissions: { orderBy: { id: 'asc' }, take: 500, include: { permission: true } } },
       orderBy: { id: 'asc' },
       take: ADMIN_ROLE_TAKE_LIMIT + 1,
     });
@@ -3142,7 +3142,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const [tools, roles] = await Promise.all([
       options.prisma.agentTool.findMany({
         where: { status: 'active' },
-        include: { permissions: { include: { role: true } } },
+        include: { permissions: { orderBy: { id: 'asc' }, take: 500, include: { role: true } } },
         orderBy: { id: 'asc' },
         take: ADMIN_AGENT_TOOL_TAKE_LIMIT + 1,
       }),
@@ -3163,9 +3163,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   router.post('/tool-permissions', withRouteErrorGuard(async (req: Request, res: Response) => {
     const { toolId, roleId, access, riskMode } = req.body || {};
-    if (!toolId || !roleId) {
-      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'toolId and roleId are required.' });
+    if (typeof toolId !== 'string' || !toolId.trim() || toolId.trim().length > 128 || typeof roleId !== 'string' || !roleId.trim() || roleId.trim().length > 128) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'toolId and roleId must be non-empty strings (max 128 chars).' });
     }
+    const cleanToolId = toolId.trim();
+    const cleanRoleId = roleId.trim();
     const validAccess = ['execute', 'read', 'admin', 'none'];
     const validRiskMode = ['direct', 'approval', 'disabled'];
     if (typeof access !== 'string' || !validAccess.includes(access)) {
@@ -3175,23 +3177,32 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(400).json({ ok: false, error: 'INVALID_RISK_MODE', message: 'riskMode 须为 direct、approval 或 disabled。' });
     }
     const candidateId = `tp_${crypto.randomUUID()}`;
-    const saved = await options.prisma.agentToolPermission.upsert({
-      where: { toolId_roleId: { toolId, roleId } },
-      create: { id: candidateId, toolId, roleId, access, riskMode },
-      update: { access, riskMode },
-    });
-    const savedId = typeof saved?.id === 'string' && saved.id ? saved.id : candidateId;
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'upsert_tool_permission',
-      targetType: 'AgentToolPermission',
-      targetId: savedId,
-      detail: { toolId, roleId, access, riskMode },
-    });
+    const runUpsert = async (tx: PrismaClient) => {
+      const saved = await tx.agentToolPermission.upsert({
+        where: { toolId_roleId: { toolId: cleanToolId, roleId: cleanRoleId } },
+        create: { id: candidateId, toolId: cleanToolId, roleId: cleanRoleId, access, riskMode },
+        update: { access, riskMode },
+      });
+      const savedId = typeof saved?.id === 'string' && saved.id ? saved.id : candidateId;
+      await createAdminAuditLog(tx, req, {
+        action: 'upsert_tool_permission',
+        targetType: 'AgentToolPermission',
+        targetId: savedId,
+        detail: { toolId: cleanToolId, roleId: cleanRoleId, access, riskMode },
+      });
+      return savedId;
+    };
+    const savedId = typeof (options.prisma as any).$transaction === 'function'
+      ? await options.prisma.$transaction(async tx => runUpsert(tx as unknown as PrismaClient))
+      : await runUpsert(options.prisma);
     res.json({ ok: true, id: savedId });
   }));
 
   router.patch('/tool-permissions/:id', withRouteErrorGuard(async (req: Request, res: Response) => {
-    const { id } = req.params;
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!id || id.length > 128) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'tool permission id 无效。' });
+    }
     const { access, riskMode } = req.body || {};
     const data: any = {};
     const validAccess = ['execute', 'read', 'admin', 'none'];
@@ -3208,24 +3219,44 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }
       data.riskMode = riskMode;
     }
-    await options.prisma.agentToolPermission.update({ where: { id }, data });
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'update_tool_permission',
-      targetType: 'AgentToolPermission',
-      targetId: id,
-      detail: data,
-    });
+    if (Object.keys(data).length === 0) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '至少须提供 access 或 riskMode。' });
+    }
+    const runPatch = async (tx: PrismaClient) => {
+      await tx.agentToolPermission.update({ where: { id }, data });
+      await createAdminAuditLog(tx, req, {
+        action: 'update_tool_permission',
+        targetType: 'AgentToolPermission',
+        targetId: id,
+        detail: data,
+      });
+    };
+    if (typeof (options.prisma as any).$transaction === 'function') {
+      await options.prisma.$transaction(async tx => runPatch(tx as unknown as PrismaClient));
+    } else {
+      await runPatch(options.prisma);
+    }
     res.json({ ok: true });
   }));
 
   router.delete('/tool-permissions/:id', withRouteErrorGuard(async (req: Request, res: Response) => {
-    const { id } = req.params;
-    await options.prisma.agentToolPermission.delete({ where: { id } });
-    await createAdminAuditLog(options.prisma, req, {
-      action: 'delete_tool_permission',
-      targetType: 'AgentToolPermission',
-      targetId: id,
-    });
+    const id = typeof req.params.id === 'string' ? req.params.id.trim() : '';
+    if (!id || id.length > 128) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'tool permission id 无效。' });
+    }
+    const runDelete = async (tx: PrismaClient) => {
+      await tx.agentToolPermission.delete({ where: { id } });
+      await createAdminAuditLog(tx, req, {
+        action: 'delete_tool_permission',
+        targetType: 'AgentToolPermission',
+        targetId: id,
+      });
+    };
+    if (typeof (options.prisma as any).$transaction === 'function') {
+      await options.prisma.$transaction(async tx => runDelete(tx as unknown as PrismaClient));
+    } else {
+      await runDelete(options.prisma);
+    }
     res.json({ ok: true });
   }));
 

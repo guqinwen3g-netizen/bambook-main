@@ -44,7 +44,7 @@ import { hasScope } from '../auth/permissionService';
 import { fabricStageLinks } from '../shared/mistFabricStage';
 import { deliveryContractId, materialDeliveryRows } from '../shared/mistInternalFabricRead';
 import { readFileTextWindow } from './agentFileWindow';
-import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, canReadFabricCost, maskCommandOutputResult, maskCommandOutputText, projectReviewTask, projectReviewEscalation, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, canReadQuotationCost, canReadProcurementPrice, canReadSupplierBank, collectCompanyBankMaskHints, collectSupplierBankMaskHints, collectHiddenPartyNamesForActor, maskExplicitSwiftLabels, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskSupplierBankTextWithHints, maskSharedMailProseForActor, replaceKnownPartyNames, type MistWorkspaceAccess, type MistMemberLog } from './access';
+import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, canReadFabricCost, maskCommandOutputResult, maskCommandOutputText, projectReviewTask, projectReviewEscalation, hasExplicitInternalSupplyMarkup, unwrapProposalCommand, canReadQuotationCost, canReadProcurementPrice, canReadSupplierBank, collectCompanyBankMaskHints, collectSupplierBankMaskHints, collectHiddenPartyNamesForActor, filterSupplierBankHintsForHuman, maskExplicitSwiftLabels, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskSupplierBankTextWithHints, maskSharedMailProseForActor, replaceKnownPartyNames, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { calculateFabricCost, FabricCostError, selectActiveFabricCostStandard, type FabricCostCalcInput } from '../shared/mistFabricCosting';
 import { maskFabricCostCalcResult, MAX_AGENT_QUERY_OFFSET, registerAgentReadCompanyBankHints, registerAgentReadHiddenPartyHints, registerAgentReadSupplierBankHints } from './agentRead';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
@@ -6602,7 +6602,7 @@ export class MistRepository {
   ): Promise<MistWorkspaceRow[]> {
     const firstBatch: MistWorkspaceRow[] = await db.mistWorkspace.findMany({
       where,
-      orderBy: { updatedAt: 'desc' },
+      orderBy: [{ updatedAt: 'desc' }, { id: 'desc' }],
       take: WORKSPACE_LIST_LIMIT,
     });
     if (firstBatch.length < WORKSPACE_LIST_LIMIT) {
@@ -6925,10 +6925,14 @@ export class MistRepository {
     const ids = parseTaskAccessIds(query);
     return this.transact(async db => {
       const {actor, row} = await this.own(db, prior, workspaceId, 'ai:chat');
-      const records = await db.mistCommandReceipt.findMany({where: {
-        workspaceId: row.id, actorId: actor.userId, inputHash: TASK_HASH,
-        requestId: {in: ids.map(id => TASK_PREFIX + id)},
-      }});
+      const records = await db.mistCommandReceipt.findMany({
+        where: {
+          workspaceId: row.id, actorId: actor.userId, inputHash: TASK_HASH,
+          requestId: {in: ids.map(id => TASK_PREFIX + id)},
+        },
+        orderBy: { id: 'asc' },
+        take: ids.length + 1,
+      });
       if (!records.length) return {restrictedIds: ids};
 
       const visible = this.accessView(row, actor, scopeOf(row)).state;
@@ -7863,7 +7867,7 @@ export class MistRepository {
     const rows=await db.mistCommandReceipt.findMany({where,orderBy:[{createdAt:'desc'},{id:'desc'}],take:limit+1});
     const page=rows.slice(0,limit),last=page.at(-1),nextCursor=rows.length>limit&&last?Buffer.from(JSON.stringify({at:new Date(last.createdAt??last.result?.[AGENT_AUDIT_FIELD]?.at??0).toISOString(),id:last.id})).toString('base64url'):null;
     const audits=page.flatMap((r:any)=>{const a=auditFromReceipt(r,workspaceId);return a?[a]:[];});
-    const parents=audits.length?await db.mistCommandReceipt.findMany({where:{workspaceId,requestId:{in:audits.map((a:any)=>a.requestId)}}}):[];
+    const parents=audits.length?await db.mistCommandReceipt.findMany({where:{workspaceId,requestId:{in:audits.map((a:any)=>a.requestId)}},orderBy:{id:'asc'},take:audits.length+1}):[];
     const byRequest=new Map(parents.map((p:any)=>[p.requestId,p]));
     const items=audits.filter((a:any)=>auditMatchesParent(a,byRequest.get(a.requestId))).map(auditEntry);
     return {items,nextCursor,canReadCompany,unavailableCount:page.length-items.length};
@@ -7872,7 +7876,7 @@ export class MistRepository {
     requestIdentifier(requestId);
     if(Object.keys(input).some(k=>!['offset','limit','includeCommand'].includes(k)))fail('INVALID_INPUT','查询参数无效',400);
     const {actor,row}=await this.own(db,prior,workspaceId);
-    const pair=await db.mistCommandReceipt.findMany({where:{workspaceId,requestId:{in:[agentAuditReceiptId(requestId),requestId]}}});
+    const pair=await db.mistCommandReceipt.findMany({where:{workspaceId,requestId:{in:[agentAuditReceiptId(requestId),requestId]}},orderBy:{id:'asc'},take:2});
     const receipt=pair.find((r:any)=>r.requestId===agentAuditReceiptId(requestId));
     const audit=auditFromReceipt(receipt,workspaceId);if(!audit||(audit.actor.id!==actor.userId&&!hasScope(actor,'audit:read')))fail('NOT_FOUND','操作记录不存在或无权查看',404);
     const parent=pair.find((r:any)=>r.requestId===requestId);
@@ -9286,7 +9290,7 @@ export class MistRepository {
           applied = { state: nextState, result: { id: escalateResolution.task.id, targetReviewerIds: escalateResolution.higherIds } };
         } else {
           try { applied = this.contract.applyMistCommand(structuredClone(row.state), command, context); }
-          catch (error) { if (error instanceof Error && typeof error.message === 'string') error.message = maskCommandOutputText(actor, outputCommandType, error.message); throw error; }
+          catch (error) { if (error instanceof Error && typeof error.message === 'string') error.message = maskCommandOutputText(actor, outputCommandType, error.message, { state: row.state }); throw error; }
         }
         if (command.type === 'teamScope.save' && earlyScope) {
           const savedScope = (applied.state.teamScopes ?? []).find(s => s.teamId === applied.result.teamId);
@@ -9415,7 +9419,7 @@ export class MistRepository {
         }
         // 需要签字的批准：权限、范围、并发与业务门禁都已通过（结果仍在副本上）才要求签字；预演不落账，不要求签字。
         if (!dryRun) requireSignature(command, signatureSvg);
-        if (dryRun) throw new MistPreviewOutcome({ revision: row.revision, result: maskCommandOutputResult(actor, outputCommandType, applied.result), events: (applied.state.events ?? []).filter((event: { id: string }) => !previousEvents.has(event.id)).map((event: { text: string }) => maskCommandOutputText(actor, outputCommandType, event.text)), changes: changeKeys ?? null });
+        if (dryRun) throw new MistPreviewOutcome({ revision: row.revision, result: maskCommandOutputResult(actor, outputCommandType, applied.result, { state: applied.state }), events: (applied.state.events ?? []).filter((event: { id: string }) => !previousEvents.has(event.id)).map((event: { text: string }) => maskCommandOutputText(actor, outputCommandType, event.text, { state: applied.state })), changes: changeKeys ?? null });
         const nextRevision = row.revision + 1;
         const sourceTask=isAgentActor(prior)?prior.agentTaskLease?.taskId:humanTaskProposal?.taskId;
         if(sourceTask&&!EMAIL_SERVER_COMMAND.test(command?.type??''))await advanceTaskSources(db,actor,workspaceId,sourceTask,changeKeys,nextRevision);
@@ -10046,7 +10050,7 @@ export class MistRepository {
         if(MIST_MEMBER_DIRECTORY_COMMANDS.includes(type))context.members=await this.memberDirectory(db,row,actor);
         let applied:ReturnType<MistContract['applyMistCommand']>;
         try { applied=this.contract.applyMistCommand(structuredClone(row.state),command,context); }
-        catch (error) { if (error instanceof Error && typeof error.message === 'string') error.message = maskCommandOutputText(actor, type, error.message); throw error; }
+        catch (error) { if (error instanceof Error && typeof error.message === 'string') error.message = maskCommandOutputText(actor, type, error.message, { state: row.state }); throw error; }
         requireSignature(command,signatureSvg);
         if(signatureSvg){
           const signatureTasks=fallbackApprovedActor
@@ -10716,7 +10720,8 @@ export class MistRepository {
     const companySwifts = companyBankHints ? [...new Set(companyBankHints.swifts)].sort() : [];
     const hiddenCustomerNames = hiddenPartyNames ? [...new Set(hiddenPartyNames.customerNames)].sort() : [];
     const hiddenSupplierNames = hiddenPartyNames ? [...new Set(hiddenPartyNames.supplierNames)].sort() : [];
-    const actorKind = actorForMask ? ((actorForMask as { actorKind?: unknown }).actorKind === 'agent' ? 'agent' : 'user') : null;
+    const actorIsAgent = Boolean(actorForMask && (isAgentActor(actorForMask) || (actorForMask as { actorKind?: unknown }).actorKind === 'agent'));
+    const actorKind = actorForMask ? (actorIsAgent ? 'agent' : 'user') : null;
     const perms = actorForMask ? [...new Set(actorForMask.permissions || [])].sort() : null;
     const ceiling = Array.isArray(actorForMask?.permissionCeiling) ? [...new Set(actorForMask!.permissionCeiling)].sort() : null;
     const fingerprint = createHash('sha256')
@@ -10724,10 +10729,19 @@ export class MistRepository {
       .digest('hex');
     const allHiddenNames = [...hiddenCustomerNames, ...hiddenSupplierNames];
     const useHintsOnly = !isTaskFile && actorKind !== 'agent';
+    const effectiveHumanBankHints = useHintsOnly && accountNos && swifts
+      ? filterSupplierBankHintsForHuman({ accountNos, swifts }, { accountNos: companyAccountNos, swifts: companySwifts })
+      : null;
     const transformFullText = (rawText: string): string => {
       let out = accountNos && swifts
         ? (useHintsOnly
-          ? maskLabeledBankAccounts(maskExplicitSwiftLabels(maskKnownBankHintsOnly(rawText, accountNos, swifts), companySwifts), companyAccountNos)
+          ? maskLabeledBankAccounts(
+              maskExplicitSwiftLabels(
+                maskKnownBankHintsOnly(rawText, effectiveHumanBankHints?.accountNos ?? [], effectiveHumanBankHints?.swifts ?? []),
+                companySwifts,
+              ),
+              companyAccountNos,
+            )
           : maskSupplierBankTextWithHints(rawText, accountNos, swifts))
         : rawText;
       if (actorForMask) {

@@ -18,7 +18,7 @@ import {
   type QuoteCostAdvisorResponse,
 } from "../shared/mistQuoteCostAdvisor";
 import { platformBusinessDate } from "../shared/mistPlatform";
-import { canReadQuotationCost, canReadSupplierBank, collectCompanyBankMaskHints, maskExplicitSwiftLabels, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText } from "./access";
+import { canReadFabricCost, canReadProcurementPrice, canReadQuotationCost, canReadSupplierBank, collectCompanyBankMaskHints, filterSupplierBankHintsForHuman, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSupplierBankSummary } from "./access";
 import { isAgentActor } from "./agentDelegation";
 import { runMistScopedCompletion, type MistAssistantDependencies } from "./assistant";
 import { MistApiError } from "./errors";
@@ -139,7 +139,8 @@ export async function runQuoteCostAdvisor(
   const canReadSuppliers = hasScope(actor, "suppliers:read");
   const canReadRelations = hasScope(actor, "relations:read");
   const canReadProfit = hasScope(actor, "sensitive:profit" as any);
-  const canReadBank = canReadSupplierBank(actor);
+  const isAgentForBankMask = isAgentActor(actor);
+  const canReadBank = canReadSupplierBank(actor) && !isAgentForBankMask;
   // 真实请求由 repository.getForAssistant 在原始未投影态下经 collectHiddenPartyNamesForActor + collectSupplierBankMaskHints 注入全实体 hints；
   // 本地兜底只读市场/客户/仓库等轻量集合，绝不回扫 orders/invoices/devs/productions/payables/receipts 保持单行核价快路径性能红线。
   const visibleCustomerKeysForAdvisor = canReadRelations && !canReadSuppliers
@@ -287,22 +288,37 @@ export async function runQuoteCostAdvisor(
   };
   const advisorSupRe = buildTermRe(hiddenSupplierTerms);
   const advisorCustRe = buildTermRe(hiddenCustomerTerms);
-  const isAgentForBankMask = isAgentActor(actor);
-  const companyBankHints = (!canReadBank && !isAgentForBankMask) ? collectCompanyBankMaskHints(workspace.state) : null;
+  const canReadFabCost = canReadFabricCost(actor);
+  const canReadProcPrice = canReadProcurementPrice(actor);
+  const canReadTaxBase = hasScope(actor, "sensitive:tax_base");
+  const companyBankHints = (!canReadBank || isAgentForBankMask) ? collectCompanyBankMaskHints(workspace.state) : null;
+  const effectiveAdvisorBankHints = (!canReadBank || isAgentForBankMask)
+    ? (isAgentForBankMask
+      ? {
+          accountNos: [...new Set([...advisorBankAccountNos, ...(companyBankHints?.accountNos ?? [])])],
+          swifts: [...new Set([...advisorBankSwifts, ...(companyBankHints?.swifts ?? [])])],
+        }
+      : filterSupplierBankHintsForHuman({ accountNos: advisorBankAccountNos, swifts: advisorBankSwifts }, companyBankHints))
+    : null;
   const maskAdvisorText = (raw: string | undefined, opts?: { maskProfit?: boolean }): string => {
     if (!raw) return raw || "";
     let out = raw;
     if (advisorSupRe) out = out.replace(advisorSupRe, "已隐藏");
     if (advisorCustRe) out = out.replace(advisorCustRe, "已隐藏");
-    if (!canReadBank) {
-      if (advisorBankAccountNos.length || advisorBankSwifts.length) {
-        out = maskKnownBankHintsOnly(out, advisorBankAccountNos, advisorBankSwifts);
+    if (!canReadBank || isAgentForBankMask) {
+      if (effectiveAdvisorBankHints && (effectiveAdvisorBankHints.accountNos.length || effectiveAdvisorBankHints.swifts.length)) {
+        out = maskKnownBankHintsOnly(out, effectiveAdvisorBankHints.accountNos, effectiveAdvisorBankHints.swifts);
       }
-      out = maskLabeledBankAccounts(
-        maskExplicitSwiftLabels(out, companyBankHints?.swifts ?? []),
-        companyBankHints?.accountNos ?? [],
-      );
+      out = isAgentForBankMask
+        ? maskSupplierBankSummary(maskExplicitSwiftLabels(out))
+        : maskLabeledBankAccounts(
+            maskExplicitSwiftLabels(out, companyBankHints?.swifts ?? []),
+            companyBankHints?.accountNos ?? [],
+          );
     }
+    if (!canReadFabCost) out = maskExplicitFabricCostText(out);
+    if (!canReadProcPrice) out = maskExplicitProcurementPriceText(out);
+    if (!canReadTaxBase) out = maskExplicitTaxBaseText(out);
     if (!canReadProfit && opts?.maskProfit !== false) out = maskQuotationProfitText(out);
     return out;
   };

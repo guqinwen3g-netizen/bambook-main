@@ -30,7 +30,7 @@ describe('Wave CV1 Frontend Hardening (CV1-01..CV1-10)', () => {
   it('CV1-03: LocalMesPage wires relations:read, riskPrivacy, and maskSupplierLocation across search, list, CSV, and detail', () => {
     const src = readAppFile('pages/modules/LocalMesPage.tsx');
     expect(src).toContain("session.hasPermission('relations:read')");
-    expect(src).toContain('collectHiddenCounterpartyNames');
+    expect(src).toContain('collectHiddenTextTokens');
     expect(src).toContain('stripHiddenCounterpartyNames');
     expect(src).toContain('maskSupplierLocation');
     expect(src).toContain('maskLocation(p.destination)');

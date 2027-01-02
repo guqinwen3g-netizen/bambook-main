@@ -17,7 +17,7 @@ import type { FulfillmentPurchase } from '../../../../../server/src/shared/mistF
 import { SUPPLIER_GRADES, SUPPLIER_TYPES, marketBusinessDate, supplierGrade, type MarketSupplier, type SupplierCertificate } from '../../../../../server/src/shared/mistMarket';
 import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { relationHoldReason, supplierRelationArchivedReason } from '../../../../../server/src/shared/mistRelationHold';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenTextTokens, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { hiddenSideContactData, messageTouchesHiddenSide } from '../ConfirmationEmailPicker';
 import { PAYEE_RECENT_DAYS } from '../../../../../server/src/shared/mistPayables';
 import { supplierStatusOn, isServiceSupplier } from '../../../../../server/src/shared/mistSupplierStatus';
@@ -149,7 +149,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); } }, [route.id]);
   const canReadCustomers = (typeof session?.hasPermission !== 'function' || session.hasPermission('relations:read')) && !workspace?.access?.hidden?.some(h => h.key === 'relations');
   const hiddenCustomerNames = React.useMemo(
-    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers: true }),
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers: true }, state ? hiddenSideContactData(state, canReadCustomers, true).hiddenTerms : undefined),
     [state, canReadCustomers],
   );
   const maskSupplierCustomerText = (raw?: string | null) =>
@@ -483,10 +483,10 @@ function SupplierMail({ s, state }: { s: MarketSupplier; state: MistState }) {
     () => hiddenSideContactData(state, canReadCustomers, true),
     [state, canReadCustomers],
   );
-  const hiddenNames = React.useMemo(() => {
-    const base = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers: true });
-    return [...new Set([...base, ...hiddenSide.hiddenTerms])].sort((a, b) => b.length - a.length);
-  }, [state, canReadCustomers, hiddenSide]);
+  const hiddenNames = React.useMemo(
+    () => collectHiddenTextTokens(state, { canReadCustomers, canReadSuppliers: true }, hiddenSide.hiddenTerms),
+    [state, canReadCustomers, hiddenSide],
+  );
   const maskText = (raw?: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames, uiText('已隐藏')) : (raw || ''));
   if (!canReadEmails) {
     return <DetailBlock title={uiText('邮件')}>
@@ -511,14 +511,14 @@ function SupplierMail({ s, state }: { s: MarketSupplier; state: MistState }) {
   </DetailBlock>;
 }
 /** Certificate originals follow the same read scope as the current workspace files. */
-function SupplierCertificateFiles({ids,files}:{ids:string[];files:MistFile[]}){
+function SupplierCertificateFiles({ids,files,formatName}:{ids:string[];files:MistFile[];formatName?:(name:string)=>string}){
   const [failed,setFailed]=React.useState(false),known=files.filter(file=>ids.includes(file.id));
   const scope=ids.join('|')+':'+known.map(file=>file.id).join('|');
   React.useEffect(()=>setFailed(false),[scope]);
   if(!ids.length)return null;
   return <div className="mist-col" data-supplier-certificate-files onClickCapture={()=>setFailed(false)}>
     {(failed||known.length!==ids.length)&&<span role="alert" className="mist-muted">{uiText('附件暂不可用')}</span>}
-    {known.map(file=><FileRow key={file.id} file={file} files={known} onError={()=>setFailed(true)}/>)}
+    {known.map(file=><FileRow key={file.id} file={file} files={known} formatName={formatName} onError={()=>setFailed(true)}/>)}
   </div>;
 }
 
@@ -583,7 +583,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><strong style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{maskCustomerText(c.name)}</strong><span className="mist-spacer" /><Pill tone={st.tone}>{uiText(st.label)}</Pill></div>
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><small className="mist-muted" style={{ minWidth: 0, overflowWrap: 'anywhere' }}>{[c.number && <Mono preserve key="n">{c.number}</Mono>, c.issuer ? maskCustomerText(c.issuer) : ''].filter(Boolean).reduce<React.ReactNode[]>((acc, x, i) => i ? [...acc, ' · ', x] : [x], [])}{!c.number && !c.issuer && uiText('未填证书编号')}{uiText(" · 至 ")}{c.validUntil}</small><span className="mist-spacer" />
           {can && <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><Button variant="quiet" disabled={locked || Boolean(archived)} title={archived ? uiText(archived) : undefined} onClick={() => onCert(c)}>{uiText("更新")}</Button><Button variant="danger" disabled={locked} onClick={() => onDeleteCert(c)}>{uiText("删除")}</Button></div>}</div>
-        <SupplierCertificateFiles ids={c.fileIds||[]} files={state.files}/>
+        <SupplierCertificateFiles ids={c.fileIds||[]} files={state.files} formatName={maskCustomerText}/>
       </div>; })}</div> : <span className="mist-muted">{uiText("未登记认证")}</span>}
     </DetailBlock>
     {canSeeProcurement && (!service||!!perf.open.length)&&<DetailBlock title={ui`在手业务 · ${perf.open.length}`}>
