@@ -942,8 +942,9 @@ describe('W144 DevDetailPage expectedRevision locking',()=>{
       {expectedRevision:3},
     );
 
-    // Cancel clears the deadlocked revision; reopening captures live revision 7
+    // Cancel on dirty handover form prompts unsaved guard; confirming discard clears the deadlocked revision so reopening captures live revision 7
     await click('取消');
+    await click('放弃更改离开');
     await click('登记 吴江织造 交接');
     await setInput('交接数量','2.5');
     await setInput('交接依据','核对后重寄');

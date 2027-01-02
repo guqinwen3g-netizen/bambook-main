@@ -2528,7 +2528,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
         }
         await assertLiveOwnerInTx(tx, req, companyId);
         if (typeof (tx as any).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} FOR UPDATE`;
+          if (companyId) {
+            await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} AND "companyId" = ${companyId}::uuid FOR UPDATE`;
+          } else {
+            await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} FOR UPDATE`;
+          }
         }
         const current = typeof tx.role?.findUnique === 'function'
           ? await tx.role.findUnique({ where: { id: role.id }, select: { name: true, description: true, updatedAt: true, companyId: true, isSystem: true } })
@@ -2586,7 +2590,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
         }
         await assertLiveOwnerInTx(tx, req, companyId);
         if (typeof (tx as any).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} FOR UPDATE`;
+          if (companyId) {
+            await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} AND "companyId" = ${companyId}::uuid FOR UPDATE`;
+          } else {
+            await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${role.id} FOR UPDATE`;
+          }
         }
         const currentRole = typeof tx.role?.findUnique === 'function'
           ? await tx.role.findUnique({ where: { id: role.id } })
@@ -2978,7 +2986,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
         }
         await assertLiveOwnerInTx(tx, req, companyId);
         if (typeof (tx as any).$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${id} FOR NO KEY UPDATE`;
+          if (companyId) {
+            await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${id} AND "companyId" = ${companyId}::uuid FOR NO KEY UPDATE`;
+          } else {
+            await tx.$queryRaw`SELECT id FROM "Role" WHERE id = ${id} FOR NO KEY UPDATE`;
+          }
         }
         const current = typeof tx.role?.findUnique === 'function'
           ? await tx.role.findUnique({ where: { id }, select: { updatedAt: true, companyId: true, name: true } })
@@ -3053,13 +3065,23 @@ export function createAdminRouter(options: AdminRouterOptions) {
               for (let i = 0; i < affectedIds.length; i += ADMIN_BATCH_CHUNK) {
                 const chunk = affectedIds.slice(i, i + ADMIN_BATCH_CHUNK);
                 if (typeof (tx as any).$queryRaw === 'function') {
-                  await (tx as any).$queryRaw`
-                    SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
-                  `;
+                  if (companyId) {
+                    await (tx as any).$queryRaw`
+                      SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE
+                    `;
+                  } else {
+                    await (tx as any).$queryRaw`
+                      SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+                    `;
+                  }
                 }
                 if (typeof tx.userAccount?.findMany === 'function') {
                   const usersToRevoke = await tx.userAccount.findMany({
-                    where: { id: { in: chunk }, deletedAt: null },
+                    where: {
+                      id: { in: chunk },
+                      deletedAt: null,
+                      ...(companyId ? { companyMembers: { some: { companyId } } } : {}),
+                    },
                     select: { id: true, metadata: true },
                     orderBy: { id: 'asc' },
                     take: chunk.length,

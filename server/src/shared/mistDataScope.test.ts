@@ -80,10 +80,12 @@ it.each(['owner', 'team', 'supervisor'] as const)('reads an uninvoiced order dep
   };
   const scope = { userIds: ['member'], teamIds: mode === 'team' ? ['team'] : [], ...(mode === 'supervisor' ? { lines: ['fabric'] as Array<'fabric'> } : {}) };
   const original = structuredClone(state);
-  const actor: any = { userId: 'member', roles: [], permissions: ['orders:read', 'finance:read', 'invoices:read', 'vouchers:read'], authorizationLoaded: true };
+  const actor: any = { userId: 'member', roles: [], permissions: ['orders:read', 'finance:read', 'invoices:read', 'vouchers:read', 'relations:read'], authorizationLoaded: true };
   const projected = projectState(state, actor, () => ({}) as any, undefined, scope).state;
   expect(projected.receipts).toEqual([]);
   expect(projected.partialReceipts).toEqual([{ id: 'shared', code: 'RC-1', date: '2026-10-29', payer: 'Customer', currency: 'USD', visibleAllocatedAmount: 0, hiddenCount: 1 }]);
+  const withoutRelationsRead = projectState(state, { ...actor, permissions: ['orders:read', 'finance:read', 'invoices:read', 'vouchers:read'] }, () => ({}) as any, undefined, scope).state;
+  expect((withoutRelationsRead.partialReceipts as any)[0]?.payer).toBe('已隐藏');
   expect(projected.orderFunding.assignments.map(row => row.id)).toEqual(['mine-deposit', 'released-deposit']);
   expect(orderDepositCoverage(projected, 'mine')).toMatchObject({ status: 'covered', required: 300, received: 300 });
   expect(() => assertOrderDepositCovered(state, 'mine')).not.toThrow();

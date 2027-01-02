@@ -449,6 +449,7 @@ export function ProductPage() {
   const locked = w.saving || !!w.pending || !!w.pendingCreate || !w.state || w.loading;
   return <><div ref={hostRef} hidden={isFullPageEditor} style={isFullPageEditor ? undefined : { display: 'contents' }}><ModuleWorkbench
     title="数字档案"
+    detailDescription={r => <span>{maskProductText(r.name)}</span>}
     eyebrow={uiText("订单履约 · 产品")}
     rows={rows}
     allRows={w.market.products}

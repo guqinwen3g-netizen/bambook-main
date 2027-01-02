@@ -11,6 +11,7 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { composeIntentScope, setComposeIntent } from '../../runtime/composeIntent';
 import { safeBusinessDate } from '../../runtime/businessClock';
 import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData, messageTouchesHiddenSide } from '../ConfirmationEmailPicker';
 import { DetailBlock } from './pageKit';
 
 export type LinkedEmailsBlockProps = {
@@ -36,14 +37,41 @@ export function linkedEmailsOf(state: MistState, link: EmailLink): EmailMessage[
 
 export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject = '', extraLinks = [], variant = 'block', className }: LinkedEmailsBlockProps) {
   const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace();
-  if (!session.hasPermission('emails:read')) return null;
+  const canReadEmails = session.hasPermission('emails:read');
+  const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const hiddenSide = React.useMemo(
+    () => hiddenSideContactData(state, canReadCustomers, canReadSuppliers),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const hiddenNames = React.useMemo(() => {
+    const base = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+    return [...new Set([...base, ...hiddenSide.hiddenTerms])].sort((a, b) => b.length - a.length);
+  }, [state, canReadCustomers, canReadSuppliers, hiddenSide]);
+  if (!canReadEmails) return null;
   const allRows = allLinkedEmailsOf(state, link);
   const rows = allRows.slice(0, 20);
   const truncated = allRows.length > rows.length;
-  const canReadCustomers = session.hasPermission('relations:read');
-  const canReadSuppliers = session.hasPermission('suppliers:read');
-  const hiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
   const maskText = (value: string) => (hiddenNames.length ? replaceHiddenCounterpartyNames(value, hiddenNames) : value);
+  const extractEmailTokens = (raw?: string | null): string[] => {
+    if (!raw) return [];
+    const tokens = new Set<string>();
+    for (const part of raw.split(/[,;，；]/)) {
+      const trimmed = part.trim();
+      if (!trimmed) continue;
+      const bracketed = trimmed.match(/<([^<>]+)>/);
+      if (bracketed?.[1]) tokens.add(bracketed[1].trim().toLowerCase());
+      for (const m of trimmed.matchAll(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi)) {
+        tokens.add(m[0].toLowerCase());
+      }
+      tokens.add(trimmed.toLowerCase());
+    }
+    return [...tokens];
+  };
+  const isHiddenAddress = (addr?: string | null) => {
+    const tokens = extractEmailTokens(addr);
+    return tokens.some(norm => hiddenSide.customerEmails.has(norm) || hiddenSide.supplierEmails.has(norm));
+  };
   const canOpenEmails = !session.canAccessView || session.canAccessView(View.Emails);
   const canCompose = canOpenEmails && session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed);
   const linkAllowed = (item: EmailLink) =>
@@ -53,8 +81,14 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
     .filter((item, index, list) => list.findIndex(x => x.kind === item.kind && x.id === item.id) === index)
     .filter(item => !!emailLinkTarget(state, item, { canReadCustomers, canReadSuppliers }));
   const openCompose = () => {
-    const safeTo = (link.kind === 'customer' && !canReadCustomers) || (link.kind === 'supplier' && !canReadSuppliers) ? '' : defaultTo;
-    setComposeIntent({ to: safeTo, subject: maskText(defaultSubject), links: composeLinks }, composeIntentScope(session, workspace?.id));
+    const safeTo = (link.kind === 'customer' && !canReadCustomers)
+      || (link.kind === 'supplier' && !canReadSuppliers)
+      || isHiddenAddress(defaultTo)
+      || (defaultTo && maskText(defaultTo) !== defaultTo)
+      ? ''
+      : defaultTo;
+    const safeSubject = defaultSubject && maskText(defaultSubject) !== defaultSubject ? '' : defaultSubject;
+    setComposeIntent({ to: safeTo, subject: safeSubject, links: composeLinks }, composeIntentScope(session, workspace?.id));
     go('emails');
   };
   const sep = interfaceLocale() === 'en-US' ? ', ' : '、';
@@ -62,15 +96,22 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
   const body = rows.length ? (
     <div className="mist-col" style={{ gap: 6 }} data-linked-emails={`${link.kind}:${link.id}`}>
       {rows.map(m => {
-        const rawParty = m.folder === 'sent' ? ((m.to || []).map(t => t.name || t.address).join(sep) || '—') : (m.from?.name || m.from?.address || '—');
-        const party = maskText(rawParty);
-        const subjectText = m.subject ? maskText(m.subject) : uiText('（无主题）');
+        const touchesHidden = messageTouchesHiddenSide(state, m, canReadCustomers, canReadSuppliers, hiddenSide);
+        const rawRecipients = m.folder === 'sent' ? (m.to || []) : (m.from ? [m.from] : []);
+        const partyHidden = touchesHidden || rawRecipients.some(item => isHiddenAddress(item?.address));
+        const rawParty = rawRecipients.map(t => {
+          if (isHiddenAddress(t?.address)) return uiText('已隐藏');
+          const label = t?.name || t?.address || '';
+          return label ? maskText(label) : '';
+        }).filter(Boolean).join(sep) || '—';
+        const party = partyHidden ? uiText('已隐藏') : maskText(rawParty);
+        const subjectText = touchesHidden ? uiText('已隐藏') : (m.subject ? maskText(m.subject) : uiText('（无主题）'));
         const dateText = safeBusinessDate(m.at);
         return (
           <div key={m.id} className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
             {m.folder === 'sent' && <Pill tone="neutral">{uiText('已发')}</Pill>}
             {!m.read && m.folder !== 'sent' && <Pill tone="accent">{uiText('未读')}</Pill>}
-            {canOpenEmails ? <TextLink preserveLabel onClick={() => go('emails', m.id)}>{subjectText}</TextLink> : <span>{subjectText}</span>}
+            {canOpenEmails && !touchesHidden ? <TextLink preserveLabel onClick={() => go('emails', m.id)}>{subjectText}</TextLink> : <span>{subjectText}</span>}
             <span className="mist-spacer" />
             <small className="mist-muted">{dateText ? `${party} · ${dateText}` : party}</small>
           </div>

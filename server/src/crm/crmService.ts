@@ -366,7 +366,7 @@ export function createCrmService(prisma: PrismaClient) {
   async function listContacts(relationId: string): Promise<Contact[]> {
     const rows = await prisma.contact.findMany({
       where: { relationId, deletedAt: null },
-      orderBy: [{ isPrimary: 'desc' }, { name: 'asc' }],
+      orderBy: [{ isPrimary: 'desc' }, { name: 'asc' }, { id: 'asc' }],
       take: 500,
     });
     return rows.map(serializeContactRow);

@@ -411,6 +411,10 @@ const storedFingerprint = (row: EmailSend) => row.fingerprint || emailSendFinger
 export function applyEmailCommand(root: MistState, command: EmailCommand, context: MistContext): { id: string } & Record<string, unknown> {
   if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
   const p = command.payload as Record<string, unknown>;
+  const linkVisibility: EmailLinkTargetVisibility = {
+    canReadCustomers: !context.can || context.can('relations:read'),
+    canReadSuppliers: !context.can || context.can('suppliers:read'),
+  };
   switch (command.type) {
     case 'email.server.analysis': {
       const row = message(root, command.payload.id, context);
@@ -465,7 +469,7 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       if (!row.links.some(item => sameLink(item, value))) {
         if (row.links.length >= MAX_EMAIL_LINKS_PER_MESSAGE) fail(`单封邮件关联对象已达上限（最多 ${MAX_EMAIL_LINKS_PER_MESSAGE} 个）`, 'LIMIT_EXCEEDED');
         row.links.push(value);
-        log(root, context, row.id, `关联${EMAIL_LINK_LABEL[value.kind]} ${emailLinkTarget(root, value)!.label}`);
+        log(root, context, row.id, `关联${EMAIL_LINK_LABEL[value.kind]} ${emailLinkTarget(root, value, linkVisibility)!.label}`);
       }
       return { id: row.id };
     }
@@ -506,7 +510,7 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
         else if (action === 'restore') { if (row.folder === 'trash') { row.folder = row.previousFolder || 'inbox'; delete row.previousFolder; applied++; } }
         else if (row.folder !== action && row.folder !== 'trash') { if (action === 'trash') row.previousFolder = row.folder; row.folder = action; applied++; }
       }
-      log(root, context, ids[0], `批量${{ read: '标为已读', unread: '标为未读', archive: '归档', trash: '删除', restore: '恢复', link: '关联' }[action]} ${applied} 封邮件${value ? ' · ' + emailLinkTarget(root, value)!.label : ''}`);
+      log(root, context, ids[0], `批量${{ read: '标为已读', unread: '标为未读', archive: '归档', trash: '删除', restore: '恢复', link: '关联' }[action]} ${applied} 封邮件${value ? ' · ' + emailLinkTarget(root, value, linkVisibility)!.label : ''}`);
       return { id: String(ids[0]), applied };
     }
     case 'email.purge': {
@@ -630,7 +634,7 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       if (!row.extracted.length) fail('这封邮件没有可提交的抽取资料', 'PRECONDITION');
       if (!row.links.some(item => sameLink(item, value))) fail('请先确认关联该业务对象', 'PRECONDITION');
       if (row.submissions.some(item => sameLink(item.link, value) && (!row.extractionReview || item.review?.id === row.extractionReview.id))) fail('已向该对象提交过这份资料', 'PRECONDITION');
-      const target = emailLinkTarget(root, value)!, id = context.id();
+      const target = emailLinkTarget(root, value, linkVisibility)!, id = context.id();
       const ownerId = emailBusinessOwner(root, value) || (row.example ? context.actorId : undefined);
       if (!ownerId) fail('请先指定业务负责人', 'PRECONDITION');
       if (!ownerId || !emailAccountAccessible(root.email.accounts.find(a => a.id === row.accountId)!, ownerId)) fail('业务负责人无权查看此邮箱，请使用已授权的共享邮箱交接', 'PRECONDITION');

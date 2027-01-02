@@ -137,9 +137,8 @@ export function replaceHiddenCounterpartyNames(
   placeholder = uiText('已隐藏'),
 ): string {
   if (!raw || !hiddenNames.length) return raw;
-  const patterns = hiddenNames
-    .map(name => name.trim())
-    .filter(name => name.length >= 2)
+  const patterns = [...new Set(hiddenNames.map(name => name.trim()).filter(name => name.length >= 2))]
+    .sort((a, b) => b.length - a.length)
     .map(name => {
       const escaped = name.replace(REGEX_META_RE, '\\$&');
       return ASCII_SHORT_TOKEN_RE.test(name) ? `(?<![A-Za-z0-9_-])${escaped}(?![A-Za-z0-9_-])` : escaped;

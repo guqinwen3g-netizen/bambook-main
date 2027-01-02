@@ -25,8 +25,8 @@ export async function syncOrganizationPrimaryContact(
 ): Promise<void> {
   const activeWhere = { relationId, deletedAt: null, status: 'Active' };
   const primary =
-    (await tx.contact.findFirst({ where: { ...activeWhere, isPrimary: true }, orderBy: { createdAt: 'asc' } })) ??
-    (await tx.contact.findFirst({ where: activeWhere, orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }] }));
+    (await tx.contact.findFirst({ where: { ...activeWhere, isPrimary: true }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] })) ??
+    (await tx.contact.findFirst({ where: activeWhere, orderBy: [{ isPrimary: 'desc' }, { createdAt: 'asc' }, { id: 'asc' }] }));
 
   await tx.relation.update({
     where: { id: relationId },

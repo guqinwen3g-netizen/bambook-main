@@ -143,8 +143,11 @@ export async function readOrderMainApprovalAccess(tx: any, approval: any, prior:
   eligible: (tx: any, businessLine: 'fabric' | 'garment') => Promise<string[]>) {
   const access = await loadOrderQueryReadAccess(tx, { actor: prior });
   const order = await tx.order.findFirst({ where: { id: approval.targetId, deletedAt: null, AND: [access.orderWhere] },
-    include: { lines: { orderBy: { lineNumber: 'asc' } } } });
+    include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } } });
   if (!order) throw businessError('NOT_FOUND', '关联订单不存在或已不在当前可读范围。');
+  if (Array.isArray(order.lines) && order.lines.length > 2000) {
+    throw Object.assign(new Error('订单条目数量超出单次主单审批核验安全上限（2000 条），请联系管理员核对。'), { code: 'ORDER_LINES_CAP_EXCEEDED', statusCode: 503, status: 503 });
+  }
   const frozenEvidenceStatus = verifyOrderMainFrozenEvidence(approval, order);
   const frozenIds: string[] = Array.isArray(approval.eligibleReviewerIds) ? approval.eligibleReviewerIds : [];
   let currentIds: string[] = [];

@@ -7,7 +7,9 @@ import { relationHoldReason, supplierRelationArchivedReason } from '../../../../
 import { isServiceSupplier, productionSupplierUnavailableReason, supplierBusinessDay } from '../../../../server/src/shared/mistSupplierStatus';
 import type { MistDev } from '../../../../server/src/shared/mistWorkspace';
 import { uiText } from '../../../../services/interfaceLanguage';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { businessNow } from '../runtime/businessClock';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { useOptionalMistSession } from '../runtime/auth';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { FileName } from '../runtime/files';
@@ -83,6 +85,13 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     || (srcState ? supplierRelationArchivedReason(srcState, row.id, hideSup) : '')
     || (srcState ? relationHoldReason(srcState, { supplierId: row.id }, hideSup) : '');
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const hiddenTrimNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskTrimText = (raw?: string | null) => (raw && hiddenTrimNames.length ? replaceHiddenCounterpartyNames(raw, hiddenTrimNames) : raw || '');
+  const trimHasHidden = (raw?: string | null) => Boolean(raw && hiddenTrimNames.length && maskTrimText(raw) !== raw);
   const supplierBlockReason = (row: MarketSupplier) => supplierBlockReasonFor(w.state, row, !canReadSuppliers);
   const suppliers = allSuppliers.filter(row => !supplierBlockReason(row));
   const devWritable = isDevWritableInScope(dev, w.state, w.workspace?.access, session?.user?.id || '');
@@ -91,9 +100,11 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const canOpenProducts = !session?.canAccessView || session.canAccessView(View.Products);
   const liveStateRef = React.useRef(w.state);
   const liveCanReadSuppliersRef = React.useRef(canReadSuppliers);
+  const liveCanWriteRef = React.useRef(canWrite);
   const liveCanEditRequestRef = React.useRef(canEditRequest);
   liveStateRef.current = w.state;
   liveCanReadSuppliersRef.current = canReadSuppliers;
+  liveCanWriteRef.current = canWrite;
   liveCanEditRequestRef.current = canEditRequest;
   React.useEffect(() => {
     if (w.saving || lock.current || !editor) return;
@@ -106,7 +117,7 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const getFile = (id: string) => w.state?.files.find(file => file.id === id);
   const originals = (ids: string[]) => ids.map(id => {
     const file = getFile(id);
-    return file ? <FileName key={id} file={file}/> : null;
+    return file ? <FileName key={id} file={file} label={maskTrimText(file.name)}/> : null;
   });
   const wsLocked = w.saving || !!w.pending || !!w.pendingCreate;
   const actionLocked = wsLocked || !!generating || !!packaging;
@@ -166,11 +177,18 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
           const reason = supplierBlockReasonFor(liveState, pickedSupplier, hideSup);
           if (reason) throw new Error(reason);
         }
+        const rawQty = String(values.quantity ?? '').trim();
+        const qtyNum = Number(rawQty);
+        if (!/^\d+(?:\.\d{1,4})?$/.test(rawQty) || !Number.isFinite(qtyNum) || !(qtyNum > 0) || qtyNum > 1e9) {
+          throw new Error('数量须为大于 0 且不超过 1,000,000,000 的有效数字');
+        }
+        const dueDate = String(values.dueDate ?? '').trim();
+        if (!isCalendarDay(dueDate)) throw new Error('交期日期无效');
         return runWithLock({
           type: 'development.trimTask.save', payload: {
             devId: dev.id, ...(task ? { taskId: task.id } : {}), requirements: String(values.requirements ?? ''),
-            supplierId: pickedSupplierId, contact: String(values.contact ?? ''), quantity: String(values.quantity ?? ''),
-            unit: String(values.unit ?? ''), dueDate: String(values.dueDate ?? ''), fileIds: moduleFileIds(values.fileIds),
+            supplierId: pickedSupplierId, contact: String(values.contact ?? ''), quantity: rawQty,
+            unit: String(values.unit ?? ''), dueDate, fileIds: moduleFileIds(values.fileIds),
           },
         }, snap, uploadBox);
       },
@@ -189,12 +207,15 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
         { key: 'color', label: '颜色' }, { key: 'fileIds', label: '最终原件', type: 'files' },
       ],
       initialValues: { name: '', specification: '', color: '', fileIds: '' },
-      submit: values => runWithLock({
-        type: 'development.trimTask.confirm', payload: {
-          devId: dev.id, taskId: task.id, name: String(values.name ?? ''), specification: String(values.specification ?? ''),
-          color: String(values.color ?? ''), fileIds: moduleFileIds(values.fileIds),
-        },
-      }, snap, uploadBox),
+      submit: values => {
+        if (!liveCanWriteRef.current) throw new Error('当前账号无权确认辅料');
+        return runWithLock({
+          type: 'development.trimTask.confirm', payload: {
+            devId: dev.id, taskId: task.id, name: String(values.name ?? ''), specification: String(values.specification ?? ''),
+            color: String(values.color ?? ''), fileIds: moduleFileIds(values.fileIds),
+          },
+        }, snap, uploadBox);
+      },
     });
   };
   const catalog = (task: GarmentTrimTask) => {
@@ -203,14 +224,17 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     editorPermRef.current = 'editRequest';
     setEditor({
       title: '转为辅料档案', submitLabel: '建立档案', fields: [{ key: 'sku', label: '公司产品编码', required: true }],
-      initialValues: { sku: '' }, description: task.confirmed?.name,
-      submit: values => runWithLock({
-        type: 'development.trimTask.catalog', payload: { devId: dev.id, taskId: task.id, sku: String(values.sku ?? '') },
-      }, snap),
+      initialValues: { sku: '' }, description: maskTrimText(task.confirmed?.name),
+      submit: values => {
+        if (!liveCanEditRequestRef.current) throw new Error('当前账号无权转为辅料档案');
+        return runWithLock({
+          type: 'development.trimTask.catalog', payload: { devId: dev.id, taskId: task.id, sku: String(values.sku ?? '') },
+        }, snap);
+      },
     });
   };
   const generate = async (task: GarmentTrimTask) => {
-    if (lock.current || actionLocked) return;
+    if (lock.current || actionLocked || !liveCanEditRequestRef.current) return;
     const snap = revLock.capture();
     const devId = dev.id;
     const token = Symbol('trim-notice');
@@ -231,16 +255,17 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     }
   };
   const download = (notice: TrimNotice) => {
+    if (!liveCanReadSuppliersRef.current) return;
     const file = getFile(notice.fileId);
     if (!file) return;
     setFailure('');
     void w.downloadFile(file).catch(error => { if (scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error)); });
   };
   const bundle = async (notice: TrimNotice) => {
-    if (lock.current || !w.state) return;
+    if (lock.current || !w.state || !liveCanReadSuppliersRef.current) return;
     const snap = revLock.capture();
     const devId = dev.id;
-    const stillCurrent = () => revLock.isCurrent(snap.scope, snap.epoch) && activeDevIdRef.current === devId && scope.isCurrent();
+    const stillCurrent = () => revLock.isCurrent(snap.scope, snap.epoch) && activeDevIdRef.current === devId && scope.isCurrent() && liveCanReadSuppliersRef.current;
     const token = Symbol('trim-bundle');
     lock.current = token;
     setFailure('');
@@ -253,7 +278,9 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
       if (stillCurrent()) setFailure(error instanceof Error ? error.message : String(error));
     } finally {
       if (lock.current === token) lock.current = null;
-      if (stillCurrent()) setPackaging(current => current === notice.fileId ? '' : current);
+      if (revLock.isCurrent(snap.scope, snap.epoch) && activeDevIdRef.current === devId && scope.isCurrent()) {
+        setPackaging(current => current === notice.fileId ? '' : current);
+      }
     }
   };
   if (!tasks.length && !canEditRequest && !editor) return null;
@@ -270,11 +297,11 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
           <Pill tone={task.confirmed ? 'ok' : 'neutral'}>{uiText(task.confirmed ? '已确认' : '待确认')}</Pill>
         </div>
         <Facts items={[
-          { label: '开发要求', value: task.requirements }, { label: '数量', value: task.quantity + ' ' + task.unit },
-          { label: '交期', value: task.dueDate }, ...(canReadSuppliers && task.contact ? [{ label: '联系人', value: task.contact }] : []),
+          { label: '开发要求', value: maskTrimText(task.requirements) }, { label: '数量', value: task.quantity + ' ' + task.unit },
+          { label: '交期', value: task.dueDate }, ...(canReadSuppliers && task.contact ? [{ label: '联系人', value: maskTrimText(task.contact) }] : []),
           ...(task.confirmed ? [
-            { label: '辅料名称', value: task.confirmed.name }, { label: '最终规格', value: task.confirmed.specification },
-            { label: '颜色', value: task.confirmed.color || '—' }, { label: '确认人', value: task.confirmed.by },
+            { label: '辅料名称', value: maskTrimText(task.confirmed.name) }, { label: '最终规格', value: maskTrimText(task.confirmed.specification) },
+            { label: '颜色', value: maskTrimText(task.confirmed.color) || '—' }, { label: '确认人', value: task.confirmed.by },
           ] : []),
         ]}/>
         <div className="mist-col">{originals(task.fileIds)}{task.confirmed && originals(task.confirmed.fileIds)}</div>
@@ -286,11 +313,11 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
             onClick={() => void bundle(notice)}>{uiText('附件包 (zip)')}</Button>
         </div>)}
         <div className="mist-row" style={{ flexWrap: 'wrap' }}>
-          {canEditRequest && !task.confirmed && <Button size="sm" disabled={actionLocked} onClick={() => request(task)}>{uiText('修改要求')}</Button>}
+          {canEditRequest && !task.confirmed && <Button size="sm" disabled={actionLocked || trimHasHidden(task.requirements) || trimHasHidden(task.contact)} title={trimHasHidden(task.requirements) || trimHasHidden(task.contact) ? uiText('含保密往来方信息，当前不可编辑') : undefined} onClick={() => { if (!trimHasHidden(task.requirements) && !trimHasHidden(task.contact)) request(task); }}>{uiText('修改要求')}</Button>}
           {canEditRequest && !task.confirmed && !current && <Button size="sm" loading={generating === task.id} disabled={actionLocked} data-ai-sensitive="true" onClick={() => void generate(task)}>{uiText('生成辅料通知单')}</Button>}
           {canWrite && !task.confirmed && current && <Button size="sm" disabled={actionLocked} data-ai-sensitive="false" onClick={() => openConfirmation(task)}>{uiText('确认辅料')}</Button>}
           {canEditRequest && task.confirmed && !task.catalogProductId && <Button size="sm" disabled={actionLocked} onClick={() => catalog(task)}>{uiText('转为辅料档案')}</Button>}
-          {product && (canOpenProducts ? <TextLink onClick={() => go('products', product.id, { detail: 'full' })}>{product.sku} · {product.name}</TextLink> : <span className="mist-note">{product.sku} · {product.name}</span>)}
+          {product && (canOpenProducts ? <TextLink onClick={() => go('products', product.id, { detail: 'full' })}>{product.sku} · {maskTrimText(product.name)}</TextLink> : <span className="mist-note">{product.sku} · {maskTrimText(product.name)}</span>)}
         </div>
       </div>;
     })}

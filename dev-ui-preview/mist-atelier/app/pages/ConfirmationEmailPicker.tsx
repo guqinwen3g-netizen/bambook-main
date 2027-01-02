@@ -59,7 +59,7 @@ function dualIdentityIds(state: MistState): { customerIds: Set<string>; supplier
   return { customerIds, supplierIds };
 }
 
-function hiddenSideContactData(
+export function hiddenSideContactData(
   state: MistState | null | undefined,
   canReadCustomers: boolean,
   canReadSuppliers: boolean,
@@ -127,7 +127,7 @@ function hiddenSideContactData(
   return { customerEmails, supplierEmails, hiddenTerms: [...termSet].sort((a, b) => b.length - a.length) };
 }
 
-function messageTouchesHiddenSide(
+export function messageTouchesHiddenSide(
   state: MistState,
   message: EmailMessage,
   canReadCustomers: boolean,

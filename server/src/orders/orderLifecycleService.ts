@@ -101,6 +101,7 @@ export const ORDER_LIFECYCLE_EXTENSION_ERRORS = {
   ORDER_LIFECYCLE_GUARDED: 'ORDER_LIFECYCLE_GUARDED',
   ORDER_ALREADY_CLOSED: 'ORDER_ALREADY_CLOSED',
   INVALID_INPUT: 'INVALID_INPUT',
+  ORDER_LINES_CAP_EXCEEDED: 'ORDER_LINES_CAP_EXCEEDED',
 } as const;
 
 export type OrderLifecycleExtensionErrorCode =
@@ -152,6 +153,7 @@ export const ORDER_LIFECYCLE_ERROR_HTTP_STATUS: Record<
   ORDER_LIFECYCLE_GUARDED: 409,
   ORDER_ALREADY_CLOSED: 409,
   INVALID_INPUT: 400,
+  ORDER_LINES_CAP_EXCEEDED: 503,
   ...CREDIT_EXCEPTION_CONSUMPTION_HTTP_STATUS,
 };
 
@@ -312,14 +314,20 @@ export async function deleteOrder(params: DeleteOrderParams): Promise<DeleteOrde
         }
         updated = (await tx.order.findUnique({
           where: { id: orderId },
-          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } },
+          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } },
         })) ?? { ...existing, deletedAt: now, updatedAt: now };
+        if (Array.isArray(updated?.lines) && updated.lines.length > 2000) {
+          throw Object.assign(new Error('订单条目数量超出单次处理安全上限（2000 条），请联系管理员核对'), { code: 'ORDER_LINES_CAP_EXCEEDED', statusCode: 503 });
+        }
       } else {
         updated = await tx.order.update({
           where: { id: orderId },
           data: { deletedAt: now, updatedAt: now },
-          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } },
+          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } },
         });
+        if (Array.isArray(updated?.lines) && updated.lines.length > 2000) {
+          throw Object.assign(new Error('订单条目数量超出单次处理安全上限（2000 条），请联系管理员核对'), { code: 'ORDER_LINES_CAP_EXCEEDED', statusCode: 503 });
+        }
       }
 
       // EntityLink inactive（deactivate order 发出的所有 active link）
@@ -834,7 +842,10 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
   }
 
   if (toStatus === 'Confirmed') {
-    const current = await (prisma as any).order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } } });
+    const current = await (prisma as any).order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } } });
+    if (Array.isArray(current?.lines) && current.lines.length > 2000) {
+      return { ok: false, error: { code: 'ORDER_LINES_CAP_EXCEEDED', message: '订单条目数量超出单次处理安全上限（2000 条），请联系管理员核对。' } };
+    }
     if (current && !current.deletedAt && current.status !== 'Confirmed') {
       if (!(await hasVerifiedMainApproval(prisma, current))) {
         return { ok: false, error: { code: 'ORDER_MAIN_APPROVAL_REQUIRED', message: '订单必须先通过业务域主单审批，且审批后订单内容未变更，才能确认。' } };
@@ -853,9 +864,12 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
       }
-      const existing = await tx.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } } });
+      const existing = await tx.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } } });
       if (!existing || existing.deletedAt) {
         throw Object.assign(new Error(`Order ${orderId} not found`), { code: 'ORDER_NOT_FOUND', statusCode: 404 });
+      }
+      if (Array.isArray(existing.lines) && existing.lines.length > 2000) {
+        throw Object.assign(new Error('订单条目数量超出单次处理安全上限（2000 条），请联系管理员核对'), { code: 'ORDER_LINES_CAP_EXCEEDED', statusCode: 503 });
       }
       if (toStatus === 'Confirmed' && existing.status !== 'Confirmed') {
         if (!(await hasVerifiedMainApproval(tx, existing))) {
@@ -914,14 +928,20 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
         }
         updated = (await tx.order.findUnique({
           where: { id: orderId },
-          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } },
+          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } },
         })) ?? { ...existing, status: toStatus, updatedAt: now };
+        if (Array.isArray(updated?.lines) && updated.lines.length > 2000) {
+          throw Object.assign(new Error('订单条目数量超出单次处理安全上限（2000 条），请联系管理员核对'), { code: 'ORDER_LINES_CAP_EXCEEDED', statusCode: 503 });
+        }
       } else {
         updated = await tx.order.update({
           where: { id: orderId },
           data: { status: toStatus, updatedAt: now },
-          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } },
+          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } },
         });
+        if (Array.isArray(updated?.lines) && updated.lines.length > 2000) {
+          throw Object.assign(new Error('订单条目数量超出单次处理安全上限（2000 条），请联系管理员核对'), { code: 'ORDER_LINES_CAP_EXCEEDED', statusCode: 503 });
+        }
       }
 
       // OrderStatusTransition.create（审计时间线）

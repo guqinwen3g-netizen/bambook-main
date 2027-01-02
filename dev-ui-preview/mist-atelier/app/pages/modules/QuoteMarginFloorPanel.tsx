@@ -4,6 +4,7 @@ import {businessNow} from '../../runtime/businessClock';
 import React from 'react';
 import { Banner, Button, Card, CardHeader, DataTable, Field, FormGrid, Mono, Select, TextArea, TextInput, useToast, type Column } from '../../../../../components/mist';
 import { marketBusinessDate, type MarketState } from '../../../../../server/src/shared/mistMarket';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { MARGIN_FLOOR_FAMILY_LABEL, applicableMarginFloor, normalizeMarginPercent, type MarginFloorFamily, type QuoteMarginFloor } from '../../../../../server/src/shared/mistQuotationMarginFloor';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -15,8 +16,9 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 const FAMILIES: MarginFloorFamily[] = ['garment', 'fabric'];
 export function marginFloorDraftProblem(input: { minMarginPercent: string; effectiveFrom: string; reason: string }, today: string) {
   if (normalizeMarginPercent(input.minMarginPercent) === null) return '最低毛利率须为 0–99.99 之间的数字，最多两位小数';
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.effectiveFrom)) return '请选择生效日';
-  if (input.effectiveFrom < today) return '生效日不能早于今天；参数不追溯已保存报价';
+  const effectiveFrom = input.effectiveFrom.trim();
+  if (!isCalendarDay(effectiveFrom)) return '请选择生效日';
+  if (effectiveFrom < today) return '生效日不能早于今天；参数不追溯已保存报价';
   if (!input.reason.trim()) return '请填写调整原因';
   return '';
 }
@@ -170,7 +172,7 @@ export function QuoteMarginFloorPanel() {
     setBusy(true);
     setError('');
     try {
-      const command = { type: 'market.marginFloor.set', payload: { family: submitted.family, minMarginPercent: submitted.minMarginPercent.trim(), effectiveFrom: submitted.effectiveFrom, reason: submitted.reason.trim() } };
+      const command = { type: 'market.marginFloor.set', payload: { family: submitted.family, minMarginPercent: submitted.minMarginPercent.trim(), effectiveFrom: submitted.effectiveFrom.trim(), reason: submitted.reason.trim() } };
       const receipt = expectedRevision !== undefined
         ? await w.run(command as never, { expectedRevision })
         : await w.run(command as never);

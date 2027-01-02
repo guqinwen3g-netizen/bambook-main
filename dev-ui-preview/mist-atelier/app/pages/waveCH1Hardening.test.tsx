@@ -266,7 +266,7 @@ describe('Wave CH1 前端权限脱敏与交互边界回归 (CH1-01..CH1-10)', ()
   it('CH1-10: OrderCreatePage 确认提交页脱敏确认邮件与冻结原因 & OrderSourceDialog 无 relations:read 不误杀在用客户开发版本', () => {
     const ocSrc = fs.readFileSync(path.join(pagesDir, 'OrderCreatePage.tsx'), 'utf8');
     expect(ocSrc).toContain("session.hasPermission('emails:read')");
-    expect(ocSrc).toContain('confirmationEmailLabel(state,id,{canReadEmails,canReadCustomers})');
+    expect(ocSrc).toContain('confirmationEmailLabel(state,id,{canReadEmails,canReadCustomers,canReadSuppliers})');
     expect(ocSrc).toContain('relationHoldReason(state,{customerId:form.customerId},!canReadCustomers)');
     expect(ocSrc).toContain('!canReadCustomers && form.customerId && !selectableCustomers.some');
 

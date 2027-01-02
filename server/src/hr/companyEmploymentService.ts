@@ -370,7 +370,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
             await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid AND "headId" = ${input.userId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
             await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${input.userId} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE`;
           }
-          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${companyId}::uuid) FOR NO KEY UPDATE`;
         }
         const { target: person, actorIsOwner, administrators, targetIsOwner, targetIsAdmin, liveCanAssignJobs } = await assertCanManage(
           tx,
@@ -626,7 +626,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         if (ending || suspending || departmentChanged || jobChanged) shouldInvalidateTeams = true;
         let status = TARGET[input.type] ?? profile.employmentStatus;
         if (input.type === 'Resume') {
-          const suspension = await tx.employmentEvent.findFirst({ where: { companyId, userId: input.userId, type: 'Suspend' }, orderBy: { createdAt: 'desc' } });
+          const suspension = await tx.employmentEvent.findFirst({ where: { companyId, userId: input.userId, type: 'Suspend' }, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] });
           if (!suspension?.fromStatus || !['Probation', 'Regular'].includes(suspension.fromStatus)) throw new HrError('INVALID_TRANSITION', '无法确认停职前状态，请核对在职记录。', 409);
           status = suspension.fromStatus;
         }

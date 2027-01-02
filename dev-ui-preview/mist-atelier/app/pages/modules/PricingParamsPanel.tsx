@@ -4,6 +4,7 @@ import {businessNow} from '../../runtime/businessClock';
 import React from 'react';
 import { Banner, Button, Card, CardHeader, DataTable, Field, FormGrid, Mono, Select, TextArea, TextInput, useToast, type Column } from '../../../../../components/mist';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { PRICING_PARAM_FAMILY_LABEL, PRICING_PARAM_MAX, applicablePricingParams, normalizePricingPercent, upcomingPricingParams, type PricingParamFamily, type PricingParamVersion } from '../../../../../server/src/shared/mistPricingParams';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -16,8 +17,9 @@ const FAMILIES: PricingParamFamily[] = ['garment', 'fabric'];
 export function pricingParamsDraftProblem(input: { profitMargin: string; commissionRate: string; effectiveFrom: string; reason: string }, today: string) {
   if (normalizePricingPercent(input.profitMargin, PRICING_PARAM_MAX.profitMargin) === null) return `标准成本加成率须为 0–${PRICING_PARAM_MAX.profitMargin} 之间的数字，最多两位小数`;
   if (normalizePricingPercent(input.commissionRate, PRICING_PARAM_MAX.commissionRate) === null) return `标准佣金率须为 0–${PRICING_PARAM_MAX.commissionRate} 之间的数字，最多两位小数`;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.effectiveFrom)) return '请选择生效日';
-  if (input.effectiveFrom < today) return '生效日不能早于今天；参数不追溯已保存的定价记录';
+  const effectiveFrom = input.effectiveFrom.trim();
+  if (!isCalendarDay(effectiveFrom)) return '请选择生效日';
+  if (effectiveFrom < today) return '生效日不能早于今天；参数不追溯已保存的定价记录';
   if (!input.reason.trim()) return '请填写调整原因';
   return '';
 }
@@ -176,7 +178,7 @@ export function PricingParamsPanel() {
     setBusy(true);
     setError('');
     try {
-      const command = { type: 'platform.pricingParams.set' as const, payload: { family: submitted.family, profitMargin: submitted.profitMargin.trim(), commissionRate: submitted.commissionRate.trim(), effectiveFrom: submitted.effectiveFrom, reason: submitted.reason.trim() } };
+      const command = { type: 'platform.pricingParams.set' as const, payload: { family: submitted.family, profitMargin: submitted.profitMargin.trim(), commissionRate: submitted.commissionRate.trim(), effectiveFrom: submitted.effectiveFrom.trim(), reason: submitted.reason.trim() } };
       const receipt = expectedRevision !== undefined
         ? await w.run(command, { expectedRevision })
         : await w.run(command);

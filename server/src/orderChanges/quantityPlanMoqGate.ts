@@ -138,8 +138,9 @@ export async function assertPlannedMoqApproval(tx:any,approval:any){
 /** Read-only consumer; caller owns current source locks for a writer. */
 export async function currentOrderMoqReasons(tx:any,orderId:string,companyIdInput?:string|null){
  try {
- const order=await tx.order.findUnique({where:{id:orderId},include:{lines:{orderBy:{lineNumber:'asc'}}}});
+ const order=await tx.order.findUnique({where:{id:orderId},include:{lines:{orderBy:[{lineNumber:'asc'},{id:'asc'}],take:2001}}});
  if(!order||order.deletedAt)return ['MOQ 原订单不可用'];
+ if(Array.isArray(order.lines)&&order.lines.length>2000)return ['订单条目数量超出单次 MOQ 核验安全上限（2000 条）'];
  if(!isValidSnapshot(order.moqSnapshot))return ['当前订单 MOQ 快照尚未核实'];
  if(order.lines.some((l:any)=>typeof l.moqOverride==='number'&&l.moqOverride>0))return ['MOQ 行级 override 原授权证据未核实（legacy_unverified）'];
  const scopedCompanyId=resolveStrictMoqCompanyId(companyIdInput,order?._scopeCompanyId,order?.companyId);

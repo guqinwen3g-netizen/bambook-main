@@ -16,6 +16,7 @@ import { isOrderWritableInScope } from './PricingPage';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { InlineReviewBar } from '../InlineReviewBar';
 import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 
 const STATUS: Record<QcDisposition['status'], { label: string; tone: Tone }> = { open: { label: '已登记', tone: 'neutral' }, pending: { label: '待审批', tone: 'warn' }, approved: { label: '已批准', tone: 'ok' }, rejected: { label: '已退回', tone: 'bad' } };
 const statusMeta = (status: string) => STATUS[status as QcDisposition['status']] ?? { label: status || '未知状态', tone: 'neutral' as const };
@@ -83,6 +84,10 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   );
   const canDisposeRef = React.useRef(canDispose);
   canDisposeRef.current = canDispose;
+  const openRef = React.useRef(open);
+  openRef.current = open;
+  const canBranchActionRef = React.useRef(canBranchAction);
+  canBranchActionRef.current = canBranchAction;
   const canChargebackRef = React.useRef(canChargeback);
   canChargebackRef.current = canChargeback;
   const canReadSuppliersRef = React.useRef(canReadSuppliers);
@@ -148,10 +153,10 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   }, [canDispose, open, form, busy]);
   React.useEffect(() => {
     if (!form || busy || busyRef.current) return;
-    if (form.kind === 'chargeback' && !canChargeback) {
-      const nextKind = kinds.find(k => k !== 'chargeback');
+    if (!kinds.includes(form.kind)) {
+      const nextKind = kinds[0];
       if (nextKind) {
-        setForm(prev => (prev && prev.kind === 'chargeback' ? { ...prev, kind: nextKind, amount: '' } : prev));
+        setForm(prev => (prev && !kinds.includes(prev.kind) ? { ...prev, kind: nextKind, amount: '', factory: nextKind === 'rework' && canReadSuppliers ? task.factory : '' } : prev));
         setError('');
       } else {
         unsaved.release();
@@ -162,7 +167,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
         setError('');
       }
     }
-  }, [canChargeback, form, busy, kinds]);
+  }, [canChargeback, canBranchAction, canReadSuppliers, form, busy, kinds, task.factory]);
   React.useEffect(() => {
     const hadSup = prevCanReadSuppliersRef.current;
     prevCanReadSuppliersRef.current = canReadSuppliers;
@@ -195,11 +200,20 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     setForm(next);
   };
   const save = async () => {
-    if (!canDispose || !canDisposeRef.current || !open || !form || locked || busy || busyRef.current) return;
+    if (!canDispose || !canDisposeRef.current || !open || !openRef.current || !form || locked || busy || busyRef.current) return;
+    if ((form.kind === 'rework' || form.kind === 'concession') && !canBranchActionRef.current) return setError(uiText('当前不可登记返工或让步接收处置'));
     if (form.kind === 'chargeback' && !canChargebackRef.current) return setError(uiText('当前账号没有工厂扣款权限'));
     if (!form.note.trim()) return setError(uiText('请填写处置说明'));
+    if (form.kind === 'rework') {
+      if (canReadSuppliersRef.current && !form.factory.trim()) return setError(uiText('请填写返工工厂'));
+      if (!isCalendarDay(form.due.trim())) return setError(uiText('请填写有效的返工完成日'));
+    }
     if (form.kind === 'concession' && (!form.scope.trim() || !form.customerEvidence.trim() || !form.fileIds.length)) return setError(uiText('让步接收须写明范围、客户书面同意依据并附文件'));
-    if (form.kind === 'chargeback' && (!Number.isFinite(Number(form.amount)) || !(Number(form.amount) > 0))) return setError(uiText('请填写大于零的扣款金额'));
+    const rawChargeback = form.amount.trim();
+    const chargebackAmt = Number(rawChargeback);
+    if (form.kind === 'chargeback' && (!/^\d+(?:\.\d{1,2})?$/.test(rawChargeback) || !Number.isFinite(chargebackAmt) || !(chargebackAmt > 0) || chargebackAmt > 1e9)) {
+      return setError(uiText('请填写大于零且最多两位小数的有效扣款金额'));
+    }
     const token = Symbol('qc-disposition-save');
     const capturedScope = actionScope;
     const capturedEpoch = scopeEpochRef.current;
@@ -215,7 +229,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     unsaved.release();
     try {
       const command = { type: 'fulfillment.qc.dispose' as const, payload: { id: boundTaskId, kind: form.kind, note: form.note.trim(), fileIds: form.fileIds,
-        ...(form.kind === 'rework' ? { factory: form.factory.trim(), due: form.due } : form.kind === 'concession' ? { scope: form.scope.trim(), customerEvidence: form.customerEvidence.trim() } : { amount: Number(form.amount) }) } };
+        ...(form.kind === 'rework' ? { factory: form.factory.trim(), due: form.due.trim() } : form.kind === 'concession' ? { scope: form.scope.trim(), customerEvidence: form.customerEvidence.trim() } : { amount: chargebackAmt }) } };
       await (expectedRevision !== undefined ? run(command, { expectedRevision }) : run(command));
       if (isCurrent()) {
         toast(form.kind === 'concession' ? uiText('让步接收已提交审批') : ui`已登记${uiText(QC_DISPOSITION_LABEL[form.kind])}`);
@@ -281,7 +295,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
         {error && <Banner tone="bad" title={uiText('处置尚未保存')}><span>{error}</span></Banner>}
         <ChoiceCards ariaLabel={uiText('处置方式')} disabled={disabled} cols={kinds.length} value={form.kind} onChange={kind => { if (!busy && !busyRef.current) setForm({ ...form, kind }); }} options={kinds.map(kind => ({ value: kind, title: QC_DISPOSITION_LABEL[kind], description: kind === 'rework' ? '工厂返修后复验' : kind === 'concession' ? '客户书面同意，经审批放行' : contract ? `${contract.code} 结算时扣除` : '工厂合同结算时扣除' }))} />
         <FormGrid>
-          {form.kind === 'rework' && <><Field label={uiText('返工工厂')} required><TextInput aria-label={uiText('返工工厂')} disabled={disabled} value={form.factory} onChange={e => setForm({ ...form, factory: e.target.value })} /></Field>
+          {form.kind === 'rework' && <><Field label={uiText('返工工厂')} required={canReadSuppliers}><TextInput aria-label={uiText('返工工厂')} disabled={disabled || !canReadSuppliers} placeholder={!canReadSuppliers ? uiText('自动沿用原生产工厂') : undefined} value={canReadSuppliers ? form.factory : ''} onChange={e => setForm({ ...form, factory: e.target.value })} /></Field>
             <Field label={uiText('返工完成日')} required><TextInput aria-label={uiText('返工完成日')} type="date" disabled={disabled} value={form.due} onChange={e => setForm({ ...form, due: e.target.value })} /></Field></>}
           {form.kind === 'concession' && <><Field label={uiText('让步范围')} required full><TextInput aria-label={uiText('让步范围')} disabled={disabled} value={form.scope} onChange={e => setForm({ ...form, scope: e.target.value })} /></Field>
             <Field label={uiText('客户书面同意依据')} required full><TextInput aria-label={uiText('客户书面同意依据')} disabled={disabled} value={form.customerEvidence} onChange={e => setForm({ ...form, customerEvidence: e.target.value })} /></Field></>}
@@ -295,7 +309,7 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
             return <div className="mist-row" key={`${id}:${i}`}>
               {f ? <FileName file={f} files={form.fileIds.map(x => state.files.find(y => y.id === x))} /> : <span>{uiText('附件已不可见')}</span>}
               {f && <TextLink icon={Download} onClick={() => { const capturedScope = actionScope; const capturedEpoch = scopeEpochRef.current; void downloadFile(f).catch(e => { if (mountedRef.current && activeScopeRef.current === capturedScope && scopeEpochRef.current === capturedEpoch) setError(e instanceof Error && e.message.trim() ? e.message.trim() : uiText('附件下载失败')); }); }}>{uiText('下载')}</TextLink>}
-              <TextLink aria-label={ui`移除 ${f?.name || id}`} disabled={disabled} onClick={() => setForm(previous => previous && { ...previous, fileIds: previous.fileIds.filter((_, idx) => idx !== i) })}>{uiText('移除')}</TextLink>
+              <TextLink aria-label={ui`移除 ${maskText(f?.name) || id}`} disabled={disabled} onClick={() => setForm(previous => previous && { ...previous, fileIds: previous.fileIds.filter((_, idx) => idx !== i) })}>{uiText('移除')}</TextLink>
             </div>;
           })}
         </div>}

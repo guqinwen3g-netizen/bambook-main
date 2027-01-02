@@ -9,6 +9,8 @@ import { INCOTERMS } from '../../runtime/tradeOptions';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import { isRevisionConflictError, maxValidRevision } from './useRevisionLock';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const validRevision=(revision:unknown):number|undefined=>typeof revision==='number'&&Number.isSafeInteger(revision)&&revision>=0?revision:undefined;
 
@@ -24,6 +26,23 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
  const liveRef=React.useRef(true);
  const canCreateRef=React.useRef(canCreate);
  canCreateRef.current=canCreate;
+ const liveStateRef=React.useRef(state);
+ liveStateRef.current=state;
+ const liveClaimRef=React.useRef(claim);
+ liveClaimRef.current=claim;
+ const canReadCustomers=!sessionCtx||sessionCtx.hasPermission('relations:read');
+ const canReadSuppliers=!sessionCtx||sessionCtx.hasPermission('suppliers:read');
+ const canReadCustomersRef=React.useRef(canReadCustomers);
+ canReadCustomersRef.current=canReadCustomers;
+ const canReadSuppliersRef=React.useRef(canReadSuppliers);
+ canReadSuppliersRef.current=canReadSuppliers;
+ const hiddenNames=React.useMemo(()=>collectHiddenCounterpartyNames(state,{canReadCustomers,canReadSuppliers}),[state,canReadCustomers,canReadSuppliers]);
+ const maskText=(raw?:string|null)=>(raw&&hiddenNames.length?replaceHiddenCounterpartyNames(raw,hiddenNames):raw||'');
+ const maskLiveText=(raw?:string|null)=>{
+  if(!raw)return '';
+  const names=collectHiddenCounterpartyNames(liveStateRef.current,{canReadCustomers:canReadCustomersRef.current,canReadSuppliers:canReadSuppliersRef.current});
+  return names.length?replaceHiddenCounterpartyNames(raw,names):raw;
+ };
  const scopeEpochRef=React.useRef(0);
  const activeScopeRef=React.useRef(scopeKey);
  const activeWorkspaceIdRef=React.useRef(workspaceIdentity);
@@ -93,7 +112,12 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
  return <>{rows.map(row=>{
   const order=state.orders.find(order=>order.replacementSource?.dispositionId===row.id);
   const original=state.orders.find(order=>order.id===claim.orderId);
-  const files=[...new Set([...claim.fileIds,...row.fileIds])].flatMap(id=>{const file=state.files.find(file=>file.id===id);return file?[{value:id,label:file.name,preserveLabel:true}]:[];});
+  const buildLiveFiles=(srcState:MistState,srcClaim:PlatformClaim,dispId:string)=>{
+   const disp=srcClaim.dispositions.find(d=>d.id===dispId);
+   const ids=[...new Set([...(srcClaim.fileIds||[]),...(disp?.fileIds||[])])];
+   return ids.flatMap(id=>{const file=srcState.files.find(file=>file.id===id);return file?[{value:id,label:maskLiveText(file.name),preserveLabel:true}]:[];});
+  };
+  const files=buildLiveFiles(state,claim,row.id);
   const canAct=!row.replacementOrderId&&!order&&canCreate&&claim.state!=='Closed'&&claim.state!=='Cancelled';
   const missingFiles=files.length===0;
   const attach=()=>openLocked((submit,noteSelfUpload)=>({
@@ -101,20 +125,51 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
    onFilesUploaded:noteSelfUpload,
    fields:[{key:'fileIds',label:'补发确认',type:'files',required:true}],
    initialValues:{fileIds:''},
-   submit:v=>{const fileIds=moduleFileIds(v.fileIds);if(!fileIds.length)throw new Error('请选择案件中的补发确认附件');return submit({type:'platform.claim.attachFiles',payload:{id:claim.id,fileIds}});}
+   submit:v=>{
+    const liveClaim=liveStateRef.current.platform?.claims?.find(c=>c.id===claim.id)||liveClaimRef.current;
+    if(liveClaim.state==='Closed'||liveClaim.state==='Cancelled')throw new Error('案件已关闭或已取消，无法上传附件');
+    const fileIds=moduleFileIds(v.fileIds);if(!fileIds.length)throw new Error('请选择案件中的补发确认附件');return submit({type:'platform.claim.attachFiles',payload:{id:claim.id,fileIds}});
+   }
   }));
   const domestic=original?.tradeScope==='domestic';
+  const rawDeliveryPlace=original?.governance?.contract.deliveryPlace??'';
+  const deliveryPlaceHidden=Boolean(rawDeliveryPlace&&((hiddenNames.length&&maskText(rawDeliveryPlace)!==rawDeliveryPlace)||maskSupplierLocation(rawDeliveryPlace,state,canReadSuppliers)!==rawDeliveryPlace));
   const create=()=>openLocked(submit=>({
    title:'生成补发订单',
-   fields:[field('due','交期','date'),choiceField('incoterm','贸易术语',INCOTERMS,!domestic,true),field('deliveryPlace','指定地点'),field('fileId','补发确认','select',true,files)],
-   initialValues:{due:today(),incoterm:original?.governance?.contract.incoterm??'',deliveryPlace:original?.governance?.contract.deliveryPlace??'',fileId:files.length===1?files[0].value:''},
-   submit:v=>submit({type:'platform.claim.replacement.createOrder',payload:{id:row.id,due:text(v,'due'),incoterm:text(v,'incoterm'),deliveryPlace:text(v,'deliveryPlace'),confirmationFileIds:[text(v,'fileId')]}})
+   fields:[
+    field('due','交期','date'),
+    choiceField('incoterm','贸易术语',INCOTERMS,!domestic,true),
+    {...field('deliveryPlace','指定地点'),...(deliveryPlaceHidden?{readonly:true,hint:'含保密信息，自动沿用原单约定'}:{})},
+    {...field('fileId','补发确认','select',true,files),optionsOf:()=>{
+     const liveState=liveStateRef.current;
+     const liveClaim=liveState.platform?.claims?.find(c=>c.id===claim.id)||liveClaimRef.current;
+     return buildLiveFiles(liveState,liveClaim,row.id);
+    }},
+   ],
+   initialValues:{due:today(),incoterm:original?.governance?.contract.incoterm??'',deliveryPlace:deliveryPlaceHidden?'':rawDeliveryPlace,fileId:files.length===1?files[0].value:''},
+   submit:v=>{
+    const liveState=liveStateRef.current;
+    const liveClaim=liveState.platform?.claims?.find(c=>c.id===claim.id)||liveClaimRef.current;
+    if(liveClaim.state==='Closed'||liveClaim.state==='Cancelled')throw new Error('案件已关闭或已取消，不能生成补发订单');
+    const liveRow=liveClaim.dispositions.find(d=>d.id===row.id);
+    if(!liveRow||liveRow.state!=='Executed')throw new Error('该补发处置当前状态不可生成补发订单');
+    if(liveRow.replacementOrderId||liveState.orders.some(o=>o.replacementSource?.dispositionId===row.id))throw new Error('该处置已生成补发订单，请勿重复提交');
+    const due=text(v,'due').trim();
+    if(!isCalendarDay(due))throw new Error('交期日期无效');
+    const incoterm=text(v,'incoterm').trim();
+    if(!domestic&&!incoterm)throw new Error('请选择贸易术语');
+    const fileId=text(v,'fileId').trim();
+    const liveFileOptions=buildLiveFiles(liveState,liveClaim,row.id);
+    if(!fileId||!liveFileOptions.some(opt=>opt.value===fileId))throw new Error('请选择有效的案件补发确认附件');
+    const deliveryPlace=deliveryPlaceHidden?rawDeliveryPlace:text(v,'deliveryPlace');
+    return submit({type:'platform.claim.replacement.createOrder',payload:{id:row.id,due,incoterm,deliveryPlace,confirmationFileIds:[fileId]}});
+   }
   }));
   const tools=canAct?(
    missingFiles
     ?<div className="mist-row"><Button disabled={busy} onClick={attach}>{uiText('上传案件事实附件')}</Button><Button disabled title={uiText('请选择案件中的补发确认附件')}>{uiText('生成补发订单')}</Button></div>
     :<Button disabled={busy} onClick={create}>{uiText('生成补发订单')}</Button>
   ):undefined;
-  return <Card key={row.id} data-claim-replacement={row.id}><CardHeader title={uiText('换货补发')} tools={tools}/><div className="mist-card-body">{canAct&&missingFiles&&<Banner tone="warn" title={uiText('请选择案件中的补发确认附件')}/>}<Facts items={[{label:'商品',value:row.goodsSource?.name??'—'},{label:'数量',value:`${row.quantity} ${uiUnit(row.unit)}`.trim()},{label:'客户收款',value:uiText('无需收款')},{label:'补发订单',value:order?(onOrder?<TextLink onClick={()=>onOrder(order.id)}>{order.code}</TextLink>:<span>{order.code}</span>):uiText(row.replacementOrderId?'已生成':'待生成')}]}/></div></Card>;
+  return <Card key={row.id} data-claim-replacement={row.id}><CardHeader title={uiText('换货补发')} tools={tools}/><div className="mist-card-body">{canAct&&missingFiles&&<Banner tone="warn" title={uiText('请选择案件中的补发确认附件')}/>}<Facts items={[{label:'商品',value:maskText(row.goodsSource?.name)||'—'},{label:'数量',value:`${row.quantity} ${uiUnit(row.unit)}`.trim()},{label:'客户收款',value:uiText('无需收款')},{label:'补发订单',value:order?(onOrder?<TextLink onClick={()=>onOrder(order.id)}>{order.code}</TextLink>:<span>{order.code}</span>):uiText(row.replacementOrderId?'已生成':'待生成')}]}/></div></Card>;
  })}</>;
 }

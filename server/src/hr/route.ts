@@ -1136,18 +1136,44 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!actor?.userId) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '需登录' });
       // 公司会话只返回本公司部门下的小组；成员只列在职（公司成员在职且账号启用）者，供左上角头像串使用（规格 §5）。
       const companyId = actor.companyId || null;
+      const MINE_TEAMS_CAP = 500;
       const memberships = await prisma.teamMember.findMany({
         where: { userId: actor.userId, leftAt: null, team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) } },
         include: { team: true },
         orderBy: { id: 'asc' },
-        take: 500,
+        take: MINE_TEAMS_CAP + 1,
       });
+      if (memberships.length > MINE_TEAMS_CAP) {
+        return res.status(503).json({ ok: false, error: 'HR_TEAM_MEMBER_CAP_EXCEEDED', message: '所在小组数量超出单次查询安全上限，请联系管理员核对。' });
+      }
       const rows = memberships.map((m: any) => m.team).filter(Boolean);
-      const roster = rows.length ? await prisma.teamMember.findMany({ where: { teamId: { in: rows.map((t: any) => t.id) }, leftAt: null }, select: { teamId: true, userId: true, joinedAt: true }, orderBy: [{ joinedAt: 'asc' }, { id: 'asc' }], take: 2000 }) : [];
+      const MINE_ROSTER_CAP = 2000;
+      const MINE_CHUNK_SIZE = 200;
+      const teamIds = [...new Set(rows.map((t: any) => t.id).filter(Boolean))];
+      const roster: Array<{ teamId: string; userId: string; joinedAt: any }> = [];
+      for (let i = 0; i < teamIds.length; i += MINE_CHUNK_SIZE) {
+        const chunk = teamIds.slice(i, i + MINE_CHUNK_SIZE);
+        const remaining = MINE_ROSTER_CAP - roster.length + 1;
+        const part = await prisma.teamMember.findMany({
+          where: { teamId: { in: chunk }, leftAt: null },
+          select: { teamId: true, userId: true, joinedAt: true },
+          orderBy: [{ joinedAt: 'asc' }, { id: 'asc' }],
+          take: remaining,
+        });
+        roster.push(...part);
+        if (roster.length > MINE_ROSTER_CAP) {
+          return res.status(503).json({ ok: false, error: 'HR_TEAM_MEMBER_CAP_EXCEEDED', message: '所在小组成员数量超出单次查询安全上限，请联系管理员核对。' });
+        }
+      }
       // companyHrClient filters userAccount to active memberships in the current company.
       const userIds = [...new Set(roster.map((m: any) => m.userId as string))];
       const people = new Map<string, { id: string; name: string; avatarUrl?: string }>();
-      if (userIds.length) for (const u of await prisma.userAccount.findMany({ where: { id: { in: userIds }, status: 'active', deletedAt: null }, select: { id: true, displayName: true, avatarUrl: true }, orderBy: { id: 'asc' }, take: 2000 })) people.set(u.id, { id: u.id, name: u.displayName || u.id, ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}) });
+      for (let i = 0; i < userIds.length; i += MINE_CHUNK_SIZE) {
+        const chunk = userIds.slice(i, i + MINE_CHUNK_SIZE);
+        for (const u of await prisma.userAccount.findMany({ where: { id: { in: chunk }, status: 'active', deletedAt: null }, select: { id: true, displayName: true, avatarUrl: true }, orderBy: { id: 'asc' }, take: chunk.length })) {
+          people.set(u.id, { id: u.id, name: u.displayName || u.id, ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}) });
+        }
+      }
       const teams = rows.map((t: any) => ({ id: t.id, name: t.name, description: t.description, leaderId: t.leaderId, status: t.status,
         members: roster.filter((m: any) => m.teamId === t.id && people.has(m.userId)).map((m: any) => people.get(m.userId)!) }));
       res.json({ ok: true, teams });

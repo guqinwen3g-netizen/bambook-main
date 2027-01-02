@@ -386,7 +386,7 @@ export function createHrService(prisma: PrismaClient) {
         user: { include: { primaryDepartment: true } },
         position: true,
       },
-      orderBy: { employeeNo: 'asc' },
+      orderBy: [{ employeeNo: 'asc' }, { id: 'asc' }],
       take: 500,
     });
     let rows = profiles.map(profileView);
@@ -1642,19 +1642,63 @@ export function createHrService(prisma: PrismaClient) {
     if (query.status) where.status = query.status;
     const courses = await db.trainingCourse.findMany({
       where,
-      include: { enrollments: true },
       orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 201,
     });
     if (courses.length > 200) {
       throw hrQueryCapError('培训课程超出单次查询安全上限（200 条），请按状态筛选');
     }
-    return courses.map((c: any) => ({
-      ...c,
-      enrolledCount: c.enrollments.filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length,
-      completedCount: c.enrollments.filter((e: any) => e.status === 'Completed').length,
-      enrollments: undefined,
-    }));
+    const enrolledByCourse = new Map<string, number>();
+    const completedByCourse = new Map<string, number>();
+    const courseIds = courses.map((c: any) => c.id).filter(Boolean);
+    if (courseIds.length > 0) {
+      const CHUNK = 200;
+      if (typeof db.trainingEnrollment?.groupBy === 'function') {
+        for (let i = 0; i < courseIds.length; i += CHUNK) {
+          const chunk = courseIds.slice(i, i + CHUNK);
+          const grouped = await db.trainingEnrollment.groupBy({
+            by: ['courseId', 'status'],
+            where: { courseId: { in: chunk }, status: { in: ['Enrolled', 'Completed'] } },
+            _count: { _all: true },
+          });
+          for (const g of grouped || []) {
+            const cnt = typeof g?._count?._all === 'number' ? g._count._all : 0;
+            enrolledByCourse.set(g.courseId, (enrolledByCourse.get(g.courseId) || 0) + cnt);
+            if (g.status === 'Completed') {
+              completedByCourse.set(g.courseId, (completedByCourse.get(g.courseId) || 0) + cnt);
+            }
+          }
+        }
+      } else if (typeof db.trainingEnrollment?.count === 'function') {
+        for (const cid of courseIds) {
+          const [activeCnt, doneCnt] = await Promise.all([
+            db.trainingEnrollment.count({ where: { courseId: cid, status: { in: ['Enrolled', 'Completed'] } } }),
+            db.trainingEnrollment.count({ where: { courseId: cid, status: 'Completed' } }),
+          ]);
+          enrolledByCourse.set(cid, activeCnt);
+          completedByCourse.set(cid, doneCnt);
+        }
+      }
+    }
+    return courses.map((c: any) => {
+      const legacyEnrollments = Array.isArray(c.enrollments) ? c.enrollments : null;
+      const enrolledCount = enrolledByCourse.has(c.id)
+        ? enrolledByCourse.get(c.id)!
+        : legacyEnrollments
+          ? legacyEnrollments.filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length
+          : 0;
+      const completedCount = completedByCourse.has(c.id)
+        ? completedByCourse.get(c.id)!
+        : legacyEnrollments
+          ? legacyEnrollments.filter((e: any) => e.status === 'Completed').length
+          : 0;
+      return {
+        ...c,
+        enrolledCount,
+        completedCount,
+        enrollments: undefined,
+      };
+    });
   }
 
   async function enrollTraining(courseId: string, userId: string) {
@@ -1711,12 +1755,14 @@ export function createHrService(prisma: PrismaClient) {
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT "id" FROM "TrainingCourse" WHERE "id" = ${enrollment.courseId} FOR UPDATE`;
       }
-      const course = await tx.trainingCourse.findUnique({ where: { id: enrollment.courseId }, include: { enrollments: true } });
+      const course = await tx.trainingCourse.findUnique({ where: { id: enrollment.courseId } });
       if (!course || course.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${enrollment.courseId} 不存在`);
       // 持有 TrainingCourse FOR UPDATE 行锁后重读报名记录当前状态，杜绝并发改状态引发的容量 TOCTOU 竞态。
       const latestEnrollment = Array.isArray(course.enrollments)
         ? course.enrollments.find((e: any) => e.id === enrollmentId)
-        : enrollment;
+        : (typeof tx.trainingEnrollment?.findUnique === 'function'
+            ? await tx.trainingEnrollment.findUnique({ where: { id: enrollmentId } })
+            : enrollment);
       if (!latestEnrollment) throw new HrError('ENROLLMENT_NOT_FOUND', `报名记录 ${enrollmentId} 不存在`);
       const wasActive = latestEnrollment.status === 'Enrolled' || latestEnrollment.status === 'Completed';
       const nextStatus = patch.status ?? latestEnrollment.status;
@@ -1725,7 +1771,9 @@ export function createHrService(prisma: PrismaClient) {
         if (!['Planned', 'Ongoing'].includes(course.status)) {
           throw new HrError('INVALID_TRANSITION', `课程已 ${course.status}，不可恢复报名`);
         }
-        const activeCount = (course.enrollments || []).filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length;
+        const activeCount = typeof tx.trainingEnrollment?.count === 'function'
+          ? await tx.trainingEnrollment.count({ where: { courseId: enrollment.courseId, status: { in: ['Enrolled', 'Completed'] } } })
+          : (course.enrollments || []).filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length;
         if (course.capacity != null && activeCount >= course.capacity) {
           throw new HrError('CAPACITY_FULL', `课程名额已满（${course.capacity}）`);
         }

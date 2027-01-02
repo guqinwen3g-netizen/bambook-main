@@ -29,14 +29,23 @@ export function useFilePreview() {
     return ws.readFile(file as MistFile, options);
   }, [ws]);
   const download = ws?.downloadFile ? (file: PreviewFile) => ws.downloadFile(file as MistFile) : undefined;
-  const node = open ? <FilePreview files={open.files} index={open.index} onIndex={index => setOpen(o => o && { ...o, index })} onClose={() => setOpen(null)} load={load} onDownload={download} cacheScope={previewScope} /> : null;
-  return { open: show, node };
+  const close = React.useCallback(() => setOpen(null), []);
+  const node = open ? <FilePreview files={open.files} index={open.index} onIndex={index => setOpen(o => o && { ...o, index })} onClose={close} load={load} onDownload={download} cacheScope={previewScope} /> : null;
+  return { open: show, close, node };
 }
 
 /** 附件名称：点击打开预览。files 为同组附件（用于在预览中切换）。 */
 export function FileName({ file, files, showSize, label }: { file: MistFile; files?: Array<MistFile | undefined | null>; showSize?: boolean; label?: React.ReactNode }) {
   const preview = useFilePreview();
-  return <><button type="button" className="mist-file" data-file-name={file.id} title={ui`预览 ${file.name}`} onClick={() => preview.open(file, files)}>
+  const displayName = typeof label === 'string' && label ? label : file.name;
+  const openMasked = () => {
+    const maskedFile = typeof label === 'string' && label ? { ...file, name: label } : file;
+    const maskedList = typeof label === 'string' && label && files
+      ? files.map(f => (f && f.id === file.id ? { ...f, name: label } : f))
+      : files;
+    preview.open(maskedFile, maskedList);
+  };
+  return <><button type="button" className="mist-file" data-file-name={file.id} title={ui`预览 ${displayName}`} onClick={openMasked}>
     <Icon icon={previewIcon(file)} size="sm" /><span>{label ?? file.name}</span>{showSize && file.size ? <small className="mist-muted">{formatFileSize(file.size)}</small> : null}
   </button>{preview.node}</>;
 }
@@ -58,5 +67,8 @@ export function PreviewLink({ file, files, label = '预览' }: { file: MistFile 
 /** 与「下载 / 打印」按钮并列的「预览」按钮。 */
 export function PreviewButton({ file, files, size = 'sm', disabled }: { file: MistFile | undefined | null; files?: Array<MistFile | undefined | null>; size?: 'sm' | 'md'; disabled?: boolean }) {
   const preview = useFilePreview();
-  return <><Button size={size} variant="quiet" icon={Eye} disabled={disabled || !file} title={uiText(file ? undefined : '文件不可用或无权读取')} onClick={() => file && preview.open(file, files)}>{uiText("预览")}</Button>{preview.node}</>;
+  React.useEffect(() => {
+    if (disabled || !file) preview.close();
+  }, [disabled, file, preview.close]);
+  return <><Button size={size} variant="quiet" icon={Eye} disabled={disabled || !file} title={uiText(file ? undefined : '文件不可用或无权读取')} onClick={() => { if (!disabled && file) preview.open(file, files); }}>{uiText("预览")}</Button>{preview.node}</>;
 }

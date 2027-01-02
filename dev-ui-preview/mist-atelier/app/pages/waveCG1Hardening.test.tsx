@@ -722,7 +722,7 @@ describe('Wave CG1 前端隐私脱敏与权限竞态回归 (CG1-01..CG1-10)', ()
     // A-6..A-10 源码契约回归守卫
     const ordDetailSrc = fs.readFileSync(path.join(pagesDir, 'OrderDetailPage.tsx'), 'utf8');
     expect(ordDetailSrc).toContain('confirmationEmailItem(state,id,undefined,emailVisibility)');
-    expect(ordDetailSrc).toContain('orderChangeRows(governance,state?.files||[],state,!canViewProfit,{canReadEmails,canReadCustomers})');
+    expect(ordDetailSrc).toContain('orderChangeRows(governance,state?.files||[],state,!canViewProfit,{canReadEmails,canReadCustomers,canReadSuppliers},maskOrderText)');
 
     const procSrc = fs.readFileSync(path.join(pagesDir, 'modules/ProcurementPage.tsx'), 'utf8');
     expect(procSrc).toContain('canReadSuppliersRef.current');

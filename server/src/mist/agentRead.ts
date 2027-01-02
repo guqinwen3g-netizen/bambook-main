@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { buildRiskProjectionContext, calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskFabricCostText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskTaxBaseText, projectBomRecord, projectReviewTask, projectRiskRowForActor, projectRiskRowWithContext, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { buildRiskProjectionContext, calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskFabricCostText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskTaxBaseText, projectBomRecord, projectReviewTask, projectRiskRowForActor, projectRiskRowWithContext, rebateReceiptIds, redactClaimApprovalSnapshotJson, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { billHasHistoricalVatSpecial, companyBankArchivePdfFileIds, hasTaxAmount, restrictedReviewFileIds, restrictedSensitiveFiles } from './filePrivacy';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
@@ -2204,147 +2204,213 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
       };
     }
   }
+function createAgentTextRedactor(
+  actor: TokenPayload,
+  state: MistState | undefined,
+  hiddenSupplierNames?: readonly string[],
+  hiddenCustomerNames?: readonly string[],
+) {
+  const isAgent = isAgentActor(actor) || (actor as { actorKind?: string }).actorKind === 'agent';
+  const hideCustomer = !hasScope(actor, 'relations:read');
+  const hideSupplier = !hasScope(actor, 'suppliers:read');
+  const hideCompanyBank = isAgent;
+  const hideSupplierBank = isAgent || !canReadSupplierBank(actor);
+  const active = hideCustomer || hideSupplier || hideCompanyBank || hideSupplierBank;
+  const companyBankHints = (hideCompanyBank || hideSupplierBank) && state ? resolveAgentReadCompanyBankHints(state) : null;
+  const supplierBankHints = hideSupplierBank && state ? resolveAgentReadSupplierBankHints(state) : null;
+  const redact = (s: string, extraSuppliers?: readonly string[]): string => {
+    if (!s) return s;
+    let out = s;
+    if (hideCompanyBank) {
+      const allAcc = [...(companyBankHints?.accountNos ?? []), ...(supplierBankHints?.accountNos ?? [])];
+      const allSw = [...(companyBankHints?.swifts ?? []), ...(supplierBankHints?.swifts ?? [])];
+      if (allAcc.length || allSw.length) out = maskSupplierBankTextWithHints(out, allAcc, allSw);
+      out = maskSupplierBankSummary(out);
+    } else if (hideSupplierBank) {
+      if (supplierBankHints && (supplierBankHints.accountNos.length || supplierBankHints.swifts.length)) {
+        out = maskKnownBankHintsOnly(out, supplierBankHints.accountNos, supplierBankHints.swifts);
+      }
+      out = maskLabeledBankAccounts(
+        maskExplicitSwiftLabels(out, companyBankHints?.swifts ?? []),
+        companyBankHints?.accountNos ?? [],
+      );
+    }
+    if (hideSupplier) {
+      const sups = extraSuppliers?.length
+        ? [...new Set([...(hiddenSupplierNames ?? []), ...extraSuppliers])].sort((a, b) => b.length - a.length)
+        : hiddenSupplierNames;
+      if (sups?.length) out = redactSupplierTokens(out, sups);
+    }
+    if (hideCustomer && hiddenCustomerNames?.length) {
+      out = redactSupplierTokens(out, hiddenCustomerNames);
+    }
+    return out;
+  };
+  return { isAgent, hideCustomer, hideSupplier, hideCompanyBank, hideSupplierBank, active, redact };
+}
+
   if(type==='payable_settlement'&&actor){
-    const isAgent=isAgentActor(actor)||(actor as {actorKind?:string}).actorKind==='agent';
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
     const canReadBank=hasScope(actor,'invoices:write')||hasScope(actor,'vouchers:read')||hasScope(actor,'vouchers:write');
     const canProcPrice=hasScope(actor,'procurement:write')||hasScope(actor,'reports:admin');
-    const stripFiles=isAgent||(!canProcPrice&&!canReadBank&&!hasScope(actor,'invoices:reconcile'));
-    const maskSupplier=!hasScope(actor,'suppliers:read');
-    if(stripFiles||maskSupplier){
-      const stSupNames=maskSupplier?[...new Set([...(hiddenSupplierNames??[]),typeof row.supplier==='string'?row.supplier.trim():''].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
-      const redactSt=(s:string)=>stSupNames.length?redactSupplierTokens(s,stSupNames):s;
+    const stripFiles=red.isAgent||(!canProcPrice&&!canReadBank&&!hasScope(actor,'invoices:reconcile'));
+    if(stripFiles||red.active){
+      const extraSup=red.hideSupplier&&typeof row.supplier==='string'&&row.supplier.trim()?[row.supplier.trim()]:undefined;
+      const redactSt=(s:string)=>red.redact(s,extraSup);
       return{
         ...row,
         ...(stripFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
-        ...(row.confirmation&&typeof row.confirmation==='object'&&(stripFiles||maskSupplier)
+        ...(row.confirmation&&typeof row.confirmation==='object'&&(stripFiles||red.active)
           ? {
               confirmation:{
                 ...row.confirmation,
                 ...(stripFiles&&Array.isArray(row.confirmation.deductionFileIds)?{deductionFileIds:[]}:{}),
-                ...(maskSupplier&&typeof row.confirmation.note==='string'&&row.confirmation.note?{note:redactSt(row.confirmation.note)}:{}),
+                ...(red.active&&typeof row.confirmation.note==='string'&&row.confirmation.note?{note:redactSt(row.confirmation.note)}:{}),
+                ...(red.active&&typeof row.confirmation.adjustReason==='string'&&row.confirmation.adjustReason?{adjustReason:redactSt(row.confirmation.adjustReason)}:{}),
+                ...(red.active&&Array.isArray(row.confirmation.disputeDecisions)
+                  ? {
+                      disputeDecisions:row.confirmation.disputeDecisions.map((dd:any)=>dd&&typeof dd==='object'&&typeof dd.reason==='string'&&dd.reason?{...dd,reason:redactSt(dd.reason)}:dd),
+                    }
+                  : {}),
               },
             }
           : {}),
-        ...(maskSupplier
+        ...(red.active&&Array.isArray(row.disputes)
           ? {
-              supplier:'已隐藏',
-              ...('supplierId' in row?{supplierId:''}:{}),
-              ...(typeof row.note==='string'&&row.note?{note:redactSt(row.note)}:{}),
-              ...(typeof row.reason==='string'&&row.reason?{reason:redactSt(row.reason)}:{}),
-              ...(row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactSt(row.reversed.reason)}}:{}),
+              disputes:row.disputes.map((d:any)=>d&&typeof d==='object'&&typeof d.description==='string'&&d.description?{...d,description:redactSt(d.description)}:d),
             }
           : {}),
+        ...(red.hideSupplier?{supplier:'已隐藏',...('supplierId' in row?{supplierId:''}:{})}:{}),
+        ...(red.active&&typeof row.note==='string'&&row.note?{note:redactSt(row.note)}:{}),
+        ...(red.active&&typeof row.reason==='string'&&row.reason?{reason:redactSt(row.reason)}:{}),
+        ...(red.active&&row.returned&&typeof row.returned==='object'&&typeof row.returned.reason==='string'&&row.returned.reason?{returned:{...row.returned,reason:redactSt(row.returned.reason)}}:{}),
+        ...(red.active&&row.cancelled&&typeof row.cancelled==='object'&&typeof row.cancelled.reason==='string'&&row.cancelled.reason?{cancelled:{...row.cancelled,reason:redactSt(row.cancelled.reason)}}:{}),
+        ...(red.active&&row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactSt(row.reversed.reason)}}:{}),
       };
     }
   }
   if((type==='supplier_payment'||type==='payable_payment')&&actor){
-    const isAgent=isAgentActor(actor)||(actor as {actorKind?:string}).actorKind==='agent';
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
     const canReadBank=hasScope(actor,'invoices:write')||hasScope(actor,'vouchers:read')||hasScope(actor,'vouchers:write');
-    const stripFiles=isAgent||!canReadBank;
-    const maskSupplier=!hasScope(actor,'suppliers:read');
-    if(stripFiles||maskSupplier){
-      const spSupNames=maskSupplier?[...new Set([...(hiddenSupplierNames??[]),typeof row.supplier==='string'?row.supplier.trim():''].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
-      const redactSp=(s:string)=>spSupNames.length?redactSupplierTokens(s,spSupNames):s;
+    const stripFiles=red.isAgent||!canReadBank;
+    if(stripFiles||red.active){
+      const extraSup=red.hideSupplier&&typeof row.supplier==='string'&&row.supplier.trim()?[row.supplier.trim()]:undefined;
+      const redactSp=(s:string)=>red.redact(s,extraSup);
       return{
         ...row,
         ...(stripFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
-        ...(maskSupplier
+        ...(red.hideSupplier?{supplier:'已隐藏',...('supplierId' in row?{supplierId:''}:{})}:{}),
+        ...(red.active&&typeof row.reference==='string'&&row.reference?{reference:redactSp(row.reference)}:{}),
+        ...(red.active&&typeof row.ref==='string'&&row.ref?{ref:redactSp(row.ref)}:{}),
+        ...(red.active&&typeof row.note==='string'&&row.note?{note:redactSp(row.note)}:{}),
+        ...(red.active&&typeof row.reason==='string'&&row.reason?{reason:redactSp(row.reason)}:{}),
+        ...(red.active&&row.planLinked&&typeof row.planLinked==='object'&&typeof row.planLinked.note==='string'&&row.planLinked.note?{planLinked:{...row.planLinked,note:redactSp(row.planLinked.note)}}:{}),
+        ...(red.active&&row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactSp(row.reversed.reason)}}:{}),
+      };
+    }
+  }
+  if((type==='payment_plan'||type==='payable_deduction'||type==='prepayment_move'||type==='payable_reversal')&&actor){
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
+      const extraSup=red.hideSupplier&&typeof row.supplier==='string'&&row.supplier.trim()?[row.supplier.trim()]:undefined;
+      const redactPay=(s:string)=>red.redact(s,extraSup);
+      return{
+        ...row,
+        ...(red.hideSupplier?{supplier:'已隐藏',...('supplierId' in row?{supplierId:''}:{})}:{}),
+        ...(typeof row.reference==='string'&&row.reference?{reference:redactPay(row.reference)}:{}),
+        ...(typeof row.ref==='string'&&row.ref?{ref:redactPay(row.ref)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:redactPay(row.note)}:{}),
+        ...(typeof row.reason==='string'&&row.reason?{reason:redactPay(row.reason)}:{}),
+        ...(typeof row.trigger==='string'&&row.trigger?{trigger:redactPay(row.trigger)}:{}),
+        ...(typeof row.basis==='string'&&row.basis?{basis:redactPay(row.basis)}:{}),
+        ...(row.cancelled&&typeof row.cancelled==='object'&&typeof row.cancelled.reason==='string'&&row.cancelled.reason?{cancelled:{...row.cancelled,reason:redactPay(row.cancelled.reason)}}:{}),
+        ...(row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactPay(row.reversed.reason)}}:{}),
+      };
+    }
+  }
+  if(type==='claim'&&actor){
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
+      const coord=row.coordination&&typeof row.coordination==='object'?row.coordination:null;
+      const claimSupNames=red.hideSupplier?[...new Set([
+        ...(Array.isArray(coord?.notices)?coord.notices.map((n:any)=>typeof n?.supplierName==='string'?n.supplierName.trim():''):[]),
+        ...(Array.isArray(coord?.recoveries)?coord.recoveries.map((r:any)=>typeof r?.supplierName==='string'?r.supplierName.trim():''):[]),
+      ].filter(Boolean))]:undefined;
+      const redact=(s:string)=>red.redact(s,claimSupNames);
+      return{
+        ...row,
+        ...(red.hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+        ...(red.hideCustomer&&'customerId' in row?{customerId:''}:{}),
+        ...(red.hideCustomer&&typeof row.contact==='string'&&row.contact?{contact:'已隐藏'}:{}),
+        ...(typeof row.problem==='string'&&row.problem?{problem:redact(row.problem)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
+        ...(typeof row.cancelReason==='string'&&row.cancelReason?{cancelReason:redact(row.cancelReason)}:{}),
+        ...(Array.isArray(row.dispositions)
+          ? {dispositions:row.dispositions.map((d:any)=>!d||typeof d!=='object'?d:{
+              ...d,
+              ...(typeof d.basis==='string'&&d.basis?{basis:redact(d.basis)}:{}),
+              ...(typeof d.decisionNote==='string'&&d.decisionNote?{decisionNote:redact(d.decisionNote)}:{}),
+              ...(typeof d.cancelReason==='string'&&d.cancelReason?{cancelReason:redact(d.cancelReason)}:{}),
+              ...(typeof d.snapshot==='string'&&d.snapshot?{snapshot:redactClaimApprovalSnapshotJson(d.snapshot,redact,red.hideCustomer)}:{}),
+              ...(d.goodsSource&&typeof d.goodsSource==='object'?{goodsSource:{
+                ...d.goodsSource,
+                ...(red.hideCustomer&&'customerId' in d.goodsSource?{customerId:''}:{}),
+                ...(typeof d.goodsSource.name==='string'&&d.goodsSource.name?{name:redact(d.goodsSource.name)}:{}),
+                ...(typeof d.goodsSource.style==='string'&&d.goodsSource.style?{style:redact(d.goodsSource.style)}:{}),
+              }}:{}),
+            })}
+          : {}),
+        ...(coord
           ? {
-              supplier:'已隐藏',
-              ...('supplierId' in row?{supplierId:''}:{}),
-              ...(typeof row.note==='string'&&row.note?{note:redactSp(row.note)}:{}),
-              ...(typeof row.reason==='string'&&row.reason?{reason:redactSp(row.reason)}:{}),
-              ...(row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactSp(row.reversed.reason)}}:{}),
+              coordination:{
+                ...coord,
+                ...(Array.isArray(coord.notices)
+                  ? {notices:coord.notices.map((n:any)=>!n||typeof n!=='object'?n:{
+                      ...n,
+                      ...(red.hideSupplier
+                        ? {supplierId:'',supplierName:'已隐藏',...(typeof n.factoryChannel==='string'&&n.factoryChannel?{factoryChannel:'已隐藏'}:{})}
+                        : (typeof n.factoryChannel==='string'&&n.factoryChannel?{factoryChannel:redact(n.factoryChannel)}:{})),
+                      ...(typeof n.note==='string'?{note:redact(n.note)}:{}),
+                      ...(typeof n.factoryNote==='string'?{factoryNote:redact(n.factoryNote)}:{}),
+                      ...(typeof n.internalNote==='string'?{internalNote:redact(n.internalNote)}:{}),
+                    })}
+                  : {}),
+                ...(Array.isArray(coord.verifications)
+                  ? {verifications:coord.verifications.map((v:any)=>!v||typeof v!=='object'?v:{
+                      ...v,
+                      ...(typeof v.factoryResponse==='string'?{factoryResponse:redact(v.factoryResponse)}:{}),
+                      ...(typeof v.scope==='string'?{scope:redact(v.scope)}:{}),
+                      ...(typeof v.mitigation==='string'?{mitigation:redact(v.mitigation)}:{}),
+                    })}
+                  : {}),
+                ...(Array.isArray(coord.recoveries)
+                  ? {recoveries:coord.recoveries.map((r:any)=>!r||typeof r!=='object'?r:{
+                      ...r,
+                      ...(red.hideSupplier?{supplierId:'',supplierName:'已隐藏'}:{}),
+                      ...(typeof r.basis==='string'?{basis:redact(r.basis)}:{}),
+                      ...(typeof r.agreedNote==='string'?{agreedNote:redact(r.agreedNote)}:{}),
+                      ...(typeof r.waiveReason==='string'?{waiveReason:redact(r.waiveReason)}:{}),
+                      ...(typeof r.settledRef==='string'?{settledRef:redact(r.settledRef)}:{}),
+                      ...(Array.isArray(r.settlements)
+                        ? {settlements:r.settlements.map((st:any)=>!st||typeof st!=='object'?st:{
+                            ...st,
+                            ...(typeof st.payerBasis==='string'&&st.payerBasis?{payerBasis:redact(st.payerBasis)}:{}),
+                            ...(typeof st.reference==='string'&&st.reference?{reference:redact(st.reference)}:{}),
+                            ...(st.reversed&&typeof st.reversed==='object'&&typeof st.reversed.reason==='string'&&st.reversed.reason
+                              ? {reversed:{...st.reversed,reason:redact(st.reversed.reason)}}
+                              : {}),
+                          })}
+                        : {}),
+                      ...(Array.isArray(r.events)
+                        ? {events:r.events.map((ev:any)=>ev&&typeof ev==='object'&&typeof ev.note==='string'?{...ev,note:redact(ev.note)}:ev)}
+                        : {}),
+                    })}
+                  : {}),
+              },
             }
           : {}),
       };
     }
-  }
-  if((type==='payment_plan'||type==='payable_deduction'||type==='prepayment_move'||type==='payable_reversal')&&actor&&!hasScope(actor,'suppliers:read')){
-    const paySupNames=[...new Set([...(hiddenSupplierNames??[]),typeof row.supplier==='string'?row.supplier.trim():''].filter(Boolean))].sort((a,b)=>b.length-a.length);
-    const redactPay=(s:string)=>paySupNames.length?redactSupplierTokens(s,paySupNames):s;
-    return{
-      ...row,
-      supplier:'已隐藏',
-      ...('supplierId' in row?{supplierId:''}:{}),
-      ...(typeof row.note==='string'&&row.note?{note:redactPay(row.note)}:{}),
-      ...(typeof row.reason==='string'&&row.reason?{reason:redactPay(row.reason)}:{}),
-      ...(row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactPay(row.reversed.reason)}}:{}),
-    };
-  }
-  if(type==='claim'&&actor&&(!hasScope(actor,'suppliers:read')||!hasScope(actor,'relations:read'))){
-    const hideSup=!hasScope(actor,'suppliers:read');
-    const hideCust=!hasScope(actor,'relations:read');
-    const coord=row.coordination&&typeof row.coordination==='object'?row.coordination:null;
-    const claimSupNames=hideSup?[...new Set([
-      ...(hiddenSupplierNames??[]),
-      ...(Array.isArray(coord?.notices)?coord.notices.map((n:any)=>typeof n?.supplierName==='string'?n.supplierName.trim():''):[]),
-      ...(Array.isArray(coord?.recoveries)?coord.recoveries.map((r:any)=>typeof r?.supplierName==='string'?r.supplierName.trim():''):[]),
-    ].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
-    const redact=(s:string)=>{
-      let out=s;
-      if(hideSup&&claimSupNames.length)out=redactSupplierTokens(out,claimSupNames);
-      if(hideCust&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
-      return out;
-    };
-    return{
-      ...row,
-      ...(hideCust&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
-      ...(hideCust&&'customerId' in row?{customerId:''}:{}),
-      ...(hideCust&&typeof row.contact==='string'&&row.contact?{contact:'已隐藏'}:{}),
-      ...(typeof row.problem==='string'&&row.problem?{problem:redact(row.problem)}:{}),
-      ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
-      ...(Array.isArray(row.dispositions)
-        ? {dispositions:row.dispositions.map((d:any)=>d&&typeof d==='object'&&typeof d.basis==='string'&&d.basis?{...d,basis:redact(d.basis)}:d)}
-        : {}),
-      ...(coord
-        ? {
-            coordination:{
-              ...coord,
-              ...(Array.isArray(coord.notices)
-                ? {notices:coord.notices.map((n:any)=>!n||typeof n!=='object'?n:{
-                    ...n,
-                    ...(hideSup?{supplierId:'',supplierName:'已隐藏',...(typeof n.factoryChannel==='string'&&n.factoryChannel?{factoryChannel:'已隐藏'}:{})}:{}),
-                    ...(typeof n.note==='string'?{note:redact(n.note)}:{}),
-                    ...(typeof n.factoryNote==='string'?{factoryNote:redact(n.factoryNote)}:{}),
-                    ...(typeof n.internalNote==='string'?{internalNote:redact(n.internalNote)}:{}),
-                  })}
-                : {}),
-              ...(Array.isArray(coord.verifications)
-                ? {verifications:coord.verifications.map((v:any)=>!v||typeof v!=='object'?v:{
-                    ...v,
-                    ...(typeof v.factoryResponse==='string'?{factoryResponse:redact(v.factoryResponse)}:{}),
-                    ...(typeof v.scope==='string'?{scope:redact(v.scope)}:{}),
-                    ...(typeof v.mitigation==='string'?{mitigation:redact(v.mitigation)}:{}),
-                  })}
-                : {}),
-              ...(Array.isArray(coord.recoveries)
-                ? {recoveries:coord.recoveries.map((r:any)=>!r||typeof r!=='object'?r:{
-                    ...r,
-                    ...(hideSup?{supplierId:'',supplierName:'已隐藏'}:{}),
-                    ...(typeof r.basis==='string'?{basis:redact(r.basis)}:{}),
-                    ...(typeof r.agreedNote==='string'?{agreedNote:redact(r.agreedNote)}:{}),
-                    ...(typeof r.waiveReason==='string'?{waiveReason:redact(r.waiveReason)}:{}),
-                    ...(typeof r.settledRef==='string'?{settledRef:redact(r.settledRef)}:{}),
-                    ...(Array.isArray(r.settlements)
-                      ? {settlements:r.settlements.map((st:any)=>!st||typeof st!=='object'?st:{
-                          ...st,
-                          ...(typeof st.payerBasis==='string'&&st.payerBasis?{payerBasis:redact(st.payerBasis)}:{}),
-                          ...(typeof st.reference==='string'&&st.reference?{reference:redact(st.reference)}:{}),
-                          ...(st.reversed&&typeof st.reversed==='object'&&typeof st.reversed.reason==='string'&&st.reversed.reason
-                            ? {reversed:{...st.reversed,reason:redact(st.reversed.reason)}}
-                            : {}),
-                        })}
-                      : {}),
-                    ...(Array.isArray(r.events)
-                      ? {events:r.events.map((ev:any)=>ev&&typeof ev==='object'&&typeof ev.note==='string'?{...ev,note:redact(ev.note)}:ev)}
-                      : {}),
-                  })}
-                : {}),
-            },
-          }
-        : {}),
-    };
   }
   if(type==='warehouse'&&actor&&!hasScope(actor,'suppliers:read')&&(row.custodian==='supplier'||Boolean(row.supplierId))){
     return{
@@ -2463,15 +2529,16 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
         : {}),
     };
   }
-  if(type==='receipt_record'&&actor&&(!hasScope(actor,'relations:read')||!hasScope(actor,'suppliers:read'))){
-    const canRel=hasScope(actor,'relations:read');
-    const canSup=hasScope(actor,'suppliers:read');
-    const redact=(s:string)=>!canSup&&hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
-    return{
-      ...row,
-      ...(typeof row.payer==='string'&&row.payer?{payer:(!canRel||!canSup)?'已隐藏':row.payer}:{}),
-      ...(typeof row.ref==='string'&&row.ref?{ref:!canRel?'已隐藏':redact(row.ref)}:{}),
-    };
+  if(type==='receipt_record'&&actor){
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
+      return{
+        ...row,
+        ...(typeof row.payer==='string'&&row.payer?{payer:(red.hideCustomer||red.hideSupplier)?'已隐藏':red.redact(row.payer)}:{}),
+        ...(typeof row.ref==='string'&&row.ref?{ref:red.hideCustomer?'已隐藏':red.redact(row.ref)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:red.redact(row.note)}:{}),
+      };
+    }
   }
   // 报价、订单与采购记录里内嵌的生成文件都不带快照，和单独读取文件一致（同时避免采购合同快照向无单价权限岗位泄漏价格）。
   if(type==='purchase'){
@@ -3042,16 +3109,11 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
   }
   if(type==='order'){
     const isAgent=Boolean(actor&&isAgentActor(actor));
-    const hideCustomer=Boolean(actor&&!hasScope(actor,'relations:read'));
-    const hideSupplier=Boolean(actor&&!hasScope(actor,'suppliers:read'));
+    const red=actor?createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames):null;
+    const hideCustomer=Boolean(red?.hideCustomer);
     const isInternalOrder=row?.governance?.contract?.kind==='internal';
     const bankPdfIds=isAgent&&state?companyBankArchivePdfFileIds(state):null;
-    const redactOrderDocText=(s:string)=>{
-      let out=s;
-      if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
-      if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
-      return out;
-    };
+    const redactOrderDocText=(s:string)=>red?red.redact(s):s;
     let next:any=Array.isArray(row.documents)
       ? {
           ...row,
@@ -3078,41 +3140,277 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
         ...('customerId' in next?{customerId:''}:{}),
       };
     }
+    if(red?.active&&(
+      (next.governance&&typeof next.governance==='object')
+      ||(typeof next.season==='string'&&next.season)
+      ||(Array.isArray(next.checklist)&&next.checklist.length>0)
+    )){
+      const maskOrderCust=red.hideCustomer&&!isInternalOrder;
+      const redactCt=(ct:any)=>!ct||typeof ct!=='object'?ct:{
+        ...ct,
+        ...(typeof ct.poNumber==='string'&&ct.poNumber?{poNumber:red.redact(ct.poNumber)}:{}),
+        ...(typeof ct.paymentNote==='string'&&ct.paymentNote?{paymentNote:red.redact(ct.paymentNote)}:{}),
+        ...(typeof ct.deliveryPlace==='string'&&ct.deliveryPlace?{deliveryPlace:red.redact(ct.deliveryPlace)}:{}),
+        ...(typeof ct.quantityBasisNote==='string'&&ct.quantityBasisNote?{quantityBasisNote:red.redact(ct.quantityBasisNote)}:{}),
+        ...(typeof ct.internalPurpose==='string'&&ct.internalPurpose?{internalPurpose:red.redact(ct.internalPurpose)}:{}),
+        ...(typeof ct.receiver==='string'&&ct.receiver?{receiver:red.redact(ct.receiver)}:{}),
+      };
+      const redactLines=(lines:any[])=>lines.map((ln:any)=>!ln||typeof ln!=='object'?ln:{
+        ...ln,
+        ...(typeof ln.name==='string'&&ln.name?{name:red.redact(ln.name)}:{}),
+        ...(typeof ln.style==='string'&&ln.style?{style:red.redact(ln.style)}:{}),
+        ...(typeof ln.nameEn==='string'&&ln.nameEn?{nameEn:red.redact(ln.nameEn)}:{}),
+        ...(typeof ln.note==='string'&&ln.note?{note:red.redact(ln.note)}:{}),
+      });
+      const redactSnap=(sn:any)=>!sn||typeof sn!=='object'?sn:{
+        ...sn,
+        ...(maskOrderCust?{
+          ...(typeof sn.customer==='string'&&sn.customer?{customer:'已隐藏'}:{}),
+          ...('customerId' in sn?{customerId:''}:{}),
+        }:{}),
+        ...(typeof sn.season==='string'&&sn.season?{season:red.redact(sn.season)}:{}),
+        ...(sn.contract?{contract:redactCt(sn.contract)}:{}),
+        ...(Array.isArray(sn.lines)?{lines:redactLines(sn.lines)}:{}),
+      };
+      const gov=next.governance&&typeof next.governance==='object'?next.governance:null;
+      next={
+        ...next,
+        ...(typeof next.season==='string'&&next.season?{season:red.redact(next.season)}:{}),
+        ...(Array.isArray(next.checklist)?{
+          checklist:next.checklist.map((item:any)=>!item||typeof item!=='object'?item:{
+            ...item,
+            ...(typeof item.label==='string'&&item.label?{label:red.redact(item.label)}:{}),
+            ...(typeof item.note==='string'&&item.note?{note:red.redact(item.note)}:{}),
+          }),
+        }:{}),
+        ...(gov?{
+          governance:{
+            ...gov,
+            ...(gov.contract?{contract:redactCt(gov.contract)}:{}),
+            ...(gov.approvedSnapshot?{approvedSnapshot:redactSnap(gov.approvedSnapshot)}:{}),
+            ...(gov.changeDraft&&typeof gov.changeDraft==='object'?{
+              changeDraft:{
+                ...gov.changeDraft,
+                ...(typeof gov.changeDraft.reason==='string'&&gov.changeDraft.reason?{reason:red.redact(gov.changeDraft.reason)}:{}),
+                ...(gov.changeDraft.contract?{contract:redactCt(gov.changeDraft.contract)}:{}),
+                ...(gov.changeDraft.orderPatch&&typeof gov.changeDraft.orderPatch==='object'&&typeof gov.changeDraft.orderPatch.season==='string'&&gov.changeDraft.orderPatch.season
+                  ? {orderPatch:{...gov.changeDraft.orderPatch,season:red.redact(gov.changeDraft.orderPatch.season)}}
+                  : {}),
+                ...(Array.isArray(gov.changeDraft.lines)?{lines:redactLines(gov.changeDraft.lines)}:{}),
+              },
+            }:{}),
+            ...(Array.isArray(gov.rounds)?{
+              rounds:gov.rounds.map((rd:any)=>!rd||typeof rd!=='object'?rd:{
+                ...rd,
+                ...(typeof rd.note==='string'&&rd.note?{note:red.redact(rd.note)}:{}),
+                ...(typeof rd.reason==='string'&&rd.reason?{reason:red.redact(rd.reason)}:{}),
+                ...(rd.snapshot?{snapshot:redactSnap(rd.snapshot)}:{}),
+              }),
+            }:{}),
+            ...(gov.cancellation&&typeof gov.cancellation==='object'
+              ? {
+                  cancellation:{
+                    ...gov.cancellation,
+                    ...(typeof gov.cancellation.reason==='string'&&gov.cancellation.reason?{reason:red.redact(gov.cancellation.reason)}:{}),
+                    ...(typeof gov.cancellation.note==='string'&&gov.cancellation.note?{note:red.redact(gov.cancellation.note)}:{}),
+                  },
+                }
+              : {}),
+            ...(gov.termination&&typeof gov.termination==='object'&&typeof gov.termination.reason==='string'&&gov.termination.reason
+              ? {termination:{...gov.termination,reason:red.redact(gov.termination.reason)}}
+              : {}),
+          },
+        }:{}),
+      };
+    }
     return next;
   }
-  if((type==='invoice'||type==='shipment'||type==='shipping_plan')&&actor){
-    const hideCust=!hasScope(actor,'relations:read');
-    const hideSup=!hasScope(actor,'suppliers:read');
-    if(hideCust||hideSup){
-      const redactNote=(s:string)=>{
-        let out=s;
-        if(hideCust&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
-        if(hideSup&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
-        return out;
-      };
-      const internalOrderIdsForShip=type==='shipment'&&hideCust&&state
+  if((type==='invoice'||type==='shipment'||type==='shipping_plan'||type==='packing')&&actor){
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
+      if(type==='packing'){
+        return{
+          ...row,
+          ...(typeof row.note==='string'&&row.note?{note:red.redact(row.note)}:{}),
+          ...(typeof row.carton==='string'&&row.carton?{carton:red.redact(row.carton)}:{}),
+          ...(typeof row.fabricColor==='string'&&row.fabricColor?{fabricColor:red.redact(row.fabricColor)}:{}),
+        };
+      }
+      if(type==='invoice'){
+        return{
+          ...row,
+          ...(red.hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+          ...(red.hideCustomer&&'customerId' in row?{customerId:''}:{}),
+          ...(typeof row.note==='string'&&row.note?{note:red.redact(row.note)}:{}),
+          ...(typeof row.externalRef==='string'&&row.externalRef?{externalRef:red.redact(row.externalRef)}:{}),
+          ...(typeof row.voidReason==='string'&&row.voidReason?{voidReason:red.redact(row.voidReason)}:{}),
+          ...(typeof row.financeRejectReason==='string'&&row.financeRejectReason?{financeRejectReason:red.redact(row.financeRejectReason)}:{}),
+          ...(typeof row.domesticNote==='string'&&row.domesticNote?{domesticNote:red.redact(row.domesticNote)}:{}),
+          ...(row.opening&&typeof row.opening==='object'&&typeof row.opening.note==='string'&&row.opening.note
+            ? {opening:{...row.opening,note:red.redact(row.opening.note)}}
+            : {}),
+          ...(row.dueConfirmation&&typeof row.dueConfirmation==='object'
+            ? {
+                dueConfirmation:{
+                  ...row.dueConfirmation,
+                  ...(typeof row.dueConfirmation.basis==='string'&&row.dueConfirmation.basis?{basis:red.redact(row.dueConfirmation.basis)}:{}),
+                  ...(typeof row.dueConfirmation.reason==='string'&&row.dueConfirmation.reason?{reason:red.redact(row.dueConfirmation.reason)}:{}),
+                },
+              }
+            : {}),
+          ...(Array.isArray(row.dueHistory)
+            ? {
+                dueHistory:row.dueHistory.map((dh:any)=>!dh||typeof dh!=='object'?dh:{
+                  ...dh,
+                  ...(typeof dh.basis==='string'&&dh.basis?{basis:red.redact(dh.basis)}:{}),
+                  ...(typeof dh.reason==='string'&&dh.reason?{reason:red.redact(dh.reason)}:{}),
+                  ...(typeof dh.replacementReason==='string'&&dh.replacementReason?{replacementReason:red.redact(dh.replacementReason)}:{}),
+                }),
+              }
+            : {}),
+          ...(row.voided&&typeof row.voided==='object'&&typeof row.voided.reason==='string'&&row.voided.reason
+            ? {voided:{...row.voided,reason:red.redact(row.voided.reason)}}
+            : {}),
+          ...(Array.isArray(row.bankCharges)
+            ? {
+                bankCharges:row.bankCharges.map((bc:any)=>!bc||typeof bc!=='object'?bc:{
+                  ...bc,
+                  ...(typeof bc.reason==='string'&&bc.reason?{reason:red.redact(bc.reason)}:{}),
+                  ...(bc.reversed&&typeof bc.reversed==='object'&&typeof bc.reversed.reason==='string'&&bc.reversed.reason?{reversed:{...bc.reversed,reason:red.redact(bc.reversed.reason)}}:{}),
+                }),
+              }
+            : {}),
+          ...(Array.isArray(row.writeoffs)
+            ? {
+                writeoffs:row.writeoffs.map((wo:any)=>!wo||typeof wo!=='object'?wo:{
+                  ...wo,
+                  ...(typeof wo.reason==='string'&&wo.reason?{reason:red.redact(wo.reason)}:{}),
+                  ...(wo.reversed&&typeof wo.reversed==='object'&&typeof wo.reversed.reason==='string'&&wo.reversed.reason?{reversed:{...wo.reversed,reason:red.redact(wo.reversed.reason)}}:{}),
+                }),
+              }
+            : {}),
+        };
+      }
+      const internalOrderIdsForShip=type==='shipment'&&red.hideCustomer&&state
         ? new Set((state.orders||[]).filter(o=>o?.governance?.contract?.kind==='internal').map(o=>o.id))
         : null;
       const isInternalShipment=Boolean(
         type==='shipment'&&internalOrderIdsForShip&&Array.isArray(row.lines)&&row.lines.length>0
         &&row.lines.every((l:any)=>l?.orderId&&internalOrderIdsForShip.has(l.orderId)),
       );
-      const clearShipmentFiles=type==='shipment'&&hideCust&&!isInternalShipment;
+      const maskShipCust=red.hideCustomer&&!isInternalShipment;
+      const clearShipmentFiles=type==='shipment'&&maskShipCust;
+      const redactShipRet=(rt:any)=>!rt||typeof rt!=='object'?rt:{
+        ...rt,
+        ...(typeof rt.reason==='string'&&rt.reason?{reason:red.redact(rt.reason)}:{}),
+        ...(typeof rt.evidence==='string'&&rt.evidence?{evidence:red.redact(rt.evidence)}:{}),
+        ...(typeof rt.note==='string'&&rt.note?{note:red.redact(rt.note)}:{}),
+      };
+      const redactShipFh=(fh:any)=>!fh||typeof fh!=='object'?fh:{
+        ...fh,
+        ...(red.hideSupplier&&typeof fh.factory==='string'&&fh.factory?{factory:'已隐藏'}:typeof fh.factory==='string'&&fh.factory?{factory:red.redact(fh.factory)}:{}),
+        ...(typeof fh.evidence==='string'&&fh.evidence?{evidence:red.redact(fh.evidence)}:{}),
+        ...(typeof fh.note==='string'&&fh.note?{note:red.redact(fh.note)}:{}),
+        ...(fh.reversed&&typeof fh.reversed==='object'&&typeof fh.reversed.evidence==='string'&&fh.reversed.evidence
+          ? {reversed:{...fh.reversed,evidence:red.redact(fh.reversed.evidence)}}
+          : {}),
+      };
       return{
         ...row,
         ...(clearShipmentFiles&&Array.isArray(row.fileIds)?{fileIds:[]}:{}),
-        ...(clearShipmentFiles&&row.delivered&&typeof row.delivered==='object'&&Array.isArray(row.delivered.fileIds)?{delivered:{...row.delivered,fileIds:[]}}:{}),
-        ...(clearShipmentFiles&&Array.isArray(row.reversedDeliveries)?{reversedDeliveries:row.reversedDeliveries.map((r:any)=>r&&typeof r==='object'&&Array.isArray(r.fileIds)?{...r,fileIds:[]}:r)}:{}),
-        ...(hideCust&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
-        ...(hideCust&&'customerId' in row?{customerId:''}:{}),
-        ...(hideCust&&typeof row.consignee==='string'&&row.consignee
+        ...(maskShipCust&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+        ...(maskShipCust&&'customerId' in row?{customerId:''}:{}),
+        ...(maskShipCust&&typeof row.consignee==='string'&&row.consignee
           ? {consignee:'已隐藏'}
-          : hideSup&&typeof row.consignee==='string'&&row.consignee
-            ? {consignee:redactNote(row.consignee)}
+          : typeof row.consignee==='string'&&row.consignee
+            ? {consignee:red.redact(row.consignee)}
             : {}),
-        ...(hideCust&&typeof row.receiver==='string'&&row.receiver?{receiver:'已隐藏'}:{}),
-        ...(hideSup&&type==='shipment'&&typeof row.portOfDischarge==='string'&&row.portOfDischarge?{portOfDischarge:redactNote(row.portOfDischarge)}:{}),
-        ...(typeof row.note==='string'&&row.note?{note:redactNote(row.note)}:{}),
+        ...(maskShipCust&&typeof row.receiver==='string'&&row.receiver?{receiver:'已隐藏'}:{}),
+        ...(typeof row.portOfLoading==='string'&&row.portOfLoading?{portOfLoading:red.redact(row.portOfLoading)}:{}),
+        ...(typeof row.portOfDischarge==='string'&&row.portOfDischarge?{portOfDischarge:red.redact(row.portOfDischarge)}:{}),
+        ...(typeof row.booking==='string'&&row.booking?{booking:red.redact(row.booking)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:red.redact(row.note)}:{}),
+        ...(typeof row.departureEvidence==='string'&&row.departureEvidence?{departureEvidence:red.redact(row.departureEvidence)}:{}),
+        ...(typeof row.cancelReason==='string'&&row.cancelReason?{cancelReason:red.redact(row.cancelReason)}:{}),
+        ...(row.packingDetailEvidence&&typeof row.packingDetailEvidence==='object'&&typeof row.packingDetailEvidence.evidence==='string'&&row.packingDetailEvidence.evidence
+          ? {packingDetailEvidence:{...row.packingDetailEvidence,evidence:red.redact(row.packingDetailEvidence.evidence)}}
+          : {}),
+        ...(row.delivered&&typeof row.delivered==='object'?{
+          delivered:{
+            ...row.delivered,
+            ...(clearShipmentFiles&&Array.isArray(row.delivered.fileIds)?{fileIds:[]}:{}),
+            ...(typeof row.delivered.receiver==='string'&&row.delivered.receiver?{receiver:maskShipCust?'已隐藏':red.redact(row.delivered.receiver)}:{}),
+            ...(typeof row.delivered.evidence==='string'&&row.delivered.evidence?{evidence:red.redact(row.delivered.evidence)}:{}),
+          },
+        }:{}),
+        ...(Array.isArray(row.reversedDeliveries)?{
+          reversedDeliveries:row.reversedDeliveries.map((r:any)=>!r||typeof r!=='object'?r:{
+            ...r,
+            ...(clearShipmentFiles&&Array.isArray(r.fileIds)?{fileIds:[]}:{}),
+            ...(typeof r.receiver==='string'&&r.receiver?{receiver:maskShipCust?'已隐藏':red.redact(r.receiver)}:{}),
+            ...(typeof r.evidence==='string'&&r.evidence?{evidence:red.redact(r.evidence)}:{}),
+            ...(typeof r.reason==='string'&&r.reason?{reason:red.redact(r.reason)}:{}),
+          }),
+        }:{}),
+        ...(row.arrival&&typeof row.arrival==='object'&&typeof row.arrival.evidence==='string'&&row.arrival.evidence
+          ? {arrival:{...row.arrival,evidence:red.redact(row.arrival.evidence)}}
+          : {}),
+        ...(Array.isArray(row.reversedArrivals)?{
+          reversedArrivals:row.reversedArrivals.map((ra:any)=>!ra||typeof ra!=='object'?ra:{
+            ...ra,
+            ...(typeof ra.evidence==='string'&&ra.evidence?{evidence:red.redact(ra.evidence)}:{}),
+            ...(typeof ra.reason==='string'&&ra.reason?{reason:red.redact(ra.reason)}:{}),
+          }),
+        }:{}),
+        ...(row.returned?{returned:redactShipRet(row.returned)}:{}),
+        ...(Array.isArray(row.returnHistory)?{returnHistory:row.returnHistory.map(redactShipRet)}:{}),
+        ...(row.factoryHandover?{factoryHandover:redactShipFh(row.factoryHandover)}:{}),
+        ...(Array.isArray(row.factoryHandoverHistory)?{factoryHandoverHistory:row.factoryHandoverHistory.map(redactShipFh)}:{}),
+        ...(row.transport&&typeof row.transport==='object'?{
+          transport:{
+            ...row.transport,
+            ...(red.hideSupplier
+              ? {
+                  ...(typeof row.transport.forwarder==='string'&&row.transport.forwarder?{forwarder:'已隐藏'}:{}),
+                  ...('forwarderRelationId' in row.transport?{forwarderRelationId:''}:{}),
+                }
+              : typeof row.transport.forwarder==='string'&&row.transport.forwarder
+                ? {forwarder:red.redact(row.transport.forwarder)}
+                : {}),
+            ...(typeof row.transport.mainMark==='string'&&row.transport.mainMark?{mainMark:red.redact(row.transport.mainMark)}:{}),
+            ...(typeof row.transport.sideMark==='string'&&row.transport.sideMark?{sideMark:red.redact(row.transport.sideMark)}:{}),
+            ...(typeof row.transport.vessel==='string'&&row.transport.vessel?{vessel:red.redact(row.transport.vessel)}:{}),
+            ...(typeof row.transport.voyage==='string'&&row.transport.voyage?{voyage:red.redact(row.transport.voyage)}:{}),
+          },
+        }:{}),
+        ...(Array.isArray(row.documentDispatches)?{
+          documentDispatches:row.documentDispatches.map((dd:any)=>!dd||typeof dd!=='object'?dd:{
+            ...dd,
+            ...(typeof dd.recipient==='string'&&dd.recipient?{recipient:maskShipCust?'已隐藏':red.redact(dd.recipient)}:{}),
+            ...(typeof dd.channel==='string'&&dd.channel?{channel:red.redact(dd.channel)}:{}),
+            ...(typeof dd.evidence==='string'&&dd.evidence?{evidence:red.redact(dd.evidence)}:{}),
+          }),
+        }:{}),
+        ...(Array.isArray(row.bookingChanges)?{
+          bookingChanges:row.bookingChanges.map((bc:any)=>!bc||typeof bc!=='object'?bc:{
+            ...bc,
+            ...(typeof bc.from==='string'&&bc.from?{from:red.redact(bc.from)}:{}),
+            ...(typeof bc.to==='string'&&bc.to?{to:red.redact(bc.to)}:{}),
+            ...(typeof bc.reason==='string'&&bc.reason?{reason:red.redact(bc.reason)}:{}),
+          }),
+        }:{}),
+        ...(Array.isArray(row.warehouseIssues)?{
+          warehouseIssues:row.warehouseIssues.map((wi:any)=>!wi||typeof wi!=='object'?wi:{
+            ...wi,
+            ...(typeof wi.evidence==='string'&&wi.evidence?{evidence:red.redact(wi.evidence)}:{}),
+            ...(wi.reversed&&typeof wi.reversed==='object'&&typeof wi.reversed.evidence==='string'&&wi.reversed.evidence
+              ? {reversed:{...wi.reversed,evidence:red.redact(wi.reversed.evidence)}}
+              : {}),
+          }),
+        }:{}),
+        ...(type==='shipping_plan'&&Array.isArray(row.lines)?{
+          lines:row.lines.map((ln:any)=>ln&&typeof ln==='object'&&typeof ln.note==='string'&&ln.note?{...ln,note:red.redact(ln.note)}:ln),
+        }:{}),
       };
     }
   }
@@ -3147,21 +3445,36 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     };
   }
   if(type==='customer_credit'){
-    const isAgent=Boolean(actor&&(actor as{actorKind?:unknown}).actorKind==='agent');
+    const red=actor?createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames):null;
+    const isAgent=Boolean(red?.isAgent);
     const hideFile=!actor||isAgent||!hasScope(actor,'aftersales:read')||!hasScope(actor,'relations:read');
     const hideCustomer=!actor||!hasScope(actor,'relations:read');
     const codeStr=typeof row.code==='string'&&row.code?row.code:'';
+    const redactCredit=(s:string)=>red?red.redact(s):s;
     return{
       ...row,
       ...(hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
       ...(hideCustomer&&'customerId' in row?{customerId:''}:{}),
-      ...(hideCustomer&&Array.isArray(row.sourceVersions)
+      ...((hideCustomer||red?.active)&&Array.isArray(row.sourceVersions)
         ? {
             sourceVersions:row.sourceVersions.map((sv:any)=>!sv||typeof sv!=='object'?sv:{
               ...sv,
-              ...(typeof sv.customerName==='string'?{customerName:'已隐藏'}:{}),
+              ...(hideCustomer&&typeof sv.customerName==='string'?{customerName:'已隐藏'}:{}),
+              ...(red?.active&&typeof sv.reason==='string'&&sv.reason?{reason:redactCredit(sv.reason)}:{}),
               ...(Array.isArray(sv.lines)
-                ? {lines:sv.lines.map((ln:any)=>ln&&typeof ln==='object'&&Array.isArray(ln.reviewFileIds)?{...ln,reviewFileIds:[]}:ln)}
+                ? {lines:sv.lines.map((ln:any)=>!ln||typeof ln!=='object'?ln:{
+                    ...ln,
+                    ...(hideCustomer&&Array.isArray(ln.reviewFileIds)?{reviewFileIds:[]}:{}),
+                    ...(red?.active&&typeof ln.basis==='string'&&ln.basis?{basis:redactCredit(ln.basis)}:{}),
+                    ...(red?.active&&typeof ln.decisionNote==='string'&&ln.decisionNote?{decisionNote:redactCredit(ln.decisionNote)}:{}),
+                    ...(red?.active&&typeof ln.approvalSnapshot==='string'&&ln.approvalSnapshot?{approvalSnapshot:redactClaimApprovalSnapshotJson(ln.approvalSnapshot,redactCredit,hideCustomer)}:{}),
+                    ...(ln.goodsSource&&typeof ln.goodsSource==='object'?{goodsSource:{
+                      ...ln.goodsSource,
+                      ...(hideCustomer&&'customerId' in ln.goodsSource?{customerId:''}:{}),
+                      ...(red?.active&&typeof ln.goodsSource.name==='string'&&ln.goodsSource.name?{name:redactCredit(ln.goodsSource.name)}:{}),
+                      ...(red?.active&&typeof ln.goodsSource.style==='string'&&ln.goodsSource.style?{style:redactCredit(ln.goodsSource.style)}:{}),
+                    }}:{}),
+                  })}
                 : {}),
             }),
           }
@@ -3285,69 +3598,29 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     }
   }
   if(type==='receipt_allocation'&&actor){
-    const isAgent=isAgentActor(actor);
-    const hideCustomer=!hasScope(actor,'relations:read');
-    const hideSupplier=!hasScope(actor,'suppliers:read');
-    const hideCompanyBank=isAgent;
-    const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
-    if(hideCustomer||hideSupplier||hideCompanyBank||hideSupplierBank){
-      const bankHints=hideCompanyBank&&state?resolveAgentReadCompanyBankHints(state):null;
-      const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
-      const redact=(s:string)=>{
-        let out=s;
-        if(hideCompanyBank){
-          const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
-          const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
-          if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
-          out=maskSupplierBankSummary(out);
-        }else if(hideSupplierBank&&supplierBankHints){
-          out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
-        }
-        if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
-        if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
-        return out;
-      };
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
       return{
         ...row,
-        ...(hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
-        ...(hideCustomer&&'customerId' in row?{customerId:''}:{}),
-        ...(typeof row.payerBasis==='string'&&row.payerBasis?{payerBasis:redact(row.payerBasis)}:{}),
-        ...(typeof row.rateBasis==='string'&&row.rateBasis?{rateBasis:redact(row.rateBasis)}:{}),
+        ...(red.hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+        ...(red.hideCustomer&&'customerId' in row?{customerId:''}:{}),
+        ...(typeof row.payerBasis==='string'&&row.payerBasis?{payerBasis:red.redact(row.payerBasis)}:{}),
+        ...(typeof row.rateBasis==='string'&&row.rateBasis?{rateBasis:red.redact(row.rateBasis)}:{}),
       };
     }
   }
   if(type==='finance_reversal'&&actor){
-    const isAgent=isAgentActor(actor);
-    const hideCustomer=!hasScope(actor,'relations:read');
-    const hideSupplier=!hasScope(actor,'suppliers:read');
-    const hideCompanyBank=isAgent;
-    const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
-    if(hideCustomer||hideSupplier||hideCompanyBank||hideSupplierBank){
-      const bankHints=hideCompanyBank&&state?resolveAgentReadCompanyBankHints(state):null;
-      const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
-      const redact=(s:string)=>{
-        let out=s;
-        if(hideCompanyBank){
-          const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
-          const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
-          if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
-          out=maskSupplierBankSummary(out);
-        }else if(hideSupplierBank&&supplierBankHints){
-          out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
-        }
-        if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
-        if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
-        return out;
-      };
+    const red=createAgentTextRedactor(actor,state,hiddenSupplierNames,hiddenCustomerNames);
+    if(red.active){
       return{
         ...row,
-        ...(typeof row.reason==='string'&&row.reason?{reason:redact(row.reason)}:{}),
+        ...(typeof row.reason==='string'&&row.reason?{reason:red.redact(row.reason)}:{}),
         ...(row.allocation&&typeof row.allocation==='object'
           ? {
               allocation:{
                 ...row.allocation,
-                ...(typeof row.allocation.payerBasis==='string'&&row.allocation.payerBasis?{payerBasis:redact(row.allocation.payerBasis)}:{}),
-                ...(typeof row.allocation.rateBasis==='string'&&row.allocation.rateBasis?{rateBasis:redact(row.allocation.rateBasis)}:{}),
+                ...(typeof row.allocation.payerBasis==='string'&&row.allocation.payerBasis?{payerBasis:red.redact(row.allocation.payerBasis)}:{}),
+                ...(typeof row.allocation.rateBasis==='string'&&row.allocation.rateBasis?{rateBasis:red.redact(row.allocation.rateBasis)}:{}),
               },
             }
           : {}),

@@ -304,19 +304,19 @@ const formatOrderQtyWithUnit = (qty: number, unit: string | undefined): string =
 };
 const KNOWN_INCOTERM_VALUES = new Set([...INTERNAL_DELIVERY, ...INCOTERMS].map(option => option.value));
 type OrderChangeRow={id:string;label:string;before:string;after:string};
-function orderChangeRows(governance:OrderGovernanceFields|undefined,files:ReadonlyArray<{id:string;name:string}>,state?:import('../../../../server/src/shared/mistWorkspace').MistState|null,profitHidden=false,emailVisibility?:{canReadEmails?:boolean;canReadCustomers?:boolean}):OrderChangeRow[]{
+function orderChangeRows(governance:OrderGovernanceFields|undefined,files:ReadonlyArray<{id:string;name:string}>,state?:import('../../../../server/src/shared/mistWorkspace').MistState|null,profitHidden=false,emailVisibility?:{canReadEmails?:boolean;canReadCustomers?:boolean;canReadSuppliers?:boolean},maskText:(raw?:string)=>string=raw=>raw||''):OrderChangeRow[]{
  const before=governance?.approvedSnapshot,after=governance?.changeDraft;if(!before||!after)return[];
  const rows:OrderChangeRow[]=[];
  const add=(id:string,label:string,oldValue:string,newValue:string,changed=oldValue!==newValue)=>{if(changed)rows.push({id,label,before:oldValue||'—',after:newValue||'—'});};
  const price=(value:number,currency:string)=>Number.isFinite(value)?`${fmt(value,2)} ${currency}`:uiText('无法核对');
  for(const id of new Set([...before.lines.map(line=>line.id),...after.lines.map(line=>line.id)])){
-  const oldLine=before.lines.find(line=>line.id===id),newLine=after.lines.find(line=>line.id===id),label=(newLine||oldLine)!.style||(newLine||oldLine)!.name;
-  if(!oldLine||!newLine){const describe=(line:OrderGovernanceLine|undefined,currency:string)=>line?`${line.name} · ${formatOrderQtyWithUnit(line.qty,line.unit)} × ${price(line.price,currency)}`:'—';add(id,label,describe(oldLine,before.currency),describe(newLine,after.orderPatch.currency));continue;}
-  add(id+'-name',`${label} · ${uiText('品名')}`,oldLine.name,newLine.name);
-  add(id+'-style',`${label} · ${uiText('款号')}`,oldLine.style,newLine.style);
-  add(id+'-name-en',`${label} · ${uiText('英文品名')}`,oldLine.nameEn||'',newLine.nameEn||'');
+  const oldLine=before.lines.find(line=>line.id===id),newLine=after.lines.find(line=>line.id===id),label=maskText((newLine||oldLine)!.style||(newLine||oldLine)!.name);
+  if(!oldLine||!newLine){const describe=(line:OrderGovernanceLine|undefined,currency:string)=>line?`${maskText(line.name)} · ${formatOrderQtyWithUnit(line.qty,line.unit)} × ${price(line.price,currency)}`:'—';add(id,label,describe(oldLine,before.currency),describe(newLine,after.orderPatch.currency),true);continue;}
+  add(id+'-name',`${label} · ${uiText('品名')}`,maskText(oldLine.name),maskText(newLine.name),oldLine.name!==newLine.name);
+  add(id+'-style',`${label} · ${uiText('款号')}`,maskText(oldLine.style),maskText(newLine.style),oldLine.style!==newLine.style);
+  add(id+'-name-en',`${label} · ${uiText('英文品名')}`,maskText(oldLine.nameEn||''),maskText(newLine.nameEn||''),(oldLine.nameEn||'')!==(newLine.nameEn||''));
   add(id+'-due',`${label} · ${uiText('条目交期')}`,oldLine.due||'',newLine.due||'');
-  add(id+'-note',`${label} · ${uiText('条目备注')}`,oldLine.note||'',newLine.note||'');
+  add(id+'-note',`${label} · ${uiText('条目备注')}`,maskText(oldLine.note||''),maskText(newLine.note||''),(oldLine.note||'')!==(newLine.note||''));
   const formatCmt=(line:OrderGovernanceLine)=>line.cmtIncludedItems===undefined?uiText('待确认'):line.cmtIncludedItems.length?cmtIncludedLabel(line).split('、').map(item=>uiText(item)).join(interfaceLocale()==='en-US'?', ':'、'):uiText('无');
   add(id+'-fulfillment',`${label} · ${uiText('履约模式')}`,uiText(garmentFulfillmentLabel(oldLine)),uiText(garmentFulfillmentLabel(newLine)));
   add(id+'-cmt',`${label} · ${uiText('CMT 包含')}`,formatCmt(oldLine),formatCmt(newLine),normCmtItems(oldLine.cmtIncludedItems)!==normCmtItems(newLine.cmtIncludedItems));
@@ -326,9 +326,9 @@ function orderChangeRows(governance:OrderGovernanceFields|undefined,files:Readon
    const breakdownLabel=row.key==='breakdown'||row.key==='composition'||row.key==='width'||row.key==='weight'
     ?uiText(row.label)
     :row.key.startsWith('color|')&&row.label.startsWith('颜色 ')
-     ?`${uiText('颜色')} ${row.label.slice('颜色 '.length)}`
-     :row.label;
-   const breakdownValue=(value:string)=>row.key==='breakdown'&&value===NO_BREAKDOWN?uiText(NO_BREAKDOWN):value;
+     ?`${uiText('颜色')} ${maskText(row.label.slice('颜色 '.length))}`
+     :maskText(row.label);
+   const breakdownValue=(value:string)=>row.key==='breakdown'&&value===NO_BREAKDOWN?uiText(NO_BREAKDOWN):maskText(value);
    add(id+'-cell-'+row.key,`${label} · ${breakdownLabel}`,breakdownValue(row.before),breakdownValue(row.after),true);
   }
   add(id+'-price',`${label} · ${uiText('单价')}`,price(oldLine.price,before.currency),price(newLine.price,after.orderPatch.currency),oldLine.price!==newLine.price||before.currency!==after.orderPatch.currency);
@@ -337,14 +337,14 @@ function orderChangeRows(governance:OrderGovernanceFields|undefined,files:Readon
  add('total',uiText('订单总额'),oldTotal.total===null?uiText('无法核对'):price(oldTotal.total,before.currency),newTotal.total===null?uiText('无法核对'):price(newTotal.total,after.orderPatch.currency));
  const purpose=(kind:OrderGovernanceInput['kind'])=>uiText(kind==='internal'?'内部用途订单':'外部客户订单');
  add('kind',uiText('订单用途'),purpose(before.contract.kind),purpose(after.contract.kind));
- add('internal-purpose',uiText('内部用途'),before.contract.internalPurpose,after.contract.internalPurpose);
- add('receiver',uiText('接收团队 / 负责人'),before.contract.receiver,after.contract.receiver,before.contract.receiver!==after.contract.receiver||before.contract.internalSupply?.receiverId!==after.contract.internalSupply?.receiverId);
+ add('internal-purpose',uiText('内部用途'),maskText(before.contract.internalPurpose),maskText(after.contract.internalPurpose),before.contract.internalPurpose!==after.contract.internalPurpose);
+ add('receiver',uiText('接收团队 / 负责人'),maskText(before.contract.receiver),maskText(after.contract.receiver),before.contract.receiver!==after.contract.receiver||before.contract.internalSupply?.receiverId!==after.contract.internalSupply?.receiverId);
  if(!profitHidden){
   const markup=(value:number|undefined)=>value==null?uiText('未配置'):value+'%';
   add('internal-markup',uiText('内部加价比例'),markup(before.contract.internalSupply?.markupPercent),markup(after.contract.internalSupply?.markupPercent));
  }
- add('po',uiText('PO / 合同号'),before.contract.poNumber,after.contract.poNumber);
- const oldFiles=before.contract.confirmationFileIds,newFiles=after.contract.confirmationFileIds,fileNames=(ids:string[])=>ids.map(id=>files.find(file=>file.id===id)?.name||uiText('附件不可用')).join(interfaceLocale()==='en-US'?', ':'、');
+ add('po',uiText('PO / 合同号'),maskText(before.contract.poNumber),maskText(after.contract.poNumber),before.contract.poNumber!==after.contract.poNumber);
+ const oldFiles=before.contract.confirmationFileIds,newFiles=after.contract.confirmationFileIds,fileNames=(ids:string[])=>ids.map(id=>{const found=files.find(file=>file.id===id)?.name;return found?maskText(found):uiText('附件不可用');}).join(interfaceLocale()==='en-US'?', ':'、');
  add('files',uiText('合同附件'),fileNames(oldFiles),fileNames(newFiles),[...oldFiles].sort().join('|')!==[...newFiles].sort().join('|'));
  const formatEmailLabel=(id:string)=>{const item=confirmationEmailItem(state,id,undefined,emailVisibility);const subject=item.missing||item.subject==='（无主题）'?uiText(item.subject):item.subject;return [subject,item.from,item.date].filter(Boolean).join(' · ');};
  const oldEmails=before.contract.confirmationEmailIds||[],newEmails=after.contract.confirmationEmailIds||[],emailNames=(ids:string[])=>ids.map(formatEmailLabel).join('；');
@@ -352,15 +352,15 @@ function orderChangeRows(governance:OrderGovernanceFields|undefined,files:Readon
  add('payment-method',uiText('付款方式'),before.contract.paymentMethod,after.contract.paymentMethod);
  add('deposit',uiText('定金比例'),before.contract.depositPercent===null?uiText('未配置'):before.contract.depositPercent+'%',after.contract.depositPercent===null?uiText('未配置'):after.contract.depositPercent+'%');
  add('shipment-payment',uiText('出运前累计收款'),before.contract.preShipmentPercent==null?uiText('待核对'):before.contract.preShipmentPercent+'%',after.contract.preShipmentPercent==null?uiText('待核对'):after.contract.preShipmentPercent+'%');
- add('payment-note',uiText('合同付款条款'),before.contract.paymentNote,after.contract.paymentNote);
+ add('payment-note',uiText('合同付款条款'),maskText(before.contract.paymentNote),maskText(after.contract.paymentNote),before.contract.paymentNote!==after.contract.paymentNote);
  const formatIncoterm=(value:string)=>KNOWN_INCOTERM_VALUES.has(value)?uiText(value):value;
  add('incoterm',uiText('贸易术语'),formatIncoterm(before.contract.incoterm),formatIncoterm(after.contract.incoterm),before.contract.incoterm!==after.contract.incoterm);
- add('place',uiText('指定地点'),before.contract.deliveryPlace,after.contract.deliveryPlace);
+ add('place',uiText('指定地点'),maskText(before.contract.deliveryPlace),maskText(after.contract.deliveryPlace),before.contract.deliveryPlace!==after.contract.deliveryPlace);
  add('quantity-basis',uiText('数量口径'),uiText(before.contract.quantityBasis==='size'?'按尺码':before.contract.quantityBasis==='total'?'按总量':'待核对'),uiText(after.contract.quantityBasis==='size'?'按尺码':after.contract.quantityBasis==='total'?'按总量':'待核对'));
- add('quantity-note',uiText('数量依据'),before.contract.quantityBasisNote||'',after.contract.quantityBasisNote||'');
+ add('quantity-note',uiText('数量依据'),maskText(before.contract.quantityBasisNote||''),maskText(after.contract.quantityBasisNote||''),(before.contract.quantityBasisNote||'')!==(after.contract.quantityBasisNote||''));
  add('tolerance',uiText('溢短装'),uiText(toleranceText(before.contract)),uiText(toleranceText(after.contract)));
  add('order-date',uiText('下单日期'),before.orderDate||'',after.orderPatch.orderDate||'');
- add('due',uiText('交期'),before.due,after.orderPatch.due);add('season',uiText('季节'),before.season,after.orderPatch.season);
+ add('due',uiText('交期'),before.due,after.orderPatch.due);add('season',uiText('季节'),maskText(before.season),maskText(after.orderPatch.season),before.season!==after.orderPatch.season);
  return rows;
 }
 
@@ -420,7 +420,9 @@ export function OrderDetailPage() {
   const teams = useTeamOrigins('order', route.id ?? '');
   const lines = (state?.orderLines ?? []).filter(line => line.orderId === order?.id);
   const governance=(order as (MistOrder&{governance?:OrderGovernanceFields})|undefined)?.governance;
-  const changeRows=orderChangeRows(governance,state?.files||[],state,!canViewProfit,{canReadEmails,canReadCustomers});
+  const orderHiddenNames = React.useMemo(() => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }), [state, canReadCustomers, canReadSuppliers]);
+  const maskOrderText = (raw?: string) => (raw && orderHiddenNames.length ? replaceHiddenCounterpartyNames(raw, orderHiddenNames) : (raw || ''));
+  const changeRows=orderChangeRows(governance,state?.files||[],state,!canViewProfit,{canReadEmails,canReadCustomers,canReadSuppliers},maskOrderText);
   const approved=governance?.status==='approved';
   const internal=governance?.contract.kind==='internal';
   const locked=!!order&&orderLocked(order as MistOrder&{governance?:OrderGovernanceFields});
@@ -624,9 +626,6 @@ export function OrderDetailPage() {
     editUnsaved.release();
     void act(command,()=>{closeEdit();toast(useOwnerUpdate||!approved?'订单资料已保存':'变更草稿已保存，原批准内容继续生效');},{expectedRevision:revision},()=>{editUnsaved.restore();});
   };
-
-  const orderHiddenNames = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
-  const maskOrderText = (raw?: string) => (raw && orderHiddenNames.length ? replaceHiddenCounterpartyNames(raw, orderHiddenNames) : (raw || ''));
 
   const columns = [
     { key: 'n', header: order?.type === 'fabric' ? '品名 / 规格' : '款式', width: 'minmax(170px,1.6fr)', render: (line: MistOrderLine) => { const gateTags = order ? orderLineSampleGateTags(order.type, line.sampleGate) : []; return <ObjectCell thumb={<OrderProductThumb line={line} category={order?.type ?? 'garment'}/>} name={maskOrderText(line.name)} meta={<><Mono preserve>{maskOrderText(line.style)}</Mono> · <span data-line-breakdown={line.id}>{uiText(breakdownShort((line as MistOrderLine&{breakdown?:OrderLineBreakdown}).breakdown))}</span>{gateTags.map(tag => <React.Fragment key={tag}> · <Pill tone="neutral">{uiText(tag)}</Pill></React.Fragment>)}{line.note&&<span className="mist-cell-sub" data-line-note={line.id}>{maskOrderText(line.note)}</span>}</>} />; } },
@@ -1022,7 +1021,7 @@ export function OrderDetailPage() {
       {failure && <Banner tone="bad" title={uiText("保存失败")} preserveText>{uiText(failure)}</Banner>}<fieldset className="mist-form-lock" disabled={busy||approvalPending}><FormGrid><Field label={uiText("季节")}><OptionInput ariaLabel="季节" disabled={busy||approvalPending} options={seasonOptions(Number(businessDate(businessNow()).slice(0, 4)), state?.market?.seasons)} value={edit.season} onChange={season => setEdit(value => ({ ...value, season }))} /></Field><Field label={uiText("下单日期")}><TextInput aria-label={uiText("下单日期")} type="date" disabled={busy||approvalPending} value={edit.orderDate} onChange={event => setEdit(value => ({ ...value, orderDate: event.target.value }))} /></Field><Field label={uiText("交期")}><TextInput aria-label={uiText("交期")} type="date" disabled={busy||approvalPending} value={safeBusinessDate(edit.due)} onChange={event => setEdit(value => ({ ...value, due: event.target.value }))} /></Field><Field label={uiText("负责人")}><Select aria-label={uiText("负责人")} value={edit.ownerId} disabled={busy||approvalPending||!canChangeOwner} onChange={event => setEdit(value => ({ ...value, ownerId: event.target.value }))} options={memberSelectOptions(members, { current: { id: order.ownerId, name: order.owner } })} /></Field>{approved&&<Field label={uiText("实质变更原因")} full><TextArea disabled={busy||approvalPending} value={edit.reason} onChange={event=>setEdit(value=>({...value,reason:event.target.value}))}/></Field>}</FormGrid></fieldset>
     </Dialog>
     {editUnsaved.dialog}
-    <Dialog open={!!selectedRound} onClose={()=>setReviewRoundId(null)} title={uiText("主单审批提交快照")}>{selectedRound&&<><KeyValue items={[{label:'合同',value:maskOrderText(selectedRound.snapshot.contract.poNumber||selectedRound.snapshot.contract.internalPurpose)},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'接收团队 / 负责人',value:selectedRound.snapshot.contract.receiver}]:[]),...(selectedRound.snapshot.orderDate?[{label:'下单日期',value:selectedRound.snapshot.orderDate}]:[]),{label:'交期',value:orderDueSummary(selectedRound.snapshot,selectedRound.snapshot.lines)},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'交接约定',value:maskOrderText(selectedRound.snapshot.contract.paymentNote)}]:replacement?[{label:'客户收款',value:uiText('无需收款')}]:[{label:'付款条件',value:(selectedRound.snapshot.contract.paymentMethod==='OTHER'?uiText('其他'):selectedRound.snapshot.contract.paymentMethod)+' · '+maskOrderText(selectedRound.snapshot.contract.paymentNote)},...(selectedRound.snapshot.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:selectedRound.snapshot.contract.preShipmentPercent==null?uiText('待核对'):selectedRound.snapshot.contract.preShipmentPercent+'%'}]:[])]),{label:'实际审批人',value:selectedRound.decidedName||selectedRound.decidedBy||uiText('待决定')},...selectedRound.snapshot.lines.map(line=>{const unitLabel=uiUnit(line.unit);return {label:maskOrderText(line.style)+' · '+maskOrderText(line.name),preserveLabel:true,value:`${line.qty}${unitLabel?` ${unitLabel}`:''} × ${line.price} ${selectedRound.snapshot.currency}${line.due?` · ${uiText('交期')} ${line.due}`:''}${line.note?` · ${maskOrderText(line.note)}`:''}${order.type==='garment'?` · ${garmentFulfillmentLabel(line)} · ${uiText('CMT 包含')}${isEn?': ':'：'}${cmtIncludedLabel(line)}`:''}`};})]}/>{selectedRound.snapshot.contract.confirmationFileIds.map(id=>{const file=state?.files.find(f=>f.id===id);return file?<div className="mist-file-row" key={id}><FileName file={file} files={selectedRound.snapshot.contract.confirmationFileIds.map(x=>state?.files.find(f=>f.id===x))}/><Button variant="quiet" onClick={()=>void workspace.downloadFile(file).catch(error=>setFailure(error.message))}>{uiText("下载")}</Button></div>:null;})}{!!selectedRound.snapshot.contract.confirmationEmailIds?.length&&<div className="mist-section"><span className="mist-field-label">{uiText("已关联确认邮件")}</span><ConfirmationEmailList state={state} ids={selectedRound.snapshot.contract.confirmationEmailIds} onOpenEmail={canReadEmails?id=>{setReviewRoundId(null);go('emails',id);}:undefined}/></div>}</>}</Dialog>
+    <Dialog open={!!selectedRound} onClose={()=>setReviewRoundId(null)} title={uiText("主单审批提交快照")}>{selectedRound&&<><KeyValue items={[{label:'合同',value:maskOrderText(selectedRound.snapshot.contract.poNumber||selectedRound.snapshot.contract.internalPurpose)},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'接收团队 / 负责人',value:selectedRound.snapshot.contract.receiver}]:[]),...(selectedRound.snapshot.orderDate?[{label:'下单日期',value:selectedRound.snapshot.orderDate}]:[]),{label:'交期',value:orderDueSummary(selectedRound.snapshot,selectedRound.snapshot.lines)},...(selectedRound.snapshot.contract.kind==='internal'?[{label:'交接约定',value:maskOrderText(selectedRound.snapshot.contract.paymentNote)}]:replacement?[{label:'客户收款',value:uiText('无需收款')}]:[{label:'付款条件',value:(selectedRound.snapshot.contract.paymentMethod==='OTHER'?uiText('其他'):selectedRound.snapshot.contract.paymentMethod)+' · '+maskOrderText(selectedRound.snapshot.contract.paymentNote)},...(selectedRound.snapshot.contract.paymentMethod==='TT'?[{label:'出运前累计收款',value:selectedRound.snapshot.contract.preShipmentPercent==null?uiText('待核对'):selectedRound.snapshot.contract.preShipmentPercent+'%'}]:[])]),{label:'实际审批人',value:selectedRound.decidedName||selectedRound.decidedBy||uiText('待决定')},...selectedRound.snapshot.lines.map(line=>{const unitLabel=uiUnit(line.unit);return {label:maskOrderText(line.style)+' · '+maskOrderText(line.name),preserveLabel:true,value:`${line.qty}${unitLabel?` ${unitLabel}`:''} × ${line.price} ${selectedRound.snapshot.currency}${line.due?` · ${uiText('交期')} ${line.due}`:''}${line.note?` · ${maskOrderText(line.note)}`:''}${order.type==='garment'?` · ${garmentFulfillmentLabel(line)} · ${uiText('CMT 包含')}${isEn?': ':'：'}${cmtIncludedLabel(line)}`:''}`};})]}/>{selectedRound.snapshot.contract.confirmationFileIds.map(id=>{const file=state?.files.find(f=>f.id===id);return file?<div className="mist-file-row" key={id}><FileName file={file} label={maskOrderText(file.name)} files={selectedRound.snapshot.contract.confirmationFileIds.map(x=>state?.files.find(f=>f.id===x))}/><Button variant="quiet" onClick={()=>void workspace.downloadFile(file).catch(error=>setFailure(error.message))}>{uiText("下载")}</Button></div>:null;})}{!!selectedRound.snapshot.contract.confirmationEmailIds?.length&&<div className="mist-section"><span className="mist-field-label">{uiText("已关联确认邮件")}</span><ConfirmationEmailList state={state} ids={selectedRound.snapshot.contract.confirmationEmailIds} onOpenEmail={canReadEmails?id=>{setReviewRoundId(null);go('emails',id);}:undefined}/></div>}</>}</Dialog>
     <OrderContractDialog key={`contract:${scope}`} order={order} open={contractOpen} submit={contractSubmit} onBusyChange={setContractBusy} onClose={()=>{setContractOpen(false);setContractSubmit(false);}}/>
     {isDomesticOrder(order)&&<DomesticInvoiceDialog open={domesticInvoiceOpen&&(canIssueDomesticInvoice||inFlight)} busy={busy} inFlight={inFlight} onClose={()=>{domesticInvoiceRevisionRef.current=undefined;setDomesticInvoiceOpen(false);}} state={state} initialOrderId={order.id} onSubmit={async command=>{const bound=scope,options=revisionOptions(domesticInvoiceRevisionRef.current);try{if(options)await run(command,options);else await run(command);}catch(problem){if(alive.current&&activeScope.current===bound&&isRevisionConflictError(problem)){const refreshed=readLiveRevision();if(refreshed!==undefined)domesticInvoiceRevisionRef.current=refreshed;}throw problem;}if(alive.current&&activeScope.current===bound){toast('国内含税发票已开具，待财务确认应收');domesticInvoiceRevisionRef.current=undefined;setDomesticInvoiceOpen(false);}}}/>}
     <OrderLineDialog key={`line:${scope}`} order={order} line={lines.find(line=>line.id===lineEditorId)||null} lines={lines} onClose={()=>setLineEditorId(null)}/>

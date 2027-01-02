@@ -746,7 +746,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR NO KEY UPDATE', companyId);
         await tx.$queryRawUnsafe('SELECT "id" FROM "Department" WHERE "companyId"=$1::uuid AND "headId"=$2 ORDER BY "id" ASC FOR NO KEY UPDATE', companyId, userId);
         await tx.$queryRawUnsafe('SELECT "id" FROM "Team" WHERE "leaderId"=$1 AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId"=$2::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE', userId, companyId);
-        await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 FOR NO KEY UPDATE', userId);
+        await tx.$queryRawUnsafe('SELECT "id" FROM "UserAccount" WHERE "id"=$1 AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId"=$2::uuid) FOR NO KEY UPDATE', userId, companyId);
         const membership = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId, userId } } });
         if (!membership) return 'not_found';
         if (membership.status === 'left') return 'already_left';

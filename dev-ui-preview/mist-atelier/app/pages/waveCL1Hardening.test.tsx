@@ -232,7 +232,7 @@ describe('Wave CL1 — Frontend Privacy, Cache Invalidation, CRM Hold/Perm & Num
     expect(src).toContain("(item.kind !== 'customer' || canReadCustomers) && (item.kind !== 'supplier' || canReadSuppliers)");
     expect(src).toContain('emailLinkTarget(state, item, { canReadCustomers, canReadSuppliers })');
     expect(src).toContain('replaceHiddenCounterpartyNames(value, hiddenNames)');
-    expect(src).toContain('subject: maskText(defaultSubject)');
+    expect(src).toContain("const safeSubject = defaultSubject && maskText(defaultSubject) !== defaultSubject ? '' : defaultSubject;");
   });
 
   it('Part A FE polish (A-FE-01..A-FE-07): AssistantPage stable cacheScope/load, CustomerPage effectiveTab, WorkspaceVoiceShell hiddenSections, routeAccess followups/risks/customs/invoices, OpportunityPanel dialogKind, RebatePanel exact cents', () => {

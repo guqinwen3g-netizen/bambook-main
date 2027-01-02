@@ -10,6 +10,8 @@ import { handoffToFreshXiaozhuConversation, stableAssistantStorageScope, useAssi
 import { useNav } from '../../nav';
 import { ui, uiText } from '../../../../../services/interfaceLanguage';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { hiddenSideContactData, messageTouchesHiddenSide } from '../ConfirmationEmailPicker';
 import { DetailBlock, shortWhen } from './pageKit';
 import { XiaozhuLink } from './XiaozhuLink';
 import { FailureNotice } from '../../runtime/FailureNotice';
@@ -150,8 +152,31 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
   const isSharedOrForeign = !m.example && Boolean(account) && (account!.kind === 'shared' || !account!.ownerId || account!.ownerId !== session.user?.id);
   const canReadQuoteCost = session.hasPermission('pricing:read') || session.hasPermission('reports:admin') || session.hasPermission('quotations:approve') || session.hasPermission('sensitive:cost');
   const canReadProcPrice = session.hasPermission('procurement:write') || session.hasPermission('reports:admin');
+  const canReadCustomers = typeof session.hasPermission === 'function' ? session.hasPermission('relations:read') : true;
+  const canReadSuppliers = typeof session.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true;
+  const hiddenSide = React.useMemo(
+    () => hiddenSideContactData(state, canReadCustomers, canReadSuppliers),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const hiddenMailNames = React.useMemo(() => {
+    const base = collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers });
+    return [...new Set([...base, ...hiddenSide.hiddenTerms])].sort((a, b) => b.length - a.length);
+  }, [state, canReadCustomers, canReadSuppliers, hiddenSide]);
+  const maskMailText = (raw?: string | null) => (raw && hiddenMailNames.length ? replaceHiddenCounterpartyNames(raw, hiddenMailNames) : raw || '');
+  const hasHiddenMailText = (raw?: string | null) => Boolean(raw && hiddenMailNames.length && maskMailText(raw) !== raw);
+  const touchesHiddenSide = messageTouchesHiddenSide(state, m, canReadCustomers, canReadSuppliers, hiddenSide);
+  const analysisHasHidden = Boolean(
+    touchesHiddenSide
+    || hasHiddenMailText(m.subject)
+    || hasHiddenMailText(analysis?.summary)
+    || analysis?.fields.some(f => hasHiddenMailText(f.field) || hasHiddenMailText(f.value) || hasHiddenMailText(f.quote))
+    || analysis?.warnings.some(w => hasHiddenMailText(w))
+    || m.extracted.some(f => hasHiddenMailText(f.field) || hasHiddenMailText(f.value))
+    || hasHiddenMailText(review?.note)
+    || review?.fields.some(f => hasHiddenMailText(f.field) || hasHiddenMailText(f.value) || hasHiddenMailText(f.quote)),
+  );
   const contentMasked = Boolean((m as EmailMessage & { contentMasked?: boolean }).contentMasked);
-  const maskedReadOnly = ephemeralPreview || contentMasked || (isSharedOrForeign && (!canReadQuoteCost || !canReadProcPrice));
+  const maskedReadOnly = ephemeralPreview || contentMasked || analysisHasHidden || (isSharedOrForeign && (!canReadQuoteCost || !canReadProcPrice || !canReadCustomers || !canReadSuppliers));
   React.useEffect(() => {
     if (maskedReadOnly && editing && !busy && !busyRef.current) {
       initialReviewRef.current = null;
@@ -160,7 +185,7 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       setEditing(false);
     }
   }, [maskedReadOnly, editing, busy, unsaved.release]);
-  const trimmedSubject = (m.subject || '').trim();
+  const trimmedSubject = maskMailText(m.subject || '').trim();
   const shortSubject = trimmedSubject.length > 80 ? `${trimmedSubject.slice(0, 79)}…` : trimmedSubject;
   const showSubmitPicker = (reviewed || m.example) && m.extracted.length > 0 && can;
   React.useEffect(() => { if (!showSubmitPicker) setSubmitFailure(''); }, [showSubmitPicker]);
@@ -233,7 +258,7 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
     }
   };
   const askXiaozhuAttachments = () => {
-    const names = m.attachments.map(a => a.name).filter(Boolean).slice(0, 5).join('、');
+    const names = m.attachments.map(a => maskMailText(a.name)).filter(Boolean).slice(0, 5).join('、');
     const attachmentPart = names ? `（${names}）` : '';
     handoffToFreshXiaozhuConversation({
       conversation,
@@ -300,8 +325,8 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
     }
   };
   const linkVisibility = {
-    canReadCustomers: typeof session.hasPermission === 'function' ? session.hasPermission('relations:read') : true,
-    canReadSuppliers: typeof session.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true,
+    canReadCustomers,
+    canReadSuppliers,
   };
   const options = m.links.filter(l => emailLinkTarget(state, l, linkVisibility) && !m.submissions.some(s => keyOf(s.link) === keyOf(l) && (!review || s.review?.id === review.id)));
   const submit = async () => {
@@ -384,32 +409,32 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
   return <DetailBlock title={uiText('分类与抽取')} aside={<Pill tone={reviewed ? 'ok' : analysis ? 'ai' : 'neutral'}>{uiText(reviewed ? '已复核' : analysis ? '待复核' : '未整理')}</Pill>}>
     {failure && <FailureNotice title="整理未完成" detail={failure} retry={!disabled && session.hasPermission('ai:chat') ? () => void analyze() : undefined} />}
     {analysis ? <>
-      <p className="mist-sub">{analysis.summary}</p>
-      {maskedReadOnly && <Banner tone="warn" title={uiText('脱敏只读预览')}>{uiText('该共享邮件含受限成本或采购价信息，仅展示脱敏预览，需完整成本及采购价权限后才可覆写或保存复核。')}</Banner>}
+      <p className="mist-sub">{maskMailText(analysis.summary)}</p>
+      {maskedReadOnly && <Banner tone="warn" title={uiText('脱敏只读预览')}>{uiText('该邮件含受限成本、采购价或往来方信息，仅展示脱敏预览，需完整权限后才可覆写或保存复核。')}</Banner>}
       {(analysis.attachmentCount > 0 || analysis.truncated) && <Banner tone="warn" title={uiText(analysis.truncated ? '仅整理了部分正文' : '附件未参与整理')}>{analysis.truncated ? uiText('请核对完整原文及附件。') : ui`请另行核对 ${analysis.attachmentCount} 份附件。`}</Banner>}
       {reviewed ? <>
         <div className="mist-row"><Pill>{uiText(review!.category)}</Pill></div>
-        {review!.fields.map(f => <div className="mist-col" key={f.id}><strong className="mist-cell-strong">{f.field} · {f.value}</strong><span className="mist-sub">{f.quote}</span>{f.corrected && <Pill>{uiText('人工修订')}</Pill>}</div>)}
-        {review!.note && <span className="mist-sub">{review!.note}</span>}<span className="mist-note">{review!.actor} · {shortWhen(review!.at)}</span>
-      </> : <>{analysis.fields.map(f => <div className="mist-col" key={f.id}><span>{f.field} · {f.value}</span><span className="mist-sub">{f.quote}</span></div>)}{!analysis.fields.length && <span className="mist-sub">{uiText('未找到可提取的明确字段')}</span>}</>}
-      {analysis.warnings.map((warning, i) => <Banner key={i} tone="warn" preserveTitle title={warning} />)}
-    </> : m.example ? <>{m.extracted.map((f, i) => <span className="mist-sub" key={i}>{f.field} · {f.value}</span>)}<span className="mist-note">{uiText('示例整理结果')}</span></> : <span className="mist-sub">{uiText('尚未整理此邮件')}</span>}
+        {review!.fields.map(f => <div className="mist-col" key={f.id}><strong className="mist-cell-strong">{maskMailText(f.field)} · {maskMailText(f.value)}</strong><span className="mist-sub">{maskMailText(f.quote)}</span>{f.corrected && <Pill>{uiText('人工修订')}</Pill>}</div>)}
+        {review!.note && <span className="mist-sub">{maskMailText(review!.note)}</span>}<span className="mist-note">{review!.actor} · {shortWhen(review!.at)}</span>
+      </> : <>{analysis.fields.map(f => <div className="mist-col" key={f.id}><span>{maskMailText(f.field)} · {maskMailText(f.value)}</span><span className="mist-sub">{maskMailText(f.quote)}</span></div>)}{!analysis.fields.length && <span className="mist-sub">{uiText('未找到可提取的明确字段')}</span>}</>}
+      {analysis.warnings.map((warning, i) => <Banner key={i} tone="warn" preserveTitle title={maskMailText(warning)} />)}
+    </> : m.example ? <>{m.extracted.map((f, i) => <span className="mist-sub" key={i}>{maskMailText(f.field)} · {maskMailText(f.value)}</span>)}<span className="mist-note">{uiText('示例整理结果')}</span></> : <span className="mist-sub">{uiText('尚未整理此邮件')}</span>}
     {can && <div className="mist-row" style={{ flexWrap: 'wrap' }}>
       {session.hasPermission('ai:chat') && <Button variant="ai" icon={Sparkles} disabled={disabled} data-ai-guide="emails.ai-analyze" data-ai-guide-label={uiText(analysis ? '重新整理' : 'AI 整理')} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => setConsent(true)}>{uiText(busy ? '正在整理…' : analysis ? '重新整理' : 'AI 整理')}</Button>}
       {analyzing && <Button onClick={cancelAnalyze}>{uiText('取消')}</Button>}
-      {analysis && <Button disabled={disabled || maskedReadOnly} data-ai-guide="emails.ai-review" data-ai-guide-label={uiText(reviewed ? '修改复核' : '复核资料')} title={maskedReadOnly ? uiText('当前为脱敏只读预览，需完整成本及采购价权限后才可保存复核') : disabledReason ? uiText(disabledReason) : undefined} onClick={openReview}>{uiText(reviewed ? '修改复核' : '复核资料')}</Button>}
+      {analysis && <Button disabled={disabled || maskedReadOnly} data-ai-guide="emails.ai-review" data-ai-guide-label={uiText(reviewed ? '修改复核' : '复核资料')} title={maskedReadOnly ? uiText('当前为脱敏只读预览，需完整成本、采购价及往来方权限后才可保存复核') : disabledReason ? uiText(disabledReason) : undefined} onClick={openReview}>{uiText(reviewed ? '修改复核' : '复核资料')}</Button>}
       {analysis && <XiaozhuLink question={ui`帮我处理邮件「${shortSubject}」的下一步。`} />}
       {m.attachments.length > 0 && m.folder !== 'trash' && session.hasPermission('ai:chat') && <Button size="sm" variant="quiet" icon={Sparkles} onClick={askXiaozhuAttachments}>{uiText('交给小竹核对附件')}</Button>}
     </div>}
     {showSubmitPicker && <div className="mist-row mist-mail-picker">
-      <Select aria-label={uiText('提交到业务对象')} disabled={disabled} value={target} onChange={e => { const next = e.target.value; setTarget(next); setSubmitFailure(''); submitRevisionRef.current = next ? liveRevision() : undefined; }} placeholder={uiText(options.length ? '选择已关联对象' : m.links.length ? '已全部提交' : '请先关联业务对象')} options={options.map(l => ({ value: keyOf(l), label: `${uiText(EMAIL_LINK_LABEL[l.kind])} · ${emailLinkTarget(state, l, linkVisibility)!.label}`, preserveLabel: true }))} />
+      <Select aria-label={uiText('提交到业务对象')} disabled={disabled} value={target} onChange={e => { const next = e.target.value; setTarget(next); setSubmitFailure(''); submitRevisionRef.current = next ? liveRevision() : undefined; }} placeholder={uiText(options.length ? '选择已关联对象' : m.links.length ? '已全部提交' : '请先关联业务对象')} options={options.map(l => ({ value: keyOf(l), label: `${uiText(EMAIL_LINK_LABEL[l.kind])} · ${maskMailText(emailLinkTarget(state, l, linkVisibility)!.label)}`, preserveLabel: true }))} />
       <Button disabled={disabled || !target} title={submitReason ? uiText(submitReason) : undefined} onClick={() => void submit()}>{uiText('提交到业务对象')}</Button>
     </div>}
     {showSubmitPicker && submitFailure && <Banner tone="bad" title={uiText('操作未完成')}>{uiText(submitFailure)}</Banner>}
     {m.submissions.map(s => { const business = emailLinkTarget(state, s.link, linkVisibility), canOpenBiz = business ? (!canOpenLinkTarget || canOpenLinkTarget(s.link.kind, business.view)) : false, task = state.tasks.find(t => t.id === s.taskId), mine = task?.assigneeIds.includes(String(session.user?.id)); return <div className="mist-col" key={s.taskId}>
-      <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={s.resolution ? 'ok' : 'warn'}>{uiText(s.resolution ? s.resolution.outcome === 'handled' ? '已处理' : '不适用' : '待处理')}</Pill>{business && (canOpenBiz ? <TextLink onClick={() => onOpen(business.view, business.id)}><span>{business.label}</span></TextLink> : <span>{business.label}</span>)}</div>
-      <span className="mist-note">{s.actor} · {shortWhen(s.at)}</span>{s.review?.fields.map(f => <span key={f.id} className="mist-sub">{f.field} · {f.value}</span>)}{s.review?.note && <span className="mist-sub">{s.review.note}</span>}
-      {s.resolution ? <span className="mist-sub">{s.resolution.note} · {s.resolution.actor}</span> : mine && can && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => { handlingRevisionRef.current = liveRevision(); setHandlingFailure(''); setHandling(s.taskId); setOutcome('handled'); setHandlingNote(''); }}>{uiText('记录处理结果')}</Button>}
+      <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={s.resolution ? 'ok' : 'warn'}>{uiText(s.resolution ? s.resolution.outcome === 'handled' ? '已处理' : '不适用' : '待处理')}</Pill>{business && (canOpenBiz ? <TextLink onClick={() => onOpen(business.view, business.id)}><span>{maskMailText(business.label)}</span></TextLink> : <span>{maskMailText(business.label)}</span>)}</div>
+      <span className="mist-note">{s.actor} · {shortWhen(s.at)}</span>{s.review?.fields.map(f => <span key={f.id} className="mist-sub">{maskMailText(f.field)} · {maskMailText(f.value)}</span>)}{s.review?.note && <span className="mist-sub">{maskMailText(s.review.note)}</span>}
+      {s.resolution ? <span className="mist-sub">{maskMailText(s.resolution.note)} · {s.resolution.actor}</span> : mine && can && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => { handlingRevisionRef.current = liveRevision(); setHandlingFailure(''); setHandling(s.taskId); setOutcome('handled'); setHandlingNote(''); }}>{uiText('记录处理结果')}</Button>}
     </div>; })}
     <Dialog open={consent} title={uiText('使用平台 AI 整理？')} onClose={() => setConsent(false)} footer={<><Button onClick={() => setConsent(false)}>{uiText('取消')}</Button><Button variant="ai" disabled={disabled || !canAiChat} title={disabledReason ? uiText(disabledReason) : undefined} data-ai-sensitive="true" onClick={() => void analyze()}>{uiText('开始整理')}</Button></>}>
       <p className="mist-sub">{uiText('将此邮件的主题和正文交给平台配置的模型。附件不参与；结果须复核后才能提交业务。')}</p>
@@ -419,9 +444,9 @@ export function MailReviewPanel({ message: m, state, can, locked, canOpenLinkTar
       <fieldset className="mist-form-lock" disabled={disabled || maskedReadOnly}>
         <FormGrid><Field label={uiText('分类')} full><Select aria-label={uiText('分类')} disabled={disabled || maskedReadOnly} value={category} onChange={e => setCategory(e.target.value)} options={EMAIL_CATEGORIES.map(c => ({ value: c, label: uiText(c) }))} /></Field></FormGrid>
         {editingAnalysis?.fields.map(f => <div className="mist-col" key={f.id}>
-          <Checkbox label={f.field} preserveLabel disabled={disabled || maskedReadOnly} checked={picked.includes(f.id)} onChange={checked => setPicked(ids => checked ? [...ids, f.id] : ids.filter(id => id !== f.id))} />
-          <TextInput aria-label={f.field} value={values[f.id] || ''} disabled={disabled || maskedReadOnly || !picked.includes(f.id)} onChange={e => setValues(v => ({ ...v, [f.id]: e.target.value }))} />
-          <span className="mist-sub">{uiText('原文依据')} · {f.quote}</span>
+          <Checkbox label={maskMailText(f.field)} preserveLabel disabled={disabled || maskedReadOnly} checked={picked.includes(f.id)} onChange={checked => setPicked(ids => checked ? [...ids, f.id] : ids.filter(id => id !== f.id))} />
+          <TextInput aria-label={maskMailText(f.field)} value={values[f.id] || ''} disabled={disabled || maskedReadOnly || !picked.includes(f.id)} onChange={e => setValues(v => ({ ...v, [f.id]: e.target.value }))} />
+          <span className="mist-sub">{uiText('原文依据')} · {maskMailText(f.quote)}</span>
         </div>)}
         <Field label={uiText('复核备注')}><TextArea aria-label={uiText('复核备注')} disabled={disabled || maskedReadOnly} value={note} onChange={e => setNote(e.target.value)} maxLength={1000} /></Field>
       </fieldset>

@@ -105,8 +105,9 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       await authorizeOrderLineWrite(tx, orderId, trustedActor ?? { userId: requesterId } as TokenPayload, 'update');
       await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
       const { actor: submitActor } = await authorizeOrderLineWrite(tx, orderId, trustedActor ?? { userId: requesterId } as TokenPayload, 'update');
-      const order = await tx.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } } });
+      const order = await tx.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } } });
       if (!order || order.deletedAt) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '订单不存在。');
+      if (Array.isArray(order.lines) && order.lines.length > 2000) throw new OrderMainApprovalError('ORDER_LINES_CAP_EXCEEDED', 503, '订单条目数量超出单次主单审批安全上限（2000 条），请联系管理员核对。');
       if (order.status !== 'Pending') throw new OrderMainApprovalError('ORDER_NOT_DRAFT', 409, '只有草稿订单可以提交主单审批。');
       if (!order.lines?.length) throw new OrderMainApprovalError('ORDER_LINES_REQUIRED', 409, '订单至少需要一条条目后才能提交主单审批。');
       const existing = await tx.approvalRequest.findFirst({ where: { actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId, status: 'pending' } });
@@ -365,8 +366,9 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         throw new OrderMainApprovalError('ORDER_APPROVAL_CONTENT_CHANGED', 409, '审批内容已变化，请重新审阅本次原件。');
       if (!asIds(approval.eligibleReviewerIds).includes(input.actorId)) throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '你不在该订单提交时冻结的审批授权名单中。');
       const payload: any = approval.payload || {};
-      const order = await tx.order.findUnique({ where: { id: approval.targetId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } } });
+      const order = await tx.order.findUnique({ where: { id: approval.targetId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } } });
       if (!order || order.deletedAt) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
+      if (Array.isArray(order.lines) && order.lines.length > 2000) throw new OrderMainApprovalError('ORDER_LINES_CAP_EXCEEDED', 503, '订单条目数量超出单次主单审批安全上限（2000 条），请联系管理员核对。');
       const currentReviewers = await resolveEligibleReviewerIds(tx, orderApprovalBusinessLine(order), currentActor?.companyId ?? prior.companyId);
       if (!currentReviewers.includes(input.actorId)) throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '当前账号已不具备该业务域的主单审批资格。');
       const frozenEvidence = verifyOrderMainFrozenEvidence(approval, order);
@@ -402,7 +404,8 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         const transitionId = `OST_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
         await tx.orderStatusTransition.create({ data: { id: transitionId, orderId: order.id, fromStatus: 'Pending', toStatus: 'Confirmed',
           note: `主单审批通过：${approval.id}`, operator: input.actorId, lineId: null, createdAt: BigInt(Date.now()) } });
-        const committedOrder = await tx.order.findUniqueOrThrow({ where: { id: order.id }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } } });
+        const committedOrder = await tx.order.findUniqueOrThrow({ where: { id: order.id }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } } });
+        if (Array.isArray(committedOrder.lines) && committedOrder.lines.length > 2000) throw new OrderMainApprovalError('ORDER_LINES_CAP_EXCEEDED', 503, '订单条目数量超出单次主单审批安全上限（2000 条），请联系管理员核对。');
         await syncOrderEntityReferences(prisma, committedOrder, { source: 'order:main-approval' }, tx);
         await writeRouteAuditLog({ prisma: tx, actorId: input.actorId, source: 'api:order-main-approval',
           operation: 'transition_order_status', targetType: 'Order', targetId: order.id,

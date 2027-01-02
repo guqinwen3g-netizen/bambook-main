@@ -212,7 +212,7 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
         const adminStatus = await verifyPlatformAdminInTx(tx, actor, actor.rawToken);
         if (adminStatus !== 'ok') return adminStatus;
         if (typeof tx.$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${req.params.id} FOR NO KEY UPDATE`;
+          await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${req.params.id} AND "platformRole" = 'platform_admin' FOR NO KEY UPDATE`;
         }
         const where = { platformRole: 'platform_admin', deletedAt: null, companyMembers: { none: {} }, roles: { none: {} } };
         const account = await tx.userAccount.findFirst({ where: { ...where, id: req.params.id } });

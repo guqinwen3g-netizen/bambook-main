@@ -55,7 +55,11 @@ export function nudgeSpec(row: TeamRow, n: Nudge, today: string, run: (c: MistCo
       { key: 'note', label: '说明', type: 'textarea', required: false, maxLength: 200, validate: val => String(val ?? '').trim().length > 200 ? '说明不超过 200 字' : undefined },
     ],
     initialValues: { title: clampNudgeTitle(n.title), due: addDays(today, 2), note: '' },
-    submit: (v: ModuleValues) => run({ type: 'team.nudge', payload: { assigneeId: row.id, title: String(v.title ?? ''), due: String(v.due ?? ''), note: String(v.note ?? ''), target: n.target } } as MistCommand),
+    submit: async (v: ModuleValues) => {
+      const due = String(v.due ?? '').trim();
+      if (!isCalendarDay(due)) throw new Error('完成期限日期无效');
+      return run({ type: 'team.nudge', payload: { assigneeId: row.id, title: String(v.title ?? ''), due, note: String(v.note ?? ''), target: n.target } } as MistCommand);
+    },
   };
 }
 

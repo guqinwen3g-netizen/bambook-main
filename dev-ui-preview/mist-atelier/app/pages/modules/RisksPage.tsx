@@ -10,6 +10,7 @@ import { AlertTriangle, ArrowUpRight, Download, FileText, Gavel, Plus, ShieldAle
 import { Banner, Button, Card, Checklist, DataTable, EmptyState, Facts, MistPage, ObjectCell, PageHeader, Pill, Segmented, SummaryBar, Tabs, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { RISK_ACTIONS, RISK_ACTION_LABEL, RISK_STATE_LABEL, isHighRisk, isReviewedEscalation, pendingEscalation, riskBusinessOwner, riskEffectiveLevel, riskHandleBlocker, riskOwnRefusal, riskSignals, riskSource, riskType, type RiskEscalation, type RiskRecord, type RiskRequestAction, type RiskSignal, type RiskSourceKind, type RiskType } from '../../../../../server/src/shared/mistRisk';
 import { View } from '../../../../../types';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -472,7 +473,7 @@ export function RisksPage() {
     },
   }); };
   const ackSpec = (r: RiskRecord, snap: LockSnapshot): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return { guard, title: '接手风险', submitLabel: '确认接手', description: r.owner === me ? r.title : `${r.title} · ${r.owner} → ${me}`, preserveDescription: true, initialValues: { note: '' }, fields: [{ key: 'note', label: '接手说明', type: 'textarea' }], submit: v => runWithLock({ type: 'platform.risk.transition', payload: { id: r.id, state: 'Acknowledged', resolution: String(v.note ?? '') } }, snap, guard) }; };
-  const planSpec = (r: RiskRecord, snap: LockSnapshot, maskedPlan = false): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return { guard, title: r.plan ? '更新处置方案' : '制定处置方案', submitLabel: '保存', description: r.title, preserveDescription: true, initialValues: { plan: maskedPlan ? '' : (r.plan || ''), planDue: r.planDue || '' }, fields: [{ key: 'plan', label: '处置方案', type: 'textarea', required: true }, { key: 'planDue', label: '计划完成日', type: 'date' }], submit: v => runWithLock({ type: 'platform.risk.plan', payload: { id: r.id, plan: String(v.plan ?? ''), planDue: String(v.planDue ?? '') } }, snap, guard) }; };
+  const planSpec = (r: RiskRecord, snap: LockSnapshot, maskedPlan = false): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return { guard, title: r.plan ? '更新处置方案' : '制定处置方案', submitLabel: '保存', description: r.title, preserveDescription: true, initialValues: { plan: maskedPlan ? '' : (r.plan || ''), planDue: r.planDue || '' }, fields: [{ key: 'plan', label: '处置方案', type: 'textarea', required: true }, { key: 'planDue', label: '计划完成日', type: 'date' }], submit: v => { const planDue = String(v.planDue ?? '').trim(); if (planDue && !isCalendarDay(planDue)) throw new Error('计划完成日无效'); return runWithLock({ type: 'platform.risk.plan', payload: { id: r.id, plan: String(v.plan ?? ''), planDue } }, snap, guard); } }; };
   const escalateSpec = (r: RiskRecord, action: RiskRequestAction = 'waive', snap: LockSnapshot): RiskEditorSpec => { const guard: RiskDialogGuard = { kind: 'risk', riskId: r.id }; return ({
     guard,
     title: action === 'close' ? '申请关闭风险' : '申请审批', submitLabel: '提交审批',

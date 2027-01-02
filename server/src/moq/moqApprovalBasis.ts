@@ -189,9 +189,12 @@ export async function assertCurrentMoqApproval(tx: any, approval: any): Promise<
   if (payload?.moqBasisVersion !== 1 || !payload.moqBasis || payload.contentFingerprint !== payload.moqBasisHash || hashMoqBasis(payload.moqBasis) !== payload.moqBasisHash) fail();
   const order = approval.targetType === 'Order';
   const document = order
-    ? await tx.order.findUnique({ where: { id: approval.targetId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } })
-    : await tx.quotation.findUnique({ where: { id: approval.targetId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
+    ? await tx.order.findUnique({ where: { id: approval.targetId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } } })
+    : await tx.quotation.findUnique({ where: { id: approval.targetId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001 } } });
   if (!document || document.deletedAt != null) fail();
+  if (Array.isArray(document.lines) && document.lines.length > 2000) {
+    throw Object.assign(new Error('单据条目数量超出单次 MOQ 审批核验安全上限（2000 条），请联系管理员核对'), { code: 'ORDER_LINES_CAP_EXCEEDED', statusCode: 503, status: 503 });
+  }
   const { createMoqConfigService } = await import('./moqConfigService');
   const { createMoqResolutionService } = await import('./moqResolutionService');
   const { createMoqValidationService } = await import('./moqValidationService');
