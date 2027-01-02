@@ -1,4 +1,4 @@
-import {mistBusinessDate,mistBusinessInstant,type MistBusinessClock} from '../../../../server/src/shared/mistBusinessClock';
+import {mistBusinessDate,mistBusinessInstant,parseStrictBusinessInstant,type MistBusinessClock} from '../../../../server/src/shared/mistBusinessClock';
 let frozen: MistBusinessClock|undefined;
 /** Bound only from the currently authenticated workspace response; never changes the system clock. */
 export function bindBusinessClock(clock: MistBusinessClock|undefined) { frozen=clock; }
@@ -37,7 +37,7 @@ export function businessInputInstant(value: string): string {
   } else if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?$/.test(trimmed)) {
     normalized = `${trimmed}+08:00`;
   }
-  const parsed = new Date(normalized);
-  if (!Number.isFinite(parsed.getTime())) throw new Error('日期时间格式无效');
-  return parsed.toISOString();
+  const ms = parseStrictBusinessInstant(normalized);
+  if (ms === null) throw new Error('日期时间格式无效');
+  return new Date(ms).toISOString();
 }

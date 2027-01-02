@@ -48,7 +48,7 @@ function makePrisma(opts: {
   const moqThresholdConfigHistory = {
     create: vi.fn().mockImplementation(async ({ data }: any) => ({ ...data })),
     findMany: vi.fn().mockImplementation(async ({ orderBy, take }: any) => {
-      expect(orderBy).toEqual({ changedAt: 'desc' });
+      expect(orderBy).toEqual([{ changedAt: 'desc' }, { id: 'desc' }]);
       return [{ id: 'H1' }, { id: 'H2' }].slice(0, take ?? 50);
     }),
   };

@@ -5,6 +5,7 @@ import { OBSERVED_PRODUCTION_STAGES, observedProductionStages, productionIntake,
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { uiText, uiUnit } from '../../../../services/interfaceLanguage';
 import { businessToday } from '../runtime/businessClock';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { DraftFiles, RecordFiles } from './modules/fulfillmentKit';
@@ -12,6 +13,7 @@ import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { MistPresentedErrorContext } from '../runtime/errorPresentation';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { isOrderWritableInScope } from './modules/PricingPage';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
@@ -21,7 +23,17 @@ const intakeSnapshot = (values: IntakeValues, fileIds: string[]) =>
 
 export function ProductionIntakeEditor({ productionId, initial, onClose }: { productionId: string; initial: boolean; onClose: () => void }) {
   const workspace = useMistWorkspace(), session = useMistSession(), toast = useToast();
+  const liveWorkspaceRef = React.useRef(workspace);
+  liveWorkspaceRef.current = workspace;
+  const liveUserIdRef = React.useRef(session.user?.id || '');
+  liveUserIdRef.current = session.user?.id || '';
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadCustomers = session.hasPermission('relations:read');
+  const hiddenFileNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(workspace.state, { canReadCustomers, canReadSuppliers }),
+    [workspace.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskFileName = (raw: string) => (hiddenFileNames.length ? replaceHiddenCounterpartyNames(raw, hiddenFileNames) : raw);
   const presentedError=React.useContext(MistPresentedErrorContext);
   const previous = workspace.state && (productionObservation(workspace.state, productionId) || productionIntake(workspace.state, productionId)?.snapshot);
   const branch=workspace.state?.productions.find(p=>p.id===productionId),order=workspace.state?.orders.find(o=>o.id===branch?.orderId);
@@ -142,12 +154,20 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
   const blocked = busy || uploading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate || !canPlan;
   const change = (key: keyof typeof values, value: string) => { setValues(v => ({ ...v, [key]: value })); setFailure(''); };
   const validateProgress = () => {
+    const todayStr = businessToday();
     if (!values.asOf) return '请填写进度截至日';
-    if (values.startedOn && values.startedOn > values.asOf) return '实际开产日不能晚于进度截至日';
+    if (!isCalendarDay(values.asOf)) return '进度截至日须为有效日期（YYYY-MM-DD）';
+    if (values.asOf > todayStr) return '进度截至日不能晚于今日';
+    if (values.startedOn) {
+      if (!isCalendarDay(values.startedOn)) return '实际开产日须为有效日期（YYYY-MM-DD）';
+      if (values.startedOn > todayStr) return '实际开产日不能晚于今日';
+      if (values.startedOn > values.asOf) return '实际开产日不能晚于进度截至日';
+    }
     if (values.percent !== '' && (!Number.isFinite(Number(values.percent)) || Number(values.percent) < 0 || Number(values.percent) > 100)) return '工厂进度须在0至100之间';
     if (values.quantity !== '') {
       const q = Number(values.quantity);
-      if (!Number.isFinite(q) || q < 0 || (branch && q > branch.qty) || Math.abs(q * 10000 - Math.round(q * 10000)) > 0.00001) return '本工序数量须在分支计划范围内';
+      const liveBranch = liveWorkspaceRef.current.state?.productions.find(p => p.id === productionId) ?? branch;
+      if (!Number.isFinite(q) || q < 0 || (liveBranch && q > liveBranch.qty) || Math.abs(q * 10000 - Math.round(q * 10000)) > 0.00001) return '本工序数量须在分支计划范围内';
       if (isGarment && !Number.isSafeInteger(q)) return '成衣本工序数量须为整数';
     }
     return '';
@@ -159,6 +179,33 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
     if (!canPlan || blocked || lock.current || !isCurrent()) return;
     const error = validateProgress() || (!values.sourceName.trim() ? '请填写资料来源' : !values.evidence.trim() ? '请填写事实依据' : '');
     if (error) { setFailure(error); return; }
+    const liveWs = liveWorkspaceRef.current;
+    const liveState = liveWs.state;
+    if (liveState) {
+      const liveBranch = liveState.productions.find(p => p.id === productionId);
+      const liveOrder = liveBranch ? liveState.orders.find(o => o.id === liveBranch.orderId) : undefined;
+      const liveFact = liveState.fulfillment?.productionFacts?.find(f => f.productionId === productionId);
+      if (!liveBranch || liveBranch.closed || (liveOrder && ['cancelled', 'void'].includes(liveOrder.governance?.status || ''))) {
+        setFailure('该生产分支已关闭或来源订单已取消，不能保存');
+        return;
+      }
+      if (!isOrderWritableInScope(liveOrder, liveState, liveWs.workspace?.access, liveUserIdRef.current)) {
+        setFailure('当前账号不在该订单可操作范围内');
+        return;
+      }
+      if (liveFact?.hold) {
+        setFailure('该生产分支已异常暂停，不能登记进度');
+        return;
+      }
+      if (liveFact?.completion) {
+        setFailure('该生产分支已登记完工，不能再登记过程进度');
+        return;
+      }
+      if (initial && liveFact?.release) {
+        setFailure('该生产分支已放行开产，不能重复登记线下在制');
+        return;
+      }
+    }
     lock.current = true; setBusy(true); setFailure('');
     const baseRevision = validRevision(openedRevisionRef.current);
     const liveRevision = computeLiveRevision();
@@ -257,7 +304,7 @@ export function ProductionIntakeEditor({ productionId, initial, onClose }: { pro
       </FormGrid> : <FormGrid>
         <Field label={uiText('资料来源')} required full><TextInput aria-label={uiText('资料来源')} value={values.sourceName} disabled={blocked} onChange={e => change('sourceName', e.target.value)} /></Field>
         <Field label={uiText('事实依据')} required full><TextArea aria-label={uiText('事实依据')} value={values.evidence} disabled={blocked} onChange={e => change('evidence', e.target.value)} /></Field>
-        {!!existingFiles.length&&<div className="mist-field" data-full role="group" aria-label={uiText('订单已有资料')}><span className="mist-field-label">{uiText('订单已有资料')}</span><div className="mist-col">{existingFiles.map(file=><Checkbox key={file.id} label={file.name} preserveLabel checked={fileIds.includes(file.id)} disabled={blocked} onChange={checked=>setFileIds(ids=>checked?[...new Set([...ids,file.id])]:ids.filter(id=>id!==file.id))}/>)}</div></div>}
+        {!!existingFiles.length&&<div className="mist-field" data-full role="group" aria-label={uiText('订单已有资料')}><span className="mist-field-label">{uiText('订单已有资料')}</span><div className="mist-col">{existingFiles.map(file=><Checkbox key={file.id} label={maskFileName(file.name)} preserveLabel checked={fileIds.includes(file.id)} disabled={blocked} onChange={checked=>setFileIds(ids=>checked?[...new Set([...ids,file.id])]:ids.filter(id=>id!==file.id))}/>)}</div></div>}
         <div className="mist-field" data-full role="group" aria-label={uiText('原始凭据')}><span className="mist-field-label">{uiText('原始凭据')}</span><DraftFiles ids={fileIds} onChange={ids => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setFileIds(ids); }} disabled={blocked} onBusyChange={next => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch) setUploading(next); }} onFilesUploaded={count => { if (alive.current && activeScopeRef.current === scope && scopeEpochRef.current === capturedRenderEpoch && count > 0) selfUploadStepsRef.current += count; }} hint={uiText("上传原始凭据")} /></div>
       </FormGrid>}</FormSection>
       <FormFooter><Button disabled={busy || uploading} onClick={requestClose}>{uiText(workspace.pending || workspace.pendingCreate ? '关闭' : '取消')}</Button><span className="mist-spacer" />{step > 0 && <Button disabled={blocked} onClick={() => setStep(step-1)}>{uiText('上一步')}</Button>}{step < 2 ? <Button variant="primary" disabled={blocked} onClick={() => { const error = validateProgress()||(step===1&&(!values.sourceName.trim()||!values.evidence.trim())?'请填写资料来源和事实依据':''); if (error) setFailure(error); else setStep(step+1); }}>{uiText('下一步')}</Button> : <Button variant="primary" disabled={blocked} loading={busy} onClick={() => void save()}>{uiText(initial ? '提交承接' : '保存实际进度')}</Button>}</FormFooter>

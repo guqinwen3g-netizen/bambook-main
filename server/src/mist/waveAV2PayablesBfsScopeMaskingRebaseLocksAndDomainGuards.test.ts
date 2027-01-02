@@ -478,7 +478,7 @@ describe('Wave AV2 backend 0-DDL payables BFS, dual-relation scope, bank/review 
 
     expect(res.status).toBe(409);
     expect(res.body.error).toBe('OWNER_ACCOUNT_INACTIVE');
-    expect(lockedIds).toEqual(['u-existing']);
+    expect(lockedIds).toEqual(['owner@example.test', 'u-existing']);
   });
 
   it('AV2-10: POST /admin/users/:id/approve re-verifies department inside tx after lock and returns 409 if deactivated', async () => {
@@ -555,13 +555,17 @@ describe('Wave AV2 backend 0-DDL payables BFS, dual-relation scope, bank/review 
         if (!sql.includes('FOR ')) {
           return [{ id: 't-1', departmentId: 'dept-b', leaderId: 'u-z' }];
         }
-        if (sql.includes('"Department"')) {
-          lockOrder.push('Department');
-          if (Array.isArray(values[0])) lockedDeptIds.push(values[0] as string[]);
-        } else if (sql.includes('"Team"')) {
+        if (sql.includes('FROM "Company"')) {
+          return [{ id: 'co-1', status: 'active' }];
+        }
+        if (sql.includes('FROM "Team"')) {
           lockOrder.push('Team');
           return [{ id: 't-1', departmentId: 'dept-b', leaderId: 'u-z' }];
-        } else if (sql.includes('"UserAccount"')) {
+        }
+        if (sql.includes('FROM "Department"')) {
+          lockOrder.push('Department');
+          if (Array.isArray(values[0])) lockedDeptIds.push(values[0] as string[]);
+        } else if (sql.includes('FROM "UserAccount"')) {
           lockOrder.push('UserAccount');
           if (Array.isArray(values[0])) lockedUserIds.push(values[0] as string[]);
         }

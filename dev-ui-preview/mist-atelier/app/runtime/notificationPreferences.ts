@@ -2,7 +2,7 @@ import {mistActivityTitle} from './activityLabels';
 import {isRecognizedMistInvoice,mistMoneyMinor} from '../../../../server/src/shared/mistWorkspacePure';
 import type {MistNotification,MistState,MistTarget} from '../../../../server/src/shared/mistWorkspace';
 import {uiText} from '../../../../services/interfaceLanguage';
-import {collectHiddenCounterpartyNames,isRiskSourceHidden,replaceHiddenCounterpartyNames} from './riskPrivacy';
+import {collectHiddenCounterpartyNames,isRiskSourceHidden,replaceHiddenCounterpartyNames,stripHiddenCounterpartyNames} from './riskPrivacy';
 
 type CanRead=(view:string)=>boolean;
 export type NotificationVisibilityOptions={
@@ -75,18 +75,27 @@ export function visibleMistNotifications(state:MistState|null|undefined,canRead:
     const category=item.category??'general',prefs=state.settings.notifications;
     return category==='qc'?prefs.qc:category==='shipping'?prefs.shipping:category==='suggestion'?prefs.suggestions:true;
   }).sort((a,b)=>b.at.localeCompare(a.at)).map(item=>{
+    const stripPlaceholders=!canReadCustomers||!canReadSuppliers;
     let title=mistActivityTitle(state,item.title,item.target),detail=item.detail;
+    let searchDetailSource=detail;
     // Compact the old generated notice in presentation; keep stored communication facts untouched.
     if(item.target.view==='claims'){
       title=title.replace(/ · 新客诉待关注$/,' · 新客诉');
       const legacy=/^业务员 (.+?) 已通知质检、跟单与工厂（(.+)）配合核实；通知工厂不代表认定责任或答应客户金额。$/.exec(detail);
-      if(legacy)detail=legacy[1]+' · '+(canReadSuppliers?legacy[2]:uiText('已隐藏'));
+      if(legacy){
+        detail=legacy[1]+' · '+(canReadSuppliers?legacy[2]:uiText('已隐藏'));
+        searchDetailSource=canReadSuppliers?`${legacy[1]} · ${legacy[2]}`:legacy[1];
+      }
     }
+    const searchText=[
+      stripHiddenCounterpartyNames(title,hiddenNames,{stripPlaceholders}),
+      stripHiddenCounterpartyNames(searchDetailSource,hiddenNames,{stripPlaceholders}),
+    ].filter(Boolean).join(' ');
     if(hiddenNames.length){
       title=replaceHiddenCounterpartyNames(title,hiddenNames);
       detail=replaceHiddenCounterpartyNames(detail,hiddenNames);
     }
-    return title===item.title&&detail===item.detail?item:{...item,title,detail};
+    return {...item,title,detail,searchText};
   });
 }
 export type MistDigestItem={id:string;label:string;detail:string;target:MistTarget};

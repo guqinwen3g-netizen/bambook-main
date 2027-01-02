@@ -10,6 +10,7 @@ import { useMistSession } from '../../runtime/auth';
 import { usePrivateImageResource } from '../../runtime/usePrivateImage';
 import { useNav } from '../../nav';
 import { businessNow, safeBusinessDate } from '../../runtime/businessClock';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { PRODUCT_SPEC_FIELDS, type MarketProduct, type MarketQuotation, type MarketState } from '../../../../../server/src/shared/mistMarket';
 import { developmentInitiator } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import { relationHoldReason, supplierRelationArchivedReason } from '../../../../../server/src/shared/mistRelationHold';
@@ -23,6 +24,7 @@ import {TrimCatalogDetails} from './TrimCatalogDetails';
 import {FileName} from '../../runtime/files';
 import { isRevisionConflictError, useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 export function buildWritableProductCustomerSet(
   state: ReturnType<typeof useMistWorkspace>['state'],
@@ -175,6 +177,11 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
   const [editingSnap, setEditingSnap] = React.useState<LockSnapshot | null>(null);
   const canReadSuppliers = session.hasPermission('suppliers:read');
   const canReadCustomers = session.hasPermission('relations:read');
+  const hiddenCounterpartyNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : '');
   const scopeKey = `${w.workspace?.id ?? ''}\0${session.sessionKey || ''}\0${session.user?.id || ''}`;
   const readLiveProductRevision = React.useCallback(() => {
     const g = validRevision(w.getLiveRevision?.());
@@ -202,13 +209,13 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
     { key: 'kind', header: '类型', width: '64px', render: r => <Pill tone={r.kind === '订单' ? 'accent' : 'neutral'}>{r.kind}</Pill> },
     { key: 'code', header: '单号', width: 'minmax(120px,1fr)', render: r => <Mono preserve>{r.code}</Mono> },
     { key: 'status', header: '状态', width: '96px', render: r => r.status },
-    { key: 'basis', header: '依据', width: 'minmax(120px,1fr)', render: r => <span className="mist-product-basis">{r.basis}</span> },
+    { key: 'basis', header: '依据', width: 'minmax(120px,1fr)', render: r => <span className="mist-product-basis">{maskText(r.basis)}</span> },
     { key: 'date', header: '日期', width: '96px', render: r => r.date },
   ];
   return <div className="mist-col mist-product-profile">
     <section className="mist-product-section" aria-label={uiText("规格参数")}>
       <CardHeader title={ui`${uiText(PRODUCT_CATEGORY_LABEL[product.category])}规格`} />
-      <KeyValue items={[...specFields.map(f => ({ label: f.label, value: product.specs?.[f.key] ? `${product.specs[f.key]}${f.unit ? ' ' + uiUnit(f.unit) : ''}` : uiText('未登记') })), { label: '计价单位 / 参考价', value: productPriceText(product) }]} />
+      <KeyValue items={[...specFields.map(f => ({ label: f.label, value: product.specs?.[f.key] ? `${maskText(product.specs[f.key])}${f.unit ? ' ' + uiUnit(f.unit) : ''}` : uiText('未登记') })), { label: '计价单位 / 参考价', value: productPriceText(product) }]} />
       {product.category === 'fabric' && product.unit === '件' && <Banner tone="warn" title={uiText("面料计价单位为“件”")}>{uiText("请核对是否应按米、码或公斤计价。")}</Banner>}
     </section>
     {product.category==='garment'&&!!product.materialUses?.length&&<section className="mist-product-section"><CardHeader title={uiText('归档用料')}/><GarmentMaterialRows rows={product.materialUses}/></section>}
@@ -221,9 +228,9 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
     <section className="mist-product-section" aria-label={uiText("来源链")}>
       <CardHeader title={uiText("来源链")} />
       {product.sourceVersionId ? <ol className="mist-product-chain">
-        <li><span>{uiText("开发案")}</span><strong>{dev ? <Mono preserve>{dev.code}</Mono> : '开发案已不存在'}</strong>{dev && <small>{dev.name}</small>}</li>
-        <li><span>{uiText("准确版本")}</span><strong>{uiText(version ? version.label : '版本已不存在')}</strong>{version && <small>{canReadSuppliers ? version.factory : uiText('已隐藏')}</small>}</li>
-        <li><span>{uiText("QC 结论")}</span><strong>{uiText(version?.qc ? ({ pass: '通过', conditional: '有保留通过 · 需关注', reject: '不通过' } as const)[version.qc.result] : '无记录')}</strong>{version?.qc && <small>{version.qc.reviewer} · {version.qc.report}</small>}{version?.qc?.result === 'conditional' && <small>{uiText("QC 意见：")}{version.qc.opinion || '见 QC 报告'}</small>}</li>
+        <li><span>{uiText("开发案")}</span><strong>{dev ? <Mono preserve>{dev.code}</Mono> : '开发案已不存在'}</strong>{dev && <small>{maskText(dev.name)}</small>}</li>
+        <li><span>{uiText("准确版本")}</span><strong>{uiText(version ? maskText(version.label) : '版本已不存在')}</strong>{version && <small>{canReadSuppliers ? maskText(version.factory) : uiText('已隐藏')}</small>}</li>
+        <li><span>{uiText("QC 结论")}</span><strong>{uiText(version?.qc ? ({ pass: '通过', conditional: '有保留通过 · 需关注', reject: '不通过' } as const)[version.qc.result] : '无记录')}</strong>{version?.qc && <small>{version.qc.reviewer} · {maskText(version.qc.report)}</small>}{version?.qc?.result === 'conditional' && <small>{uiText("QC 意见：")}{maskText(version.qc.opinion) || '见 QC 报告'}</small>}</li>
         <li><span>{uiText("数字档案")}</span><strong><Mono preserve>{product.sku}</Mono></strong><small>{safeBusinessDate(product.createdAt)}{uiText(" 建档")}</small></li>
       </ol> : <EmptyState compact title={uiText("手工建档")} />}
     </section>
@@ -294,6 +301,12 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
     return () => { liveRef.current = false; };
   }, []);
   const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const hiddenDialogNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskDialogText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenDialogNames) : '');
   const canWrite = session.hasPermission('products:write') && canReadCustomers;
   const currentSnapshot = React.useMemo(() => stableJson(rows.map(r => ({ customerId: r.customerId, code: r.code }))), [rows]);
   const [initialSnapshot] = React.useState(currentSnapshot);
@@ -338,7 +351,7 @@ function CustomerCodeDialog({ product, snap: propSnap, revLock, onClose }: { pro
     }
   };
   return <>
-    <Dialog open onClose={requestClose} title={uiText("客户编码表")} description={<span>{`${product.sku} · ${product.name}`}</span>} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={submitBlocked} onClick={save}>{uiText(busy ? '保存中…' : '保存')}</Button></>}>
+    <Dialog open onClose={requestClose} title={uiText("客户编码表")} description={<span>{`${product.sku} · ${maskDialogText(product.name)}`}</span>} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={submitBlocked} onClick={save}>{uiText(busy ? '保存中…' : '保存')}</Button></>}>
       <div className="mist-col">
         {rows.map((r, i) => {
           const rowOutOfScope = !canManageCustomer(r.customerId);
@@ -375,6 +388,14 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
   const sources = product.sources || [];
   const isTrim=product.category==='trimming',session=useMistSession();
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadCustomers = session.hasPermission('relations:read');
+  const hiddenSourceNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskSourceText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenSourceNames) : '');
+  const sourceHasHiddenConditions = (src: NonNullable<MarketProduct['sources']>[number], hiddenNames = hiddenSourceNames) =>
+    Boolean(src.quoteTerms?.conditions && hiddenNames.length && replaceHiddenCounterpartyNames(src.quoteTerms.conditions, hiddenNames, '__HIDDEN__') !== src.quoteTerms.conditions);
   const name = (id: string, masked?: boolean) => (masked || !canReadSuppliers) ? uiText('已隐藏') : (market?.suppliers.find(s => s.id === id)?.name || '供应商已不存在');
   const [viewingTerms,setViewingTerms]=React.useState<string|null>(null);
   const currentOffer=viewingTerms?product.sources?.find(s=>s.supplierId===viewingTerms&&!s.supplierMasked):undefined,terms=currentOffer?.quoteTerms;
@@ -407,6 +428,8 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
   React.useLayoutEffect(() => { liveStateRef.current = w.state; }, [w.state]);
   const liveCanReadSupRef = React.useRef(canReadSuppliers);
   liveCanReadSupRef.current = canReadSuppliers;
+  const liveCanReadCustRef = React.useRef(canReadCustomers);
+  liveCanReadCustRef.current = canReadCustomers;
   React.useEffect(()=>{if(!canQuote&&!w.saving)setEditing(null);},[canQuote,w.saving]);
   React.useEffect(()=>{if(!canSeeSourcePrice||!canReadSuppliers)setViewingTerms(null);},[canSeeSourcePrice,canReadSuppliers]);
   const writeLocked = w.saving || !!w.pending || !!w.pendingCreate;
@@ -460,10 +483,28 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
         ]:[]),{ key: 'note', label: '说明', type: 'textarea' }],
       submit: async v => {
         if (!canQuoteRef.current) throw new Error('没有维护供应来源报价的权限');
+        const liveState = liveStateRef.current ?? w.state;
+        if (src) {
+          const liveHidden = collectHiddenCounterpartyNames(liveState, {
+            canReadCustomers: liveCanReadCustRef.current,
+            canReadSuppliers: liveCanReadSupRef.current,
+          });
+          const liveProd = liveState?.market.products?.find(p => p.id === product.id);
+          const liveSrc = liveProd?.sources?.find(s => s.supplierId === src.supplierId) ?? src;
+          if (sourceHasHiddenConditions(src, liveHidden) || sourceHasHiddenConditions(liveSrc, liveHidden)) {
+            throw new Error('当前账号无权查看该报价条件包含的保密信息，暂不可编辑');
+          }
+        }
         const chosenSupplierId = String(v.supplierId ?? '').trim();
         if (!src || chosenSupplierId !== src.supplierId) {
-          const blocker = supplierSourceBlocker(liveStateRef.current ?? w.state, chosenSupplierId, !liveCanReadSupRef.current);
+          const blocker = supplierSourceBlocker(liveState, chosenSupplierId, !liveCanReadSupRef.current);
           if (blocker) throw new Error(blocker);
+        }
+        if (isTrim) {
+          const quoteDate = String(v.quoteDate ?? '').trim();
+          if (!isCalendarDay(quoteDate)) {
+            throw new Error('报价日期须为有效日期（YYYY-MM-DD）');
+          }
         }
         const rawPrice = String(v.price ?? '').trim();
         if (!/^\d{1,12}(\.\d{1,4})?$/.test(rawPrice) || !(Number(rawPrice) > 0)) {
@@ -510,12 +551,15 @@ function ProductSources({ product, canWrite, revLock, scopeKey }: { product: Mar
       { key: 'supplier', header: '供应商', width: 'minmax(140px,1fr)', render: r => <span>{name(r.supplierId, r.supplierMasked)}{!(r.supplierMasked || !canReadSuppliers) && r.supplierCode ? <small className="mist-cell-sub">{r.supplierCode}</small> : null}</span> },
       { key: 'price', header: '报价', width: '150px', align: 'right', render: r => (r.priceMasked || !canSeeSourcePrice) ? <span className="mist-muted">{uiText('已隐藏')}</span> : r.quoteTerms?<Button size="sm" variant="quiet" onClick={()=>setViewingTerms(r.supplierId)}>{r.currency} {r.price} / {uiUnit(r.quoteTerms.unit)}</Button>:<span className="mist-num">{r.currency} {r.price}</span> },
       { key: 'terms', header: 'MOQ / 交期', width: '120px', render: r => { const moqUnit = uiUnit(r.quoteTerms?.moqUnit || product.unit); return <span>{[r.moq && (moqUnit ? `${r.moq} ${moqUnit}` : `${r.moq}`), r.leadDays ? ui`${r.leadDays} 天` : ''].filter(Boolean).join(' · ') || '—'}</span>; } },
-      { key: 'act', header: '', width: '140px', render: r => canQuote && !(r.supplierMasked || !canReadSuppliers) ? <span className="mist-row">{!(r.priceMasked || !canSeeSourcePrice) && <Button size="sm" variant="quiet" disabled={writeLocked} onClick={() => setEditing(spec(r))}>{uiText('更新报价')}</Button>}<Button size="sm" variant="quiet" disabled={writeLocked} onClick={() => setEditing(removeSpec(r))}>{uiText('移除')}</Button></span> : null },
+      { key: 'act', header: '', width: '140px', render: r => {
+        const condHidden = sourceHasHiddenConditions(r);
+        return canQuote && !(r.supplierMasked || !canReadSuppliers) ? <span className="mist-row">{!(r.priceMasked || !canSeeSourcePrice) && <Button size="sm" variant="quiet" disabled={writeLocked || condHidden} title={condHidden ? uiText('当前账号无权查看该报价条件包含的保密信息，暂不可编辑') : undefined} onClick={() => setEditing(spec(r))}>{uiText('更新报价')}</Button>}<Button size="sm" variant="quiet" disabled={writeLocked} onClick={() => setEditing(removeSpec(r))}>{uiText('移除')}</Button></span> : null;
+      } },
     ]} /> : <EmptyState compact title={uiText('未登记其他供应来源')} />}
     {currentOffer&&terms&&<Dialog open title={name(currentOffer.supplierId, currentOffer.supplierMasked)+' · '+uiText('供应报价')} preserveTitle onClose={()=>setViewingTerms(null)}>
       <KeyValue items={[{label:'报价日期',value:terms.date},{label:'供应报价',value:(currentOffer.priceMasked||!canSeeSourcePrice)?uiText('已隐藏'):currentOffer.currency+' '+currentOffer.price+' / '+uiUnit(terms.unit)},
-        ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+(uiUnit(terms.moqUnit)?' '+uiUnit(terms.moqUnit):'')}]:[]),...(!(currentOffer.priceMasked||!canSeeSourcePrice)&&terms.conditions?[{label:'适用条件',value:terms.conditions}]:[])]}/>
-      {!(currentOffer.priceMasked||!canSeeSourcePrice)&&terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={file}/>:null;})}
+        ...(currentOffer.moq?[{label:'起订量',value:currentOffer.moq+(uiUnit(terms.moqUnit)?' '+uiUnit(terms.moqUnit):'')}]:[]),...(!(currentOffer.priceMasked||!canSeeSourcePrice)&&terms.conditions?[{label:'适用条件',value:maskSourceText(terms.conditions)}]:[])]}/>
+      {!(currentOffer.priceMasked||!canSeeSourcePrice)&&terms.fileIds.map(id=>{const file=w.state?.files.find(f=>f.id===id);return file?<FileName key={id} file={{ ...file, name: maskSourceText(file.name) }}/>:null;})}
     </Dialog>}
     {!!product.priceHistory?.length && canSeeSourcePrice && <KeyValue items={product.priceHistory.slice().reverse().slice(0, 8).map(h => { const masked = Boolean(h.supplierMasked || !canReadSuppliers || product.costMasked || sources.find(s => !s.supplierMasked && s.supplierId && s.supplierId === h.supplierId)?.priceMasked); return { label: `${safeBusinessDate(h.at)} · ${name(h.supplierId, h.supplierMasked)}`, value: masked ? uiText('已隐藏') : h.from ? `${h.from} → ${h.to}` : h.to }; })} />}
     {!!purchases.length && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{purchases.slice(0, 6).map(p => { const supLabel = canReadSuppliers ? p.supplier : uiText('已隐藏'); return canOpenProcurement ? <Button key={p.id} size="sm" variant="quiet" onClick={() => go('procurement', p.id)}>{p.code} · {supLabel}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</Button> : <span key={p.id} className="mist-note">{p.code} · {supLabel}{p.priceMasked || !canSeePurchasePrice ? '' : ` · ${p.price} ${p.currency}`}</span>; })}</div>}

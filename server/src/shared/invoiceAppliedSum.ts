@@ -67,18 +67,50 @@ function num(v: unknown): number {
  * ⚠️ 返回 number 是为兼容既有批量消费点（它们本就 `Number(...)` 转换）；
  *    单张票的**精确判据**仍用 `allocationService.sumAppliedAmount`（Decimal，含状态机守卫）。
  */
+const APPLIED_SUM_IN_CHUNK = 200;
+const APPLIED_SUM_CHUNK_CAP = 5000;
+const APPLIED_SUM_TOTAL_CAP = 20000;
+
+function appliedSumCapError() {
+  return Object.assign(new Error('发票核销汇总记录超出安全上限，请缩小查询范围后重试'), {
+    code: 'APPLIED_SUM_CAP_EXCEEDED',
+    statusCode: 503,
+  });
+}
+
+async function queryAllocationsChunked(
+  findMany: (args: any) => Promise<unknown>,
+  uniqueIds: string[],
+): Promise<Array<{ invoiceId: string; appliedAmount: unknown }>> {
+  if (uniqueIds.length > APPLIED_SUM_TOTAL_CAP) throw appliedSumCapError();
+  const collected: Array<{ invoiceId: string; appliedAmount: unknown }> = [];
+  for (let i = 0; i < uniqueIds.length; i += APPLIED_SUM_IN_CHUNK) {
+    const chunk = uniqueIds.slice(i, i + APPLIED_SUM_IN_CHUNK);
+    const raw = await findMany({
+      where: { invoiceId: { in: chunk } },
+      select: { invoiceId: true, appliedAmount: true },
+      orderBy: { id: 'asc' },
+      take: APPLIED_SUM_CHUNK_CAP + 1,
+    });
+    const rows = Array.isArray(raw) ? (raw as Array<{ invoiceId: string; appliedAmount: unknown }>) : [];
+    if (rows.length > APPLIED_SUM_CHUNK_CAP) throw appliedSumCapError();
+    if (collected.length + rows.length > APPLIED_SUM_TOTAL_CAP) throw appliedSumCapError();
+    for (const r of rows) collected.push(r);
+  }
+  return collected;
+}
+
 export async function sumAppliedAmountByInvoice(
   tx: AppliedSumTx,
   invoiceIds: string[],
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   if (!tx || invoiceIds.length === 0) return out;
+  const uniqueIds = [...new Set(invoiceIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return out;
 
-  if (tx.invoiceAllocation?.findMany) {
-    const allocs = (await tx.invoiceAllocation.findMany({
-      where: { invoiceId: { in: invoiceIds } },
-      select: { invoiceId: true, appliedAmount: true },
-    })) as Array<{ invoiceId: string; appliedAmount: unknown }>;
+  if (typeof tx.invoiceAllocation?.findMany === 'function') {
+    const allocs = await queryAllocationsChunked(args => tx.invoiceAllocation!.findMany!(args), uniqueIds);
     for (const a of allocs) {
       const prev = out.get(a.invoiceId);
       out.set(a.invoiceId, (prev === undefined ? 0 : prev) + num(a.appliedAmount));
@@ -86,11 +118,8 @@ export async function sumAppliedAmountByInvoice(
   }
 
   // 兼容性守卫：历史测试替身的 mock prisma 未必有 creditNoteAllocation（真库恒存在）
-  if (tx.creditNoteAllocation?.findMany) {
-    const cnAllocs = (await tx.creditNoteAllocation.findMany({
-      where: { invoiceId: { in: invoiceIds } },
-      select: { invoiceId: true, appliedAmount: true },
-    })) as Array<{ invoiceId: string; appliedAmount: unknown }>;
+  if (typeof tx.creditNoteAllocation?.findMany === 'function') {
+    const cnAllocs = await queryAllocationsChunked(args => tx.creditNoteAllocation!.findMany!(args), uniqueIds);
     for (const a of cnAllocs) {
       const prev = out.get(a.invoiceId);
       out.set(a.invoiceId, (prev === undefined ? 0 : prev) + num(a.appliedAmount));
@@ -111,11 +140,10 @@ export async function sumCreditNoteAppliedByInvoice(
 ): Promise<Map<string, number>> {
   const out = new Map<string, number>();
   if (!tx || invoiceIds.length === 0) return out;
-  if (tx.creditNoteAllocation?.findMany) {
-    const cnAllocs = (await tx.creditNoteAllocation.findMany({
-      where: { invoiceId: { in: invoiceIds } },
-      select: { invoiceId: true, appliedAmount: true },
-    })) as Array<{ invoiceId: string; appliedAmount: unknown }>;
+  const uniqueIds = [...new Set(invoiceIds.filter(Boolean))];
+  if (uniqueIds.length === 0) return out;
+  if (typeof tx.creditNoteAllocation?.findMany === 'function') {
+    const cnAllocs = await queryAllocationsChunked(args => tx.creditNoteAllocation!.findMany!(args), uniqueIds);
     for (const a of cnAllocs) {
       const prev = out.get(a.invoiceId);
       out.set(a.invoiceId, (prev === undefined ? 0 : prev) + num(a.appliedAmount));

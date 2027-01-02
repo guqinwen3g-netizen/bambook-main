@@ -486,9 +486,31 @@ describe('Wave CF1: workQueue, XiaozhuThread, CostEvidence, Statements, FX/Rebat
     expect(host.textContent).not.toContain('CUST-SECRET-99');
     expect(host.textContent).toContain('已隐藏');
 
-    const mailBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('用邮箱发送'))!;
+    const mailBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('用邮箱发送')) as HTMLButtonElement;
     expect(mailBtn).toBeTruthy();
+    // CU1-03: customer-bound lookbook PDF cannot be emailed or downloaded without relations:read
+    expect(mailBtn.disabled).toBe(true);
     act(() => mailBtn.click());
+    expect(store.composeIntent).not.toHaveBeenCalled();
+
+    // Generic lookbook (no customerId) can be emailed with hidden counterparty names masked from subject
+    state.market.lookbooks.push({
+      id: 'lb2',
+      name: '2027秋冬画册 · 星河服饰',
+      customerId: '',
+      status: 'Prepared',
+      productIds: ['p1'],
+      fileIds: [],
+      currentDocumentId: 'doc2',
+      documents: [{ id: 'doc2', fileId: 'f-pdf', createdAt: '2026-07-01T08:00:00.000Z' }],
+      snapshots: [{ id: 'p1', sku: 'SKU-01', customerCode: 'CUST-SECRET-99', name: '羊毛大衣', specification: 'M' }],
+    } as any);
+    store.route = { view: 'marketing', section: 'lookbooks', id: 'lb2', detail: 'full' };
+    renderWithProviders(<MarketingPage />, store.route);
+    const genericMailBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('用邮箱发送')) as HTMLButtonElement;
+    expect(genericMailBtn).toBeTruthy();
+    expect(genericMailBtn.disabled).toBe(false);
+    act(() => genericMailBtn.click());
     expect(store.composeIntent).toHaveBeenCalledTimes(1);
     const intentArg = store.composeIntent.mock.calls[0][0];
     expect(intentArg.to).toBe('');

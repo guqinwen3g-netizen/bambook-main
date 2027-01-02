@@ -376,7 +376,16 @@ export function PlatformReportsPage() {
     [state],
   );
   const view: MarginView = viewChoice ?? defaultView;
-  const invalid = !!from && !!to && from > to;
+  const badFrom = Boolean(from && !isCalendarDay(from));
+  const badTo = Boolean(to && !isCalendarDay(to));
+  const badRange = Boolean(from && to && !badFrom && !badTo && from > to);
+  const badFxMonth = Boolean(tab === 'margin' && (view === 'period' || view === 'actual') && fxMonth && !/^\d{4}-(0[1-9]|1[0-2])$/.test(fxMonth));
+  const invalid = badFrom || badTo || badRange || badFxMonth;
+  const invalidBannerTitle = badRange
+    ? '起始日期不能晚于结束日期'
+    : badFxMonth
+      ? '暂估月份格式无效（须为 YYYY-MM）'
+      : '请填写有效的起止日期（YYYY-MM-DD）';
   const cashResult = React.useMemo<{ rows: FinanceMonthRow[]; error: string }>(() => {
     if (!state || invalid || tab !== 'cash') return { rows: [], error: '' };
     try {
@@ -653,7 +662,7 @@ export function PlatformReportsPage() {
     <Tabs<ReportTab> value={tab} onChange={next => go('reports', undefined, { section: next })} options={[{ value: 'sales', label: '客户销售额', guideKey: 'reports.tab.sales', guideLabel: uiText('客户销售额') }, ...(canSeeProfit ? [{ value: 'margin' as const, label: '订单毛利', guideKey: 'reports.tab.margin', guideLabel: uiText('订单毛利') }] : []), ...(canSeeMargin ? [{ value: 'actual' as const, label: '订单核算', guideKey: 'reports.tab.actual', guideLabel: uiText('订单核算') }] : []), { value: 'aging', label: '应收账龄', guideKey: 'reports.tab.aging', guideLabel: uiText('应收账龄') }, ...(canSeeMargin ? [{ value: 'cash' as const, label: '资金月报', guideKey: 'reports.tab.cash', guideLabel: uiText('资金月报') }] : []), { value: 'orders', label: '订单进度与逾期', count: overdueOrderCount || undefined, guideKey: 'reports.tab.orders', guideLabel: uiText('订单进度与逾期') }]} />
     <section className="mist-section" data-report-results>{tab === 'sales' ? <>
       <Toolbar><Field label={uiText("统计日期")}><Select aria-label={uiText("统计日期")} value={salesBasis} onChange={e => setSalesBasis(e.target.value as SalesBasis)} options={(Object.keys(SALES_BASIS_LABEL) as SalesBasis[]).map(k => ({ value: k, label: SALES_BASIS_LABEL[k] }))} /></Field><Field label={uiText("起日")}><TextInput aria-label={uiText("起日")} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput aria-label={uiText("止日")} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
-      {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
+      {invalid && <Banner tone="bad" title={uiText(invalidBannerTitle)} />}
       <StatGrid cols={3}><StatCard icon={Package} label={uiText("订单金额")} value={totals(sales, r => r.amount)} /><StatCard icon={Receipt} label={uiText("已收")} value={totals(sales, r => r.received)} /><StatCard icon={Clock} label={uiText("未收")} value={totals(sales, r => r.open)} /></StatGrid>
       <section className="mist-section"><Card><DataTable ariaLabel={uiText("客户销售额")} rows={pagedSales} rowKey={r => r.id} loading={workspace.loading} columns={salesColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={900} empty={<EmptyState title={uiText("当前范围没有订单")} description={uiText("调整日期或币种后重新查看。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
       <p className="mist-note">{ui`按${uiText(SALES_BASIS_LABEL[salesBasis])}统计；“已收”仅计银行核销实收，贷项、扣费与核销调整单列“非现金冲减”。`}</p>
@@ -661,7 +670,7 @@ export function PlatformReportsPage() {
       <Toolbar><Field label={uiText("订单创建起日")}><TextInput aria-label={uiText("订单创建起日")} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("订单创建止日")}><TextInput aria-label={uiText("订单创建止日")} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}
         <Field label={uiText("折算口径")}><span data-ai-guide="reports.fx-basis" data-ai-guide-label={uiText("折算口径")} style={{ display: 'flex', flexDirection: 'column', width: '100%', minWidth: 0 }}><Select aria-label={uiText("折算口径")} value={view} onChange={e => setView(e.target.value as MarginView)} options={[{ value: 'actual', label: '人民币 · 实际结汇' }, { value: 'period', label: '人民币 · 月末暂估' }, { value: 'quote', label: '人民币 · 报价预计' }, { value: 'none', label: '原币（不折算）' }]} /></span></Field>
         {(view === 'period' || view === 'actual') && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("暂估月份")} value={fxMonth} onChange={e => setFxMonth(e.target.value)} /></Field>}</Toolbar>
-      {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
+      {invalid && <Banner tone="bad" title={uiText(invalidBannerTitle)} />}
       {view === 'none' ? <>
         <StatGrid>{marginTotals.length ? marginTotals.map(t => <StatCard key={t.currency} icon={TrendingUp} label={ui`${t.currency} 毛利 · ${t.orders} 单`} value={t.margin === null ? uiText('待核对') : money(t.margin)} foot={t.margin === null ? undefined : ui`毛利率 ${percent(t.rate)}`} />) : <StatCard icon={TrendingUp} label={uiText("毛利")} value="—" foot={margin.length ? uiText("暂无可算订单") : undefined} />}</StatGrid>
         <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利")} rows={pagedMargin} rowKey={r => r.id} loading={workspace.loading} columns={marginColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={920} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
@@ -681,7 +690,7 @@ export function PlatformReportsPage() {
       </>}
     </> : tab === 'cash' ? <>
       <Toolbar><Field label={uiText("起日")}><TextInput aria-label={uiText("起日")} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput aria-label={uiText("止日")} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
-      {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
+      {invalid && <Banner tone="bad" title={uiText(invalidBannerTitle)} />}
       {cashError ? <FailureNotice title={uiText("资金月报计算失败")} detail={uiText(cashError)} /> : <section className="mist-section"><Card><DataTable ariaLabel={uiText("资金月报")} rows={pagedCash} rowKey={r => r.month + '|' + r.currency} loading={workspace.loading} minWidth={916} columns={cashColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally empty={<EmptyState title={uiText("当前范围没有资金记录")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>}
       <p className="mist-note">{uiText("净流入 = 收款 − 付款（不含账户间结汇转入/转出）。")}{!rebateShown && rebateClaimsReceived > 0 ? uiText(" 收款不含出口退税到账。") : ''}</p>
     </> : tab === 'actual' ? (state ? <><p className="mist-note" style={{ marginBottom: 12 }}>{uiText("实际结算扣款后采购额口径，含费用、红冲与坏账（合同采购额预估见“订单毛利”）。")}</p><OrderActualCostPanel key={route.id || ''} initialOrderId={route.id} state={state} rebate={rebateView} profitHidden={!session.hasPermission('sensitive:profit')} materialCostBasis={workspace.workspace?.costMaterialBasis === null ? null : workspace.workspace?.costMaterialBasis??(workspace.workspace?.access?.hidden.some(section=>section.key==='inventory')?null:undefined)} claimCostBasis={workspace.workspace?.costClaimBasis===null?null:workspace.workspace?.access?.hidden.some(section=>section.key==='claims')?workspace.workspace.costClaimBasis??null:undefined} asOf={asOf} canWrite={!!session.localMode || session.hasPermission('invoices:write')} busy={workspace.loading || workspace.saving || !!workspace.pending || !!workspace.pendingCreate} inFlight={workspace.saving} run={(c, options) => (options?.expectedRevision !== undefined ? workspace.run(c, { expectedRevision: options.expectedRevision }) : workspace.run(c))} onErrorPresented={workspace.dismissError} onOpenFx={session.canAccessView('payment-vouchers' as any) ? () => go('payment-vouchers', undefined, { section: 'accounts' }) : undefined} /></> : <EmptyState title={uiText("正在读取数据")} compact />) : tab === 'aging' ? <>

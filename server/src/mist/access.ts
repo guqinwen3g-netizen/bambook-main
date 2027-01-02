@@ -379,13 +379,46 @@ export function maskKnownBankHintsOnly(text: string, accountNos: readonly string
     const compact = accountNo.replace(/[\s-]+/g, '');
     if (compact.length >= 6 && !/^\*+$/.test(compact) && !/^\*+[^*]{1,4}$/.test(compact)) {
       const flex = compact.split('').map(escapeRegExp).join('[\\s-]*');
-      out = out.replace(new RegExp(`(?<![A-Za-z0-9*-])${flex}(?![A-Za-z0-9-])`, 'g'), maskSupplierAccountNo(compact));
+      out = out.replace(new RegExp(`(?<![A-Za-z0-9*-])${flex}(?![A-Za-z0-9-])`, 'gi'), maskSupplierAccountNo(compact));
     } else if (compact.length >= 4 && compact.length < 6 && !/^\*+$/.test(compact) && !/^\*+[^*]{1,4}$/.test(compact)) {
       const flex = compact.split('').map(escapeRegExp).join('[\\s-]*');
       out = out.replace(new RegExp(`((?:账号|账户|尾号|account(?:\\s*no\\.?)?|acct)[:：\\s]+)${flex}(?![A-Za-z0-9-])`, 'gi'), `$1${maskSupplierAccountNo(compact)}`);
     }
   }
   return out;
+}
+const EXPLICIT_BANK_ACCOUNT_LABEL_RE = /((?:收款账[号户]|付款账[号户]|银行账[号户]|开户账[号户]|公司账[号户]|对公账[号户]|(?:Bank|Beneficiary|Payee)\s+Account(?:\s+No\.?)?|Account\s+No\.?)\s*(?:[:：#]\s*|\s+))([A-Za-z0-9][A-Za-z0-9\s-]{5,36})(?=$|[\s,，;；。\n\r])/gi;
+const EXPLICIT_IBAN_LABEL_RE = /(\bIBAN\s*(?:[:：#]\s*|\s+))([A-Za-z]{2}\d{2}[A-Za-z0-9\s-]{8,32})(?=$|[\s,，;；。\n\r])/gi;
+export function maskLabeledBankAccounts(text: string, allowedAccountNos: readonly string[] = []): string {
+  const allowed = new Set(
+    allowedAccountNos
+      .map(s => (typeof s === 'string' ? s.replace(/[\s-]+/g, '').toUpperCase() : ''))
+      .filter(Boolean),
+  );
+  const maskMatch = (match: string, prefix: string, value: string): string => {
+    const trimmed = value.trim();
+    if (!trimmed || /^\*+[^*]{0,4}$/.test(trimmed) || trimmed === '已隐藏') return match;
+    if (!/\d/.test(trimmed)) return match;
+    const compact = trimmed.replace(/[\s-]+/g, '').toUpperCase();
+    if (allowed.has(compact)) return match;
+    return `${prefix}${maskSupplierAccountNo(trimmed)}`;
+  };
+  return text
+    .replace(LABELED_BANK_ACCOUNT_RE, maskMatch)
+    .replace(EXPLICIT_BANK_ACCOUNT_LABEL_RE, maskMatch)
+    .replace(EXPLICIT_IBAN_LABEL_RE, maskMatch);
+}
+const EXPLICIT_SWIFT_LABEL_RE = /(\b(?:SWIFT(?:\s*\/\s*BIC)?|BIC)\s*(?:code|码|号)?\s*)([:：#]\s*|\s+)([A-Za-z]{4}[A-Za-z]{2}[A-Za-z0-9]{2}(?:[A-Za-z0-9]{3})?)(?![A-Za-z0-9])/gi;
+export function maskExplicitSwiftLabels(text: string, allowedSwifts: readonly string[] = []): string {
+  const allowed = new Set(allowedSwifts.map(s => (typeof s === 'string' ? s.trim().toUpperCase() : '')).filter(Boolean));
+  return text.replace(EXPLICIT_SWIFT_LABEL_RE, (match, label: string, sep: string, code: string) => {
+    const hasExplicitPunct = /[:：#]/.test(sep);
+    const isAllUpper = code === code.toUpperCase();
+    const hasDigit = /\d/.test(code);
+    // 仅空格分隔且全小写/首字母大写无数字（如 "by SWIFT transfer" / "SWIFT document"）为正常英文短语，不误杀。
+    if (!hasExplicitPunct && !isAllUpper && !hasDigit) return match;
+    return allowed.has(code.toUpperCase()) ? match : `${label}${sep}已隐藏`;
+  });
 }
 function maskSupplierBankTargetedWithHints(text: string, accountNos: string[], swifts: string[]): string {
   const count = Math.max(1, accountNos.length, swifts.length);
@@ -948,7 +981,7 @@ export function shouldMaskSharedMailForActor(actor: TokenPayload): boolean {
 }
 const SHARED_MAIL_TAX_BASE_TEXT = /(?:应退(?:税额|金额)?|核准退税|退税(?:额|金额|基数|到账)|计税(?:金额|基数|依据)|进项税(?:额)?|销项税(?:额)?|专票税额|增值税(?:额)?|税额)\s*(?:[:：=]|为|是)?\s*(?:(?:CNY|RMB|¥|￥)\s*)?-?\d[\d,]*(?:\.\d+)?(?:\s*(?:CNY|RMB|元))?/gi;
 export const maskExplicitTaxBaseText = (text: string) => maskBillTaxBaseText(text).replace(SHARED_MAIL_TAX_BASE_TEXT, TAX_BASE_MASKED_TEXT);
-export function maskSharedMailProseForActor(value: string, actor: TokenPayload): string {
+export function maskSharedMailProseForActor(value: string, actor: TokenPayload, opts?: { skipGenericBankNumberMask?: boolean }): string {
   if (typeof value !== 'string' || !value) return value;
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
   let out = value;
@@ -958,7 +991,7 @@ export function maskSharedMailProseForActor(value: string, actor: TokenPayload):
   if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
     out = maskInternalSupplyMarkupText(maskQuotationProfitText(out));
   }
-  if (!canReadSupplierBank(actor) || isAgent) {
+  if ((!canReadSupplierBank(actor) || isAgent) && !opts?.skipGenericBankNumberMask) {
     out = maskSupplierBankSummary(out);
   }
   if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) {
@@ -966,7 +999,7 @@ export function maskSharedMailProseForActor(value: string, actor: TokenPayload):
   }
   return out;
 }
-export function maskSharedMailStructuredForActor(value: string, actor: TokenPayload): string {
+export function maskSharedMailStructuredForActor(value: string, actor: TokenPayload, opts?: { skipGenericBankNumberMask?: boolean }): string {
   if (typeof value !== 'string' || !value) return value;
   const isAgent = (actor as { actorKind?: unknown }).actorKind === 'agent';
   const missingQuoteCost = !canReadQuotationCost(actor);
@@ -979,7 +1012,7 @@ export function maskSharedMailStructuredForActor(value: string, actor: TokenPayl
   if (!hasScope(actor, 'sensitive:profit' as PermissionScope)) {
     out = maskInternalSupplyMarkupText(maskQuotationProfitText(out));
   }
-  if (!canReadSupplierBank(actor) || isAgent) {
+  if ((!canReadSupplierBank(actor) || isAgent) && !opts?.skipGenericBankNumberMask) {
     out = maskSupplierBankSummary(out);
   }
   if (!hasScope(actor, 'sensitive:tax_base' as PermissionScope)) {
@@ -1250,6 +1283,12 @@ export function collectHiddenPartyNamesForActor(
     for (const lc of state.letterOfCredits || []) addCustomer(lc?.customer);
     for (const cs of state.customerStatements || []) addCustomer((cs as any)?.customer);
     for (const cr of state.platform?.credits || []) addCustomer((cr as any)?.customer);
+    for (const rc of state.receipts || []) addCustomer(rc?.payer);
+    for (const lead of state.market?.leads || []) {
+      addCustomer(lead?.company);
+      addCustomer(lead?.name);
+    }
+    for (const op of state.crm?.opportunities || []) addCustomer((op as any)?.customer);
     for (const stk of (state.fulfillment as any)?.stock || []) addCustomer(stk?.owner);
     for (const stk of (state.fulfillment as any)?.stockTransferred || []) addCustomer(stk?.owner);
   }
@@ -1279,7 +1318,11 @@ export function collectHiddenPartyNamesForActor(
       for (const st of ver?.stages || []) addSupplier(st?.factory);
     }
     for (const rfq of state.rfqs || []) {
-      for (const q of rfq?.quotes || []) addSupplier(q?.supplier);
+      for (const q of rfq?.quotes || []) {
+        addSupplier(q?.supplier);
+        addSupplier((q as any)?.supplierName);
+      }
+      addSupplier((rfq?.award as { supplier?: string } | undefined)?.supplier);
     }
     for (const fab of state.fabrics || []) {
       addSupplier((fab as any)?.supplier);
@@ -1300,6 +1343,10 @@ export function collectHiddenPartyNamesForActor(
         addSupplier(w.address, 6);
       }
     }
+    for (const exp of state.orderCosts?.expenses || []) addSupplier(exp?.vendor);
+    for (const reb of state.exportRebate?.claims || []) {
+      for (const l of reb?.lines || []) addSupplier(l?.supplier);
+    }
     for (const list of [
       state.payables?.bills,
       state.payables?.settlements,
@@ -1308,17 +1355,24 @@ export function collectHiddenPartyNamesForActor(
       state.payables?.plans,
       state.payables?.deductions,
       state.payables?.prepaymentMoves,
+      (state.payables as any)?.reversals,
     ]) {
-      for (const x of list || []) addSupplier((x as any)?.supplier);
+      for (const x of list || []) {
+        addSupplier((x as any)?.supplier);
+        addSupplier((x as any)?.supplierName);
+      }
     }
     for (const claim of state.platform?.claims || []) {
       const coord = (claim as any)?.coordination;
       for (const n of coord?.notices || []) {
         addSupplier(n?.supplier);
+        addSupplier(n?.supplierName);
         addSupplier(n?.factory);
+        addSupplier(n?.factoryChannel);
       }
       for (const rec of coord?.recoveries || []) {
         addSupplier(rec?.supplier);
+        addSupplier(rec?.supplierName);
         addSupplier(rec?.factory);
       }
     }
@@ -1326,10 +1380,12 @@ export function collectHiddenPartyNamesForActor(
       for (const rd of cg?.repairDispatches || []) {
         addSupplier(rd?.factory);
         addSupplier(rd?.supplier);
+        addSupplier(rd?.supplierName);
       }
       for (const rp of cg?.repairs || []) {
         addSupplier(rp?.factory);
         addSupplier(rp?.supplier);
+        addSupplier(rp?.supplierName);
       }
     }
   }
@@ -5651,7 +5707,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         };
       }
     }
-    if ((isAgentOrig || !hasScope(actor, 'invoices:read')) && next.customerStatements?.length) {
+    if ((isAgentOrig || !hasScope(actor, 'invoices:read') || !hasScope(actor, 'relations:read')) && next.customerStatements?.length) {
       next.customerStatements = next.customerStatements.map(st => (st.fileId ? { ...st, fileId: '' } : st));
     }
     if ((isAgentOrig || !hasScope(actor, 'sensitive:tax_base' as PermissionScope)) && next.exportRebate?.claims?.some(c => c.fileIds?.length)) {
@@ -5660,10 +5716,10 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         claims: next.exportRebate.claims.map(c => (c.fileIds?.length ? { ...c, fileIds: [] } : c)),
       };
     }
-    if ((isAgentOrig || !hasScope(actor, 'customs:read')) && next.letterOfCredits?.some(lc => lc.fileIds?.length)) {
+    if ((isAgentOrig || !hasScope(actor, 'customs:read') || !hasScope(actor, 'relations:read')) && next.letterOfCredits?.some(lc => lc.fileIds?.length)) {
       next.letterOfCredits = next.letterOfCredits.map(lc => (lc.fileIds?.length ? { ...lc, fileIds: [] } : lc));
     }
-    if ((isAgentOrig || !hasScope(actor, 'aftersales:read')) && next.platform?.credits?.some(c => c.printVersions?.some(v => Boolean(v.fileId)))) {
+    if ((isAgentOrig || !hasScope(actor, 'aftersales:read') || !hasScope(actor, 'relations:read')) && next.platform?.credits?.some(c => c.printVersions?.some(v => Boolean(v.fileId)))) {
       next.platform = {
         ...next.platform,
         credits: next.platform.credits.map(c => (
@@ -7324,7 +7380,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   const cq2HideSup = !hasScope(actor, 'suppliers:read');
   const cq2HideCompanyBank = isAgentPrincipal;
   const cq2HideSupplierBank = !supplierBankVisible;
-  const cq2CompanyBankHints = cq2HideCompanyBank ? collectCompanyBankMaskHints(state) : null;
+  const cq2CompanyBankHints = (cq2HideCompanyBank || cq2HideSupplierBank) ? collectCompanyBankMaskHints(state) : null;
   const cq2SupplierBankHints = cq2HideSupplierBank ? collectSupplierBankMaskHints(state) : null;
   const cq2MergedAgentBankHints = cq2HideCompanyBank
     ? {
@@ -7343,7 +7399,13 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         }
         out = maskSupplierBankSummary(out);
       } else if (cq2HideSupplierBank && cq2SupplierBankHints) {
-        out = maskKnownBankHintsOnly(out, cq2SupplierBankHints.accountNos, cq2SupplierBankHints.swifts);
+        out = maskLabeledBankAccounts(
+          maskExplicitSwiftLabels(
+            maskKnownBankHintsOnly(out, cq2SupplierBankHints.accountNos, cq2SupplierBankHints.swifts),
+            cq2CompanyBankHints?.swifts ?? [],
+          ),
+          cq2CompanyBankHints?.accountNos ?? [],
+        );
       }
     }
     return out;
@@ -7661,6 +7723,86 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           } : {}),
           ...(Array.isArray(lb.documents) ? {
             documents: lb.documents.map(g => projectGeneratedDocRecord(g, lb.id, { maskRowCustomerCode: true, maskFileNameForCustomer: cq2HideCust && hasTargetCustomer, clearFileId: cq2HideCust && hasTargetCustomer })),
+          } : {}),
+        };
+      }),
+    };
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.crm) {
+    const nextFollowUps = Array.isArray(next.crm.followUps) && next.crm.followUps.length
+      ? next.crm.followUps.map(fu => {
+          const rec = fu as Record<string, any>;
+          return {
+            ...fu,
+            ...(cq2HideCust ? {
+              customerId: '',
+              ...(typeof rec.contact === 'string' && rec.contact ? { contact: '已隐藏' } : {}),
+            } : {}),
+            ...(typeof rec.content === 'string' && rec.content ? { content: cq2RedactText(rec.content, true) } : {}),
+            ...(rec.voided && typeof rec.voided === 'object' && typeof rec.voided.reason === 'string' && rec.voided.reason
+              ? { voided: { ...rec.voided, reason: cq2RedactText(rec.voided.reason, true) } }
+              : {}),
+            ...(typeof rec.summary === 'string' && rec.summary ? { summary: cq2RedactText(rec.summary, true) } : {}),
+            ...(typeof rec.nextAction === 'string' && rec.nextAction ? { nextAction: cq2RedactText(rec.nextAction, true) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(typeof rec.subject === 'string' && rec.subject ? { subject: cq2RedactText(rec.subject, true) } : {}),
+          };
+        })
+      : next.crm.followUps;
+    const nextOpportunities = Array.isArray(next.crm.opportunities) && next.crm.opportunities.length
+      ? next.crm.opportunities.map(op => {
+          const rec = op as Record<string, any>;
+          return {
+            ...op,
+            ...(cq2HideCust ? {
+              customerId: '',
+              ...(typeof rec.customer === 'string' && rec.customer ? { customer: '已隐藏' } : {}),
+            } : {}),
+            ...(typeof rec.title === 'string' && rec.title ? { title: cq2RedactText(rec.title, true) } : {}),
+            ...(typeof rec.note === 'string' && rec.note ? { note: cq2RedactText(rec.note, true) } : {}),
+            ...(typeof rec.lossReason === 'string' && rec.lossReason ? { lossReason: cq2RedactText(rec.lossReason, true) } : {}),
+            ...(typeof rec.lostReason === 'string' && rec.lostReason ? { lostReason: cq2RedactText(rec.lostReason, true) } : {}),
+            ...(Array.isArray(rec.history) ? {
+              history: rec.history.map((h: any) =>
+                h && typeof h === 'object' && typeof h.note === 'string' && h.note
+                  ? { ...h, note: cq2RedactText(h.note, true) }
+                  : h,
+              ),
+            } : {}),
+          };
+        })
+      : next.crm.opportunities;
+    next.crm = {
+      ...next.crm,
+      followUps: nextFollowUps,
+      opportunities: nextOpportunities,
+    };
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.market?.leads?.length) {
+    next.market = {
+      ...next.market,
+      leads: next.market.leads.map(lead => {
+        const hasBoundCustomer = Boolean(lead.customerId);
+        return {
+          ...lead,
+          ...(cq2HideCust ? {
+            customerId: '',
+            ...(lead.name ? { name: '已隐藏' } : {}),
+            ...(lead.company ? { company: '已隐藏' } : {}),
+            ...(lead.email ? { email: '已隐藏' } : {}),
+            ...(lead.phone ? { phone: '已隐藏' } : {}),
+            ...(hasBoundCustomer && Array.isArray(lead.fileIds) ? { fileIds: [] } : {}),
+          } : {
+            ...(lead.name ? { name: cq2RedactText(lead.name, true) } : {}),
+            ...(lead.company ? { company: cq2RedactText(lead.company, true) } : {}),
+          }),
+          ...(lead.demand ? { demand: cq2RedactText(lead.demand, true) } : {}),
+          ...(lead.note ? { note: cq2RedactText(lead.note, true) } : {}),
+          ...(Array.isArray(lead.followUps) ? {
+            followUps: lead.followUps.map(fu => ({
+              ...fu,
+              ...(typeof fu.note === 'string' && fu.note ? { note: cq2RedactText(fu.note, true) } : {}),
+            })),
           } : {}),
         };
       }),

@@ -1088,25 +1088,56 @@ export async function syncShipmentReferences(
  * order/finance 软删共用，避免逻辑漂移。
  */
 export async function deactivateEntityLinks(tx: any, ownerType: string, ownerId: string, now: bigint): Promise<void> {
-  const links = await tx.entityLink.findMany({
-    where: { fromType: ownerType, fromId: ownerId, status: 'active' },
-    select: { id: true },
-  });
-  for (const link of links) {
-    await tx.entityLink.update({
-      where: { id: link.id },
+  const FALLBACK_CAP = 2000;
+  if (typeof tx.entityLink?.updateMany === 'function') {
+    await tx.entityLink.updateMany({
+      where: { fromType: ownerType, fromId: ownerId, status: 'active' },
       data: { status: 'inactive', updatedAt: now, deletedAt: now },
     });
+  } else {
+    const links = await tx.entityLink.findMany({
+      where: { fromType: ownerType, fromId: ownerId, status: 'active' },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+      take: FALLBACK_CAP + 1,
+    });
+    if (links.length > FALLBACK_CAP) {
+      throw Object.assign(new Error('实体关联记录超出单次失活安全上限，请联系管理员核对'), {
+        code: 'ENTITY_LINK_CAP_EXCEEDED',
+        statusCode: 503,
+      });
+    }
+    for (const link of links) {
+      await tx.entityLink.update({
+        where: { id: link.id },
+        data: { status: 'inactive', updatedAt: now, deletedAt: now },
+      });
+    }
   }
-  const refs = await tx.entityReference.findMany({
-    where: { ownerType, ownerId, status: 'active' },
-    select: { id: true },
-  });
-  for (const ref of refs) {
-    await tx.entityReference.update({
-      where: { id: ref.id },
+  if (typeof tx.entityReference?.updateMany === 'function') {
+    await tx.entityReference.updateMany({
+      where: { ownerType, ownerId, status: 'active' },
       data: { status: 'inactive', updatedAt: now, deletedAt: now },
     });
+  } else {
+    const refs = await tx.entityReference.findMany({
+      where: { ownerType, ownerId, status: 'active' },
+      select: { id: true },
+      orderBy: { id: 'asc' },
+      take: FALLBACK_CAP + 1,
+    });
+    if (refs.length > FALLBACK_CAP) {
+      throw Object.assign(new Error('实体引用记录超出单次失活安全上限，请联系管理员核对'), {
+        code: 'ENTITY_LINK_CAP_EXCEEDED',
+        statusCode: 503,
+      });
+    }
+    for (const ref of refs) {
+      await tx.entityReference.update({
+        where: { id: ref.id },
+        data: { status: 'inactive', updatedAt: now, deletedAt: now },
+      });
+    }
   }
 }
 

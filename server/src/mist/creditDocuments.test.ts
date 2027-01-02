@@ -112,7 +112,7 @@ it('keeps a sensitive original restricted through the dedicated credit archive r
  const actor={...testActor(),roles:[]},limitedApp=express();limitedApp.use('/api/mist',createMistRouter({repository:repo,authenticate:(req,_res,next)=>{(req as any).actor=actor;next();}}));
  const read=vi.spyOn(files,'read');await expect(repo.download(actor,workspaceId,version.fileId)).rejects.toMatchObject({status:404});
  await expect(repo.downloadCreditDocument(actor,workspaceId,ids.credit,version.id)).rejects.toMatchObject({code:'CREDIT_DOCUMENT_NOT_FOUND',status:404});await request(limitedApp).get(url(version.id,'document')).expect(404);expect(read).not.toHaveBeenCalled();
- auth.users.get('owner')!.permissions.push('sensitive:tax_base');expect((await repo.downloadCreditDocument(actor,workspaceId,ids.credit,version.id)).bytes).toEqual(pdfBytes);expect(renderPdf).toHaveBeenCalledOnce();
+ auth.users.get('owner')!.permissions.push('sensitive:tax_base','relations:read');expect((await repo.downloadCreditDocument(actor,workspaceId,ids.credit,version.id)).bytes).toEqual(pdfBytes);expect(renderPdf).toHaveBeenCalledOnce();
 });
 
 it('refuses print/source identity or frozen-source tampering before reading a private file',async()=>{

@@ -10,6 +10,8 @@ import { BackLink, Banner, Button, EmptyState, KeyValue, MistPage, Mono, ObjectC
 import { composeIntentScope, setComposeIntent } from '../../runtime/composeIntent';
 import { lookbookSnapshot, marketBusinessDate, type MarketCampaign, type MarketLead, type MarketLookbook, type MarketProduct } from '../../../../../server/src/shared/mistMarket';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const MARKET_MONEY_2DP_RE = /^\d{1,12}(\.\d{1,2})?$/;
 function validateMarketMoney2(raw: string, label: string): string {
@@ -42,6 +44,15 @@ import {
 } from './marketShared';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 
+
+function textContainsHidden(raw: string | null | undefined, hiddenNames: string[]): boolean {
+  return Boolean(raw && hiddenNames.length && replaceHiddenCounterpartyNames(raw, hiddenNames, '__HIDDEN__') !== raw);
+}
+
+function leadRecordContainsHidden(r: MarketLead, hiddenNames: string[]): boolean {
+  if (!hiddenNames.length) return false;
+  return [r.name, r.company, r.demand, r.note, ...(r.followUps || []).map(f => f.note)].some(v => textContainsHidden(v, hiddenNames));
+}
 
 function leadInput(
   w: ReturnType<typeof useMarket>,
@@ -79,8 +90,18 @@ function leadInput(
     submit: v => {
       const pickedCustomerId = marketText(v, 'customerId').trim();
       const estimatedValue = validateMarketMoney2(marketText(v, 'estimatedValue'), '预计金额');
+      const followUpDate = marketText(v, 'followUpDate').trim();
+      if (followUpDate && !isCalendarDay(followUpDate)) throw new Error('下次跟进日期须为有效日期（YYYY-MM-DD）');
       const liveState = liveW?.current.state ?? w.state;
-      const liveCanReadCustomers = (liveW?.current.session ?? w.session).hasPermission('relations:read');
+      const liveSession = liveW?.current.session ?? w.session;
+      const liveCanReadCustomers = liveSession.hasPermission('relations:read');
+      const liveCanReadSuppliers = liveSession.hasPermission('suppliers:read');
+      if (r) {
+        if (!liveCanReadCustomers) throw new Error('需要业务伙伴查看权限才能编辑线索');
+        const liveHidden = liveState ? collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanReadCustomers, canReadSuppliers: liveCanReadSuppliers }) : [];
+        const liveLead = liveState?.market?.leads?.find(x => x.id === r.id) ?? r;
+        if (leadRecordContainsHidden(liveLead, liveHidden)) throw new Error('当前账号无权查看该线索包含的保密信息，暂不可编辑');
+      }
       if (pickedCustomerId && pickedCustomerId !== (r?.customerId || '') && liveState) {
         if ((liveState.market?.relations || []).some(rel => rel.customerId === pickedCustomerId && rel.status === 'archived')) {
           throw new Error('所选客户已停用，不能关联到线索');
@@ -94,7 +115,7 @@ function leadInput(
           id: r?.id,
           input: {
             name: marketText(v, 'name'), company: marketText(v, 'company'), email: marketText(v, 'email'), phone: marketText(v, 'phone'),
-            demand: marketText(v, 'demand'), customerId: pickedCustomerId, followUpDate: marketText(v, 'followUpDate'),
+            demand: marketText(v, 'demand'), customerId: pickedCustomerId, followUpDate,
             estimatedValue, actualValue: r?.actualValue || '0', currency: marketText(v, 'currency'),
             note: marketText(v, 'note'), source, parentId, fileIds: r?.fileIds || [],
           },
@@ -129,7 +150,23 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       throw err;
     }
   };
-  const can = w.session.hasPermission(leadWritePerm), canCrm = w.session.hasPermission('relations:write'), canMarketing = w.session.hasPermission('marketing:write'), canReadCustomers = w.session.hasPermission('relations:read');
+  const can = w.session.hasPermission(leadWritePerm), canCrm = w.session.hasPermission('relations:write'), canMarketing = w.session.hasPermission('marketing:write'), canReadCustomers = w.session.hasPermission('relations:read'), canReadSuppliers = w.session.hasPermission('suppliers:read');
+  const leadHiddenNames = React.useMemo(
+    () => (w.state ? collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }) : []),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskLeadText = React.useCallback(
+    (raw?: string | null) => (raw && leadHiddenNames.length ? replaceHiddenCounterpartyNames(raw, leadHiddenNames) : (raw || '')),
+    [leadHiddenNames],
+  );
+  const stripLeadSearch = React.useCallback(
+    (raw?: string | null) => stripHiddenCounterpartyNames(raw, leadHiddenNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [leadHiddenNames, canReadCustomers, canReadSuppliers],
+  );
+  const leadContainsHidden = React.useCallback(
+    (r: MarketLead) => leadRecordContainsHidden(r, leadHiddenNames),
+    [leadHiddenNames],
+  );
   const canOpenView = (view: View) => !w.session.canAccessView || w.session.canAccessView(view);
   const prevLeadCanReadCustomersRef = React.useRef(canReadCustomers);
   React.useEffect(() => {
@@ -196,11 +233,14 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       return '';
     };
     const snap = revLock.capture();
+    const safeCompany = canReadCustomers && !textContainsHidden(r.company, leadHiddenNames) ? r.company : '';
+    const safeParentName = parent?.name && !textContainsHidden(parent.name, leadHiddenNames) ? parent.name : '';
+    const defaultOppTitle = safeCompany ? (safeParentName ? `${safeCompany} · ${safeParentName}` : safeCompany) : '';
     return {
-      title: '转入 CRM · ' + r.company,
+      title: '转入 CRM · ' + (canReadCustomers ? maskLeadText(r.company) : uiText('已隐藏')),
       submitLabel: '转入 CRM',
       description: same ? '默认关联同名客户，不重复建档。' : '选择新建客户时按线索公司与联系人建立档案；不代表成交或收到货款。',
-      initialValues: { customerId: initialCustomerId, withOpportunity: false, title: parent?.name ? `${r.company} · ${parent.name}` : r.company, domain: '', amount: r.estimatedValue, currency: r.currency, expectedDate: '' },
+      initialValues: { customerId: initialCustomerId, withOpportunity: false, title: defaultOppTitle, domain: '', amount: r.estimatedValue, currency: r.currency, expectedDate: '' },
       fields: [
         marketField('customerId', '客户', { type: 'select', options: convertCustomerOptions }),
         marketField('withOpportunity', '同时建立商机', { type: 'checkbox' }),
@@ -212,9 +252,17 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       ],
       issue: convertIssue,
       submit: async v => {
+        const liveState = liveW.current.state ?? w.state;
+        const liveCanRead = liveW.current.session.hasPermission('relations:read');
+        const liveCanReadSup = liveW.current.session.hasPermission('suppliers:read');
+        if (!liveCanRead) throw new Error('需要业务伙伴查看权限才能将线索转入 CRM');
+        const liveHidden = liveState ? collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanRead, canReadSuppliers: liveCanReadSup }) : [];
+        const liveLead = liveState?.market?.leads?.find(x => x.id === r.id) ?? r;
+        if (leadRecordContainsHidden(liveLead, liveHidden)) throw new Error('当前账号无权查看该线索包含的保密信息，暂不可转入 CRM');
         const block = convertIssue(v);
         if (block) throw new Error(block);
         if (v.withOpportunity && (!marketText(v, 'title').trim() || !['garment', 'fabric'].includes(marketText(v, 'domain')) || !marketText(v, 'expectedDate'))) throw new Error('请填写商机名称、业务板块与预计成交日');
+        if (v.withOpportunity && !isCalendarDay(marketText(v, 'expectedDate').trim())) throw new Error('预计成交日须为有效日期（YYYY-MM-DD）');
         const oppAmount = v.withOpportunity ? validateMarketMoney2(marketText(v, 'amount'), '预计金额') : '';
         try {
           return await runCommand({
@@ -248,7 +296,9 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
       ],
       submit: v => {
         const status = marketText(v, 'status') as MarketLead['status'];
-        return runCommand({ type: source === 'show' ? 'market.showLead.transition' : 'market.lead.transition', payload: { id: r.id, status, note: marketText(v, 'note'), ...(status === 'Lost' ? {} : { followUpDate: marketText(v, 'followUpDate') }) } }, snap);
+        const nextFollowUp = marketText(v, 'followUpDate').trim();
+        if (status !== 'Lost' && nextFollowUp && !isCalendarDay(nextFollowUp)) throw new Error('下次跟进日期须为有效日期（YYYY-MM-DD）');
+        return runCommand({ type: source === 'show' ? 'market.showLead.transition' : 'market.lead.transition', payload: { id: r.id, status, note: marketText(v, 'note'), ...(status === 'Lost' ? {} : { followUpDate: nextFollowUp }) } }, snap);
       },
     };
   };
@@ -262,38 +312,40 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
   }
   return <>
     <ModuleWorkbench
-      title={ui`${parent?.name || uiText('来源未找到')} · 线索`}
+      title={ui`${maskLeadText(parent?.name) || uiText('来源未找到')} · 线索`}
+      detailDescription={r => <span>{canReadCustomers ? maskLeadText(r.name) : uiText('已隐藏')}</span>}
       tabs={<div className="mist-col" style={{ gap: 8 }}>
         <BackLink onClick={onBack}>{uiText("返回")}{uiText(source === 'campaign' ? '营销活动' : '展会')}</BackLink>
         {!parent && <Banner tone="warn" title={uiText("来源活动不存在")}>{uiText("请返回列表选择有效活动，不可在未知来源下新建线索。")}</Banner>}
         {!can && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有此来源的线索写权限。")}</Banner>}
       </div>}
       rows={rows}
+      searchText={r => [canReadCustomers ? stripLeadSearch(r.name) : '', canReadCustomers ? stripLeadSearch(r.company) : '', canReadCustomers ? r.email : '', stripLeadSearch(r.demand), stripLeadSearch(r.note)].filter(Boolean).join(' ')}
       pageSize={20}
       headerActions={can && parent ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, undefined, liveW))}>{uiText('新建')}</Button> : undefined}
-      rowActions={can ? [{ label: '编辑', disabled: (r: MarketLead) => r.status === 'Converted' || leadWriteOutOfScope(r), disabledReason: (r: MarketLead) => r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : leadWriteOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : undefined, run: (r: MarketLead) => { setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, r, liveW)); } }] : []}
+      rowActions={can ? [{ label: '编辑', disabled: (r: MarketLead) => r.status === 'Converted' || leadWriteOutOfScope(r) || !canReadCustomers || leadContainsHidden(r), disabledReason: (r: MarketLead) => r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : !canReadCustomers ? '需要业务伙伴查看权限才能编辑线索' : leadContainsHidden(r) ? '当前账号无权查看该线索包含的保密信息，暂不可编辑' : leadWriteOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : undefined, run: (r: MarketLead) => { setEditor(leadInput(w, runCommand, revLock.capture(), source, parentId, r, liveW)); } }] : []}
       columns={[
-        { key: 'name', header: '联系人', width: 'minmax(180px,1fr)', render: r => <ObjectCell name={r.name} meta={r.company} /> },
-        { key: 'demand', header: '需求', width: 'minmax(150px,1fr)', render: r => <span>{r.demand}</span> },
+        { key: 'name', header: '联系人', width: 'minmax(180px,1fr)', render: r => <ObjectCell name={canReadCustomers ? maskLeadText(r.name) : uiText('已隐藏')} meta={canReadCustomers ? maskLeadText(r.company) : uiText('已隐藏')} /> },
+        { key: 'demand', header: '需求', width: 'minmax(150px,1fr)', render: r => <span>{maskLeadText(r.demand)}</span> },
         { key: 'follow', header: '下次跟进', width: '120px', sortValue: r => r.followUpDate, render: r => <span className={leadOverdue(r, day) ? 'mist-tone-bad' : ''}>{r.followUpDate || uiText('未计划')}{leadOverdue(r, day) ? ` · ${uiText('逾期')}` : ''}</span> },
         { key: 'status', header: '状态', width: '100px', render: r => marketStatus(r.status) },
       ]}
-      exportRows={filtered => marketCsv('线索', ['联系人', '公司', '邮箱', '电话', '需求', '状态', '预计金额', '实际金额', '币种'], filtered.map(r => [r.name, r.company, r.email, r.phone, r.demand, marketLabel(r.status), r.estimatedValue, r.actualValue, r.currency]))}
+      exportRows={filtered => marketCsv('线索', ['联系人', '公司', '邮箱', '电话', '需求', '状态', '预计金额', '实际金额', '币种'], filtered.map(r => [canReadCustomers ? maskLeadText(r.name) : uiText('已隐藏'), canReadCustomers ? maskLeadText(r.company) : uiText('已隐藏'), canReadCustomers ? r.email : uiText('已隐藏'), canReadCustomers ? r.phone : uiText('已隐藏'), maskLeadText(r.demand), marketLabel(r.status), r.estimatedValue, r.actualValue, r.currency]))}
       detailSurface="sections"
       detail={r => <>
         <MarketDetailCard>
           <KeyValue items={[
-            { label: '公司', value: r.company },
-            { label: '来源活动', value: parent?.name || uiText('来源未找到') },
-            { label: '邮箱 / 电话', value: [r.email, r.phone].filter(Boolean).join(' / ') || uiText('未填写') },
-            { label: '需求', value: r.demand },
+            { label: '公司', value: canReadCustomers ? maskLeadText(r.company) : uiText('已隐藏') },
+            { label: '来源活动', value: maskLeadText(parent?.name) || uiText('来源未找到') },
+            { label: '邮箱 / 电话', value: canReadCustomers ? ([r.email, r.phone].filter(Boolean).join(' / ') || uiText('未填写')) : ((r.email || r.phone) ? uiText('已隐藏') : uiText('未填写')) },
+            { label: '需求', value: maskLeadText(r.demand) },
             { label: '预计金额', value: r.currency + ' ' + r.estimatedValue },
-            { label: '录入说明', value: r.note || uiText('未填写') },
-            ...(r.followUps?.length ? [{ label: '跟进记录', value: <div className="mist-col" style={{ gap: 2 }} data-lead-followups>{r.followUps.map((f, i) => <span key={i}>{f.actor} · {businessWhen(f.at)} · {uiText(marketLabel(f.status))}{f.note ? ' · ' + f.note : ''}</span>)}</div> }] : []),
+            { label: '录入说明', value: maskLeadText(r.note) || uiText('未填写') },
+            ...(r.followUps?.length ? [{ label: '跟进记录', value: <div className="mist-col" style={{ gap: 2 }} data-lead-followups>{r.followUps.map((f, i) => <span key={i}>{f.actor} · {businessWhen(f.at)} · {uiText(marketLabel(f.status))}{f.note ? ' · ' + maskLeadText(f.note) : ''}</span>)}</div> }] : []),
           ]} />
           <ActionBar busy={w.saving || !!w.pending || !!w.pendingCreate} actions={[
             { label: '记录进展', onClick: () => setDialog({ kind: 'progress', spec: progress(r) }), reason: !can ? '没有线索写权限' : r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : leadWriteOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : false },
-            { label: '转入 CRM', onClick: () => setDialog({ kind: 'convert', spec: convert(r) }), reason: !canCrm ? '需要客户关系写权限' : !canMarketing ? '需要营销写权限' : r.status === 'Converted' ? '已转 CRM，无需重复转入' : r.status === 'Lost' ? '请先恢复联系，再转入 CRM' : leadCustomerOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : false },
+            { label: '转入 CRM', onClick: () => setDialog({ kind: 'convert', spec: convert(r) }), reason: !canCrm ? '需要客户关系写权限' : !canMarketing ? '需要营销写权限' : !canReadCustomers ? '需要业务伙伴查看权限才能将线索转入 CRM' : leadContainsHidden(r) ? '当前账号无权查看该线索包含的保密信息，暂不可转入 CRM' : r.status === 'Converted' ? '已转 CRM，无需重复转入' : r.status === 'Lost' ? '请先恢复联系，再转入 CRM' : leadCustomerOutOfScope(r) ? '线索关联客户不在当前可维护范围内' : false },
             ...(r.customerId ? [...(canOpenView(View.CRM) ? [{ label: '客户业务 · 商机', onClick: () => w.go('crm', r.customerId, { customerId: r.customerId, section: 'opportunities' }) }] : []), { label: '从客户发起开发', onClick: () => w.go('development/new', undefined, { customerId: r.customerId }), reason: !w.session.hasPermission('products:write') || !canOpenView(View.Development) ? '需要开发写权限' : leadCustomerOutOfScope(r) ? '所选客户不在当前可维护范围内' : (w.session.hasPermission('relations:read') ? !activeCustomers(w.state).some(c => c.id === r.customerId) : (w.state?.market?.relations || []).some(rel => rel.customerId === r.customerId && rel.status === 'archived')) ? '客户已停用，请先在关系档案恢复后再新建开发案' : (false as const) }] : [{ label: '从客户发起开发', onClick: () => {}, reason: '请先转入 CRM，确定客户后再发起开发' }]),
           ]} />
         </MarketDetailCard>
@@ -315,13 +367,20 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
   const current = row.status !== 'Draft' ? docs.find(doc => doc.id === row.currentDocumentId) : undefined;
   const currentFile = current && w.state?.files.find(f => f.id === current.fileId), file = currentFile || (latest && w.state?.files.find(f => f.id === latest.fileId));
   const canReadCustomers = w.session.hasPermission('relations:read');
+  const canReadSuppliers = w.session.hasPermission('suppliers:read');
+  const hiddenLookbookNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskLookbookText = (raw?: string | null) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenLookbookNames) : '');
+  const customerLookbookBlocked = !canReadCustomers && Boolean(row.customerId);
   const customer = canReadCustomers ? w.state?.customers.find(c => c.id === row.customerId) : undefined;
   const contact = canReadCustomers ? w.state?.contacts.find(c => c.customerId === row.customerId && c.email) : undefined;
   const prepared = row.status === 'Prepared';
   const canOpenEmails = !w.session.canAccessView || w.session.canAccessView(View.Emails);
   return <>{op.error && <FailureNotice title={'操作未完成'} detail={op.error} />}<ActionBar busy={localBusy || op.busy || w.saving || !!w.pending || !!w.pendingCreate} actions={[
     { label: latest ? '重新生成 PDF' : '生成画册 PDF', icon: FileText, primary: !currentFile, sensitive: true, onClick: () => {
-      if (actionLockRef.current) return;
+      if (actionLockRef.current || customerLookbookBlocked) return;
       const snap = revLock.capture();
       actionLockRef.current = true; setLocalBusy(true);
       void (async () => {
@@ -329,13 +388,14 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
           await op.execute(async () => {
             if (!revLock.isCurrent(snap.scope, snap.epoch)) throw new Error('当前账号或公司已变化，请重新打开操作');
             if (!liveW.current.session.hasPermission('marketing:write')) throw new Error('当前账号没有营销写权限');
+            if (Boolean(row.customerId) && !liveW.current.session.hasPermission('relations:read')) throw new Error('需要业务伙伴查看权限才能处理客户画册 PDF');
             try {
               const r = snap.expectedRevision !== undefined
                 ? await liveW.current.run({ type: 'market.lookbook.document', payload: { id: row.id } }, { expectedRevision: snap.expectedRevision })
                 : await liveW.current.run({ type: 'market.lookbook.document', payload: { id: row.id } });
               revLock.recordReceipt(snap.expectedRevision, r, snap.scope, snap.epoch);
               if (!scope.isCurrent() || !revLock.isCurrent(snap.scope, snap.epoch)) return;
-              if (typeof r.result.fileId === 'string') await liveW.current.downloadFile({ id: r.result.fileId, name: `${row.name}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' });
+              if (typeof r.result.fileId === 'string') await liveW.current.downloadFile({ id: r.result.fileId, name: `${maskLookbookText(row.name)}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' });
             } catch (err) {
               revLock.refreshOnConflict(snap, err);
               throw err;
@@ -345,9 +405,9 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
           if (revLock.isCurrent(snap.scope, snap.epoch)) { actionLockRef.current = false; setLocalBusy(false); }
         }
       })();
-    }, reason: !can ? '需要营销写权限' : !prepared ? '请先准备画册' : false },
-    { label: currentFile ? '下载 PDF' : '下载历史 PDF', icon: Download, onClick: () => { if (file) void op.execute(() => w.downloadFile(file)); }, hidden: !file },
-    { label: '用邮箱发送', icon: Send, primary: !!currentFile, sensitive: false, onClick: () => { if (!current || !currentFile) return; setComposeIntent({ to: contact?.email || '', subject: `${row.name}${customer ? ' · ' + customer.name : ''}`, fileIds: [current.fileId], links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, composeIntentScope(w.session, w.workspace?.id)); w.go('emails'); }, reason: row.status === 'Draft' ? '请先准备画册' : !currentFile ? '请先生成本版画册 PDF' : !w.session.hasPermission('emails:write') || !canOpenEmails ? '需要邮件权限' : false },
+    }, reason: !can ? '需要营销写权限' : customerLookbookBlocked ? '需要业务伙伴查看权限才能处理客户画册 PDF' : !prepared ? '请先准备画册' : false },
+    { label: currentFile ? '下载 PDF' : '下载历史 PDF', icon: Download, onClick: () => { if (file && !customerLookbookBlocked) void op.execute(() => w.downloadFile({ ...file, name: `${maskLookbookText(row.name)}.pdf` })); }, hidden: !file || customerLookbookBlocked },
+    { label: '用邮箱发送', icon: Send, primary: !!currentFile, sensitive: false, onClick: () => { if (!current || !currentFile || customerLookbookBlocked) return; setComposeIntent({ to: contact?.email || '', subject: `${maskLookbookText(row.name)}${customer ? ' · ' + customer.name : ''}`, fileIds: [current.fileId], links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, composeIntentScope(w.session, w.workspace?.id)); w.go('emails'); }, reason: customerLookbookBlocked ? '需要业务伙伴查看权限才能发送客户画册' : row.status === 'Draft' ? '请先准备画册' : !currentFile ? '请先生成本版画册 PDF' : !w.session.hasPermission('emails:write') || !canOpenEmails ? '需要邮件权限' : false },
   ]} /></>;
 }
 
@@ -376,6 +436,19 @@ export function MarketingPage() {
   };
   const can = w.session.hasPermission('marketing:write');
   const canReadCustomers = w.session.hasPermission('relations:read');
+  const canReadSuppliers = w.session.hasPermission('suppliers:read');
+  const mktHiddenNames = React.useMemo(
+    () => (w.state ? collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }) : []),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskMktText = React.useCallback(
+    (raw?: string | null) => (raw && mktHiddenNames.length ? replaceHiddenCounterpartyNames(raw, mktHiddenNames) : (raw || '')),
+    [mktHiddenNames],
+  );
+  const stripMktSearch = React.useCallback(
+    (raw?: string | null) => stripHiddenCounterpartyNames(raw, mktHiddenNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [mktHiddenNames, canReadCustomers, canReadSuppliers],
+  );
   const prevCanReadCustomersRef = React.useRef(canReadCustomers);
   React.useEffect(() => {
     const had = prevCanReadCustomersRef.current;
@@ -399,8 +472,12 @@ export function MarketingPage() {
     { value: '', label: '未选择' },
     ...w.market.products
       .filter(p => p.status === 'active' || (!!selectedId && p.id === selectedId))
-      .map(p => ({ value: p.id, label: `${p.sku} ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}`, preserveLabel: true })),
+      .map(p => ({ value: p.id, label: `${p.sku} ${maskMktText(p.name)}${p.status === 'archived' ? uiText('（已归档）') : ''}`, preserveLabel: true })),
   ];
+  const campaignContainsHidden = (r: MarketCampaign, hiddenNames = mktHiddenNames) =>
+    [r.name, r.target, r.note].some(val => textContainsHidden(val, hiddenNames));
+  const lookbookContainsHidden = (r: MarketLookbook, hiddenNames = mktHiddenNames) =>
+    [r.name, r.note].some(val => textContainsHidden(val, hiddenNames));
   const campaignInput = (r?: MarketCampaign): ModuleEditorSpec => { const snap = revLock.capture(); return {
     title: r ? '编辑营销活动' : '创建营销活动',
     sections: [
@@ -412,8 +489,8 @@ export function MarketingPage() {
     fields: [
       marketField('name', '活动名称', { required: true }),
       marketField('type', '活动类型', { required: true, type: 'choice', options: CAMPAIGN_TYPES }),
-      marketField('seasonId', '关联季节', { type: 'select', options: [{ value: '', label: '未关联' }, ...w.market.seasons.map(s => ({ value: s.id, label: s.code + ' ' + s.name, preserveLabel: true }))] }),
-      marketField('showId', '关联展会', { type: 'select', options: [{ value: '', label: '未关联' }, ...w.market.shows.map(s => ({ value: s.id, label: s.name, preserveLabel: true }))] }),
+      marketField('seasonId', '关联季节', { type: 'select', options: [{ value: '', label: '未关联' }, ...w.market.seasons.map(s => ({ value: s.id, label: s.code + ' ' + maskMktText(s.name), preserveLabel: true }))] }),
+      marketField('showId', '关联展会', { type: 'select', options: [{ value: '', label: '未关联' }, ...w.market.shows.map(s => ({ value: s.id, label: maskMktText(s.name), preserveLabel: true }))] }),
       marketField('startDate', '开始日期', { type: 'date', required: true }),
       marketField('endDate', '结束日期', { type: 'date', required: true }),
       marketField('target', '目标客户群', { required: true }),
@@ -425,6 +502,22 @@ export function MarketingPage() {
       marketField('note', '活动说明', { type: 'textarea' }),
     ],
     submit: v => {
+      if (r) {
+        const liveState = liveW.current.state ?? w.state;
+        const liveHidden = liveState ? collectHiddenCounterpartyNames(liveState, {
+          canReadCustomers: liveW.current.session.hasPermission('relations:read'),
+          canReadSuppliers: liveW.current.session.hasPermission('suppliers:read'),
+        }) : mktHiddenNames;
+        const liveCamp = liveState?.market?.campaigns?.find(x => x.id === r.id) ?? r;
+        if (campaignContainsHidden(liveCamp, liveHidden)) {
+          throw new Error('当前账号无权查看该活动包含的保密信息，暂不可编辑');
+        }
+      }
+      const startDate = marketText(v, 'startDate').trim();
+      const endDate = marketText(v, 'endDate').trim();
+      if (!isCalendarDay(startDate)) throw new Error('开始日期须为有效日期（YYYY-MM-DD）');
+      if (!isCalendarDay(endDate)) throw new Error('结束日期须为有效日期（YYYY-MM-DD）');
+      if (startDate > endDate) throw new Error('开始日期不能晚于结束日期');
       const budget = validateMarketMoney2(marketText(v, 'budget'), '预算金额');
       const actualCost = validateMarketMoney2(marketText(v, 'actualCost'), '实际费用');
       return runCommand({
@@ -433,7 +526,7 @@ export function MarketingPage() {
           id: r?.id,
           input: {
             name: marketText(v, 'name'), type: marketText(v, 'type'), seasonId: marketText(v, 'seasonId'), showId: marketText(v, 'showId'),
-            startDate: marketText(v, 'startDate'), endDate: marketText(v, 'endDate'), target: marketText(v, 'target'),
+            startDate, endDate, target: marketText(v, 'target'),
             budget, actualCost, currency: marketText(v, 'currency'),
             owner: marketText(v, 'owner'), productIds: [...new Set([...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])])],
             note: marketText(v, 'note'), fileIds: r?.fileIds || [],
@@ -488,6 +581,14 @@ export function MarketingPage() {
       const pickedCustomerId = marketText(v, 'customerId').trim();
       const liveState = liveW.current.state;
       const liveCanRead = liveW.current.session.hasPermission('relations:read');
+      const liveCanReadSup = liveW.current.session.hasPermission('suppliers:read');
+      if (r) {
+        const liveHidden = liveState ? collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanRead, canReadSuppliers: liveCanReadSup }) : mktHiddenNames;
+        const liveLb = liveState?.market?.lookbooks?.find(x => x.id === r.id) ?? r;
+        if (lookbookContainsHidden(liveLb, liveHidden)) {
+          throw new Error('当前账号无权查看该画册包含的保密信息，暂不可编辑');
+        }
+      }
       if (pickedCustomerId && pickedCustomerId !== (r?.customerId || '') && liveState) {
         const custErr = lookbookCustomerProblem(pickedCustomerId, liveState, liveCanRead);
         if (custErr) throw new Error(custErr);
@@ -514,34 +615,35 @@ export function MarketingPage() {
     {w.error && <FailureNotice title="数据未加载" detail={w.error} retry={() => void w.refresh()} />}
     {w.loading && <div className="mist-col" style={{ gap: 12, padding: '16px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在加载…')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div>}
   </MistPage>;
-  if (tab === 'leads') return <MistPage><PageHeader eyebrow={uiText('客户与市场 · 线索')} title={uiText('营销推广')} />{tabs}<LeadPool state={w.state} today={marketBusinessDate(businessNow())} scopeKey={w.workspace?.id ?? ''} onOpen={l => l.source === 'campaign' ? w.go('marketing', undefined, { section: 'campaign-leads:' + l.parentId }) : canOpenSeasons ? w.go('seasons', l.parentId, { section: 'shows' }) : undefined} /></MistPage>;
+  if (tab === 'leads') return <MistPage><PageHeader eyebrow={uiText('客户与市场 · 线索')} title={uiText('营销推广')} />{tabs}<LeadPool state={w.state} today={marketBusinessDate(businessNow())} scopeKey={w.workspace?.id ?? ''} canReadCustomers={canReadCustomers} canReadSuppliers={canReadSuppliers} onOpen={l => l.source === 'campaign' ? w.go('marketing', undefined, { section: 'campaign-leads:' + l.parentId }) : canOpenSeasons ? w.go('seasons', l.parentId, { section: 'shows' }) : undefined} /></MistPage>;
   if (tab === 'lookbooks') return <><ModuleWorkbench
     title="营销推广"
     eyebrow={uiText("客户与市场 · 产品画册")}
+    detailDescription={r => <span>{maskMktText(r.name)}</span>}
     tabs={tabs}
     rows={w.market.lookbooks}
-    searchText={r => [r.name, canReadCustomers ? (w.state?.customers.find(c => c.id === r.customerId)?.name || '') : '', r.note].filter(Boolean).join(' ')}
+    searchText={r => [stripMktSearch(r.name), canReadCustomers ? stripMktSearch(w.state?.customers.find(c => c.id === r.customerId)?.name || '') : '', stripMktSearch(r.note)].filter(Boolean).join(' ')}
     pageSize={20}
     preview
     headerActions={can ? <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditor(lookbookInput())}>{uiText('新建')}</Button> : undefined}
     columns={[
-      { key: 'name', header: '画册', width: 'minmax(170px,1fr)', sortValue: r => r.name, render: r => <ObjectCell name={r.name} meta={ui`${r.productIds.length} 个产品`} /> },
+      { key: 'name', header: '画册', width: 'minmax(170px,1fr)', sortValue: r => maskMktText(r.name), render: r => <ObjectCell name={maskMktText(r.name)} meta={ui`${r.productIds.length} 个产品`} /> },
       { key: 'customer', header: '目标客户', width: '140px', render: r => <span>{displayLookbookCustomer(r.customerId)}</span> },
       { key: 'status', header: '状态', width: '120px', render: r => marketStatus(r.status) },
     ]}
     rowActions={[
       ...(can ? [
-        { label: '编辑', disabled: (r: MarketLookbook) => r.status !== 'Draft', disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可编辑' : undefined, run: (r: MarketLookbook) => { setEditor(lookbookInput(r)); } },
+        { label: '编辑', disabled: (r: MarketLookbook) => r.status !== 'Draft' || lookbookContainsHidden(r), disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可编辑' : lookbookContainsHidden(r) ? '当前账号无权查看该画册包含的保密信息，暂不可编辑' : undefined, run: (r: MarketLookbook) => { setEditor(lookbookInput(r)); } },
         { label: '准备资料', sensitive: true, disabled: (r: MarketLookbook) => r.status !== 'Draft' || !r.productIds.length || r.productIds.some(id => { const p = w.market.products.find(x => x.id === id); return !p || p.status !== 'active'; }) || Boolean(lookbookCustomerProblem(r.customerId, w.state, canReadCustomers)), disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可准备资料' : !r.productIds.length ? '准备画册至少选择一个产品' : r.productIds.some(id => { const p = w.market.products.find(x => x.id === id); return !p || p.status !== 'active'; }) ? '画册包含已归档或不存在的产品，请先编辑移除' : lookbookCustomerProblem(r.customerId, w.state, canReadCustomers) || undefined, run: (r: MarketLookbook) => { const custErr = lookbookCustomerProblem(r.customerId, liveW.current.state, liveW.current.session.hasPermission('relations:read')); if (custErr) throw new Error(custErr); const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }, snap); } },
         { label: '退回草稿', disabled: (r: MarketLookbook) => r.status !== 'Prepared', disabledReason: (r: MarketLookbook) => r.status !== 'Prepared' ? '仅已准备画册可退回草稿' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); return runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Draft' } }, snap); } },
-        { label: '归档', disabled: (r: MarketLookbook) => r.status === 'Archived', disabledReason: (r: MarketLookbook) => r.status === 'Archived' ? '画册已归档' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); setArchiveDialog({ title: `归档画册 ${r.name}，归档后不能再修改`, submitLabel: '归档', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }, snap) }); } },
+        { label: '归档', disabled: (r: MarketLookbook) => r.status === 'Archived', disabledReason: (r: MarketLookbook) => r.status === 'Archived' ? '画册已归档' : undefined, run: (r: MarketLookbook) => { const snap = revLock.capture(); setArchiveDialog({ title: `归档画册 ${maskMktText(r.name)}，归档后不能再修改`, submitLabel: '归档', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => runCommand({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }, snap) }); } },
       ] : []),
-      { label: '导出资料 CSV', disabled: r => r.status === 'Draft' || !r.snapshots.length, disabledReason: r => r.status === 'Draft' ? '请先准备画册' : !r.snapshots.length ? '暂无冻结资料' : undefined, run: r => marketCsv(r.name, ['产品编码', '客户款号', '产品名称', '成分', '颜色', '规格'], r.snapshots.map(p => [p.sku, maskCustomerCode(p.customerCode), p.name, p.composition || '', p.color || '', p.specification])) },
+      { label: '导出资料 CSV', disabled: r => r.status === 'Draft' || !r.snapshots.length, disabledReason: r => r.status === 'Draft' ? '请先准备画册' : !r.snapshots.length ? '暂无冻结资料' : undefined, run: r => marketCsv(maskMktText(r.name), ['产品编码', '客户款号', '产品名称', '成分', '颜色', '规格'], r.snapshots.map(p => [p.sku, maskCustomerCode(p.customerCode), maskMktText(p.name), maskMktText(p.composition || ''), maskMktText(p.color || ''), maskMktText(p.specification)])) },
     ]}
     summary={r => ({
-      title: r.name,
+      title: maskMktText(r.name),
       status: marketStatus(r.status),
-      description: r.note || undefined,
+      description: maskMktText(r.note) || undefined,
       facts: [
         { label: '目标客户', value: displayLookbookCustomer(r.customerId) },
         { label: '产品', value: ui`${r.status === 'Draft' ? r.productIds.length : r.snapshots.length} 个` },
@@ -553,11 +655,11 @@ export function MarketingPage() {
     detailSurface="sections"
     detail={r => <>
       <MarketDetailCard preview>
-        <KeyValue items={[{ label: '状态', value: marketStatus(r.status) }, { label: '介绍与说明', value: r.note || '—' }, { label: '准备时间', value: r.preparedAt ? businessWhen(r.preparedAt) : uiText('尚未准备') }]} />
+        <KeyValue items={[{ label: '状态', value: marketStatus(r.status) }, { label: '介绍与说明', value: maskMktText(r.note) || '—' }, { label: '准备时间', value: r.preparedAt ? businessWhen(r.preparedAt) : uiText('尚未准备') }]} />
         <MarketProductLinks kind="lookbook" row={r} canWrite={can && r.status === 'Draft'} />
         <DetailBlock title={uiText(r.status === 'Draft' ? '资料预览 · 未冻结' : '资料预览 · 已冻结快照')}>
           {(r.status === 'Draft' ? r.productIds.map(id => w.market.products.find(p => p.id === id)).filter((p): p is MarketProduct => !!p).map(p => lookbookSnapshot(p, r.customerId)) : r.snapshots).map(p => (
-            <div key={p.id} className="mist-col"><Mono>{[p.sku, maskCustomerCode(p.customerCode)].filter(Boolean).join(' · ')}</Mono><b>{p.name}</b><span className="mist-note">{[p.composition, p.color, p.specification].filter(Boolean).join(' · ') || uiText('规格未填写')}</span></div>
+            <div key={p.id} className="mist-col"><Mono>{[p.sku, maskCustomerCode(p.customerCode)].filter(Boolean).join(' · ')}</Mono><b>{maskMktText(p.name)}</b><span className="mist-note">{[maskMktText(p.composition), maskMktText(p.color), maskMktText(p.specification)].filter(Boolean).join(' · ') || uiText('规格未填写')}</span></div>
           ))}
           {!(r.status === 'Draft' ? r.productIds : r.snapshots).length && <span className="mist-note">{uiText("尚未选择产品。")}</span>}
         </DetailBlock>

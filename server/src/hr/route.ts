@@ -6,7 +6,7 @@ import { addExistingTeamMember, listTeamMemberCandidates } from './teamMembershi
 import { departmentBusinessAttributes } from './departmentBusinessAttributes';
 import { PrismaClient,type Prisma,type Department } from '@prisma/client';
 import { extractActorFromRequest } from '../auth/middleware';
-import { currentCompanyId } from '../auth/requestCompanyContext';
+import { currentCompanyId, currentPlatformCompanyContext } from '../auth/requestCompanyContext';
 import { requirePermission } from '../auth/permissionGuard';
 import { hasScope } from '../auth/permissionService';
 import { createModuleAuthGuard } from '../auth/moduleGuard';
@@ -509,12 +509,42 @@ export function createHRRouter(options: HRRouterOptions) {
       const actor = extractActorFromRequest(req);
       const companyId = actor?.companyId;
       const runTeamCreate = async (dbClient: any) => {
+        if (companyId) {
+          const isPlatformActor = Boolean(currentPlatformCompanyContext()?.companyId === companyId);
+          let lockedCompanyStatus: string | undefined;
+          if (typeof dbClient.$queryRaw === 'function') {
+            const companyRows = await dbClient.$queryRaw`SELECT "id", "status" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+            if (Array.isArray(companyRows) && companyRows.length > 0 && typeof companyRows[0]?.status === 'string') {
+              lockedCompanyStatus = companyRows[0].status;
+            }
+          }
+          if (!isPlatformActor) {
+            if (lockedCompanyStatus !== undefined) {
+              if (lockedCompanyStatus !== 'active') {
+                return { status: 409, body: { ok: false, error: 'COMPANY_INACTIVE', message: '公司已停用或不存在，无法新建小组。' } };
+              }
+            } else if (typeof dbClient.company?.findUnique === 'function') {
+              const companyRow = await dbClient.company.findUnique({ where: { id: companyId }, select: { status: true } });
+              if (!companyRow || (companyRow.status !== undefined && companyRow.status !== 'active')) {
+                return { status: 409, body: { ok: false, error: 'COMPANY_INACTIVE', message: '公司已停用或不存在，无法新建小组。' } };
+              }
+            }
+          }
+        }
         if (typeof dbClient.$queryRaw === 'function') {
           if (departmentId) {
-            await dbClient.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${departmentId} FOR SHARE`;
+            if (companyId) {
+              await dbClient.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${departmentId} AND "companyId" = ${companyId}::uuid FOR SHARE`;
+            } else {
+              await dbClient.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${departmentId} FOR SHARE`;
+            }
           }
           if (leaderCheck.value) {
-            await dbClient.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${leaderCheck.value} AND "deletedAt" IS NULL FOR NO KEY UPDATE`;
+            if (companyId) {
+              await dbClient.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${leaderCheck.value} AND "deletedAt" IS NULL AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${companyId}::uuid) FOR NO KEY UPDATE`;
+            } else {
+              await dbClient.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${leaderCheck.value} AND "deletedAt" IS NULL FOR NO KEY UPDATE`;
+            }
           }
         }
         if (!(await isAssignableDepartment(departmentId, dbClient))) {
@@ -650,25 +680,63 @@ export function createHRRouter(options: HRRouterOptions) {
       const actor = extractActorFromRequest(req);
       const companyId = actor?.companyId;
       const runTeamPatch = async (dbClient: any) => {
+        if (companyId) {
+          const isPlatformActor = Boolean(currentPlatformCompanyContext()?.companyId === companyId);
+          let lockedCompanyStatus: string | undefined;
+          if (typeof dbClient.$queryRaw === 'function') {
+            const companyRows = await dbClient.$queryRaw`SELECT "id", "status" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+            if (Array.isArray(companyRows) && companyRows.length > 0 && typeof companyRows[0]?.status === 'string') {
+              lockedCompanyStatus = companyRows[0].status;
+            }
+          }
+          if (!isPlatformActor) {
+            if (lockedCompanyStatus !== undefined) {
+              if (lockedCompanyStatus !== 'active') {
+                return { status: 409, body: { ok: false, error: 'COMPANY_INACTIVE', message: '公司已停用或不存在，无法修改小组。' } };
+              }
+            } else if (typeof dbClient.company?.findUnique === 'function') {
+              const companyRow = await dbClient.company.findUnique({ where: { id: companyId }, select: { status: true } });
+              if (!companyRow || (companyRow.status !== undefined && companyRow.status !== 'active')) {
+                return { status: 409, body: { ok: false, error: 'COMPANY_INACTIVE', message: '公司已停用或不存在，无法修改小组。' } };
+              }
+            }
+          }
+        }
         if (typeof dbClient.$queryRaw === 'function') {
-          const preRows = await dbClient.$queryRaw<Array<{ id: string; departmentId: string | null; leaderId: string | null }>>`
-            SELECT "id", "departmentId", "leaderId" FROM "Team" WHERE "id" = ${id}
-          `;
+          const preRows = companyId
+            ? await dbClient.$queryRaw<Array<{ id: string; departmentId: string | null; leaderId: string | null }>>`
+                SELECT "id", "departmentId", "leaderId" FROM "Team" WHERE "id" = ${id} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid)
+              `
+            : await dbClient.$queryRaw<Array<{ id: string; departmentId: string | null; leaderId: string | null }>>`
+                SELECT "id", "departmentId", "leaderId" FROM "Team" WHERE "id" = ${id}
+              `;
           const pre = Array.isArray(preRows) ? preRows[0] : undefined;
           const deptIdsToLock = [...new Set([pre?.departmentId, departmentId].filter((v): v is string => typeof v === 'string' && v.length > 0))].sort();
           if (deptIdsToLock.length > 0) {
-            await dbClient.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ANY(${deptIdsToLock}::text[]) ORDER BY "id" ASC FOR SHARE`;
+            if (companyId) {
+              await dbClient.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ANY(${deptIdsToLock}::text[]) AND "companyId" = ${companyId}::uuid ORDER BY "id" ASC FOR SHARE`;
+            } else {
+              await dbClient.$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ANY(${deptIdsToLock}::text[]) ORDER BY "id" ASC FOR SHARE`;
+            }
           }
-          const lockedRows = await dbClient.$queryRaw<Array<{ id: string; departmentId: string | null; leaderId: string | null }>>`
-            SELECT "id", "departmentId", "leaderId" FROM "Team" WHERE "id" = ${id} FOR NO KEY UPDATE
-          `;
+          const lockedRows = companyId
+            ? await dbClient.$queryRaw<Array<{ id: string; departmentId: string | null; leaderId: string | null }>>`
+                SELECT "id", "departmentId", "leaderId" FROM "Team" WHERE "id" = ${id} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid) FOR NO KEY UPDATE
+              `
+            : await dbClient.$queryRaw<Array<{ id: string; departmentId: string | null; leaderId: string | null }>>`
+                SELECT "id", "departmentId", "leaderId" FROM "Team" WHERE "id" = ${id} FOR NO KEY UPDATE
+              `;
           const locked = Array.isArray(lockedRows) ? lockedRows[0] : undefined;
           if (locked?.departmentId && !deptIdsToLock.includes(locked.departmentId)) {
             return { status: 409, body: { ok: false, error: 'TEAM_VERSION_CONFLICT', message: '小组资料已更新，请重新打开后核对。' } };
           }
           const userIdsToLock = [...new Set([pre?.leaderId, locked?.leaderId, leaderCheck.value].filter((v): v is string => typeof v === 'string' && v.length > 0))].sort();
           if (userIdsToLock.length > 0) {
-            await dbClient.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${userIdsToLock}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE`;
+            if (companyId) {
+              await dbClient.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${userIdsToLock}::text[]) AND "deletedAt" IS NULL AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE`;
+            } else {
+              await dbClient.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${userIdsToLock}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE`;
+            }
           }
         }
         const existing = await dbClient.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true, updatedAt: true, departmentId: true, leaderId: true } });
@@ -1159,12 +1227,39 @@ export function createHRRouter(options: HRRouterOptions) {
       if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
         return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，无法移除成员。' });
       }
+      const removeCompanyId = actor?.companyId;
       const removed = await prisma.$transaction(async (tx) => {
+        if (removeCompanyId) {
+          const isPlatformActor = Boolean(currentPlatformCompanyContext()?.companyId === removeCompanyId);
+          let lockedCompanyStatus: string | undefined;
+          if (typeof (tx as any).$queryRaw === 'function') {
+            const companyRows = await (tx as any).$queryRaw`SELECT "id", "status" FROM "Company" WHERE "id" = ${removeCompanyId}::uuid FOR NO KEY UPDATE`;
+            if (Array.isArray(companyRows) && companyRows.length > 0 && typeof companyRows[0]?.status === 'string') {
+              lockedCompanyStatus = companyRows[0].status;
+            }
+          }
+          if (!isPlatformActor) {
+            if (lockedCompanyStatus !== undefined) {
+              if (lockedCompanyStatus !== 'active') {
+                throw Object.assign(new Error('公司已停用或不存在，无法调整小组成员。'), { code: 'COMPANY_INACTIVE', status: 409, statusCode: 409 });
+              }
+            } else if (typeof (tx as any).company?.findUnique === 'function') {
+              const companyRow = await (tx as any).company.findUnique({ where: { id: removeCompanyId }, select: { status: true } });
+              if (!companyRow || (companyRow.status !== undefined && companyRow.status !== 'active')) {
+                throw Object.assign(new Error('公司已停用或不存在，无法调整小组成员。'), { code: 'COMPANY_INACTIVE', status: 409, statusCode: 409 });
+              }
+            }
+          }
+        }
+        if (typeof (tx as any).$queryRaw === 'function') {
+          if (removeCompanyId) {
+            await (tx as any).$queryRaw`SELECT id FROM "Team" WHERE id = ${id} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${removeCompanyId}::uuid) FOR NO KEY UPDATE`;
+          } else {
+            await (tx as any).$queryRaw`SELECT id FROM "Team" WHERE id = ${id} FOR NO KEY UPDATE`;
+          }
+        }
         let allowedDeptIds: string[] | undefined;
         if (actor && !isGlobalTeamAdmin(actor)) {
-          if (typeof (tx as any).$queryRaw === 'function') {
-            await (tx as any).$queryRaw`SELECT id FROM "Team" WHERE id = ${id} FOR SHARE`;
-          }
           const liveAllowed = await managedDepartmentIdsOf(actor, tx);
           if (liveAllowed.size === 0) {
             throw new HrError('FORBIDDEN', '无权从非本人所属部门的小组移除成员。');

@@ -209,7 +209,7 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
     const row = await optionalSql(async () => {
       const found = await db.moqThresholdConfig.findFirst({
         where: { isActive: true },
-        orderBy: { effectiveFrom: 'desc' },
+        orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
       });
       return found ?? null;
     }, (e: any) => {
@@ -303,11 +303,11 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
     try {
       const { created, before } = await db.$transaction(async (tx: any) => {
         if (typeof tx.$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT "id" FROM "MoqThresholdConfig" WHERE "isActive" = true FOR UPDATE`;
+          await tx.$queryRaw`SELECT "id" FROM "MoqThresholdConfig" WHERE "isActive" = true ORDER BY "id" ASC FOR UPDATE`;
         }
         const current = await tx.moqThresholdConfig.findFirst({
           where: { isActive: true },
-          orderBy: { effectiveFrom: 'desc' },
+          orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
         });
         const prev = current ?? { ...MOQ_FALLBACK_CONSTANTS };
         if (current) {
@@ -378,7 +378,7 @@ export function createMoqConfigService(opts: MoqConfigServiceOptions) {
     const parsed = typeof rawLimit === 'number' && Number.isFinite(rawLimit) ? Math.trunc(rawLimit) : 50;
     const limit = Math.min(Math.max(parsed, 1), 200);
     return db.moqThresholdConfigHistory.findMany({
-      orderBy: { changedAt: 'desc' },
+      orderBy: [{ changedAt: 'desc' }, { id: 'desc' }],
       take: limit,
     });
   }

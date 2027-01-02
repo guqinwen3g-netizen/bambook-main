@@ -46,12 +46,12 @@ function AuditValue({value,references,field='',domain='',restricted=false}:{valu
 
 export function AgentAuditHistory(){
   const session=useMistSession(),w=useMistWorkspace();
-  if(!w.workspace?.id)return <EmptyState title={uiText('尚未进入公司')}/>;
-  const identity=JSON.stringify([session.sessionKey,session.user?.id,w.workspace.id]);
   const hiddenSections = React.useMemo(
     () => new Set((w.workspace?.access?.hidden ?? []).map(sec => sec.key)),
     [w.workspace?.access?.hidden],
   );
+  if(!w.workspace?.id)return <EmptyState title={uiText('尚未进入公司')}/>;
+  const identity=JSON.stringify([session.sessionKey,session.user?.id,w.workspace.id]);
   return <AuditHistoryView key={identity} workspaceId={w.workspace.id} members={workspaceMembers(w.workspace,w.state,session.user)} hiddenSections={hiddenSections}/>;
 }
 export function AuditHistoryView({workspaceId,members=[],hiddenSections}:{workspaceId:string;members?:Array<{id:string;name:string}>;hiddenSections?:ReadonlySet<string>}){

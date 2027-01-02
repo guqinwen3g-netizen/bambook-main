@@ -22,6 +22,7 @@ import { rebateDeadlines, type RebateDeadlineRow } from '../../../../../server/s
 import { useOptionalMistSession } from '../../runtime/auth';
 import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { isRevisionConflictError } from './useRevisionLock';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const PAGE_SIZE = 20;
 function useTablePagination(rowCount: number, pageFilterKey: string) {
@@ -343,6 +344,13 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
   useInterfaceLanguage();
   const session = useOptionalMistSession();
   const optionalWorkspace = useOptionalMistWorkspace();
+  const canReadCustomers = !session || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const hiddenRateNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskRateText = (raw?: string | null) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenRateNames) : '');
   const isRowScoped = Array.isArray(optionalWorkspace?.workspace?.access?.manageableCustomerIds);
   const effectiveCanWrite = canWrite && !isRowScoped;
   const rates = [...readRebate(state).rates].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || a.hsCode.localeCompare(b.hsCode) || b.effectiveFrom.localeCompare(a.effectiveFrom));
@@ -368,17 +376,18 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
     fields: [
       { ...field('hsCode', 'HS 编码'), hint: '4–10 位数字', validate: val => { const err = validateRebateHsCode(String(val ?? '')); return err || undefined; } },
       { ...field('rate', '退税率（%）', 'choice', true, EXPORT_REBATE_RATES), validate: val => { const err = validateRebateRate(String(val ?? '')); return err || undefined; } },
-      field('effectiveFrom', '生效日（按出口日期）', 'date'),
+      { ...field('effectiveFrom', '生效日（按出口日期）', 'date'), validate: val => (isCalendarDay(String(val ?? '').trim()) ? undefined : '请填写有效的生效日期') },
       field('basis', '依据（公告文号 / 文库版本）'),
     ],
     initialValues: { hsCode: '', rate: '13', effectiveFrom: today(), basis: '' },
     submit: v => {
-      const hsRaw = text(v, 'hsCode'), rateRaw = text(v, 'rate');
+      const hsRaw = text(v, 'hsCode'), rateRaw = text(v, 'rate'), effectiveFrom = text(v, 'effectiveFrom');
       const hsErr = validateRebateHsCode(hsRaw);
       if (hsErr) throw new Error(hsErr);
       const rateErr = validateRebateRate(rateRaw);
       if (rateErr) throw new Error(rateErr);
-      return revLock.runLocked(run, { type: 'rebate.rate.save', payload: { hsCode: hsRaw, rate: rateRaw, effectiveFrom: text(v, 'effectiveFrom'), basis: text(v, 'basis') } }, openedRevision);
+      if (!isCalendarDay(effectiveFrom)) throw new Error('请填写有效的生效日期');
+      return revLock.runLocked(run, { type: 'rebate.rate.save', payload: { hsCode: hsRaw, rate: rateRaw, effectiveFrom, basis: text(v, 'basis') } }, openedRevision);
     } });
   const voidSpec = (r: RebateRate, openedRevision: RevisionBox): ModuleEditorSpec => ({ title: `作废 HS ${r.hsCode} · ${r.rate}%`, submitLabel: '作废此条', submitVariant: 'danger', description: '只能作废尚未被申报使用的版本；作废后保留记录。', fields: [field('reason', '作废原因', 'textarea')], initialValues: { reason: '' },
     submit: v => revLock.runLocked(run, { type: 'rebate.rate.void', payload: { id: r.id, reason: text(v, 'reason') } }, openedRevision) });
@@ -389,7 +398,7 @@ export function RebateRatesCard({ state, canWrite, locked, open, run, scopeKey, 
       { key: 'hs', header: 'HS 编码', width: '120px', render: r => <Mono preserve>{r.hsCode}</Mono> },
       { key: 'rate', header: '退税率', width: '80px', align: 'right', render: r => `${r.rate}%` },
       { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
-      { key: 'basis', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.basis}</span>{r.voided && <small className="mist-muted">{uiText("作废：")}{r.voided.reason}</small>}</div> },
+      { key: 'basis', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{maskRateText(r.basis)}</span>{r.voided && <small className="mist-muted">{uiText("作废：")}{maskRateText(r.voided.reason)}</small>}</div> },
       { key: 'state', header: '状态', width: '96px', render: r => r.voided ? <Pill>{uiText("已作废")}</Pill> : used.has(r.id) ? <Pill tone="ok">{uiText("已使用")}</Pill> : <Pill tone="accent">{uiText("有效")}</Pill> },
       ...(effectiveCanWrite ? [{ key: 'act', header: '', width: '80px', align: 'right' as const, render: (r: RebateRate) => !r.voided && !used.has(r.id) ? <TextLink icon={Ban} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(voidSpec(r, revLock.captureBox())); }}>{uiText("作废此条")}</TextLink> : null }] : []),
     ]} footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} />
@@ -410,11 +419,18 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   const meUserId = session?.user?.id || '';
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
   const canReadCustomers = !session || session.hasPermission('relations:read');
+  const hiddenClaimNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskClaimText = (raw?: string | null) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenClaimNames) : '');
   const claimsHidden = Boolean(access?.hidden?.some(s => s.key === 'claims')) || (!!session && !session.hasPermission('aftersales:read'));
   const liveCanShowReceiptPayerRef = React.useRef(canReadCustomers && canReadSuppliers && !claimsHidden);
   liveCanShowReceiptPayerRef.current = canReadCustomers && canReadSuppliers && !claimsHidden;
   const liveStateRef = React.useRef(state);
   liveStateRef.current = state;
+  const liveAccessRef = React.useRef(access);
+  liveAccessRef.current = access;
   const liveIsRowScopedRef = React.useRef(isRowScoped);
   liveIsRowScopedRef.current = isRowScoped;
   const liveTaxBaseDeniedRef = React.useRef(session ? !session.hasPermission('sensitive:tax_base') : false);
@@ -516,11 +532,60 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       initialValues: { ...Object.fromEntries(candidates.map(b => ['bill:' + b.id, true])), filedAt: today(), batchRef: '', note: '' },
       submit: v => {
         if (liveTaxBaseDeniedRef.current) throw new Error('需要「税基查看」权限才能登记退税申报');
+        const liveState = liveStateRef.current;
+        const liveCustoms = liveState.fulfillment.customs.find(x => x.id === c.id);
+        if (!liveCustoms || liveCustoms.status !== 'cleared') {
+          throw new Error('报关单状态已变更，当前不可登记退税申报');
+        }
+        if (rebateClaimForCustoms(liveState, c.id)) {
+          throw new Error('该报关单已存在退税申报记录，请刷新核对');
+        }
+        const liveExportDate = rebateExportDate(liveState, liveCustoms);
+        if (!liveExportDate) {
+          throw new Error('出运尚未登记实际离港（出口日期）');
+        }
+        const liveAccess = liveAccessRef.current;
+        const liveRowScoped = liveIsRowScopedRef.current;
+        const liveActorId = liveActorIdRef.current;
+        const liveIsBillWritable = (bill: NonNullable<MistState['payables']>['bills'][number] | undefined): boolean => {
+          if (!liveRowScoped) return true;
+          if (!bill) return false;
+          const pids = new Set<string>();
+          for (const line of bill.lines || []) {
+            if (line.purchaseId) pids.add(line.purchaseId);
+            if (line.settlementId) {
+              const st = (liveState.payables?.settlements || []).find(s => s.id === line.settlementId);
+              if (st?.purchaseId) pids.add(st.purchaseId);
+            }
+          }
+          return pids.size > 0 && [...pids].every(pid => {
+            const po = liveState.fulfillment.purchases.find(p => p.id === pid);
+            if (!po) return false;
+            const members = po.groupId
+              ? liveState.fulfillment.purchases.filter(p => p.groupId === po.groupId && p.state !== 'cancelled')
+              : [po];
+            return members.length > 0 && members.every(m => isOrderWritableInScope(liveState.orders.find(o => o.id === m.orderId), liveState, liveAccess, liveActorId));
+          });
+        };
+        const liveCandidates = safeCandidateBills(liveState, liveCustoms, liveRowScoped ? liveIsBillWritable : undefined).bills;
+        const liveCandidateMap = new Map(liveCandidates.map(b => [b.id, b]));
         const selectedBillIds = candidates.filter(b => v['bill:' + b.id] === true).map(b => b.id);
         if (!selectedBillIds.length) throw new Error('请至少勾选一张增值税专票');
+        const liveSelectedBills = selectedBillIds.map(id => liveCandidateMap.get(id)).filter((b): b is NonNullable<typeof b> => Boolean(b));
+        if (liveSelectedBills.length !== selectedBillIds.length) {
+          throw new Error('所选专票状态已变更或不在可配范围，请重新打开核对');
+        }
+        const liveShipment = liveState.fulfillment.shipments.find(s => s.id === liveCustoms.shipmentId);
+        if (customsCandidateTaxMasked(liveState, liveCustoms.id, liveShipment, liveSelectedBills)) {
+          throw new Error('需要「税基查看」权限才能核对专票计税金额');
+        }
+        const livePlan = rebatePlan(liveState, liveCustoms, liveExportDate, liveSelectedBills);
+        if (livePlan.blockers.length) {
+          throw new Error(livePlan.blockers[0]);
+        }
         const filedAt = text(v, 'filedAt');
         if (!isCalendarDay(filedAt) || filedAt > today()) throw new Error('申报日不能晚于今天');
-        if (exportDate && isCalendarDay(exportDate) && filedAt < exportDate) throw new Error('申报日不能早于出口日期');
+        if (isCalendarDay(liveExportDate) && filedAt < liveExportDate) throw new Error('申报日不能早于出口日期');
         return revLock.runLocked(run, { type: 'rebate.claim.file', payload: { customsId: c.id, billIds: selectedBillIds, filedAt, batchRef: text(v, 'batchRef'), note: text(v, 'note') } }, openedRevision);
       } });
     const hasSplitCandidate = candidates.some(b => billPlan(b.id)?.isSplit);
@@ -681,17 +746,17 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   const done = claim.state === 'received';
   return <DetailBlock title={uiText("退税申报")} aside={<Pill tone={REBATE_TONE[claim.state]}>{uiText(REBATE_STATE_LABEL[claim.state])}</Pill>}>
     <Facts items={[
-      { label: '申报', value: [claim.code, claim.batchRef].filter(Boolean).join(' · ') },
+      { label: '申报', value: [claim.code, maskClaimText(claim.batchRef)].filter(Boolean).join(' · ') },
       { label: '申报日 / 出口日期', value: `${claim.filedAt} / ${claim.exportDate}` },
       { label: '适用退税率', value: claim.byItems ? ui`按商品项 ${claim.rate}%（HS ${claim.hsCode}）` : ui`${claim.rate}%（HS ${claim.hsCode}）` },
       { label: '计税金额', value: amount(claim.taxable) },
       { label: '应退税额', value: amount(claim.expected) },
-      { label: '核准退税额', value: claim.approved ? [amount(claim.approved.amount), claim.approved.ref].filter(Boolean).join(' · ') : uiText('待税务审核') },
+      { label: '核准退税额', value: claim.approved ? [amount(claim.approved.amount), maskClaimText(claim.approved.ref)].filter(Boolean).join(' · ') : uiText('待税务审核') },
       { label: '已到账', value: totals ? amount(totals.received) : '—' },
       { label: '待到账', value: done ? uiText('已结清') : totals ? amount(totals.open) : '—' },
     ]} />
-    {claim.approved?.reason && <p className="mist-sub">{uiText("核准差异：")}{claim.approved.reason}</p>}
-    {claim.settled && <p className="mist-sub">{uiText("少收结清：")}{claim.settled.reason}{masked || !totals ? null : <>{uiText("（较应退 ")}{cny(totals.difference)}）</>}</p>}
+    {claim.approved?.reason && <p className="mist-sub">{uiText("核准差异：")}{maskClaimText(claim.approved.reason)}</p>}
+    {claim.settled && <p className="mist-sub">{uiText("少收结清：")}{maskClaimText(claim.settled.reason)}{masked || !totals ? null : <>{uiText("（较应退 ")}{cny(totals.difference)}）</>}</p>}
     <DataTable ariaLabel={ui`${claim.code} 配单专票`} minWidth={claim.byItems || claim.lines.some(l => l.isSplit) ? 760 : 620} rows={claim.lines} rowKey={l => l.billId} columns={[
       { key: 'no', header: '专票', render: l => onBill ? <TextLink onClick={() => onBill(l.billId)}>{l.invoiceNo}</TextLink> : <Mono preserve>{l.invoiceNo}</Mono> },
       { key: 'supplier', header: '供应商', hideOnMobile: true, render: l => <span>{maskSupplier(l.supplier)}</span> },
@@ -737,6 +802,6 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         <Button size="sm" variant="quiet" onClick={() => nav!.go('payment-vouchers')}>{uiText('前往登记退税到账')}</Button>
       </div>
     )}
-    {claim.withdrawn && <span className="mist-note">{uiText("已撤回：")}{claim.withdrawn.reason}</span>}
+    {claim.withdrawn && <span className="mist-note">{uiText("已撤回：")}{maskClaimText(claim.withdrawn.reason)}</span>}
   </DetailBlock>;
 }

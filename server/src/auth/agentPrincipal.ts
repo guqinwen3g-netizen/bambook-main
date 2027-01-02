@@ -191,7 +191,7 @@ async function loadPrincipal(
       memberships = await prisma.companyMember.findMany({
         where: { userId, status: 'active', company: { status: 'active' } },
         select: { companyId: true },
-        orderBy: { companyId: 'asc' },
+        orderBy: [{ companyId: 'asc' }, { id: 'asc' }],
         take: PRINCIPAL_MEMBER_CAP + 1,
       });
     } catch (error) {

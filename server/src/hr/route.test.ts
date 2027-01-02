@@ -1402,7 +1402,7 @@ describe('W173 HR & team grants hardening (P0-1, P1-5, P1-6, P1-7, P2-7)', () =>
         team: { department: { companyId: TEST_COMPANY_ID } },
         AND: [{ team: { department: { companyId: TEST_COMPANY_ID } } }],
       },
-      orderBy: { grantedAt: 'desc' },
+      orderBy: [{ grantedAt: 'desc' }, { id: 'desc' }],
       take: 500,
     });
 

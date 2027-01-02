@@ -420,7 +420,7 @@ export type OrderConfirmGateOutcome =
 async function hasVerifiedMainApproval(db: any, order: any): Promise<boolean> {
   const approved = await db.approvalRequest.findFirst({
     where: { actionType: 'order:main_approval', targetType: 'Order', targetId: order.id, status: 'approved' },
-    orderBy: { createdAt: 'desc' },
+    orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
   });
   if (!approved) return false;
   const payload: any = approved.payload;
@@ -563,7 +563,18 @@ export async function evaluateOrderConfirmGates(params: {
         }),
       }),
     });
-    const actualLines = await buildActualMoqLines(prisma, await prisma.orderLine.findMany({ where: { orderId }, orderBy: { lineNumber: 'asc' } }), actualMoqFamily(gateOrder));
+    const rawOrderLines = await prisma.orderLine.findMany({
+      where: { orderId },
+      orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }],
+      take: 2001,
+    });
+    if (rawOrderLines.length > 2000) {
+      throw Object.assign(new Error('订单明细条数超出安全上限，请核对后重试'), {
+        code: 'ORDER_LINES_CAP_EXCEEDED',
+        statusCode: 503,
+      });
+    }
+    const actualLines = await buildActualMoqLines(prisma, rawOrderLines, actualMoqFamily(gateOrder));
     if (typeof prisma.$transaction !== 'function') {
       await lockMoqBasisRows(prisma, actualLines, gateOrder.customerRelationId);
     }

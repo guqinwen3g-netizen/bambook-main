@@ -41,10 +41,23 @@ import {
   type FabricCostYarnCountTier,
 } from '../../../../../server/src/shared/mistFabricCosting';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { productionSupplierUnavailableReason, supplierBusinessDay } from '../../../../../server/src/shared/mistSupplierStatus';
+import { relationHoldReason, supplierRelationArchivedReason } from '../../../../../server/src/shared/mistRelationHold';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
+import * as workspaceRuntime from '../../runtime/workspace';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession, useOptionalMistSession } from '../../runtime/auth';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { requestMistAuthRecheck } from '../../runtime/authRecheck';
+
+let readOptionalMistWorkspace: () => ReturnType<typeof useMistWorkspace> | null;
+try {
+  const fn = (workspaceRuntime as { useOptionalMistWorkspace?: () => ReturnType<typeof useMistWorkspace> | null }).useOptionalMistWorkspace;
+  readOptionalMistWorkspace = typeof fn === 'function' ? fn : useMistWorkspace;
+} catch {
+  readOptionalMistWorkspace = useMistWorkspace;
+}
 import { FailureNotice } from '../../runtime/FailureNotice';
 import {
   downloadFabricMaterialTemplate,
@@ -125,12 +138,19 @@ export function FabricCostSnapshotDetailCard({
 }) {
   useInterfaceLanguage();
   const session = useOptionalMistSession();
+  const ws = readOptionalMistWorkspace();
   const canReadSuppliers = !session || session.hasPermission('suppliers:read');
+  const canReadCustomers = !session || session.hasPermission('relations:read');
   const canReadFabricCost = !session || session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(ws?.state, { canReadCustomers, canReadSuppliers }),
+    [ws?.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenNames) : '');
   const [expanded, setExpanded] = React.useState(!collapsible || defaultExpanded);
   const { result, input } = snapshot;
   const breakdownMasked = Boolean(result.costBreakdownMasked) || !canReadFabricCost;
-  const stdDisplay = canReadSuppliers && snapshot.standardName ? ui`${snapshot.standardName} V${snapshot.standardVersion}` : ui`标准 V${snapshot.standardVersion}`;
+  const stdDisplay = canReadSuppliers && snapshot.standardName ? ui`${maskText(snapshot.standardName)} V${snapshot.standardVersion}` : ui`标准 V${snapshot.standardVersion}`;
 
   const content = (
     <div className="mist-card-body mist-col" data-fabric-cost-snapshot-detail={snapshot.id}>
@@ -152,7 +172,7 @@ export function FabricCostSnapshotDetailCard({
       {result.needsManualReview && (
         <Banner tone="warn" title={uiText('需人工复核')}>
           {(Array.isArray(result.reviewReasons) ? result.reviewReasons : []).map((reason, idx) => (
-            <span key={idx} style={{ display: 'block' }}>{reason}</span>
+            <span key={idx} style={{ display: 'block' }}>{maskText(reason)}</span>
           ))}
         </Banner>
       )}
@@ -174,7 +194,7 @@ export function FabricCostSnapshotDetailCard({
             rowKey={r => r._rowKey}
             density="compact"
             columns={[
-              { key: 'label', header: uiText('原料 / 纤维'), render: r => <span>{`${r.label} (${r.fiberKey})`}</span> },
+              { key: 'label', header: uiText('原料 / 纤维'), render: r => <span>{`${maskText(r.label)} (${r.fiberKey})`}</span> },
               { key: 'ratio', header: uiText('占比'), align: 'right', render: r => <span className="mist-num">{r.ratioPercent}%</span> },
               { key: 'price', header: uiText('含税单价'), align: 'right', render: r => <span className="mist-num">{fmt2(r.pricePerKg)} CNY/kg</span> },
               { key: 'yield', header: uiText('用毛率'), align: 'right', render: r => <span className="mist-num">{r.yieldFactor}</span> },
@@ -187,19 +207,19 @@ export function FabricCostSnapshotDetailCard({
                 label: uiText('基础工费'),
                 value: ui`${fmt4(result.baseProcessingFee)} CNY/米（${uiText(result.baseFeeTierKind === 'high' ? '主纤维高档' : '混纺档')} · ${result.matchedYarnTier?.matchedYarnCount ?? '—'} 支）`,
               },
-              { label: uiText('颜色/米数阶梯调整'), value: ui`${signed(result.orderTierAdjustment, 4)} CNY/米（${result.matchedOrderTier?.label || '—'}）` },
+              { label: uiText('颜色/米数阶梯调整'), value: ui`${signed(result.orderTierAdjustment, 4)} CNY/米（${maskText(result.matchedOrderTier?.label) || '—'}）` },
               { label: uiText('克重阶梯调整'), value: ui`${signed(result.weightAdjustment, 4)} CNY/米` },
               ...(result.selvedgeFee ? [{ label: uiText('边字加价'), value: ui`${signed(result.selvedgeFee, 4)} CNY/米` }] : []),
-              ...(result.seriesFee ? [{ label: uiText('系列加价'), value: ui`${signed(result.seriesFee, 4)} CNY/米（${result.matchedSeriesAddon?.name || ''}）` }] : []),
+              ...(result.seriesFee ? [{ label: uiText('系列加价'), value: ui`${signed(result.seriesFee, 4)} CNY/米（${maskText(result.matchedSeriesAddon?.name) || ''}）` }] : []),
               ...(result.specialBlendFee ? [{ label: uiText('特种纤维混纺加价'), value: ui`${signed(result.specialBlendFee, 4)} CNY/米` }] : []),
-              ...(result.fixedFinishTotal ? [{ label: uiText('固定后整理合计'), value: ui`${signed(result.fixedFinishTotal, 4)} CNY/米（${(Array.isArray(result.fixedFinishFees) ? result.fixedFinishFees : []).map(f => f.name).join('、')}）` }] : []),
-              ...(result.customSpecialTotal ? [{ label: uiText('其它特殊加工合计'), value: ui`${signed(result.customSpecialTotal, 4)} CNY/米（${(Array.isArray(result.customSpecialFees) ? result.customSpecialFees : []).map(c => c.name).join('、')}）` }] : []),
+              ...(result.fixedFinishTotal ? [{ label: uiText('固定后整理合计'), value: ui`${signed(result.fixedFinishTotal, 4)} CNY/米（${(Array.isArray(result.fixedFinishFees) ? result.fixedFinishFees : []).map(f => maskText(f.name)).join('、')}）` }] : []),
+              ...(result.customSpecialTotal ? [{ label: uiText('其它特殊加工合计'), value: ui`${signed(result.customSpecialTotal, 4)} CNY/米（${(Array.isArray(result.customSpecialFees) ? result.customSpecialFees : []).map(c => maskText(c.name)).join('、')}）` }] : []),
               ...(result.percentFinishTotal
-                ? [{ label: uiText('百分比后整理加项'), value: ui`${signed(result.percentFinishTotal, 4)} CNY/米（${(Array.isArray(result.percentFinishFees) ? result.percentFinishFees : []).map(f => `${f.name} ${f.percent}%`).join('、')}）` }]
+                ? [{ label: uiText('百分比后整理加项'), value: ui`${signed(result.percentFinishTotal, 4)} CNY/米（${(Array.isArray(result.percentFinishFees) ? result.percentFinishFees : []).map(f => `${maskText(f.name)} ${f.percent}%`).join('、')}）` }]
                 : []),
             ]}
           />
-          {snapshot.note && <span className="mist-note">{snapshot.note}</span>}
+          {snapshot.note && <span className="mist-note">{maskText(snapshot.note)}</span>}
         </>
       )}
     </div>
@@ -287,7 +307,19 @@ export function FabricCostCalculatorPanel({
   const canWrite = session.hasPermission('pricing:write');
   const canAdmin = session.hasPermission('pricing:admin') && !Array.isArray(w.workspace?.access?.manageableCustomerIds);
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadCustomers = session.hasPermission('relations:read');
   const canReadFabricCost = session.hasPermission('sensitive:cost') || session.hasPermission('pricing:admin');
+  const hiddenCalcNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskCalcText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCalcNames) : '');
+  const hasHiddenCalcText = (raw: string | null | undefined) =>
+    Boolean(raw && hiddenCalcNames.length && replaceHiddenCounterpartyNames(raw, hiddenCalcNames, '__HIDDEN__') !== raw);
+  const snapshotFormContainsHidden = (s: FabricCostSnapshot) =>
+    hasHiddenCalcText(s.fabricName)
+    || hasHiddenCalcText(s.note)
+    || (s.input.customSpecialAddons || []).some(a => hasHiddenCalcText(a.name));
   const disabled = w.loading || w.saving || !!w.pending || !!w.pendingCreate;
 
   const [standardId, setStandardId] = React.useState(() => activeStandards[0]?.id || '');
@@ -684,7 +716,7 @@ export function FabricCostCalculatorPanel({
   };
 
   const applyToPricing = async () => {
-    if (!selectedStandard || !builtInput.input || !preview.result || !canWrite || disabled || busy || busyRef.current) return;
+    if (!selectedStandard || !builtInput.input || !preview.result || !canWrite || !canReadFabricCost || preview.result.costBreakdownMasked || disabled || busy || busyRef.current) return;
     const bound = workspaceKey;
     let snap = savedSnapshot;
     if (!snap) {
@@ -704,6 +736,10 @@ export function FabricCostCalculatorPanel({
   };
 
   const loadSnapshotToForm = (snap: FabricCostSnapshot, afterLoad?: () => void) => {
+    if (snapshotFormContainsHidden(snap)) {
+      setError(uiText('当前账号无权查看该快照包含的保密信息，暂不可载入'));
+      return;
+    }
     calcUnsaved.guard(() => {
       if (activeStandards.some(s => s.id === snap.standardId)) setStandardId(snap.standardId);
       setFabricName(snap.fabricName || '');
@@ -790,8 +826,8 @@ export function FabricCostCalculatorPanel({
 
   const snapshotCols: Column<FabricCostSnapshot>[] = [
     { key: 'code', header: uiText('核价编号'), render: s => <Mono>{s.code}</Mono> },
-    { key: 'fabric', header: uiText('品名 / 规格'), render: s => s.fabricName ? <span>{s.fabricName}</span> : ui`${s.input.meterWeightGsm} g/m · ${s.input.yarnCount} 支` },
-    { key: 'std', header: uiText('核价标准'), hideOnMobile: true, render: s => <span>{canReadSuppliers && s.standardName ? `${s.standardName} V${s.standardVersion}` : ui`标准 V${s.standardVersion}`}</span> },
+    { key: 'fabric', header: uiText('品名 / 规格'), render: s => s.fabricName ? <span>{maskCalcText(s.fabricName)}</span> : ui`${s.input.meterWeightGsm} g/m · ${s.input.yarnCount} 支` },
+    { key: 'std', header: uiText('核价标准'), hideOnMobile: true, render: s => <span>{canReadSuppliers && s.standardName ? `${maskCalcText(s.standardName)} V${s.standardVersion}` : ui`标准 V${s.standardVersion}`}</span> },
     { key: 'price', header: uiText('含税出厂价'), align: 'right', render: s => (!canReadFabricCost || s.result.costBreakdownMasked) ? <span className="mist-muted">{uiText('已隐藏')}</span> : <span className="mist-num">{fmt2(s.result.finalExFactoryPriceCny)} {uiText('CNY/米')}</span> },
     {
       key: 'review',
@@ -807,7 +843,9 @@ export function FabricCostCalculatorPanel({
       key: 'act',
       header: uiText('操作'),
       align: 'right',
-      render: s => (
+      render: s => {
+        const snapHidden = snapshotFormContainsHidden(s);
+        return (
         <div className="mist-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
           <Button size="sm" variant="quiet" onClick={() => setViewingSnapshotId(prev => (prev === s.id ? '' : s.id))}>
             {uiText(viewingSnapshotId === s.id ? '收起' : '拆解')}
@@ -815,9 +853,10 @@ export function FabricCostCalculatorPanel({
           <Button
             size="sm"
             variant="secondary"
-            disabled={!canWrite || !canReadFabricCost || Boolean(s.result.costBreakdownMasked)}
+            disabled={!canWrite || !canReadFabricCost || Boolean(s.result.costBreakdownMasked) || snapHidden}
+            title={snapHidden ? uiText('当前账号无权查看该快照包含的保密信息，暂不可载入') : undefined}
             onClick={() => {
-              if (!canReadFabricCost || s.result.costBreakdownMasked) return;
+              if (!canReadFabricCost || s.result.costBreakdownMasked || snapHidden) return;
               loadSnapshotToForm(s, () => {
                 onApplyToPricing({
                   purchaseCostCny: s.result.finalExFactoryPriceCny,
@@ -838,7 +877,8 @@ export function FabricCostCalculatorPanel({
             {uiText('带入试算')}
           </Button>
         </div>
-      ),
+        );
+      },
     },
   ];
 
@@ -857,7 +897,7 @@ export function FabricCostCalculatorPanel({
                   disabled={disabled}
                   options={activeStandards.map(s => ({
                     value: s.id,
-                    label: (s.costCatalogRedacted || !canReadSuppliers) ? ui`标准 V${s.version}（${s.effectiveFrom}）` : `${s.supplierName} V${s.version}（${s.effectiveFrom}）`,
+                    label: (s.costCatalogRedacted || !canReadSuppliers) ? ui`标准 V${s.version}（${s.effectiveFrom}）` : `${maskCalcText(s.supplierName)} V${s.version}（${s.effectiveFrom}）`,
                     preserveLabel: true,
                   }))}
                   onChange={e => {
@@ -985,7 +1025,7 @@ export function FabricCostCalculatorPanel({
                               { value: '', label: '手动填写' },
                               ...materials.map(m => ({
                                 value: m.id,
-                                label: m.costCatalogRedacted ? `${m.name}（${m.fiberKey}）` : `${m.name}（${m.fiberKey} · ${m.pricePerKg}）`,
+                                label: m.costCatalogRedacted ? `${maskCalcText(m.name)}（${m.fiberKey}）` : `${maskCalcText(m.name)}（${m.fiberKey} · ${m.pricePerKg}）`,
                                 preserveLabel: true,
                               })),
                             ]}
@@ -1074,7 +1114,7 @@ export function FabricCostCalculatorPanel({
                         { value: '', label: '无' },
                         ...selectedStandard.seriesAddons.map(s => ({
                           value: s.id,
-                          label: isRedactedCatalog ? s.name : ui`${s.name}（${signed(s.feePerMeter)} 元/米）`,
+                          label: isRedactedCatalog ? maskCalcText(s.name) : ui`${maskCalcText(s.name)}（${signed(s.feePerMeter)} 元/米）`,
                           preserveLabel: true,
                         })),
                       ]}
@@ -1096,13 +1136,13 @@ export function FabricCostCalculatorPanel({
                           label={
                             isRedactedCatalog
                               ? f.requiresBackingMaterialPrice
-                                ? ui`${f.name}（必填复合材料价）`
-                                : f.name
+                                ? ui`${maskCalcText(f.name)}（必填复合材料价）`
+                                : maskCalcText(f.name)
                               : f.kind === 'fixed'
-                                ? ui`${f.name}（${signed(f.feePerMeter ?? 0)} 元/米）`
+                                ? ui`${maskCalcText(f.name)}（${signed(f.feePerMeter ?? 0)} 元/米）`
                                 : f.requiresBackingMaterialPrice
-                                  ? ui`${f.name}（+${f.percent}% · 必填复合材料价）`
-                                  : ui`${f.name}（+${f.percent}%）`
+                                  ? ui`${maskCalcText(f.name)}（+${f.percent}% · 必填复合材料价）`
+                                  : ui`${maskCalcText(f.name)}（+${f.percent}%）`
                           }
                           onChange={checked => toggleFinish(f.id, checked)}
                         />
@@ -1136,7 +1176,7 @@ export function FabricCostCalculatorPanel({
                 {selectedPercentAddons.length > 1 &&
                   selectedPercentAddons.map(addon => {
                     const requiredBacking = !!addon.requiresBackingMaterialPrice;
-                    const fieldLabel = ui`${addon.name} · 复合材料价（CNY/米）`;
+                    const fieldLabel = ui`${maskCalcText(addon.name)} · 复合材料价（CNY/米）`;
                     return (
                       <Field key={addon.id} label={fieldLabel} required={requiredBacking}>
                         <TextInput
@@ -1224,7 +1264,7 @@ export function FabricCostCalculatorPanel({
                 variant="primary"
                 icon={ArrowRight}
                 loading={busy}
-                disabled={disabled || busy || !canWrite || !preview.result}
+                disabled={disabled || busy || !canWrite || !preview.result || !canReadFabricCost || Boolean(preview.result.costBreakdownMasked)}
                 data-ai-guide="pricing.fabric.calc-apply"
                 data-ai-guide-label={uiText('带入退税外币定价试算')}
                 data-ai-sensitive="true"
@@ -1275,14 +1315,14 @@ export function FabricCostCalculatorPanel({
             {preview.result?.needsManualReview && (
               <Banner tone="warn" title={uiText('需人工复核')}>
                 {(preview.result.reviewReasons ?? []).map((r, i) => (
-                  <span key={i} style={{ display: 'block' }}>{r}</span>
+                  <span key={i} style={{ display: 'block' }}>{maskCalcText(r)}</span>
                 ))}
               </Banner>
             )}
             {preview.result && !preview.result.costBreakdownMasked && Array.isArray(preview.result.notices) && preview.result.notices.length > 0 && (
               <Banner title={uiText('核算提示')}>
                 {preview.result.notices.map((n, i) => (
-                  <span key={i} style={{ display: 'block' }}>{n}</span>
+                  <span key={i} style={{ display: 'block' }}>{maskCalcText(n)}</span>
                 ))}
               </Banner>
             )}
@@ -1634,8 +1674,36 @@ export function FabricCostStandardsPanel() {
   const today = platformBusinessDate(businessNow());
   const canAdmin = session.hasPermission('pricing:admin') && !Array.isArray(w.workspace?.access?.manageableCustomerIds);
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const canReadCustomers = session.hasPermission('relations:read');
+  const hiddenStdNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskStdText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenStdNames) : '');
+  const hasHiddenInStdList = (raw: string | null | undefined, hiddenNames: string[]) =>
+    Boolean(raw && hiddenNames.length && replaceHiddenCounterpartyNames(raw, hiddenNames, '__HIDDEN__') !== raw);
+  const materialContainsHidden = (m: FabricCostMaterial, hiddenNames = hiddenStdNames) =>
+    Boolean(m.costCatalogRedacted) || [m.name, m.spec, m.note].some(val => hasHiddenInStdList(val, hiddenNames));
+  const standardTextContainsHidden = (std: FabricCostStandard, hiddenNames = hiddenStdNames) =>
+    [
+      std.supplierName,
+      std.note,
+      ...(std.orderTiers || []).map(t => t.label),
+      ...(std.seriesAddons || []).map(a => a.name),
+      ...(std.specialBlendAddons || []).map(a => a.name),
+      ...(std.finishAddons || []).map(a => a.name),
+    ].some(val => hasHiddenInStdList(val, hiddenNames));
+  const isStandardEditBlocked = (std: FabricCostStandard, liveCanReadSup = canReadSuppliers, hiddenNames = hiddenStdNames) => {
+    if (!liveCanReadSup && (Boolean(std.supplierId) || Boolean(std.costCatalogRedacted) || Boolean(std.supplierName?.trim()))) {
+      return true;
+    }
+    return standardTextContainsHidden(std, hiddenNames);
+  };
+  const sessionRef = React.useRef(session);
+  sessionRef.current = session;
   const canAdminRef = React.useRef(canAdmin);
   canAdminRef.current = canAdmin;
+  const editingOriginalSupplierIdRef = React.useRef<string>('');
   const disabled = w.loading || w.saving || !!w.pending || !!w.pendingCreate;
 
   const materials = w.state?.platform.fabricCostMaterials ?? [];
@@ -2013,6 +2081,10 @@ export function FabricCostStandardsPanel() {
   };
 
   const openEditMaterial = (m: FabricCostMaterial) => {
+    if (materialContainsHidden(m)) {
+      setError(uiText(m.costCatalogRedacted ? '原料参考单价已隐藏，暂不可编辑' : '当前账号无权查看该原料包含的保密信息，暂不可编辑'));
+      return;
+    }
     setError('');
     matRevisionRef.current = readLiveRevision();
     const next = {
@@ -2032,6 +2104,18 @@ export function FabricCostStandardsPanel() {
 
   const saveMaterial = async () => {
     if (!canAdmin || disabled || busy || busyRef.current) return;
+    if (matDraft.id) {
+      const liveState = wRef.current.state;
+      const liveHidden = collectHiddenCounterpartyNames(liveState, {
+        canReadCustomers: sessionRef.current.hasPermission('relations:read'),
+        canReadSuppliers: sessionRef.current.hasPermission('suppliers:read'),
+      });
+      const liveMat = liveState?.platform.fabricCostMaterials?.find(x => x.id === matDraft.id);
+      if (liveMat && materialContainsHidden(liveMat, liveHidden)) {
+        setError(uiText(liveMat.costCatalogRedacted ? '原料参考单价已隐藏，暂不可编辑' : '当前账号无权查看该原料包含的保密信息，暂不可编辑'));
+        return;
+      }
+    }
     if (!matDraft.name.trim()) {
       setError(uiText('请填写原料名称'));
       return;
@@ -2123,6 +2207,7 @@ export function FabricCostStandardsPanel() {
   const openNewStandard = () => {
     setError('');
     stdRevisionRef.current = readLiveRevision();
+    editingOriginalSupplierIdRef.current = '';
     const next = blankStandardDraft(today);
     setStdDraft(next);
     setStdInitialSnapshot(JSON.stringify(next));
@@ -2131,8 +2216,13 @@ export function FabricCostStandardsPanel() {
   };
 
   const openEditStandard = (std: FabricCostStandard, asNewVersion: boolean) => {
+    if (isStandardEditBlocked(std)) {
+      setError(uiText(!canReadSuppliers ? '需要供应商查看权限才能编辑或复制含供应商的核价标准' : '当前账号无权查看该标准包含的保密信息，暂不可编辑'));
+      return;
+    }
     setError('');
     stdRevisionRef.current = readLiveRevision();
+    editingOriginalSupplierIdRef.current = asNewVersion ? '' : (std.supplierId || '');
     const next = standardToDraft(std, asNewVersion);
     setStdDraft(next);
     setStdInitialSnapshot(JSON.stringify(next));
@@ -2142,6 +2232,45 @@ export function FabricCostStandardsPanel() {
 
   const saveStandard = async () => {
     if (!canAdmin || disabled || busy || busyRef.current) return;
+    const effectiveFrom = stdDraft.effectiveFrom.trim();
+    if (!isCalendarDay(effectiveFrom)) {
+      setError(uiText('生效日期格式无效，请填写有效的公历日期（YYYY-MM-DD）'));
+      return;
+    }
+    const liveState = wRef.current.state;
+    const liveCanReadSup = sessionRef.current.hasPermission('suppliers:read');
+    const liveCanReadCust = sessionRef.current.hasPermission('relations:read');
+    const liveHidden = collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanReadCust, canReadSuppliers: liveCanReadSup });
+    const effectiveSupplierId = liveCanReadSup ? stdDraft.supplierId.trim() : '';
+    if (stdDraft.id) {
+      const liveExisting = liveState?.platform.fabricCostStandards?.find(s => s.id === stdDraft.id);
+      if (liveExisting && isStandardEditBlocked(liveExisting, liveCanReadSup, liveHidden)) {
+        setError(uiText(!liveCanReadSup ? '需要供应商查看权限才能编辑含供应商的核价标准' : '当前账号无权查看该标准包含的保密信息，暂不可编辑'));
+        return;
+      }
+    }
+    if (effectiveSupplierId && (!stdDraft.id || effectiveSupplierId !== editingOriginalSupplierIdRef.current) && liveState) {
+      const sup = liveState.market.suppliers.find(s => s.id === effectiveSupplierId);
+      if (!sup) {
+        setError(uiText('所选供应商不可用'));
+        return;
+      }
+      const unavail = productionSupplierUnavailableReason(sup, supplierBusinessDay(businessNow()));
+      if (unavail) {
+        setError(uiText(unavail));
+        return;
+      }
+      const arch = supplierRelationArchivedReason(liveState, effectiveSupplierId, false);
+      if (arch) {
+        setError(uiText(arch));
+        return;
+      }
+      const held = relationHoldReason(liveState, { supplierId: effectiveSupplierId }, false);
+      if (held) {
+        setError(uiText(held));
+        return;
+      }
+    }
     const wasDirty = stdDirty;
     const token = Symbol('fabric-standard-save');
     const bound = workspaceKey;
@@ -2150,7 +2279,7 @@ export function FabricCostStandardsPanel() {
     setError('');
     stdUnsaved.release();
     try {
-      const payload = draftToStandardPayload(stdDraft);
+      const payload = draftToStandardPayload({ ...stdDraft, effectiveFrom, supplierId: effectiveSupplierId });
       const rev = validRevision(stdRevisionRef.current ?? readLiveRevision());
       const command = { type: 'platform.fabricCost.standard.save' as const, payload };
       await (rev !== undefined ? w.run(command, { expectedRevision: rev }) : w.run(command));
@@ -2202,8 +2331,8 @@ export function FabricCostStandardsPanel() {
   };
 
   const matCols: Column<FabricCostMaterial>[] = [
-    { key: 'name', header: uiText('原料名称'), width: 'minmax(120px, 1.2fr)', preserveCell: true, render: m => m.name },
-    { key: 'spec', header: uiText('规格'), width: 'minmax(90px, 1fr)', hideOnMobile: true, preserveCell: true, render: m => m.spec || '—' },
+    { key: 'name', header: uiText('原料名称'), width: 'minmax(120px, 1.2fr)', preserveCell: true, render: m => maskStdText(m.name) },
+    { key: 'spec', header: uiText('规格'), width: 'minmax(90px, 1fr)', hideOnMobile: true, preserveCell: true, render: m => maskStdText(m.spec) || '—' },
     { key: 'key', header: uiText('纤维键'), width: 'minmax(96px, 0.9fr)', render: m => <Mono>{m.fiberKey}</Mono> },
     {
       key: 'special',
@@ -2231,23 +2360,29 @@ export function FabricCostStandardsPanel() {
             header: uiText('操作'),
             width: '124px',
             align: 'right' as const,
-            render: (m: FabricCostMaterial) => (
+            render: (m: FabricCostMaterial) => {
+              const matEditBlocked = materialContainsHidden(m);
+              const matBlockTip = matEditBlocked
+                ? uiText(m.costCatalogRedacted ? '原料参考单价已隐藏，暂不可编辑' : '当前账号无权查看该原料包含的保密信息，暂不可编辑')
+                : undefined;
+              return (
               <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                <Button size="sm" variant="quiet" disabled={disabled || busy} onClick={() => openEditMaterial(m)}>
+                <Button size="sm" variant="quiet" disabled={disabled || busy || matEditBlocked} title={matBlockTip} onClick={() => openEditMaterial(m)}>
                   {uiText('编辑')}
                 </Button>
                 <Button size="sm" variant="quiet" disabled={disabled || busy} onClick={() => { matDeleteRevisionRef.current = renderedRevision; setError(''); setMatDeleteTarget(m); }}>
                   {uiText('删除')}
                 </Button>
               </div>
-            ),
+              );
+            },
           },
         ]
       : []),
   ];
 
   const stdCols: Column<FabricCostStandard>[] = [
-    { key: 'name', header: uiText('核价标准名称'), width: 'minmax(120px, 1.2fr)', preserveCell: true, render: s => (s.costCatalogRedacted || !canReadSuppliers) ? ui`标准 V${s.version}` : s.supplierName },
+    { key: 'name', header: uiText('核价标准名称'), width: 'minmax(120px, 1.2fr)', preserveCell: true, render: s => (s.costCatalogRedacted || !canReadSuppliers) ? ui`标准 V${s.version}` : maskStdText(s.supplierName) },
     { key: 'ver', header: uiText('版本'), width: '56px', render: s => <Mono>V{s.version}</Mono> },
     { key: 'eff', header: uiText('生效日期'), width: '100px', render: s => s.effectiveFrom },
     { key: 'active', header: uiText('状态'), width: '76px', render: s => <Pill tone={s.active ? 'ok' : 'neutral'}>{uiText(s.active ? '已启用' : '已停用')}</Pill> },
@@ -2277,19 +2412,25 @@ export function FabricCostStandardsPanel() {
             header: uiText('操作'),
             width: '224px',
             align: 'right' as const,
-            render: (s: FabricCostStandard) => (
+            render: (s: FabricCostStandard) => {
+              const editBlocked = isStandardEditBlocked(s);
+              const blockTip = editBlocked
+                ? uiText(!canReadSuppliers ? '需要供应商查看权限才能编辑或复制含供应商的核价标准' : '当前账号无权查看该标准包含的保密信息，暂不可编辑')
+                : undefined;
+              return (
               <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                <Button size="sm" variant="quiet" disabled={disabled || busy} onClick={() => openEditStandard(s, false)}>
+                <Button size="sm" variant="quiet" disabled={disabled || busy || editBlocked} title={blockTip} onClick={() => openEditStandard(s, false)}>
                   {uiText('编辑')}
                 </Button>
-                <Button size="sm" variant="quiet" icon={CopyPlus} disabled={disabled || busy} onClick={() => openEditStandard(s, true)}>
+                <Button size="sm" variant="quiet" icon={CopyPlus} disabled={disabled || busy || editBlocked} title={blockTip} onClick={() => openEditStandard(s, true)}>
                   {uiText('复制新版')}
                 </Button>
                 <Button size="sm" variant="quiet" icon={Power} disabled={disabled || busy} onClick={() => void toggleStandardStatus(s, renderedRevision)}>
                   {uiText(s.active ? '停用' : '启用')}
                 </Button>
               </div>
-            ),
+              );
+            },
           },
         ]
       : []),
@@ -2739,18 +2880,40 @@ export function FabricCostStandardsPanel() {
                 onChange={e => setStdDraft(d => ({ ...d, supplierName: e.target.value }))}
               />
             </Field>
-            <Field label={uiText('关联供应商')}>
-              <Select
-                aria-label={uiText('关联供应商')}
-                disabled={busy}
-                value={stdDraft.supplierId}
-                options={[
-                  { value: '', label: '不关联' },
-                  ...suppliers.map(s => ({ value: s.id, label: s.name, preserveLabel: true })),
-                ]}
-                onChange={e => setStdDraft(d => ({ ...d, supplierId: e.target.value }))}
-              />
-            </Field>
+            {canReadSuppliers && (
+              <Field label={uiText('关联供应商')}>
+                <Select
+                  aria-label={uiText('关联供应商')}
+                  disabled={busy}
+                  value={stdDraft.supplierId}
+                  options={[
+                    { value: '', label: '不关联' },
+                    ...suppliers
+                      .filter(s => {
+                        if (s.id === editingOriginalSupplierIdRef.current) return true;
+                        const day = supplierBusinessDay(businessNow());
+                        if (productionSupplierUnavailableReason({ ...s, status: s.status ?? 'active' }, day)) return false;
+                        if (w.state && supplierRelationArchivedReason(w.state, s.id, false)) return false;
+                        if (w.state && relationHoldReason(w.state, { supplierId: s.id }, false)) return false;
+                        return true;
+                      })
+                      .map(s => {
+                        const day = supplierBusinessDay(businessNow());
+                        const blocker =
+                          productionSupplierUnavailableReason({ ...s, status: s.status ?? 'active' }, day)
+                          || (w.state ? supplierRelationArchivedReason(w.state, s.id, false) : '')
+                          || (w.state ? relationHoldReason(w.state, { supplierId: s.id }, false) : '');
+                        return {
+                          value: s.id,
+                          label: blocker ? ui`${s.name} · 原供应商（${uiText(blocker)}）` : s.name,
+                          preserveLabel: true,
+                        };
+                      }),
+                  ]}
+                  onChange={e => setStdDraft(d => ({ ...d, supplierId: e.target.value }))}
+                />
+              </Field>
+            )}
             <Field label={uiText('生效日期')} required>
               <TextInput
                 aria-label={uiText('生效日期')}
@@ -3460,7 +3623,7 @@ export function FabricCostStandardsPanel() {
         open={!!matDeleteTarget}
         tone="bad"
         title={uiText('确认删除原料参考单价？')}
-        description={matDeleteTarget ? ui`删除后“${matDeleteTarget.name}”将不再出现在原料参考单价表中。` : undefined}
+        description={matDeleteTarget ? ui`删除后“${maskStdText(matDeleteTarget.name)}”将不再出现在原料参考单价表中。` : undefined}
         onClose={() => { if (!busy) { matDeleteRevisionRef.current = undefined; setMatDeleteTarget(null); } }}
         footer={
           <>

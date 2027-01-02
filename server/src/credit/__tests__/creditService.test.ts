@@ -759,7 +759,7 @@ describe('getCreditHistory 历史时间线', () => {
     expect(res.data.total).toBe(3);
     expect(res.data.items.map((h: any) => h.id)).toEqual(['H4', 'H3', 'H2']);
     const where = prisma.creditLimitHistory.findMany.mock.calls[0][0];
-    expect(where.orderBy).toEqual({ createdAt: 'desc' });
+    expect(where.orderBy).toEqual([{ createdAt: 'desc' }, { id: 'desc' }]);
   });
 
   it('relationId 缺失 → 400 RELATION_REQUIRED', async () => {

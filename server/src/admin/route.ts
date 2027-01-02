@@ -1107,13 +1107,30 @@ export function createAdminRouter(options: AdminRouterOptions) {
             if (eligibility !== 'allowed') throw new RoleWriteRejectedError(eligibility === 'configured' ? '公司已配置过总经理，请由总经理或平台管理员办理。' : '只有本公司管理员可以指定首位总经理。', eligibility === 'configured' ? 409 : 403, eligibility === 'configured' ? 'GENERAL_MANAGER_CONFIGURED' : 'FORBIDDEN');
           }
         }
+        const normalizedEmailLock = String(email || '').trim().toLowerCase();
         let createLiveOwner = actorIsOwner(req);
         if (!existing) {
+          if (normalizedEmailLock && typeof (tx as any).$queryRaw === 'function') {
+            await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${normalizedEmailLock}, 91))`;
+          }
+          if (normalizedEmailLock && typeof tx.userAccount?.findFirst === 'function') {
+            const concurrentExisting = await tx.userAccount.findFirst({
+              where: { email: { equals: normalizedEmailLock, mode: 'insensitive' } },
+              select: { id: true, status: true },
+            });
+            if (concurrentExisting) {
+              throw new RoleWriteRejectedError(
+                concurrentExisting.status === 'pending' ? '该邮箱已有待审批的注册申请，请在账号列表中审批。' : '该邮箱已被在用账号使用，请换一个邮箱。',
+                409,
+                'DUPLICATE',
+              );
+            }
+          }
           const liveAuth = await assertLiveAdminOrOwnerInTx(tx, req, companyId);
           createLiveOwner = liveAuth.isLiveOwner;
         }
         if (existing) {
-          // 固定全局锁序：Department -> Team -> UserAccount，避免重激活清理治理指针与 HR/组织编辑并发触发 AB-BA 死锁。
+          // 固定全局锁序：Company -> Department -> Team -> advisory_lock(email, 91) -> UserAccount，避免重激活清理治理指针与 HR/组织编辑并发触发 AB-BA 死锁。
           if (typeof (tx as any).$queryRaw === 'function') {
             if (typeof tx.department?.updateMany === 'function') {
               if (companyId) {
@@ -1129,6 +1146,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
                 await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${existing.id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
               }
             }
+            if (normalizedEmailLock) {
+              await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${normalizedEmailLock}, 91))`;
+            }
             await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${existing.id} FOR NO KEY UPDATE`;
           }
           currentExisting = typeof tx.userAccount?.findUnique === 'function'
@@ -1139,6 +1159,23 @@ export function createAdminRouter(options: AdminRouterOptions) {
           }
           const liveAuth = await assertNotSuperAdminTargetInTx(tx, req, currentExisting.id, currentExisting);
           createLiveOwner = liveAuth.isLiveOwner;
+          if (
+            normalizedEmailLock &&
+            typeof currentExisting.email === 'string' &&
+            currentExisting.email.trim().length > 0 &&
+            currentExisting.email.trim().toLowerCase() !== normalizedEmailLock
+          ) {
+            throw new RoleWriteRejectedError('该邮箱对应的账号状态已变化，请重试。', 409, 'DUPLICATE');
+          }
+          if (normalizedEmailLock && typeof tx.userAccount?.findFirst === 'function') {
+            const otherSameEmail = await tx.userAccount.findFirst({
+              where: { email: { equals: normalizedEmailLock, mode: 'insensitive' }, id: { not: currentExisting.id } },
+              select: { id: true },
+            });
+            if (otherSameEmail && otherSameEmail.id && otherSameEmail.id !== currentExisting.id) {
+              throw new RoleWriteRejectedError('该邮箱已被其他账号使用，请换一个邮箱。', 409, 'DUPLICATE');
+            }
+          }
           if (currentExisting.platformRole) {
             throw new RoleWriteRejectedError('平台人员不能作为公司账号使用。', 403, 'PLATFORM_IDENTITY_ONLY');
           }
@@ -1380,6 +1417,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
     let deptChanged = false;
     const runUpdate = async (tx: any) => {
       if (typeof tx.$queryRaw === 'function') {
+        if (normalizedEmail !== undefined) {
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${normalizedEmail}, 91))`;
+        }
         await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
       }
       let previousEmail: string | null | undefined;
@@ -1471,8 +1511,33 @@ export function createAdminRouter(options: AdminRouterOptions) {
     let targetEmail: string | null | undefined;
     let notFound = false;
     const runReset = async (tx: any) => {
+      if (companyId) {
+        let lockedCompanyStatus: string | undefined;
+        if (typeof tx.$queryRaw === 'function') {
+          const companyRows = await tx.$queryRaw`SELECT "id", "status" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+          if (Array.isArray(companyRows) && companyRows.length > 0 && typeof companyRows[0]?.status === 'string') {
+            lockedCompanyStatus = companyRows[0].status;
+          }
+        }
+        if (!isPlatformCompany) {
+          if (lockedCompanyStatus !== undefined) {
+            if (lockedCompanyStatus !== 'active') {
+              throw new RoleWriteRejectedError('公司已停用或不存在，无法重置密码。', 409, 'COMPANY_INACTIVE');
+            }
+          } else if (typeof tx.company?.findUnique === 'function') {
+            const companyRow = await tx.company.findUnique({ where: { id: companyId }, select: { status: true } });
+            if (!companyRow || (companyRow.status !== undefined && companyRow.status !== 'active')) {
+              throw new RoleWriteRejectedError('公司已停用或不存在，无法重置密码。', 409, 'COMPANY_INACTIVE');
+            }
+          }
+        }
+      }
       if (typeof tx.$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
+        if (companyId) {
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${companyId}::uuid) FOR NO KEY UPDATE`;
+        } else {
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
+        }
       }
       const current = await tx.userAccount.findUnique({ where: { id }, select: { metadata: true, email: true, status: true, deletedAt: true, platformRole: true } });
       if (!current) {
@@ -2137,9 +2202,35 @@ export function createAdminRouter(options: AdminRouterOptions) {
     }
 
     const rejectingCompanyId = actorCompanyId(req);
+    const rejectingIsPlatform = Boolean((req as any).actor?.platformCompany);
     const runReject = async (tx: any) => {
+      if (rejectingCompanyId) {
+        let lockedCompanyStatus: string | undefined;
+        if (typeof tx.$queryRaw === 'function') {
+          const companyRows = await tx.$queryRaw`SELECT "id", "status" FROM "Company" WHERE "id" = ${rejectingCompanyId}::uuid FOR NO KEY UPDATE`;
+          if (Array.isArray(companyRows) && companyRows.length > 0 && typeof companyRows[0]?.status === 'string') {
+            lockedCompanyStatus = companyRows[0].status;
+          }
+        }
+        if (!rejectingIsPlatform) {
+          if (lockedCompanyStatus !== undefined) {
+            if (lockedCompanyStatus !== 'active') {
+              throw new RoleWriteRejectedError('公司已停用或不存在，无法审批注册申请。', 409, 'COMPANY_INACTIVE');
+            }
+          } else if (typeof tx.company?.findUnique === 'function') {
+            const companyRow = await tx.company.findUnique({ where: { id: rejectingCompanyId }, select: { status: true } });
+            if (!companyRow || (companyRow.status !== undefined && companyRow.status !== 'active')) {
+              throw new RoleWriteRejectedError('公司已停用或不存在，无法审批注册申请。', 409, 'COMPANY_INACTIVE');
+            }
+          }
+        }
+      }
       if (typeof tx.$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
+        if (rejectingCompanyId) {
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${rejectingCompanyId}::uuid) FOR NO KEY UPDATE`;
+        } else {
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
+        }
       }
       const current = typeof tx.userAccount?.findUnique === 'function'
         ? await tx.userAccount.findUnique({ where: { id } })
@@ -2540,7 +2631,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
   router.get('/suggestions', withRouteErrorGuard(async (_req: Request, res: Response) => {
     const suggestions = await options.prisma.agentSuggestion.findMany({
       where: { status: 'pending' },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: 50,
     });
     res.json({ ok: true, suggestions });

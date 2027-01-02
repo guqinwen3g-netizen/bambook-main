@@ -8,7 +8,7 @@ import { createMistState, type MistContext, type MistState } from '../../../../.
 
 const bridge = vi.hoisted(() => ({
   workspace: null as any,
-  perms: new Set<string>(['marketing:read', 'marketing:write', 'relations:write', 'products:write', 'emails:write', 'seasons:write']),
+  perms: new Set<string>(['marketing:read', 'marketing:write', 'relations:read', 'relations:write', 'products:write', 'emails:write', 'seasons:write']),
 }));
 
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.workspace }));
@@ -31,7 +31,7 @@ const go = vi.fn();
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   go.mockReset();
-  bridge.perms = new Set(['marketing:read', 'marketing:write', 'relations:write', 'products:write', 'emails:write', 'seasons:write']);
+  bridge.perms = new Set(['marketing:read', 'marketing:write', 'relations:read', 'relations:write', 'products:write', 'emails:write', 'seasons:write']);
   let n = 0;
   const ctx: MistContext = { id: () => `mk-${++n}`, actorName: '周市场', now: '2026-10-14T02:00:00.000Z' };
   state = createMistState(ctx, 'demo');

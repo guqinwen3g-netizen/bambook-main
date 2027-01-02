@@ -80,16 +80,22 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
       if (left && right) {
         const pathKey = path.join('/');
         const trackBankAccountLedger = path.length === 1 && (path[0] === 'k:receipts' || path[0] === 'k:payments');
+        const trackTopPayments = path.length === 1 && path[0] === 'k:payments';
         const trackFxLedger = pathKey === 'k:fxRecords';
         const trackFundingAssignments = pathKey === 'k:orderFunding/k:assignments';
         const trackPayableSubLedger = path.length === 2 && path[0] === 'k:payables' && (
-          path[1] === 'k:requests' || path[1] === 'k:plans' || path[1] === 'k:payments' || path[1] === 'k:deductions' || path[1] === 'k:prepaymentMoves' || path[1] === 'k:allocations' || path[1] === 'k:bills' || path[1] === 'k:settlements'
+          path[1] === 'k:requests' || path[1] === 'k:plans' || path[1] === 'k:payments' || path[1] === 'k:deductions' || path[1] === 'k:prepaymentMoves' || path[1] === 'k:allocations' || path[1] === 'k:bills' || path[1] === 'k:settlements' || path[1] === 'k:reversals'
         );
         const trackInvoices = pathKey === 'k:invoices';
         const trackRebateClaims = pathKey === 'k:exportRebate/k:claims';
+        const trackFinanceReversals = pathKey === 'k:financeReversals';
+        const trackAllocations = pathKey === 'k:allocations';
+        const trackCreditApplications = pathKey === 'k:platform/k:creditApplications';
         const emitParent = (record: unknown) => {
           if (!plainRecord(record)) return;
-          if (trackFxLedger) {
+          if (trackTopPayments) {
+            if (typeof record.reversalOf === 'string' && record.reversalOf) add(['k:payments', 'i:' + record.reversalOf]);
+          } else if (trackFxLedger) {
             if (typeof record.fromAccountId === 'string' && record.fromAccountId) add(['k:bankAccounts', 'i:' + record.fromAccountId]);
             if (typeof record.toAccountId === 'string' && record.toAccountId) add(['k:bankAccounts', 'i:' + record.toAccountId]);
             if (typeof record.lockId === 'string' && record.lockId) add(['k:fxRecords', 'i:' + record.lockId]);
@@ -102,10 +108,23 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
             if (typeof record.receiptId === 'string' && record.receiptId) add(['k:receipts', 'i:' + record.receiptId]);
             if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
           } else if (trackPayableSubLedger) {
+            if (path[1] === 'k:reversals') {
+              if (typeof record.targetId === 'string' && record.targetId) {
+                if (record.kind === 'payment') add(['k:payables', 'k:payments', 'i:' + record.targetId]);
+                else if (record.kind === 'allocation') add(['k:payables', 'k:allocations', 'i:' + record.targetId]);
+              }
+              if (typeof record.parentId === 'string' && record.parentId) {
+                add(['k:payables', 'k:payments', 'i:' + record.parentId]);
+                add(['k:payables', 'k:bills', 'i:' + record.parentId]);
+              }
+            }
             if (typeof record.billId === 'string' && record.billId) add(['k:payables', 'k:bills', 'i:' + record.billId]);
             if (typeof record.settlementId === 'string' && record.settlementId) add(['k:payables', 'k:settlements', 'i:' + record.settlementId]);
             if (typeof record.planId === 'string' && record.planId) add(['k:payables', 'k:plans', 'i:' + record.planId]);
+            if (typeof record.requestId === 'string' && record.requestId) add(['k:payables', 'k:requests', 'i:' + record.requestId]);
+            if (typeof record.paymentId === 'string' && record.paymentId) add(['k:payables', 'k:payments', 'i:' + record.paymentId]);
             if (typeof record.supplierPaymentId === 'string' && record.supplierPaymentId) add(['k:payables', 'k:payments', 'i:' + record.supplierPaymentId]);
+            if (typeof record.accountId === 'string' && record.accountId) add(['k:bankAccounts', 'i:' + record.accountId]);
             if (typeof record.purchaseId === 'string' && record.purchaseId) add(['k:fulfillment', 'k:purchases', 'i:' + record.purchaseId]);
             if (typeof record.targetPurchaseId === 'string' && record.targetPurchaseId) add(['k:fulfillment', 'k:purchases', 'i:' + record.targetPurchaseId]);
             if (Array.isArray(record.lines)) {
@@ -125,6 +144,34 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
                 if (plainRecord(line) && typeof line.billId === 'string' && line.billId) add(['k:payables', 'k:bills', 'i:' + line.billId]);
               }
             }
+          } else if (trackFinanceReversals) {
+            if (typeof record.targetId === 'string' && record.targetId) {
+              if (record.kind === 'payment') add(['k:payments', 'i:' + record.targetId]);
+              else if (record.kind === 'allocation') add(['k:allocations', 'i:' + record.targetId]);
+            }
+            if (typeof record.voucherId === 'string' && record.voucherId) add(['k:payments', 'i:' + record.voucherId]);
+            if (typeof record.receiptId === 'string' && record.receiptId) add(['k:receipts', 'i:' + record.receiptId]);
+            if (typeof record.invoiceId === 'string' && record.invoiceId) add(['k:invoices', 'i:' + record.invoiceId]);
+            if (typeof record.paymentId === 'string' && record.paymentId) add(['k:payments', 'i:' + record.paymentId]);
+            if (typeof record.allocationId === 'string' && record.allocationId) add(['k:allocations', 'i:' + record.allocationId]);
+            if (typeof record.creditId === 'string' && record.creditId) add(['k:platform', 'k:credits', 'i:' + record.creditId]);
+            if (typeof record.applicationId === 'string' && record.applicationId) add(['k:platform', 'k:creditApplications', 'i:' + record.applicationId]);
+            if (typeof record.accountId === 'string' && record.accountId) add(['k:bankAccounts', 'i:' + record.accountId]);
+            if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
+            if (plainRecord(record.allocation)) {
+              if (typeof record.allocation.receiptId === 'string' && record.allocation.receiptId) add(['k:receipts', 'i:' + record.allocation.receiptId]);
+              if (typeof record.allocation.invoiceId === 'string' && record.allocation.invoiceId) add(['k:invoices', 'i:' + record.allocation.invoiceId]);
+              if (typeof record.allocation.orderId === 'string' && record.allocation.orderId) add(['k:orders', 'i:' + record.allocation.orderId]);
+            }
+          } else if (trackAllocations) {
+            if (typeof record.receiptId === 'string' && record.receiptId) add(['k:receipts', 'i:' + record.receiptId]);
+            if (typeof record.invoiceId === 'string' && record.invoiceId) add(['k:invoices', 'i:' + record.invoiceId]);
+            if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
+          } else if (trackCreditApplications) {
+            if (typeof record.creditId === 'string' && record.creditId) add(['k:platform', 'k:credits', 'i:' + record.creditId]);
+            if (typeof record.invoiceId === 'string' && record.invoiceId) add(['k:invoices', 'i:' + record.invoiceId]);
+            if (typeof record.paymentId === 'string' && record.paymentId) add(['k:payments', 'i:' + record.paymentId]);
+            if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
           }
         };
         for (const id of new Set([...left.keys(), ...right.keys()])) {
@@ -137,12 +184,10 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
           if (trackBankAccountLedger && changedRecord) {
             const oldAid = plainRecord(x) && typeof x.accountId === 'string' ? x.accountId : '';
             const newAid = plainRecord(y) && typeof y.accountId === 'string' ? y.accountId : '';
-            if (oldAid !== newAid) {
-              if (oldAid) add(['k:bankAccounts', 'i:' + oldAid]);
-              if (newAid) add(['k:bankAccounts', 'i:' + newAid]);
-            }
+            if (oldAid) add(['k:bankAccounts', 'i:' + oldAid]);
+            if (newAid) add(['k:bankAccounts', 'i:' + newAid]);
           }
-          if (changedRecord && (trackFxLedger || trackFundingAssignments || trackPayableSubLedger || trackInvoices || trackRebateClaims)) {
+          if (changedRecord && (trackTopPayments || trackFxLedger || trackFundingAssignments || trackPayableSubLedger || trackInvoices || trackRebateClaims || trackFinanceReversals || trackAllocations || trackCreditApplications)) {
             emitParent(x);
             emitParent(y);
           }

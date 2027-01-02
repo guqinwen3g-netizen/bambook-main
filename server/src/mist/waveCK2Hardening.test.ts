@@ -138,7 +138,10 @@ describe('Wave CK2 — Backend 0-DDL Security, Privacy, Bounded Queries & Quotat
     const missingAftersales = makeActor({ permissions: ['relations:read', 'invoices:read'] });
     expect(restrictedSensitiveFiles(state, missingAftersales).has('f-cn')).toBe(true);
 
-    const aftersalesHuman = makeActor({ permissions: ['aftersales:read'] });
+    const aftersalesNoRelHuman = makeActor({ permissions: ['aftersales:read'] });
+    expect(restrictedSensitiveFiles(state, aftersalesNoRelHuman).has('f-cn')).toBe(true);
+
+    const aftersalesHuman = makeActor({ permissions: ['aftersales:read', 'relations:read'] });
     expect(restrictedSensitiveFiles(state, aftersalesHuman).has('f-cn')).toBe(false);
 
     const repoSrc = readFileSync(resolve(process.cwd(), 'src/mist/repository.ts'), 'utf8');

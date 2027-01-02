@@ -37,6 +37,7 @@ import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessCloc
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
 import { isRevisionConflictError } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
+import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const PAGE_SIZE = 20;
 const validRevision = (revision: unknown): number | undefined =>
@@ -142,8 +143,35 @@ export function CustomsPage() {
   const canRebate = session.hasPermission('tax:write'), canRebateApprove = session.hasPermission('tax:approve'), canTaxRead = session.hasPermission('tax:read'), canReconcile = session.hasPermission('invoices:reconcile');
   const canReadCustomers = session.hasPermission('relations:read');
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const hiddenCounterpartyNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskCustomsText = React.useCallback(
+    (raw?: string | null) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : ''),
+    [hiddenCounterpartyNames],
+  );
+  const stripCustomsSearch = React.useCallback(
+    (raw?: string | null) =>
+      stripHiddenCounterpartyNames(raw, hiddenCounterpartyNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenCounterpartyNames, canReadCustomers, canReadSuppliers],
+  );
+  const maskPort = React.useCallback(
+    (raw?: string | null) => maskCustomsText(maskSupplierLocation(raw, state, canReadSuppliers)),
+    [maskCustomsText, state, canReadSuppliers],
+  );
+  const hasHiddenText = React.useCallback(
+    (raw?: string | null) =>
+      Boolean(raw && hiddenCounterpartyNames.length && replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames, '__HIDDEN__') !== raw),
+    [hiddenCounterpartyNames],
+  );
+  const customsHasHiddenDraftText = React.useCallback(
+    (c: FulfillmentCustoms) =>
+      hasHiddenText(c.broker) || hasHiddenText(c.declarationNo) || hasHiddenText(c.note) || hasHiddenText(c.origin) || hasHiddenText(c.tradeMode) || hasHiddenText(c.evidence),
+    [hasHiddenText],
+  );
   const displayCustomer = (name?: string) => canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : '');
-  const displayBroker = (name?: string) => canReadSuppliers ? (name || '') : (name ? uiText('已隐藏') : '');
+  const displayBroker = (name?: string) => canReadSuppliers ? maskCustomsText(name) : (name ? uiText('已隐藏') : '');
   const [dialog, setDialog] = useRouteDraft<CustomsEditorSpec | null>(null);
   const [lcLinkDialog, setLcLinkDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const routeTab: Tab | undefined = route.section === 'declarations' || route.section === 'lc' || route.section === 'rebate' || route.section === 'hs' ? route.section : undefined;
@@ -217,7 +245,7 @@ export function CustomsPage() {
     const p = validRevision(workspace?.revision);
     return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
   };
-  const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:computeCustomsLiveRevision(),loading,scopeKey,getLiveRevision});liveCustoms.current={state,workspaceId:workspace?.id,revision:computeCustomsLiveRevision(),loading,scopeKey,getLiveRevision};
+  const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:computeCustomsLiveRevision(),loading,scopeKey,getLiveRevision,access:workspace?.access,userId:curUserId,canReadCustomers,canReadSuppliers,routeSection:route.section});liveCustoms.current={state,workspaceId:workspace?.id,revision:computeCustomsLiveRevision(),loading,scopeKey,getLiveRevision,access:workspace?.access,userId:curUserId,canReadCustomers,canReadSuppliers,routeSection:route.section};
   const readLiveCustomsRevision = () => {
     const g = validRevision(liveCustoms.current.getLiveRevision?.());
     const p = validRevision(liveCustoms.current.revision);
@@ -342,7 +370,23 @@ export function CustomsPage() {
       customsFlagsById.set(c.id, customsFlagsWithContext(state, c, s, !!s && packingShipmentIds.has(s.id)));
       searchTextByCustomsId.set(
         c.id,
-        `${c.code} ${c.declarationNo} ${canReadSuppliers ? c.broker : ''} ${c.hsCode} ${c.tradeMode} ${s?.code || ''} ${canReadCustomers ? (s?.customer || '') : ''} ${s?.portOfDischarge || ''}`.toLowerCase(),
+        [
+          c.code,
+          stripCustomsSearch(c.declarationNo),
+          canReadSuppliers ? stripCustomsSearch(c.broker) : '',
+          stripCustomsSearch(c.hsCode),
+          stripCustomsSearch(c.tradeMode),
+          stripCustomsSearch(c.origin),
+          stripCustomsSearch(c.note),
+          stripCustomsSearch(c.evidence),
+          s?.code || '',
+          canReadCustomers ? stripCustomsSearch(s?.customer || '') : '',
+          stripCustomsSearch(maskSupplierLocation(s?.portOfLoading, state, canReadSuppliers)),
+          stripCustomsSearch(maskSupplierLocation(s?.portOfDischarge, state, canReadSuppliers)),
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase(),
       );
     }
     for (const lc of readLetterOfCredits(state)) {
@@ -363,7 +407,7 @@ export function CustomsPage() {
       shipmentById, orderById, invoiceById, ciDocsByShipmentId, packingShipmentIds, customsShipmentIds,
       exportShipmentIds, customsFlagsById, domainByCustomsId, searchTextByCustomsId, exportCustoms, lcCounts, hsCounts,
     };
-  }, [state, canReadCustomers, canReadSuppliers]);
+  }, [state, canReadCustomers, canReadSuppliers, stripCustomsSearch]);
   const shipmentOf = (c: FulfillmentCustoms) => customsIndex.shipmentById.get(c.shipmentId);
   const isExportShipment = (s?: FulfillmentShipment) => !s || !state || customsIndex.exportShipmentIds.has(s.id);
   const contextShipmentId = route.section && !routeTab ? route.section : undefined;
@@ -526,47 +570,114 @@ export function CustomsPage() {
       go(view, undefined, target, { keepScroll: true });
     }
   };
-  const eligibleShipments = () => eligible;
+  const liveEligibleShipments = () => {
+    const live = liveCustoms.current;
+    const liveState = live.state;
+    if (!liveState) return [];
+    const orderById = new Map(liveState.orders.map(o => [o.id, o]));
+    const takenShipmentIds = new Set(liveState.fulfillment.customs.map(c => c.shipmentId));
+    const liveRouteTab = live.routeSection === 'declarations' || live.routeSection === 'lc' || live.routeSection === 'rebate' || live.routeSection === 'hs' ? live.routeSection : undefined;
+    const liveCtxShipmentId = live.routeSection && !liveRouteTab ? live.routeSection : undefined;
+    const liveRowScoped = Array.isArray(live.access?.manageableCustomerIds);
+    return liveState.fulfillment.shipments.filter(s => {
+      const lines = s.lines || [];
+      const domestic = s.tradeScope === 'domestic'
+        ? true
+        : s.tradeScope === 'export'
+          ? false
+          : lines.length > 0 && lines.every(line => isDomesticOrder(orderById.get(line.orderId)));
+      if (domestic || !isOpenShipment(s) || takenShipmentIds.has(s.id) || s.hiddenCount) return false;
+      if (liveCtxShipmentId && s.id !== liveCtxShipmentId) return false;
+      if (liveRowScoped && (lines.length === 0 || !lines.every(l => isOrderWritableInScope(orderById.get(l.orderId), liveState, live.access, live.userId)))) {
+        return false;
+      }
+      return true;
+    });
+  };
+  const buildEligibleShipmentOptions = () => {
+    const live = liveCustoms.current;
+    return [
+      emptyOption,
+      ...liveEligibleShipments().map(s => ({
+        value: s.id,
+        label: live.canReadCustomers && s.customer ? `${s.code} · ${s.customer}` : s.code,
+        preserveLabel: true,
+      })),
+    ];
+  };
   const payload = (c: FulfillmentCustoms | undefined, patch: Partial<FulfillmentCustoms>) => ({ ...(c ? { id: c.id } : {}), shipmentId: c?.shipmentId || '', status: c?.status || 'draft', declarationNo: c?.declarationNo || '', broker: c?.broker || '', hsCode: c?.hsCode || '', origin: c?.origin || '', tradeMode: c?.tradeMode || '', declaredAt: c?.declaredAt || '', clearedAt: c?.clearedAt || '', evidence: c?.evidence || '', fileIds: c?.fileIds || [], note: c?.note || '', ...(c?.channel ? { channel: c.channel } : {}), ...patch });
   const prepFields = [field('broker', '报关行', 'text', false), field('hsCode', 'HS 编码', 'text', false), field('origin', '原产地', 'choice', false, COUNTRIES), field('tradeMode', '贸易方式 / 成交方式', 'choice', false, CUSTOMS_TRADE_MODES), field('note', '备注', 'textarea', false)];
   const createSpec = (shipmentId = ''): CustomsEditorSpec => ({ requiredPerm: 'customs', title: '建立报关记录', submitLabel: '建立记录',
-    fields: [field('shipmentId', '准确出运', 'select', true, [emptyOption, ...eligibleShipments().map(s => ({ value: s.id, label: canReadCustomers && s.customer ? `${s.code} · ${s.customer}` : s.code }))]), field('channel', '报关方式', 'select', true, [{ value: 'general', label: '一般贸易报关' }, { value: 'express', label: '快件 / 邮寄' }]), ...prepFields],
+    fields: [{ ...field('shipmentId', '准确出运', 'select', true, buildEligibleShipmentOptions()), optionsOf: buildEligibleShipmentOptions }, field('channel', '报关方式', 'select', true, [{ value: 'general', label: '一般贸易报关' }, { value: 'express', label: '快件 / 邮寄' }]), ...prepFields],
     initialValues: { shipmentId: shipmentId || (hasContext ? route.section || '' : ''), channel: 'general', broker: '', hsCode: '', origin: '中国', tradeMode: '一般贸易', note: '' },
-    submit: v => scopedRunner()({ type: 'fulfillment.customs.save', payload: payload(undefined, { shipmentId: text(v, 'shipmentId'), channel: text(v, 'channel') as 'general' | 'express', broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
+    submit: v => {
+      const pickedShipmentId = text(v, 'shipmentId');
+      if (!pickedShipmentId || !liveEligibleShipments().some(s => s.id === pickedShipmentId)) {
+        throw new Error('所选出运当前不可建立报关记录（已离港、已取消、已有报关记录或不在可维护范围内），请重新选择');
+      }
+      return scopedRunner()({ type: 'fulfillment.customs.save', payload: payload(undefined, { shipmentId: pickedShipmentId, channel: text(v, 'channel') as 'general' | 'express', broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) });
+    } });
   const hsField = (c: FulfillmentCustoms) => c.items?.length ? { ...field('hsCode', 'HS 编码（按商品项汇总）', 'text', false), readonly: true } : field('hsCode', 'HS 编码', 'text', false);
-  const editSpec = (c: FulfillmentCustoms): CustomsEditorSpec => ({ requiredPerm: 'customs', title: '编辑报关资料', fields: prepFields.map(f => f.key === 'hsCode' ? hsField(c) : f), initialValues: { broker: canReadSuppliers ? c.broker : '', hsCode: c.hsCode, origin: c.origin, tradeMode: c.tradeMode, note: c.note },
-    submit: v => scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { broker: text(v, 'broker') || (!canReadSuppliers ? c.broker : ''), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
+  const editSpec = (c: FulfillmentCustoms): CustomsEditorSpec => ({ requiredPerm: 'customs', title: '编辑报关资料', fields: prepFields.map(f => f.key === 'hsCode' ? hsField(c) : f), initialValues: { broker: canReadSuppliers ? c.broker : '', hsCode: c.hsCode, origin: hasHiddenText(c.origin) ? '' : c.origin, tradeMode: hasHiddenText(c.tradeMode) ? '' : c.tradeMode, note: hasHiddenText(c.note) ? '' : c.note },
+    submit: v => {
+      const live = liveCustoms.current;
+      const liveHidden = collectHiddenCounterpartyNames(live.state, { canReadCustomers: live.canReadCustomers, canReadSuppliers: live.canReadSuppliers });
+      const liveHasHidden = (raw?: string | null) => Boolean(raw && liveHidden.length && replaceHiddenCounterpartyNames(raw, liveHidden, '__HIDDEN__') !== raw);
+      const liveC = live.state?.fulfillment?.customs?.find(x => x.id === c.id) ?? c;
+      if (customsHasHiddenDraftText(c) || [liveC.broker, liveC.declarationNo, liveC.note, liveC.origin, liveC.tradeMode, liveC.evidence].some(liveHasHidden)) {
+        throw new Error('当前账号无权查看该报关记录包含的保密信息，暂不可编辑');
+      }
+      return scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(liveC, { broker: text(v, 'broker') || (!live.canReadSuppliers ? liveC.broker : ''), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) });
+    } });
   const declareSpec = (c: FulfillmentCustoms, correcting: boolean): CustomsEditorSpec => {
     const brokerRequired = canReadSuppliers || !c.broker;
+    const hideDeclarationNo = hasHiddenText(c.declarationNo);
+    const hideOrigin = hasHiddenText(c.origin);
+    const hideTradeMode = hasHiddenText(c.tradeMode);
+    const hideNote = hasHiddenText(c.note);
     return { requiredPerm: 'clear', title: correcting ? '更正申报信息' : '登记已向海关申报', submitLabel: correcting ? '保存更正' : '登记已申报',
-      fields: c.channel === 'express' ? [field('declarationNo', '快件运单号'), field('broker', '快递 / 承运商', 'text', brokerRequired), field('declaredAt', '交寄日', 'date'), field('note', '备注', 'textarea', false)] : [field('declarationNo', '报关单号'), field('broker', '报关行', 'text', brokerRequired), c.items?.length ? hsField(c) : field('hsCode', 'HS 编码'), field('origin', '原产地'), field('tradeMode', '贸易方式 / 成交方式'), field('declaredAt', '实际申报日', 'date'), field('note', '备注', 'textarea', false)],
-      initialValues: { declarationNo: c.declarationNo, broker: canReadSuppliers ? c.broker : '', hsCode: c.hsCode, origin: c.origin, tradeMode: c.tradeMode, declaredAt: c.declaredAt || day, note: c.note },
+      fields: c.channel === 'express' ? [field('declarationNo', '快件运单号', 'text', !hideDeclarationNo), field('broker', '快递 / 承运商', 'text', brokerRequired), field('declaredAt', '交寄日', 'date'), field('note', '备注', 'textarea', false)] : [field('declarationNo', '报关单号', 'text', !hideDeclarationNo), field('broker', '报关行', 'text', brokerRequired), c.items?.length ? hsField(c) : field('hsCode', 'HS 编码'), field('origin', '原产地', 'text', !hideOrigin), field('tradeMode', '贸易方式 / 成交方式', 'text', !hideTradeMode), field('declaredAt', '实际申报日', 'date'), field('note', '备注', 'textarea', false)],
+      initialValues: { declarationNo: hideDeclarationNo ? '' : c.declarationNo, broker: canReadSuppliers && !hasHiddenText(c.broker) ? c.broker : '', hsCode: c.hsCode, origin: hideOrigin ? '' : c.origin, tradeMode: hideTradeMode ? '' : c.tradeMode, declaredAt: c.declaredAt || day, note: hideNote ? '' : c.note },
       submit: v => {
         const declaredAt = text(v, 'declaredAt');
         if (!isCalendarDay(declaredAt) || declaredAt > today()) {
           throw new Error(c.channel === 'express' ? '交寄日不能晚于今天' : '实际申报日不能晚于今天');
         }
-        return scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'submitted', declarationNo: text(v, 'declarationNo'), broker: text(v, 'broker') || (!canReadSuppliers ? c.broker : ''), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), declaredAt, note: text(v, 'note') }) });
+        const live = liveCustoms.current;
+        const liveHidden = collectHiddenCounterpartyNames(live.state, { canReadCustomers: live.canReadCustomers, canReadSuppliers: live.canReadSuppliers });
+        const liveHasHidden = (raw?: string | null) => Boolean(raw && liveHidden.length && replaceHiddenCounterpartyNames(raw, liveHidden, '__HIDDEN__') !== raw);
+        const liveC = live.state?.fulfillment?.customs?.find(x => x.id === c.id) ?? c;
+        const liveHideDeclNo = hideDeclarationNo || liveHasHidden(liveC.declarationNo);
+        const liveHideBroker = !live.canReadSuppliers || liveHasHidden(liveC.broker);
+        const liveHideOrigin = hideOrigin || liveHasHidden(liveC.origin);
+        const liveHideTradeMode = hideTradeMode || liveHasHidden(liveC.tradeMode);
+        const liveHideNote = hideNote || liveHasHidden(liveC.note);
+        return scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(liveC, { status: 'submitted', declarationNo: text(v, 'declarationNo') || (liveHideDeclNo ? liveC.declarationNo : ''), broker: text(v, 'broker') || (liveHideBroker ? liveC.broker : ''), hsCode: text(v, 'hsCode'), origin: text(v, 'origin') || (liveHideOrigin ? liveC.origin : ''), tradeMode: text(v, 'tradeMode') || (liveHideTradeMode ? liveC.tradeMode : ''), declaredAt, note: text(v, 'note') || (liveHideNote ? liveC.note : '') }) });
       } };
   };
   // sup50：已放行记录不覆盖，改单、退关、补附件各留一条记录。
   const amendSpec = (c: FulfillmentCustoms, kind: 'amend' | 'withdraw' | 'attach'): CustomsEditorSpec => ({ requiredPerm: 'clear', title: ({ amend: '登记改单', withdraw: '登记退关', attach: '补充附件' })[kind], submitLabel: '保存', submitVariant: kind === 'withdraw' ? 'danger' : 'primary',
     fields: [field('reason', ({ amend: '改单内容与海关回执', withdraw: '退关原因', attach: '附件说明' })[kind], 'textarea'), field('files', '附件', 'files', kind === 'attach')], initialValues: { reason: '', files: '' },
     submit: v => scopedRunner(c)({ type: 'fulfillment.customs.amend', payload: { id: c.id, kind, reason: text(v, 'reason'), fileIds: moduleFileIds(v.files) } }) });
-  const releaseSpec = (c: FulfillmentCustoms): CustomsEditorSpec => ({ requiredPerm: 'clear', title: '登记海关放行', submitLabel: '登记放行',
-    fields: [field('clearedAt', '实际放行日', 'date'), field('evidence', '放行依据', 'textarea')],
-    initialValues: { clearedAt: day, evidence: c.evidence },
+  const releaseSpec = (c: FulfillmentCustoms): CustomsEditorSpec => {
+    const hideEvidence = hasHiddenText(c.evidence);
+    return { requiredPerm: 'clear', title: '登记海关放行', submitLabel: '登记放行',
+    fields: [field('clearedAt', '实际放行日', 'date'), field('evidence', '放行依据', 'textarea', !hideEvidence)],
+    initialValues: { clearedAt: day, evidence: hideEvidence ? '' : c.evidence },
     submit: v => {
       const clearedAt = text(v, 'clearedAt');
       if (!isCalendarDay(clearedAt) || clearedAt > today()) throw new Error('实际放行日不能晚于今天');
       if (c.declaredAt && isCalendarDay(c.declaredAt) && clearedAt < c.declaredAt) throw new Error('实际放行日不能早于实际申报日');
-      return scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'cleared', clearedAt, evidence: text(v, 'evidence') }) });
-    } });
+      const evidenceVal = text(v, 'evidence') || (hideEvidence ? c.evidence : '');
+      if (!evidenceVal) throw new Error('请填写放行依据');
+      return scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'cleared', clearedAt, evidence: evidenceVal }) });
+    } };
+  };
 
   const statusCount = (value: StatusFilter) => statusCounts[value];
   const declarationColumns: Column<FulfillmentCustoms>[] = [
     { key: 'code', header: '报关记录', width: 'minmax(180px,1.5fr)', render: c => { const s = shipmentOf(c); return <div className="mist-col" style={{ gap: 2 }}><span className="mist-mono" style={{ whiteSpace: 'nowrap' }}>{c.declarationNo || c.code}</span><small className="mist-muted">{uiText(c.declarationNo ? c.code : '尚无报关单号')}{s ? ` · ${s.code}` : ''}</small></div>; } },
-    { key: 'shipment', header: '出运', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: c => { const s = shipmentOf(c); return <div className="mist-col" style={{ gap: 2 }}><Mono>{s?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{s ? `${displayCustomer(s.customer)} · ${uiText(MODE_LABEL[s.mode])} → ${s.portOfDischarge}` : ''}</small></div>; } },
+    { key: 'shipment', header: '出运', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: c => { const s = shipmentOf(c); return <div className="mist-col" style={{ gap: 2 }}><Mono>{s?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{s ? `${displayCustomer(s.customer)} · ${uiText(MODE_LABEL[s.mode])} → ${maskPort(s.portOfDischarge)}` : ''}</small></div>; } },
     { key: 'hs', header: 'HS / 报关行', width: 'minmax(120px,1fr)', hideOnMobile: true, render: c => <div className="mist-col" style={{ gap: 2 }}><span>{c.hsCode || uiText('待核实')}</span><small className="mist-muted">{displayBroker(c.broker) || uiText('未定报关行')}</small></div> },
     { key: 'date', header: '申报 / 放行', width: '144px', hideOnMobile: true, render: c => <div className="mist-col" style={{ gap: 2 }}><span>{c.declaredAt || uiText('未申报')}</span><small className="mist-muted">{c.clearedAt ? ui`放行 ${c.clearedAt}` : shipmentOf(c)?.plannedDate ? ui`计划出运 ${shipmentOf(c)!.plannedDate}` : ''}</small></div> },
     { key: 'status', header: '状态', width: '148px', render: c => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={CUSTOMS_TONE[c.status]}>{uiText(CUSTOMS_LABEL[c.status])}</Pill>{flagsOf(c).map(flag => <small key={flag.key} className={flag.key === 'unpacked' ? 'mist-muted' : 'mist-tone-bad'}>{uiText(flag.label)}</small>)}</div> },
@@ -655,7 +766,7 @@ export function CustomsPage() {
       requestGeneratedExport({ filename, rowCount: dataRows.length, run: () => downloadGeneratedBlob(blob, filename) });
       return;
     }
-    exportRecords(uiText('报关台账'), ['记录', '报关单号', '出运', '客户', 'HS编码', '报关行', '原产地', '成交方式', '状态', '申报日', '放行日'].map(uiText), rows.map(c => [c.code, c.declarationNo, shipmentOf(c)?.code || '', displayCustomer(shipmentOf(c)?.customer), c.hsCode, displayBroker(c.broker), c.origin, c.tradeMode, uiText(CUSTOMS_LABEL[c.status]), c.declaredAt, c.clearedAt]));
+    exportRecords(uiText('报关台账'), ['记录', '报关单号', '出运', '客户', 'HS编码', '报关行', '原产地', '成交方式', '状态', '申报日', '放行日'].map(uiText), rows.map(c => [c.code, c.declarationNo, shipmentOf(c)?.code || '', displayCustomer(shipmentOf(c)?.customer), c.hsCode, displayBroker(c.broker), maskCustomsText(c.origin), maskCustomsText(c.tradeMode), uiText(CUSTOMS_LABEL[c.status]), c.declaredAt, c.clearedAt]));
   };
 
   const activeDialog = dialog && (saving || (hasDialogPerm(dialog.requiredPerm) && !(tab === 'lc' && !can) && !(tab === 'hs' && (!can || isRowScoped)))) ? dialog : null;
@@ -674,7 +785,7 @@ export function CustomsPage() {
       {pendingShipments.length > 0 && <div className="mist-section"><Card>
         <CardHeader title={ui`待建报关 · ${pendingShipments.length}`} />
         <DataTable ariaLabel={uiText("待建报关的出运")} rows={pendingShown} rowKey={s => s.id} columns={[
-          { key: 'code', header: '出运', width: 'minmax(150px,1.4fr)', render: s => <div className="mist-col" style={{ gap: 2 }}><Mono>{s.code}</Mono><small className="mist-muted">{displayCustomer(s.customer)} · {uiText(MODE_LABEL[s.mode])} → {s.portOfDischarge}</small></div> },
+          { key: 'code', header: '出运', width: 'minmax(150px,1.4fr)', render: s => <div className="mist-col" style={{ gap: 2 }}><Mono>{s.code}</Mono><small className="mist-muted">{displayCustomer(s.customer)} · {uiText(MODE_LABEL[s.mode])} → {maskPort(s.portOfDischarge)}</small></div> },
           { key: 'stage', header: '出运阶段', width: '120px', hideOnMobile: true, render: s => <Pill tone={STAGE_TONE[shipmentStage(state!, s)]}>{uiText(STAGE_LABEL[shipmentStage(state!, s)])}</Pill> },
           { key: 'packing', header: '装箱', width: '120px', hideOnMobile: true, render: s => !customsIndex.packingShipmentIds.has(s.id) ? <span className="mist-muted">{uiText("未装箱")}</span> : packingMatched(state!, s) ? uiText('与计划一致') : <span className="mist-tone-bad">{uiText("与计划不符")}</span> },
           { key: 'date', header: '计划出运', width: '110px', hideOnMobile: true, render: s => <span className={s.plannedDate && s.plannedDate < day ? 'mist-tone-bad' : undefined}>{s.plannedDate || uiText('未定')}</span> },
@@ -718,10 +829,20 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
   const canDocumentCenter = session.canAccessView(View.DocumentCenter);
   const canReadCustomers = session.hasPermission('relations:read');
   const canReadSuppliers = session.hasPermission('suppliers:read');
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = (raw?: string | null) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenNames) : '');
+  const maskDetailPort = (raw?: string | null) => maskText(maskSupplierLocation(raw, state, canReadSuppliers));
+  const draftContainsHidden = Boolean(
+    hiddenNames.length
+    && [c.broker, c.declarationNo, c.note, c.origin, c.tradeMode, c.evidence].some(val => typeof val === 'string' && val.length > 0 && replaceHiddenCounterpartyNames(val, hiddenNames, '__HIDDEN__') !== val),
+  );
   const f = state.fulfillment, s = f.shipments.find(row => row.id === c.shipmentId), flags = customsFlags(state, c);
   const packingRows = f.packing.filter(row => row.shipmentId === c.shipmentId), documents = f.documents.filter(row => row.shipmentId === c.shipmentId);
   const closed = !s || s.state === 'departed' || s.state === 'cancelled';
-  const editReason = !can ? '需要报关单证权限' : closed ? '出运已离港或已取消，报关记录不能再修改' : false;
+  const editReason = !can ? '需要报关单证权限' : closed ? '出运已离港或已取消，报关记录不能再修改' : draftContainsHidden ? '当前账号无权查看该报关记录包含的保密信息，暂不可编辑' : false;
   const clearReason = !canClear ? '需要报关清关权限' : closed ? '出运已离港或已取消，报关记录不能再修改' : false;
   const canAttach = (c.status === 'draft' ? can : c.status === 'submitted' ? canClear : false) && !closed;
   const evidence = rebateEvidence(state, c);
@@ -747,22 +868,22 @@ function CustomsDetail({ record: c, state, onAmend, can, canClear, canInvoices, 
       { label: '登记改单', sensitive: false, onClick: () => onAmend('amend'), hidden: !canClear },
       { label: '登记退关', sensitive: false, onClick: () => onAmend('withdraw'), danger: true, hidden: !canClear || s.state === 'departed' },
     ] as ReasonedAction[]} />}
-    {!!c.amendments?.length && <DetailBlock title={uiText('改单与补充')}>{c.amendments.map((a, i) => <div key={i} className="mist-note">{safeBusinessDate(a.at)} · {uiText(({ amend: '改单', withdraw: '退关', attach: '补充附件' })[a.kind])} · {a.reason} · {a.actor}</div>)}</DetailBlock>}
+    {!!c.amendments?.length && <DetailBlock title={uiText('改单与补充')}>{c.amendments.map((a, i) => <div key={i} className="mist-note">{safeBusinessDate(a.at)} · {uiText(({ amend: '改单', withdraw: '退关', attach: '补充附件' })[a.kind])} · {maskText(a.reason)} · {a.actor}</div>)}</DetailBlock>}
     <Facts items={[
       { label: '出运', value: s ? (canShipments ? <TextLink onClick={onShipment}>{s.code}</TextLink> : <Mono preserve>{s.code}</Mono>) : uiText('出运不可用') },
       { label: '客户', value: s?.customer ? (canReadCustomers ? s.customer : uiText('已隐藏')) : '—' },
-      { label: '运输', value: s ? `${uiText(MODE_LABEL[s.mode])} · ${s.portOfLoading} → ${s.portOfDischarge} · ${s.incoterm}` : '—' },
+      { label: '运输', value: s ? `${uiText(MODE_LABEL[s.mode])} · ${maskDetailPort(s.portOfLoading)} → ${maskDetailPort(s.portOfDischarge)} · ${s.incoterm}` : '—' },
       ...(c.channel === 'express' ? [{ label: '报关方式', value: uiText('快件 / 邮寄') }] : []),
       { label: c.channel === 'express' ? '快件运单号' : '报关单号', value: c.declarationNo || uiText('未申报') },
-      { label: c.channel === 'express' ? '快递 / 承运商' : '报关行', value: c.broker ? (canReadSuppliers ? c.broker : uiText('已隐藏')) : uiText('未填写') },
+      { label: c.channel === 'express' ? '快递 / 承运商' : '报关行', value: c.broker ? (canReadSuppliers ? maskText(c.broker) : uiText('已隐藏')) : uiText('未填写') },
       { label: 'HS 编码', value: c.hsCode || uiText('待核实') },
-      { label: '原产地', value: c.origin || uiText('未填写') },
-      { label: '贸易方式 / 成交方式', value: c.tradeMode || uiText('未填写') },
+      { label: '原产地', value: maskText(c.origin) || uiText('未填写') },
+      { label: '贸易方式 / 成交方式', value: maskText(c.tradeMode) || uiText('未填写') },
       { label: '申报日', value: c.declaredAt || uiText('未申报') },
       { label: '放行日', value: c.clearedAt || (c.status === 'submitted' ? uiText('待放行') : '—') },
     ]} />
-    {c.evidence && <p className="mist-sub">{uiText("放行依据：")}{c.evidence}</p>}
-    {c.note && <p className="mist-sub">{uiText("备注：")}{c.note}</p>}
+    {c.evidence && <p className="mist-sub">{uiText("放行依据：")}{maskText(c.evidence)}</p>}
+    {c.note && <p className="mist-sub">{uiText("备注：")}{maskText(c.note)}</p>}
     <CustomsItemsBlock record={c} state={state} can={can} locked={locked} run={run} open={spec => open(spec, 'customs')} onClassify={onClassify} />
     <DetailBlock title={uiText("与装箱实货核对")}>
       {s ? <DataTable ariaLabel={ui`${c.code} 装箱核对`} rows={s.lines} rowKey={line => line.lineId + ':' + (line.productionId || '')} columns={[

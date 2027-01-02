@@ -18,7 +18,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { reviewSignatureImage, useMistReviews, type MistReview } from '../runtime/reviews';
 import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches } from './AgentProposalDialog';
 import { formatProposalDisplay } from '../runtime/agentProposalDisplay';
-import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, formatDisplayAmount, useCompactLayout } from './modules/pageKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FailureNotice } from '../runtime/FailureNotice';
@@ -303,7 +303,15 @@ export function ApprovalsPage() {
   const inTab = approvalRows(all, tab, me);
   const kinds = [...new Set(inTab.map(r => r.kind))];
   const q = query.trim().toLowerCase();
-  const shown = inTab.filter(r => (kind === 'all' || r.kind === kind) && (!q || [r.title, r.workspaceName, APPROVAL_KIND_LABEL[r.kind], ...r.details.map(d => d.value)].some(v => v.toLowerCase().includes(q))));
+  const approvalHiddenNames = React.useMemo(
+    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const stripApprovalSearch = (raw?: string) =>
+    stripHiddenCounterpartyNames(raw, approvalHiddenNames, {
+      stripPlaceholders: !canReadCustomers || !canReadSuppliers || !canReadSupplierBank || !canReadProcurementPrice || !canReadProfit || !canReadCost,
+    });
+  const shown = inTab.filter(r => (kind === 'all' || r.kind === kind) && (!q || [stripApprovalSearch(r.title), r.workspaceName, APPROVAL_KIND_LABEL[r.kind], ...r.details.map(d => stripApprovalSearch(d.value))].some(v => v.toLowerCase().includes(q))));
   const [page, setPage] = React.useState(1);
   const pageFilterKey = `${session.sessionKey}\0${current?.id ?? ''}\0${tab}\0${kind}\0${query}`;
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);

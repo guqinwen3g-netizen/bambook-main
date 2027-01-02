@@ -246,14 +246,15 @@ describe('Wave CJ2 Backend 0-DDL Hardening (CJ2-01..CJ2-10)', () => {
     expect(funnelCust.data?.total).toBe(3);
   });
 
-  it('CJ2-04: daily brief redaction collects fulfillment.warehouses (not ghost claimWarehouses) and extended supplier sources', () => {
+  it('CJ2-04: daily brief redaction delegates to collectHiddenPartyNamesForActor (which covers fulfillment.warehouses and extended supplier sources) and never references ghost claimWarehouses', () => {
     const repoSrc = fs.readFileSync(path.join(__dirname, 'repository.ts'), 'utf8');
+    const accessSrc = fs.readFileSync(path.join(__dirname, 'access.ts'), 'utf8');
     expect(repoSrc).not.toContain('claimWarehouses');
-    expect(repoSrc).toContain('row.state.fulfillment?.warehouses');
-    expect(repoSrc).toContain('row.state.orderCosts?.expenses');
-    expect(repoSrc).toContain('row.state.exportRebate?.claims');
-    expect(repoSrc).toContain('row.state.payables?.prepaymentMoves');
-    expect(repoSrc).toContain('po?.transferredTo?.supplier');
+    expect(repoSrc).toContain('collectHiddenPartyNamesForActor(row.state, actor)');
+    expect(accessSrc).toContain('state.fulfillment?.warehouses');
+    expect(accessSrc).toContain('state.orderCosts?.expenses');
+    expect(accessSrc).toContain('state.exportRebate?.claims');
+    expect(accessSrc).toContain('state.payables?.prepaymentMoves');
   });
 
   it('CJ2-05: redacts quarantine recovery prices, supplier-hosted warehouse locations/notes, and supplier addresses >= 6 chars', () => {

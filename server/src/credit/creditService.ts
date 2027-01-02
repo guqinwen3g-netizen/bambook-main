@@ -182,7 +182,7 @@ export async function recalculateCustomerCredit(
   for (let attempt = 0; attempt < MAX_SHIFT_CAS_ATTEMPTS; attempt++) {
     const cl = await db.creditLimit.findFirst({
       where: { relationId, deletedAt: null, status: { in: ['Active', 'Frozen'] } },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
     if (!cl) return null; // 无有效/冻结额度行 → 无可重算（与 reserveCredit/releaseCredit 的跳过语义一致）
 
@@ -410,7 +410,7 @@ export function createCreditService(opts: CreditServiceOptions) {
     for (let attempt = 0; attempt < MAX_SHIFT_CAS_ATTEMPTS; attempt++) {
       const cl = await db.creditLimit.findFirst({
         where: { relationId: params.relationId, status: { in: ['Active', 'Frozen'] }, deletedAt: null },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       });
       if (!cl || cl.status !== 'Active') return { adjusted: false, before: 0, after: 0, creditLimitId: null };
       const beforeDec = new Prisma.Decimal(cl.usedAmount);
@@ -873,7 +873,7 @@ export function createCreditService(opts: CreditServiceOptions) {
     if (!rid) return null;
     const cl = await prisma.creditLimit.findFirst({
       where: { relationId: rid, deletedAt: null },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
     const overdueDays = await maxOverdueDays(prisma, rid, localMidnight(today));
     if (!cl) {
@@ -984,7 +984,7 @@ export function createCreditService(opts: CreditServiceOptions) {
     const [items, total] = await Promise.all([
       prisma.creditLimitHistory.findMany({
         where: { relationId },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take,
         skip,
       }),

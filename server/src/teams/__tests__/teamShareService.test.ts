@@ -916,21 +916,21 @@ describe('W173 P0-1: listTeamGrants companyId scoping and pagination cap', () =>
     await svc.listTeamGrants('team_1', true, { companyId: 'co-a' });
     expect(grantFindMany).toHaveBeenLastCalledWith({
       where: { teamId: 'team_1', revokedAt: null, team: { department: { companyId: 'co-a' } } },
-      orderBy: { grantedAt: 'desc' },
+      orderBy: [{ grantedAt: 'desc' }, { id: 'desc' }],
       take: 100,
     });
 
     await runWithCompanyContext('co-ctx', () => svc.listTeamGrants('team_1', false, { limit: 9999 }));
     expect(grantFindMany).toHaveBeenLastCalledWith({
       where: { teamId: 'team_1', team: { department: { companyId: 'co-ctx' } } },
-      orderBy: { grantedAt: 'desc' },
+      orderBy: [{ grantedAt: 'desc' }, { id: 'desc' }],
       take: 500,
     });
 
     await svc.listTeamGrants('team_1', false, { companyId: 'co-a', limit: 25 });
     expect(grantFindMany).toHaveBeenLastCalledWith({
       where: { teamId: 'team_1', team: { department: { companyId: 'co-a' } } },
-      orderBy: { grantedAt: 'desc' },
+      orderBy: [{ grantedAt: 'desc' }, { id: 'desc' }],
       take: 25,
     });
 

@@ -590,7 +590,7 @@ describe('Wave BB1: quotation/order/inventory masking, auth 401 recheck, async a
       createdAt: '2026-10-01T00:00:00Z',
       updatedAt: '2026-10-01T00:00:00Z',
     }));
-    await act(async () => root!.render(wrap(<LeadPool state={state} today="2026-10-20" scopeKey="s1" onOpen={vi.fn()} />)));
+    await act(async () => root!.render(wrap(<LeadPool state={state} today="2026-10-20" scopeKey="s1" canReadCustomers onOpen={vi.fn()} />)));
     // Page 1 initially has Company-01..Company-20, not Company-25
     expect(host.textContent).toContain('Company-01');
     expect(host.textContent).not.toContain('Company-25');

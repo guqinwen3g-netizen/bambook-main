@@ -27,7 +27,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
 import { getStockCountReviews } from '../shared/mistStockOperations';
-import { buildRiskProjectionContext, calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitTaxBaseText, maskFabricCostText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskTaxBaseText, projectBomRecord, projectReviewTask, projectRiskRowForActor, projectRiskRowWithContext, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { buildRiskProjectionContext, calendarVisibleTo, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadQuotationCost, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskFabricCostText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskProcurementPriceText, maskQuotationCostText, maskQuotationProfitText, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskTaxBaseText, projectBomRecord, projectReviewTask, projectRiskRowForActor, projectRiskRowWithContext, rebateReceiptIds, sanitizeApprovalFabricDetails, sanitizeFabricReviewReasonForMask, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { billHasHistoricalVatSpecial, companyBankArchivePdfFileIds, hasTaxAmount, restrictedReviewFileIds, restrictedSensitiveFiles } from './filePrivacy';
 import { sanitizeFabricReviewReason } from '../shared/mistFabricCosting';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
@@ -1682,11 +1682,22 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
       };
     }
   }
-  if(type==='order_expense'&&actor&&!hasScope(actor,'suppliers:read')){
-    const redact=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
+  if(type==='order_expense'&&actor&&(!hasScope(actor,'suppliers:read')||!hasScope(actor,'relations:read'))){
+    const hideSup=!hasScope(actor,'suppliers:read');
+    const hideCust=!hasScope(actor,'relations:read');
+    const redact=(s:string)=>{
+      let out=s;
+      if(hideSup&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+      if(hideCust&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+      return out;
+    };
     return{
       ...row,
-      ...(typeof row.vendor==='string'&&row.vendor?{vendor:'已隐藏',supplierMasked:true}:{}),
+      ...(hideSup&&typeof row.vendor==='string'&&row.vendor
+        ? {vendor:'已隐藏',supplierMasked:true}
+        : hideCust&&typeof row.vendor==='string'&&row.vendor
+          ? {vendor:redact(row.vendor)}
+          : {}),
       ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
       ...(row.voided&&typeof row.voided==='object'&&typeof row.voided.reason==='string'&&row.voided.reason
         ? {voided:{...row.voided,reason:redact(row.voided.reason)}}
@@ -2134,17 +2145,28 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
       ...(row.reversed&&typeof row.reversed==='object'&&typeof row.reversed.reason==='string'&&row.reversed.reason?{reversed:{...row.reversed,reason:redactPay(row.reversed.reason)}}:{}),
     };
   }
-  if(type==='claim'&&actor&&!hasScope(actor,'suppliers:read')){
+  if(type==='claim'&&actor&&(!hasScope(actor,'suppliers:read')||!hasScope(actor,'relations:read'))){
+    const hideSup=!hasScope(actor,'suppliers:read');
+    const hideCust=!hasScope(actor,'relations:read');
     const coord=row.coordination&&typeof row.coordination==='object'?row.coordination:null;
-    const claimSupNames=[...new Set([
+    const claimSupNames=hideSup?[...new Set([
       ...(hiddenSupplierNames??[]),
       ...(Array.isArray(coord?.notices)?coord.notices.map((n:any)=>typeof n?.supplierName==='string'?n.supplierName.trim():''):[]),
       ...(Array.isArray(coord?.recoveries)?coord.recoveries.map((r:any)=>typeof r?.supplierName==='string'?r.supplierName.trim():''):[]),
-    ].filter(Boolean))].sort((a,b)=>b.length-a.length);
-    const redact=(s:string)=>claimSupNames.length?redactSupplierTokens(s,claimSupNames):s;
+    ].filter(Boolean))].sort((a,b)=>b.length-a.length):[];
+    const redact=(s:string)=>{
+      let out=s;
+      if(hideSup&&claimSupNames.length)out=redactSupplierTokens(out,claimSupNames);
+      if(hideCust&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+      return out;
+    };
     return{
       ...row,
+      ...(hideCust&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+      ...(hideCust&&'customerId' in row?{customerId:''}:{}),
+      ...(hideCust&&typeof row.contact==='string'&&row.contact?{contact:'已隐藏'}:{}),
       ...(typeof row.problem==='string'&&row.problem?{problem:redact(row.problem)}:{}),
+      ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
       ...(Array.isArray(row.dispositions)
         ? {dispositions:row.dispositions.map((d:any)=>d&&typeof d==='object'&&typeof d.basis==='string'&&d.basis?{...d,basis:redact(d.basis)}:d)}
         : {}),
@@ -2155,9 +2177,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
               ...(Array.isArray(coord.notices)
                 ? {notices:coord.notices.map((n:any)=>!n||typeof n!=='object'?n:{
                     ...n,
-                    supplierId:'',
-                    supplierName:'已隐藏',
-                    ...(typeof n.factoryChannel==='string'&&n.factoryChannel?{factoryChannel:'已隐藏'}:{}),
+                    ...(hideSup?{supplierId:'',supplierName:'已隐藏',...(typeof n.factoryChannel==='string'&&n.factoryChannel?{factoryChannel:'已隐藏'}:{})}:{}),
                     ...(typeof n.note==='string'?{note:redact(n.note)}:{}),
                     ...(typeof n.factoryNote==='string'?{factoryNote:redact(n.factoryNote)}:{}),
                     ...(typeof n.internalNote==='string'?{internalNote:redact(n.internalNote)}:{}),
@@ -2174,8 +2194,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
               ...(Array.isArray(coord.recoveries)
                 ? {recoveries:coord.recoveries.map((r:any)=>!r||typeof r!=='object'?r:{
                     ...r,
-                    supplierId:'',
-                    supplierName:'已隐藏',
+                    ...(hideSup?{supplierId:'',supplierName:'已隐藏'}:{}),
                     ...(typeof r.basis==='string'?{basis:redact(r.basis)}:{}),
                     ...(typeof r.agreedNote==='string'?{agreedNote:redact(r.agreedNote)}:{}),
                     ...(typeof r.waiveReason==='string'?{waiveReason:redact(r.waiveReason)}:{}),
@@ -2792,17 +2811,26 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
         : {}),
     };
   }
-  if(type==='customs'&&actor&&!hasScope(actor,'suppliers:read')){
-    const redactSup=(s:string)=>hiddenSupplierNames?.length?redactSupplierTokens(s,hiddenSupplierNames):s;
+  if(type==='customs'&&actor&&(!hasScope(actor,'suppliers:read')||!hasScope(actor,'relations:read'))){
+    const hideSup=!hasScope(actor,'suppliers:read');
+    const hideCust=!hasScope(actor,'relations:read');
+    const redact=(s:string)=>{
+      let out=s;
+      if(hideSup&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+      if(hideCust&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+      return out;
+    };
     return{
       ...row,
-      ...(typeof row.broker==='string'&&row.broker?{broker:'已隐藏'}:{}),
-      ...(typeof row.note==='string'&&row.note?{note:redactSup(row.note)}:{}),
-      ...(typeof row.evidence==='string'&&row.evidence?{evidence:redactSup(row.evidence)}:{}),
+      ...(hideSup&&typeof row.broker==='string'&&row.broker?{broker:'已隐藏'}:{}),
+      ...(typeof row.origin==='string'&&row.origin?{origin:redact(row.origin)}:{}),
+      ...(typeof row.tradeMode==='string'&&row.tradeMode?{tradeMode:redact(row.tradeMode)}:{}),
+      ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
+      ...(typeof row.evidence==='string'&&row.evidence?{evidence:redact(row.evidence)}:{}),
       ...(Array.isArray(row.amendments)
         ? {
             amendments:row.amendments.map((am:any)=>am&&typeof am==='object'&&typeof am.reason==='string'&&am.reason
-              ? {...am,reason:redactSup(am.reason)}
+              ? {...am,reason:redact(am.reason)}
               : am),
           }
         : {}),
@@ -2810,7 +2838,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
   }
   if(type==='letter_of_credit'){
     const isAgent=Boolean(actor&&(actor as{actorKind?:unknown}).actorKind==='agent');
-    const hideFiles=!actor||isAgent||!hasScope(actor,'customs:read');
+    const hideFiles=!actor||isAgent||!hasScope(actor,'customs:read')||!hasScope(actor,'relations:read');
     const hideCustomer=!actor||!hasScope(actor,'relations:read');
     return{
       ...row,
@@ -2904,7 +2932,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
   if(type==='customer_statement'){
     const{snapshot:_snapshot,...rest}=row;
     const isAgent=Boolean(actor&&(actor as{actorKind?:unknown}).actorKind==='agent');
-    const hideFile=!actor||isAgent||!hasScope(actor,'invoices:read');
+    const hideFile=!actor||isAgent||!hasScope(actor,'invoices:read')||!hasScope(actor,'relations:read');
     const hideCustomer=!actor||!hasScope(actor,'relations:read');
     return{
       ...rest,
@@ -2916,7 +2944,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
   }
   if(type==='customer_credit'){
     const isAgent=Boolean(actor&&(actor as{actorKind?:unknown}).actorKind==='agent');
-    const hideFile=!actor||isAgent||!hasScope(actor,'aftersales:read');
+    const hideFile=!actor||isAgent||!hasScope(actor,'aftersales:read')||!hasScope(actor,'relations:read');
     const hideCustomer=!actor||!hasScope(actor,'relations:read');
     const codeStr=typeof row.code==='string'&&row.code?row.code:'';
     return{
@@ -2959,6 +2987,16 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
         ...(hideCustomer&&typeof row.address==='string'&&row.address?{address:'已隐藏'}:{}),
         ...(typeof row.description==='string'&&row.description?{description:redact(row.description)}:{}),
         ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
+        ...(Array.isArray(row.shipments)
+          ? {
+              shipments:row.shipments.map((sh:any)=>!sh||typeof sh!=='object'?sh:{
+                ...sh,
+                ...(hideCustomer&&typeof sh.recipient==='string'&&sh.recipient?{recipient:'已隐藏'}:{}),
+                ...(hideCustomer&&typeof sh.address==='string'&&sh.address?{address:'已隐藏'}:{}),
+                ...(typeof sh.note==='string'&&sh.note?{note:redact(sh.note)}:{}),
+              }),
+            }
+          : {}),
         ...(row.cancelled&&typeof row.cancelled==='object'&&typeof row.cancelled.reason==='string'
           ? {cancelled:{...row.cancelled,reason:redact(row.cancelled.reason)}}
           : {}),
@@ -2979,6 +3017,58 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
         ...row,
         ...(hideCustomer&&typeof row.consignee==='string'&&row.consignee?{consignee:'已隐藏'}:{}),
         ...(typeof row.evidence==='string'&&row.evidence?{evidence:redact(row.evidence)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
+      };
+    }
+  }
+  if((type==='crm_followup'||type==='opportunity')&&actor){
+    const isAgent=isAgentActor(actor);
+    const hideCustomer=!hasScope(actor,'relations:read');
+    const hideSupplier=!hasScope(actor,'suppliers:read');
+    const hideCompanyBank=isAgent;
+    const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
+    if(hideCustomer||hideSupplier||hideCompanyBank||hideSupplierBank){
+      const bankHints=(hideCompanyBank||hideSupplierBank)&&state?resolveAgentReadCompanyBankHints(state):null;
+      const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
+      const redact=(s:string)=>{
+        let out=s;
+        if(hideCompanyBank){
+          const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
+          const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
+          if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
+          out=maskSupplierBankSummary(out);
+        }else if(hideSupplierBank&&supplierBankHints){
+          out=maskLabeledBankAccounts(
+            maskExplicitSwiftLabels(maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts),bankHints?.swifts??[]),
+            bankHints?.accountNos??[],
+          );
+        }
+        if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+        if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+        return out;
+      };
+      if(type==='crm_followup'){
+        return{
+          ...row,
+          ...(hideCustomer&&'customerId' in row?{customerId:''}:{}),
+          ...(hideCustomer&&typeof row.contact==='string'&&row.contact?{contact:'已隐藏'}:{}),
+          ...(typeof row.content==='string'&&row.content?{content:redact(row.content)}:{}),
+          ...(row.voided&&typeof row.voided==='object'&&typeof (row.voided as any).reason==='string'&&(row.voided as any).reason?{voided:{...(row.voided as any),reason:redact((row.voided as any).reason)}}:{}),
+          ...(typeof row.summary==='string'&&row.summary?{summary:redact(row.summary)}:{}),
+          ...(typeof row.nextAction==='string'&&row.nextAction?{nextAction:redact(row.nextAction)}:{}),
+          ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
+          ...(typeof row.subject==='string'&&row.subject?{subject:redact(row.subject)}:{}),
+        };
+      }
+      return{
+        ...row,
+        ...(hideCustomer&&'customerId' in row?{customerId:''}:{}),
+        ...(hideCustomer&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
+        ...(typeof row.title==='string'&&row.title?{title:redact(row.title)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:redact(row.note)}:{}),
+        ...(typeof row.lossReason==='string'&&row.lossReason?{lossReason:redact(row.lossReason)}:{}),
+        ...(typeof row.lostReason==='string'&&row.lostReason?{lostReason:redact(row.lostReason)}:{}),
+        ...(Array.isArray(row.history)?{history:row.history.map((h:any)=>h&&typeof h==='object'&&typeof h.note==='string'&&h.note?{...h,note:redact(h.note)}:h)}:{}),
       };
     }
   }

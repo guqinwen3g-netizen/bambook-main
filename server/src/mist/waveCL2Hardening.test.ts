@@ -257,10 +257,12 @@ describe('Wave CL2 — Backend 0-DDL Security, Privacy, Bounded Queries & Exposu
     const agentWithAll = makeActor({ permissions: ['invoices:read', 'relations:read'], actorKind: 'agent' as any });
     const humanNoInv = makeActor({ permissions: ['orders:read', 'relations:read'] });
     const humanWithInv = makeActor({ permissions: ['invoices:read'] });
+    const humanWithInvAndRel = makeActor({ permissions: ['invoices:read', 'relations:read'] });
 
     expect(restrictedSensitiveFiles(state, agentWithAll).has('f-stmt-noremit')).toBe(true);
     expect(restrictedSensitiveFiles(state, humanNoInv).has('f-stmt-noremit')).toBe(true);
-    expect(restrictedSensitiveFiles(state, humanWithInv).has('f-stmt-noremit')).toBe(false);
+    expect(restrictedSensitiveFiles(state, humanWithInv).has('f-stmt-noremit')).toBe(true);
+    expect(restrictedSensitiveFiles(state, humanWithInvAndRel).has('f-stmt-noremit')).toBe(false);
 
     // projectState redacts customer info & fileName when !relations:read
     const projectedNoRel = projectState(state, humanWithInv, () => createMistState(makeCtx(), 'empty'));
@@ -616,8 +618,12 @@ describe('Wave CL2 — Backend 0-DDL Security, Privacy, Bounded Queries & Exposu
     } as any);
     const noRelHuman = makeActor({ permissions: ['invoices:read', 'aftersales:read'] });
     const proj = projectState(stState, noRelHuman, () => createMistState(makeCtx(), 'empty'));
-    expect(proj.state.files.find(f => f.id === 'f-s1')?.name).toBe('SOA-2027-0009.pdf');
-    expect(proj.state.files.find(f => f.id === 'f-c1')?.name).toBe('CN-2027-0001-v2.pdf');
+    expect(proj.state.files.find(f => f.id === 'f-s1')).toBeUndefined();
+    expect(proj.state.files.find(f => f.id === 'f-c1')).toBeUndefined();
+    expect(proj.state.customerStatements?.[0]?.fileId).toBe('');
+    expect(proj.state.customerStatements?.[0]?.fileName).toBe('SOA-2027-0009.pdf');
+    expect(proj.state.platform.credits[0]?.printVersions?.[0]?.fileId).toBe('');
+    expect(proj.state.platform.credits[0]?.printVersions?.[0]?.fileName).toBe('CN-2027-0001-v2.pdf');
     const agCr = agentGet(stState, makeActor({ permissions: ['aftersales:read'], actorKind: 'agent' as any }), 'customer_credit', 'cr-1') as any;
     expect(agCr.data.sourceVersions[0].customerName).toBe('已隐藏');
     expect(agCr.data.printVersions[0].fileId).toBe('');

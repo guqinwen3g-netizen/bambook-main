@@ -12,12 +12,15 @@ import {
   canReadProcurementPrice,
   canReadQuotationCost,
   canReadSupplierBank,
+  collectCompanyBankMaskHints,
   collectHiddenPartyNamesForActor,
   collectSupplierBankMaskHints,
+  maskExplicitSwiftLabels,
+  maskKnownBankHintsOnly,
+  maskLabeledBankAccounts,
   maskQuotationCostText,
   maskSharedMailProseForActor,
   maskSharedMailStructuredForActor,
-  maskSupplierBankTextWithHints,
 } from '../access';
 import { runMistScopedCompletion, type MistAssistantDependencies } from '../assistant';
 import { redactCredentials, redactCredentialsDeep } from '../redactCredentials';
@@ -106,22 +109,28 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
         };
       })()
     : null;
+  const isAgentMail = (context.actor as { actorKind?: unknown }).actorKind === 'agent';
+  const companyBankHintsForMail = isSharedAccount && missingSupplierBank && !isAgentMail
+    ? collectCompanyBankMaskHints(context.workspace.state)
+    : null;
   const redactHiddenPartiesAndBank = (value: string): string => {
     let out = value;
     for (const re of hiddenPartyRegexes) out = out.replace(re, '已隐藏');
-    if (mergedBankHints && (mergedBankHints.accountNos.length || mergedBankHints.swifts.length)) {
-      out = maskSupplierBankTextWithHints(out, mergedBankHints.accountNos, mergedBankHints.swifts);
+    if (isSharedAccount && missingSupplierBank) {
+      out = maskKnownBankHintsOnly(out, mergedBankHints?.accountNos ?? [], mergedBankHints?.swifts ?? []);
+      out = maskExplicitSwiftLabels(out, companyBankHintsForMail?.swifts ?? []);
+      out = maskLabeledBankAccounts(out, companyBankHintsForMail?.accountNos ?? []);
     }
     return out;
   };
   // 个人邮箱按报价成本权限脱敏；共享邮箱按全敏感权限（报价成本/采购价/利润/银行账户/计税依据/隐藏往来方）统一脱敏，输出侧同步补强。
   const maskProseForActor = (value: string): string => {
     if (!isSharedAccount) return missingQuoteCost ? maskQuotationCostText(value) : value;
-    return redactHiddenPartiesAndBank(maskSharedMailProseForActor(value, context.actor));
+    return redactHiddenPartiesAndBank(maskSharedMailProseForActor(value, context.actor, { skipGenericBankNumberMask: !isAgentMail }));
   };
   const maskOutputForActor = (value: string): string => {
     if (!isSharedAccount) return missingQuoteCost ? maskQuotationCostText(value) : value;
-    return redactHiddenPartiesAndBank(maskSharedMailStructuredForActor(value, context.actor));
+    return redactHiddenPartiesAndBank(maskSharedMailStructuredForActor(value, context.actor, { skipGenericBankNumberMask: !isAgentMail }));
   };
   const credRedactedSubject = redactCredentials(message.subject);
   const credRedactedBody = redactCredentials(message.body);

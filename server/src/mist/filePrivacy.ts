@@ -225,6 +225,10 @@ export function customerArchiveFileIds(state: MistState): Set<string> {
       }
     }
   }
+  for (const lead of state.market?.leads || []) {
+    if (!lead?.customerId) continue;
+    for (const fid of lead.fileIds || []) if (fid) ids.add(fid);
+  }
   return ids;
 }
 export function claimSupplierFileIds(state: MistState): Set<string> {
@@ -522,15 +526,15 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   if (agent) {
     for (const fileId of companyBankArchivePdfFileIds(state)) denied.add(fileId);
   }
-  const canReadCreditDocs = !agent && hasScope(actor, 'aftersales:read');
+  const canReadCreditDocs = !agent && hasScope(actor, 'aftersales:read') && hasScope(actor, 'relations:read');
   if (!canReadCreditDocs) {
     for (const fileId of creditDocumentFileIds(state)) denied.add(fileId);
   }
-  const canReadCustomerStatements = !agent && hasScope(actor, 'invoices:read');
+  const canReadCustomerStatements = !agent && hasScope(actor, 'invoices:read') && hasScope(actor, 'relations:read');
   if (!canReadCustomerStatements) {
     for (const fileId of customerStatementFileIds(state)) denied.add(fileId);
   }
-  const canReadLetterOfCreditFiles = !agent && hasScope(actor, 'customs:read');
+  const canReadLetterOfCreditFiles = !agent && hasScope(actor, 'customs:read') && hasScope(actor, 'relations:read');
   if (!canReadLetterOfCreditFiles) {
     for (const fileId of letterOfCreditFileIds(state)) denied.add(fileId);
   }

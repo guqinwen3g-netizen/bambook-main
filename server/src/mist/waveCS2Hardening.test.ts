@@ -284,7 +284,7 @@ describe('Wave CS2 Backend 0-DDL Hardening (CS2-01..CS2-10)', () => {
   it('CS2-04: mail intelligence & dailyBrief exclude internal orders and wire supplierBankHints in getForAssistant', () => {
     const mailSrc = readSrc('mist/mail/intelligence.ts');
     expect(mailSrc).toContain('collectHiddenPartyNamesForActor(state, actor)');
-    expect(mailSrc).toContain('maskSupplierBankTextWithHints');
+    expect(mailSrc).toContain('maskKnownBankHintsOnly');
     expect(mailSrc).toContain('supplierBankHints');
     expect(mailSrc).toContain('missingSuppliers || additionalScopeMasked');
 

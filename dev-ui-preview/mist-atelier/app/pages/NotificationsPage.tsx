@@ -22,9 +22,9 @@ const TONE: Record<Category, Tone> = { qc: 'accent', shipping: 'ok', suggestion:
 const category = (n: MistNotification): Category => n.category ?? 'general';
 const when = (at: string) => { const d = new Date(at); return Number.isNaN(d.getTime()) ? at : d.toLocaleString(interfaceLocale(), { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); };
 
-export function notificationRows(rows: MistNotification[], tab: NotificationTab, kind: 'all' | Category, query: string) {
+export function notificationRows(rows: Array<MistNotification & { searchText?: string }>, tab: NotificationTab, kind: 'all' | Category, query: string) {
   const q = query.trim().toLowerCase();
-  return rows.filter(n => (tab === 'all' || !n.readAt) && (kind === 'all' || category(n) === kind) && (!q || (n.title + ' ' + n.detail).toLowerCase().includes(q)))
+  return rows.filter(n => (tab === 'all' || !n.readAt) && (kind === 'all' || category(n) === kind) && (!q || (n.searchText !== undefined ? n.searchText : (n.title + ' ' + n.detail)).toLowerCase().includes(q)))
     .slice().sort((a, b) => b.at.localeCompare(a.at));
 }
 

@@ -45,15 +45,19 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
   const suppliedName = input.displayName !== undefined, suppliedEmail = input.email !== undefined;
   if (suppliedName && (typeof input.displayName !== 'string' || !input.displayName.trim() || input.displayName.trim().length > 120)) throw new CompanyAccountError('请填写有效姓名（不超过 120 个字）。', 400, 'VALIDATION_FAILED');
   if (suppliedEmail && (typeof input.email !== 'string' || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(input.email.trim()) || input.email.trim().length > 254)) throw new CompanyAccountError('请填写有效邮箱。', 400, 'VALIDATION_FAILED');
+  const suppliedNormalizedEmail = suppliedEmail ? (input.email as string).trim().toLowerCase() : null;
   let shouldInvalidateAuthCache = false;
   await prisma.$transaction(async tx => {
     const platformActor = input.actorIsPlatform ? await tx.userAccount.findUnique({ where: { id: input.actorId }, select: { platformRole: true, status: true, deletedAt: true } }) : null;
     if (input.actorIsPlatform && (!platformActor || platformActor.platformRole !== 'platform_admin' || platformActor.status !== 'active' || platformActor.deletedAt != null)) throw new CompanyAccountError('平台管理权限已失效。', 403, 'FORBIDDEN');
-    // 使用 FOR NO KEY UPDATE 串行化本公司写操作；涉及部门/岗位变动时严格遵守 Company → Department → Team → UserAccount 全局锁序。
+    // 使用 FOR NO KEY UPDATE 串行化本公司写操作；严格遵守 Company → Department → Team → advisory_lock(email, 91) → UserAccount 全局锁序。
     await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${input.companyId}::uuid FOR NO KEY UPDATE`;
     if (input.departmentId !== undefined || input.roles !== undefined) {
       await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "companyId" = ${input.companyId}::uuid AND "headId" = ${input.userId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
       await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${input.userId} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${input.companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE`;
+    }
+    if (suppliedNormalizedEmail) {
+      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${suppliedNormalizedEmail}, 91))`;
     }
     await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
     const lockedCompany = typeof tx.company?.findUnique === 'function'

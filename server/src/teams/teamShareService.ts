@@ -20,7 +20,7 @@ import type { PrismaClient } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { createPermissionService } from '../auth/permissionService';
 import { resolveWriteKind, systemRoleCode } from '../_shared/rolePermissionMatrix';
-import { currentCompanyId } from '../auth/requestCompanyContext';
+import { currentCompanyId, currentPlatformCompanyContext } from '../auth/requestCompanyContext';
 import { resolveAuditActorId } from '../audit/routeAudit';
 import { logger } from '../lib/logger';
 import { parseOptionalExpectedUpdatedAt } from '../shared/expectedUpdatedAt';
@@ -52,6 +52,7 @@ export type TeamShareErrorCode =
   | 'TEAM_NOT_FOUND'
   | 'TEAM_DISSOLVED'
   | 'TEAM_VERSION_CONFLICT'
+  | 'COMPANY_INACTIVE'
   | 'ENTITY_NOT_FOUND'
   | 'INVALID_GRANT'
   | 'GRANT_SCOPE_BLOCKED'   // 无该实体行级写权限（T-24）
@@ -123,7 +124,7 @@ function userTeamsCacheKey(userId: string, companyId: string | null | undefined 
   return `${companyId ?? 'global'}:${userId}`;
 }
 
-type DissolveAbortReason = 'TEAM_NOT_FOUND' | 'TEAM_VERSION_CONFLICT' | 'TEAM_DISSOLVED' | 'FORBIDDEN';
+type DissolveAbortReason = 'TEAM_NOT_FOUND' | 'TEAM_VERSION_CONFLICT' | 'TEAM_DISSOLVED' | 'FORBIDDEN' | 'COMPANY_INACTIVE';
 
 class TeamAlreadyDissolvedError extends Error {
   constructor(
@@ -567,10 +568,34 @@ export function createTeamShareService(prisma: PrismaClient) {
         }
       }
 
-      // 事务：先锁并重检小组活跃状态与目标客户档案机密/软删状态（防并发解散或标机密 TOCTOU），再整批 upsert
+      // 事务：先锁公司（Company -> Team -> Relation），复核公司活跃与小组活跃状态，再整批 upsert
       const grantResult = await prisma.$transaction(async (tx) => {
+        if (companyId) {
+          const isPlatformActor = Boolean(currentPlatformCompanyContext()?.companyId === companyId);
+          let lockedCompanyStatus: string | undefined;
+          if (typeof (tx as any).$queryRaw === 'function') {
+            const companyRows = await (tx as any).$queryRaw`SELECT "id", "status" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+            if (Array.isArray(companyRows) && companyRows.length > 0 && typeof companyRows[0]?.status === 'string') {
+              lockedCompanyStatus = companyRows[0].status;
+            }
+          }
+          if (!isPlatformActor) {
+            if (lockedCompanyStatus !== undefined) {
+              if (lockedCompanyStatus !== 'active') return fail('COMPANY_INACTIVE', '公司已停用或不存在，无法维护小组共享授权');
+            } else if (typeof (tx as any).company?.findUnique === 'function') {
+              const companyRow = await (tx as any).company.findUnique({ where: { id: companyId }, select: { status: true } });
+              if (!companyRow || (companyRow.status !== undefined && companyRow.status !== 'active')) {
+                return fail('COMPANY_INACTIVE', '公司已停用或不存在，无法维护小组共享授权');
+              }
+            }
+          }
+        }
         if (typeof (tx as any).$queryRaw === 'function') {
-          await (tx as any).$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} FOR SHARE`;
+          if (companyId) {
+            await (tx as any).$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid) FOR SHARE`;
+          } else {
+            await (tx as any).$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} FOR SHARE`;
+          }
           const relationIds = [...new Set(uniqueItems.map(i => i.entityId))].sort();
           if (relationIds.length > 0) {
             await (tx as any).$queryRaw`SELECT "id" FROM "Relation" WHERE "id" = ANY(${relationIds}::text[]) ORDER BY "id" ASC FOR SHARE`;
@@ -687,8 +712,32 @@ export function createTeamShareService(prisma: PrismaClient) {
       const companyId = effectiveCompanyId(actor.companyId);
       if (isUnboundCompanyId(companyId)) return fail('TEAM_NOT_FOUND', '小组不存在');
       const runRevoke = async (tx: any): Promise<TeamShareResult<{ revoked: boolean }>> => {
+        if (companyId) {
+          const isPlatformActor = Boolean(currentPlatformCompanyContext()?.companyId === companyId);
+          let lockedCompanyStatus: string | undefined;
+          if (typeof tx.$queryRaw === 'function') {
+            const companyRows = await tx.$queryRaw`SELECT "id", "status" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+            if (Array.isArray(companyRows) && companyRows.length > 0 && typeof companyRows[0]?.status === 'string') {
+              lockedCompanyStatus = companyRows[0].status;
+            }
+          }
+          if (!isPlatformActor) {
+            if (lockedCompanyStatus !== undefined) {
+              if (lockedCompanyStatus !== 'active') return fail('COMPANY_INACTIVE', '公司已停用或不存在，无法撤销小组共享授权');
+            } else if (typeof tx.company?.findUnique === 'function') {
+              const companyRow = await tx.company.findUnique({ where: { id: companyId }, select: { status: true } });
+              if (!companyRow || (companyRow.status !== undefined && companyRow.status !== 'active')) {
+                return fail('COMPANY_INACTIVE', '公司已停用或不存在，无法撤销小组共享授权');
+              }
+            }
+          }
+        }
         if (typeof tx.$queryRaw === 'function') {
-          await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} FOR SHARE`;
+          if (companyId) {
+            await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid) FOR SHARE`;
+          } else {
+            await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "id" = ${teamId} FOR SHARE`;
+          }
         }
         const liveTeam = companyId && typeof tx.team?.findFirst === 'function'
           ? await tx.team.findFirst({
@@ -795,6 +844,28 @@ export function createTeamShareService(prisma: PrismaClient) {
       const auditCompanyId = companyId ?? (team as any).department?.companyId ?? null;
 
       const { revokedGrants } = await prisma.$transaction(async (tx) => {
+        if (auditCompanyId) {
+          const isPlatformActor = Boolean(currentPlatformCompanyContext()?.companyId === auditCompanyId);
+          let lockedCompanyStatus: string | undefined;
+          if (typeof (tx as any).$queryRaw === 'function') {
+            const companyRows = await (tx as any).$queryRaw`SELECT "id", "status" FROM "Company" WHERE "id" = ${auditCompanyId}::uuid FOR NO KEY UPDATE`;
+            if (Array.isArray(companyRows) && companyRows.length > 0 && typeof companyRows[0]?.status === 'string') {
+              lockedCompanyStatus = companyRows[0].status;
+            }
+          }
+          if (!isPlatformActor) {
+            if (lockedCompanyStatus !== undefined) {
+              if (lockedCompanyStatus !== 'active') {
+                throw new TeamAlreadyDissolvedError('COMPANY_INACTIVE', '公司已停用或不存在，无法解散小组。');
+              }
+            } else if (typeof (tx as any).company?.findUnique === 'function') {
+              const companyRow = await (tx as any).company.findUnique({ where: { id: auditCompanyId }, select: { status: true } });
+              if (!companyRow || (companyRow.status !== undefined && companyRow.status !== 'active')) {
+                throw new TeamAlreadyDissolvedError('COMPANY_INACTIVE', '公司已停用或不存在，无法解散小组。');
+              }
+            }
+          }
+        }
         let allowedDepartmentIds: string[] | undefined;
         if (authorizeInTx) {
           const authz = await authorizeInTx(tx, teamId);
@@ -864,6 +935,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       return ok({ dissolved: true, revokedGrants });
     } catch (e: any) {
       if (e instanceof TeamAlreadyDissolvedError) {
+        if (e.reason === 'COMPANY_INACTIVE') return fail('COMPANY_INACTIVE', e.forbiddenMessage || '公司已停用或不存在，无法解散小组。');
         if (e.reason === 'FORBIDDEN') return fail('FORBIDDEN', e.forbiddenMessage || '无权解散非本人所属部门的小组。');
         if (e.reason === 'TEAM_NOT_FOUND') return fail('TEAM_NOT_FOUND', '小组不存在');
         if (e.reason === 'TEAM_VERSION_CONFLICT') return fail('TEAM_VERSION_CONFLICT', '小组资料已更新，请重新打开后核对。');
@@ -895,7 +967,7 @@ export function createTeamShareService(prisma: PrismaClient) {
         ...(activeOnly ? { revokedAt: null } : {}),
         ...(resolvedCompanyId ? { team: { department: { companyId: resolvedCompanyId } } } : {}),
       },
-      orderBy: { grantedAt: 'desc' },
+      orderBy: [{ grantedAt: 'desc' }, { id: 'desc' }],
       take,
     });
   }

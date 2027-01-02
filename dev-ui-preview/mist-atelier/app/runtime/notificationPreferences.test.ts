@@ -3,7 +3,7 @@ import {createMistState} from '../../../../server/src/shared/mistWorkspace';
 import {mistDailyDigest,notificationPermissionView,visibleMistNotifications} from './notificationPreferences';
 it('uses the assistant page permission for task reminders while retaining the exact Mist route',()=>{
  const state=fixture();state.notifications=[];const notice={id:'agent-task:task:key',title:'Agent待补充资料',detail:'核对交期',at:'2026-11-01T00:00:00Z',readAt:null,target:{view:'assistant',id:'task',section:'tasks'}};
- expect(visibleMistNotifications(state,view=>view==='assistant',[notice])).toEqual([notice]);expect(visibleMistNotifications(state,()=>false,[notice])).toEqual([]);expect(notice.target.view).toBe('assistant');
+ expect(visibleMistNotifications(state,view=>view==='assistant',[notice])).toEqual([{...notice,searchText:'Agent待补充资料 核对交期'}]);expect(visibleMistNotifications(state,()=>false,[notice])).toEqual([]);expect(notice.target.view).toBe('assistant');
 });
 const fixture=()=>createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T00:00:00Z',actorName:'测试'},'empty');
 describe('workspace notification preferences',()=>{

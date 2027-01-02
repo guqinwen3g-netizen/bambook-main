@@ -114,7 +114,7 @@ export function createPlatformCompanySettings(prisma: PrismaClient) {
         owner = await db.companyMember.findFirst({
           where: { companyId, status: 'active', user: { status: 'active', deletedAt: null, platformRole: null }, OR: [{userId:{in:companyAdministratorIds(company.settings)}},{user:{roles:{some:{role:{companyId,OR:[{code:SYSTEM_ROLE_IDS.SUPER_ADMIN},{id:`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}`}]}}}}}] },
           select: { userId: true, user: { select: { displayName: true, email: true } } },
-          orderBy: { createdAt: 'asc' },
+          orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
         });
         if (!owner) return fail('OWNER_REQUIRED', '请先为公司配置管理员。', 409);
       }

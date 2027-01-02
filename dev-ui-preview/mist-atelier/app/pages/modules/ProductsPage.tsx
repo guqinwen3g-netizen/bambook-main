@@ -30,25 +30,29 @@ import {
   useMarket,
 } from './marketShared';
 import { isRevisionConflictError, maxValidRevision } from './useRevisionLock';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const validRevision = (revision: unknown): number | undefined =>
   typeof revision === 'number' && Number.isSafeInteger(revision) && revision >= 0 ? revision : undefined;
 
 /** Preview stage: the primary image only; the gallery and supplementary images live on the full record. */
-function ProductStage({ row }: { row: MarketProduct }) {
+function ProductStage({ row, displayName }: { row: MarketProduct; displayName?: string }) {
   const { file, src, images, failed } = useProductImage(row, 'cutout-display');
   if (!images.length || failed) return null;
-  return src && file ? <ObjectStage src={src} alt={row.name} preserveAlt topRight={images.length > 1 ? ui`${images.length} 张图` : undefined} /> : <div className="mist-stage" role="status" aria-label={uiText("正在读取图片")} />;
+  const alt = displayName ?? row.name;
+  return src && file ? <ObjectStage src={src} alt={alt} preserveAlt topRight={images.length > 1 ? ui`${images.length} 张图` : undefined} /> : <div className="mist-stage" role="status" aria-label={uiText("正在读取图片")} />;
 }
 
-function ProductImage({ row }: { row: MarketProduct }) {
+function ProductImage({ row, displayName, maskText }: { row: MarketProduct; displayName?: string; maskText?: (raw: string | null | undefined) => string }) {
   const [selected, setSelected] = React.useState<string>();
   React.useEffect(() => setSelected(undefined), [row.id]);
   const { file, src, images, failed, retry } = useProductImage(row, 'cutout-display', selected);
   if (!images.length) return null;
+  const alt = displayName ?? row.name;
+  const safeName = (raw: string) => (maskText ? maskText(raw) : raw);
   return <section aria-label={uiText("产品图片")} className="mist-col">
-    {src && file ? <ObjectStage src={src} alt={row.name} preserveAlt caption={file.name} preserveCaption /> : failed ? <Banner tone="bad" title={uiText("图片未能加载")}><Button onClick={retry}>{uiText("重试")}</Button></Banner> : <LoadingRows label="正在读取图片…" rows={1} />}
-    {images.length > 1 && <div className="mist-product-gallery" role="group" aria-label={uiText("选择产品图片")}>{images.map((image, index) => <Button key={image.id} size="sm" aria-pressed={image.id === file?.id} onClick={() => setSelected(image.id)}>{uiText(index === 0 ? '主图' : `补充图 ${index}`)} · {image.name}</Button>)}</div>}
+    {src && file ? <ObjectStage src={src} alt={alt} preserveAlt caption={safeName(file.name)} preserveCaption /> : failed ? <Banner tone="bad" title={uiText("图片未能加载")}><Button onClick={retry}>{uiText("重试")}</Button></Banner> : <LoadingRows label="正在读取图片…" rows={1} />}
+    {images.length > 1 && <div className="mist-product-gallery" role="group" aria-label={uiText("选择产品图片")}>{images.map((image, index) => <Button key={image.id} size="sm" aria-pressed={image.id === file?.id} onClick={() => setSelected(image.id)}>{uiText(index === 0 ? '主图' : `补充图 ${index}`)} · {safeName(image.name)}</Button>)}</div>}
   </section>;
 }
 
@@ -132,22 +136,43 @@ export function ProductPage() {
     w.session.hasPermission('sensitive:cost');
   const canReadSuppliers = w.session.hasPermission('suppliers:read');
   const canReadRelations = w.session.hasPermission('relations:read');
-  const manageableCustomerIds = w.workspace?.access?.manageableCustomerIds;
-  const isRowScoped = Array.isArray(manageableCustomerIds);
-  const meUserId = w.session.user?.id || '';
-  const isDevWritableInScope = (devId?: string) => {
-    if (!isRowScoped) return true;
-    const d = w.state?.devs.find(x => x.id === devId);
+  const hiddenCounterpartyNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers: canReadRelations, canReadSuppliers }),
+    [w.state, canReadRelations, canReadSuppliers],
+  );
+  const maskProductText = (raw: string | null | undefined) => (raw ? replaceHiddenCounterpartyNames(raw, hiddenCounterpartyNames) : '');
+  const stripProductSearch = (raw: string | null | undefined) =>
+    stripHiddenCounterpartyNames(raw, hiddenCounterpartyNames, { stripPlaceholders: !canReadRelations || !canReadSuppliers });
+  const productContainsHiddenText = (row?: MarketProduct | null, names: readonly string[] = hiddenCounterpartyNames) => {
+    if (!row || !names.length) return false;
+    const fields = [
+      row.name,
+      (row as { nameEn?: string }).nameEn || '',
+      row.composition,
+      row.specification,
+      row.color,
+      row.season,
+      row.note,
+      ...Object.values(row.specs || {}),
+    ];
+    return fields.some(val => typeof val === 'string' && val.length > 0 && replaceHiddenCounterpartyNames(val, names, '__HIDDEN__') !== val);
+  };
+  const isDevWritableInScopeFor = (liveW: typeof w, devId?: string) => {
+    const liveManageable = liveW.workspace?.access?.manageableCustomerIds;
+    if (!Array.isArray(liveManageable)) return true;
+    const d = liveW.state?.devs.find(x => x.id === devId);
     if (!d) return false;
-    if (d.customerId && manageableCustomerIds.includes(d.customerId)) return true;
-    if (meUserId && d.ownerId === meUserId) return true;
-    const tv = w.workspace?.access?.teamViews ?? {};
+    if (d.customerId && liveManageable.includes(d.customerId)) return true;
+    const liveMeId = liveW.session.user?.id || '';
+    if (liveMeId && d.ownerId === liveMeId) return true;
+    const tv = liveW.workspace?.access?.teamViews ?? {};
     const inTv = (kind: string, id?: string) => Boolean(id && Object.values(tv).some(refs => refs?.some(r => r.kind === kind && r.id === id)));
     if (inTv('development', d.id)) return true;
-    return (w.state?.crm?.opportunities ?? []).some(
-      o => o.devIds?.includes(d.id) && ((meUserId && o.ownerId === meUserId) || inTv('opportunity', o.id)),
+    return (liveW.state?.crm?.opportunities ?? []).some(
+      o => o.devIds?.includes(d.id) && ((liveMeId && o.ownerId === liveMeId) || inTv('opportunity', o.id)),
     );
   };
+  const isDevWritableInScope = (devId?: string) => isDevWritableInScopeFor(w, devId);
   const supplierHidden = (row?: Pick<MarketProduct, 'supplierMasked'> | null) => Boolean(row?.supplierMasked) || !canReadSuppliers;
   const workspaceScopeKey = JSON.stringify([w.session.sessionKey ?? '', w.session.user?.id ?? '', w.session.user?.companyId ?? '', w.workspace?.id ?? '']);
   const workspaceRevision = validRevision(w.workspace?.revision);
@@ -255,7 +280,10 @@ export function ProductPage() {
     const categories = ['garment', 'fabric', 'trimming'] as const;
     const units = { garment: '件', fabric: '米', trimming: '个' };
     const initialCategory = row?.category || (filter === 'all' ? 'garment' : filter);
-    const fabricPresets = w.market.products.filter(p => p.status === 'active' && p.category === 'fabric').slice(0, 8).map(p => ({ value: p.name, label: p.name }));
+    const fabricPresets = w.market.products
+      .filter(p => p.status === 'active' && p.category === 'fabric' && !productContainsHiddenText(p))
+      .slice(0, 8)
+      .map(p => ({ value: p.name, label: p.name }));
     const productSpecField = (category: MarketProduct['category'], f: { key: string; label: string; unit?: string }): ModuleField => {
       const label = f.label + (f.unit ? `（${f.unit}）` : ''), when = { key: 'category', values: [category] };
       if (f.key === 'weight') return marketField('spec_' + f.key, label, { type: 'preset', options: FABRIC_WEIGHT_PRESETS, suffix: f.unit, inputMode: 'decimal', when });
@@ -313,6 +341,14 @@ export function ProductPage() {
         const liveState = liveWRef.current.state;
         const liveSession = liveWRef.current.session;
         const liveCanReadSup = liveSession.hasPermission('suppliers:read');
+        const liveCanReadRel = liveSession.hasPermission('relations:read');
+        if (row) {
+          const liveHidden = collectHiddenCounterpartyNames(liveState, { canReadCustomers: liveCanReadRel, canReadSuppliers: liveCanReadSup });
+          const liveRow = liveState?.market.products.find(p => p.id === row.id) ?? row;
+          if (productContainsHiddenText(liveRow, liveHidden)) {
+            throw new Error('当前账号无权查看该档案包含的保密往来方信息，暂不可编辑');
+          }
+        }
         const liveCanReadCost = liveSession.hasPermission('procurement:write') || liveSession.hasPermission('reports:admin') || liveSession.hasPermission('pricing:read') || liveSession.hasPermission('sensitive:cost');
         const effectiveHideSup = hideSupplier || !liveCanReadSup;
         const effectiveHideCost = hideCost || !liveCanReadCost;
@@ -350,22 +386,56 @@ export function ProductPage() {
       },
     };
   };
-  const versions = (w.state?.versions.filter(v => !!v.qc && v.qc.result !== 'reject' && !v.qcDecision) || []).filter(v => isDevWritableInScope(v.devId));
+  const getLiveEligibleVersions = (liveW: typeof w) => {
+    const liveState = liveW.state;
+    if (!liveState) return [];
+    const archivedVersionIds = new Set(liveState.market.products.map(p => p.sourceVersionId).filter(Boolean));
+    return liveState.versions.filter(v => {
+      if (!v.qc || v.qc.result === 'reject' || v.qcDecision) return false;
+      if (archivedVersionIds.has(v.id)) return false;
+      const dev = liveState.devs.find(d => d.id === v.devId);
+      if (!dev || dev.closure?.kind === 'cancelled') return false;
+      return isDevWritableInScopeFor(liveW, v.devId);
+    });
+  };
+  const buildVersionOptions = (liveW: typeof w) => {
+    const liveCanReadSup = liveW.session.hasPermission('suppliers:read');
+    const liveCanReadRel = liveW.session.hasPermission('relations:read');
+    const liveHidden = collectHiddenCounterpartyNames(liveW.state, { canReadCustomers: liveCanReadRel, canReadSuppliers: liveCanReadSup });
+    const maskLive = (raw?: string | null) => (raw ? replaceHiddenCounterpartyNames(raw, liveHidden) : '');
+    return getLiveEligibleVersions(liveW).map(v => {
+      const dev = liveW.state?.devs.find(d => d.id === v.devId);
+      const factoryLabel = liveCanReadSup ? maskLive(v.factory) : uiText('已隐藏');
+      return { value: v.id, label: `${dev?.code || v.devId} / ${maskLive(v.label)} / ${factoryLabel}`, preserveLabel: true };
+    });
+  };
   const fromVersion = (): ModuleEditorSpec => {
     const runLocked = captureCommand();
+    const initialOptions = buildVersionOptions(w);
     return {
     title: '从开发版本建档',
-    initialValues: { versionId: versions[0]?.id || '', sku: '', name: '' },
+    initialValues: { versionId: initialOptions[0]?.value || '', sku: '', name: '' },
     fields: [
-      marketField('versionId', '准确开发版本', { type: 'select', required: true, options: versions.map(v => ({ value: v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label} / ${canReadSuppliers ? v.factory : uiText('已隐藏')}`, preserveLabel: true })) }),
+      marketField('versionId', '准确开发版本', {
+        type: 'select',
+        required: true,
+        options: initialOptions,
+        optionsOf: () => buildVersionOptions(liveWRef.current),
+      }),
       marketField('sku', '公司产品编码', { required: true }),
       marketField('name', '产品名称', { required: true }),
     ],
     submit: async v => {
       if (!canRef.current) throw new Error('没有新建数字档案的权限');
-      const version = versions.find(x => x.id === v.versionId);
-      if (!version) throw new Error('请选择一个 QC 通过或有保留通过的版本');
-      const r = await runLocked({ type: 'market.product.fromVersion', payload: { devId: version.devId, versionId: version.id, sku: marketText(v, 'sku'), name: marketText(v, 'name') } });
+      const liveW = liveWRef.current;
+      const liveVersions = getLiveEligibleVersions(liveW);
+      const version = liveVersions.find(x => x.id === v.versionId);
+      if (!version) throw new Error('所选开发版本当前不可建档（已建档、已取消或不在可维护范围内），请重新选择');
+      const sku = marketText(v, 'sku').trim();
+      if (sku && liveW.state?.market.products.some(p => p.sku.toLowerCase() === sku.toLowerCase())) {
+        throw new Error('该公司产品编码已存在，请更换编码');
+      }
+      const r = await runLocked({ type: 'market.product.fromVersion', payload: { devId: version.devId, versionId: version.id, sku, name: marketText(v, 'name') } });
       if (runLocked.isCurrent()) w.go('products', String(r.result.id));
     },
     };
@@ -383,14 +453,15 @@ export function ProductPage() {
     rows={rows}
     allRows={w.market.products}
     searchText={r => [
-      r.sku,
-      r.name,
-      (r as { nameEn?: string }).nameEn || '',
-      r.composition,
-      r.specification,
-      r.color,
-      r.season,
-      productSpecSummary(r),
+      stripProductSearch(r.sku),
+      stripProductSearch(r.name),
+      stripProductSearch((r as { nameEn?: string }).nameEn || ''),
+      stripProductSearch(r.composition),
+      stripProductSearch(r.specification),
+      stripProductSearch(r.color),
+      stripProductSearch(r.season),
+      stripProductSearch(r.note),
+      stripProductSearch(productSpecSummary(r)),
       !supplierHidden(r) ? r.supplierCode : '',
       !supplierHidden(r) ? (w.market.suppliers.find(s => s.id === r.supplierId)?.name || '') : '',
       canReadRelations ? (r.customerCodes || []).map(c => `${w.state?.customers.find(x => x.id === c.customerId)?.name || ''} ${c.code}`).join(' ') : '',
@@ -401,23 +472,23 @@ export function ProductPage() {
     preview
     headerActions={can || w.saving ? <>{can && <Button data-ai-guide="products.from-version" data-ai-guide-label={uiText("从开发版本建档")} disabled={locked} onClick={() => openEditor(fromVersion())}>{uiText("从开发版本建档")}</Button>}<span data-ai-guide="products.import" data-ai-guide-label={uiText("批量导入")} style={{ display: 'inline-flex' }}><BaseDataImportButton kind="product" disabled={locked} /></span>{can && <Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="products.create" data-ai-guide-label={uiText("新建数字档案")} onClick={() => openEditor(input())}>{uiText("新建")}</Button>}</> : undefined}
     tabs={<Tabs value={filter} onChange={v => setFilter(v as typeof filter)} options={[{ value: 'all', label: '全部', count: statusRows.length, guideKey: 'products.tab.all', guideLabel: uiText('全部') }, ...(['fabric', 'garment', 'trimming'] as const).map(c => ({ value: c, label: PRODUCT_CATEGORY_LABEL[c], count: statusRows.filter(p => p.category === c).length, guideKey: `products.tab.${c}`, guideLabel: uiText(PRODUCT_CATEGORY_LABEL[c]) }))]} />}
-    filters={<>{canReadSuppliers && <span data-ai-guide="products.filter-supplier" data-ai-guide-label={uiText('供应商')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('供应商')} value={supplierFilter} onChange={setSupplierFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.supplierId).filter(Boolean))].map(id => ({ value: id, label: w.market.suppliers.find(s => s.id === id)?.name || id, preserveLabel: true }))]} /></span>}<Dropdown label={uiText('季节')} value={seasonFilter} onChange={setSeasonFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.season).filter(Boolean))].sort().map(v => ({ value: v, label: v, preserveLabel: true }))]} /><span data-ai-guide="products.filter-status" data-ai-guide-label={uiText('状态')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('状态')} value={statusFilter} onChange={v => setStatusFilter(v as 'active' | 'archived' | 'all')} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'all', label: '全部' }]} /></span></>}
+    filters={<>{canReadSuppliers && <span data-ai-guide="products.filter-supplier" data-ai-guide-label={uiText('供应商')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('供应商')} value={supplierFilter} onChange={setSupplierFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.supplierId).filter(Boolean))].map(id => ({ value: id, label: w.market.suppliers.find(s => s.id === id)?.name || id, preserveLabel: true }))]} /></span>}<Dropdown label={uiText('季节')} value={seasonFilter} onChange={setSeasonFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(w.market.products.map(p => p.season).filter(Boolean))].sort().map(v => ({ value: v, label: maskProductText(v), preserveLabel: true }))]} /><span data-ai-guide="products.filter-status" data-ai-guide-label={uiText('状态')} style={{ display: 'inline-flex' }}><Dropdown label={uiText('状态')} value={statusFilter} onChange={v => setStatusFilter(v as 'active' | 'archived' | 'all')} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'all', label: '全部' }]} /></span></>}
     columns={[
-      { key: 'name', header: '产品', width: 'minmax(170px,1.2fr)', sortValue: r => r.name, render: r => <ObjectCell thumb={<ProductThumb product={r} />} name={r.name} meta={<><Mono>{r.sku}</Mono> · {uiText(marketLabels[r.category])}</>} /> },
+      { key: 'name', header: '产品', width: 'minmax(170px,1.2fr)', sortValue: r => maskProductText(r.name), render: r => <ObjectCell thumb={<ProductThumb product={r} />} name={maskProductText(r.name)} meta={<><Mono>{r.sku}</Mono> · {uiText(marketLabels[r.category])}</>} /> },
       { key: 'codes', header: '供应商码 / 客户编码', width: 'minmax(110px,0.7fr)', render: r => <span className="mist-col mist-product-codes"><span>{supplierHidden(r) ? uiText('已隐藏') : r.supplierCode ? <Mono>{r.supplierCode}</Mono> : '—'}</span><small>{uiText(r.customerCodes?.length ? `${r.customerCodes.length} 个客户编码` : '—')}</small></span> },
-      { key: 'spec', header: '关键规格', width: 'minmax(120px,1fr)', render: r => { const summary = productSpecSummary(r); return summary === '规格未登记' ? uiText(summary) : <span>{summary}</span>; } },
+      { key: 'spec', header: '关键规格', width: 'minmax(120px,1fr)', render: r => { const summary = productSpecSummary(r); return summary === '规格未登记' ? uiText(summary) : <span>{maskProductText(summary)}</span>; } },
       { key: 'price', header: '计价单位与参考价', width: 'minmax(110px,0.8fr)', render: r => <span className="mist-num">{productPriceText(r)}</span> },
       { key: 'status', header: '状态', width: '84px', render: r => marketStatus(r.status) },
     ]}
     summary={r => ({
-      stage: <ProductStage row={r} />,
+      stage: <ProductStage row={r} displayName={maskProductText(r.name)} />,
       code: r.sku,
       status: marketStatus(r.status),
-      title: r.name,
+      title: maskProductText(r.name),
       description: uiText(marketLabels[r.category]),
       facts: [
-        { label: '关键规格', value: (() => { const s = productSpecSummary(r); return s === '规格未登记' ? uiText(s) : s || uiText('未填写'); })() },
-        { label: '颜色 / 单位', value: (r.color || '—') + ' / ' + (r.unit ? uiUnit(r.unit) : '—') },
+        { label: '关键规格', value: (() => { const s = productSpecSummary(r); return s === '规格未登记' ? uiText(s) : maskProductText(s) || uiText('未填写'); })() },
+        { label: '颜色 / 单位', value: (maskProductText(r.color) || '—') + ' / ' + (r.unit ? uiUnit(r.unit) : '—') },
         { label: '参考价', value: productPriceText(r) },
         { label: '供应商', value: supplierHidden(r) ? uiText('已隐藏') : w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
         { label: '供应商码', value: supplierHidden(r) ? uiText('已隐藏') : r.supplierCode || uiText('未填写') },
@@ -425,12 +496,13 @@ export function ProductPage() {
       ],
     })}
     openLabel="打开产品档案"
-    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, r.name, uiText(marketLabels[r.category]), supplierHidden(r) ? uiText('已隐藏') : r.supplierCode, canReadRelations ? (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; ') : (r.customerCodes?.length ? uiText('已隐藏') : ''), productSpecSummary(r), r.color, r.season, r.unit, r.refPrice || '', r.costMasked || !canReadCost ? uiText('已隐藏') : r.cost, r.currency, r.sourceVersionId ? uiText('是') : uiText('否'), uiText(marketLabels[r.status])]))}
+    exportRows={filtered => marketCsv('数字档案', ['编码', '名称', '类别', '供应商码', '客户编码', '关键规格', '颜色', '季节', '计价单位', '参考价', '成本', '币种', '来源版本', '状态'], filtered.map(r => [r.sku, maskProductText(r.name), uiText(marketLabels[r.category]), supplierHidden(r) ? uiText('已隐藏') : r.supplierCode, canReadRelations ? (r.customerCodes || []).map(c => (w.state?.customers.find(x => x.id === c.customerId)?.name || c.customerId) + ':' + c.code).join('; ') : (r.customerCodes?.length ? uiText('已隐藏') : ''), maskProductText(productSpecSummary(r)), maskProductText(r.color), maskProductText(r.season), r.unit, r.refPrice || '', r.costMasked || !canReadCost ? uiText('已隐藏') : r.cost, r.currency, r.sourceVersionId ? uiText('是') : uiText('否'), uiText(marketLabels[r.status])]))}
     rowActions={can ? [
       {
         label: '编辑',
-        disabled: r => r.status !== 'active',
-        run: r => { if (r.status === 'active') openEditor(input(r)); },
+        disabled: r => r.status !== 'active' || productContainsHiddenText(r),
+        disabledReason: r => r.status !== 'active' ? '归档产品须先恢复后再编辑' : productContainsHiddenText(r) ? '当前账号无权查看该档案包含的保密往来方信息，暂不可编辑' : undefined,
+        run: r => { if (r.status === 'active' && !productContainsHiddenText(r)) openEditor(input(r)); },
       },
       {
         label: r => r.status === 'active' ? '归档' : '恢复',
@@ -439,7 +511,7 @@ export function ProductPage() {
           const actionLabel = r.status === 'active' ? '归档' : '恢复';
           const nextStatus = r.status === 'active' ? 'archived' : 'active';
           openEditor({
-            title: `${uiText(actionLabel)} ${r.name}`,
+            title: `${uiText(actionLabel)} ${maskProductText(r.name)}`,
             submitLabel: uiText(actionLabel),
             fields: [],
             initialValues: {},
@@ -454,16 +526,16 @@ export function ProductPage() {
     detailSurface="sections"
     detail={r => <>
       <MarketDetailCard preview>
-        <ProductImage row={r} />
-        <IdentityHeader title={r.name} preserveTitle meta={[r.sku, uiText(marketLabels[r.category])]} />
+        <ProductImage row={r} displayName={maskProductText(r.name)} maskText={maskProductText} />
+        <IdentityHeader title={maskProductText(r.name)} preserveTitle meta={[r.sku, uiText(marketLabels[r.category])]} />
         <KeyValue items={[
-          { label: '成分', value: r.composition || uiText('未填写') },
-          { label: '规格', value: r.specification || uiText('未填写') },
-          { label: '颜色 / 单位', value: [r.color, r.unit ? uiUnit(r.unit) : ''].filter(Boolean).join(' / ') || '—' },
+          { label: '成分', value: maskProductText(r.composition) || uiText('未填写') },
+          { label: '规格', value: maskProductText(r.specification) || uiText('未填写') },
+          { label: '颜色 / 单位', value: [maskProductText(r.color), r.unit ? uiUnit(r.unit) : ''].filter(Boolean).join(' / ') || '—' },
           { label: '参考成本', value: r.costMasked || !canReadCost ? uiText('已隐藏') : Number(r.cost) > 0 ? r.currency + ' ' + r.cost : uiText('待核实') },
           { label: '供应商', value: supplierHidden(r) ? uiText('已隐藏') : w.market.suppliers.find(s => s.id === r.supplierId)?.name || uiText('未指定') },
           { label: '供应商编码', value: supplierHidden(r) ? uiText('已隐藏') : r.supplierCode || uiText('未填写') },
-          { label: '备注', value: r.note || '—' },
+          { label: '备注', value: maskProductText(r.note) || '—' },
         ]} />
         {((!supplierHidden(r) && r.supplierId && (!w.session.canAccessView || w.session.canAccessView(View.Suppliers))) || (r.sourceVersionId && (!w.session.canAccessView || w.session.canAccessView(View.Development)))) && <div className="mist-row" style={{ flexWrap: 'wrap' }}>{!supplierHidden(r) && r.supplierId && (!w.session.canAccessView || w.session.canAccessView(View.Suppliers)) && <Button onClick={() => w.go('suppliers', r.supplierId)}>{uiText("打开供应商")}</Button>}{r.sourceVersionId && (!w.session.canAccessView || w.session.canAccessView(View.Development)) && <Button onClick={() => w.go('development/detail', r.sourceDevId, { versionId: r.sourceVersionId })}>{uiText("打开准确开发版本")}</Button>}</div>}
         <ProductProfile product={r} />

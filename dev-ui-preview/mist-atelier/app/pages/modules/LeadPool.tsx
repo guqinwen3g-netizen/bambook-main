@@ -4,11 +4,28 @@ import { Card, DataTable, Dropdown, EmptyState, Pagination, Pill, SearchField, T
 import { uiText } from '../../../../../services/interfaceLanguage';
 import type { MarketLead } from '../../../../../server/src/shared/mistMarket';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { useOptionalMistSession } from '../../runtime/auth';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { useTablePagination } from './pageKit';
 
 const PAGE_SIZE = 20;
 const STATUS: Record<MarketLead['status'], string> = { New: '新线索', Contacted: '已联系', Qualified: '已确认需求', Following: '跟进中', Converted: '已转 CRM', Lost: '已流失' };
-export function LeadPool({ state, today, scopeKey = '', onOpen }: { state: MistState; today: string; scopeKey?: string; onOpen: (lead: MarketLead) => void }) {
+export function LeadPool({ state, today, scopeKey = '', onOpen, canReadCustomers: propCanCust, canReadSuppliers: propCanSup }: { state: MistState; today: string; scopeKey?: string; onOpen: (lead: MarketLead) => void; canReadCustomers?: boolean; canReadSuppliers?: boolean }) {
+  const session = useOptionalMistSession();
+  const canReadCustomers = propCanCust ?? (session ? session.hasPermission('relations:read') : true);
+  const canReadSuppliers = propCanSup ?? (session ? session.hasPermission('suppliers:read') : true);
+  const hiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskLeadText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames) : (raw || '')),
+    [hiddenNames],
+  );
+  const stripLeadSearch = React.useCallback(
+    (raw?: string | null) => stripHiddenCounterpartyNames(raw, hiddenNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenNames, canReadCustomers, canReadSuppliers],
+  );
   const m = state.market, [query, setQuery] = React.useState(''), [status, setStatus] = React.useState('open'), [owner, setOwner] = React.useState('all'), [late, setLate] = React.useState('all');
   const [sort, setSort] = React.useState<DataTableSort | null>(null);
   const filterKey = JSON.stringify([scopeKey, query, status, owner, late]);
@@ -24,12 +41,12 @@ export function LeadPool({ state, today, scopeKey = '', onOpen }: { state: MistS
   const ownerOf = (l: MarketLead) => l.owner || (l.source === 'campaign' ? m.campaigns.find(c => c.id === l.parentId)?.owner : '') || '';
   const isOpen = (l: MarketLead) => l.status !== 'Converted' && l.status !== 'Lost', overdue = (l: MarketLead) => isOpen(l) && !!l.followUpDate && l.followUpDate < today;
   const needle = query.trim().toLowerCase();
-  const rows = (m.leads || []).filter(l => (!needle || `${l.name} ${l.company} ${l.email} ${l.demand}`.toLowerCase().includes(needle)) && (status === 'all' || (status === 'open' ? isOpen(l) : l.status === status)) && (owner === 'all' || ownerOf(l) === owner) && (late === 'all' || overdue(l)))
+  const rows = (m.leads || []).filter(l => (!needle || `${canReadCustomers ? `${stripLeadSearch(l.name)} ${stripLeadSearch(l.company)} ${l.email || ''}` : ''} ${stripLeadSearch(l.demand)}`.toLowerCase().includes(needle)) && (status === 'all' || (status === 'open' ? isOpen(l) : l.status === status)) && (owner === 'all' || ownerOf(l) === owner) && (late === 'all' || overdue(l)))
     .sort((a, b) => (a.followUpDate || '9').localeCompare(b.followUpDate || '9'));
   const owners = [...new Set((m.leads || []).map(ownerOf).filter(Boolean))];
   const columns: Column<MarketLead>[] = [
-    { key: 'n', header: '联系人 / 公司', width: 'minmax(180px,1.6fr)', render: l => <span className="mist-col" style={{ gap: 2 }}><b>{l.name}</b><small className="mist-muted">{l.company}</small></span>, sortValue: l => l.company },
-    { key: 'src', header: '来源', width: 'minmax(140px,1fr)', preserveCell: true, render: l => `${uiText(l.source === 'campaign' ? '活动' : '展会')} · ${parent(l)?.name || '—'}` },
+    { key: 'n', header: '联系人 / 公司', width: 'minmax(180px,1.6fr)', render: l => <span className="mist-col" style={{ gap: 2 }}><b>{canReadCustomers ? maskLeadText(l.name) : uiText('已隐藏')}</b><small className="mist-muted">{canReadCustomers ? maskLeadText(l.company) : uiText('已隐藏')}</small></span>, sortValue: l => (canReadCustomers ? maskLeadText(l.company) : '') },
+    { key: 'src', header: '来源', width: 'minmax(140px,1fr)', preserveCell: true, render: l => `${uiText(l.source === 'campaign' ? '活动' : '展会')} · ${maskLeadText(parent(l)?.name) || '—'}` },
     { key: 'o', header: '负责人', width: '100px', preserveCell: true, render: l => ownerOf(l) || '—', sortValue: ownerOf },
     { key: 'f', header: '下次跟进', width: '120px', render: l => l.followUpDate ? <span className={overdue(l) ? 'mist-tone-warn' : undefined}>{l.followUpDate}</span> : '—', sortValue: l => l.followUpDate },
     { key: 'v', header: '预计金额', width: '120px', align: 'right', render: l => `${l.currency} ${l.estimatedValue}` },

@@ -63,7 +63,7 @@ describe('Wave CB1 — Inventory/Finance/Payables/TeamScopes/Products/Procuremen
   it('CB1-05: ProductsPage filters fromVersion under row scope, masks v.factory without suppliers:read, and gates CSV customer column on relations:read', () => {
     const src = readPage('modules/ProductsPage.tsx');
     expect(src).toContain('isDevWritableInScope');
-    expect(src).toContain("canReadSuppliers ? v.factory : uiText('已隐藏')");
+    expect(src).toContain("liveCanReadSup ? maskLive(v.factory) : uiText('已隐藏')");
     expect(src).toContain("const canReadRelations = w.session.hasPermission('relations:read');");
   });
 

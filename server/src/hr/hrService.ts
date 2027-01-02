@@ -190,7 +190,7 @@ function hrStatusTierForCode(code: string): number | undefined {
   if (code === 'UNAUTHORIZED') return 401;
   if (code === 'FORBIDDEN') return 403;
   if (code === 'VALIDATION_FAILED' || code === 'INVALID_INPUT') return 400;
-  if (code === 'TEAM_DISSOLVED' || code === 'TEAM_VERSION_CONFLICT' || code === 'ORG_STATUS_CONFLICT') return 409;
+  if (code === 'TEAM_DISSOLVED' || code === 'TEAM_VERSION_CONFLICT' || code === 'ORG_STATUS_CONFLICT' || code === 'COMPANY_INACTIVE') return 409;
   if (code === 'INTERNAL_ERROR') return 500;
   if (code.endsWith('_NOT_FOUND')) return 404;
   return undefined; // 认不出 ⇒ 不替调用方决定兜底（兜底口径见下面两个包装）
@@ -296,6 +296,62 @@ function computeWorkHours(checkIn?: string | null, checkOut?: string | null): nu
 
 export function createHrService(prisma: PrismaClient) {
   const db = prisma as any;
+  const HR_IN_CHUNK = 200;
+  const HR_QUERY_CAP = 2000;
+
+  function hrQueryCapError(message: string) {
+    return Object.assign(new Error(message), { code: 'HR_QUERY_CAP_EXCEEDED', statusCode: 503 });
+  }
+
+  async function loadUserDisplayNamesChunked(userIds: string[], client: any = db): Promise<Map<string, string | null>> {
+    const out = new Map<string, string | null>();
+    const unique = [...new Set(userIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+    if (unique.length === 0) return out;
+    if (unique.length > HR_QUERY_CAP) {
+      throw hrQueryCapError('关联用户数量超出安全上限，请缩小查询范围后重试');
+    }
+    for (let i = 0; i < unique.length; i += HR_IN_CHUNK) {
+      const chunk = unique.slice(i, i + HR_IN_CHUNK);
+      const users = (await client.userAccount.findMany({
+        where: { id: { in: chunk } },
+        select: { id: true, displayName: true },
+        orderBy: { id: 'asc' },
+        take: HR_IN_CHUNK + 1,
+      })) || [];
+      if (users.length > HR_IN_CHUNK) {
+        throw hrQueryCapError('用户名称查询记录超出安全上限');
+      }
+      for (const u of Array.isArray(users) ? users : []) {
+        if (u?.id) out.set(u.id, u.displayName ?? null);
+      }
+    }
+    return out;
+  }
+
+  async function loadEmployeeNosChunked(userIds: string[], client: any = db): Promise<Map<string, string | null>> {
+    const out = new Map<string, string | null>();
+    const unique = [...new Set(userIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+    if (unique.length === 0) return out;
+    if (unique.length > HR_QUERY_CAP) {
+      throw hrQueryCapError('关联员工档案数量超出安全上限，请缩小查询范围后重试');
+    }
+    for (let i = 0; i < unique.length; i += HR_IN_CHUNK) {
+      const chunk = unique.slice(i, i + HR_IN_CHUNK);
+      const profiles = (await client.employeeProfile.findMany({
+        where: { userId: { in: chunk }, deletedAt: null },
+        select: { userId: true, employeeNo: true },
+        orderBy: { id: 'asc' },
+        take: HR_QUERY_CAP + 1,
+      })) || [];
+      if (profiles.length > HR_QUERY_CAP) {
+        throw hrQueryCapError('员工工号查询记录超出安全上限');
+      }
+      for (const p of Array.isArray(profiles) ? profiles : []) {
+        if (p?.userId) out.set(p.userId, p.employeeNo ?? null);
+      }
+    }
+    return out;
+  }
 
   // ════════════════════════════════════════════
   // C3a 员工档案
@@ -806,20 +862,6 @@ export function createHrService(prisma: PrismaClient) {
     return upsertAttendanceWith(db, input);
   }
 
-  async function loadUserDisplayNamesChunked(userIds: string[]): Promise<Map<string, string | null>> {
-    const nameOf = new Map<string, string | null>();
-    const unique = [...new Set(userIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
-    const CHUNK = 200;
-    for (let i = 0; i < unique.length; i += CHUNK) {
-      const chunk = unique.slice(i, i + CHUNK);
-      const users = await db.userAccount.findMany({ where: { id: { in: chunk } }, orderBy: { id: 'asc' }, take: CHUNK + 1 });
-      for (const u of Array.isArray(users) ? users : []) {
-        if (u?.id) nameOf.set(u.id, u.displayName ?? null);
-      }
-    }
-    return nameOf;
-  }
-
   async function listAttendance(query: { userId?: string; month?: string; date?: string; status?: string } = {}) {
     const where: any = {};
     if (query.userId) where.userId = query.userId;
@@ -995,10 +1037,12 @@ export function createHrService(prisma: PrismaClient) {
     const where: any = { deletedAt: null };
     if (query.userId) where.userId = query.userId;
     if (query.status) where.status = query.status;
-    const rows = await db.leaveRequest.findMany({ where, orderBy: { createdAt: 'desc' }, take: 500 });
+    const rows = await db.leaveRequest.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 501 });
+    if (rows.length > 500) {
+      throw hrQueryCapError('请假记录超出单次查询安全上限（500 条），请按条件筛选后重试');
+    }
     const userIds = [...new Set(rows.flatMap((r: any) => [r.userId, r.approverId]).filter(Boolean))] as string[];
-    const users = await db.userAccount.findMany({ where: { id: { in: userIds } } });
-    const nameOf = new Map(users.map((u: any) => [u.id, u.displayName]));
+    const nameOf = await loadUserDisplayNamesChunked(userIds);
     return rows.map((r: any) => ({
       ...r,
       displayName: nameOf.get(r.userId) ?? null,
@@ -1074,7 +1118,15 @@ export function createHrService(prisma: PrismaClient) {
   }
 
   async function getSalaryHistory(userId: string) {
-    return db.salaryStructure.findMany({ where: { userId }, orderBy: { effectiveFrom: 'desc' } });
+    const rows = await db.salaryStructure.findMany({
+      where: { userId },
+      orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }],
+      take: HR_QUERY_CAP + 1,
+    });
+    if (rows.length > HR_QUERY_CAP) {
+      throw hrQueryCapError('薪资历史记录超出安全上限，请联系管理员核对');
+    }
+    return rows;
   }
 
   async function createPayrollRun(period: string, note?: string | null) {
@@ -1097,15 +1149,23 @@ export function createHrService(prisma: PrismaClient) {
       if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
       if (run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 状态可生成明细（当前 ${run.status}）`);
 
-      const existingItems = await tx.payrollItem.findMany({ where: { runId }, select: { userId: true } });
+      const existingItems = await tx.payrollItem.findMany({ where: { runId }, select: { userId: true }, orderBy: { id: 'asc' }, take: HR_QUERY_CAP + 1 });
+      if (existingItems.length > HR_QUERY_CAP) {
+        throw hrQueryCapError('工资单已有明细超出单次生成安全上限，请联系管理员核对');
+      }
       const existingUserIds = new Set(existingItems.map((i: any) => i.userId));
       const profiles = await tx.employeeProfile.findMany({
         where: { deletedAt: null, employmentStatus: { in: ['Probation', 'Regular', 'Suspended'] } },
+        orderBy: { id: 'asc' },
+        take: HR_QUERY_CAP + 1,
       });
+      if (profiles.length > HR_QUERY_CAP) {
+        throw hrQueryCapError('在职员工档案超出单次工资单生成安全上限，请联系管理员核对');
+      }
       let generated = 0;
       for (const p of profiles) {
         if (existingUserIds.has(p.userId)) continue;
-        const structure = await tx.salaryStructure.findFirst({ where: { userId: p.userId, effectiveTo: null } });
+        const structure = await tx.salaryStructure.findFirst({ where: { userId: p.userId, effectiveTo: null }, orderBy: [{ effectiveFrom: 'desc' }, { id: 'desc' }] });
         if (!structure) continue; // 无薪资结构者不进入工资单
         const base = structure.baseSalary;
         const allowance = structure.positionAllowance ?? 0;
@@ -1136,7 +1196,10 @@ export function createHrService(prisma: PrismaClient) {
   }
 
   async function computeRunTotals(runId: string, client: any = db) {
-    const items = await client.payrollItem.findMany({ where: { runId } });
+    const items = await client.payrollItem.findMany({ where: { runId }, orderBy: { id: 'asc' }, take: HR_QUERY_CAP + 1 });
+    if (items.length > HR_QUERY_CAP) {
+      throw hrQueryCapError('工资明细记录超出汇总安全上限，请联系管理员核对');
+    }
     let totalNetCents = 0;
     for (const i of items) {
       if (typeof i?.net !== 'number' || !Number.isFinite(i.net)) {
@@ -1227,32 +1290,46 @@ export function createHrService(prisma: PrismaClient) {
   }
 
   async function markPayrollPaid(runId: string) {
-    const run = await db.payrollRun.findUnique({ where: { id: runId } });
-    if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
-    if (run.status !== 'Confirmed') throw new HrError('INVALID_TRANSITION', `仅 Confirmed 可标记发放（当前 ${run.status}）`);
-    const changed = await db.payrollRun.updateMany({
-      where: { id: runId, status: 'Confirmed' },
-      data: { status: 'Paid', paidAt: new Date() },
-    });
-    if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '工资单状态已变化，仅 Confirmed 可标记发放');
-    const updated = await db.payrollRun.findUnique({ where: { id: runId } });
-    return { run: updated };
+    const runInTx = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT "id" FROM "PayrollRun" WHERE "id" = ${runId} FOR NO KEY UPDATE`;
+      }
+      const run = await tx.payrollRun.findUnique({ where: { id: runId } });
+      if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
+      if (run.status !== 'Confirmed') throw new HrError('INVALID_TRANSITION', `仅 Confirmed 可标记发放（当前 ${run.status}）`);
+      const changed = await tx.payrollRun.updateMany({
+        where: { id: runId, status: 'Confirmed' },
+        data: { status: 'Paid', paidAt: new Date() },
+      });
+      if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '工资单状态已变化，仅 Confirmed 可标记发放');
+      const updated = await tx.payrollRun.findUnique({ where: { id: runId } });
+      return { run: updated };
+    };
+    return typeof db.$transaction === 'function' ? db.$transaction(runInTx) : runInTx(db);
   }
 
   async function listPayrollRuns() {
-    return db.payrollRun.findMany({ orderBy: { period: 'desc' }, take: 200 });
+    const runs = await db.payrollRun.findMany({ orderBy: [{ period: 'desc' }, { id: 'desc' }], take: 201 });
+    if (runs.length > 200) {
+      throw hrQueryCapError('工资单批次超出单次查询安全上限（200 条），请联系管理员归档');
+    }
+    return runs;
   }
 
   async function getPayrollRun(runId: string) {
-    const run = await db.payrollRun.findUnique({ where: { id: runId }, include: { items: true } });
+    const run = await db.payrollRun.findUnique({
+      where: { id: runId },
+      include: { items: { orderBy: { id: 'asc' }, take: HR_QUERY_CAP + 1 } },
+    });
     if (!run) return null;
+    if (Array.isArray(run.items) && run.items.length > HR_QUERY_CAP) {
+      throw hrQueryCapError('工资单明细超出读取安全上限，请联系管理员核对');
+    }
     const userIds = [...new Set(run.items.map((i: any) => i.userId))] as string[];
-    const [users, profiles] = await Promise.all([
-      db.userAccount.findMany({ where: { id: { in: userIds } } }),
-      db.employeeProfile.findMany({ where: { userId: { in: userIds } } }),
+    const [nameOf, empNoOf] = await Promise.all([
+      loadUserDisplayNamesChunked(userIds),
+      loadEmployeeNosChunked(userIds),
     ]);
-    const nameOf = new Map(users.map((u: any) => [u.id, u.displayName]));
-    const empNoOf = new Map(profiles.map((p: any) => [p.userId, p.employeeNo]));
     return {
       ...run,
       items: run.items.map((i: any) => ({
@@ -1307,10 +1384,13 @@ export function createHrService(prisma: PrismaClient) {
 
   async function listPerformanceCycles() {
     const cycles = await db.performanceCycle.findMany({
-      orderBy: { period: 'desc' },
+      orderBy: [{ period: 'desc' }, { id: 'desc' }],
       include: { reviews: true },
-      take: 100,
+      take: 101,
     });
+    if (cycles.length > 100) {
+      throw hrQueryCapError('绩效考核周期超出单次查询安全上限（100 条），请联系管理员归档');
+    }
     return cycles.map((c: any) => ({
       ...c,
       reviewCount: c.reviews.length,
@@ -1436,10 +1516,12 @@ export function createHrService(prisma: PrismaClient) {
     if (query.cycleId) where.cycleId = query.cycleId;
     if (query.userId) where.userId = query.userId;
     if (query.status) where.status = query.status;
-    const rows = await db.performanceReview.findMany({ where, orderBy: { createdAt: 'desc' }, take: 500 });
+    const rows = await db.performanceReview.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 501 });
+    if (rows.length > 500) {
+      throw hrQueryCapError('绩效考核记录超出单次查询安全上限（500 条），请按周期或员工筛选');
+    }
     const userIds = [...new Set(rows.flatMap((r: any) => [r.userId, r.reviewerId]).filter(Boolean))] as string[];
-    const users = await db.userAccount.findMany({ where: { id: { in: userIds } } });
-    const nameOf = new Map(users.map((u: any) => [u.id, u.displayName]));
+    const nameOf = await loadUserDisplayNamesChunked(userIds);
     return rows.map((r: any) => ({
       ...r,
       displayName: nameOf.get(r.userId) ?? null,
@@ -1559,9 +1641,12 @@ export function createHrService(prisma: PrismaClient) {
     const courses = await db.trainingCourse.findMany({
       where,
       include: { enrollments: true },
-      orderBy: { createdAt: 'desc' },
-      take: 200,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 201,
     });
+    if (courses.length > 200) {
+      throw hrQueryCapError('培训课程超出单次查询安全上限（200 条），请按状态筛选');
+    }
     return courses.map((c: any) => ({
       ...c,
       enrolledCount: c.enrollments.filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length,
@@ -1663,10 +1748,12 @@ export function createHrService(prisma: PrismaClient) {
     const where: any = {};
     if (query.courseId) where.courseId = query.courseId;
     if (query.userId) where.userId = query.userId;
-    const rows = await db.trainingEnrollment.findMany({ where, orderBy: { createdAt: 'desc' }, take: 500 });
+    const rows = await db.trainingEnrollment.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 501 });
+    if (rows.length > 500) {
+      throw hrQueryCapError('培训报名记录超出单次查询安全上限（500 条），请按课程或员工筛选');
+    }
     const userIds = [...new Set(rows.map((r: any) => r.userId))] as string[];
-    const users = await db.userAccount.findMany({ where: { id: { in: userIds } } });
-    const nameOf = new Map(users.map((u: any) => [u.id, u.displayName]));
+    const nameOf = await loadUserDisplayNamesChunked(userIds);
     return rows.map((r: any) => ({ ...r, displayName: nameOf.get(r.userId) ?? null }));
   }
 

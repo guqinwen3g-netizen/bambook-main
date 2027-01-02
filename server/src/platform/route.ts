@@ -428,6 +428,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       const passwordHash = ownerUserId ? null : await auth.hashPassword(password);
 
       const txResult = await options.prisma.$transaction(async (tx) => {
+        // 统一全局锁序：(190019, 2) -> Company -> Department -> Team -> advisory_lock(normalizedEmail, 91) -> UserAccount，消除三方死锁环与大小写邮箱并发创建竞态。
         const adminStatus = await lockAndVerifyPlatformAdminInTx(tx, admin);
         if (adminStatus === 'revoked') {
           return { ok: false as const, status: 401, error: 'SESSION_REVOKED', copy: '登录已失效，请重新登录。' };
@@ -435,7 +436,19 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         if (adminStatus !== 'ok') {
           return { ok: false as const, status: 403, error: 'PLATFORM_ADMIN_INACTIVE', copy: '当前平台账号已停用或失效，请重新登录。' };
         }
+        if (typeof (tx as any).$queryRaw === 'function') {
+          await (tx as any).$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${ownerEmail.trim().toLowerCase()}, 91))`;
+        }
         if (!ownerUserId) {
+          if (typeof tx.userAccount?.findFirst === 'function') {
+            const dupOwner = await tx.userAccount.findFirst({
+              where: { email: { equals: ownerEmail, mode: 'insensitive' } },
+              select: { id: true },
+            });
+            if (dupOwner) {
+              return { ok: false as const, status: 409, error: 'ACCOUNT_EXISTS', copy: '该邮箱已存在账号，请刷新后核对。' };
+            }
+          }
           const account = await tx.userAccount.create({ data: { id: `usr_${randomUUID()}`, displayName: ownerName || ownerEmail.split('@')[0], email: ownerEmail, passwordHash: passwordHash!, status: 'active', metadata: { forceChangePassword: true, forceChangeReason: deliveryMode === 'password' ? 'initial' : 'invite' } } });
           ownerUserId = account.id;
         } else {

@@ -14,7 +14,7 @@ import { isRecognizedMistInvoice } from '../shared/mistWorkspacePure';
 import { mistCommandPermission, type MistState, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import type { MistDataScope } from '../shared/mistDataScope';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
-import { canReadFabricCost, canReadProcurementPrice, canReadSupplierBank, canReadTarget, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText } from './access';
+import { canReadFabricCost, canReadProcurementPrice, canReadSupplierBank, canReadTarget, collectCompanyBankMaskHints, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitSwiftLabels, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText } from './access';
 import { readableCommand } from './agentAuditRead';
 import { getMistAssistantStatus, resolveAssistantRoleFromActor, type MistAssistantDependencies, type MistAssistantRole } from './assistant';
 import { redactCredentials } from './redactCredentials';
@@ -355,7 +355,7 @@ export function buildDailyBriefFacts(
   actor: TokenPayload,
   today: string,
   locale: DailyBriefLocale,
-  options?: { extraHiddenNames?: readonly string[] },
+  options?: { extraHiddenNames?: readonly string[]; supplierBankHints?: { accountNos: string[]; swifts: string[] } },
 ): DailyBriefFacts {
   const state: MistState = workspace.state;
   const dueSoonLimit = shiftCalendarDay(today, 3);
@@ -429,7 +429,21 @@ export function buildDailyBriefFacts(
   const canReadProcPrice = canReadProcurementPrice(actor);
   const canReadQuotationCost = hasScope(actor, 'pricing:read') || hasScope(actor, 'reports:admin') || hasScope(actor, 'quotations:approve') || hasScope(actor, 'sensitive:cost');
   const canReadFabCost = canReadFabricCost(actor);
-  const canReadBank = canReadSupplierBank(actor) && (actor as { actorKind?: unknown }).actorKind !== 'agent';
+  const isAgentBrief = (actor as { actorKind?: unknown }).actorKind === 'agent';
+  const canReadBank = canReadSupplierBank(actor) && !isAgentBrief;
+  const briefCompanyHints = !canReadBank && !isAgentBrief ? collectCompanyBankMaskHints(state) : null;
+  const briefCompanySwifts = briefCompanyHints?.swifts ?? [];
+  const briefCompanyAccountNos = briefCompanyHints?.accountNos ?? [];
+  const briefBankHints = !canReadBank
+    ? (() => {
+        const localSup = collectSupplierBankMaskHints(state);
+        const localCo = isAgentBrief ? collectCompanyBankMaskHints(state) : { accountNos: [], swifts: [] };
+        return {
+          accountNos: [...new Set([...(options?.supplierBankHints?.accountNos ?? []), ...localSup.accountNos, ...localCo.accountNos])],
+          swifts: [...new Set([...(options?.supplierBankHints?.swifts ?? []), ...localSup.swifts, ...localCo.swifts])],
+        };
+      })()
+    : null;
   const activeCustNameSet = new Set(
     canReadRelations
       ? (state.customers ?? []).map(c => (typeof c?.name === 'string' ? c.name.trim().toLowerCase() : '')).filter(Boolean)
@@ -508,14 +522,21 @@ export function buildDailyBriefFacts(
       out = out.replace(re, '已隐藏');
     }
     if (opts?.sharedMail) {
-      out = maskSharedMailProseForActor(out, actor);
+      out = maskSharedMailProseForActor(out, actor, { skipGenericBankNumberMask: !isAgentBrief });
     }
     if (!canReadProfit) out = maskInternalSupplyMarkupText(maskQuotationProfitText(out));
     if (!canReadQuotationCost) out = maskExplicitQuotationCostText(out);
     if (!canReadFabCost) out = maskExplicitFabricCostText(out);
     if (!canReadProcPrice) out = maskExplicitProcurementPriceText(out);
     if (!canReadTaxBase) out = maskTaxBaseText(maskExplicitTaxBaseText(out));
-    if (!canReadBank) out = maskSupplierBankSummary(out);
+    if (!canReadBank) {
+      out = isAgentBrief
+        ? maskSupplierBankSummary(maskExplicitSwiftLabels(maskKnownBankHintsOnly(out, briefBankHints?.accountNos ?? [], briefBankHints?.swifts ?? [])))
+        : maskLabeledBankAccounts(
+          maskExplicitSwiftLabels(maskKnownBankHintsOnly(out, briefBankHints?.accountNos ?? [], briefBankHints?.swifts ?? []), briefCompanySwifts),
+          briefCompanyAccountNos,
+        );
+    }
     return out;
   };
 

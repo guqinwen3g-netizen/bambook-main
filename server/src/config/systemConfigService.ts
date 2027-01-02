@@ -242,19 +242,37 @@ export function createSystemConfigService(prisma: PrismaClient) {
   }
 
   async function batchGet(keys: string[], opts?: { scope?: string }): Promise<Map<string, { value: unknown; row: SystemConfigRow }>> {
+    const CONFIG_BATCH_MAX_KEYS = 500;
+    const CONFIG_IN_CHUNK = 200;
     const scope = normalizeScope(opts?.scope);
+    const uniqueKeys = [...new Set(keys.filter(Boolean))];
+    if (uniqueKeys.length > CONFIG_BATCH_MAX_KEYS) {
+      throw Object.assign(new Error(`单次批量读取系统配置键数量不能超过 ${CONFIG_BATCH_MAX_KEYS} 项`), {
+        code: 'CONFIG_QUERY_CAP_EXCEEDED',
+        statusCode: 503,
+      });
+    }
     const results = new Map<string, { value: unknown; row: SystemConfigRow }>();
     const toFetch: string[] = [];
-    for (const k of keys) {
+    for (const k of uniqueKeys) {
       const cacheKey = idOf(scope, k);
       const hit = cache.get(cacheKey);
       if (hit && hit.expiresAt > Date.now()) results.set(k, { value: cloneOut(hit.value), row: cloneOut(hit.row) });
       else toFetch.push(k);
     }
-    if (toFetch.length > 0) {
-      const rows = await (prisma as any).systemConfig.findMany({
-        where: { scope, key: { in: toFetch } },
-      }) || [];
+    for (let i = 0; i < toFetch.length; i += CONFIG_IN_CHUNK) {
+      const chunk = toFetch.slice(i, i + CONFIG_IN_CHUNK);
+      const rows = (await (prisma as any).systemConfig.findMany({
+        where: { scope, key: { in: chunk } },
+        orderBy: { id: 'asc' },
+        take: CONFIG_IN_CHUNK + 1,
+      })) || [];
+      if (rows.length > CONFIG_IN_CHUNK) {
+        throw Object.assign(new Error('批量读取系统配置返回记录超出安全上限'), {
+          code: 'CONFIG_QUERY_CAP_EXCEEDED',
+          statusCode: 503,
+        });
+      }
       for (const r of rows) {
         const { row, decryptFailed } = decodeSystemConfigRow(r, true);
         results.set(r.key, { value: cloneOut(row.value), row: cloneOut(row) });

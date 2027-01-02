@@ -471,7 +471,7 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
 
   it('guards dirty fabric standard and material dialogs on cancel, Escape, scrim, navigation and beforeunload, and releases cleanly on save', async () => {
     store.value.state = seedSyntheticPricingSetup(store.value.state);
-    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin', 'suppliers:read'];
     route = { view: 'pricing', section: 'fabric-standards' };
 
     let attemptNav: ((fn: () => void) => void) | undefined;
@@ -626,7 +626,7 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
 
   it('W45: toggles requiresBackingMaterialPrice only for percent finish addons in standard editor and passes it through on save', async () => {
     store.value.state = seedSyntheticPricingSetup(store.value.state);
-    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin', 'suppliers:read'];
     route = { view: 'pricing', section: 'fabric-standards' };
     renderPricing();
 
@@ -1314,7 +1314,7 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
       ctx,
     );
     store.value.state = saved.state;
-    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin', 'suppliers:read'];
     route = { view: 'pricing', section: 'fabric-standards' };
     renderPricing();
 
@@ -1681,7 +1681,7 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     ];
     const runMock = vi.fn().mockRejectedValue(new Error('保存'));
     store.value = { ...store.value, workspace: { id: 'ws-w178', revision: 1 }, state, run: runMock };
-    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin', 'suppliers:read'];
 
     try {
       await act(async () => {

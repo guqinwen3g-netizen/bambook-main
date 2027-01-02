@@ -30,6 +30,7 @@ import { View } from '../../../../types';
 import { currentLineStage, orderLineFlags } from './orderLineTrack';
 import { useDevice } from '../runtime/devicePreferences';
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../runtime/exportRequests';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 const approvalOf=(order:MistOrder)=>(order as MistOrder&{governance?:OrderGovernanceFields}).governance?.status;
 /** BB-ORD-7：已作废 / 已取消订单默认不在列表与统计中，可按主单审批筛选查看。 */
 /** Internal fabric supply without an agreed transfer price has no external amount. */
@@ -249,6 +250,19 @@ export function OrderListPage() {
     { key: 'due', sortValue: order => dueText(order).slice(0, 10) },
   ], [dueText]);
   const canReadCustomers = session.hasPermission('relations:read');
+  const canReadSuppliers = session.hasPermission('suppliers:read');
+  const orderHiddenNames = React.useMemo(
+    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskOrderListText = React.useCallback(
+    (raw?: string) => (raw && orderHiddenNames.length ? replaceHiddenCounterpartyNames(raw, orderHiddenNames) : (raw || '')),
+    [orderHiddenNames],
+  );
+  const stripOrderListSearch = React.useCallback(
+    (raw?: string) => stripHiddenCounterpartyNames(raw, orderHiddenNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [orderHiddenNames, canReadCustomers, canReadSuppliers],
+  );
   const displayCustomer = (name?: string) => canReadCustomers ? (name || '') : (name ? uiText('已隐藏') : '');
   const rows = React.useMemo(() => {
     const needle = q.toLowerCase();
@@ -258,9 +272,9 @@ export function OrderListPage() {
       if (!needle) return true;
       const po = (order as MistOrder & { governance?: OrderGovernanceFields }).governance?.contract?.poNumber || '';
       const notes = orderIndex.lineNotesByOrderId.get(order.id) || '';
-      return `${order.code} ${canReadCustomers ? order.customer : ''} ${order.season} ${po} ${notes}`.toLowerCase().includes(needle);
+      return `${order.code} ${canReadCustomers ? stripOrderListSearch(order.customer) : ''} ${stripOrderListSearch(order.season)} ${stripOrderListSearch(po)} ${stripOrderListSearch(notes)}`.toLowerCase().includes(needle);
     });
-  }, [family, approvalFilter, status, q, orderIndex.lineNotesByOrderId, canReadCustomers]);
+  }, [family, approvalFilter, status, q, orderIndex.lineNotesByOrderId, canReadCustomers, stripOrderListSearch]);
   const filtersActive=!!q||status!=='all'||approvalFilter!=='all';
   const clearFilters=()=>{setFilterDraft(DEFAULT_ORDER_LIST_FILTERS);writeOrderListFilters(filterScopeKey,DEFAULT_ORDER_LIST_FILTERS);};
   const pageFilterKey = `${filterScopeKey}\0${tab}\0${q}\0${status}\0${customerId || ''}\0${approvalFilter}`;
@@ -290,11 +304,11 @@ export function OrderListPage() {
   const sortedRows = React.useMemo(() => sortTableRows(rows, orderSortCols, sort), [rows, orderSortCols, sort]);
   // 8-column min grid width: 176+82+118+148+96+48+120+16 = 804px + gap(7*14=98px) + padding(36px) = 938px <= 940px
   const cols: Column<MistOrder>[] = [
-    { key: 'id', header: '订单', width: 'minmax(176px,2fr)', sortValue: orderSortCols[0].sortValue, render: order => <ObjectCell thumb={<OrderProductThumb orderId={order.id} category={order.type}/>} name={<Mono>{order.code}</Mono>} meta={<>{`${displayCustomer(order.customer)} · ${order.season}`}{teamsOf('order', order.id).length ? <span className="mist-team-origin">{` · ${teamsOf('order', order.id).join(locale === 'en-US' ? ', ' : '、')}`}</span> : null}</>} /> },
+    { key: 'id', header: '订单', width: 'minmax(176px,2fr)', sortValue: orderSortCols[0].sortValue, render: order => <ObjectCell thumb={<OrderProductThumb orderId={order.id} category={order.type}/>} name={<Mono>{order.code}</Mono>} meta={<>{`${displayCustomer(order.customer)} · ${maskOrderListText(order.season)}`}{teamsOf('order', order.id).length ? <span className="mist-team-origin">{` · ${teamsOf('order', order.id).join(locale === 'en-US' ? ', ' : '、')}`}</span> : null}</>} /> },
     { key: 'qty', header: '数量', width: '82px', align: 'right', hideOnMobile: true, sortValue: orderSortCols[1].sortValue, render: order => { const hasQty = !!orderIndex.unitTotalsByOrderId.get(order.id)?.length; const label = quantityLabel(order); return <>{hasQty ? <span className="mist-num" style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis' }} title={label}>{label}</span> : <span className="mist-muted">{label}</span>}<span className="mist-cell-sub">{order.lines} {countUnit(order.lines, '个条目', 'line item', 'line items')}</span></>; } },
     { key: 'amt', header: '金额', width: '118px', align: 'right', sortValue: orderSortCols[2].sortValue, render: order => internalUnpriced(order) ? <span className="mist-muted">{uiText('内部供给')}</span> : <><b className="mist-cell-strong mist-num">{fmt(order.amount, 2)}</b><span className="mist-cell-sub">{order.currency}</span></> },
     { key: 'prog', header: '条目阶段', width: 'minmax(148px,1.5fr)', hideOnMobile: true, render: order => { if (!state) return null;if(orderLocked(order))return <span className="mist-muted">—</span>; const flags = orderLineFlags(state, order), shown = flags.tracks.slice(0, 2); const notes = [flags.business && ui`待业务动作 ${flags.business}`, flags.nok && `QC NOK ${flags.nok}`, flags.toShip && ui`待出运 ${flags.toShip}`, flags.toDeliver && ui`待内部交付 ${flags.toDeliver}`].filter(Boolean) as string[];
-      return <div className="mist-col" style={{ gap: 4 }} data-order-stages={order.id}><div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>{shown.map(({ line, stages }) => { const stage = currentLineStage(stages); return <Pill key={line.id} tone={!stage ? 'ok' : stage.state === 'blocked' ? 'bad' : stage.state === 'now' ? 'accent' : 'neutral'}>{line.style} · {uiText(stage ? stage.label : order.governance?.contract.kind==='internal'?'内部交付完成':'已出运')}</Pill>; })}{flags.tracks.length > 2 && <span className="mist-muted">+{uiText(flags.tracks.length - 2)}</span>}</div>{notes.length > 0 && <span className={flags.nok ? 'mist-cell-sub mist-tone-bad' : 'mist-cell-sub'}>{notes.join(' · ')}</span>}</div>; } },
+      return <div className="mist-col" style={{ gap: 4 }} data-order-stages={order.id}><div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>{shown.map(({ line, stages }) => { const stage = currentLineStage(stages); return <Pill key={line.id} tone={!stage ? 'ok' : stage.state === 'blocked' ? 'bad' : stage.state === 'now' ? 'accent' : 'neutral'}>{maskOrderListText(line.style)} · {uiText(stage ? stage.label : order.governance?.contract.kind==='internal'?'内部交付完成':'已出运')}</Pill>; })}{flags.tracks.length > 2 && <span className="mist-muted">+{uiText(flags.tracks.length - 2)}</span>}</div>{notes.length > 0 && <span className={flags.nok ? 'mist-cell-sub mist-tone-bad' : 'mist-cell-sub'}>{notes.join(' · ')}</span>}</div>; } },
     { key: 'due', header: '交期', width: 'minmax(96px,140px)', hideOnMobile: true, sortValue: orderSortCols[3].sortValue, render: order => { const summary = dueText(order); return <b className="mist-cell-strong mist-num" style={{ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={uiText(summary)}>{uiText(formatOrderDueLabel(summary))}</b>; } },
     { key: 'owner', header: '负责人', width: '48px', hideOnMobile: true, render: order => <Avatar name={order.owner} identityKey={order.ownerId} size="sm" /> },
     { key: 'state', header: '状态', width: '120px', render: order => <><Pill tone={approvalOf(order)==='approved'||isTerminatedOrder(order)?order.tone:'warn'}>{uiText(approvalOf(order)==='approved'?order.state:approvalLabel(order))}</Pill>{approvalOf(order)==='approved'&&<span className="mist-cell-sub">{uiText("主单已批准")}</span>}</> },
@@ -304,7 +318,7 @@ export function OrderListPage() {
   if(route.section==='internal-deliveries')return <InternalDeliveryInbox/>;
   return <MistPage>
     <PageHeader description={customerId ? displayCustomer(orderIndex.customerNameById.get(customerId)) : undefined} preserveDescription eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
-      actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv(`订单台账-${businessToday()}.csv`, ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], sortedRows.map(order => [order.code, displayCustomer(order.customer), order.season, quantityLabel(order), internalUnpriced(order) ? uiText('内部供给') : order.currency, internalUnpriced(order) ? '' : order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
+      actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)} data-ai-guide="orders.bulk-import" data-ai-guide-label={uiText("批量导入订单")}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} data-ai-guide="orders.export" data-ai-guide-label={uiText("导出订单台账")} onClick={() => { downloadMistCsv(`订单台账-${businessToday()}.csv`, ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], sortedRows.map(order => [order.code, displayCustomer(order.customer), maskOrderListText(order.season), quantityLabel(order), internalUnpriced(order) ? uiText('内部供给') : order.currency, internalUnpriced(order) ? '' : order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)} data-ai-guide="orders.create" data-ai-guide-label={uiText("新建订单")}>{uiText("新建订单")}</Button>}</>} />
     {error && <FailureNotice title={uiText('订单资料未读取')} detail={error} retry={() => void refresh()} />}
     <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} onBusyChange={b => { createBusyRef.current = b; }} />
     {importOpen && <React.Suspense fallback={<div className="mist-row" role="status" aria-live="polite" style={{ padding: '8px 0' }}><span className="mist-muted">{uiText('正在加载批量导入…')}</span></div>}><LazyOrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} onKeepOpenChange={k => { importKeepOpenRef.current = k; }} /></React.Suspense>}

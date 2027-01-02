@@ -616,19 +616,18 @@ export function createAuthRouter(options: AuthRouterOptions) {
       }
     }
 
-    const existing = await options.prisma.userAccount.findFirst({
-      where: { email: { equals: normalizedEmail, mode: 'insensitive' }, deletedAt: null },
-    });
-    if (existing) {
-      return res.status(409).json({ ok: false, error: 'DUPLICATE', message: '该邮箱已注册或正在审批中。' });
-    }
-
     const passwordHash = await auth.hashPassword(password);
     const id = `usr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
 
-    let user;
-    try {
-      user = await options.prisma.userAccount.create({
+    const runRegister = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${normalizedEmail}, 91))`;
+      }
+      const existing = await tx.userAccount.findFirst({
+        where: { email: { equals: normalizedEmail, mode: 'insensitive' } },
+      });
+      if (existing) return null;
+      return tx.userAccount.create({
         data: {
           id,
           displayName: parsedDisplayName.value,
@@ -643,11 +642,21 @@ export function createAuthRouter(options: AuthRouterOptions) {
           },
         },
       });
+    };
+
+    let user;
+    try {
+      user = typeof options.prisma.$transaction === 'function'
+        ? await options.prisma.$transaction(runRegister)
+        : await runRegister(options.prisma);
     } catch (err: any) {
       if (err?.code === 'P2002') {
         return res.status(409).json({ ok: false, error: 'DUPLICATE', message: '该邮箱已注册或正在审批中。' });
       }
       throw err;
+    }
+    if (!user) {
+      return res.status(409).json({ ok: false, error: 'DUPLICATE', message: '该邮箱已注册或正在审批中。' });
     }
 
     await options.prisma.auditLog.create({
@@ -1395,9 +1404,10 @@ export function createAuthRouter(options: AuthRouterOptions) {
       if (verifyResult.ok === false) {
         return res.status(400).json({ ok: false, error: verifyResult.error, message: verifyResult.message });
       }
-      // bcrypt 与验证码校验完成后持 UserAccount FOR NO KEY UPDATE 复核账号状态、凭据未并发变更及邮箱唯一性，消除 TOCTOU。
+      // bcrypt 与验证码校验完成后按统一锁序（advisory_lock(email, 91) -> UserAccount）复核账号状态、凭据未并发变更及邮箱唯一性，消除大小写竞态 TOCTOU。
       const applyEmailChange = async (tx: any) => {
         if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${normalizedEmail}, 91))`;
           await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${payload.userId} FOR NO KEY UPDATE`;
         }
         const latest = await tx.userAccount.findUnique({ where: { id: payload.userId } });

@@ -275,10 +275,12 @@ describe('Wave CM2 Backend 0-DDL Hardening (CM2-01..CM2-10)', () => {
     const agentCustoms = makeActor(['customs:read', 'relations:read'], { actorKind: 'agent' });
     const humanNoCustoms = makeActor(['orders:read', 'relations:read']);
     const humanCustomsNoRel = makeActor(['customs:read']);
+    const humanCustomsWithRel = makeActor(['customs:read', 'relations:read']);
 
     expect(restrictedSensitiveFiles(s, agentCustoms).has('f-lc-1')).toBe(true);
     expect(restrictedSensitiveFiles(s, humanNoCustoms).has('f-lc-1')).toBe(true);
-    expect(restrictedSensitiveFiles(s, humanCustomsNoRel).has('f-lc-1')).toBe(false);
+    expect(restrictedSensitiveFiles(s, humanCustomsNoRel).has('f-lc-1')).toBe(true);
+    expect(restrictedSensitiveFiles(s, humanCustomsWithRel).has('f-lc-1')).toBe(false);
 
     const emptyFactory = () => createMistState({ id: () => 'e', now: '2026-06-15T00:00:00Z', actorName: 'e' }, 'empty');
     const projAgent = projectState(s, agentCustoms, emptyFactory);
@@ -287,8 +289,8 @@ describe('Wave CM2 Backend 0-DDL Hardening (CM2-01..CM2-10)', () => {
     const projNoRel = projectState(s, humanCustomsNoRel, emptyFactory);
     expect(projNoRel.state.letterOfCredits?.[0]?.customer).toBe('已隐藏');
     expect((projNoRel.state as any).partialLettersOfCredit?.[0]?.customer).toBe('已隐藏');
-    expect(projNoRel.state.letterOfCredits?.[0]?.fileIds).toEqual(['f-lc-1']);
-    expect(projNoRel.state.files.find(f => f.id === 'f-lc-1')?.name).toBe('LC-01-1.pdf');
+    expect(projNoRel.state.letterOfCredits?.[0]?.fileIds).toEqual([]);
+    expect(projNoRel.state.files.find(f => f.id === 'f-lc-1')).toBeUndefined();
 
     const agentLcGet = agentGet(s, agentCustoms, 'letter_of_credit', 'lc-1');
     expect((agentLcGet.data as any).fileIds).toEqual([]);

@@ -645,9 +645,7 @@ describe('Wave CN2 Backend 0-DDL Hardening (CN2-01..CN2-10)', () => {
       } as any,
     );
     const aftersalesOnly = makeActor(['aftersales:read']);
-    const downloaded = await repo.downloadCreditDocument(aftersalesOnly, WS_ID, 'cr-1', 'pv-1');
-    expect(downloaded.name).toBe('CN-2026-001-v2.pdf');
-    expect(downloaded.name).not.toContain('NordicSilk');
+    await expect(repo.downloadCreditDocument(aftersalesOnly, WS_ID, 'cr-1', 'pv-1')).rejects.toMatchObject({ code: 'CREDIT_DOCUMENT_NOT_FOUND', status: 404 });
   });
 
   it('CN2-08: companyLibrary and repository.memberDirectory bound all 6 findMany sites with deterministic orderBy, 200-item chunking, and fail-closed 503', async () => {
