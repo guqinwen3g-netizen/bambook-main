@@ -10,9 +10,11 @@ export function orderQuantityDto(row:any) {
  ...(Array.isArray(row.lines)?{lines:lines.map((l:any)=>({...l,quantity:parseOrderQuantity(decimal(l.quantity),{allowZero:true})}))}:{})};
 }
 /** Caller holds Order lock; header cannot overwrite actual line facts. */
+const ORDER_LINES_GUARD_CAP = 2000;
 export async function guardOrderHeaderQuantity(tx:any,order:any,patch:Record<string,unknown>,expectedUpdatedAt?:unknown) {
  if(!Object.prototype.hasOwnProperty.call(patch,'quantity')&&!Object.prototype.hasOwnProperty.call(patch,'unit'))return;
- const lines=await tx.orderLine.findMany({where:{orderId:order.id},select:{quantity:true,unit:true},orderBy:{id:'asc'}});
+ const lines=await tx.orderLine.findMany({where:{orderId:order.id},select:{quantity:true,unit:true},orderBy:{id:'asc'},take:ORDER_LINES_GUARD_CAP+1});
+ if(lines.length>ORDER_LINES_GUARD_CAP)throw Object.assign(new Error('订单明细行数超出安全处理上限，请联系管理员核对'),{code:'ORDER_LINES_CAP_EXCEEDED',statusCode:503});
  if(lines.length){
  if(expectedUpdatedAt==null||String(expectedUpdatedAt)!==order.updatedAt?.toString())throw businessError('CONFLICT','请核对当前订单版本后保存数量相关内容');
  const s=summarizeOrderQuantity({activeOrderLines:lines.map((l:any)=>({quantity:l.quantity.toString(),unit:l.unit}))});

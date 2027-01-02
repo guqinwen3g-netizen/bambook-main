@@ -312,13 +312,13 @@ export async function deleteOrder(params: DeleteOrderParams): Promise<DeleteOrde
         }
         updated = (await tx.order.findUnique({
           where: { id: orderId },
-          include: { lines: { orderBy: { lineNumber: 'asc' } } },
+          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } },
         })) ?? { ...existing, deletedAt: now, updatedAt: now };
       } else {
         updated = await tx.order.update({
           where: { id: orderId },
           data: { deletedAt: now, updatedAt: now },
-          include: { lines: { orderBy: { lineNumber: 'asc' } } },
+          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } },
         });
       }
 
@@ -834,7 +834,7 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
   }
 
   if (toStatus === 'Confirmed') {
-    const current = await (prisma as any).order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
+    const current = await (prisma as any).order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } } });
     if (current && !current.deletedAt && current.status !== 'Confirmed') {
       if (!(await hasVerifiedMainApproval(prisma, current))) {
         return { ok: false, error: { code: 'ORDER_MAIN_APPROVAL_REQUIRED', message: '订单必须先通过业务域主单审批，且审批后订单内容未变更，才能确认。' } };
@@ -853,7 +853,7 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
       }
-      const existing = await tx.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
+      const existing = await tx.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } } });
       if (!existing || existing.deletedAt) {
         throw Object.assign(new Error(`Order ${orderId} not found`), { code: 'ORDER_NOT_FOUND', statusCode: 404 });
       }
@@ -914,13 +914,13 @@ export async function transitionOrderStatus(params: TransitionOrderStatusParams)
         }
         updated = (await tx.order.findUnique({
           where: { id: orderId },
-          include: { lines: { orderBy: { lineNumber: 'asc' } } },
+          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } },
         })) ?? { ...existing, status: toStatus, updatedAt: now };
       } else {
         updated = await tx.order.update({
           where: { id: orderId },
           data: { status: toStatus, updatedAt: now },
-          include: { lines: { orderBy: { lineNumber: 'asc' } } },
+          include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } },
         });
       }
 

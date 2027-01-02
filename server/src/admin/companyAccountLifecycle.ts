@@ -25,7 +25,7 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
         await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "companyId" = ${input.companyId}::uuid AND "headId" = ${input.userId} ORDER BY "id" ASC FOR NO KEY UPDATE`;
         await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${input.userId} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${input.companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE`;
       }
-      await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+      await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${input.companyId}::uuid) FOR NO KEY UPDATE`;
     }
     const member = await tx.companyMember.findUnique({
       where: { companyId_userId: { companyId: input.companyId, userId: input.userId } },

@@ -91,6 +91,11 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
         const trackFinanceReversals = pathKey === 'k:financeReversals';
         const trackAllocations = pathKey === 'k:allocations';
         const trackCreditApplications = pathKey === 'k:platform/k:creditApplications';
+        const trackLetterOfCredits = pathKey === 'k:letterOfCredits';
+        const trackShippingPlans = pathKey === 'k:fulfillment/k:shippingPlans';
+        const trackShipments = pathKey === 'k:fulfillment/k:shipments';
+        const trackOrderExpenses = pathKey === 'k:orderCosts/k:expenses';
+        const trackClaims = pathKey === 'k:platform/k:claims';
         const emitParent = (record: unknown) => {
           if (!plainRecord(record)) return;
           if (trackTopPayments) {
@@ -139,9 +144,20 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
             if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
           } else if (trackRebateClaims) {
             if (typeof record.customsId === 'string' && record.customsId) add(['k:fulfillment', 'k:customs', 'i:' + record.customsId]);
+            if (typeof record.shipmentId === 'string' && record.shipmentId) add(['k:fulfillment', 'k:shipments', 'i:' + record.shipmentId]);
+            if (Array.isArray(record.orderIds)) {
+              for (const oid of record.orderIds) {
+                if (typeof oid === 'string' && oid) add(['k:orders', 'i:' + oid]);
+              }
+            }
             if (Array.isArray(record.lines)) {
               for (const line of record.lines) {
                 if (plainRecord(line) && typeof line.billId === 'string' && line.billId) add(['k:payables', 'k:bills', 'i:' + line.billId]);
+              }
+            }
+            if (Array.isArray(record.receipts)) {
+              for (const rec of record.receipts) {
+                if (plainRecord(rec) && typeof rec.receiptId === 'string' && rec.receiptId) add(['k:receipts', 'i:' + rec.receiptId]);
               }
             }
           } else if (trackFinanceReversals) {
@@ -172,6 +188,80 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
             if (typeof record.invoiceId === 'string' && record.invoiceId) add(['k:invoices', 'i:' + record.invoiceId]);
             if (typeof record.paymentId === 'string' && record.paymentId) add(['k:payments', 'i:' + record.paymentId]);
             if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
+          } else if (trackLetterOfCredits) {
+            if (Array.isArray(record.orderIds)) {
+              for (const oid of record.orderIds) {
+                if (typeof oid === 'string' && oid) add(['k:orders', 'i:' + oid]);
+              }
+            }
+            if (Array.isArray(record.presentations)) {
+              for (const p of record.presentations) {
+                if (!plainRecord(p)) continue;
+                if (typeof p.shipmentId === 'string' && p.shipmentId) add(['k:fulfillment', 'k:shipments', 'i:' + p.shipmentId]);
+                if (Array.isArray(p.receiptIds)) {
+                  for (const rid of p.receiptIds) {
+                    if (typeof rid === 'string' && rid) add(['k:receipts', 'i:' + rid]);
+                  }
+                }
+              }
+            }
+          } else if (trackShippingPlans) {
+            if (Array.isArray(record.lines)) {
+              for (const line of record.lines) {
+                if (!plainRecord(line)) continue;
+                if (typeof line.orderId === 'string' && line.orderId) add(['k:orders', 'i:' + line.orderId]);
+                if (typeof line.lineId === 'string' && line.lineId) add(['k:orderLines', 'i:' + line.lineId]);
+              }
+            }
+          } else if (trackShipments) {
+            if (typeof record.shippingPlanId === 'string' && record.shippingPlanId) add(['k:fulfillment', 'k:shippingPlans', 'i:' + record.shippingPlanId]);
+            if (Array.isArray(record.lines)) {
+              for (const line of record.lines) {
+                if (!plainRecord(line)) continue;
+                if (typeof line.orderId === 'string' && line.orderId) add(['k:orders', 'i:' + line.orderId]);
+                if (typeof line.lineId === 'string' && line.lineId) add(['k:orderLines', 'i:' + line.lineId]);
+                if (typeof line.productionId === 'string' && line.productionId) add(['k:productions', 'i:' + line.productionId]);
+                if (Array.isArray(line.sources)) {
+                  for (const src of line.sources) {
+                    if (plainRecord(src) && typeof src.stockId === 'string' && src.stockId) add(['k:fulfillment', 'k:stock', 'i:' + src.stockId]);
+                  }
+                }
+              }
+            }
+            if (Array.isArray(record.warehouseIssues)) {
+              for (const wi of record.warehouseIssues) {
+                if (plainRecord(wi) && typeof wi.stockId === 'string' && wi.stockId) add(['k:fulfillment', 'k:stock', 'i:' + wi.stockId]);
+              }
+            }
+          } else if (trackOrderExpenses) {
+            if (typeof record.shipmentId === 'string' && record.shipmentId) add(['k:fulfillment', 'k:shipments', 'i:' + record.shipmentId]);
+            if (typeof record.payableBillId === 'string' && record.payableBillId) add(['k:payables', 'k:bills', 'i:' + record.payableBillId]);
+            if (Array.isArray(record.shares)) {
+              for (const share of record.shares) {
+                if (plainRecord(share) && typeof share.orderId === 'string' && share.orderId) add(['k:orders', 'i:' + share.orderId]);
+              }
+            }
+          } else if (trackClaims) {
+            if (typeof record.orderId === 'string' && record.orderId) add(['k:orders', 'i:' + record.orderId]);
+            if (typeof record.invoiceId === 'string' && record.invoiceId) add(['k:invoices', 'i:' + record.invoiceId]);
+            if (Array.isArray(record.dispositions)) {
+              for (const disp of record.dispositions) {
+                if (!plainRecord(disp)) continue;
+                if (typeof disp.creditNoteId === 'string' && disp.creditNoteId) add(['k:platform', 'k:credits', 'i:' + disp.creditNoteId]);
+                if (typeof disp.goodsId === 'string' && disp.goodsId) add(['k:platform', 'k:claimGoods', 'i:' + disp.goodsId]);
+                if (typeof disp.replacementOrderId === 'string' && disp.replacementOrderId) add(['k:orders', 'i:' + disp.replacementOrderId]);
+                if (typeof disp.sourceLineId === 'string' && disp.sourceLineId) add(['k:orderLines', 'i:' + disp.sourceLineId]);
+                if (typeof disp.sourceProductionId === 'string' && disp.sourceProductionId) add(['k:productions', 'i:' + disp.sourceProductionId]);
+              }
+            }
+            if (plainRecord(record.coordination) && Array.isArray(record.coordination.recoveries)) {
+              for (const rec of record.coordination.recoveries) {
+                if (!plainRecord(rec) || !Array.isArray(rec.settlements)) continue;
+                for (const s of rec.settlements) {
+                  if (plainRecord(s) && typeof s.receiptId === 'string' && s.receiptId) add(['k:receipts', 'i:' + s.receiptId]);
+                }
+              }
+            }
           }
         };
         for (const id of new Set([...left.keys(), ...right.keys()])) {
@@ -187,7 +277,7 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
             if (oldAid) add(['k:bankAccounts', 'i:' + oldAid]);
             if (newAid) add(['k:bankAccounts', 'i:' + newAid]);
           }
-          if (changedRecord && (trackTopPayments || trackFxLedger || trackFundingAssignments || trackPayableSubLedger || trackInvoices || trackRebateClaims || trackFinanceReversals || trackAllocations || trackCreditApplications)) {
+          if (changedRecord && (trackTopPayments || trackFxLedger || trackFundingAssignments || trackPayableSubLedger || trackInvoices || trackRebateClaims || trackFinanceReversals || trackAllocations || trackCreditApplications || trackLetterOfCredits || trackShippingPlans || trackShipments || trackOrderExpenses || trackClaims)) {
             emitParent(x);
             emitParent(y);
           }

@@ -36,7 +36,7 @@ import { parsePurchaseContent, purchaseChoices, purchaseContent, sourceOrderBloc
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen, type ReasonedAction } from './pageKit';
 import { CURRENCIES, SUPPLIER_PAYMENT_TERMS, UNITS, localizedUnitOptions } from '../../runtime/tradeOptions';
 import { safeBusinessDate } from '../../runtime/businessClock';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const STATE_TONE: Record<MistRfq['state'], Tone> = { open: 'accent', awarded: 'ok', cancelled: 'neutral' };
 const PAGE_SIZE = 20;
@@ -66,7 +66,7 @@ function rfqSourceLabel(state: MistState, r: MistRfq) {
 }
 export function rfqLedgerRows(state: MistState | undefined, domain: FulfillmentPurchase['domain'], needle: string, sourceLineId?: string, canReadSuppliers = true, canReadCustomers = true) {
   const hiddenNames = state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : [];
-  const cleanSearch = (raw: string) => (raw && hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames, '') : raw);
+  const cleanSearch = (raw: string) => stripHiddenCounterpartyNames(raw, hiddenNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers });
   return (state ? readRfqs(state) : []).filter(r=>r.domain===domain&&(!sourceLineId||r.lineId===sourceLineId))
     .filter(r=>!needle||`${r.code} ${cleanSearch(r.description)} ${cleanSearch(rfqSourceLabel(state!,r))} ${canReadSuppliers ? r.quotes.map(q=>q.supplier).join(' ') : ''}`.toLowerCase().includes(needle))
     .sort((a,b)=>Number(a.state!=='open')-Number(b.state!=='open')||a.deadline.localeCompare(b.deadline));
@@ -224,19 +224,27 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const label = (r: MistRfq) => state ? maskRfqText(rfqSourceLabel(state, r)) : '';
   const rfqAccess = ws?.workspace?.access;
   const meUserId = session?.user?.id || '';
-  const isDevWritableInRfq = (dev: MistState['devs'][number] | undefined): boolean => {
+  const isDevWritableInRfq = (dev: MistState['devs'][number] | undefined, srcState = state, srcAccess = rfqAccess): boolean => {
     if (!dev) return false;
-    if (!Array.isArray(rfqAccess?.manageableCustomerIds)) return true;
-    if (dev.customerId && rfqAccess.manageableCustomerIds.includes(dev.customerId)) return true;
+    if (!Array.isArray(srcAccess?.manageableCustomerIds)) return true;
+    if (dev.customerId && srcAccess.manageableCustomerIds.includes(dev.customerId)) return true;
     if (meUserId && dev.ownerId === meUserId) return true;
     const inTeamViews = (kind: string, recId?: string) =>
-      Boolean(recId && Object.values(rfqAccess?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === recId)));
+      Boolean(recId && Object.values(srcAccess?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === kind && r.id === recId)));
     if (inTeamViews('development', dev.id)) return true;
-    return (state?.crm?.opportunities ?? []).some(
+    return (srcState?.crm?.opportunities ?? []).some(
       o => ((Boolean(meUserId) && o.ownerId === meUserId) || inTeamViews('opportunity', o.id)) && (o.devIds ?? []).includes(dev.id),
     );
   };
-  const devOptions = (state?.devs || []).filter(d => !d.closure && developmentDomain(d.values) === domain && isDevWritableInRfq(d)).map(d => ({ value: 'dev:' + d.id, label: ui`开发 ${d.code} · ${d.name}`, preserveLabel: true }));
+  const buildDevOptions = (srcState: MistState | undefined, srcAccess: typeof rfqAccess, srcCanReadSuppliers: boolean, srcCanReadCustomers: boolean) => {
+    const names = srcState ? collectHiddenCounterpartyNames(srcState, { canReadCustomers: srcCanReadCustomers, canReadSuppliers: srcCanReadSuppliers }) : [];
+    const maskDev = (raw?: string) => (raw && names.length ? replaceHiddenCounterpartyNames(raw, names, uiText('已隐藏')) : (raw || ''));
+    return (srcState?.devs || [])
+      .filter(d => !d.closure && developmentDomain(d.values) === domain && isDevWritableInRfq(d, srcState, srcAccess))
+      .map(d => ({ value: 'dev:' + d.id, label: ui`开发 ${d.code} · ${maskDev(d.name)}`, preserveLabel: true }));
+  };
+  const canReadCustomersRef = React.useRef(canReadCustomers);
+  canReadCustomersRef.current = canReadCustomers;
   const rows = rfqLedgerRows(state,domain,needle,sourceLineId,canReadSuppliers,canReadCustomers);
   const pageFilterKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${ws?.workspace?.id ?? ''}\0${domain}\0${sourceLineId ?? ''}\0${needle}`;
   const pagination = useTablePagination(rows.length, pageFilterKey);
@@ -304,7 +312,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       const liveAccess = liveWsRef.current.ws?.workspace?.access ?? rfqAccess;
       return sourceOptions(liveState || null, false, canReadSuppliersRef.current)
         .filter(option => !option.value || liveState?.orderLines.some(line => option.value === `line:${line.id}` && liveState.orders.some(order => order.id === line.orderId && order.type === domain && !sourceOrderBlocker(order) && isOrderWritableInScope(order, liveState, liveAccess, meUserId))))
-        .concat(devOptions);
+        .concat(buildDevOptions(liveState || undefined, liveAccess, canReadSuppliersRef.current, canReadCustomersRef.current));
     };
     return {
     title: '发起询价', submitLabel: '发起询价',
@@ -584,7 +592,21 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
   const pendingSuppliers = pendingIds.map(id => canReadSuppliers ? (state.market.suppliers.find(s => s.id === id)?.name || id) : uiText('已隐藏'));
   const pendingEmails = pendingSupplierRecords.map(s => s.contacts.find(c => c.primary && c.email)?.email || s.contacts.find(c => c.email)?.email).filter((e): e is string => !!e);
   const closedReason = isOpen ? false : `询价单${RFQ_STATE_LABEL[r.state]}`;
-  const emailReason = closedReason || (!pendingSupplierRecords.length ? '无待报价供应商' : !pendingEmails.length ? '待报价供应商未填邮箱' : false);
+  const textContainsHidden = (raw?: string | null) =>
+    Boolean(raw && hiddenPartyNames.length && replaceHiddenCounterpartyNames(raw, hiddenPartyNames, '__HIDDEN__') !== raw);
+  const textContainsMaskedPlaceholder = (raw?: string | null) =>
+    Boolean(raw && (/(?:已隐藏|\bHidden\b)/i.test(raw) || raw.includes(uiText('已隐藏'))));
+  const safeEmailDest = maskRfqDestination(state, r.destination, canReadSuppliers, canReadCustomers, false);
+  const rfqEmailContainsHidden = (!canReadCustomers || !canReadSuppliers) && (
+    textContainsHidden(r.description)
+    || textContainsHidden(r.note)
+    || textContainsHidden(r.destination)
+    || textContainsMaskedPlaceholder(r.description)
+    || textContainsMaskedPlaceholder(r.note)
+    || textContainsMaskedPlaceholder(r.destination)
+    || (Boolean(r.destination) && safeEmailDest !== r.destination)
+  );
+  const emailReason = closedReason || (!pendingSupplierRecords.length ? '无待报价供应商' : !pendingEmails.length ? '待报价供应商未填邮箱' : rfqEmailContainsHidden ? '当前账号无权查看询价单包含的客户保密信息，暂不可发送询价邮件' : false);
   return <DetailBody data-rfq-detail={r.id} heading={<div><span className="mist-mono mist-muted">{r.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{maskText(r.description)}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{RFQ_STATE_LABEL[r.state]}</Pill>{isOpen && r.deadline < day && <Pill tone="warn">{uiText("已过报价截止日")}</Pill>}</div>
     {r.award && r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${maskSup(r.award.supplier)}`} preserveTitle preserveText>{priceHidden ? uiText('已隐藏') : <>{typeof r.award.price === 'number' ? price(r.award.price) : r.award.price} {r.award.currency}/{uiUnit(r.unit)}</>}{r.award.flags.length ? ui`；${r.award.flags.map(f => uiText(f)).join(uiText('；'))}；理由：${maskText(r.award.reason)}` : ''}</Banner>}
@@ -613,7 +635,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
       {displayRows.length ? <DataTable ariaLabel={ui`${r.code} 比价`} rows={displayRows} rowKey={x => x.quote.id} columns={[
         { key: 'supplier', header: '供应商', render: x => <div className="mist-col" style={{ gap: 2 }}>{canReadSuppliers && onSupplier ? <TextLink preserveLabel onClick={() => onSupplier(x.quote.supplierId)}>{x.quote.supplier}</TextLink> : <span>{maskSup(x.quote.supplier)}</span>}<small className="mist-muted">{uiText("评级 ")}{x.grade}</small></div> },
         { key: 'price', header: '单价', align: 'right', render: x => x.quote.declined ? <span className="mist-muted">{uiText("谢绝：")}{maskText(x.quote.declineReason)}</span> : priceHidden ? <span className="mist-muted">{uiText('已隐藏')}</span> : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{price(x.quote.price)} {x.quote.currency}</span><small className="mist-muted">{uiText(x.cnyUnit !== null && x.quote.currency !== 'CNY' ? `≈ ${price(x.cnyUnit)} CNY` : x.comparable ? '' : '缺汇率，未比价')}</small></div> },
-        { key: 'terms', header: '交期 / 条件', render: x => x.quote.declined ? null : <div className="mist-col" style={{ gap: 2 }}><span className={x.late ? 'mist-tone-bad' : undefined}>{x.quote.promisedDue}{uiText(x.late ? '（晚于需求）' : '')}</span><small className={x.moqOver ? 'mist-tone-bad' : 'mist-muted'}>MOQ {x.quote.moq || uiText('无')} · {x.quote.terms}</small><small className={x.valid ? 'mist-muted' : 'mist-tone-bad'}>{uiText("有效至 ")}{x.quote.validUntil}</small></div> },
+        { key: 'terms', header: '交期 / 条件', render: x => x.quote.declined ? null : <div className="mist-col" style={{ gap: 2 }}><span className={x.late ? 'mist-tone-bad' : undefined}>{x.quote.promisedDue}{uiText(x.late ? '（晚于需求）' : '')}</span><small className={x.moqOver ? 'mist-tone-bad' : 'mist-muted'}>MOQ {x.quote.moq || uiText('无')} · {maskText(x.quote.terms)}</small><small className={x.valid ? 'mist-muted' : 'mist-tone-bad'}>{uiText("有效至 ")}{x.quote.validUntil}</small></div> },
         { key: 'rank', header: '排名', render: x => priceHidden ? <span className="mist-muted">—</span> : x.lowest ? <Pill tone="ok">{uiText("最低价")}</Pill> : x.rank ? (interfaceLocale() === 'en-US' ? `#${x.rank}` : `第 ${x.rank}`) : <span className="mist-muted">—</span> },
         ...(canAct && canReadSuppliers && isOpen && !priceHidden ? [{ key: 'act', header: '', align: 'right' as const, render: (x: RfqComparisonRow) => { if (!x.valid) return null; const sup = state.market.suppliers.find(s => s.id === x.quote.supplierId); const awardBlocked = !sup ? '供应商不存在' : (productionSupplierUnavailableReason(sup, day) || relationHoldReason(state, { supplierId: sup.id }) || supplierRelationArchivedReason(state, sup.id)); return <Button size="sm" icon={Award} disabled={locked || !!awardBlocked} title={awardBlocked ? uiText(awardBlocked) : undefined} aria-label={ui`定标 ${maskSup(x.quote.supplier)}`} onClick={() => onAward(x)}>{uiText("定标")}</Button>; } }] : []),
       ]} /> : <span className="mist-note">{uiText("还没有报价。")}</span>}
@@ -622,9 +644,9 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
       <ActionBar busy={locked} actions={[
         { label: '导出比价表', icon: Download, onClick: () => {
           const safeDest = maskRfqDestination(state, r.destination, canReadSuppliers, canReadCustomers, false);
-          return downloadModuleXlsx(`${r.code}-比价.xlsx`, [{ name: '比价', headers: ['供应商', '评级', '单价', '币种', '折人民币', 'MOQ', '承诺交期', '付款条件', '有效期', '排名', '备注'], rows: displayRows.map(x => [canReadSuppliers ? x.quote.supplier : '已隐藏', x.grade, x.quote.declined ? '' : priceHidden ? '已隐藏' : x.quote.price, x.quote.declined || priceHidden ? '' : x.quote.currency, x.quote.declined ? '' : priceHidden ? '已隐藏' : (x.cnyUnit ?? ''), x.quote.moq || '', x.quote.promisedDue, x.quote.terms, x.quote.validUntil, priceHidden ? '—' : x.lowest ? '最低价' : x.rank ?? '', x.quote.declined ? '谢绝：' + maskText(x.quote.declineReason, true) : [x.late ? '晚于需求交期' : '', x.moqOver ? 'MOQ 超出需求' : '', x.valid ? '' : '报价已过期'].filter(Boolean).join('；')]) }, { name: '需求', headers: ['项目', '内容'], rows: [['询价单', r.code], ['来源条目', maskText(rfqSourceLabel(state, r), true)], ['需求', `${r.quantity} ${r.unit} · ${maskText(r.description, true)}`], ['需求交期', r.due], ['交付地点', safeDest], ['报价截止', r.deadline]] }]);
+          return downloadModuleXlsx(`${r.code}-比价.xlsx`, [{ name: '比价', headers: ['供应商', '评级', '单价', '币种', '折人民币', 'MOQ', '承诺交期', '付款条件', '有效期', '排名', '备注'], rows: displayRows.map(x => [canReadSuppliers ? x.quote.supplier : '已隐藏', x.grade, x.quote.declined ? '' : priceHidden ? '已隐藏' : x.quote.price, x.quote.declined || priceHidden ? '' : x.quote.currency, x.quote.declined ? '' : priceHidden ? '已隐藏' : (x.cnyUnit ?? ''), x.quote.moq || '', x.quote.promisedDue, maskText(x.quote.terms, true), x.quote.validUntil, priceHidden ? '—' : x.lowest ? '最低价' : x.rank ?? '', x.quote.declined ? '谢绝：' + maskText(x.quote.declineReason, true) : [x.late ? '晚于需求交期' : '', x.moqOver ? 'MOQ 超出需求' : '', x.valid ? '' : '报价已过期'].filter(Boolean).join('；')]) }, { name: '需求', headers: ['项目', '内容'], rows: [['询价单', r.code], ['来源条目', maskText(rfqSourceLabel(state, r), true)], ['需求', `${r.quantity} ${r.unit} · ${maskText(r.description, true)}`], ['需求交期', r.due], ['交付地点', safeDest], ['报价截止', r.deadline]] }]);
         }, reason: !displayRows.length ? '还没有报价' : false },
-        { label: '用邮箱发询价函', icon: Send, onClick: () => { setComposeIntent({ to: pendingEmails.join(', '), subject: `询价 ${r.code} · ${r.description}`, body: `您好，\n\n请就以下需求报价：\n品名 / 规格：${r.description}\n数量：${r.quantity} ${r.unit}\n需求交期：${r.due}\n交付地点：${r.destination}\n报价币种：${r.currency}\n请于 ${r.deadline} 前回复单价、MOQ、交期与付款条件。${r.note ? '\n\n' + r.note : ''}\n`, links: [{ kind: 'rfq', id: r.id }] }, composeIntentScope(session, workspace?.id)); go('emails'); }, reason: emailReason, hidden: !canAct || !canReadSuppliers || session.canAccessView?.(AppView.Emails) === false, hoverOnly: true },
+        { label: '用邮箱发询价函', icon: Send, onClick: () => { if (rfqEmailContainsHidden) return; const safeDesc = maskText(r.description, true); const safeNote = maskText(r.note, true); setComposeIntent({ to: pendingEmails.join(', '), subject: `询价 ${r.code} · ${safeDesc}`, body: `您好，\n\n请就以下需求报价：\n品名 / 规格：${safeDesc}\n数量：${r.quantity} ${r.unit}\n需求交期：${r.due}\n交付地点：${safeEmailDest}\n报价币种：${r.currency}\n请于 ${r.deadline} 前回复单价、MOQ、交期与付款条件。${safeNote ? '\n\n' + safeNote : ''}\n`, links: [{ kind: 'rfq', id: r.id }] }, composeIntentScope(session, workspace?.id)); go('emails'); }, reason: emailReason, hidden: !canAct || !canReadSuppliers || session.canAccessView?.(AppView.Emails) === false, hoverOnly: true },
       ] as ReasonedAction[]} />
     </DetailBlock>
     {history.length > 0 && <DetailBlock title={ui`历史报价 · ${history.length}`}><div className="mist-col">{history.map(q => <div key={q.id} className="mist-col" style={{gap:4}}><small className="mist-muted">{maskSup(q.supplier)} · {q.declined ? <>{uiText('谢绝：')}{maskText(q.declineReason)}</> : priceHidden ? `${uiText('已隐藏')} · ${uiText('交期')} ${q.promisedDue}` : `${price(q.price)} ${q.currency} · ${uiText('交期')} ${q.promisedDue}`} · {shortWhen(q.at)}，{shortWhen(q.supersededAt!)}{uiText(" 更新")}</small>{!!q.fileIds?.length&&<RecordFiles ids={q.fileIds}/>}</div>)}</div></DetailBlock>}

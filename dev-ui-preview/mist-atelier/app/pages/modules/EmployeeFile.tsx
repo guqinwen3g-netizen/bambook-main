@@ -1,6 +1,7 @@
 import { LoadingRows } from '../../PageLoading';
 import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 /** 员工档案与在职变动：人员详情里的人事部分，账号与人事两处共用同一份。 */
 import React from 'react';
 import { TextLink, Banner, Button, CardHeader, Checkbox, Drawer, EmptyState, Field, FormGrid, KeyValue, Select, TextArea, TextInput, useToast } from '../../../../../components/mist';
@@ -31,6 +32,8 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
   const nav = useNav();
   const session = useMistSession(), toast = useToast();
   const canWrite = session.hasPermission('hr:write'), canAssignJobs = session.hasPermission('users:admin'), company = !!session.user?.companyId;
+  const livePermsRef = React.useRef({ canWrite, canAssignJobs, departments, jobs, person });
+  livePermsRef.current = { canWrite, canAssignJobs, departments, jobs, person };
   const canOpenAdmin = !session.canAccessView || canOpenCompanyAdmin(session.canAccessView);
   const [profile, setProfile] = React.useState<{ userId: string; value: EmployeeProfile | null; pending?: true; error?: string } | null>(null);
   const [events, setEvents] = React.useState<{ userId: string; rows: EmploymentEvent[] | null; error?: string } | null>(null), [tick, setTick] = React.useState(0);
@@ -112,17 +115,36 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
     await onChanged?.();
   };
   const submit = async () => {
-    if (!canWrite || !form || busy || submitLock.current) return;
+    const live = livePermsRef.current;
+    if (!live.canWrite || !form || busy || submitLock.current) return;
     setFormError('');
     const def = form.kind === 'event' ? EMPLOYMENT_EVENTS.find(e => e.value === form.type) : undefined;
-    if (form.kind === 'profile' && !form.exists && !form.hireDate) return setFormError('建档须填写入职日期');
-    if (form.kind === 'profile' && !form.exists && form.regularDate && form.regularDate < form.hireDate) return setFormError('转正日期不能早于入职日期');
-    if (form.kind === 'event' && (!form.type || !form.effectiveDate)) return setFormError('请选择变动类型并填写生效日期');
-    if (form.kind === 'event' && def?.position && !canAssignJobs && form.toRoleId !== (person.roleIds?.[0] ?? '')) return setFormError('调整岗位需要账号与岗位管理权限');
-    if (form.kind === 'event' && def?.position && (!form.toRoleId || (!allowsCompanyTopLevelRole(form.toRoleId) && !form.toDeptId))) return setFormError('请选择岗位和任职部门');
-    if (form.kind === 'event' && def?.position && form.toRoleId === (person.roleIds?.[0] ?? '') && form.toDeptId === (person.departmentId ?? '')) return setFormError('请选择新的岗位或部门');
-    if (form.kind === 'event' && (def?.terminal || company && form.type === 'Suspend') && !form.acknowledged) return setFormError(company ? '请确认暂停本公司访问。' : '请先勾选确认：办理后该员工的系统账号会立即停用');
-    const targetPersonId = person.id;
+    if (form.kind === 'profile') {
+      const hireDate = form.hireDate.trim();
+      const regularDate = form.regularDate.trim();
+      const contractEnd = form.contractEnd.trim();
+      const effectiveHireDate = hireDate || (form.exists ? (current?.value?.hireDate ?? '').trim() : '');
+      if (!form.exists && !hireDate) return setFormError('建档须填写入职日期');
+      if (hireDate && !isCalendarDay(hireDate)) return setFormError('入职日期须为有效日期（YYYY-MM-DD）');
+      if (regularDate && !isCalendarDay(regularDate)) return setFormError('转正日期须为有效日期（YYYY-MM-DD）');
+      if (contractEnd && !isCalendarDay(contractEnd)) return setFormError('合同到期日须为有效日期（YYYY-MM-DD）');
+      if (regularDate && effectiveHireDate && regularDate < effectiveHireDate) return setFormError('转正日期不能早于入职日期');
+      if (contractEnd && effectiveHireDate && contractEnd < effectiveHireDate) return setFormError('合同到期日不能早于入职日期');
+    }
+    if (form.kind === 'event') {
+      const effectiveDate = form.effectiveDate.trim();
+      const liveEmploymentStatus = current?.value?.employmentStatus ?? '';
+      if (form.fromStatus && liveEmploymentStatus && liveEmploymentStatus !== form.fromStatus) return setFormError('员工在职状态已更新，请关闭后重新核对');
+      if (!form.type || !effectiveDate) return setFormError('请选择变动类型并填写生效日期');
+      if (!isCalendarDay(effectiveDate)) return setFormError('生效日期须为有效日期（YYYY-MM-DD）');
+      if (def?.position && !live.canAssignJobs && form.toRoleId !== (live.person.roleIds?.[0] ?? '')) return setFormError('调整岗位需要账号与岗位管理权限');
+      if (def?.position && (!form.toRoleId || (!allowsCompanyTopLevelRole(form.toRoleId) && !form.toDeptId))) return setFormError('请选择岗位和任职部门');
+      if (def?.position && live.jobs.length > 0 && !live.jobs.some(j => j.id === form.toRoleId)) return setFormError('所选岗位已不存在，请重新选择');
+      if (def?.position && form.toDeptId && live.departments.length > 0 && !live.departments.some(d => d.id === form.toDeptId)) return setFormError('所选部门已不存在，请重新选择');
+      if (def?.position && form.toRoleId === (live.person.roleIds?.[0] ?? '') && form.toDeptId === (live.person.departmentId ?? '')) return setFormError('请选择新的岗位或部门');
+      if ((def?.terminal || company && form.type === 'Suspend') && !form.acknowledged) return setFormError(company ? '请确认暂停本公司访问。' : '请先勾选确认：办理后该员工的系统账号会立即停用');
+    }
+    const targetPersonId = live.person.id;
     const boundSession = session.sessionKey;
     const submittedForm = form;
     const seq = ++submitSeqRef.current;
@@ -132,8 +154,9 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
     unsaved.release();
     try {
       if (submittedForm.kind === 'event') {
-        const result = await organizationApi.recordEvent({ userId: targetPersonId, type: submittedForm.type, effectiveDate: submittedForm.effectiveDate, reason: submittedForm.reason.trim() || null,
-          fromDeptId: person.departmentId ?? null, fromPositionId: person.roleIds?.[0] ?? current?.value?.positionId ?? null, ...(def?.position ? { toRoleId: submittedForm.toRoleId, toDeptId: submittedForm.toDeptId || null } : {}) });
+        const effectiveDateTrimmed = submittedForm.effectiveDate.trim();
+        const result = await organizationApi.recordEvent({ userId: targetPersonId, type: submittedForm.type, effectiveDate: effectiveDateTrimmed, reason: submittedForm.reason.trim() || null,
+          fromDeptId: live.person.departmentId ?? null, fromPositionId: live.person.roleIds?.[0] ?? current?.value?.positionId ?? null, ...(def?.position ? { toRoleId: submittedForm.toRoleId, toDeptId: submittedForm.toDeptId || null } : {}) });
         if (!isCurrent()) return;
         const labelText = uiText(def?.label ?? '变动');
         await done(
@@ -149,23 +172,26 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
           isCurrent,
         );
       } else {
+        const hireDateTrimmed = submittedForm.hireDate.trim();
+        const regularDateTrimmed = submittedForm.regularDate.trim();
+        const contractEndTrimmed = submittedForm.contractEnd.trim();
         let onboarded = submittedForm.exists || Boolean((submittedForm as { onboarded?: boolean }).onboarded);
         let regularized = submittedForm.exists || Boolean((submittedForm as { regularized?: boolean }).regularized);
         try {
           if (!company) {
             // 新建档案按入职事件写入（留下在职变动记录）；填了转正日期则同时记一次转正；分步失败重试时跳过已完成阶段防止 409 死锁。
             if (!onboarded) {
-              await organizationApi.recordEvent({ userId: targetPersonId, type: 'Onboard', effectiveDate: submittedForm.hireDate, fromDeptId: null, reason: '建立员工档案' });
+              await organizationApi.recordEvent({ userId: targetPersonId, type: 'Onboard', effectiveDate: hireDateTrimmed, fromDeptId: null, reason: '建立员工档案' });
               onboarded = true;
               if (!isCurrent()) return;
             }
-            if (!submittedForm.exists && submittedForm.regularDate && !regularized) {
-              await organizationApi.recordEvent({ userId: targetPersonId, type: 'Regularize', effectiveDate: submittedForm.regularDate, reason: '建档时已转正' });
+            if (!submittedForm.exists && regularDateTrimmed && !regularized) {
+              await organizationApi.recordEvent({ userId: targetPersonId, type: 'Regularize', effectiveDate: regularDateTrimmed, reason: '建档时已转正' });
               regularized = true;
               if (!isCurrent()) return;
             }
           }
-          const { profile: saved } = await organizationApi.saveProfile(targetPersonId, { ...(submittedForm.hireDate ? { hireDate: submittedForm.hireDate } : {}), ...(!submittedForm.exists && submittedForm.regularDate ? { regularDate: submittedForm.regularDate } : {}), contractType: submittedForm.contractType || null, contractEnd: submittedForm.contractEnd || null, phone: submittedForm.phone || null, emergencyContact: submittedForm.emergencyContact || null, workLocation: submittedForm.workLocation || null, notes: submittedForm.notes || null });
+          const { profile: saved } = await organizationApi.saveProfile(targetPersonId, { ...(hireDateTrimmed ? { hireDate: hireDateTrimmed } : {}), ...(!submittedForm.exists && regularDateTrimmed ? { regularDate: regularDateTrimmed } : {}), contractType: submittedForm.contractType || null, contractEnd: contractEndTrimmed || null, phone: submittedForm.phone || null, emergencyContact: submittedForm.emergencyContact || null, workLocation: submittedForm.workLocation || null, notes: submittedForm.notes || null });
           if (!isCurrent()) return;
           setProfile({ userId: targetPersonId, value: saved });
           await done(uiText(submittedForm.exists ? '员工档案已保存' : '已建立员工档案'), isCurrent);

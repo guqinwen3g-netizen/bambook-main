@@ -339,7 +339,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
               ...(effectiveCompanyId && resolution.departmentSnapshotId ? { departmentSnapshotId: resolution.departmentSnapshotId } : {}),
               reviewer: reviewerScopeWhere,
             },
-            orderBy: { createdAt: 'desc' },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           });
           if (cand && matchesRequesterClaim(cand)) {
             const candScope = readScopeCompanyId(cand.payload);

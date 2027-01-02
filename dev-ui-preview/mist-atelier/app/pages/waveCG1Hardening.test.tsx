@@ -286,8 +286,25 @@ describe('Wave CG1 前端隐私脱敏与权限竞态回归 (CG1-01..CG1-10)', ()
     expect(maskedItem.missing).toBe(true);
     expect(maskedItem.subject).not.toContain('机密合同确认邮件-CG1');
 
-    const noCustMatch = syncedConfirmationEmails(state, 'cust-cg1', { canReadEmails: true, canReadCustomers: false });
+    // CV1-04 strengthened: customer-linked email is filtered out when !relations:read, while unlinked email remains selectable with customerMatch=false
+    expect(syncedConfirmationEmails(state, 'cust-cg1', { canReadEmails: true, canReadCustomers: false })).toEqual([]);
+    const unlinkedState = structuredClone(state);
+    unlinkedState.email.messages.push({
+      id: 'mail-cg1-unlinked',
+      accountId: 'acc-1',
+      folder: 'inbox',
+      subject: '通用确认邮件',
+      from: { name: 'External', address: 'external@other.test' },
+      to: [{ name: 'Sales', address: 'sales@example.test' }],
+      cc: [],
+      at: '2026-05-10T09:05:00Z',
+      links: [],
+      read: true,
+      submissions: [],
+    } as never);
+    const noCustMatch = syncedConfirmationEmails(unlinkedState, 'cust-cg1', { canReadEmails: true, canReadCustomers: false });
     expect(noCustMatch).toHaveLength(1);
+    expect(noCustMatch[0].message.id).toBe('mail-cg1-unlinked');
     expect(noCustMatch[0].customerMatch).toBe(false);
 
     const custRelSrc = fs.readFileSync(path.join(pagesDir, 'CustomerRelations.tsx'), 'utf8');

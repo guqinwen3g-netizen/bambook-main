@@ -13,7 +13,7 @@ const ORG_BATCH_CHUNK = 200;
 async function revokeDepartmentUsersInTx(
   tx: Prisma.TransactionClient,
   userIds: Iterable<string>,
-  options?: { skipLock?: boolean },
+  options?: { skipLock?: boolean; companyId?: string | null },
 ): Promise<string[]> {
   const sorted = [...new Set([...userIds].filter((id): id is string => typeof id === 'string' && id.trim().length > 0))].sort();
   if (!sorted.length) return [];
@@ -24,9 +24,15 @@ async function revokeDepartmentUsersInTx(
     for (let i = 0; i < sorted.length; i += ORG_BATCH_CHUNK) {
       const chunk = sorted.slice(i, i + ORG_BATCH_CHUNK);
       if (!options?.skipLock && typeof (tx as any).$queryRaw === 'function') {
-        await (tx as any).$queryRaw`
-          SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
-        `;
+        if (options?.companyId) {
+          await (tx as any).$queryRaw`
+            SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${options.companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE
+          `;
+        } else {
+          await (tx as any).$queryRaw`
+            SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+          `;
+        }
       }
       const accounts = await tx.userAccount.findMany({
         where: { id: { in: chunk } },
@@ -71,7 +77,7 @@ async function checkedHead(
   const id=headReference(headId);if(!id)return null;
   if(!options?.skipLock && typeof (tx as any).$queryRaw==='function'){
     const locked=await (tx as any).$queryRaw<Array<{id:string}>>`
-      SELECT "id" FROM "UserAccount" WHERE "id" = ${id} AND "status" = 'active' AND "deletedAt" IS NULL FOR NO KEY UPDATE
+      SELECT "id" FROM "UserAccount" WHERE "id" = ${id} AND "status" = 'active' AND "deletedAt" IS NULL AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${company}::uuid) FOR NO KEY UPDATE
     `;
     if(Array.isArray(locked)&&locked.length===0)throw new OrganizationError('请选择本公司在职且已启用的负责人。');
   }
@@ -131,7 +137,11 @@ export async function createOrganizationDepartment(prisma: PrismaClient, input: 
     // 固定全局锁序：Company -> Department -> Team -> JobPosition -> UserAccount -> EmployeeProfile
     await lockAndAssertCompanyActiveInTx(tx, companyId);
     if (typeof (tx as any).$queryRaw === 'function') {
-      await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${input.parentId} FOR NO KEY UPDATE`;
+      if (companyId) {
+        await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${input.parentId} AND "companyId" = ${companyId}::uuid FOR NO KEY UPDATE`;
+      } else {
+        await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${input.parentId} FOR NO KEY UPDATE`;
+      }
     }
     const company = await tx.department.findUnique({ where: { id: input.parentId } });
     if (companyId !== undefined && !company) throw new OrganizationError('请选择本公司部门。', 404);
@@ -167,7 +177,11 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
     // 固定全局锁序：Company -> Department -> Team -> JobPosition -> UserAccount -> EmployeeProfile
     await lockAndAssertCompanyActiveInTx(tx, companyId);
     if (typeof (tx as any).$queryRaw === 'function') {
-      await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+      if (companyId) {
+        await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${id} AND "companyId" = ${companyId}::uuid FOR NO KEY UPDATE`;
+      } else {
+        await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${id} FOR NO KEY UPDATE`;
+      }
     }
     const current = await tx.department.findUnique({ where: { id } });
     if (companyId !== undefined && !current) throw new OrganizationError('请选择本公司部门。', 404);
@@ -262,9 +276,15 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
     if (allUserIdsToLock.length > 0 && typeof (tx as any).$queryRaw === 'function') {
       for (let i = 0; i < allUserIdsToLock.length; i += ORG_BATCH_CHUNK) {
         const chunk = allUserIdsToLock.slice(i, i + ORG_BATCH_CHUNK);
-        await (tx as any).$queryRaw`
-          SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
-        `;
+        if (companyId) {
+          await (tx as any).$queryRaw`
+            SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE
+          `;
+        } else {
+          await (tx as any).$queryRaw`
+            SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+          `;
+        }
       }
     }
 
@@ -283,7 +303,7 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
     const changed=await tx.department.updateMany({where:{id,status:'active',...(companyId ? { companyId } : {}),updatedAt:version,...(hasHead(input)?{headId:headReference(input.expectedHeadId)}:{})},data});
     if(changed.count!==1)throw new OrganizationError('部门资料已更新，请重新打开后核对。',409);
     if (revokeCandidates.size > 0) {
-      revokedUserIds = await revokeDepartmentUsersInTx(tx, revokeCandidates, { skipLock: true });
+      revokedUserIds = await revokeDepartmentUsersInTx(tx, revokeCandidates, { skipLock: true, companyId });
     }
     const saved=await tx.department.findUniqueOrThrow({where:{id}});await authority.audit?.(tx,current,saved);return saved;
   });
@@ -418,7 +438,7 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
           for (let i = 0; i < sortedUserIds.length; i += ORG_BATCH_CHUNK) {
             const chunk = sortedUserIds.slice(i, i + ORG_BATCH_CHUNK);
             await (tx as any).$queryRaw`
-              SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL ORDER BY "id" ASC FOR NO KEY UPDATE
+              SELECT "id" FROM "UserAccount" WHERE "id" = ANY(${chunk}::text[]) AND "deletedAt" IS NULL AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE
             `;
           }
           usersLocked = true;
@@ -520,7 +540,7 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
       }
     }
     if (affectedUserIds.size) {
-      revokedUserIds = await revokeDepartmentUsersInTx(tx, affectedUserIds, { skipLock: usersLocked });
+      revokedUserIds = await revokeDepartmentUsersInTx(tx, affectedUserIds, { skipLock: usersLocked, companyId });
     }
     const result={ retired: true, transferred: { teams, people, positions }, targetDepartmentId: input.targetDepartmentId || null };
     await options.audit?.(tx,current,result);return result;

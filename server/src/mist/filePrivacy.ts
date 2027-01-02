@@ -434,6 +434,46 @@ export function customerGeneratedDocumentFileIds(state: MistState): Set<string> 
   return ids;
 }
 
+/**
+ * 含客户收货人签收/提单/贷项复核原件的非内部客户单证附件（需 `relations:read` 方可下载）：
+ * - 非内部出运 `shipment.fileIds`、`delivered.fileIds`、`reversedDeliveries[].fileIds`
+ * - 非内部贷项通知单 `credits[].sourceVersions[].lines[].reviewFileIds`、`printVersions[].snapshot.sourceLines[].reviewFileIds`
+ * 注：订单/售后工单上的 `order.fileIds` / `confirmationFileIds` / `claim.fileIds` / `claimGoods` 由各自模块权限与 `fileText` 脱敏保护，
+ * 避免阻断无 `relations:read` 的跟单/质检/审批人履行本岗职责或误伤与产品共享的附件。
+ */
+export function customerOperationalAttachmentFileIds(state: MistState): Set<string> {
+  const ids = new Set<string>();
+  const internalOrderIds = new Set<string>();
+  for (const o of state.orders || []) {
+    if (o?.governance?.contract?.kind === 'internal') internalOrderIds.add(o.id);
+  }
+  for (const sh of state.fulfillment?.shipments || []) {
+    if (!sh) continue;
+    if (sh.lines?.length && sh.lines.every(l => l?.orderId && internalOrderIds.has(l.orderId))) continue;
+    for (const fid of sh.fileIds || []) if (fid) ids.add(fid);
+    for (const fid of sh.delivered?.fileIds || []) if (fid) ids.add(fid);
+    for (const rev of sh.reversedDeliveries || []) {
+      for (const fid of rev?.fileIds || []) if (fid) ids.add(fid);
+    }
+  }
+  for (const cr of state.platform?.credits || []) {
+    if (!cr) continue;
+    const svs = (cr as { sourceVersions?: Array<{ orderId?: string; lines?: Array<{ reviewFileIds?: string[] }> }> }).sourceVersions || [];
+    if (svs.length && svs.every(sv => sv?.orderId && internalOrderIds.has(sv.orderId))) continue;
+    for (const sv of svs) {
+      for (const ln of sv?.lines || []) {
+        for (const fid of ln?.reviewFileIds || []) if (fid) ids.add(fid);
+      }
+    }
+    for (const pv of (cr as { printVersions?: Array<{ snapshot?: { sourceLines?: Array<{ reviewFileIds?: string[] }> } }> }).printVersions || []) {
+      for (const ln of pv?.snapshot?.sourceLines || []) {
+        for (const fid of ln?.reviewFileIds || []) if (fid) ids.add(fid);
+      }
+    }
+  }
+  return ids;
+}
+
 export function sensitiveOriginalFileIds(state: MistState): Set<string> {
   return new Set([
     ...taxOriginalFileIds(state),
@@ -450,6 +490,7 @@ export function sensitiveOriginalFileIds(state: MistState): Set<string> {
     ...supplierArchiveFileIds(state),
     ...customerArchiveFileIds(state),
     ...customerGeneratedDocumentFileIds(state),
+    ...customerOperationalAttachmentFileIds(state),
     ...claimSupplierFileIds(state),
     ...companyBankArchivePdfFileIds(state),
     ...creditDocumentFileIds(state),
@@ -582,6 +623,9 @@ function deniedOriginals(state: MistState, actor: TokenPayload, ownerId: string 
   if (!hasScope(actor, 'relations:read')) {
     for (const fileId of customerArchiveFileIds(state)) denied.add(fileId);
     for (const fileId of customerGeneratedDocumentFileIds(state)) denied.add(fileId);
+    if (!review) {
+      for (const fileId of customerOperationalAttachmentFileIds(state)) denied.add(fileId);
+    }
   }
   for (const fileId of sharedMailSensitiveAttachmentFileIds(state, actor)) denied.add(fileId);
   const maintainer = fileMaintainer(actor, ownerId);

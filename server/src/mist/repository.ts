@@ -5934,6 +5934,12 @@ export class MistRepository {
     if(command?.type.startsWith('development.incoming.'))await this.authorize(db,prior,'products:read');
     if(command?.type.startsWith('development.reference.'))await this.authorize(db,prior,'products:read');
     if(command?.type.startsWith('development.task.')||command?.type==='development.close')await this.authorize(db,prior,'products:read');
+    if(command?.type==='platform.assistant.saveDraft'){
+      const rawOrderId=(command.payload as { orderId?: unknown } | undefined)?.orderId;
+      if(rawOrderId!==undefined&&rawOrderId!==null&&(typeof rawOrderId!=='string'||rawOrderId.trim()!=='')){
+        await this.authorize(db,prior,'orders:read');
+      }
+    }
     if (hasExplicitInternalSupplyMarkup(command as { type?: unknown; payload?: unknown })) {
       try { await this.authorize(db, prior, 'sensitive:profit'); } catch (error) {
         if (error instanceof MistApiError && error.status === 403) fail('FORBIDDEN', '无权设置或修改内部加成率', 403);

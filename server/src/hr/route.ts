@@ -330,7 +330,7 @@ export function createHRRouter(options: HRRouterOptions) {
             },
             companyMembers: { where: { companyId }, select: { status: true } },
           },
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           take: 500,
         });
         rawPeople = companyPeople.map(u => {
@@ -356,7 +356,7 @@ export function createHRRouter(options: HRRouterOptions) {
             roles: { include: { role: true } },
             primaryDepartment: true,
           },
-          orderBy: { createdAt: 'desc' },
+          orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
           take: 500,
         });
       }
@@ -368,13 +368,13 @@ export function createHRRouter(options: HRRouterOptions) {
 
       const departments = await prisma.department.findMany({
         where: { status: 'active' },
-        orderBy: { name: 'asc' },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
         take: 1000,
       });
 
       // 公司岗位 = 权限角色；旧 JobPosition 只用于显示历史在职变动里的原岗位名称。
-      const jobs = companyId ? await options.prisma.role.findMany({ where: { companyId }, select: { id: true, name: true }, orderBy: { name: 'asc' }, take: 1000 }) : [];
-      const legacy = companyId ? await options.prisma.jobPosition.findMany({ where: { department: { companyId } }, select: { id: true, title: true }, take: 1000 }) : [];
+      const jobs = companyId ? await options.prisma.role.findMany({ where: { companyId }, select: { id: true, name: true }, orderBy: [{ name: 'asc' }, { id: 'asc' }], take: 1000 }) : [];
+      const legacy = companyId ? await options.prisma.jobPosition.findMany({ where: { department: { companyId } }, select: { id: true, title: true }, orderBy: { id: 'asc' }, take: 1000 }) : [];
 
       res.json({
         ok: true,
@@ -424,16 +424,30 @@ export function createHRRouter(options: HRRouterOptions) {
         where: { deletedAt: null },
         include: {
           department: true,
-          members: true,
+          members: { orderBy: { id: 'asc' }, take: 501 },
         },
-        orderBy: { createdAt: 'desc' },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
         take: 500,
       });
-      const activeMemberUserIds = [...new Set(teams.flatMap(t => t.members.filter(m => !m.leftAt).map(m => m.userId)))];
+      if (teams.some(t => Array.isArray(t.members) && t.members.length > 500)) {
+        return res.status(503).json({ ok: false, error: 'HR_TEAM_MEMBER_CAP_EXCEEDED', message: '单个小组成员数量超出单次安全查询上限，请联系管理员分批核对。' });
+      }
+      const activeMemberUserIds = [...new Set(teams.flatMap(t => t.members.filter(m => !m.leftAt).map(m => m.userId)))].sort();
+      if (activeMemberUserIds.length > 5000) {
+        return res.status(503).json({ ok: false, error: 'HR_TEAM_MEMBER_CAP_EXCEEDED', message: '小组成员总数超出单次安全查询上限，请缩小范围后重试。' });
+      }
       // companyHrClient 自动按当前公司 active 成员过滤 userAccount，与 /teams/mine 口径一致。
-      const activeUsers = activeMemberUserIds.length
-        ? await prisma.userAccount.findMany({ where: { id: { in: activeMemberUserIds }, status: 'active', deletedAt: null }, select: { id: true } })
-        : [];
+      const activeUsers: Array<{ id: string }> = [];
+      for (let i = 0; i < activeMemberUserIds.length; i += 200) {
+        const chunk = activeMemberUserIds.slice(i, i + 200);
+        const batch = await prisma.userAccount.findMany({
+          where: { id: { in: chunk }, status: 'active', deletedAt: null },
+          select: { id: true },
+          orderBy: { id: 'asc' },
+          take: chunk.length,
+        });
+        activeUsers.push(...batch);
+      }
       const activeUserSet = new Set(activeUsers.map((u: any) => u.id));
       res.json({
         ok: true,
@@ -1078,7 +1092,7 @@ export function createHRRouter(options: HRRouterOptions) {
         ? await prisma.order.findMany({
             where: { customerRelationId: { in: relationIds }, deletedAt: null },
             select: { id: true, poNumber: true, status: true, quoteAmount: true, currency: true, customerRelationId: true },
-            orderBy: { createdAt: 'desc' },
+            orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             take: 50,
           })
         : [];
@@ -1125,14 +1139,15 @@ export function createHRRouter(options: HRRouterOptions) {
       const memberships = await prisma.teamMember.findMany({
         where: { userId: actor.userId, leftAt: null, team: { deletedAt: null, status: 'active', ...(companyId ? { department: { companyId } } : {}) } },
         include: { team: true },
+        orderBy: { id: 'asc' },
         take: 500,
       });
       const rows = memberships.map((m: any) => m.team).filter(Boolean);
-      const roster = rows.length ? await prisma.teamMember.findMany({ where: { teamId: { in: rows.map((t: any) => t.id) }, leftAt: null }, select: { teamId: true, userId: true, joinedAt: true }, orderBy: { joinedAt: 'asc' }, take: 2000 }) : [];
+      const roster = rows.length ? await prisma.teamMember.findMany({ where: { teamId: { in: rows.map((t: any) => t.id) }, leftAt: null }, select: { teamId: true, userId: true, joinedAt: true }, orderBy: [{ joinedAt: 'asc' }, { id: 'asc' }], take: 2000 }) : [];
       // companyHrClient filters userAccount to active memberships in the current company.
       const userIds = [...new Set(roster.map((m: any) => m.userId as string))];
       const people = new Map<string, { id: string; name: string; avatarUrl?: string }>();
-      if (userIds.length) for (const u of await prisma.userAccount.findMany({ where: { id: { in: userIds }, status: 'active', deletedAt: null }, select: { id: true, displayName: true, avatarUrl: true }, take: 2000 })) people.set(u.id, { id: u.id, name: u.displayName || u.id, ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}) });
+      if (userIds.length) for (const u of await prisma.userAccount.findMany({ where: { id: { in: userIds }, status: 'active', deletedAt: null }, select: { id: true, displayName: true, avatarUrl: true }, orderBy: { id: 'asc' }, take: 2000 })) people.set(u.id, { id: u.id, name: u.displayName || u.id, ...(u.avatarUrl ? { avatarUrl: u.avatarUrl } : {}) });
       const teams = rows.map((t: any) => ({ id: t.id, name: t.name, description: t.description, leaderId: t.leaderId, status: t.status,
         members: roster.filter((m: any) => m.teamId === t.id && people.has(m.userId)).map((m: any) => people.get(m.userId)!) }));
       res.json({ ok: true, teams });

@@ -1595,7 +1595,7 @@ export function createHrService(prisma: PrismaClient) {
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT "id" FROM "TrainingCourse" WHERE "id" = ${id} FOR UPDATE`;
       }
-      const locked = await tx.trainingCourse.findUnique({ where: { id }, include: { enrollments: true } });
+      const locked = await tx.trainingCourse.findUnique({ where: { id } });
       if (!locked || locked.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${id} 不存在`);
       const lockedStart = patch.startDate !== undefined ? patch.startDate : locked.startDate;
       const lockedEnd = patch.endDate !== undefined ? patch.endDate : locked.endDate;
@@ -1603,7 +1603,9 @@ export function createHrService(prisma: PrismaClient) {
         throw new HrError('VALIDATION_FAILED', '结束日期不能早于开始日期');
       }
       if (patch.capacity !== undefined && patch.capacity !== null) {
-        const activeCount = (locked.enrollments || []).filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length;
+        const activeCount = typeof tx.trainingEnrollment?.count === 'function'
+          ? await tx.trainingEnrollment.count({ where: { courseId: id, status: { in: ['Enrolled', 'Completed'] } } })
+          : (locked.enrollments || []).filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length;
         if (patch.capacity < activeCount) {
           throw new HrError('VALIDATION_FAILED', `课程容量（${patch.capacity}）不能小于当前已报名人数（${activeCount}）`);
         }
@@ -1658,16 +1660,20 @@ export function createHrService(prisma: PrismaClient) {
   async function enrollTraining(courseId: string, userId: string) {
     return prisma.$transaction(async (tx: any) => {
       await tx.$queryRaw`SELECT "id" FROM "TrainingCourse" WHERE "id" = ${courseId} FOR UPDATE`;
-      const course = await tx.trainingCourse.findUnique({ where: { id: courseId }, include: { enrollments: true } });
+      const course = await tx.trainingCourse.findUnique({ where: { id: courseId } });
       if (!course || course.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${courseId} 不存在`);
       if (!['Planned', 'Ongoing'].includes(course.status)) throw new HrError('INVALID_TRANSITION', `课程已 ${course.status}，不可报名`);
       // 重复报名优先于容量检查（已取消记录允许重新报名）
-      const existing = course.enrollments.find((e: any) => e.userId === userId);
+      const existing = typeof tx.trainingEnrollment?.findFirst === 'function'
+        ? await tx.trainingEnrollment.findFirst({ where: { courseId, userId }, orderBy: { id: 'asc' } })
+        : (course.enrollments || []).find((e: any) => e.userId === userId);
       if (existing && existing.status !== 'Cancelled') {
         throw new HrError('DUPLICATE_ENROLLMENT', '该员工已报名此课程');
       }
-      const active = course.enrollments.filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed');
-      if (course.capacity != null && active.length >= course.capacity) {
+      const activeCount = typeof tx.trainingEnrollment?.count === 'function'
+        ? await tx.trainingEnrollment.count({ where: { courseId, status: { in: ['Enrolled', 'Completed'] } } })
+        : (course.enrollments || []).filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed').length;
+      if (course.capacity != null && activeCount >= course.capacity) {
         throw new HrError('CAPACITY_FULL', `课程名额已满（${course.capacity}）`);
       }
       if (existing && existing.status === 'Cancelled') {

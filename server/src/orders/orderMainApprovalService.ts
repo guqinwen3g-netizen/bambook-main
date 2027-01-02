@@ -73,7 +73,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
     const assignments = await tx.orderApprovalAuthority.findMany({
       where: { businessLine, active: true, companyId, user: companyId ? activeCompanyUser(companyId) : { status: 'active', deletedAt: null } },
       select: { userId: true },
-      orderBy: { userId: 'asc' },
+      orderBy: [{ userId: 'asc' }, { id: 'asc' }],
       take: ORDER_APPROVAL_AUTHORITY_CAP + 1,
     });
     if (assignments.length > ORDER_APPROVAL_AUTHORITY_CAP) {
@@ -105,7 +105,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       await authorizeOrderLineWrite(tx, orderId, trustedActor ?? { userId: requesterId } as TokenPayload, 'update');
       await tx.$queryRaw`SELECT "id" FROM "Order" WHERE "id" = ${orderId} FOR UPDATE`;
       const { actor: submitActor } = await authorizeOrderLineWrite(tx, orderId, trustedActor ?? { userId: requesterId } as TokenPayload, 'update');
-      const order = await tx.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
+      const order = await tx.order.findUnique({ where: { id: orderId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } } });
       if (!order || order.deletedAt) throw new OrderMainApprovalError('ORDER_NOT_FOUND', 404, '订单不存在。');
       if (order.status !== 'Pending') throw new OrderMainApprovalError('ORDER_NOT_DRAFT', 409, '只有草稿订单可以提交主单审批。');
       if (!order.lines?.length) throw new OrderMainApprovalError('ORDER_LINES_REQUIRED', 409, '订单至少需要一条条目后才能提交主单审批。');
@@ -270,7 +270,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       const users = await tx.userAccount.findMany({ where: { id: { in: userIds }, ...(companyId ? activeCompanyUser(companyId) : { status: 'active', deletedAt: null }) }, select: { id: true }, orderBy: { id: 'asc' }, take: userIds.length + 1 });
       if (users.length !== userIds.length) throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_INVALID_USER', 400, companyId ? '授权列表只能选择本公司在职成员。' : '授权列表包含停用、删除或不存在的账号。');
       for (const userId of userIds) if (!await canApprove(tx, userId, companyId)) throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_INVALID_USER', 400, '审批人须持有订单写入权限。');
-      const beforeAssignments = await tx.orderApprovalAuthority.findMany({ where: { businessLine: input.businessLine, active: true, companyId }, select: { userId: true }, orderBy: { userId: 'asc' }, take: ORDER_APPROVAL_AUTHORITY_CAP + 1 });
+      const beforeAssignments = await tx.orderApprovalAuthority.findMany({ where: { businessLine: input.businessLine, active: true, companyId }, select: { userId: true }, orderBy: [{ userId: 'asc' }, { id: 'asc' }], take: ORDER_APPROVAL_AUTHORITY_CAP + 1 });
       if (beforeAssignments.length > ORDER_APPROVAL_AUTHORITY_CAP) {
         throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_OVERFLOW', 503, '订单审批授权名单数量超出安全上限，请联系管理员核对。');
       }
@@ -311,7 +311,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
           }
         }
       }
-      const assignments = await tx.orderApprovalAuthority.findMany({ where: { businessLine: input.businessLine, active: true, companyId }, include: { user: { select: { id: true, displayName: true, email: true } } }, orderBy: { userId: 'asc' }, take: ORDER_APPROVAL_AUTHORITY_CAP + 1 });
+      const assignments = await tx.orderApprovalAuthority.findMany({ where: { businessLine: input.businessLine, active: true, companyId }, include: { user: { select: { id: true, displayName: true, email: true } } }, orderBy: [{ userId: 'asc' }, { id: 'asc' }], take: ORDER_APPROVAL_AUTHORITY_CAP + 1 });
       if (assignments.length > ORDER_APPROVAL_AUTHORITY_CAP) {
         throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_OVERFLOW', 503, '订单审批授权名单数量超出安全上限，请联系管理员核对。');
       }
@@ -365,7 +365,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         throw new OrderMainApprovalError('ORDER_APPROVAL_CONTENT_CHANGED', 409, '审批内容已变化，请重新审阅本次原件。');
       if (!asIds(approval.eligibleReviewerIds).includes(input.actorId)) throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '你不在该订单提交时冻结的审批授权名单中。');
       const payload: any = approval.payload || {};
-      const order = await tx.order.findUnique({ where: { id: approval.targetId }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
+      const order = await tx.order.findUnique({ where: { id: approval.targetId }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } } });
       if (!order || order.deletedAt) throw new OrderMainApprovalError('APPROVAL_NOT_FOUND', 404, '主单审批不存在。');
       const currentReviewers = await resolveEligibleReviewerIds(tx, orderApprovalBusinessLine(order), currentActor?.companyId ?? prior.companyId);
       if (!currentReviewers.includes(input.actorId)) throw new OrderMainApprovalError('APPROVAL_NOT_ASSIGNED', 403, '当前账号已不具备该业务域的主单审批资格。');
@@ -402,7 +402,7 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
         const transitionId = `OST_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`;
         await tx.orderStatusTransition.create({ data: { id: transitionId, orderId: order.id, fromStatus: 'Pending', toStatus: 'Confirmed',
           note: `主单审批通过：${approval.id}`, operator: input.actorId, lineId: null, createdAt: BigInt(Date.now()) } });
-        const committedOrder = await tx.order.findUniqueOrThrow({ where: { id: order.id }, include: { lines: { orderBy: { lineNumber: 'asc' } } } });
+        const committedOrder = await tx.order.findUniqueOrThrow({ where: { id: order.id }, include: { lines: { orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }] } } });
         await syncOrderEntityReferences(prisma, committedOrder, { source: 'order:main-approval' }, tx);
         await writeRouteAuditLog({ prisma: tx, actorId: input.actorId, source: 'api:order-main-approval',
           operation: 'transition_order_status', targetType: 'Order', targetId: order.id,

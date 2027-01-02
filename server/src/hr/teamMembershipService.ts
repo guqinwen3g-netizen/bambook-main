@@ -107,8 +107,13 @@ export async function addExistingTeamMember(prisma: PrismaClient, teamId: string
       }
     }
     if (typeof (tx as any).$queryRaw === 'function') {
-      await tx.$queryRaw`SELECT id FROM "Team" WHERE id = ${teamId} FOR SHARE`;
-      await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${userId} FOR NO KEY UPDATE`;
+      if (companyId) {
+        await tx.$queryRaw`SELECT id FROM "Team" WHERE id = ${teamId} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid) FOR SHARE`;
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${userId} AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${companyId}::uuid) FOR NO KEY UPDATE`;
+      } else {
+        await tx.$queryRaw`SELECT id FROM "Team" WHERE id = ${teamId} FOR SHARE`;
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${userId} FOR NO KEY UPDATE`;
+      }
     }
     const team = await activeTeam(tx, teamId);
     if (authorizeTeam) await authorizeTeam(tx, team);

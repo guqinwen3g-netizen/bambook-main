@@ -18,7 +18,7 @@ import {
   type QuoteCostAdvisorResponse,
 } from "../shared/mistQuoteCostAdvisor";
 import { platformBusinessDate } from "../shared/mistPlatform";
-import { canReadQuotationCost, canReadSupplierBank, maskKnownBankHintsOnly, maskQuotationProfitText } from "./access";
+import { canReadQuotationCost, canReadSupplierBank, collectCompanyBankMaskHints, maskExplicitSwiftLabels, maskKnownBankHintsOnly, maskLabeledBankAccounts, maskQuotationProfitText } from "./access";
 import { isAgentActor } from "./agentDelegation";
 import { runMistScopedCompletion, type MistAssistantDependencies } from "./assistant";
 import { MistApiError } from "./errors";
@@ -287,13 +287,21 @@ export async function runQuoteCostAdvisor(
   };
   const advisorSupRe = buildTermRe(hiddenSupplierTerms);
   const advisorCustRe = buildTermRe(hiddenCustomerTerms);
+  const isAgentForBankMask = isAgentActor(actor);
+  const companyBankHints = (!canReadBank && !isAgentForBankMask) ? collectCompanyBankMaskHints(workspace.state) : null;
   const maskAdvisorText = (raw: string | undefined, opts?: { maskProfit?: boolean }): string => {
     if (!raw) return raw || "";
     let out = raw;
     if (advisorSupRe) out = out.replace(advisorSupRe, "已隐藏");
     if (advisorCustRe) out = out.replace(advisorCustRe, "已隐藏");
-    if (!canReadBank && (advisorBankAccountNos.length || advisorBankSwifts.length)) {
-      out = maskKnownBankHintsOnly(out, advisorBankAccountNos, advisorBankSwifts);
+    if (!canReadBank) {
+      if (advisorBankAccountNos.length || advisorBankSwifts.length) {
+        out = maskKnownBankHintsOnly(out, advisorBankAccountNos, advisorBankSwifts);
+      }
+      out = maskLabeledBankAccounts(
+        maskExplicitSwiftLabels(out, companyBankHints?.swifts ?? []),
+        companyBankHints?.accountNos ?? [],
+      );
     }
     if (!canReadProfit && opts?.maskProfit !== false) out = maskQuotationProfitText(out);
     return out;
@@ -305,17 +313,6 @@ export async function runQuoteCostAdvisor(
     return {
       ...copy,
       basis: maskAdvisorText(history.source.costing.basis),
-    };
-  })();
-  const sanitizedHistoryLine = (() => {
-    if (!history?.source.line) return undefined;
-    const copy = { ...(history.source.line as Record<string, unknown>) };
-    if (!canReadProfit) delete copy.marginFloor;
-    return {
-      ...copy,
-      style: maskAdvisorText(history.source.line.style),
-      name: maskAdvisorText(history.source.line.name),
-      specification: maskAdvisorText(history.source.line.specification),
     };
   })();
   const maskInputDeep = (val: unknown): unknown => {
@@ -336,6 +333,22 @@ export async function runQuoteCostAdvisor(
     }
     return val;
   };
+  const sanitizedHistoryLine = (() => {
+    if (!history?.source.line) return undefined;
+    const copy = { ...(history.source.line as Record<string, unknown>) };
+    if (!canReadProfit) delete copy.marginFloor;
+    const rawSkipped = copy.skipped as { reason?: string } | undefined;
+    return {
+      ...copy,
+      style: maskAdvisorText(history.source.line.style),
+      name: maskAdvisorText(history.source.line.name),
+      specification: maskAdvisorText(history.source.line.specification),
+      ...(copy.specs !== undefined ? { specs: maskInputDeep(copy.specs) } : {}),
+      ...(rawSkipped && typeof rawSkipped === "object"
+        ? { skipped: { ...rawSkipped, ...(typeof rawSkipped.reason === "string" ? { reason: maskAdvisorText(rawSkipped.reason) } : {}) } }
+        : {}),
+    };
+  })();
   const facts = {
     today: platformBusinessDate(new Date().toISOString()),
     policyVersion: QUOTE_COST_ADVISOR_POLICY,
@@ -382,12 +395,12 @@ export async function runQuoteCostAdvisor(
               receivedOn: f.input.receivedOn,
               evidence: maskAdvisorText(f.input.evidence),
               reasonOrigin: f.input.reasonOrigin,
-              reasons: f.input.reasons,
+              reasons: Array.isArray(f.input.reasons) ? (maskInputDeep(f.input.reasons) as typeof f.input.reasons) : f.input.reasons,
               reasonDetail: maskAdvisorText(f.input.reasonDetail),
               requestedTerms: maskAdvisorText(f.input.requestedTerms),
               lines: f.input.lines
                 .filter((l) => l.lineId === history!.source.lineId)
-                .map((l) => ({ ...l, conditions: maskAdvisorText(l.conditions) })),
+                .map((l) => maskInputDeep(l) as typeof l),
               correctionOfId: f.input.correctionOfId,
               correctionReason: maskAdvisorText(f.input.correctionReason),
             })),

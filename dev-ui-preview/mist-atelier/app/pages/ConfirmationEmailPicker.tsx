@@ -6,6 +6,7 @@ import { emailLinkCustomerId, type EmailMessage } from '../../../../server/src/s
 import { isSyncedConfirmationEmail } from '../../../../server/src/shared/mistOrderGovernance';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { useOptionalMistSession } from '../runtime/auth';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 
 const MAX_CONFIRMATION_EMAILS = 20;
 
@@ -43,7 +44,179 @@ function isCustomerMatch(state: MistState, message: EmailMessage, customerId: st
 export type ConfirmationEmailVisibility = {
   canReadEmails?: boolean;
   canReadCustomers?: boolean;
+  canReadSuppliers?: boolean;
 };
+
+function dualIdentityIds(state: MistState): { customerIds: Set<string>; supplierIds: Set<string> } {
+  const customerIds = new Set<string>();
+  const supplierIds = new Set<string>();
+  for (const rel of state.market?.relations || []) {
+    if (rel.customerId && rel.supplierId) {
+      customerIds.add(rel.customerId);
+      supplierIds.add(rel.supplierId);
+    }
+  }
+  return { customerIds, supplierIds };
+}
+
+function hiddenSideContactData(
+  state: MistState | null | undefined,
+  canReadCustomers: boolean,
+  canReadSuppliers: boolean,
+): { customerEmails: Set<string>; supplierEmails: Set<string>; hiddenTerms: string[] } {
+  const customerEmails = new Set<string>();
+  const supplierEmails = new Set<string>();
+  const termSet = new Set<string>();
+  const addTerm = (raw?: string | null) => {
+    const trimmed = (raw || '').trim();
+    if (trimmed.length >= 2) termSet.add(trimmed);
+  };
+  if (!state || (canReadCustomers && canReadSuppliers)) return { customerEmails, supplierEmails, hiddenTerms: [] };
+  const dual = dualIdentityIds(state);
+  if (!canReadCustomers) {
+    for (const c of state.contacts || []) {
+      if (canReadSuppliers && c.customerId && dual.customerIds.has(c.customerId)) continue;
+      if (c.email?.trim()) {
+        customerEmails.add(c.email.trim().toLowerCase());
+        addTerm(c.email);
+      }
+      addTerm(c.name);
+    }
+    for (const rel of state.market?.relations || []) {
+      if (!rel.customerId) continue;
+      if (canReadSuppliers && dual.customerIds.has(rel.customerId)) continue;
+      for (const ct of rel.contacts || []) {
+        if (ct.email?.trim()) {
+          customerEmails.add(ct.email.trim().toLowerCase());
+          addTerm(ct.email);
+        }
+        addTerm(ct.name);
+      }
+    }
+    for (const lead of state.market?.leads || []) {
+      if (canReadSuppliers && lead.customerId && dual.customerIds.has(lead.customerId)) continue;
+      if (lead.email?.trim()) {
+        customerEmails.add(lead.email.trim().toLowerCase());
+        addTerm(lead.email);
+      }
+      addTerm(lead.name);
+    }
+  }
+  if (!canReadSuppliers) {
+    for (const sup of state.market?.suppliers || []) {
+      if (canReadCustomers && dual.supplierIds.has(sup.id)) continue;
+      for (const ct of sup.contacts || []) {
+        if (ct.email?.trim()) {
+          supplierEmails.add(ct.email.trim().toLowerCase());
+          addTerm(ct.email);
+        }
+        addTerm(ct.name);
+      }
+    }
+    for (const rel of state.market?.relations || []) {
+      if (!rel.supplierId || (canReadCustomers && dual.supplierIds.has(rel.supplierId))) continue;
+      for (const ct of rel.contacts || []) {
+        if (ct.email?.trim()) {
+          supplierEmails.add(ct.email.trim().toLowerCase());
+          addTerm(ct.email);
+        }
+        addTerm(ct.name);
+      }
+    }
+  }
+  return { customerEmails, supplierEmails, hiddenTerms: [...termSet].sort((a, b) => b.length - a.length) };
+}
+
+function messageTouchesHiddenSide(
+  state: MistState,
+  message: EmailMessage,
+  canReadCustomers: boolean,
+  canReadSuppliers: boolean,
+  hiddenEmails: { customerEmails: Set<string>; supplierEmails: Set<string> },
+): boolean {
+  if (canReadCustomers && canReadSuppliers) return false;
+  const dual = dualIdentityIds(state);
+  const participants = [
+    message.from?.address,
+    ...(message.to || []).map(item => item.address),
+    ...(message.cc || []).map(item => item.address),
+  ]
+    .map(addr => (addr || '').trim().toLowerCase())
+    .filter(Boolean);
+  if (!canReadCustomers) {
+    for (const link of message.links || []) {
+      if (link.kind === 'customer') {
+        if (!(canReadSuppliers && dual.customerIds.has(link.id))) return true;
+        continue;
+      }
+      if (link.kind === 'quotation') {
+        const qt = state.market?.quotations?.find(q => q.id === link.id);
+        if (!qt) return true;
+        if (qt.customerId && !(canReadSuppliers && dual.customerIds.has(qt.customerId))) return true;
+        continue;
+      }
+      if (link.kind === 'order') {
+        const ord = state.orders?.find(o => o.id === link.id);
+        if (!ord) return true;
+        if (ord.governance?.contract?.kind !== 'internal' && (!ord.customerId || !(canReadSuppliers && dual.customerIds.has(ord.customerId)))) return true;
+        continue;
+      }
+      if (link.kind === 'invoice') {
+        const inv = state.invoices?.find(i => i.id === link.id);
+        if (!inv) return true;
+        const cid = emailLinkCustomerId(state, link);
+        if (!cid || !(canReadSuppliers && dual.customerIds.has(cid))) return true;
+        continue;
+      }
+      if (link.kind === 'development') {
+        const dev = state.devs?.find(d => d.id === link.id);
+        if (!dev) return true;
+        if (dev.customerId && !(canReadSuppliers && dual.customerIds.has(dev.customerId))) return true;
+        continue;
+      }
+      const cid = emailLinkCustomerId(state, link);
+      if (cid && !(canReadSuppliers && dual.customerIds.has(cid))) return true;
+    }
+    if (participants.some(addr => hiddenEmails.customerEmails.has(addr))) return true;
+  }
+  if (!canReadSuppliers) {
+    for (const link of message.links || []) {
+      if (link.kind === 'supplier') {
+        if (!(canReadCustomers && dual.supplierIds.has(link.id))) return true;
+      } else if (link.kind === 'purchase') {
+        const po = state.fulfillment?.purchases?.find(p => p.id === link.id);
+        if (!po?.supplierId || !(canReadCustomers && dual.supplierIds.has(po.supplierId))) return true;
+      } else if (link.kind === 'rfq') {
+        return true;
+      }
+    }
+    if (participants.some(addr => hiddenEmails.supplierEmails.has(addr))) return true;
+  }
+  return false;
+}
+
+function maskConfirmationEmailFrom(
+  state: MistState | null | undefined,
+  message: EmailMessage,
+  canReadCustomers: boolean,
+  canReadSuppliers: boolean,
+  hiddenNames: string[],
+  hiddenEmails: { customerEmails: Set<string>; supplierEmails: Set<string> },
+): { display: string; hidden: boolean } {
+  const raw = messageFromText(message);
+  if (!raw) return { display: '', hidden: false };
+  if (state && messageTouchesHiddenSide(state, message, canReadCustomers, canReadSuppliers, hiddenEmails)) {
+    return { display: uiText('已隐藏'), hidden: true };
+  }
+  const fromAddr = (message.from?.address || '').trim().toLowerCase();
+  if (fromAddr && (hiddenEmails.customerEmails.has(fromAddr) || hiddenEmails.supplierEmails.has(fromAddr))) {
+    return { display: uiText('已隐藏'), hidden: true };
+  }
+  if (hiddenNames.length && replaceHiddenCounterpartyNames(raw, hiddenNames, '__HIDDEN__') !== raw) {
+    return { display: uiText('已隐藏'), hidden: true };
+  }
+  return { display: raw, hidden: false };
+}
 
 export function syncedConfirmationEmails(
   state: MistState | null | undefined,
@@ -52,10 +225,13 @@ export function syncedConfirmationEmails(
 ): Array<{ message: EmailMessage; customerMatch: boolean }> {
   const canReadEmails = visibility?.canReadEmails ?? true;
   const canReadCustomers = visibility?.canReadCustomers ?? true;
+  const canReadSuppliers = visibility?.canReadSuppliers ?? true;
   if (!canReadEmails || !state?.email?.messages?.length) return [];
   const addresses = canReadCustomers ? customerContactEmails(state, customerId) : new Set<string>();
+  const hiddenEmails = hiddenSideContactData(state, canReadCustomers, canReadSuppliers);
   return state.email.messages
     .filter(message => message.folder !== 'trash' && isSyncedConfirmationEmail(state, message))
+    .filter(message => !messageTouchesHiddenSide(state, message, canReadCustomers, canReadSuppliers, hiddenEmails))
     .map(message => ({ message, customerMatch: canReadCustomers ? isCustomerMatch(state, message, customerId, addresses) : false }))
     .sort((a, b) => Number(b.customerMatch) - Number(a.customerMatch) || (b.message.at || '').localeCompare(a.message.at || ''));
 }
@@ -68,15 +244,29 @@ export function confirmationEmailItem(
 ): ConfirmationEmailItem {
   const canReadEmails = visibility?.canReadEmails ?? true;
   const canReadCustomers = visibility?.canReadCustomers ?? true;
+  const canReadSuppliers = visibility?.canReadSuppliers ?? true;
   const message = canReadEmails ? state?.email?.messages?.find(item => item.id === id) : undefined;
   if (!message) {
     return { id, subject: '已关联确认邮件（当前账号不可查看原件）', from: '', date: '', customerMatch: false, missing: true };
   }
+  const hiddenEmails = hiddenSideContactData(state, canReadCustomers, canReadSuppliers);
+  if (state && messageTouchesHiddenSide(state, message, canReadCustomers, canReadSuppliers, hiddenEmails)) {
+    return { id, subject: uiText('已隐藏'), from: '', date: (message.at || '').slice(0, 10), customerMatch: false, missing: true };
+  }
+  const hiddenNames = [
+    ...(state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+    ...hiddenEmails.hiddenTerms,
+  ];
+  const maskedFrom = maskConfirmationEmailFrom(state, message, canReadCustomers, canReadSuppliers, hiddenNames, hiddenEmails);
+  const rawSubject = message.subject || '（无主题）';
+  const subject = rawSubject === '（无主题）' || !hiddenNames.length
+    ? rawSubject
+    : replaceHiddenCounterpartyNames(rawSubject, hiddenNames);
   const addresses = state && canReadCustomers ? customerContactEmails(state, customerId) : new Set<string>();
   return {
     id,
-    subject: message.subject || '（无主题）',
-    from: messageFromText(message),
+    subject,
+    from: maskedFrom.display,
     date: (message.at || '').slice(0, 10),
     customerMatch: state && canReadCustomers ? isCustomerMatch(state, message, customerId, addresses) : false,
     missing: false,
@@ -104,11 +294,12 @@ export function ConfirmationEmailList({
   const session = useOptionalMistSession();
   const canReadEmails = !session || typeof session.hasPermission !== 'function' || session.hasPermission('emails:read');
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   if (!ids?.length) return null;
   return (
     <div className="mist-col" style={{ gap: 6 }} data-confirmation-emails-readonly>
       {ids.map(id => {
-        const item = confirmationEmailItem(state, id, undefined, { canReadEmails, canReadCustomers });
+        const item = confirmationEmailItem(state, id, undefined, { canReadEmails, canReadCustomers, canReadSuppliers });
         return (
           <div className="mist-row" key={id} style={{ gap: 8, flexWrap: 'wrap' }}>
             <Mail size={14} style={{ color: 'var(--mist-ink-3)', flexShrink: 0 }} />
@@ -142,24 +333,40 @@ export function ConfirmationEmailPicker({
   const session = useOptionalMistSession();
   const canReadEmails = !session || typeof session.hasPermission !== 'function' || session.hasPermission('emails:read');
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenEmails = React.useMemo(
+    () => hiddenSideContactData(state, canReadCustomers, canReadSuppliers),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const hiddenNames = React.useMemo(
+    () => [
+      ...(state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+      ...hiddenEmails.hiddenTerms,
+    ],
+    [state, canReadCustomers, canReadSuppliers, hiddenEmails],
+  );
   const [open, setOpen] = React.useState(false);
   const [query, setQuery] = React.useState('');
   React.useEffect(() => {
     if (!canReadEmails && open) setOpen(false);
   }, [canReadEmails, open]);
   const candidates = React.useMemo(
-    () => syncedConfirmationEmails(state, customerId, { canReadEmails, canReadCustomers }),
-    [state, customerId, canReadEmails, canReadCustomers],
+    () => syncedConfirmationEmails(state, customerId, { canReadEmails, canReadCustomers, canReadSuppliers }),
+    [state, customerId, canReadEmails, canReadCustomers, canReadSuppliers],
   );
   const needle = query.trim().toLowerCase();
   const filtered = React.useMemo(() => {
     if (!needle) return candidates;
-    return candidates.filter(({ message }) =>
-      `${message.subject || ''} ${message.from?.name || ''} ${message.from?.address || ''} ${(message.at || '').slice(0, 10)}`
+    const stripPlaceholders = !canReadCustomers || !canReadSuppliers;
+    return candidates.filter(({ message }) => {
+      const safeSubject = stripHiddenCounterpartyNames(message.subject || '', hiddenNames, { stripPlaceholders });
+      const maskedFrom = maskConfirmationEmailFrom(state, message, canReadCustomers, canReadSuppliers, hiddenNames, hiddenEmails);
+      const safeFrom = maskedFrom.hidden ? '' : stripHiddenCounterpartyNames(maskedFrom.display, hiddenNames, { stripPlaceholders });
+      return `${safeSubject} ${safeFrom} ${(message.at || '').slice(0, 10)}`
         .toLowerCase()
-        .includes(needle),
-    );
-  }, [candidates, needle]);
+        .includes(needle);
+    });
+  }, [candidates, needle, state, canReadCustomers, canReadSuppliers, hiddenNames, hiddenEmails]);
   const selectedSet = new Set(value);
   const toggle = (id: string, checked: boolean) => {
     if (disabled || !canReadEmails) return;
@@ -188,7 +395,7 @@ export function ConfirmationEmailPicker({
         {value.length >= MAX_CONFIRMATION_EMAILS && <span className="mist-note">{ui`已达 ${MAX_CONFIRMATION_EMAILS} 封上限`}</span>}
       </div>
       {value.map(id => {
-        const item = confirmationEmailItem(state, id, customerId, { canReadEmails, canReadCustomers });
+        const item = confirmationEmailItem(state, id, customerId, { canReadEmails, canReadCustomers, canReadSuppliers });
         return (
           <div className="mist-row" key={id} data-selected-confirmation-email={id} style={{ gap: 8, flexWrap: 'wrap' }}>
             <Mail size={14} style={{ color: 'var(--mist-ink-3)', flexShrink: 0 }} />
@@ -222,7 +429,11 @@ export function ConfirmationEmailPicker({
                   {filtered.slice(0, 40).map(({ message, customerMatch }) => {
                     const checked = selectedSet.has(message.id);
                     const limitReached = !checked && value.length >= MAX_CONFIRMATION_EMAILS;
-                    const from = messageFromText(message);
+                    const maskedFrom = maskConfirmationEmailFrom(state, message, canReadCustomers, canReadSuppliers, hiddenNames, hiddenEmails);
+                    const from = maskedFrom.display;
+                    const displaySubject = message.subject
+                      ? (hiddenNames.length ? replaceHiddenCounterpartyNames(message.subject, hiddenNames) : message.subject)
+                      : uiText('（无主题）');
                     const date = (message.at || '').slice(0, 10);
                     return (
                       <div
@@ -236,7 +447,7 @@ export function ConfirmationEmailPicker({
                           checked={checked}
                           disabled={disabled || limitReached}
                           onChange={next => toggle(message.id, next)}
-                          label={<span>{message.subject || uiText('（无主题）')}</span>}
+                          label={<span>{displaySubject}</span>}
                         />
                         {customerMatch && <Pill tone="accent">{uiText('本客户')}</Pill>}
                         <span className="mist-spacer" />

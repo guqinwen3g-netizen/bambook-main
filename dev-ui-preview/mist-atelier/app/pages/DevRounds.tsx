@@ -18,7 +18,9 @@ import { stableJson } from '../../../../server/src/shared/stableJson';
 import { isServiceSupplier, productionSupplierUnavailableReason, supplierBusinessDay } from '../../../../server/src/shared/mistSupplierStatus';
 import { relationHoldReason, supplierRelationArchivedReason } from '../../../../server/src/shared/mistRelationHold';
 import { businessNow } from '../runtime/businessClock';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { useOptionalMistSession } from '../runtime/auth';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, SAMPLE_UNITS, sampleFormUnit, sampleUnitAllowsDecimal, sampleUnitsFor } from '../runtime/tradeOptions';
 
 export type NewRoundInput = { factories: string[]; requirements: string; fileIds: string[]; referenceVersionIds: string[]; targetDate: string; resampleFromVersionId?: string; factoryTasks?: FactoryTaskInput[]; stages?: DevStagePlan[] };
@@ -69,9 +71,13 @@ export function newRoundError(input: NewRoundInput, dev?: MistDev, step = NEW_RO
   }
   if (step >= 2) {
     if (!input.requirements.trim()) return '请填写本轮共同要求';
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(input.targetDate)) return '请填写本轮目标日期';
+    if (!isCalendarDay((input.targetDate || '').trim())) return '请填写本轮目标日期';
   }
-  if (step >= 3 && dev) for (const task of input.factoryTasks || []) { const error = factoryTaskError(dev, { ...task, factory: nameOf(task.factory) }); if (error) return error; }
+  if (step >= 3 && dev) for (const task of input.factoryTasks || []) {
+    if (!isCalendarDay((task.dueDate || '').trim())) return `${nameOf(task.factory)} 要求日期须为有效日期（YYYY-MM-DD）`;
+    const error = factoryTaskError(dev, { ...task, factory: nameOf(task.factory) });
+    if (error) return error;
+  }
   return null;
 }
 /** 本轮各工厂任务：已填写的沿用，未填写的按开发案计划样品与本轮目标日期。 */
@@ -84,25 +90,38 @@ const taskSummary = (task: NonNullable<MistVersion['task']>) => `${uiText(task.s
 
 /** BB-DEV-11 轮次时间线：一轮一行，横排该轮各工厂版本卡（状态只来自已记录事实）；点卡片打开准确版本详情，勾选加入同案对比。 */
 export function DevRoundsCard({ state, dev, versionId, busy, writeLocked, canReadSuppliers = true, onSelect, onCreate, onEditRequirements, onSync, compareIds = [], onToggleCompare, onCompare, onClearCompare }: { state: MistState; dev: MistDev; versionId?: string; busy: boolean; writeLocked?: boolean; canReadSuppliers?: boolean; onSelect: (id: string) => void; onCreate?: () => void; onEditRequirements?: (round: MistRound) => void; onSync?: (version: MistVersion) => void; compareIds?: string[]; onToggleCompare?: (id: string, checked: boolean) => void; onCompare?: () => void; onClearCompare?: () => void }) {
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const hiddenRoundNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskRoundText = (raw?: string | null) => (raw && hiddenRoundNames.length ? replaceHiddenCounterpartyNames(raw, hiddenRoundNames) : (raw || ''));
+  const roundHasHidden = (raw?: string | null) =>
+    Boolean(raw && hiddenRoundNames.length && replaceHiddenCounterpartyNames(raw, hiddenRoundNames, '__HIDDEN__') !== raw);
   const actionLocked = busy || Boolean(writeLocked);
   const closure = developmentClosure(state, dev), editBlocker = closure ? `开发案${closure.label}，不能再改共同要求` : null;
   const views = developmentRoundViews(state, dev), letters = caseFactoryLetters(state, dev);
   const label = (id: string) => state.versions.find(version => version.id === id)?.label || '已不可见版本';
-  const maskFactory = (raw?: string) => (!canReadSuppliers ? uiText('已隐藏') : (raw || ''));
+  const maskFactory = (raw?: string) => (!canReadSuppliers ? uiText('已隐藏') : maskRoundText(raw));
   return <Card id="mist-dev-rounds">
-    <CardHeader title={uiText("开发轮次")} sub={Object.keys(letters).length ? `${Object.entries(letters).map(([factory, letter]) => `${letter} ${canReadSuppliers ? factoryLabel(state, factory) : uiText('已隐藏')}`).join(' · ')}` : uiText('尚无参与工厂')} preserveSub tools={onCreate ? (blocker => <><Button size="sm" icon={Plus} disabled={actionLocked || !!blocker} title={uiText(blocker || undefined)} onClick={onCreate}>{uiText("开新一轮")}</Button>{blocker && <span className="mist-note">{uiText(blocker)}</span>}</>)(developmentRoundBlocker(state, dev)) : undefined} />
+    <CardHeader title={uiText("开发轮次")} sub={Object.keys(letters).length ? `${Object.entries(letters).map(([factory, letter]) => `${letter} ${canReadSuppliers ? maskRoundText(factoryLabel(state, factory)) : uiText('已隐藏')}`).join(' · ')}` : uiText('尚无参与工厂')} preserveSub tools={onCreate ? (blocker => <><Button size="sm" icon={Plus} disabled={actionLocked || !!blocker} title={uiText(blocker || undefined)} onClick={onCreate}>{uiText("开新一轮")}</Button>{blocker && <span className="mist-note">{uiText(blocker)}</span>}</>)(developmentRoundBlocker(state, dev)) : undefined} />
     {views.length ? views.map(view => <div key={view.number} className="mist-section" style={{ padding: '10px 22px' }} data-round={view.number}>
       <div className="mist-row mist-rtl-head"><Pill tone={view.round ? 'accent' : 'neutral'}>{uiText(view.number ? `R${view.number}` : '未编号')}</Pill>
         <span className="mist-muted" style={{ fontSize: 12.5 }}>{ui`${view.versions.length} 个版本 · `}{uiText(view.round ? `目标 ${view.round.targetDate}${view.round.referenceVersionIds.length ? ` · 参考 ${view.round.referenceVersionIds.map(label).join('、')}` : ''}${view.round.fileIds.length ? ` · 附件 ${view.round.fileIds.length}` : ''}` : '历史记录 · 按原版本号只读展示')}</span></div>
-      {view.round && <p className="mist-sub" style={{ fontSize: 13, margin: '6px 0', whiteSpace: 'pre-wrap' }}>{view.round.requirements}</p>}
-      {view.round && onEditRequirements && <div className="mist-row" style={{ margin: '0 0 6px' }}><Button size="sm" variant="quiet" icon={Pencil} disabled={actionLocked || !!editBlocker} title={uiText(editBlocker || undefined)} onClick={() => onEditRequirements(view.round!)}>{uiText("修改共同要求")}</Button>{editBlocker && <span className="mist-note">{uiText(editBlocker)}</span>}</div>}
+      {view.round && <p className="mist-sub" style={{ fontSize: 13, margin: '6px 0', whiteSpace: 'pre-wrap' }}>{maskRoundText(view.round.requirements)}</p>}
+      {view.round && onEditRequirements && (() => {
+        const reqHidden = roundHasHidden(view.round.requirements);
+        const reqBlocker = editBlocker || (reqHidden ? '当前账号无权查看本轮要求包含的保密信息，暂不可编辑' : null);
+        return <div className="mist-row" style={{ margin: '0 0 6px' }}><Button size="sm" variant="quiet" icon={Pencil} disabled={actionLocked || !!reqBlocker} title={uiText(reqBlocker || undefined)} onClick={() => { if (!reqHidden) onEditRequirements(view.round!); }}>{uiText("修改共同要求")}</Button>{editBlocker && <span className="mist-note">{uiText(editBlocker)}</span>}</div>;
+      })()}
       <div className="mist-rtl-row" role="list" aria-label={ui`第 ${view.number} 轮版本`}>{view.versions.map(version => {
         const status = versionTimelineStatus(version, state), current = versionId === version.id;
         const versionFactoryDisplay = version.stages
           ? version.stages.map(stage => maskFactory(stage.factory)).join(' → ')
           : (version.factory ? maskFactory(version.factory) : uiText('待安排工厂'));
         const versionFactoryTitle = version.stages
-          ? (canReadSuppliers ? devStageChainText(version.stages) : version.stages.map(stage => `${uiText('已隐藏')}（${stage.process}）`).join(' → '))
+          ? (canReadSuppliers ? maskRoundText(devStageChainText(version.stages)) : version.stages.map(stage => `${uiText('已隐藏')}（${maskRoundText(stage.process)}）`).join(' → '))
           : (version.factory ? maskFactory(version.factory) : undefined);
         return <div key={version.id} role="listitem" className="mist-rtl-card" data-version={version.label} aria-current={current || undefined}>
           <button type="button" className="mist-rtl-open" aria-pressed={current} disabled={busy} onClick={() => onSelect(version.id)}>
@@ -116,7 +135,7 @@ export function DevRoundsCard({ state, dev, versionId, busy, writeLocked, canRea
         const sync = factoryTaskSync(state, version), blocker = sync && !sync.inSync ? factoryTaskSyncBlocker(state, dev, version) : null;
         return <li key={version.id} data-task={version.label} className="mist-row" style={{ fontSize: 12.5, padding: '3px 0', flexWrap: 'wrap', gap: 6 }}>
           <Mono>{uiText(version.label)}</Mono><span className="mist-muted">{version.task ? taskSummary(version.task) : uiText('历史任务')}</span>
-          {version.task?.extraRequirements && <span>{uiText("差异：")}{version.task.extraRequirements}</span>}
+          {version.task?.extraRequirements && <span>{uiText("差异：")}{maskRoundText(version.task.extraRequirements)}</span>}
           {sync && !sync.inSync && <><Pill tone="warn">{uiText(blocker || !onSync ? "与共同要求不一致" : "与共同要求不一致，可同步")}</Pill>
             {onSync && <Button size="sm" icon={RefreshCw} disabled={actionLocked || !!blocker} title={uiText(blocker || undefined)} data-ai-sensitive="true" onClick={() => onSync(version)}>{uiText("同步 ")}{uiText(version.label)}</Button>}
             {blocker && <span className="mist-note">{uiText(blocker)}</span>}</>}
@@ -137,6 +156,12 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
 }) {
   const session = useOptionalMistSession();
   const canReadSuppliers = canReadSuppliersProp ?? (!session || session.hasPermission('suppliers:read'));
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const hiddenDialogNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskDialogText = (raw?: string | null) => (raw && hiddenDialogNames.length ? replaceHiddenCounterpartyNames(raw, hiddenDialogNames) : (raw || ''));
   const submitLocked = busy || Boolean(writeLocked);
   const versions = dev.versionIds.map(id => state.versions.find(version => version.id === id)).filter(version => !!version);
   const fabric = developmentDomain(dev.values) === 'fabric';
@@ -260,11 +285,13 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
         {!factoryOptions.length && <p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}{canAddFactory && <Button disabled={submitLocked} style={{ alignSelf: 'flex-start' }} onClick={onAddFactory}>{uiText("新增工厂")}</Button>}</div>
       <Field label={uiText("将建立的版本")}><p className="mist-note">{uiText(preview.length ? preview.join('、') : '选择工厂后显示')}</p></Field>
     </FormGrid>}
-    {step === 2 && <FormGrid>
-      <Field label={uiText("本轮共同要求")} required full hint={uiText("建轮时复制进各工厂任务；之后修改共同要求不会自动覆盖，需逐厂同步")}><TextArea disabled={submitLocked} value={form.requirements} onChange={event => setForm(previous => ({ ...previous, requirements: event.target.value }))} /></Field>
+    {step === 2 && (() => {
+      const initialReqsHasHidden = Boolean(initial?.requirements && hiddenDialogNames.length && replaceHiddenCounterpartyNames(initial.requirements, hiddenDialogNames, '__HIDDEN__') !== initial.requirements);
+      return <FormGrid>
+      <Field label={uiText("本轮共同要求")} required full hint={uiText("建轮时复制进各工厂任务；之后修改共同要求不会自动覆盖，需逐厂同步")}><TextArea disabled={submitLocked || initialReqsHasHidden} value={initialReqsHasHidden ? maskDialogText(form.requirements) : form.requirements} onChange={event => { if (initialReqsHasHidden) return; setForm(previous => ({ ...previous, requirements: event.target.value })); }} /></Field>
       <Field label={uiText("本轮目标日期")} required hint={uiText("各工厂要求日期默认取此日期")}><TextInput disabled={submitLocked} type="date" value={form.targetDate} onChange={event => setForm(previous => ({ ...previous, targetDate: event.target.value }))} /></Field>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("共同要求附件")}><span className="mist-field-label">{uiText("共同要求附件")}</span>
-        {form.fileIds.map(id => <div key={id} className="mist-row">{state.files.find(file => file.id === id) ? <FileName file={state.files.find(file => file.id === id)!} files={form.fileIds.map(x => state.files.find(file => file.id === x))} /> : <span>{id}</span>}<ImageRoleTag files={state.files} ids={form.fileIds} id={id} /><span className="mist-spacer" />{imageRole(state.files, form.fileIds, id) === 'supplement' && <Button size="sm" variant="quiet" disabled={submitLocked} onClick={() => setForm(previous => ({ ...previous, fileIds: withPrimaryImage(previous.fileIds, id) }))}>{uiText("设为主图")}</Button>}<Button size="sm" variant="quiet" disabled={submitLocked} onClick={() => setForm(previous => ({ ...previous, fileIds: previous.fileIds.filter(item => item !== id) }))}>{uiText("移除")}</Button></div>)}
+        {form.fileIds.map(id => { const rawFile = state.files.find(file => file.id === id); const maskedFiles = form.fileIds.map(x => { const f = state.files.find(file => file.id === x); return f ? { ...f, name: maskDialogText(f.name) } : undefined; }); return <div key={id} className="mist-row">{rawFile ? <FileName file={{ ...rawFile, name: maskDialogText(rawFile.name) }} files={maskedFiles} /> : <span>{id}</span>}<ImageRoleTag files={state.files} ids={form.fileIds} id={id} /><span className="mist-spacer" />{imageRole(state.files, form.fileIds, id) === 'supplement' && <Button size="sm" variant="quiet" disabled={submitLocked} onClick={() => setForm(previous => ({ ...previous, fileIds: withPrimaryImage(previous.fileIds, id) }))}>{uiText("设为主图")}</Button>}<Button size="sm" variant="quiet" disabled={submitLocked} onClick={() => setForm(previous => ({ ...previous, fileIds: previous.fileIds.filter(item => item !== id) }))}>{uiText("移除")}</Button></div>; })}
         <UploadZone disabled={submitLocked} title={uiText(imageUploadTitle(state.files, form.fileIds))} hint={uiText("可附参考图、工艺单等")} onFiles={files => {
           if (submitLocked) return;
           const epoch = uploadEpochRef.current;
@@ -275,9 +302,10 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
             })
             .catch(() => undefined);
         }} /></div>
-    </FormGrid>}
+    </FormGrid>;
+    })()}
     {step === 3 && <>
-      <p className="mist-note" style={{ whiteSpace: 'pre-wrap' }}>{uiText("共同要求：")}{form.requirements}</p>
+      <p className="mist-note" style={{ whiteSpace: 'pre-wrap' }}>{uiText("共同要求：")}{maskDialogText(form.requirements)}</p>
       {tasks.map((task, index) => <section key={task.factory} role="group" aria-label={ui`${displayFactoryId(task.factory)} 逐厂要求`} className="mist-section" style={{ padding: '10px 0' }}>
         <div className="mist-row"><Mono preserve>{preview[index]}</Mono><b>{displayFactoryId(task.factory)}</b></div>
         <FormGrid>
@@ -294,11 +322,21 @@ export function NewRoundDialog({ open, state, dev, busy, writeLocked, canAddFact
 }
 
 /** 修改本轮共同要求：只改轮次，不覆盖已有工厂任务；保存后各厂显示“与共同要求不一致，可同步”。 */
-export function RoundRequirementsDialog({ round, busy, writeLocked, failure, onClose, onSubmit }: { round: MistRound | null; busy: boolean; writeLocked?: boolean; failure: string; onClose: () => void; onSubmit: (requirements: string) => void }) {
-  const submitLocked = busy || Boolean(writeLocked);
+export function RoundRequirementsDialog({ round, state, busy, writeLocked, failure, onClose, onSubmit }: { round: MistRound | null; state?: MistState | null; busy: boolean; writeLocked?: boolean; failure: string; onClose: () => void; onSubmit: (requirements: string) => void }) {
+  const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenRoundNames = React.useMemo(
+    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const reqContainsHidden = Boolean(round?.requirements && hiddenRoundNames.length && replaceHiddenCounterpartyNames(round.requirements, hiddenRoundNames, '__HIDDEN__') !== round.requirements);
+  const liveWriteRef = React.useRef({ writeLocked: Boolean(writeLocked), canWrite: !session || typeof session.hasPermission !== 'function' || session.hasPermission('products:write'), reqContainsHidden });
+  liveWriteRef.current = { writeLocked: Boolean(writeLocked), canWrite: !session || typeof session.hasPermission !== 'function' || session.hasPermission('products:write'), reqContainsHidden };
+  const submitLocked = busy || Boolean(writeLocked) || reqContainsHidden;
   const [value, setValue] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
-  const dirty = !!round && !writeLocked && initialSnapshot !== null && value !== initialSnapshot;
+  const dirty = !!round && !writeLocked && !reqContainsHidden && initialSnapshot !== null && value !== initialSnapshot;
   const unsaved = useUnsavedGuard({ dirty });
   const unsavedRestoreRef = React.useRef(unsaved.restore);
   React.useLayoutEffect(() => {
@@ -313,12 +351,17 @@ export function RoundRequirementsDialog({ round, busy, writeLocked, failure, onC
       setInitialSnapshot(null);
     }
   }, [round?.id]);
-  const unchanged = !!round && value.trim() === round.requirements, error = !value.trim() ? '请填写本轮共同要求' : unchanged ? '共同要求没有变化' : null;
+  const unchanged = !!round && value.trim() === round.requirements, error = reqContainsHidden ? '当前账号无权查看本轮共同要求包含的保密信息，暂不可修改' : !value.trim() ? '请填写本轮共同要求' : unchanged ? '共同要求没有变化' : null;
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
+  const handleSubmit = () => {
+    const live = liveWriteRef.current;
+    if (live.writeLocked || !live.canWrite || live.reqContainsHidden || error) return;
+    onSubmit(value.trim());
+  };
   return <><Dialog open={!!round} onClose={requestClose} icon={Pencil} title={ui`修改第 ${round?.number || ''} 轮共同要求`} preserveTitle description={uiText("不会自动覆盖已有工厂任务；保存后需在各工厂任务上逐厂同步。")} footer={<>
     <Button variant="quiet" disabled={busy} onClick={requestClose}>{uiText("取消")}</Button>
-    <Button variant="primary" loading={busy} disabled={submitLocked || !!error} onClick={() => onSubmit(value.trim())}>{uiText(error || '保存共同要求')}</Button></>}>
+    <Button variant="primary" loading={busy} disabled={submitLocked || !!error} onClick={handleSubmit}>{uiText(error || '保存共同要求')}</Button></>}>
     {failure && <Banner tone="bad" title={uiText("尚未保存")} preserveText>{uiText(failure)}</Banner>}
-    <Field label={uiText("本轮共同要求")} required full><TextArea disabled={submitLocked} value={value} onChange={event => setValue(event.target.value)} /></Field>
+    <Field label={uiText("本轮共同要求")} required full><TextArea disabled={submitLocked} value={reqContainsHidden && hiddenRoundNames.length ? replaceHiddenCounterpartyNames(value, hiddenRoundNames) : value} onChange={event => { if (reqContainsHidden) return; setValue(event.target.value); }} /></Field>
   </Dialog>{unsaved.dialog}</>;
 }

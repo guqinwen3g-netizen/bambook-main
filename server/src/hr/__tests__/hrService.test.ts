@@ -56,7 +56,7 @@ function makeTable(uniqueKeys: string[][] = [], defaults: Row = {}) {
 
   const table: any = {
     _rows: rows,
-    count: async () => rows.length,
+    count: async ({ where }: any = {}) => rows.filter(r => matchWhere(r, where)).length,
     findUnique: async ({ where }: any) => rows.find(r => matchWhere(r, where)) || null,
     findFirst: async ({ where }: any = {}) => rows.find(r => matchWhere(r, where)) || null,
     findMany: async ({ where }: any = {}) => rows.filter(r => matchWhere(r, where)),

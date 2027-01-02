@@ -490,7 +490,7 @@ describe('Wave CM2 Backend 0-DDL Hardening (CM2-01..CM2-10)', () => {
     await expect(svc.replaceAuthorityConfig({
       businessLine: 'fabric', userIds: ['u-1'], actorId: 'admin-1', companyId: COMPANY_ID,
     })).rejects.toMatchObject({ code: 'ORDER_APPROVAL_AUTHORITY_OVERFLOW', statusCode: 503 });
-    expect(authFindMany).toHaveBeenCalledWith(expect.objectContaining({ orderBy: { userId: 'asc' }, take: 501 }));
+    expect(authFindMany).toHaveBeenCalledWith(expect.objectContaining({ orderBy: [{ userId: 'asc' }, { id: 'asc' }], take: 501 }));
   });
 
   it('CM2-10: fulfillment.stock.transfer blocks paused/archived/held supplier warehouses while allowing company returns, in-transit receive, and active supplier warehouses', () => {

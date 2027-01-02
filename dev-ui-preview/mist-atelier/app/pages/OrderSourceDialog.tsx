@@ -8,8 +8,10 @@ import { quotationConversionBlockerText, quotationConversionBlockers, type Marke
 import { developmentDomain, developmentInitiator } from '../../../../server/src/shared/mistDevelopmentDomain';
 import { orderLineSourceProblem } from '../../../../server/src/shared/mistOrderSource';
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { quotationPendingLines } from '../../../../server/src/shared/mistQuotationLineConversion';
 import { activeCustomers } from '../runtime/activeCustomers';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../runtime/riskPrivacy';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useOptionalMistSession } from '../runtime/auth';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runtime/members';
@@ -183,39 +185,75 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const domainLabel = type === 'fabric' ? '面料' : '成衣';
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const hiddenSourceNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state as MistState | null, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskSourceText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenSourceNames.length ? replaceHiddenCounterpartyNames(raw, hiddenSourceNames) : (raw || '')),
+    [hiddenSourceNames],
+  );
+  const stripSourceSearch = React.useCallback(
+    (raw?: string | null) => stripHiddenCounterpartyNames(raw, hiddenSourceNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenSourceNames, canReadCustomers, canReadSuppliers],
+  );
+  const liveConvertRef = React.useRef({
+    state,
+    session,
+    workspace: w.workspace,
+    canWrite,
+    canConvertQuotation,
+    canChangeOwner,
+    selfOwnerId,
+    canReadCustomers,
+    userId,
+  });
+  liveConvertRef.current = {
+    state,
+    session,
+    workspace: w.workspace,
+    canWrite,
+    canConvertQuotation,
+    canChangeOwner,
+    selfOwnerId,
+    canReadCustomers,
+    userId,
+  };
   const access = w.workspace?.access;
   const manageableIds = access?.manageableCustomerIds;
   const activeCustomerSet = React.useMemo(() => new Set(activeCustomers(state as MistState | null).map(c => c.id)), [state]);
-  const collabScope = React.useMemo(() => {
-    if (!Array.isArray(manageableIds)) return null;
-    const customerIds = new Set<string>(manageableIds);
+  const computeCollabScope = (srcState: typeof state, srcAccess: typeof access, srcUserId: string) => {
+    const ids = srcAccess?.manageableCustomerIds;
+    if (!Array.isArray(ids)) return null;
+    const customerIds = new Set<string>(ids);
     const devIds = new Set<string>();
-    if (!state) return { customerIds, devIds };
+    if (!srcState) return { customerIds, devIds };
     const inTeamViews = (k: string, recId?: string) =>
-      Boolean(recId && Object.values(access?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
-    const collabOpps = (state.crm?.opportunities ?? []).filter(o => (Boolean(userId) && o.ownerId === userId) || inTeamViews('opportunity', o.id));
+      Boolean(recId && Object.values(srcAccess?.teamViews ?? {}).some(refs => refs?.some(r => r.kind === k && r.id === recId)));
+    const collabOpps = (srcState.crm?.opportunities ?? []).filter(o => (Boolean(srcUserId) && o.ownerId === srcUserId) || inTeamViews('opportunity', o.id));
     for (const o of collabOpps) {
       if (o.customerId) customerIds.add(o.customerId);
       for (const did of o.devIds ?? []) devIds.add(did);
     }
-    for (const d of state.devs ?? []) {
-      if ((Boolean(userId) && d.ownerId === userId) || inTeamViews('development', d.id) || devIds.has(d.id)) {
+    for (const d of srcState.devs ?? []) {
+      if ((Boolean(srcUserId) && d.ownerId === srcUserId) || inTeamViews('development', d.id) || devIds.has(d.id)) {
         devIds.add(d.id);
         if (d.customerId) customerIds.add(d.customerId);
       }
     }
-    for (const ord of state.orders ?? []) {
-      if ((!ord.governance || ord.governance.status === 'approved') && ord.customerId && isOrderWritableInScope(ord, state as MistState, access, userId)) {
+    for (const ord of srcState.orders ?? []) {
+      if ((!ord.governance || ord.governance.status === 'approved') && ord.customerId && isOrderWritableInScope(ord, srcState as MistState, srcAccess, srcUserId)) {
         customerIds.add(ord.customerId);
       }
     }
-    for (const qt of state.market?.quotations ?? []) {
-      if (qt.approval?.status === 'approved' && qt.customerId && !isQuotationWriteOutOfScope(qt, state as MistState, access, userId)) {
+    for (const qt of srcState.market?.quotations ?? []) {
+      if (qt.approval?.status === 'approved' && qt.customerId && !isQuotationWriteOutOfScope(qt, srcState as MistState, srcAccess, srcUserId)) {
         customerIds.add(qt.customerId);
       }
     }
     return { customerIds, devIds };
-  }, [manageableIds, access, state, userId]);
+  };
+  const collabScope = React.useMemo(() => computeCollabScope(state, access, userId), [access, state, userId]);
   const canManageCustomer = React.useCallback(
     (cid?: string) => !cid || !collabScope || collabScope.customerIds.has(cid),
     [collabScope],
@@ -256,7 +294,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const allBlocked = blockers.length > 0 && blockers.length >= pickedLines.length;
   const selectable = pickedLines.filter(line => !blockers.some(b => b.lineId === line.id));
   const chosen = lineIds.filter(id => selectable.some(line => line.id === id));
-  const blockReason = allBlocked ? `${quotationConversionBlockerText(blockers[0])}${blockers.length > 1 ? `，另有 ${blockers.length - 1} 个条目同样未认可` : ''}，不能转订单` : '';
+  const blockReason = allBlocked ? `${maskSourceText(quotationConversionBlockerText(blockers[0]))}${blockers.length > 1 ? `，另有 ${blockers.length - 1} 个条目同样未认可` : ''}，不能转订单` : '';
   const customerName = (id: string) => {
     if (!canReadCustomers) return id ? uiText('已隐藏') : uiText('客户不可用');
     const found = state?.customers.find(row => row.id === id);
@@ -272,11 +310,39 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const choose = (next: Kind) => { setFailure(''); setPicked(''); setQ(''); if (next === 'quotation' && !canConvertQuotation) return; if (next === 'manual') { onClose(); go('orders/new', undefined, { customerId, section: type }); } else setKind(next); };
   const convert = async () => {
     if (lock.current || locked) return;
-    if (!canConvertQuotation) { setFailure('当前账号没有报价转单权限'); return; }
+    const live = liveConvertRef.current;
+    if (!live.canWrite || !live.canConvertQuotation) { setFailure('当前账号没有报价转单权限'); return; }
     if (!picked) { setFailure('请选择一份报价'); return; }
     if (!chosen.length) { setFailure('请至少勾选一个条目'); return; }
     if (!due || !owner) { setFailure('请填写订单交期和负责人'); return; }
-    if (!canChangeOwner && selfOwnerId && owner !== selfOwnerId) { setFailure('当前账号无权将订单负责人指定为其他成员'); return; }
+    if (!isCalendarDay(due.trim())) { setFailure('订单交期须为有效日期（YYYY-MM-DD）'); return; }
+    if (!live.canChangeOwner && live.selfOwnerId && owner !== live.selfOwnerId) { setFailure('当前账号无权将订单负责人指定为其他成员'); return; }
+    const liveState = live.state;
+    if (liveState) {
+      const liveQuote = convertibleQuotations(liveState, type).find(qt => qt.id === picked);
+      if (!liveQuote) { setFailure('所选报价已变更或不再可转单，请重新选择'); return; }
+      if (customerId && liveQuote.customerId !== customerId) { setFailure('所选报价与当前客户不一致，请重新选择'); return; }
+      const liveCollab = computeCollabScope(liveState, live.workspace?.access, live.userId);
+      const liveCanManageCustomer = !liveQuote.customerId || !liveCollab || liveCollab.customerIds.has(liveQuote.customerId);
+      if (isQuotationWriteOutOfScope(liveQuote, liveState as MistState, live.workspace?.access, live.userId) && !liveCanManageCustomer) {
+        setFailure('所选报价不在当前可维护范围内');
+        return;
+      }
+      if ((liveState.market?.relations || []).some(r => r.customerId === liveQuote.customerId && r.status === 'archived')) {
+        setFailure('客户已停用，不能转订单');
+        return;
+      }
+      const liveHold = relationHoldReason(liveState as MistState, { customerId: liveQuote.customerId }, !live.canReadCustomers);
+      if (liveHold) { setFailure(liveHold); return; }
+      const liveLines = convertibleQuoteLines(liveState, liveQuote, type);
+      const liveBlockers = quotationConversionBlockers(liveState, { lines: liveLines });
+      const liveBlockedIds = new Set(liveBlockers.map(b => b.lineId));
+      const liveLineIds = new Set(liveLines.map(l => l.id));
+      if (chosen.some(id => !liveLineIds.has(id) || liveBlockedIds.has(id))) {
+        setFailure('部分勾选条目状态已变化或尚未获需求方认可，请重新核对');
+        return;
+      }
+    }
     const token = Symbol('market.quotation.convert');
     const boundScope = activeScopeRef.current;
     const boundEpoch = epochRef.current;
@@ -316,9 +382,9 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   const formLocked = locked || !canWrite || (kind === 'quotation' && !canConvertQuotation);
   const row = (id: string, title: React.ReactNode, sub: React.ReactNode, meta: string) => <button key={id} type="button" role="radio" aria-checked={picked === id} disabled={formLocked} className="mist-choice" style={ROW} data-selected={picked === id || undefined} onClick={() => { if (formLocked) return; setPicked(id); setFailure(''); if (kind === 'quotation') { const quote = quotes.find(x => x.id === id); const lines = quote ? convertibleQuoteLines(state, quote, type) : []; const blocked = quote && state ? quotationConversionBlockers(state, { lines }) : []; setLineIds(lines.filter(line => !blocked.some(b => b.lineId === line.id)).map(line => line.id)); } }}>
     <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start', textAlign: 'left' }}><b>{title}</b><small className="mist-muted">{sub}</small></span><span className="mist-spacer" /><small className="mist-muted">{meta}</small></button>;
-  const list = kind === 'quotation' ? quotes.filter(quote => match(`${quote.code} ${canReadCustomers ? customerName(quote.customerId) : ''} ${quote.season}`)).map(quote => row(quote.id, <Mono preserve>{quote.code}</Mono>, `${customerName(quote.customerId)} · ${quote.season || uiText('未填季节')} · ${convertibleQuoteLines(state, quote, type).length === quote.lines.length ? ui`${quote.lines.length} 个条目` : ui`${convertibleQuoteLines(state, quote, type).length}/${quote.lines.length} 个条目可转`}`, formatMoneyCodeAfter(quote.total, quote.currency)))
-    : kind === 'version' ? versions.filter(({ version, dev }) => match(`${dev!.code} ${dev!.name} ${dev!.style} ${version.label}`)).map(({ version, dev }) => row(version.id, <><Mono preserve>{dev!.code}</Mono> · {uiText(version.label)}</>, [dev!.name, dev!.style, canReadSuppliers ? (version.factory || uiText('工厂未填')) : ''].filter(Boolean).join(' · '), canReadCustomers ? (dev!.customer || uiText('未关联客户')) : (dev!.customer ? uiText('已隐藏') : uiText('未关联客户'))))
-    : kind === 'product' ? products.filter(product => match(`${product.sku} ${product.name} ${product.specification}`)).map(product => row(product.id, <Mono preserve>{product.sku}</Mono>, `${product.name} · ${product.specification || uiText('规格未填')}`, product.unit ? uiText(product.unit) : uiText('单位未填')))
+  const list = kind === 'quotation' ? quotes.filter(quote => match(`${quote.code} ${canReadCustomers ? stripSourceSearch(customerName(quote.customerId)) : ''} ${stripSourceSearch(quote.season)}`)).map(quote => row(quote.id, <Mono preserve>{quote.code}</Mono>, `${customerName(quote.customerId)} · ${maskSourceText(quote.season) || uiText('未填季节')} · ${convertibleQuoteLines(state, quote, type).length === quote.lines.length ? ui`${quote.lines.length} 个条目` : ui`${convertibleQuoteLines(state, quote, type).length}/${quote.lines.length} 个条目可转`}`, formatMoneyCodeAfter(quote.total, quote.currency)))
+    : kind === 'version' ? versions.filter(({ version, dev }) => match(`${dev!.code} ${stripSourceSearch(dev!.name)} ${stripSourceSearch(dev!.style)} ${version.label}`)).map(({ version, dev }) => row(version.id, <><Mono preserve>{dev!.code}</Mono> · {uiText(version.label)}</>, [maskSourceText(dev!.name), maskSourceText(dev!.style), canReadSuppliers ? (maskSourceText(version.factory) || uiText('工厂未填')) : ''].filter(Boolean).join(' · '), canReadCustomers ? (dev!.customer || uiText('未关联客户')) : (dev!.customer ? uiText('已隐藏') : uiText('未关联客户'))))
+    : kind === 'product' ? products.filter(product => match(`${product.sku} ${stripSourceSearch(product.name)} ${stripSourceSearch(product.specification)}`)).map(product => row(product.id, <Mono preserve>{product.sku}</Mono>, `${maskSourceText(product.name)} · ${maskSourceText(product.specification) || uiText('规格未填')}`, product.unit ? uiText(product.unit) : uiText('单位未填')))
     : [];
   const title = kind ? options.find(option => option.kind === kind)!.title : `新建${domainLabel}订单`;
   const footer = !kind ? <Button disabled={busy || w.saving} onClick={requestClose}>{uiText("取消")}</Button>
@@ -328,7 +394,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
   return <><Dialog open={open} onClose={requestClose} title={uiText(title)} width={720} footer={footer}>
     {!canWrite && <Banner variant="notice" tone="neutral" title={uiText("只读")}>{uiText("当前账号没有订单写权限，可以查看来源但不能建立订单。")}</Banner>}
     {failure && <Banner tone="bad" title={uiText("尚未建立订单")}>{failure}</Banner>}
-    {blockers.length > 0 && <Banner variant="notice" tone="warn" title={uiText(allBlocked ? '暂不能转订单' : '部分条目暂不能转')}><span data-convert-blockers>{blockers.map(b => <span key={b.lineId} style={{ display: 'block' }}>{quotationConversionBlockerText(b)}</span>)}{uiText("请先在开发模块记录需求方认可。")}</span></Banner>}
+    {blockers.length > 0 && <Banner variant="notice" tone="warn" title={uiText(allBlocked ? '暂不能转订单' : '部分条目暂不能转')}><span data-convert-blockers>{blockers.map(b => <span key={b.lineId} style={{ display: 'block' }}>{maskSourceText(quotationConversionBlockerText(b))}</span>)}{uiText("请先在开发模块记录需求方认可。")}</span></Banner>}
     {!kind && <div className="mist-col" role="group" aria-label={uiText("订单来源")} style={{ gap: 8 }}>{options.map(option => {
       const empty = option.count === 0;
       const guideKey = option.kind === 'manual' ? 'order-source.manual' : option.kind === 'quotation' ? 'order-source.quotation' : undefined;
@@ -342,7 +408,7 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite, w
       <div className="mist-col" role="radiogroup" aria-label={uiText("来源记录")} style={{ gap: 6, maxHeight: 320, overflow: 'auto' }}>{list.length ? list : <EmptyState compact title={uiText("没有匹配的来源记录")} />}</div>
       {pickedQuote && <div className="mist-col" role="group" aria-label={uiText("本次转单条目")} style={{ gap: 6 }} data-convert-lines>
         <small className="mist-muted">{uiText("勾选本次转单的条目；未勾选的条目之后可再转另一张订单，或在报价详情标记不再转。")}</small>
-        {pickedLines.map(line => { const blocked = blockers.find(b => b.lineId === line.id); return <Checkbox key={line.id} checked={chosen.includes(line.id)} disabled={!!blocked || formLocked} onChange={on => setLineIds(ids => on ? [...ids, line.id] : ids.filter(id => id !== line.id))} label={<span>{line.name} · <span className="mist-num">{line.qty} {uiText(line.unit)} × {line.price}</span>{blocked && <small className="mist-tone-warn">{uiText(" · 未获认可，暂不能转")}</small>}</span>} />; })}
+        {pickedLines.map(line => { const blocked = blockers.find(b => b.lineId === line.id); return <Checkbox key={line.id} checked={chosen.includes(line.id)} disabled={!!blocked || formLocked} onChange={on => setLineIds(ids => on ? [...ids, line.id] : ids.filter(id => id !== line.id))} label={<span>{maskSourceText(line.name)} · <span className="mist-num">{line.qty} {uiText(line.unit)} × {line.price}</span>{blocked && <small className="mist-tone-warn">{uiText(" · 未获认可，暂不能转")}</small>}</span>} />; })}
       </div>}
       {kind === 'quotation' ? <FormGrid><Field label={uiText("订单交期")} required><TextInput disabled={formLocked} aria-label={uiText("订单交期")} type="date" value={due} onChange={event => setDue(event.target.value)} /></Field><Field label={uiText("负责人")} required><Select disabled={formLocked || !canChangeOwner} aria-label={uiText("负责人")} value={owner} placeholder={uiText("选择负责人")} onChange={event => setOwner(event.target.value)} options={memberSelectOptions(members)} /></Field></FormGrid>
         : <p className="mist-note">{uiText("将带入品名、款号 / 品号与单位；数量、销售单价、交期在草稿中填写，来源会随条目一起保存。")}</p>}

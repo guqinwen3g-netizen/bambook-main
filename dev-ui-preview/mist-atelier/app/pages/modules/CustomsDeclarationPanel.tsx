@@ -17,6 +17,22 @@ import { CUSTOMS_ELEMENT_OPTIONS, CUSTOMS_UNITS, localizedUnitOptions } from '..
 import { isRevisionConflictError } from './useRevisionLock';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
+import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+
+function declTextHasHidden(raw: string | null | undefined, hiddenNames: string[]): boolean {
+  return Boolean(raw && hiddenNames.length && replaceHiddenCounterpartyNames(raw, hiddenNames, '__HIDDEN__') !== raw);
+}
+
+function classificationHasHidden(c: CustomsClassification, hiddenNames: string[]): boolean {
+  if (!hiddenNames.length) return false;
+  return [c.declaredName, c.note, ...c.styles, ...(c.colors || []), ...c.elements, c.voided?.reason].some(v => declTextHasHidden(v, hiddenNames));
+}
+
+function customsItemHasHidden(i: CustomsDeclarationItem, hiddenNames: string[]): boolean {
+  if (!hiddenNames.length) return false;
+  const auto = generatedItem(i);
+  return [i.declaredName, i.elements, i.origin, i.destination, i.adjusted?.reason, auto.declaredName, auto.elements].some(v => declTextHasHidden(v, hiddenNames));
+}
 
 type MistRunFn = (c: MistCommand, options?: { expectedRevision?: number }) => Promise<unknown>;
 const validRevision = (revision: unknown): number | undefined =>
@@ -116,6 +132,20 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const getLiveRevisionRef = React.useRef(getLiveRevision);
   getLiveRevisionRef.current = getLiveRevision;
   const session = useOptionalMistSession();
+  const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
+  const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenClassNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskClassText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenClassNames.length ? replaceHiddenCounterpartyNames(raw, hiddenClassNames) : (raw || '')),
+    [hiddenClassNames],
+  );
+  const stripClassSearch = React.useCallback(
+    (raw?: string | null) => stripHiddenCounterpartyNames(raw, hiddenClassNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [hiddenClassNames, canReadCustomers, canReadSuppliers],
+  );
   const workspaceId = workspace?.id ?? '';
   const ledgerScope = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}\0${scopeKey}`;
   const renderedRevision = validRevision(workspace?.revision);
@@ -167,13 +197,13 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const all = allClassifications.filter(c => c.family === domain);
   const otherDomain: CustomsFamily = domain === 'fabric' ? 'garment' : 'fabric';
   const otherCount = allClassifications.filter(c => c.family === otherDomain && !c.voided).length;
-  const rows = all.filter(c => (showVoided || !c.voided) && (!needle || `${c.code} ${c.hsCode} ${c.declaredName} ${c.styles.join(' ')} ${(c.colors||[]).join(' ')}`.toLowerCase().includes(needle)));
+  const rows = all.filter(c => (showVoided || !c.voided) && (!needle || `${c.code} ${c.hsCode} ${stripClassSearch(c.declaredName)} ${c.styles.map(stripClassSearch).join(' ')} ${(c.colors||[]).map(stripClassSearch).join(' ')}`.toLowerCase().includes(needle)));
   const pagination = useTablePagination(rows.length, JSON.stringify([scopeKey, domain, needle, showVoided]));
   const pagedRows = rows.slice(pagination.start, pagination.end);
-  const liveRef = React.useRef({ state, scopeKey, ledgerScope, run });
+  const liveRef = React.useRef({ state, scopeKey, ledgerScope, run, canReadCustomers, canReadSuppliers });
   React.useLayoutEffect(() => {
     renderedRevisionRef.current = renderedRevision;
-    liveRef.current = { state, scopeKey, ledgerScope, run };
+    liveRef.current = { state, scopeKey, ledgerScope, run, canReadCustomers, canReadSuppliers };
     if (activeScopeRef.current !== ledgerScope) {
       activeScopeRef.current = ledgerScope;
       scopeEpochRef.current += 1;
@@ -187,7 +217,7 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
     ) {
       consumedRevisionRef.current = undefined;
     }
-  }, [ledgerScope, renderedRevision, state, scopeKey, run]);
+  }, [ledgerScope, renderedRevision, state, scopeKey, run, canReadCustomers, canReadSuppliers]);
   const guardClassification = (source: CustomsClassification): { runner: MistRunFn } => {
     const sourceScopeKey = scopeKey;
     const sourceLedgerScope = ledgerScope;
@@ -202,6 +232,15 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
       const current = readCustomsClassifications(checked.state).find(x => x.id === source.id);
       if (!current || current.voided || generatedDocFingerprint(current) !== basis) {
         return Promise.reject(new Error('商品归类已更新，请重新打开后核对'));
+      }
+      if (command.type === 'fulfillment.customs.classify.save') {
+        const liveHidden = collectHiddenCounterpartyNames(checked.state, {
+          canReadCustomers: checked.canReadCustomers,
+          canReadSuppliers: checked.canReadSuppliers,
+        });
+        if (classificationHasHidden(current, liveHidden)) {
+          return Promise.reject(new Error('当前账号无权查看该商品归类包含的保密信息，暂不可编辑'));
+        }
       }
       const usedRevision = validRevision(options?.expectedRevision) ?? openedRevision;
       return Promise.resolve(runAtRevision(checked.run, command, openedRevision, options)).then(res => {
@@ -255,11 +294,14 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
   const canClassify = can && !isRowScopedLedger;
   const columns: Column<CustomsClassification>[] = [
     { key: 'code', header: '归类 / 商品编号', width: 'minmax(150px,1fr)', render: c => <div className="mist-col" style={{ gap: 2 }}><Mono>{hsText(c.hsCode)}</Mono><small className="mist-muted">{c.code}{uiText(c.voided ? ' · 已作废' : '')}</small></div> },
-    { key: 'name', header: '申报品名', width: 'minmax(140px,1.2fr)', render: c => <span>{c.declaredName}</span> },
-    { key: 'elements', header: '申报要素', hideOnMobile: true, render: c => <small>{[c.brandType, c.preference, ...c.elements].join('|')}</small> },
+    { key: 'name', header: '申报品名', width: 'minmax(140px,1.2fr)', render: c => <span>{maskClassText(c.declaredName)}</span> },
+    { key: 'elements', header: '申报要素', hideOnMobile: true, render: c => <small>{[c.brandType, c.preference, ...c.elements.map(e => maskClassText(e))].join('|')}</small> },
     { key: 'unit', header: '法定单位', width: '100px', hideOnMobile: true, render: c => [uiUnit(c.legalUnit), uiUnit(c.secondUnit)].filter(Boolean).join(' / ') },
-    { key: 'styles', header: '适用款号', width: 'minmax(120px,1fr)', preserveCell: true, render: c => c.styles.join(locale === 'en-US' ? ', ' : '、')+(c.family==='fabric'?` · ${c.colors?.length?c.colors.join(locale === 'en-US' ? ', ' : '、'):uiText('全部颜色')}`:'') },
-    ...(canClassify ? [{ key: 'act', header: '', width: 'minmax(160px, 200px)', align: 'right' as const, render: (c: CustomsClassification) => c.voided ? <span className="mist-muted">{c.voided.reason}</span> : <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}><Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`修改 ${c.code}`} onClick={() => { const g = guardClassification(c); open(classificationSpec(c.family, g.runner, c)); }}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废此条 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废此条")}</Button></span> }] : []),
+    { key: 'styles', header: '适用款号', width: 'minmax(120px,1fr)', preserveCell: true, render: c => c.styles.map(st => maskClassText(st)).join(locale === 'en-US' ? ', ' : '、')+(c.family==='fabric'?` · ${c.colors?.length?c.colors.map(col => maskClassText(col)).join(locale === 'en-US' ? ', ' : '、'):uiText('全部颜色')}`:'') },
+    ...(canClassify ? [{ key: 'act', header: '', width: 'minmax(160px, 200px)', align: 'right' as const, render: (c: CustomsClassification) => {
+      const hiddenEditBlocked = classificationHasHidden(c, hiddenClassNames);
+      return c.voided ? <span className="mist-muted">{maskClassText(c.voided.reason)}</span> : <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}><Button size="sm" icon={Pencil} disabled={locked || hiddenEditBlocked} title={hiddenEditBlocked ? uiText('当前账号无权查看该商品归类包含的保密信息，暂不可编辑') : undefined} aria-label={ui`修改 ${c.code}`} onClick={() => { if (hiddenEditBlocked) return; const g = guardClassification(c); open(classificationSpec(c.family, g.runner, c)); }}>{uiText("修改")}</Button><Button size="sm" variant="danger" icon={Ban} disabled={locked} aria-label={ui`作废此条 ${c.code}`} onClick={() => open(voidSpec(c))}>{uiText("作废此条")}</Button></span>;
+    } }] : []),
   ];
   return <div className="mist-section"><Card data-customs-classifications>
     <CardHeader title={ui`${uiText(CUSTOMS_FAMILY_LABEL[domain])}商品归类 · ${all.filter(c => !c.voided).length}`}
@@ -269,13 +311,14 @@ export function CustomsClassificationLedger({ state, domain, needle, can, locked
 }
 
 /** 手工微调一个商品项：只改申报品名、要素与法定数量；商品编号、成交数量与总价随归类与出运，不在这里改。 */
-export function adjustItemSpec(c: FulfillmentCustoms, item: CustomsDeclarationItem, run: MistRunFn, expectedRevision?: number): ModuleEditorSpec {
+export function adjustItemSpec(c: FulfillmentCustoms, item: CustomsDeclarationItem, run: MistRunFn, expectedRevision?: number, maskText?: (raw?: string | null) => string): ModuleEditorSpec {
   const auto = generatedItem(item);
+  const safeAuto = (raw: string) => (maskText ? maskText(raw) : raw);
   return {
     title: `调整申报商品项 ${item.no}`, submitLabel: '保存调整',
     fields: [
-      { ...field('declaredName', '申报品名'), hint: `自动值：${auto.declaredName}` },
-      { ...field('elements', '申报要素', 'textarea'), hint: `按“|”分隔；自动值：${auto.elements}` },
+      { ...field('declaredName', '申报品名'), hint: `自动值：${safeAuto(auto.declaredName)}` },
+      { ...field('elements', '申报要素', 'textarea'), hint: `按“|”分隔；自动值：${safeAuto(auto.elements)}` },
       { ...field('legalQty', uiUnit(item.legalUnit) ? ui`法定数量（${uiUnit(item.legalUnit)}）` : uiText('法定数量'), 'number'), min: customsQuantityStep(item.legalUnit), step: customsQuantityStep(item.legalUnit), hint: `自动值：${auto.legalQty}` },
       ...(item.secondUnit ? [{ ...field('secondQty', uiUnit(item.secondUnit) ? ui`第二数量（${uiUnit(item.secondUnit)}）` : uiText('第二数量'), 'number'), min: customsQuantityStep(item.secondUnit), step: customsQuantityStep(item.secondUnit), hint: `自动值：${auto.secondQty ?? '—'}` }] : []),
       { ...field('reason', '调整原因', 'textarea'), hint: undefined },
@@ -294,6 +337,20 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
   const session = useOptionalMistSession();
   const canReadCustomers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('relations:read');
   const canReadSuppliers = !session || typeof session.hasPermission !== 'function' || session.hasPermission('suppliers:read');
+  const hiddenItemNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskItemText = React.useCallback(
+    (raw?: string | null) => (raw && hiddenItemNames.length ? replaceHiddenCounterpartyNames(raw, hiddenItemNames) : (raw || '')),
+    [hiddenItemNames],
+  );
+  const maskItemPort = React.useCallback(
+    (raw?: string | null) => maskItemText(maskSupplierLocation(raw, state, canReadSuppliers)),
+    [maskItemText, state, canReadSuppliers],
+  );
+  const liveItemStateRef = React.useRef({ state, canReadCustomers, canReadSuppliers });
+  liveItemStateRef.current = { state, canReadCustomers, canReadSuppliers };
   const workspaceId = workspace?.id ?? '';
   const workspaceScopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}`;
   const recordKey = `${workspaceScopeKey}\0${c.id}`;
@@ -393,6 +450,19 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
       ) {
         return Promise.reject(new Error('报关资料已更新，请重新打开后核对'));
       }
+      if (command.type === 'fulfillment.customs.item.adjust') {
+        const liveCtx = liveItemStateRef.current;
+        const liveHidden = collectHiddenCounterpartyNames(liveCtx.state, {
+          canReadCustomers: liveCtx.canReadCustomers,
+          canReadSuppliers: liveCtx.canReadSuppliers,
+        });
+        const liveCustoms = liveCtx.state.fulfillment.customs.find(x => x.id === c.id);
+        const targetNo = (command.payload as { no?: number }).no;
+        const liveItem = liveCustoms?.items?.find(x => x.no === targetNo);
+        if (liveItem && customsItemHasHidden(liveItem, liveHidden)) {
+          return Promise.reject(new Error('当前账号无权查看该商品项包含的保密信息，暂不可调整'));
+        }
+      }
       const usedRevision = validRevision(options?.expectedRevision) ?? openedRevision;
       return Promise.resolve(runAtRevision(runRef.current, command, openedRevision, options)).then(res => {
         if (
@@ -472,6 +542,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
   const family: CustomsFamily = s?.domain === 'fabric' ? 'fabric' : 'garment';
   const unclassified = s ? [...new Map(s.lines.map(l => state.orderLines.find(ol => ol.id === l.lineId)).filter((ol): ol is NonNullable<typeof ol> => !!ol?.style && !classificationForStyle(state, ol.style)).map(ol => [ol.style, ol])).values()] : [];
   const seed = unclassified.length ? { hsCode: hsDigits(c.hsCode || '').length === 10 && !c.hsCode.includes('/') ? hsDigits(c.hsCode) : '', declaredName: unclassified.length === 1 ? unclassified[0].name : '', styles: unclassified.map(ol => ol.style) } : undefined;
+  const seedHasHidden = Boolean(seed && [seed.declaredName, ...seed.styles].some(v => declTextHasHidden(v, hiddenItemNames)));
   const totalsMinor = new Map<string, bigint>();
   const invalidCurrencies = new Set<string>();
   const currencies: string[] = [];
@@ -484,10 +555,13 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
   const columns: Column<CustomsDeclarationItem>[] = [
     { key: 'no', header: '项号', width: '52px', render: i => i.no },
     { key: 'hs', header: '商品编号', width: '120px', render: i => <Mono>{hsText(i.hsCode)}</Mono> },
-    { key: 'name', header: '商品名称及规格型号', width: 'minmax(200px,2fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.declaredName}</b><small className="mist-muted">{i.elements}</small>{i.adjusted && <small data-customs-item-adjusted={i.no}><Pill tone="warn">{uiText("手工调整")}</Pill> {i.adjusted.fields.map(k => uiText(CUSTOMS_FIELD_LABEL[k])).join(locale === 'en-US' ? ', ' : '、')} · {i.adjusted.actor} · {i.adjusted.reason}</small>}</div> },
+    { key: 'name', header: '商品名称及规格型号', width: 'minmax(200px,2fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{maskItemText(i.declaredName)}</b><small className="mist-muted">{maskItemText(i.elements)}</small>{i.adjusted && <small data-customs-item-adjusted={i.no}><Pill tone="warn">{uiText("手工调整")}</Pill> {i.adjusted.fields.map(k => uiText(CUSTOMS_FIELD_LABEL[k])).join(locale === 'en-US' ? ', ' : '、')} · {i.adjusted.actor} · {maskItemText(i.adjusted.reason)}</small>}</div> },
     { key: 'qty', header: '数量及单位', width: 'minmax(120px,1fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{qtyWithUnit(i.quantity, i.unit)}</span><small className="mist-muted">{uiText("法定 ")}{qtyWithUnit(i.legalQty, i.legalUnit)}{i.secondUnit ? <> · {qtyWithUnit(i.secondQty ?? '—', i.secondUnit)}</> : ''}</small></div> },
     { key: 'price', header: '单价 / 总价', width: '140px', align: 'right', render: i => { const lineMinor = safeCustomsItemMinor(i.amount); return <div className="mist-col" style={{ gap: 2 }}><span>{typeof i.unitPrice === 'number' && Number.isFinite(i.unitPrice) && i.unitPrice >= 0 ? i.unitPrice : '—'}</span><b>{i.currency} {lineMinor === null ? '—' : formatMinorBig(lineMinor)}</b></div>; } },
-    ...(editable ? [{ key: 'act', header: '', width: '84px', align: 'right' as const, render: (i: CustomsDeclarationItem) => <Button size="sm" icon={Pencil} disabled={busy} aria-label={ui`调整商品项 ${i.no}`} onClick={() => { const g = guardDialogRun(); open(adjustItemSpec(c, i, g.runner)); }}>{uiText("调整")}</Button> }] : []),
+    ...(editable ? [{ key: 'act', header: '', width: '84px', align: 'right' as const, render: (i: CustomsDeclarationItem) => {
+      const itemHidden = customsItemHasHidden(i, hiddenItemNames);
+      return <Button size="sm" icon={Pencil} disabled={busy || itemHidden} title={itemHidden ? uiText('当前账号无权查看该商品项包含的保密信息，暂不可调整') : undefined} aria-label={ui`调整商品项 ${i.no}`} onClick={() => { if (itemHidden) return; const g = guardDialogRun(); open(adjustItemSpec(c, i, g.runner, undefined, maskItemText)); }}>{uiText("调整")}</Button>;
+    } }] : []),
   ];
   return <DetailBlock title={uiText("申报商品项")} aside={items.length ? <span className="mist-muted">{c.itemsBy} · {c.itemsAt?businessWhen(c.itemsAt):'—'}</span> : undefined}>
     {items.length > 0 ? <>
@@ -497,14 +571,14 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
       <Facts cols={4} items={[{ label: '件数', value: typeof c.packages === 'number' && Number.isFinite(c.packages) ? qtyWithUnit(c.packages, '件') : '—' }, { label: '毛重', value: typeof c.grossWeight === 'number' && Number.isFinite(c.grossWeight) ? `${c.grossWeight} kg` : '—' }, { label: '净重', value: typeof c.netWeight === 'number' && Number.isFinite(c.netWeight) ? `${c.netWeight} kg` : '—' }, { label: '总价', value: currencies.map(cur => invalidCurrencies.has(cur) ? `${cur} —` : `${cur} ${formatMinorBig(totalsMinor.get(cur) ?? BigInt(0))}`).join(' / ') }]} />
     </> : <span className="mist-note">{uiText("尚未生成")}</span>}
     {actionError && <Banner tone="bad" title={uiText("报关操作未完成")}><span>{actionError}</span></Banner>}
-    {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}><span>{draft.blockers.map(b => translateCustomsBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；')}</span></Banner>}
+    {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}><span>{draft.blockers.map(b => maskItemText(translateCustomsBlocker(b, locale))).join(locale === 'en-US' ? '; ' : '；')}</span></Banner>}
     {can && c.status !== 'cleared' && <ActionBar busy={busy} actions={[
       { label: items.length ? '重新生成商品项' : '生成申报商品项', icon: ListChecks, primary: editable && (!items.length || stale), reason, guideKey: 'customs.items-generate', sensitive: true, onClick: () => executeAction({ type: 'fulfillment.customs.items', payload: { id: c.id } } as MistCommand) },
-      ...(seed && editable && !isRowScopedItems ? [{ label: '为本票款号建立归类', icon: Plus, onClick: () => { const g = guardDialogRun(); open(classificationSpec(family, g.runner, undefined, seed)); } }] : []),
+      ...(seed && editable && !isRowScopedItems ? [{ label: '为本票款号建立归类', icon: Plus, reason: seedHasHidden ? '当前账号无权查看待归类款号包含的保密信息，暂不可预填建立' : false, onClick: () => { if (seedHasHidden) return; const g = guardDialogRun(); open(classificationSpec(family, g.runner, undefined, seed)); } }] : []),
       { label: '维护商品归类', onClick: onClassify },
     ] as ReasonedAction[]} />}
     {s && <ActionBar busy={busy} actions={[
-      { label: '导出商品项 Excel', icon: Download, onClick: () => downloadModuleXlsx(`${c.code}-申报商品项.xlsx`, [{ name: '申报商品项', headers: ['项号', '商品编号', '商品名称', '申报要素', '成交数量', '成交单位', '法定数量', '法定单位', '第二数量', '第二单位', '单价', '总价', '币制', '原产国', '最终目的国'], rows: items.map(i => [i.no, hsText(i.hsCode), i.declaredName, i.elements, i.quantity, i.unit, i.legalQty, i.legalUnit, i.secondQty ?? '', i.secondUnit, i.unitPrice, i.amount, i.currency, i.origin, i.destination]) }, { name: '表头', headers: ['项目', '内容'], rows: [['出运', s.code], ['收货人', canReadCustomers ? s.consignee : (s.consignee ? uiText('已隐藏') : '')], ['起运港', s.portOfLoading], ['目的港', s.portOfDischarge], ['成交方式', s.incoterm], ['件数', c.packages ?? ''], ['毛重 kg', c.grossWeight ?? ''], ['净重 kg', c.netWeight ?? ''], ['报关行', canReadSuppliers ? c.broker : (c.broker ? uiText('已隐藏') : '')], ['贸易方式', c.tradeMode]] }]), reason: !items.length ? '请先生成申报商品项' : false },
+      { label: '导出商品项 Excel', icon: Download, onClick: () => downloadModuleXlsx(`${c.code}-申报商品项.xlsx`, [{ name: '申报商品项', headers: ['项号', '商品编号', '商品名称', '申报要素', '成交数量', '成交单位', '法定数量', '法定单位', '第二数量', '第二单位', '单价', '总价', '币制', '原产国', '最终目的国'], rows: items.map(i => [i.no, hsText(i.hsCode), maskItemText(i.declaredName), maskItemText(i.elements), i.quantity, i.unit, i.legalQty, i.legalUnit, i.secondQty ?? '', i.secondUnit, i.unitPrice, i.amount, i.currency, maskItemPort(i.origin), maskItemPort(i.destination)]) }, { name: '表头', headers: ['项目', '内容'], rows: [['出运', s.code], ['收货人', canReadCustomers ? maskItemText(s.consignee) : (s.consignee ? uiText('已隐藏') : '')], ['起运港', maskItemPort(s.portOfLoading)], ['目的港', maskItemPort(s.portOfDischarge)], ['成交方式', maskItemText(s.incoterm)], ['件数', c.packages ?? ''], ['毛重 kg', c.grossWeight ?? ''], ['净重 kg', c.netWeight ?? ''], ['报关行', canReadSuppliers ? maskItemText(c.broker) : (c.broker ? uiText('已隐藏') : '')], ['贸易方式', maskItemText(c.tradeMode)]] }]), reason: !items.length ? '请先生成申报商品项' : false },
       { label: '生成报关单草稿', icon: FileText, sensitive: true, onClick: () => executeAction({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CD' } } as MistCommand), reason: !can ? '需要报关单证权限' : documentGenerationBlocker(state, s, 'CD') || false },
       { label: '生成报关委托书', icon: FileText, sensitive: true, onClick: () => executeAction({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CDA' } } as MistCommand), reason: !can ? '需要报关单证权限' : documentGenerationBlocker(state, s, 'CDA') || false },
     ] as ReasonedAction[]} />}

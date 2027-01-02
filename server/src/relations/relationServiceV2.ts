@@ -161,6 +161,7 @@ export type RelationV2Error =
   | 'CREDIT_FROZEN_OR_REVOKED'
   | 'SEQUENCE_FAILED'
   | 'AUTHORIZATION_UNAVAILABLE'
+  | 'ORDER_LINES_CAP_EXCEEDED'
   | 'INTERNAL_ERROR';
 
 export interface RelationV2Result<T = any> {
@@ -1198,11 +1199,11 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       const rel = await (prisma as any).relation.findFirst({
         where: { id, deletedAt: null, ...scopeWhere },
         include: {
-          contacts: { where: { deletedAt: null }, orderBy: { isPrimary: 'desc' } },
-          creditLimits: { where: { deletedAt: null, status: 'Active' }, take: 1, orderBy: { createdAt: 'desc' } },
-          followUpRecords: { where: { deletedAt: null }, take: 20, orderBy: { followUpAt: 'desc' } },
-          opportunities: { where: { deletedAt: null }, take: 20, orderBy: { createdAt: 'desc' } },
-          customerTiers: { where: { deletedAt: null }, take: 1, orderBy: { createdAt: 'desc' } },
+          contacts: { where: { deletedAt: null }, take: 500, orderBy: [{ isPrimary: 'desc' }, { id: 'asc' }] },
+          creditLimits: { where: { deletedAt: null, status: 'Active' }, take: 1, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] },
+          followUpRecords: { where: { deletedAt: null }, take: 20, orderBy: [{ followUpAt: 'desc' }, { id: 'desc' }] },
+          opportunities: { where: { deletedAt: null }, take: 20, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] },
+          customerTiers: { where: { deletedAt: null }, take: 1, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }] },
           factoryProfile: true,
         },
       });
@@ -1232,7 +1233,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         canReadOrders
           ? (prisma as any).order.findMany({
               where: { customerRelationId: id, deletedAt: null },
-              select: { id: true, code: true, status: true, type: true, product: true, quantity: true, unit:true, lines:{select:{quantity:true,unit:true,netValue:true}}, totalNet: true, quoteAmount: true, dueDate: true, createdAt: true },
+              select: { id: true, code: true, status: true, type: true, product: true, quantity: true, unit:true, lines:{select:{quantity:true,unit:true,netValue:true}, orderBy: [{ lineNumber: 'asc' }, { id: 'asc' }], take: 2001}, totalNet: true, quoteAmount: true, dueDate: true, createdAt: true },
               take: 51,
               orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
             })
@@ -1279,6 +1280,9 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       };
       const hasMoreOrders = rawOrders.length > 50;
       const orders = hasMoreOrders ? rawOrders.slice(0, 50) : rawOrders;
+      if (orders.some((o: any) => Array.isArray(o?.lines) && o.lines.length > 2000)) {
+        return { ok: false, error: { code: 'ORDER_LINES_CAP_EXCEEDED', message: '订单明细行数超出单次读取安全上限，请联系管理员核对' } };
+      }
       let orderCount: number | null = canReadOrders ? orders.length : null;
       let totalOrderAmount: number | null = canReadOrders ? orders.reduce((sum: number, o: any) => sum + orderAmountOf(o), 0) : null;
       let arTotal: number | null = canReadInvoices ? 0 : null;

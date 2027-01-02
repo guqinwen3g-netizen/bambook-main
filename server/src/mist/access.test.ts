@@ -159,8 +159,9 @@ it('gives invoice readers only the linked payment-anchor date without granting t
  expect(projectState(s,actor(['shipments:read']),empty).state.invoices).toEqual([]);
 });
 
-it('keeps new unlinked assistant drafts on the author account without rewriting legacy or order drafts', () => {
+it('keeps new unlinked assistant drafts on the author account and gates order-linked drafts on orders:read and visible orders', () => {
   const state = empty(), base = { title: '业务备忘', content: '本地模拟', createdAt: context.now };
+  state.orders = [{ id: 'order', code: 'SO-1', customerId: 'c1', customer: 'Acme', ownerId: 'peer', lines: 1, total: 100, currency: 'USD', due: '2026-12-01', type: 'garment', checklist: [], handoffAt: null, createdAt: context.now, updatedAt: context.now } as any];
   state.platform.assistantDrafts = [
     { ...base, id: 'mine', orderId: '', ownerId: 'author' },
     { ...base, id: 'other', orderId: '', ownerId: 'peer' },
@@ -168,10 +169,14 @@ it('keeps new unlinked assistant drafts on the author account without rewriting 
     { ...base, id: 'legacy', orderId: '' },
   ];
   const before = structuredClone(state);
-  const mine = projectState(state, actor(['ai:chat'], 'author'), empty).state.platform.assistantDrafts;
-  const unassigned = projectState(state, actor(['ai:chat', 'company:admin'], 'another'), empty).state.platform.assistantDrafts;
-  expect(mine.map(r => r.id)).toEqual(['mine', 'linked', 'legacy']);
-  expect(unassigned.map(r => r.id)).toEqual(['linked', 'legacy']);
+  const mineNoOrders = projectState(state, actor(['ai:chat'], 'author'), empty).state.platform.assistantDrafts;
+  const mineWithOrders = projectState(state, actor(['ai:chat', 'orders:read'], 'author'), empty).state.platform.assistantDrafts;
+  const unassignedNoOrders = projectState(state, actor(['ai:chat', 'company:admin'], 'another'), empty).state.platform.assistantDrafts;
+  const unassignedWithOrders = projectState(state, actor(['ai:chat', 'orders:read'], 'another'), empty).state.platform.assistantDrafts;
+  expect(mineNoOrders.map(r => r.id)).toEqual(['mine', 'legacy']);
+  expect(mineWithOrders.map(r => r.id)).toEqual(['mine', 'linked', 'legacy']);
+  expect(unassignedNoOrders.map(r => r.id)).toEqual(['legacy']);
+  expect(unassignedWithOrders.map(r => r.id)).toEqual(['linked', 'legacy']);
   expect(projectState(state, actor([], 'author'), empty).state.platform.assistantDrafts).toEqual([]);
   expect(state).toEqual(before);
 });

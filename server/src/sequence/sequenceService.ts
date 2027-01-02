@@ -559,10 +559,15 @@ export function createSequenceService(prisma: PrismaClient) {
     const [total, items] = await Promise.all([
       typeof countFn === 'function'
         ? countFn.call(db.voidedNumber, { where })
-        : db.voidedNumber.findMany({ where, select: { id: true } } as any).then((rows: any) => (rows || []).length),
+        : db.voidedNumber.findMany({ where, select: { id: true }, orderBy: { id: 'asc' }, take: 10001 } as any).then((rows: any) => {
+            if (Array.isArray(rows) && rows.length > 10000) {
+              throw Object.assign(new Error('作废编号总数超出安全统计上限，请缩小筛选范围'), { code: 'SEQUENCE_VOID_COUNT_CAP_EXCEEDED', statusCode: 503 });
+            }
+            return (rows || []).length;
+          }),
       db.voidedNumber.findMany({
         where,
-        orderBy: { voidedAt: 'desc' } as any,
+        orderBy: [{ voidedAt: 'desc' }, { id: 'desc' }] as any,
         take,
         skip,
       } as any),

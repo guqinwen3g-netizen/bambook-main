@@ -161,6 +161,9 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(190019, 2)`;
         const adminStatus = await verifyPlatformAdminInTx(tx, actor, actor.rawToken);
         if (adminStatus !== 'ok') return adminStatus;
+        if (typeof (tx as any).$queryRaw === 'function') {
+          await (tx as any).$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${email}, 91))`;
+        }
         if (await tx.userAccount.findFirst({ where: { email: { equals: email, mode: 'insensitive' } } })) return null;
         const row = await tx.userAccount.create({ data: { id: 'platform_' + randomUUID(), displayName, email, passwordHash, platformRole: 'platform_admin', status: 'active', metadata: { forceChangePassword: true } }, select: { id: true, displayName: true, email: true, status: true, lastLoginAt: true } });
         const { actorId: auditActorId, unknownClaim } = await resolveAuditActorId(tx, actor.userId);

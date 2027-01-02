@@ -1720,11 +1720,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
             await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
             await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid AND "headId" = ${id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
             await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${id} AND "departmentId" IN (SELECT "id" FROM "Department" WHERE "companyId" = ${companyId}::uuid) ORDER BY "id" ASC FOR NO KEY UPDATE`;
+            await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${companyId}::uuid) FOR NO KEY UPDATE`;
           } else {
             await tx.$queryRaw`SELECT "id" FROM "Department" WHERE "headId" = ${id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
             await tx.$queryRaw`SELECT "id" FROM "Team" WHERE "leaderId" = ${id} ORDER BY "id" ASC FOR NO KEY UPDATE`;
+            await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
           }
-          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
         }
         const lockedTarget = typeof tx.userAccount?.findUnique === 'function'
           ? await tx.userAccount.findUnique({ where: { id }, select: { email: true } })
@@ -2052,7 +2053,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
         await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${approvingCompanyId}::uuid FOR NO KEY UPDATE`;
       }
       if (typeof (tx as any).$queryRaw === 'function') {
-        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
+        if (approvingCompanyId) {
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${approvingCompanyId}::uuid) FOR NO KEY UPDATE`;
+        } else {
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR NO KEY UPDATE`;
+        }
       }
       const current = await tx.userAccount.findUnique({ where: { id } });
       if (!current) throw new RoleWriteRejectedError('用户不存在。', 404, 'NOT_FOUND');

@@ -59,7 +59,7 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     if (suppliedNormalizedEmail) {
       await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtextextended(${suppliedNormalizedEmail}, 91))`;
     }
-    await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} FOR NO KEY UPDATE`;
+    await tx.$queryRaw`SELECT "id" FROM "UserAccount" WHERE "id" = ${input.userId} AND "id" IN (SELECT "userId" FROM "CompanyMember" WHERE "companyId" = ${input.companyId}::uuid) FOR NO KEY UPDATE`;
     const lockedCompany = typeof tx.company?.findUnique === 'function'
       ? await tx.company.findUnique({ where: { id: input.companyId }, select: { status: true, settings: true } })
       : undefined;
