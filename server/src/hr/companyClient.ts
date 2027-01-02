@@ -49,6 +49,7 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
         }
         const member = { status: 'active', deletedAt: null, companyMembers: { some: { companyId, status: 'active' } } };
         const scopes: Record<string, any> = {
+          company: { id: companyId },
           department: { companyId }, role: { companyId }, userAccount: member,
           userRole: { role: { companyId } }, team: { department: { companyId } },
           teamMember: { team: { department: { companyId } } }, jobPosition: { department: { companyId } },
@@ -59,14 +60,19 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
         const scope = scopes[String(key)];
         // HR reads company-scoped grants (via team.department.companyId) and revokes them while dissolving a team.
         // All other teamDataGrant operations (create/delete/update/findFirst/findUnique/etc.) remain unavailable.
-        // companyMember is read-only (findFirst/findMany/count) scoped to the active company.
+        // company and companyMember are read-only scoped to the active company.
         if (
           !scope
+          || (key === 'company' && operation !== 'findUnique' && operation !== 'findFirst')
           || (key === 'teamDataGrant' && operation !== 'updateMany' && operation !== 'findMany')
           || (key === 'companyMember' && operation !== 'findFirst' && operation !== 'findMany' && operation !== 'count')
         ) {
           if (key === 'auditLog' && operation === 'create') return fn.call(model, args);
           throw new CompanyAccessError('TENANT_ROUTE_UNAVAILABLE', '此人事接口尚未支持公司隔离。');
+        }
+        if (key === 'company') {
+          if (args.where?.id !== undefined && args.where.id !== companyId) return null;
+          return fn.call(model, { ...args, where: { ...args.where, id: companyId } });
         }
         const op = String(operation);
         const next = { ...args };

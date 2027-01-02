@@ -237,7 +237,10 @@ export function createDataDictionaryService(prisma: PrismaClient) {
     if (filter.category) where.category = filter.category;
     if (filter.scope) where.scope = filter.scope;
     if (filter.isSystem !== undefined) where.isSystem = filter.isSystem;
-    const rows = await d.dataDictionary.findMany({ where, orderBy: [{ category: 'asc' }, { code: 'asc' }] }) || [];
+    const rows = await d.dataDictionary.findMany({ where, orderBy: [{ category: 'asc' }, { code: 'asc' }, { id: 'asc' }], take: 501 }) || [];
+    if (rows.length > 500) {
+      throw dictError('数据字典数量超出安全查询上限，请按分类筛选', 'DICT_QUERY_CAP_EXCEEDED', 503);
+    }
     const snaps: DictSnapshot[] = rows.map(snapshotFromRow);
     if (filter.enabledOnly) {
       return snaps.map((s) => ({ ...s, entries: s.entries.filter((e) => !e.disabled) }));

@@ -37,7 +37,9 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { InlineReviewBar } from '../InlineReviewBar';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
-import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
+const DISCRETE_COUNT_UNITS = new Set(['件', '套', '条', '双', '个', '粒', '对', '张', '箱', '份', 'pcs', 'pc', 'pair', 'pairs', 'set', 'sets', 'ctn', 'carton', 'box']);
 
 type Domain = 'fabric' | 'garment';
 type StateFilter = 'all' | 'available' | 'inspecting' | 'isolated' | 'lent' | 'cleared';
@@ -195,11 +197,11 @@ export function InventoryPage() {
     const g = validRevision(a), p = validRevision(b);
     return g !== undefined && p !== undefined ? Math.max(g, p) : (g ?? p);
   };
-  const liveSource = React.useRef({ state, revision: maxLiveRev(getLiveRevision?.(), workspace?.revision), getLiveRevision });
+  const liveSource = React.useRef({ state, revision: maxLiveRev(getLiveRevision?.(), workspace?.revision), getLiveRevision, access: workspace?.access, userId: session.user?.id || '' });
   const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, authKey: curAuthKey });
   React.useLayoutEffect(() => {
-    liveSource.current = { state, revision: maxLiveRev(getLiveRevision?.(), workspace?.revision), getLiveRevision };
-  }, [state, workspace?.revision, getLiveRevision]);
+    liveSource.current = { state, revision: maxLiveRev(getLiveRevision?.(), workspace?.revision), getLiveRevision, access: workspace?.access, userId: session.user?.id || '' };
+  }, [state, workspace?.revision, workspace?.access, session.user?.id, getLiveRevision]);
   const stripExpectedRevision = (options?: Parameters<typeof run>[1]) => {
     if (!options || !('expectedRevision' in options)) return options;
     const { expectedRevision: _drop, ...rest } = options;
@@ -298,7 +300,7 @@ export function InventoryPage() {
       const order = orderById.get(line.orderId);
       if (order?.type === 'fabric') fabricLineIds.push(line.id);
       if (!isOrderOpenForStock(order) || isLineClosed(line as Parameters<typeof isLineClosed>[0]) || !isOrderWritableInScope(order, state, workspace?.access, session.user?.id || '')) continue;
-      const label = `${order?.code || ''} · ${line.style || ''} · ${line.name}`;
+      const label = `${order?.code || ''} · ${maskInvText(line.style)} · ${maskInvText(line.name)}`;
       rawLines.push({ value: line.id, label, preserveLabel: true, unit: line.unit, customerId: order?.customerId || '' });
       addToMap(labelCounts, label, 1);
     }
@@ -405,13 +407,11 @@ export function InventoryPage() {
         if (posWhHidden) return '';
         const masked = maskSupplierLocation(loc, state, canReadSuppliers, { factory: purchase?.supplier });
         if (!masked || masked === hiddenLit || masked === '已隐藏') return '';
-        const redacted = hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(masked, hiddenCounterpartyNames) : masked;
-        return redacted === hiddenLit || redacted === '已隐藏' ? '' : redacted;
+        return stripHiddenCounterpartyNames(masked, hiddenCounterpartyNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers });
       };
-      const rawOtherSource = stock.otherReceipt?.source || '';
-      const maskedOtherSource = rawOtherSource && hiddenCounterpartyNames.length ? replaceHiddenCounterpartyNames(rawOtherSource, hiddenCounterpartyNames) : rawOtherSource;
-      const searchableOtherSource = maskedOtherSource === hiddenLit || maskedOtherSource === '已隐藏' ? '' : maskedOtherSource;
-      const searchText = `${stock.name} ${stock.batchNumber || ''} ${stock.dyeLot || ''} ${searchableOtherSource} ${searchableLoc(stock.location)} ${stock.owner} ${positions.map(position => searchableLoc(position.location, true)).join(' ')} ${purchase?.code || ''} ${canReadSuppliers ? (purchase?.supplier || '') : ''} ${retCode || ''} ${searchWhName}`.toLowerCase();
+      const searchableOtherSource = stripHiddenCounterpartyNames(stock.otherReceipt?.source, hiddenCounterpartyNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers });
+      const searchableName = stripHiddenCounterpartyNames(stock.name, hiddenCounterpartyNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers });
+      const searchText = `${searchableName} ${stock.batchNumber || ''} ${stock.dyeLot || ''} ${searchableOtherSource} ${searchableLoc(stock.location)} ${stock.owner} ${positions.map(position => searchableLoc(position.location, true)).join(' ')} ${purchase?.code || ''} ${canReadSuppliers ? (purchase?.supplier || '') : ''} ${retCode || ''} ${searchWhName}`.toLowerCase();
       stockDerivedById.set(stock.id, {
         domain: stockDomain, state: st, sourceKind, outstanding, inTransit, receiptDay, ageDays,
         displayName, purchase, returnCode: retCode, warehouseName: whName, positions, searchText,
@@ -421,7 +421,7 @@ export function InventoryPage() {
       orderById, purchaseById, returnReceiptById, warehouseById, receiptUsedByTransferKey,
       stockDerivedById, activeWarehouses, fabricLineIds, lineOptions,
     };
-  }, [state, todayDay, workspace?.access, session, canReadSuppliers, hiddenCounterpartyNames]);
+  }, [state, todayDay, workspace?.access, session, canReadSuppliers, canReadCustomers, hiddenCounterpartyNames, maskInvText]);
   const receipt=route.id?inventoryIndex.returnReceiptById.get(route.id):undefined;
   const explicitClaim=route.section?.startsWith('claim:')===true,hasClaim=explicitClaim||!!receipt,claimId=explicitClaim?route.section!.slice(6):receipt?.claimId;
   const claim=state?.platform.claims.find(row=>row.id===claimId),incomingStock=f?.stock.find(row=>row.id===route.id);
@@ -703,7 +703,30 @@ export function InventoryPage() {
     const rt = f.returnReceipts.find(row => row.id === goods.returnReceiptId);
     if (!rt) return;
     const snap = revLock.capture();
-    editor.open({ title: '退货收货', fields: [{ ...field('warehouseId', '收货仓库', 'select', true, (f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + maskWarehouseName(row), preserveLabel: true }))), readonly: true }, { ...field('quantity', uiUnit(source.unit) ? `本次实收数量（${uiUnit(source.unit)}）` : '本次实收数量', 'number'), min: 0.0001, step: 'any' }, field('location', '库位'), field('batchNumber', '退货批号'), field('ownership', '货权', 'select', true, [emptyOption, ...(claim?.dispositions.find(row=>row.id===goods.dispositionId)?.kind==='Repair'?[]:[{ value: 'Owned', label: '我方货权' }]), { value: 'Transferred', label: '客户货权' }]), field('ownershipDate', '货权确认日期', 'date'), { ...field('ownershipEvidence', '货权依据', 'textarea') }, field('receivedAt', '收货日期', 'date'), { ...field('basis', '收货依据', 'textarea'), hint: `${source.style} · 批准 ${source.quantity}${unitSuffix(source.unit)}，已收 ${goods.receivedQuantity || 0}${unitSuffix(source.unit)}` }, field('fileId', '收货凭据', 'select', false, [emptyOption, ...state.files.map(file => ({ value: file.id, label: file.name, preserveLabel: true }))])], initialValues: { warehouseId: rt.warehouseId, quantity: '', location: '', batchNumber: '', ownership: '', ownershipDate: today(), ownershipEvidence: '', receivedAt: today(), basis: '', fileId: '' }, submit: v => runWithLock({ type: 'fulfillment.claimInventory.receive', payload: { goodsId: goods.id, quantity: number(v, 'quantity'), unit: source.unit, warehouseId: rt.warehouseId, location: text(v, 'location'), batchNumber: text(v, 'batchNumber'), ownership: text(v, 'ownership') as 'Owned' | 'Transferred', ownershipDate: text(v, 'ownershipDate'), ownershipEvidence: text(v, 'ownershipEvidence'), receivedAt: text(v, 'receivedAt'), basis: text(v, 'basis'), fileIds: text(v, 'fileId') ? [text(v, 'fileId')] : [] } }, snap) });
+    editor.open({ title: '退货收货', fields: [{ ...field('warehouseId', '收货仓库', 'select', true, (f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + maskWarehouseName(row), preserveLabel: true }))), readonly: true }, { ...field('quantity', uiUnit(source.unit) ? `本次实收数量（${uiUnit(source.unit)}）` : '本次实收数量', 'number'), min: 0.0001, step: 'any' }, field('location', '库位'), field('batchNumber', '退货批号'), field('ownership', '货权', 'select', true, [emptyOption, ...(claim?.dispositions.find(row=>row.id===goods.dispositionId)?.kind==='Repair'?[]:[{ value: 'Owned', label: '我方货权' }]), { value: 'Transferred', label: '客户货权' }]), field('ownershipDate', '货权确认日期', 'date'), { ...field('ownershipEvidence', '货权依据', 'textarea') }, field('receivedAt', '收货日期', 'date'), { ...field('basis', '收货依据', 'textarea'), hint: `${maskInvText(source.style)} · 批准 ${source.quantity}${unitSuffix(source.unit)}，已收 ${goods.receivedQuantity || 0}${unitSuffix(source.unit)}` }, field('fileId', '收货凭据', 'select', false, [emptyOption, ...state.files.map(file => ({ value: file.id, label: file.name, preserveLabel: true }))])], initialValues: { warehouseId: rt.warehouseId, quantity: '', location: '', batchNumber: '', ownership: '', ownershipDate: today(), ownershipEvidence: '', receivedAt: today(), basis: '', fileId: '' }, submit: v => {
+      const receivedAt = text(v, 'receivedAt');
+      if (!isCalendarDay(receivedAt)) throw new Error('收货日期须为有效日期（YYYY-MM-DD）');
+      if (receivedAt > today()) throw new Error('收货日期不能晚于今日');
+      const ownershipDate = text(v, 'ownershipDate');
+      if (!isCalendarDay(ownershipDate)) throw new Error('货权确认日期须为有效日期（YYYY-MM-DD）');
+      if (ownershipDate > today()) throw new Error('货权确认日期不能晚于今日');
+      const rawQty = String(v.quantity ?? '').trim();
+      if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawQty)) throw new Error('实收数量须为大于 0 的有效数字（最多四位小数）');
+      const qty = Number(rawQty);
+      if (!Number.isFinite(qty) || qty <= 0) throw new Error('实收数量须大于 0');
+      const unitTrimmed = (source.unit || '').trim();
+      if (DISCRETE_COUNT_UNITS.has(unitTrimmed.toLowerCase()) && !Number.isInteger(qty)) {
+        throw new Error(`单位「${unitTrimmed}」的实收数量须为正整数`);
+      }
+      const liveGoods = liveSource.current.state?.platform.claimGoods.find(row => row.id === goods.id) ?? goods;
+      const approvedQty = typeof liveGoods.quantity === 'number' && Number.isFinite(liveGoods.quantity) ? liveGoods.quantity : source.quantity;
+      const alreadyReceived = typeof liveGoods.receivedQuantity === 'number' && Number.isFinite(liveGoods.receivedQuantity) ? liveGoods.receivedQuantity : 0;
+      const remaining = round(approvedQty - alreadyReceived);
+      if (remaining <= 0 || Math.round(qty * 10000) > Math.round(remaining * 10000)) {
+        throw new Error(`本次实收数量超过剩余待收数量 ${Math.max(0, remaining)}`);
+      }
+      return runWithLock({ type: 'fulfillment.claimInventory.receive', payload: { goodsId: goods.id, quantity: qty, unit: source.unit, warehouseId: rt.warehouseId, location: text(v, 'location'), batchNumber: text(v, 'batchNumber'), ownership: text(v, 'ownership') as 'Owned' | 'Transferred', ownershipDate, ownershipEvidence: text(v, 'ownershipEvidence'), receivedAt, basis: text(v, 'basis'), fileIds: text(v, 'fileId') ? [text(v, 'fileId')] : [] } }, snap);
+    } });
   };
   const scrapSpec = (stock: FulfillmentStock): ModuleEditorSpec | null => {
     const record = f?.receivedRecords.find(row => row.stockId === stock.id);
@@ -795,23 +818,71 @@ export function InventoryPage() {
       },
     };
   };
-  const { lineOptions, fabricLineIds, activeWarehouses } = inventoryIndex;
+  const { lineOptions, activeWarehouses } = inventoryIndex;
   const otherReceiptSpec = (): ModuleEditorSpec => {
     const snap = revLock.capture();
+    const isOrderLiveOpen = (o: MistState['orders'][number] | undefined) =>
+      !!o && !['cancelled', 'void'].includes(o.governance?.status || '') && o.governance?.cancellation?.status !== 'pending';
+    const isLiveFabricLine = (lineId: string) => {
+      const liveState = liveSource.current.state;
+      if (!liveState || !lineId) return false;
+      const ln = liveState.orderLines.find(r => r.id === lineId);
+      return !!ln && liveState.orders.find(o => o.id === ln.orderId)?.type === 'fabric';
+    };
+    const hasLiveActiveWarehouses = () =>
+      (liveSource.current.state?.fulfillment.warehouses || []).some(w => w.active);
+    const buildLiveLineOptions = () => {
+      const { state: liveState, access: liveAccess, userId: liveUserId } = liveSource.current;
+      if (!liveState) return [emptyOption];
+      const ordMap = new Map(liveState.orders.map(o => [o.id, o]));
+      const raw: Array<{ value: string; label: string }> = [];
+      const counts = new Map<string, number>();
+      for (const line of liveState.orderLines) {
+        const ord = ordMap.get(line.orderId);
+        if (!isOrderLiveOpen(ord) || isLineClosed(line as Parameters<typeof isLineClosed>[0]) || !isOrderWritableInScope(ord, liveState, liveAccess, liveUserId)) continue;
+        const label = `${ord?.code || ''} · ${maskInvText(line.style)} · ${maskInvText(line.name)}`;
+        raw.push({ value: line.id, label });
+        addToMap(counts, label, 1);
+      }
+      const seen = new Map<string, number>();
+      return [emptyOption, ...raw.map(r => {
+        if (mapNumber(counts, r.label) <= 1) return { value: r.value, label: r.label, preserveLabel: true };
+        const idx = addToMap(seen, r.label, 1);
+        return { value: r.value, label: `${r.label} (#${idx})`, preserveLabel: true };
+      })];
+    };
+    const buildLiveWarehouses = () => {
+      const liveState = liveSource.current.state;
+      const liveCanReadSup = canReadSuppliersRef.current;
+      return [emptyOption, ...(liveState?.fulfillment.warehouses || []).filter(w => w.active).map(w => ({ value: w.id, label: `${w.code} · ${isSupplierHostedWarehouse(w) && !liveCanReadSup ? uiText('已隐藏') : w.name}`, preserveLabel: true }))];
+    };
     return {
     title: '其他入库', submitLabel: '登记入库',
     sections: [{ id: 'source', label: '来源', fields: ['reason', 'lineId', 'source', 'evidence'] }, { id: 'goods', label: '货物', fields: ['name', 'unit', 'quantity', 'warehouseId', 'location', 'dyeLot', 'shade', 'rolls'] }, { id: 'cost', label: '成本', fields: ['unitCost', 'currency'] }],
-    fields: [field('reason', '来源类型', 'select', true, [emptyOption, ...Object.entries(OTHER_RECEIPT_REASONS).map(([value, label]) => ({ value, label }))]), field('lineId', '订单条目', 'select', true, lineOptions), field('source', '来源单位 / 单号'), field('evidence', '入库依据', 'textarea'),
-      field('name', '物料名称'), { ...choiceField('unit', '单位', undefined), optionsOf: () => localizedUnitOptions(UNITS) }, { ...field('quantity', '入库数量', 'number'), min: 0.0001, step: 'any' }, ...(activeWarehouses.length ? [field('warehouseId', '仓库', 'select', true, [emptyOption, ...activeWarehouses])] : []), field('location', '库位'), { ...field('dyeLot', '缸号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('shade', '色号', 'text', false), when: { key: 'lineId', values: fabricLineIds } }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: { key: 'lineId', values: fabricLineIds } },
+    fields: [field('reason', '来源类型', 'select', true, [emptyOption, ...Object.entries(OTHER_RECEIPT_REASONS).map(([value, label]) => ({ value, label }))]), { ...field('lineId', '订单条目', 'select', true, lineOptions), optionsOf: buildLiveLineOptions }, field('source', '来源单位 / 单号'), field('evidence', '入库依据', 'textarea'),
+      field('name', '物料名称'), { ...choiceField('unit', '单位', undefined), optionsOf: () => localizedUnitOptions(UNITS) }, { ...field('quantity', '入库数量', 'number'), min: 0.0001, step: 'any' }, { ...field('warehouseId', '仓库', 'select', false, [emptyOption, ...activeWarehouses]), requiredIf: hasLiveActiveWarehouses, when: { key: 'warehouseId', match: hasLiveActiveWarehouses }, optionsOf: buildLiveWarehouses }, field('location', '库位'), { ...field('dyeLot', '缸号', 'text', false), when: { key: 'lineId', match: isLiveFabricLine } }, { ...field('shade', '色号', 'text', false), when: { key: 'lineId', match: isLiveFabricLine } }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: { key: 'lineId', match: isLiveFabricLine } },
       { ...field('unitCost', '单位成本', 'number', false), min: 0, step: 'any' }, { ...choiceField('currency', '币种', CURRENCIES, false, true) }],
     initialValues: { reason: '', lineId: '', source: '', evidence: '', name: '', unit: '', quantity: '', warehouseId: activeWarehouses.length === 1 ? activeWarehouses[0].value : '', location: activeWarehouses.length === 1 ? safeInitialWarehouseLocation(activeWarehouses[0].value) : '', dyeLot: '', shade: '', rolls: '', unitCost: '', currency: '' },
     derive: (key, value) => key === 'warehouseId' ? { location: safeInitialWarehouseLocation(String(value || '')) } : {},
     submit: v => {
-      const line = state?.orderLines.find(row => row.id === text(v, 'lineId'));
-      if (!line) throw new Error('请选择订单条目');
+      const { state: liveState, access: liveAccess, userId: liveUserId } = liveSource.current;
+      if (!liveState) throw new Error('库存资料不可用，请重新打开后核对');
+      const line = liveState.orderLines.find(row => row.id === text(v, 'lineId'));
+      const order = line ? liveState.orders.find(o => o.id === line.orderId) : undefined;
+      if (!line || !order || !isOrderLiveOpen(order) || isLineClosed(line as Parameters<typeof isLineClosed>[0]) || !isOrderWritableInScope(order, liveState, liveAccess, liveUserId)) {
+        throw new Error('所选订单条目已终止、关闭或超出可操作范围，请重新选择');
+      }
+      const whId = text(v, 'warehouseId');
+      const liveActiveWhs = (liveState.fulfillment.warehouses || []).filter(w => w.active);
+      if (whId) {
+        const chosenWh = liveState.fulfillment.warehouses.find(w => w.id === whId);
+        if (!chosenWh || !chosenWh.active) throw new Error('所选仓库已停用或不存在，请重新选择');
+      } else if (liveActiveWhs.length > 0) {
+        throw new Error('请选择启用仓库');
+      }
       const rolls = parseRolls(text(v, 'rolls')), cost = v.unitCost === '' || v.unitCost === undefined ? undefined : number(v, 'unitCost');
       if (cost !== undefined && !text(v, 'currency')) throw new Error('请选择成本币种');
-      return runWithLock({ type: 'fulfillment.stock.receiveOther', payload: { orderId: line.orderId, lineId: line.id, reason: text(v, 'reason') as keyof typeof OTHER_RECEIPT_REASONS, source: text(v, 'source'), name: text(v, 'name'), unit: text(v, 'unit'), quantity: number(v, 'quantity'), ...(text(v, 'warehouseId') ? { warehouseId: text(v, 'warehouseId') } : {}), location: text(v, 'location'), evidence: text(v, 'evidence'), ...(cost !== undefined ? { unitCost: cost, currency: text(v, 'currency') } : {}), ...(text(v, 'dyeLot').trim() ? { dyeLot: text(v, 'dyeLot').trim() } : {}), ...(text(v, 'shade').trim() ? { shade: text(v, 'shade').trim() } : {}), ...(rolls ? { rolls } : {}) } }, snap);
+      return runWithLock({ type: 'fulfillment.stock.receiveOther', payload: { orderId: line.orderId, lineId: line.id, reason: text(v, 'reason') as keyof typeof OTHER_RECEIPT_REASONS, source: text(v, 'source'), name: text(v, 'name'), unit: text(v, 'unit'), quantity: number(v, 'quantity'), ...(whId ? { warehouseId: whId } : {}), location: text(v, 'location'), evidence: text(v, 'evidence'), ...(cost !== undefined ? { unitCost: cost, currency: text(v, 'currency') } : {}), ...(text(v, 'dyeLot').trim() ? { dyeLot: text(v, 'dyeLot').trim() } : {}), ...(text(v, 'shade').trim() ? { shade: text(v, 'shade').trim() } : {}), ...(rolls ? { rolls } : {}) } }, snap);
     },
     };
   };

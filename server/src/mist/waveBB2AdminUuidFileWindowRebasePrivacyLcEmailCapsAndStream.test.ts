@@ -584,8 +584,8 @@ describe('Wave BB2 Backend & Ops 0-DDL Deep Hardening (+ BB1-01 BE)', () => {
     for (const id of ['f-stmt', 'f-cn', 'f-pi', 'f-ci']) expect(allSensitive.has(id)).toBe(true);
     expect(bankArchiveIds.has('f-pl')).toBe(false);
 
-    const human = makeActor('u-human', ['orders:read', 'invoices:read', 'aftersales:read', 'customs:read']);
-    const agent = makeActor('u-agent', ['orders:read', 'invoices:read', 'aftersales:read', 'customs:read'], { actorKind: 'agent' } as any);
+    const human = makeActor('u-human', ['relations:read', 'orders:read', 'invoices:read', 'aftersales:read', 'customs:read']);
+    const agent = makeActor('u-agent', ['relations:read', 'orders:read', 'invoices:read', 'aftersales:read', 'customs:read'], { actorKind: 'agent' } as any);
     const humanDenied = restrictedSensitiveFiles(state, human);
     const agentDenied = restrictedSensitiveFiles(state, agent);
     for (const id of ['f-stmt', 'f-cn', 'f-pi', 'f-ci']) {

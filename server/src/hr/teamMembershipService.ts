@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { PrismaClient, Prisma } from '@prisma/client';
 import { OrganizationError } from './organizationService';
-import { currentCompanyId } from '../auth/requestCompanyContext';
+import { currentCompanyId, currentPlatformCompanyContext } from '../auth/requestCompanyContext';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 
 const INACTIVE_EMPLOYMENT_STATUSES = new Set(['Suspended', 'Resigned', 'Terminated']);
@@ -86,10 +86,27 @@ export async function addExistingTeamMember(prisma: PrismaClient, teamId: string
   const companyId = typeof rawCompanyId === 'string' ? rawCompanyId.trim() : undefined;
   const { member, changed } = await prisma.$transaction(async tx => {
     // 固定全局锁序：Company -> Team -> UserAccount，与企业用工/组织调整对齐，防并发解散与重复入组及 AB-BA 死锁。
-    if (typeof (tx as any).$queryRaw === 'function') {
-      if (companyId) {
-        await (tx as any).$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+    if (companyId) {
+      const isPlatformActor = Boolean(currentPlatformCompanyContext()?.companyId === companyId);
+      let lockedCompanyStatus: string | undefined;
+      if (typeof (tx as any).$queryRaw === 'function') {
+        const companyRows = await (tx as any).$queryRaw`SELECT "id", "status" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+        if (Array.isArray(companyRows) && companyRows.length > 0 && typeof companyRows[0]?.status === 'string') {
+          lockedCompanyStatus = companyRows[0].status;
+        }
       }
+      if (!isPlatformActor) {
+        if (lockedCompanyStatus !== undefined) {
+          if (lockedCompanyStatus !== 'active') throw new OrganizationError('公司已停用或不存在，无法调整小组成员。', 409, 'COMPANY_INACTIVE');
+        } else if (typeof (tx as any).company?.findUnique === 'function') {
+          const companyRow = await (tx as any).company.findUnique({ where: { id: companyId }, select: { status: true } });
+          if (!companyRow || (companyRow.status !== undefined && companyRow.status !== 'active')) {
+            throw new OrganizationError('公司已停用或不存在，无法调整小组成员。', 409, 'COMPANY_INACTIVE');
+          }
+        }
+      }
+    }
+    if (typeof (tx as any).$queryRaw === 'function') {
       await tx.$queryRaw`SELECT id FROM "Team" WHERE id = ${teamId} FOR SHARE`;
       await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${userId} FOR NO KEY UPDATE`;
     }

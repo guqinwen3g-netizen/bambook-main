@@ -219,6 +219,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       const blocked = await db.creditLimit.findFirst({
         where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } },
         select: { id: true, status: true },
+        orderBy: { id: 'asc' },
       });
       if (!blocked) return false;
       return !blocked.status || blocked.status === 'Frozen' || blocked.status === 'Revoked';
@@ -226,6 +227,8 @@ export function createRelationServiceV2(prisma: PrismaClient) {
     if (typeof db?.creditLimit?.findMany === 'function') {
       const rows = await db.creditLimit.findMany({
         where: { relationId, deletedAt: null, status: { in: ['Frozen', 'Revoked'] } },
+        orderBy: { id: 'asc' },
+        take: 1,
       });
       return Array.isArray(rows) && rows.some((r: any) => !r?.status || r.status === 'Frozen' || r.status === 'Revoked');
     }
@@ -279,12 +282,23 @@ export function createRelationServiceV2(prisma: PrismaClient) {
     }
     const ts = BigInt(Date.now());
     const runExpire = async (tx: any) => {
+      if (typeof tx?.$executeRaw === 'function') {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
+      }
       if (await hasFrozenOrRevokedCreditLimit(tx, relationId)) {
         throw makeCreditFrozenError();
       }
       const activeLimits: any[] = await tx.creditLimit.findMany({
         where: { relationId, status: 'Active', deletedAt: null },
+        orderBy: { id: 'asc' },
+        take: 501,
       });
+      if (activeLimits.length > 500) {
+        const capErr = new Error('客户生效信用额度记录超出安全上限，请联系管理员核对') as Error & { code: string; statusCode: number };
+        capErr.code = 'CREDIT_LIMIT_CAP_EXCEEDED';
+        capErr.statusCode = 503;
+        throw capErr;
+      }
       for (const cl of activeLimits) {
         const upd = await tx.creditLimit.updateMany({
           where: { id: cl.id, status: 'Active', deletedAt: null },
@@ -865,6 +879,10 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       if (hasCreditLimitChange && parsedUpdateCreditLimit.provided && typeof (prisma as any).$transaction === 'function') {
         const newLimit = parsedUpdateCreditLimit.value;
         updated = await (prisma as any).$transaction(async (tx: any) => {
+          // 统一锁序：advisory_lock(relId, 73) -> Relation -> CreditLimit，与 crmService.setCreditLimit 一致，杜绝 AB-BA 死锁与冻结额度 TOCTOU
+          if (typeof tx?.$executeRaw === 'function') {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${id}, 73))`;
+          }
           if (await hasFrozenOrRevokedCreditLimit(tx, id)) {
             throw makeCreditFrozenError();
           }

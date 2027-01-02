@@ -468,6 +468,8 @@ function redactSupplierTokens(text: string, supplierNames: readonly string[]): s
 }
 
 const AGENT_READ_STATE_HINTS = new WeakMap<MistState, { customerNames: string[]; supplierNames: string[] }>();
+const AGENT_READ_SUPPLIER_BANK_HINTS = new WeakMap<MistState, { accountNos: string[]; swifts: string[] }>();
+const AGENT_READ_COMPANY_BANK_HINTS = new WeakMap<MistState, { accountNos: string[]; swifts: string[] }>();
 
 /** 挂载原始未投影态下收集的隐藏客户/供应商名表，供 agentRead 在已投影 workspace.state 上精确补全脱敏。 */
 export function registerAgentReadHiddenPartyHints(
@@ -479,6 +481,52 @@ export function registerAgentReadHiddenPartyHints(
     customerNames: [...hints.customerNames],
     supplierNames: [...hints.supplierNames],
   });
+}
+
+/** 挂载原始未投影态下收集的供应商银行账号/SWIFT 提示，防止 aiReadView 剥离后 agentRead 脱敏退化为 No-Op。 */
+export function registerAgentReadSupplierBankHints(
+  state: MistState | null | undefined,
+  hints: { accountNos: readonly string[]; swifts: readonly string[] },
+): void {
+  if (!state) return;
+  AGENT_READ_SUPPLIER_BANK_HINTS.set(state, {
+    accountNos: [...hints.accountNos],
+    swifts: [...hints.swifts],
+  });
+}
+
+/** 挂载原始未投影态下收集的公司银行账号/SWIFT 提示，防止 aiReadView 剥离后 Agent 读视图脱敏退化。 */
+export function registerAgentReadCompanyBankHints(
+  state: MistState | null | undefined,
+  hints: { accountNos: readonly string[]; swifts: readonly string[] },
+): void {
+  if (!state) return;
+  AGENT_READ_COMPANY_BANK_HINTS.set(state, {
+    accountNos: [...hints.accountNos],
+    swifts: [...hints.swifts],
+  });
+}
+
+function resolveAgentReadSupplierBankHints(state: MistState | undefined): { accountNos: string[]; swifts: string[] } | null {
+  if (!state) return null;
+  const local = collectSupplierBankMaskHints(state);
+  const registered = AGENT_READ_SUPPLIER_BANK_HINTS.get(state);
+  if (!registered) return local;
+  return {
+    accountNos: [...new Set([...local.accountNos, ...registered.accountNos])],
+    swifts: [...new Set([...local.swifts, ...registered.swifts])],
+  };
+}
+
+function resolveAgentReadCompanyBankHints(state: MistState | undefined): { accountNos: string[]; swifts: string[] } | null {
+  if (!state) return null;
+  const local = collectCompanyBankMaskHints(state);
+  const registered = AGENT_READ_COMPANY_BANK_HINTS.get(state);
+  if (!registered) return local;
+  return {
+    accountNos: [...new Set([...local.accountNos, ...registered.accountNos])],
+    swifts: [...new Set([...local.swifts, ...registered.swifts])],
+  };
 }
 
 function rows(state: MistState, type: ObjectType, actor?: TokenPayload): any[] {
@@ -614,12 +662,21 @@ function documentReadRecord(row:any,actor?:TokenPayload,state?:MistState,hiddenS
   const hideCustomer=Boolean(actor&&!hasScope(actor,'relations:read'));
   const hideSupplier=Boolean(actor&&!hasScope(actor,'suppliers:read'));
   const bankPdfIds=hideCompanyBank&&state?companyBankArchivePdfFileIds(state):null;
-  const bankHints=hideCompanyBank&&state?collectCompanyBankMaskHints(state):null;
-  const supplierBankHints=!hideCompanyBank&&hideSupplierBank&&state?collectSupplierBankMaskHints(state):null;
+  const bankHints=hideCompanyBank&&state?resolveAgentReadCompanyBankHints(state):null;
+  const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
+  const isInternalDoc=Boolean(
+    state && (
+      (row.orderId && state.orders?.some(o=>o.id===row.orderId&&o.governance?.contract?.kind==='internal')
+        && (!row.shipmentId || state.fulfillment?.shipments?.some(sh=>sh.id===row.shipmentId&&sh.lines?.length&&sh.lines.every(l=>state.orders?.some(o=>o.id===l.orderId&&o.governance?.contract?.kind==='internal')))))
+      || (!row.orderId && row.shipmentId && state.fulfillment?.shipments?.some(sh=>sh.id===row.shipmentId&&sh.lines?.length&&sh.lines.every(l=>state.orders?.some(o=>o.id===l.orderId&&o.governance?.contract?.kind==='internal'))))
+    ),
+  );
   const maskDocText=(value:string):string=>{
     let out=value;
     if(hideCompanyBank){
-      if(bankHints)out=maskSupplierBankTextWithHints(out,bankHints.accountNos,bankHints.swifts);
+      const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
+      const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
+      if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
       out=maskSupplierBankSummary(out);
     }else if(hideSupplierBank&&supplierBankHints){
       out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
@@ -632,15 +689,21 @@ function documentReadRecord(row:any,actor?:TokenPayload,state?:MistState,hiddenS
   const safeContent=maskDocText(rawContent);
   const safeTitle=typeof row.title==='string'?maskDocText(row.title):row.title;
   const safeExternalRef=typeof row.externalRef==='string'&&row.externalRef.trim()?maskDocText(row.externalRef):'';
-  const safeFileIds=Array.isArray(row.fileIds)&&bankPdfIds
-    ? row.fileIds.filter((fid:string)=>!bankPdfIds.has(fid))
-    : row.fileIds;
+  const safeFileIds=hideCustomer&&!isInternalDoc
+    ? (Array.isArray(row.fileIds)?[]:row.fileIds)
+    : Array.isArray(row.fileIds)&&bankPdfIds
+      ? row.fileIds.filter((fid:string)=>!bankPdfIds.has(fid))
+      : row.fileIds;
   return{id:row.id,shipmentId:row.shipmentId,orderId:row.orderId,type:row.type,number:row.number,version:row.version,title:safeTitle,status:row.status,dueDate:row.dueDate,createdAt:row.createdAt,issuedAt:row.issuedAt,invoiceId:row.invoiceId,fileIds:safeFileIds,
     ...(safeExternalRef?{externalRef:safeExternalRef}:{}),
     generated:Array.isArray(row.generated)?row.generated.map((g:any)=>({
       id:g.id,kind:g.kind,number:g.number,
-      fileId:bankPdfIds?.has(g.fileId)?'':g.fileId,
-      fileName:hideCustomer&&typeof g.fileName==='string'?`${g.number||row.number||g.kind||'DOC'}.pdf`:g.fileName,
+      fileId:(bankPdfIds?.has(g.fileId)||(hideCustomer&&!isInternalDoc))?'':g.fileId,
+      fileName:typeof g.fileName==='string'
+        ? (hideCustomer&&!isInternalDoc
+            ? `${g.number||row.number||g.kind||'DOC'}.pdf`
+            : maskDocText(g.fileName))
+        : g.fileName,
       sha256:g.sha256,bytes:g.bytes,generatedAt:g.generatedAt,sealed:!!g.sealUseId,
     })):[],
     ...(row.externalIssue?{externalIssue:{issuer:typeof row.externalIssue.issuer==='string'?maskDocText(row.externalIssue.issuer):row.externalIssue.issuer,at:row.externalIssue.at}}:{}),
@@ -648,18 +711,41 @@ function documentReadRecord(row:any,actor?:TokenPayload,state?:MistState,hiddenS
     content:safeContent.slice(0,DOCUMENT_CONTENT_LIMIT),...(safeContent.length>DOCUMENT_CONTENT_LIMIT?{contentTruncated:true}:{})};
 }
 /** Generated quotation / order files: file facts only; the stored snapshot holds prices, parties and terms and stays out of the model context. */
-function generatedFileReadRecord(row:any,actor?:TokenPayload,state?:MistState){
+function generatedFileReadRecord(row:any,actor?:TokenPayload,state?:MistState,hiddenSupplierNames?:readonly string[],hiddenCustomerNames?:readonly string[]){
   const isAgent=Boolean(actor&&isAgentActor(actor));
   const hideCompanyBank=isAgent;
+  const hideSupplierBank=Boolean(actor&&(isAgent||!canReadSupplierBank(actor)));
   const hideCustomer=Boolean(actor&&!hasScope(actor,'relations:read'));
+  const hideSupplier=Boolean(actor&&!hasScope(actor,'suppliers:read'));
+  const isInternalOrder=Boolean(row.orderId&&state?.orders?.some(o=>o.id===row.orderId&&o.governance?.contract?.kind==='internal'));
   const bankPdfIds=hideCompanyBank&&state?companyBankArchivePdfFileIds(state):null;
-  const safeFileId=bankPdfIds?.has(row.fileId)?'':row.fileId;
-  const safeFileName=hideCustomer&&typeof row.fileName==='string'
-    ? (row.quotationId
-        ? `${row.code||row.number||'QUOT'}-v${row.version??1}.pdf`
-        : `${row.number||row.code||row.kind||'DOC'}.pdf`)
+  const bankHints=hideCompanyBank&&state?resolveAgentReadCompanyBankHints(state):null;
+  const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
+  const clearCustomerFile=hideCustomer&&!isInternalOrder&&Boolean(row.orderId||row.quotationId);
+  const safeFileId=(bankPdfIds?.has(row.fileId)||clearCustomerFile)?'':row.fileId;
+  const redactText=(s:string)=>{
+    let out=s;
+    if(hideCompanyBank){
+      const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
+      const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
+      if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
+      out=maskSupplierBankSummary(out);
+    }else if(hideSupplierBank&&supplierBankHints){
+      out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
+    }
+    if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+    if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+    return out;
+  };
+  const safeFileName=typeof row.fileName==='string'
+    ? (hideCustomer&&!isInternalOrder
+        ? (row.quotationId
+            ? `${row.code||row.number||'QUOT'}-v${row.version??1}.pdf`
+            : `${row.number||row.code||row.kind||'DOC'}.pdf`)
+        : redactText(row.fileName))
     : row.fileName;
-  return{id:row.id,...(row.quotationId?{quotationId:row.quotationId}:{}),...(row.orderId?{orderId:row.orderId}:{}),code:row.code,kind:row.kind??row.orderKind,number:row.number,...(typeof row.externalRef==='string'&&row.externalRef.trim()?{externalRef:row.externalRef}:{}),revision:row.revision,version:row.version,draft:row.draft,fileId:safeFileId,fileName:safeFileName,sha256:row.sha256,bytes:row.bytes,templateVersion:row.templateVersion,generatedAt:row.generatedAt,generatedBy:row.generatedBy,sealed:!!row.sealUseId};
+  const safeExternalRef=typeof row.externalRef==='string'&&row.externalRef.trim()?redactText(row.externalRef):'';
+  return{id:row.id,...(row.quotationId?{quotationId:row.quotationId}:{}),...(row.orderId?{orderId:row.orderId}:{}),code:row.code,kind:row.kind??row.orderKind,number:row.number,...(safeExternalRef?{externalRef:safeExternalRef}:{}),revision:row.revision,version:row.version,draft:row.draft,fileId:safeFileId,fileName:safeFileName,sha256:row.sha256,bytes:row.bytes,templateVersion:row.templateVersion,generatedAt:row.generatedAt,generatedBy:row.generatedBy,sealed:!!row.sealUseId};
 }
 /** Bank account numbers are masked to the last four digits (short/masked inputs collapse to ****); everything else stays readable. */
 function maskAccountNo(raw:unknown){
@@ -1342,9 +1428,13 @@ function quotationReadRecord(row: any, actor?: TokenPayload, hiddenSupplierNames
         ...row,
         documents: row.documents.map(({ snapshot: _snapshot, ...document }: any) => ({
           ...document,
-          ...(bankPdfIds?.has(document?.fileId) ? { fileId: '' } : {}),
-          ...(hideCustomerName && typeof document?.fileName === 'string'
-            ? { fileName: `${row.code || 'QUOT'}-v${document.version ?? 1}.pdf` }
+          ...((bankPdfIds?.has(document?.fileId) || hideCustomerName) && 'fileId' in document ? { fileId: '' } : {}),
+          ...(typeof document?.fileName === 'string'
+            ? (hideCustomerName
+                ? { fileName: `${row.code || 'QUOT'}-v${document.version ?? 1}.pdf` }
+                : hideSupplierEarly
+                  ? { fileName: redactQuoteParties(document.fileName) }
+                  : {})
             : {}),
         })),
       }
@@ -1768,12 +1858,31 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
               supplierName:t.supplierName?'已隐藏':'',
               contact:'',
               supplierMasked:true,
+              ...(Array.isArray(t.fileIds)?{fileIds:[]}:{}),
+              ...(typeof t.requirements==='string'&&t.requirements?{requirements:redact(t.requirements)}:{}),
+              ...(t.confirmed&&typeof t.confirmed==='object'
+                ? {
+                    confirmed:{
+                      ...t.confirmed,
+                      ...(Array.isArray(t.confirmed.fileIds)?{fileIds:[]}:{}),
+                      ...(typeof t.confirmed.name==='string'&&t.confirmed.name?{name:redact(t.confirmed.name)}:{}),
+                      ...(typeof t.confirmed.specification==='string'&&t.confirmed.specification?{specification:redact(t.confirmed.specification)}:{}),
+                      ...(typeof t.confirmed.color==='string'&&t.confirmed.color?{color:redact(t.confirmed.color)}:{}),
+                    },
+                  }
+                : {}),
               ...(Array.isArray(t.notices)
                 ? {
                     notices:t.notices.map((n:any)=>!n||typeof n!=='object'?n:{
                       ...n,
                       fileId:'',
-                      ...(n.snapshot&&typeof n.snapshot==='object'?{snapshot:{...n.snapshot,supplier:'已隐藏',contact:''}}:{}),
+                      ...(n.snapshot&&typeof n.snapshot==='object'?{snapshot:{
+                        ...n.snapshot,
+                        supplier:'已隐藏',
+                        contact:'',
+                        ...(typeof n.snapshot.devName==='string'&&n.snapshot.devName?{devName:redact(n.snapshot.devName)}:{}),
+                        ...(typeof n.snapshot.requirements==='string'&&n.snapshot.requirements?{requirements:redact(n.snapshot.requirements)}:{}),
+                      }}:{}),
                     }),
                   }
                 : {}),
@@ -2711,18 +2820,37 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     };
   }
   if(type==='order'){
+    const isAgent=Boolean(actor&&isAgentActor(actor));
     const hideCustomer=Boolean(actor&&!hasScope(actor,'relations:read'));
+    const hideSupplier=Boolean(actor&&!hasScope(actor,'suppliers:read'));
+    const isInternalOrder=row?.governance?.contract?.kind==='internal';
+    const bankPdfIds=isAgent&&state?companyBankArchivePdfFileIds(state):null;
+    const redactOrderDocText=(s:string)=>{
+      let out=s;
+      if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
+      if(hideSupplier&&hiddenSupplierNames?.length)out=redactSupplierTokens(out,hiddenSupplierNames);
+      return out;
+    };
     let next:any=Array.isArray(row.documents)
       ? {
           ...row,
-          documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>(
-            hideCustomer&&typeof document?.fileName==='string'
-              ? {...document,fileName:`${document.number||row.code||'DOC'}.pdf`}
-              : document
-          )),
+          documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>{
+            const clearFile=Boolean((bankPdfIds&&document?.fileId&&bankPdfIds.has(document.fileId))||(hideCustomer&&!isInternalOrder));
+            const nextFileName=typeof document?.fileName==='string'
+              ? (hideCustomer&&!isInternalOrder
+                  ? `${document.number||row.code||'DOC'}.pdf`
+                  : redactOrderDocText(document.fileName))
+              : document?.fileName;
+            return {
+              ...document,
+              ...(clearFile&&'fileId' in document?{fileId:''}:{}),
+              ...(typeof document?.fileName==='string'?{fileName:nextFileName}:{}),
+              ...(typeof document?.externalRef==='string'&&document.externalRef?{externalRef:redactOrderDocText(document.externalRef)}:{}),
+            };
+          }),
         }
       : row;
-    if(hideCustomer){
+    if(hideCustomer&&!isInternalOrder){
       next={
         ...next,
         ...(typeof next.customer==='string'&&next.customer?{customer:'已隐藏'}:{}),
@@ -2745,9 +2873,14 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
         ...row,
         ...(hideCust&&typeof row.customer==='string'&&row.customer?{customer:'已隐藏'}:{}),
         ...(hideCust&&'customerId' in row?{customerId:''}:{}),
-        ...(hideCust&&typeof row.consignee==='string'&&row.consignee?{consignee:'已隐藏'}:{}),
+        ...(hideCust&&typeof row.consignee==='string'&&row.consignee
+          ? {consignee:'已隐藏'}
+          : hideSup&&typeof row.consignee==='string'&&row.consignee
+            ? {consignee:redactNote(row.consignee)}
+            : {}),
         ...(hideCust&&typeof row.receiver==='string'&&row.receiver?{receiver:'已隐藏'}:{}),
-        ...(type==='shipping_plan'&&typeof row.note==='string'&&row.note?{note:redactNote(row.note)}:{}),
+        ...(hideSup&&type==='shipment'&&typeof row.portOfDischarge==='string'&&row.portOfDischarge?{portOfDischarge:redactNote(row.portOfDischarge)}:{}),
+        ...(typeof row.note==='string'&&row.note?{note:redactNote(row.note)}:{}),
       };
     }
   }
@@ -2856,12 +2989,14 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     const hideCompanyBank=isAgent;
     const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
     if(hideCustomer||hideSupplier||hideCompanyBank||hideSupplierBank){
-      const bankHints=hideCompanyBank&&state?collectCompanyBankMaskHints(state):null;
-      const supplierBankHints=!hideCompanyBank&&hideSupplierBank&&state?collectSupplierBankMaskHints(state):null;
+      const bankHints=hideCompanyBank&&state?resolveAgentReadCompanyBankHints(state):null;
+      const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
       const redact=(s:string)=>{
         let out=s;
         if(hideCompanyBank){
-          if(bankHints)out=maskSupplierBankTextWithHints(out,bankHints.accountNos,bankHints.swifts);
+          const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
+          const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
+          if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
           out=maskSupplierBankSummary(out);
         }else if(hideSupplierBank&&supplierBankHints){
           out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
@@ -2886,12 +3021,14 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     const hideCompanyBank=isAgent;
     const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
     if(hideCustomer||hideSupplier||hideCompanyBank||hideSupplierBank){
-      const bankHints=hideCompanyBank&&state?collectCompanyBankMaskHints(state):null;
-      const supplierBankHints=!hideCompanyBank&&hideSupplierBank&&state?collectSupplierBankMaskHints(state):null;
+      const bankHints=hideCompanyBank&&state?resolveAgentReadCompanyBankHints(state):null;
+      const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
       const redact=(s:string)=>{
         let out=s;
         if(hideCompanyBank){
-          if(bankHints)out=maskSupplierBankTextWithHints(out,bankHints.accountNos,bankHints.swifts);
+          const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
+          const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
+          if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
           out=maskSupplierBankSummary(out);
         }else if(hideSupplierBank&&supplierBankHints){
           out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);
@@ -2916,7 +3053,7 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     }
   }
   if(type==='shipment_document')return documentReadRecord(row,actor,state,hiddenSupplierNames,hiddenCustomerNames);
-  if(type==='quotation_document'||type==='order_document')return generatedFileReadRecord(row,actor,state);
+  if(type==='quotation_document'||type==='order_document')return generatedFileReadRecord(row,actor,state,hiddenSupplierNames,hiddenCustomerNames);
   if(type==='todo_task'){
     const { permission, ...rest } = row;
     const assignedToMe = Boolean(
@@ -2936,8 +3073,8 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
     const hideTaxBase=!hasScope(actor,'sensitive:tax_base');
     const hideCompanyBank=isAgent;
     const hideSupplierBank=isAgent||!canReadSupplierBank(actor);
-    const bankHints=hideCompanyBank&&state?collectCompanyBankMaskHints(state):null;
-    const supplierBankHints=!hideCompanyBank&&hideSupplierBank&&state?collectSupplierBankMaskHints(state):null;
+    const bankHints=hideCompanyBank&&state?resolveAgentReadCompanyBankHints(state):null;
+    const supplierBankHints=hideSupplierBank&&state?resolveAgentReadSupplierBankHints(state):null;
     const redactTaskText=(s:string):string=>{
       let out=s;
       if(hideCustomer&&hiddenCustomerNames?.length)out=redactSupplierTokens(out,hiddenCustomerNames);
@@ -2948,7 +3085,9 @@ function mailReadRecord(type:string,row:any,actor?:TokenPayload,hiddenSupplierNa
       if(hideProcPrice)out=maskExplicitProcurementPriceText(out);
       if(hideTaxBase)out=maskTaxBaseText(maskExplicitTaxBaseText(out));
       if(hideCompanyBank){
-        if(bankHints)out=maskSupplierBankTextWithHints(out,bankHints.accountNos,bankHints.swifts);
+        const allAcc=[...(bankHints?.accountNos??[]),...(supplierBankHints?.accountNos??[])];
+        const allSw=[...(bankHints?.swifts??[]),...(supplierBankHints?.swifts??[])];
+        if(allAcc.length||allSw.length)out=maskSupplierBankTextWithHints(out,allAcc,allSw);
         out=maskSupplierBankSummary(out);
       }else if(hideSupplierBank&&supplierBankHints){
         out=maskKnownBankHintsOnly(out,supplierBankHints.accountNos,supplierBankHints.swifts);

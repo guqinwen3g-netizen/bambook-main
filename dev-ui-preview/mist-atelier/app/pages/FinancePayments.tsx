@@ -6,6 +6,7 @@ import {businessNow} from '../runtime/businessClock';
 import React from 'react';
 import { Banner, Button, Facts, Field, FormGrid, Pill, Select, TextArea, TextInput } from '../../../../components/mist';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
+import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { ADVANCE_INVOICE_REMIND_DAYS, backfillBillOptions, legacyPaymentPlanOptions, paymentPlanStageLabel, settlementAdvanceOpenMinor, settlementAdvancePaidMinor, settlementAdvanceRoomMinor, settlementHasLiveAdvance, type PayablesCommand, type PrepaymentPlanView, type SettlementView, type SupplierPaymentView } from '../../../../server/src/shared/mistPayables';
 import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
@@ -18,7 +19,10 @@ import { stableJson } from '../../../../server/src/shared/stableJson';
 const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
 const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
 /** 可用于付款的公司账户：同币种、未销户、期初不晚于付款日。 */
-export const payingAccounts = (state: MistState | null | undefined, currency: string, date: string) => (state?.bankAccounts || []).filter(a => a.currency === currency && !a.closed && (!date || a.openingDate <= date));
+export const payingAccounts = (state: MistState | null | undefined, currency: string, date: string) => {
+  if (date && !isCalendarDay(date)) return [];
+  return (state?.bankAccounts || []).filter(a => a.currency === currency && !a.closed && (!date || a.openingDate <= date));
+};
 /** 只有一个可用账户时默认选中，其余由财务选择；不选则付款暂不归属账户。 */
 export const defaultPayingAccount = (state: MistState | null | undefined, currency: string, date: string) => { const list = payingAccounts(state, currency, date); return list.length === 1 ? list[0].id : ''; };
 export function PayingAccountField({ state, currency, date, value, onChange, disabled }: { state: MistState | null | undefined; currency: string; date: string; value: string; onChange: (id: string) => void; disabled?: boolean }) {
@@ -154,6 +158,7 @@ export function BackfillDialog({ state, plan, busy, inFlight, allowed, isBillWri
     if (!(value > 0)) return setLocal('补登金额必须大于零。');
     if (value > Math.round(plan.available * 100)) return setLocal('补登金额超过计划剩余（已扣除申请和已补登）。');
     if (!date || !reference.trim()) return setLocal('请填写实际付款日期和付款凭证号。');
+    if (!isCalendarDay(date)) return setLocal('实际付款日期格式无效（须为有效 YYYY-MM-DD）。');
     if (date > day) return setLocal('实际付款日期不能晚于今日。');
     if (plan.stage !== 'prepayment') {
       const selectedBill = bills.find(o => o.bill.id === billId);

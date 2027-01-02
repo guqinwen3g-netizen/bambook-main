@@ -538,6 +538,12 @@ export function createCrmService(prisma: PrismaClient) {
       if (typeof tx?.$executeRaw === 'function') {
         await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${relationId}, 73))`;
       }
+      if (typeof tx.relation?.findUnique === 'function') {
+        const targetRel = await tx.relation.findUnique({ where: { id: relationId }, select: { id: true, deletedAt: true } });
+        if (targetRel !== undefined && (!targetRel || targetRel.deletedAt != null)) {
+          throw new CrmValidationError('客户档案不存在或已删除', 'NOT_FOUND', 404);
+        }
+      }
       // BP2-02：冻结（Frozen）或吊销（Revoked）的信用额度不得经 setCreditLimit 直接覆写新建 Active 绕过信用控制解冻流程
       if (typeof tx.creditLimit?.findFirst === 'function') {
         const blocked = await tx.creditLimit.findFirst({
@@ -597,12 +603,18 @@ export function createCrmService(prisma: PrismaClient) {
       });
 
       // 信用额度单一真源联动：CreditLimit 实体是生效额度的真源，
-      // 同步回写档案冗余字段 relation.creditLimit——否则详情页「财务信息」
-      // （读档案字段）与「信用额度」模块（读实体）呈现互相矛盾的数字
-      await tx.relation.update({
-        where: { id: relationId },
-        data: { creditLimit: input.totalLimit },
-      }).catch(() => undefined);
+      // 同步回写档案冗余字段 relation.creditLimit——使用 updateMany(deletedAt: null) 避免 PG 事务内 .catch() 触发 25P02 毒化
+      if (typeof tx.relation?.updateMany === 'function') {
+        await tx.relation.updateMany({
+          where: { id: relationId, deletedAt: null },
+          data: { creditLimit: input.totalLimit },
+        });
+      } else if (typeof tx.relation?.update === 'function') {
+        await tx.relation.update({
+          where: { id: relationId },
+          data: { creditLimit: input.totalLimit },
+        });
+      }
 
       await tx.auditLog.create({
         data: {
@@ -661,16 +673,20 @@ export function createCrmService(prisma: PrismaClient) {
   async function getActiveCreditLimit(relationId: string): Promise<CreditLimit | null> {
     return prisma.creditLimit.findFirst({
       where: { relationId, status: 'Active', deletedAt: null },
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
     });
   }
 
   async function listCreditLimitHistory(relationId: string): Promise<CreditLimit[]> {
-    return prisma.creditLimit.findMany({
+    const rows = await prisma.creditLimit.findMany({
       where: { relationId, deletedAt: null },
-      orderBy: { createdAt: 'desc' },
-      take: 200,
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 201,
     });
+    if (rows.length > 200) {
+      throw new CrmValidationError('信用额度历史记录超出查询上限，请联系管理员核对', 'CRM_QUERY_CAP_EXCEEDED', 503);
+    }
+    return rows;
   }
 
   async function updateCreditLimitStatus(id: string, status: string, actorId: string): Promise<CreditLimit> {
@@ -681,13 +697,24 @@ export function createCrmService(prisma: PrismaClient) {
     const ts = now();
     const runStatusUpdate = async (tx: any) => {
       const hasLookup = typeof tx.creditLimit?.findUnique === 'function' || typeof tx.creditLimit?.findFirst === 'function';
-      const existing = typeof tx.creditLimit?.findUnique === 'function'
-        ? await tx.creditLimit.findUnique({ where: { id } })
-        : typeof tx.creditLimit?.findFirst === 'function'
-          ? await tx.creditLimit.findFirst({ where: { id, deletedAt: null } })
-          : null;
-      if (hasLookup && (!existing || existing.deletedAt != null)) {
+      const readCurrent = async () => (
+        typeof tx.creditLimit?.findUnique === 'function'
+          ? await tx.creditLimit.findUnique({ where: { id } })
+          : typeof tx.creditLimit?.findFirst === 'function'
+            ? await tx.creditLimit.findFirst({ where: { id, deletedAt: null } })
+            : null
+      );
+      const initial = await readCurrent();
+      if (hasLookup && (!initial || initial.deletedAt != null)) {
         throw new CrmValidationError('信用额度记录不存在', 'NOT_FOUND', 404);
+      }
+      let existing = initial;
+      if (initial?.relationId && typeof tx?.$executeRaw === 'function') {
+        await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${initial.relationId}, 73))`;
+        existing = await readCurrent();
+        if (hasLookup && (!existing || existing.deletedAt != null)) {
+          throw new CrmValidationError('信用额度记录不存在', 'NOT_FOUND', 404);
+        }
       }
       if (existing) {
         if (existing.status === 'Revoked' && status !== 'Revoked') {
@@ -885,7 +912,7 @@ export function createCrmService(prisma: PrismaClient) {
     }
     const rows = await prisma.followUpRecord.findMany({
       where: where as any,
-      orderBy: [{ nextFollowUpAt: 'asc' }, { followUpAt: 'desc' }],
+      orderBy: [{ nextFollowUpAt: 'asc' }, { followUpAt: 'desc' }, { id: 'desc' }],
       take: clampLimit(opts.limit, 100, 500),
     });
     return attachFollowUpContacts(rows);
@@ -1139,12 +1166,16 @@ export function createCrmService(prisma: PrismaClient) {
     if (opts.relationId) where.relationId = opts.relationId;
     if (opts.stage) where.stage = opts.stage;
     if (opts.salesRepId) where.salesRepId = opts.salesRepId;
-    return prisma.opportunity.findMany({
+    const rows = await prisma.opportunity.findMany({
       where: where as any,
-      orderBy: [{ expectedCloseDate: 'asc' }, { createdAt: 'desc' }],
+      orderBy: [{ expectedCloseDate: 'asc' }, { createdAt: 'desc' }, { id: 'desc' }],
       include: { relation: { select: { name: true, category: true } } },
-      take: 500,
+      take: 501,
     });
+    if (rows.length > 500) {
+      throw new CrmValidationError('商机记录数量超出查询上限，请缩小筛选范围', 'CRM_QUERY_CAP_EXCEEDED', 503);
+    }
+    return rows;
   }
 
   async function getOpportunity(id: string): Promise<Opportunity | null> {

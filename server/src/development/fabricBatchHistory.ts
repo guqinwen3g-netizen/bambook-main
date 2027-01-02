@@ -91,10 +91,13 @@ export async function assertFabricBatchEvidence(db: any, batch: any, requireAsse
     };
     const findAudit = async (where: any, mode: 'direct' | 'system'): Promise<any> => {
       if (typeof db.auditLog?.findMany === 'function') {
-        const rows = await db.auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+        const rows = await db.auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 51 });
         if (Array.isArray(rows)) {
           const matched = rows.find((r: any) => isValidEventAudit(r, mode));
           if (matched) return matched;
+          if (rows.length > 50) {
+            throw Object.assign(new Error('样品审计取证记录超出安全上限，请稍后重试'), { code: 'AUDIT_EVIDENCE_OVERFLOW', statusCode: 503 });
+          }
           if (rows.length > 0) return null;
         }
       }
@@ -257,13 +260,16 @@ export async function assertFabricSealEligible(db: any, seal: any) {
           const rows = await db.auditLog.findMany({
             where: { ...baseWhere, actorId: { in: expectedActor === SYSTEM_AUDIT_ACTOR ? [SYSTEM_AUDIT_ACTOR] : [expectedActor, SYSTEM_AUDIT_ACTOR] } },
             orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-            take: 50,
+            take: 51,
           });
           for (const row of Array.isArray(rows) ? rows : []) {
             if (isValidSealAudit(row, 'direct') || isValidSealAudit(row, 'system')) {
               audit = row;
               break;
             }
+          }
+          if (!audit && Array.isArray(rows) && rows.length > 50) {
+            throw Object.assign(new Error('封样审计取证记录超出安全上限，请稍后重试'), { code: 'AUDIT_EVIDENCE_OVERFLOW', statusCode: 503 });
           }
         } else {
           if (expectedActor !== SYSTEM_AUDIT_ACTOR) {

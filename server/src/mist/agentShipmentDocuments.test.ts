@@ -11,7 +11,7 @@ const document=(id:string)=>({id,shipmentId:'ship-1',orderId:'order-1',type:'CI'
  generated:[{id:'gen-1',kind:'CI',number:'CI-'+id,fileId:'file-pdf',fileName:'ci.pdf',sha256:'abc',bytes:1234,templateVersion:1,snapshotFingerprint:'fp',snapshot:{secret:'snapshot-sentinel'},generatedAt:now,generatedBy:'Clerk',sealUseId:'seal-1'}],
  externalIssue:{issuer:'Carrier',at:now,evidence:'evidence-sentinel',recordedBy:'Clerk'}});
 beforeEach(async()=>{
- vi.spyOn(Date,'now').mockReturnValue(Date.parse(now));directory=await mkdtemp(path.join(tmpdir(),'mist-agent-docs-'));db=new MemoryMistDatabase();auth=testAuthority();auth.users.set('clerk',{active:true,permissions:['ai:chat','customs:read']});db.companyMembers.push({companyId:company,userId:'clerk',status:'active'});
+ vi.spyOn(Date,'now').mockReturnValue(Date.parse(now));directory=await mkdtemp(path.join(tmpdir(),'mist-agent-docs-'));db=new MemoryMistDatabase();auth=testAuthority();auth.users.set('clerk',{active:true,permissions:['ai:chat','customs:read','relations:read']});db.companyMembers.push({companyId:company,userId:'clerk',status:'active'});
  const state=createMistState({id:randomUUID,now,actorId:'clerk',actorName:'Clerk'},'empty');(state.fulfillment as any).documents=[document('d1')];
  workspaceId=randomUUID();db.workspaces.set(workspaceId,{id:workspaceId,ownerId:'other',companyId:company,slug:'company@'+company,name:'Company',revision:4,state,createdAt:new Date(),updatedAt:new Date()});repo=new MistRepository(db,{createMistState,applyMistCommand,mistCommandPermission},new MistPrivateFiles(directory),auth.authorize);
 });
@@ -34,7 +34,7 @@ it('flattens generated quotation and order files into metadata-only objects with
  const raw=db.workspaces.get(workspaceId).state;
  raw.market.quotations=[{id:'q1',code:'QT-1',ownerId:'clerk',documents:[{id:'qd1',quotationId:'q1',revision:2,draft:false,fileId:'f-q',fileName:'q.pdf',sha256:'h1',bytes:10,templateVersion:1,snapshotFingerprint:'fp',snapshot:{price:'quote-snapshot-sentinel'},generatedAt:now,generatedBy:'Clerk',generatedById:'clerk'}]}];
  raw.orders=[{id:'o1',code:'SO-1',ownerId:'clerk',documents:[{id:'od1',orderKind:'PI',version:3,kind:'PI',number:'PI-1',fileId:'f-o',fileName:'o.pdf',sha256:'h2',bytes:20,templateVersion:1,snapshotFingerprint:'fp',snapshot:{terms:'order-snapshot-sentinel'},generatedAt:now,generatedBy:'Clerk'}]}];
- auth.users.get('clerk')!.permissions=['ai:chat','quotations:read','orders:read'];const f=await view(SYSTEM_ROLE_IDS.SUPER_ADMIN);
+ auth.users.get('clerk')!.permissions=['ai:chat','quotations:read','orders:read','relations:read'];const f=await view(SYSTEM_ROLE_IDS.SUPER_ADMIN);
  const q=agentGet(f.state,f.actor,'quotation_document','qd1'),o=agentGet(f.state,f.actor,'order_document','od1');
  expect(q.data).toMatchObject({quotationId:'q1',revision:2,fileId:'f-q',sha256:'h1',draft:false});expect(o.data).toMatchObject({orderId:'o1',kind:'PI',version:3,fileId:'f-o'});
  const text=JSON.stringify([q,o]);expect(text).not.toContain('snapshot-sentinel');expect(q.link).toContain('id=q1');expect(o.link).toContain('id=o1');

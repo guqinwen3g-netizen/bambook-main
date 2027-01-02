@@ -59,7 +59,7 @@ describe('department head appointments',()=>{
  it('checks an active current-company account and keeps appointments independent of its primary department',async()=>{
   const{assign,tx,current}=headDatabase();await assign({headId:'head',expectedHeadId:null});expect(current.headId).toBe('head');
   expect(tx.userAccount.count).toHaveBeenCalledWith({where:{id:'head',status:'active',deletedAt:null,companyMembers:{some:{companyId:'company-a',status:'active'}}}});
-  expect(tx.employeeProfile.findMany).toHaveBeenCalledWith({where:{companyId:'company-a',userId:'head',deletedAt:null},select:{employmentStatus:true}});
+  expect(tx.employeeProfile.findMany).toHaveBeenCalledWith({where:{companyId:'company-a',userId:'head',deletedAt:null},select:{employmentStatus:true},orderBy:{id:'asc'},take:51});
  });
  it('rejects an account excluded by active status, deletion or current-company membership',async()=>{
   const{assign,tx,current}=headDatabase();tx.userAccount.count.mockResolvedValue(0);await expect(assign({headId:'unavailable',expectedHeadId:null})).rejects.toThrow('本公司在职');expect(current.headId).toBeNull();expect(tx.department.updateMany).not.toHaveBeenCalled();

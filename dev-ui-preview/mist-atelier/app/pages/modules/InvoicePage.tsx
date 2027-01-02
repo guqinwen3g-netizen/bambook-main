@@ -13,7 +13,7 @@ import { View } from '../../../../../types';
 import { Banner, Button, Card, DataTable, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, Segmented, Select, StatCard, StatGrid, Tabs, Toolbar, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistInvoice, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { MIST_BANK_CHARGE_LIMIT, MIST_WRITEOFF_DIFFERENCE_LIMIT, WRITEOFF_LABEL, isActiveMistInvoice, isPendingFinanceMistInvoice, mistInvoiceWriteoffMinor, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
-import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { isCalendarDay, parseStrictBusinessInstant } from '../../../../../server/src/shared/mistBusinessClock';
 import { CRM_COLLECTION_LEVEL_LABEL, CRM_METHOD_LABEL, invoiceCollectionStatus, type CrmCollectionLevel, type CrmFollowUp } from '../../../../../server/src/shared/mistCrm';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -375,7 +375,7 @@ export function InvoicePage() {
   const collectSpec = (row: InvoiceLedgerRow): InvoiceEditorSpec => { const openRevision: RevisionBox = { current: readLiveRevision() }; const bScope = scopeKey, bEpoch = scopeEpochRef.current; const ageState=invoiceAge(row.due,today),days=ageState.days||0; return { requiredPerm: 'collect', title: `登记催收 · ${row.code}`, submitLabel: '保存催收', description: ui`${displayCustomer(row.customer)} · 未收 ${money(row.open, row.currency)}${ageState.group==='unknown'?` · ${uiText('待核对账期')}`:days ? ` · ${ui`已逾期 ${days} 天`}` : ` · ${uiText('未逾期')}`}`,
     fields: [{ key: 'level', label: '催收级别', type: 'select', required: true, options: ([1, 2, 3] as CrmCollectionLevel[]).map(l => ({ value: String(l), label: CRM_COLLECTION_LEVEL_LABEL[l] })) },
       { key: 'method', label: '方式', type: 'select', required: true, options: Object.entries(CRM_METHOD_LABEL).map(([value, label]) => ({ value, label })) },
-      { key: 'at', label: '实际时间', type: 'datetime-local', required: true }, { key: 'content', label: '沟通内容', type: 'textarea', required: true },
+      { key: 'at', label: '实际时间', type: 'datetime-local', required: true, validate: v => { const s = String(v ?? '').trim(); return s && parseStrictBusinessInstant(s) === null ? '请填写有效的跟进时间' : undefined; } }, { key: 'content', label: '沟通内容', type: 'textarea', required: true },
       { key: 'promisedDate', label: '客户承诺付款日', type: 'date', hint: '无承诺留空' }, { key: 'promisedAmount', label: `承诺金额（${row.currency}）`, type: 'text', hint: '不超过当前未收' },
       { key: 'nextDate', label: '下次跟进日', type: 'date', hint: '填写后生成催收待办' }],
     initialValues: { level: days > 60 ? '3' : days > 0 ? '2' : '1', method: 'email', at: localNow(), content: '', promisedDate: '', promisedAmount: '', nextDate: '' },

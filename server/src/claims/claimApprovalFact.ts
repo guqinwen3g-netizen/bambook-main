@@ -225,7 +225,7 @@ export async function readClaimApprovedFact(tx: any, disposition: any, claimCase
   const companyScope = await resolveClaimCompanyScope(tx, options?.companyId);
   if (companyScope.mode === 'missing_fail_closed') claimRefusal('当前会话未绑定有效公司，无法核验索赔批准事实');
   const companyId = companyScope.companyId;
-  await tx.$queryRawUnsafe('SELECT id FROM "ApprovalRequest" WHERE "actionType" = $1 AND "targetType" = $2 AND "targetId" = $3 FOR UPDATE', CLAIM_APPROVAL_ACTION, CLAIM_APPROVAL_TARGET, disposition.id);
+  await tx.$queryRawUnsafe('SELECT id FROM "ApprovalRequest" WHERE "actionType" = $1 AND "targetType" = $2 AND "targetId" = $3 ORDER BY id ASC FOR UPDATE', CLAIM_APPROVAL_ACTION, CLAIM_APPROVAL_TARGET, disposition.id);
   const rows = await tx.approvalRequest.findMany({
     where: { actionType: CLAIM_APPROVAL_ACTION, targetType: CLAIM_APPROVAL_TARGET, targetId: disposition.id },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],

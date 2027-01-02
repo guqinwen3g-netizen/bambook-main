@@ -913,7 +913,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         where.OR = [{ status: safeFilter.status }, { status: EXCEPTION_STATUS.PENDING, approvalRequestId: { in: approvals.map(row => row.id) } }];
       } else where.status = safeFilter.status;
     }
-    const rawRows = await prisma.dr013ExceptionRequest.findMany({ where, orderBy: { createdAt: 'desc' }, take: clampExceptionLimit(safeFilter.limit) });
+    const rawRows = await prisma.dr013ExceptionRequest.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: clampExceptionLimit(safeFilter.limit) });
     const rows: any[] = [];
     for (const row of rawRows) {
       if (await belongsToCompany(prisma, row, companyId, memberSet)) rows.push(row);
@@ -952,7 +952,7 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     }
     const rows = await prisma.dr013ExceptionRequest.findMany({
       where,
-      orderBy: { createdAt: 'desc' },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
       take: clampExceptionLimit(safeFilter.limit),
     });
     const reconciled = [] as any[];

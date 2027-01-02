@@ -603,7 +603,10 @@ export function createHrService(prisma: PrismaClient) {
             ...(deptChanged ? { metadata: revokeAllSessions(freshDeptUser?.metadata ?? user.metadata) as any } : {}),
           },
         });
-        const active = await tx.teamMember.findMany({ where: { userId: input.userId, leftAt: null }, include: { team: true } });
+        const active = await tx.teamMember.findMany({ where: { userId: input.userId, leftAt: null }, include: { team: true }, orderBy: { id: 'asc' }, take: 501 });
+        if (active.length > 500) {
+          throw Object.assign(new Error('员工关联小组数量超出安全上限，请联系管理员核对'), { code: 'HR_QUERY_CAP_EXCEEDED', statusCode: 503 });
+        }
         const stale = active.filter((m: any) => m.team && m.team.departmentId !== targetDeptId).map((m: any) => m.id);
         if (stale.length) removedTeamCount = (await tx.teamMember.updateMany({ where: { id: { in: stale } }, data: { leftAt: new Date() } })).count;
         if (deptChanged) {
@@ -803,6 +806,20 @@ export function createHrService(prisma: PrismaClient) {
     return upsertAttendanceWith(db, input);
   }
 
+  async function loadUserDisplayNamesChunked(userIds: string[]): Promise<Map<string, string | null>> {
+    const nameOf = new Map<string, string | null>();
+    const unique = [...new Set(userIds.filter((id): id is string => typeof id === 'string' && id.length > 0))];
+    const CHUNK = 200;
+    for (let i = 0; i < unique.length; i += CHUNK) {
+      const chunk = unique.slice(i, i + CHUNK);
+      const users = await db.userAccount.findMany({ where: { id: { in: chunk } }, orderBy: { id: 'asc' }, take: CHUNK + 1 });
+      for (const u of Array.isArray(users) ? users : []) {
+        if (u?.id) nameOf.set(u.id, u.displayName ?? null);
+      }
+    }
+    return nameOf;
+  }
+
   async function listAttendance(query: { userId?: string; month?: string; date?: string; status?: string } = {}) {
     const where: any = {};
     if (query.userId) where.userId = query.userId;
@@ -812,18 +829,23 @@ export function createHrService(prisma: PrismaClient) {
     }
     if (query.date) where.date = query.date;
     if (query.status) where.status = query.status;
-    const rows = await db.attendanceRecord.findMany({ where, orderBy: [{ date: 'desc' }, { userId: 'asc' }], take: 1000 });
+    const rows = await db.attendanceRecord.findMany({ where, orderBy: [{ date: 'desc' }, { userId: 'asc' }, { id: 'asc' }], take: 1001 });
+    if (rows.length > 1000) {
+      throw Object.assign(new Error('考勤明细记录超出单次查询上限，请按月或按员工缩小筛选范围'), { code: 'HR_QUERY_CAP_EXCEEDED', statusCode: 503 });
+    }
     // 补充员工姓名
     const userIds = [...new Set(rows.map((r: any) => r.userId))] as string[];
-    const users = await db.userAccount.findMany({ where: { id: { in: userIds } } });
-    const nameOf = new Map(users.map((u: any) => [u.id, u.displayName]));
+    const nameOf = await loadUserDisplayNamesChunked(userIds);
     return rows.map((r: any) => ({ ...r, displayName: nameOf.get(r.userId) ?? null }));
   }
 
   /** 月度考勤汇总：按人统计各状态天数 + 总工时 */
   async function attendanceSummary(month: string) {
     if (!/^\d{4}-\d{2}$/.test(month)) throw new HrError('VALIDATION_FAILED', 'month 须为 YYYY-MM');
-    const rows = await db.attendanceRecord.findMany({ where: { date: { startsWith: month } } });
+    const rows = await db.attendanceRecord.findMany({ where: { date: { startsWith: month } }, orderBy: [{ date: 'asc' }, { id: 'asc' }], take: 5001 });
+    if (rows.length > 5000) {
+      throw Object.assign(new Error('月度考勤汇总记录超出单次统计上限，请联系管理员核对'), { code: 'HR_QUERY_CAP_EXCEEDED', statusCode: 503 });
+    }
     const byUser = new Map<string, any>();
     for (const r of rows) {
       const agg = byUser.get(r.userId) ?? { userId: r.userId, days: 0, late: 0, earlyLeave: 0, absent: 0, leave: 0, overtime: 0, workHours: 0 };
@@ -837,8 +859,7 @@ export function createHrService(prisma: PrismaClient) {
       byUser.set(r.userId, agg);
     }
     const userIds = [...byUser.keys()];
-    const users = await db.userAccount.findMany({ where: { id: { in: userIds } } });
-    const nameOf = new Map(users.map((u: any) => [u.id, u.displayName]));
+    const nameOf = await loadUserDisplayNamesChunked(userIds);
     return [...byUser.values()].map(a => ({
       ...a,
       workHours: Math.round(a.workHours * 100) / 100,

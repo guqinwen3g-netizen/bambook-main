@@ -23,6 +23,8 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { isRevisionConflictError } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { collectHiddenCounterpartyNames, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 import { platformField, platformLabel, platformMoney, platformNum, PlatformSourceFiles, PlatformSourceOrder, platformStatus, platformStr, platformToday, usePlatform } from './platformShared';
 
 function ClaimFactFiles({ claim, writable = true }: { claim: PlatformClaim; writable?: boolean }) {
@@ -203,6 +205,19 @@ export function ClaimsPage() {
   }, [w.route.id]);
   const can = w.session.hasPermission('aftersales:write'), canApprove = w.session.hasPermission('aftersales:approve'), finance = w.session.hasPermission('invoices:reconcile'), canRefund = finance && w.session.hasPermission('vouchers:write'), inventory = w.session.hasPermission('inventory:write'), read = w.session.hasPermission('aftersales:read'), canPayables = w.session.canAccessView(View.PaymentVouchers);
   const canReadSuppliers = w.session.hasPermission('suppliers:read');
+  const canReadCustomers = w.session.hasPermission('relations:read');
+  const claimHiddenNames = React.useMemo(
+    () => (w.state ? collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }) : []),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskClaimText = React.useCallback(
+    (raw?: string | null) => (raw && claimHiddenNames.length ? replaceHiddenCounterpartyNames(raw, claimHiddenNames) : (raw || '')),
+    [claimHiddenNames],
+  );
+  const stripClaimSearch = React.useCallback(
+    (raw?: string | null) => stripHiddenCounterpartyNames(raw, claimHiddenNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [claimHiddenNames, canReadCustomers, canReadSuppliers],
+  );
   const canOrders = w.session.canAccessView?.(View.Orders) !== false;
   const canOrderWrite = w.session.hasPermission('orders:write');
   const canQcInspect = w.session.hasPermission('qc:inspect');
@@ -298,6 +313,10 @@ export function ClaimsPage() {
     }
   };
   const newDisposition = (claim: PlatformClaim, previous?: PlatformClaimDisposition, editing = false) => {
+    if (previous?.basis && claimHiddenNames.length > 0 && replaceHiddenCounterpartyNames(previous.basis, claimHiddenNames, '__HIDDEN__') !== previous.basis) {
+      setFailure(editing ? '该处置草稿包含当前权限不可见的往来方信息，不能直接编辑' : '该处置记录包含当前权限不可见的往来方信息，不能直接修订');
+      return;
+    }
     const openRevision = captureRevBox();
     const key = (source: { lineId: string; productionId: string }) => source.lineId + '|' + (source.productionId || '');
     const getLiveSources = () => {
@@ -312,7 +331,7 @@ export function ClaimsPage() {
         })()
       : sources.length === 1 ? sources[0] : undefined;
     const sourceBranchLabel = (source: { productionId: string }) => source.productionId ? (liveStateRef.current?.productions.find(row => row.id === source.productionId)?.code ?? source.productionId) : uiText('直采成品');
-    const sourceSelectOptions = () => [{ value: '', label: '请选择商品' }, ...getLiveSources().map(source => ({ value: key(source), label: source.style + ' · ' + source.name + ' · ' + sourceBranchLabel(source), preserveLabel: true }))];
+    const sourceSelectOptions = () => [{ value: '', label: '请选择商品' }, ...getLiveSources().map(source => ({ value: key(source), label: maskClaimText(source.style) + ' · ' + maskClaimText(source.name) + ' · ' + sourceBranchLabel(source), preserveLabel: true }))];
     const returnDispositionLabel: Record<'Scrap' | 'Repair', string> = { Scrap: '报废', Repair: '返修' };
     editorPermRef.current = 'write';
     openEditor({
@@ -438,12 +457,12 @@ export function ClaimsPage() {
     const hasAssignedPendingDecision = Boolean(w.session.user?.id && claim.dispositions.some(d => d.state === 'pending' && d.reviewerId === w.session.user?.id));
     return <>
     <PlatformSourceOrder id={claim.orderId} />
-    <KeyValue items={[{ label: '客诉问题', value: claim.problem }, { label: '状态', value: platformStatus(claim.state) }]} />
+    <KeyValue items={[{ label: '客诉问题', value: maskClaimText(claim.problem) }, { label: '状态', value: platformStatus(claim.state) }]} />
     <ClaimFactFiles key={claim.id} claim={claim} writable={claimWritable} />
     {failure && !w.error?.startsWith(failure) && <FailureNotice title={"操作未完成"} detail={failure} />}
     {w.state && <ClaimCoordinationPanel onPayables={canPayables ? openPayablesForClaim : undefined} onReceipt={canPayables ? id => w.go('payment-vouchers', id, { section: 'receivables' }) : undefined} claim={claim} state={w.state} actorId={w.session.user?.id} busy={locked} can={{ write: canClaimWrite, qc: claimWritable && canVerifyClaim(w.state, claim, scope => w.session.hasPermission(scope)), finance: canClaimFinance, approve: (claimWritable || hasAssignedPendingDecision) && canApprove }} command={runSubpanelCommand} openEditor={openCoordinationEditor} />}
     {w.state && <ClaimReplacementWork state={w.state} claim={claim} canCreate={canClaimWrite && w.session.hasPermission('orders:write')} busy={locked} open={openReplacementEditor} command={runSubpanelCommand} onOrder={canOrders ? id => w.go('orders/detail', id, { section: w.state?.orders.find(o => o.id === id)?.type }) : undefined} />}
-    {claim.dispositions.map(d => { const dispCurrency = d.goodsSource?.currency ?? w.state?.invoices.find(i => i.id === claim.invoiceId)?.currency ?? w.state?.orders.find(o => o.id === claim.orderId)?.currency ?? ''; const dispUnit = uiUnit(d.unit); const srcUnit = d.goodsSource ? uiUnit(d.goodsSource.unit) : ''; return <Card key={d.id}><CardHeader title={uiText(d.kind === 'Allowance' ? '折让' : d.kind === 'ReturnRefund' ? '退货退款' : d.kind === 'Replace' ? '换货补发' : '返修')} tools={platformStatus(d.state)} /><div className="mist-card-body"><KeyValue items={[...(['Allowance', 'ReturnRefund'].includes(d.kind) ? [{ label: '金额', value: platformMoney(d.amount) + ' ' + dispCurrency }] : []), { label: '货物', value: d.quantity ? `${d.quantity}${dispUnit ? ` ${dispUnit}` : ''}` : uiText('不涉及货物') }, ...(d.goodsSource ? [{ label: '批准实物来源', value: `${d.goodsSource.style} · ${d.goodsSource.name} · ${uiText('原单价')} ${platformMoney(d.goodsSource.unitPrice)} ${d.goodsSource.currency} · ${uiText('CI条目')} ${d.goodsSource.sourceQuantity}${srcUnit ? ` ${srcUnit}` : ''}` }] : []), { label: '依据', value: d.basis }, { label: '审批意见', value: d.decisionNote || '—' }]} /><PlatformSourceFiles ids={d.fileIds} /><div className="mist-row" data-wrap="">{d.supersededById && <Pill>{uiText("已修订处置")}</Pill>}{canClaimWrite && !['Closed', 'Cancelled'].includes(claim.state) && canEditPlatformClaimDraft(d) && <Button disabled={locked} onClick={() => newDisposition(claim, d, true)}>{uiText("编辑草稿")}</Button>}{canClaimWrite && d.state === 'rejected' && !d.supersededById && <Button disabled={locked} onClick={() => newDisposition(claim, d)}>{uiText("按意见修订处置")}</Button>}{canClaimWrite && ['Draft', 'rejected'].includes(d.state) && !d.supersededById && <Button disabled={locked} data-ai-guide="claims.submit-approval" data-ai-guide-label={uiText("提交审批")} data-ai-sensitive="false" onClick={() => { const openRevision = captureRevBox(); editorPermRef.current = 'write'; openDialog({ title: '提交索赔处置审批', submitLabel: '确认提交', fields: [], initialValues: {}, submit: () => runWithRevision({ type: 'platform.claim.submit', payload: { id: d.id } }, openRevision) }); }}>{uiText("提交审批")}</Button>}{canApprove && d.state === 'pending' && !!w.session.user?.id && d.reviewerId === w.session.user?.id && <Button disabled={locked} data-ai-sensitive="false" onClick={() => { const openRevision = captureRevBox(); editorPermRef.current = 'approve'; openDialog({ title: '决定索赔处置', fields: [platformField('decision', '决定', 'select', { options: [{ value: 'approved', label: '批准' }, { value: 'rejected', label: '退回' }] }), platformField('note', '审批意见', 'textarea')], initialValues: { decision: '', note: '' }, submit: v => runWithRevision({ type: 'platform.claim.decide', payload: { id: d.id, decision: platformStr(v, 'decision') as 'approved' | 'rejected', note: platformStr(v, 'note') } }, openRevision) }); }}>{uiText("记录审批决定")}</Button>}{canClaimWrite && d.state === 'approved' && !['Closed', 'Cancelled'].includes(claim.state) && <Button disabled={locked} data-ai-guide="claims.execute" data-ai-guide-label={uiText("生成履行单据")} data-ai-sensitive="false" onClick={() => generate(claim, d)}>{uiText("生成履行单据")}</Button>}{canClaimWrite && canInventoryView && d.state === 'approved' && !['Closed', 'Cancelled'].includes(claim.state) && d.kind !== 'Allowance' && !warehouses.length && <Button data-ai-sensitive="false" onClick={() => w.go('inventory', undefined, { section: 'claim:' + claim.id })}>{uiText("登记真实仓库")}</Button>}</div></div></Card>; })}
+    {claim.dispositions.map(d => { const dispCurrency = d.goodsSource?.currency ?? w.state?.invoices.find(i => i.id === claim.invoiceId)?.currency ?? w.state?.orders.find(o => o.id === claim.orderId)?.currency ?? ''; const dispUnit = uiUnit(d.unit); const srcUnit = d.goodsSource ? uiUnit(d.goodsSource.unit) : ''; return <Card key={d.id}><CardHeader title={uiText(d.kind === 'Allowance' ? '折让' : d.kind === 'ReturnRefund' ? '退货退款' : d.kind === 'Replace' ? '换货补发' : '返修')} tools={platformStatus(d.state)} /><div className="mist-card-body"><KeyValue items={[...(['Allowance', 'ReturnRefund'].includes(d.kind) ? [{ label: '金额', value: platformMoney(d.amount) + ' ' + dispCurrency }] : []), { label: '货物', value: d.quantity ? `${d.quantity}${dispUnit ? ` ${dispUnit}` : ''}` : uiText('不涉及货物') }, ...(d.goodsSource ? [{ label: '批准实物来源', value: `${maskClaimText(d.goodsSource.style)} · ${maskClaimText(d.goodsSource.name)} · ${uiText('原单价')} ${platformMoney(d.goodsSource.unitPrice)} ${d.goodsSource.currency} · ${uiText('CI条目')} ${d.goodsSource.sourceQuantity}${srcUnit ? ` ${srcUnit}` : ''}` }] : []), { label: '依据', value: maskClaimText(d.basis) }, { label: '审批意见', value: d.decisionNote ? maskClaimText(d.decisionNote) : '—' }]} /><PlatformSourceFiles ids={d.fileIds} /><div className="mist-row" data-wrap="">{d.supersededById && <Pill>{uiText("已修订处置")}</Pill>}{canClaimWrite && !['Closed', 'Cancelled'].includes(claim.state) && canEditPlatformClaimDraft(d) && <Button disabled={locked} onClick={() => newDisposition(claim, d, true)}>{uiText("编辑草稿")}</Button>}{canClaimWrite && d.state === 'rejected' && !d.supersededById && <Button disabled={locked} onClick={() => newDisposition(claim, d)}>{uiText("按意见修订处置")}</Button>}{canClaimWrite && ['Draft', 'rejected'].includes(d.state) && !d.supersededById && <Button disabled={locked} data-ai-guide="claims.submit-approval" data-ai-guide-label={uiText("提交审批")} data-ai-sensitive="false" onClick={() => { const openRevision = captureRevBox(); editorPermRef.current = 'write'; openDialog({ title: '提交索赔处置审批', submitLabel: '确认提交', fields: [], initialValues: {}, submit: () => runWithRevision({ type: 'platform.claim.submit', payload: { id: d.id } }, openRevision) }); }}>{uiText("提交审批")}</Button>}{canApprove && d.state === 'pending' && !!w.session.user?.id && d.reviewerId === w.session.user?.id && <Button disabled={locked} data-ai-sensitive="false" onClick={() => { const openRevision = captureRevBox(); editorPermRef.current = 'approve'; openDialog({ title: '决定索赔处置', fields: [platformField('decision', '决定', 'select', { options: [{ value: 'approved', label: '批准' }, { value: 'rejected', label: '退回' }] }), platformField('note', '审批意见', 'textarea')], initialValues: { decision: '', note: '' }, submit: v => runWithRevision({ type: 'platform.claim.decide', payload: { id: d.id, decision: platformStr(v, 'decision') as 'approved' | 'rejected', note: platformStr(v, 'note') } }, openRevision) }); }}>{uiText("记录审批决定")}</Button>}{canClaimWrite && d.state === 'approved' && !['Closed', 'Cancelled'].includes(claim.state) && <Button disabled={locked} data-ai-guide="claims.execute" data-ai-guide-label={uiText("生成履行单据")} data-ai-sensitive="false" onClick={() => generate(claim, d)}>{uiText("生成履行单据")}</Button>}{canClaimWrite && canInventoryView && d.state === 'approved' && !['Closed', 'Cancelled'].includes(claim.state) && d.kind !== 'Allowance' && !warehouses.length && <Button data-ai-sensitive="false" onClick={() => w.go('inventory', undefined, { section: 'claim:' + claim.id })}>{uiText("登记真实仓库")}</Button>}</div></div></Card>; })}
     {(w.platform?.credits ?? []).filter(n => n.claimId === claim.id).map(n => {
       let effectiveAmount: number | null = null;
       let remaining: number | null = null;
@@ -491,7 +510,10 @@ export function ClaimsPage() {
         const openRevision = captureRevBox();
         editorPermRef.current = 'refund';
         const refundDate = platformToday();
-        const usableAccounts = (date: string) => (stateRef.current?.bankAccounts ?? []).filter(a => !a.closed && a.currency === n.currency && (!date || !a.openingDate || a.openingDate <= date));
+        const usableAccounts = (date: string) => {
+          if (date && !isCalendarDay(date)) return [];
+          return (stateRef.current?.bankAccounts ?? []).filter(a => !a.closed && a.currency === n.currency && (!date || !a.openingDate || a.openingDate <= date));
+        };
         const initialAccounts = usableAccounts(refundDate);
         openDialog({
           title: '登记退款',
@@ -517,16 +539,22 @@ export function ClaimsPage() {
             if (!/^\d{1,12}(\.\d{1,2})?$/.test(rawAmount)) throw new Error('退款金额须为大于 0 的有效数字（最多两位小数）');
             const amountMinor = mistMoneyMinor(Number(rawAmount));
             if (!(amountMinor > 0)) throw new Error('退款金额须大于 0');
+            const dateVal = platformStr(v, 'date');
+            if (!isCalendarDay(dateVal)) throw new Error('付款日期须为有效日期（YYYY-MM-DD）');
+            if (dateVal > platformToday()) throw new Error('付款日期不能晚于今日');
             const liveState = stateRef.current ?? w.state;
             const liveCreditRem = liveState ? platformCreditRemaining(liveState, n.id) : maxCreditAmount;
             if (amountMinor > mistMoneyMinor(liveCreditRem)) throw new Error('退款金额不能超过贷项未结清余额');
             const accountId = platformStr(v, 'accountId');
+            if (accountId && !usableAccounts(dateVal).some(a => a.id === accountId)) {
+              throw new Error('所选付款账户已销户、币种不符或开户日晚于付款日期，请重新选择');
+            }
             return runWithRevision({
               type: 'platform.credit.refund',
               payload: {
                 creditId: n.id,
                 amount: amountMinor / 100,
-                date: platformStr(v, 'date'),
+                date: dateVal,
                 reference: platformStr(v, 'reference'),
                 ...(accountId ? { accountId } : {}),
               },
@@ -535,7 +563,7 @@ export function ClaimsPage() {
         });
       }}>{uiText("登记实际退款")}</Button>}</div></div></Card>;
     })}
-    {(w.platform?.claimGoods ?? []).filter(g => g.claimId === claim.id).map(g => { const receipt = w.state?.fulfillment.returnReceipts.find(row => row.id === g.returnReceiptId), returnWh = w.state?.fulfillment.warehouses.find(row => row.id === receipt?.warehouseId), returnWhLabel = returnWh ? ((returnWh.supplierId || returnWh.custodian === 'supplier') && !w.session.hasPermission('suppliers:read') ? uiText('已隐藏') : returnWh.name) : '—', disp = claim.dispositions.find(d => d.id === g.dispositionId), incompatible = !!g.source && !!disp && !allowedClaimReturnDispositions(disp.kind).includes(g.destination as 'Scrap' | 'Repair'), gUnit = uiUnit(g.unit); return <Card key={g.id}><CardHeader title={ui`退回履行 · ${g.quantity} ${gUnit}`.trim()} tools={platformStatus(g.state === 'Ready' && g.destination === 'Repair' ? 'RepairReady' : g.state)} /><div className="mist-card-body">{incompatible && <Banner tone="warn" title={uiText("历史履行记录")}>{uiText("该历史退回去向暂不支持自动完成库存结案，请人工核对处理。")}</Banner>}{g.source ? <><KeyValue items={[{ label: '来源商品', value: g.source.style + ' · ' + g.source.name }, { label: '计划 / 实收', value: `${g.quantity} / ${g.receivedQuantity ?? 0}${gUnit ? ` ${gUnit}` : ''}` }, ...(w.session.hasPermission('inventory:read') ? [{ label: '退货单', value: <Mono>{receipt?.code ?? uiText('退货单缺失')}</Mono> }, { label: '仓库', value: returnWhLabel }] : [])]} /><div className="mist-row">{inventory && claimWritable && canInventoryView && receipt && <Button onClick={() => w.go('inventory', receipt.id, { section: 'claim:' + claim.id })}>{uiText("退货办理")}</Button>}</div>{w.state && g.destination === 'Repair' && !incompatible && <ClaimRepairWork goods={g} state={w.state} busy={locked} canInspect={domain => claimWritable && w.session.hasPermission('qc:inspect') && w.session.hasPermission(`qc:${domain}_chain:write`)} openEditor={openRepairEditor} command={runSubpanelCommand} />}</> : <Banner title={uiText("历史履行记录")}>{uiText("保留既有签收 / 报废事实；本轮不补造库存流水。")}</Banner>}{g.events.length > 0 && <RecordDisclosure title={uiText('履行记录')}>{g.events.map((event, index) => <p key={index}>{safeBusinessDate(event.at)} · {uiText(platformLabel[event.action as keyof typeof platformLabel] || event.action)} · {event.basis}<PlatformSourceFiles ids={event.fileIds} /></p>)}</RecordDisclosure>}</div></Card>; })}
+    {(w.platform?.claimGoods ?? []).filter(g => g.claimId === claim.id).map(g => { const receipt = w.state?.fulfillment.returnReceipts.find(row => row.id === g.returnReceiptId), returnWh = w.state?.fulfillment.warehouses.find(row => row.id === receipt?.warehouseId), returnWhLabel = returnWh ? ((returnWh.supplierId || returnWh.custodian === 'supplier') && !w.session.hasPermission('suppliers:read') ? uiText('已隐藏') : returnWh.name) : '—', disp = claim.dispositions.find(d => d.id === g.dispositionId), incompatible = !!g.source && !!disp && !allowedClaimReturnDispositions(disp.kind).includes(g.destination as 'Scrap' | 'Repair'), gUnit = uiUnit(g.unit); return <Card key={g.id}><CardHeader title={ui`退回履行 · ${g.quantity} ${gUnit}`.trim()} tools={platformStatus(g.state === 'Ready' && g.destination === 'Repair' ? 'RepairReady' : g.state)} /><div className="mist-card-body">{incompatible && <Banner tone="warn" title={uiText("历史履行记录")}>{uiText("该历史退回去向暂不支持自动完成库存结案，请人工核对处理。")}</Banner>}{g.source ? <><KeyValue items={[{ label: '来源商品', value: maskClaimText(g.source.style) + ' · ' + maskClaimText(g.source.name) }, { label: '计划 / 实收', value: `${g.quantity} / ${g.receivedQuantity ?? 0}${gUnit ? ` ${gUnit}` : ''}` }, ...(w.session.hasPermission('inventory:read') ? [{ label: '退货单', value: <Mono>{receipt?.code ?? uiText('退货单缺失')}</Mono> }, { label: '仓库', value: returnWhLabel }] : [])]} /><div className="mist-row">{inventory && claimWritable && canInventoryView && receipt && <Button onClick={() => w.go('inventory', receipt.id, { section: 'claim:' + claim.id })}>{uiText("退货办理")}</Button>}</div>{w.state && g.destination === 'Repair' && !incompatible && <ClaimRepairWork goods={g} state={w.state} busy={locked} canInspect={domain => claimWritable && w.session.hasPermission('qc:inspect') && w.session.hasPermission(`qc:${domain}_chain:write`)} openEditor={openRepairEditor} command={runSubpanelCommand} />}</> : <Banner title={uiText("历史履行记录")}>{uiText("保留既有签收 / 报废事实；本轮不补造库存流水。")}</Banner>}{g.events.length > 0 && <RecordDisclosure title={uiText('履行记录')}>{g.events.map((event, index) => <p key={index}>{safeBusinessDate(event.at)} · {uiText(platformLabel[event.action as keyof typeof platformLabel] || event.action)} · {maskClaimText(event.basis)}<PlatformSourceFiles ids={event.fileIds} /></p>)}</RecordDisclosure>}</div></Card>; })}
   </>;
   };
   // P2-7：来源发票只列所选订单的有效发票（每个订单一组选项，随订单显示）。
@@ -610,10 +638,10 @@ export function ClaimsPage() {
     <div ref={hostRef} style={{ display: 'contents' }}><ModuleWorkbench
       title="售后索赔"
       rows={rows}
-      searchText={row => JSON.stringify([row.code, row.problem, platformLabel[row.state]])}
+      searchText={row => JSON.stringify([row.code, stripClaimSearch(row.problem), platformLabel[row.state]])}
       columns={[
         { key: 'code', header: '案件', render: row => <Mono>{row.code}</Mono> },
-        { key: 'problem', header: '客诉问题', width: 'minmax(180px, 1.8fr)', render: row => <span title={row.problem} style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'break-word' }}>{row.problem}</span> },
+        { key: 'problem', header: '客诉问题', width: 'minmax(180px, 1.8fr)', render: row => { const text = maskClaimText(row.problem); return <span title={text} style={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', wordBreak: 'break-word' }}>{text}</span>; } },
         { key: 'count', header: '处置', render: row => ui`${row.dispositions.length} 条` },
         { key: 'state', header: '状态', render: row => platformStatus(row.state) },
       ]}
@@ -624,7 +652,7 @@ export function ClaimsPage() {
         { label: '关闭已结清案件', disabled: row => !can || !isClaimOrderWritable(row.orderId) || row.state !== 'Processing', disabledReason: row => !can ? '没有售后写权限' : !isClaimOrderWritable(row.orderId) ? '不在可写范围' : row.state !== 'Processing' ? '仅处理中案件可关闭' : undefined, run: row => { const openRevision = captureRevBox(); openDialog({ title: ui`关闭案件 ${row.code}`, submitLabel: '关闭已结清案件', fields: [], initialValues: {}, submit: () => runWithRevision({ type: 'platform.claim.close', payload: { id: row.id } }, openRevision) }, 'write'); } },
         { label: '撤销案件', disabled: row => !can || !isClaimOrderWritable(row.orderId) || ['Cancelled', 'Closed'].includes(row.state), disabledReason: row => !can ? '没有售后写权限' : !isClaimOrderWritable(row.orderId) ? '不在可写范围' : ['Cancelled', 'Closed'].includes(row.state) ? '案件已结束' : undefined, run: row => { const openRevision = captureRevBox(); openDialog({ title: '撤销客诉案件', fields: [platformField('reason', '撤销原因', 'textarea')], initialValues: { reason: '' }, submit: v => runWithRevision({ type: 'platform.claim.cancel', payload: { id: row.id, reason: platformStr(v, 'reason') } }, openRevision) }, 'write'); } },
       ]}
-      exportRows={(filtered = rows) => downloadModuleCsv('客诉案件.csv', ['案件', '问题', '状态', '处置条数', '登记时间'], filtered.map(row => [row.code, row.problem, platformLabel[row.state] ?? row.state, row.dispositions.length, row.createdAt]))}
+      exportRows={(filtered = rows) => downloadModuleCsv('客诉案件.csv', ['案件', '问题', '状态', '处置条数', '登记时间'], filtered.map(row => [row.code, maskClaimText(row.problem), platformLabel[row.state] ?? row.state, row.dispositions.length, row.createdAt]))}
     /></div>
     <ModuleEditorDialog spec={visibleEditor} onClose={closeEditor} />
   </>;

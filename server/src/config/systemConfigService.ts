@@ -430,7 +430,10 @@ export function createSystemConfigService(prisma: PrismaClient) {
     const scope = normalizeScope(opts?.scope);
     const where: any = { scope };
     if (group) where.group = group;
-    const rows = await (prisma as any).systemConfig.findMany({ where, orderBy: [{ group: 'asc' }, { key: 'asc' }] }) || [];
+    const rows = await (prisma as any).systemConfig.findMany({ where, orderBy: [{ group: 'asc' }, { key: 'asc' }, { id: 'asc' }], take: 501 }) || [];
+    if (rows.length > 500) {
+      throw Object.assign(new Error('系统配置项数量超出安全查询上限，请按分组筛选'), { code: 'CONFIG_QUERY_CAP_EXCEEDED', statusCode: 503 });
+    }
     // OPS Panel 默认不返回加密明文（includeSensitiveMasked=true 时也只返回解密后明文，但该参数应由路由的 requireAdmin 保护）
     return rows.map((r: any) => {
       if (r.encrypted && !opts?.includeSensitiveMasked) {

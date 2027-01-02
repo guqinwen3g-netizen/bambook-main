@@ -1,8 +1,8 @@
 import type {MistOrderLine,MistState} from '../../../../server/src/shared/mistWorkspace';
 import {uiText} from '../../../../services/interfaceLanguage';
 import type {RouteTarget} from '../nav';
-import {collectHiddenCounterpartyNames,isRiskSourceHidden,replaceHiddenCounterpartyNames} from './riskPrivacy';
-export type MistSearchRecord={view:string;id:string;group:string;label:string;hint:string;keywords:string;target?:RouteTarget};
+import {collectHiddenCounterpartyNames,isRiskSourceHidden,maskSupplierLocation,replaceHiddenCounterpartyNames,stripHiddenCounterpartyNames} from './riskPrivacy';
+export type MistSearchRecord={view:string;id:string;group:string;label:string;hint:string;keywords:string;searchText?:string;target?:RouteTarget};
 export type MistSearchOptions={canCreateDevelopment?:boolean;canReadCustomers?:boolean;canReadSuppliers?:boolean;hiddenSections?:ReadonlySet<string>};
 /** Search follows the current workspace only; callers must supply canAccessView (fail-closed if missing). */
 export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boolean,options?:Pick<MistSearchOptions,'canReadCustomers'|'canReadSuppliers'|'hiddenSections'>):MistSearchRecord[]{
@@ -20,6 +20,17 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
   const str=typeof val==='string'?val:'';
   return str&&hiddenNames.length?replaceHiddenCounterpartyNames(str,hiddenNames,uiText('已隐藏')):str;
  };
+ const stripText=(val:unknown)=>stripHiddenCounterpartyNames(typeof val==='string'?val:'',hiddenNames,{stripPlaceholders:!canCustomer||!canSupplier});
+ const safeShipmentPlace=(val:unknown)=>{
+  const str=typeof val==='string'?val:'';
+  if(!str)return '';
+  if(!canSupplier){
+   const masked=maskSupplierLocation(str,s,false);
+   if(masked===uiText('已隐藏')||masked==='已隐藏')return '';
+   return stripText(masked);
+  }
+  return stripText(str);
+ };
  const orderCodeById=new Map<string,string>();
  if(canAccessView('orders')&&!isHidden('orders')){
   for(const o of s.orders||[])if(o?.id&&o.code)orderCodeById.set(o.id,o.code);
@@ -27,14 +38,19 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
  const add=(view:string,group:string,rows:ReadonlyArray<any>,label:(r:any)=>string,hint:(r:any)=>string,extra?:(r:any)=>Array<string|undefined>,hiddenKey?:string)=>{
   if(!canAccessView(view)||(hiddenKey&&isHidden(hiddenKey)))return;
   rows.forEach(r=>{
-   const rawKeywords=[r.code,r.name,r.title,canCustomer?r.customer:undefined,safeSup(r.supplier)||undefined,r.description,...(extra?extra(r):[])].filter(Boolean).map(v=>maskText(String(v))).join(' ');
+   const rawExtra=extra?extra(r):[];
+   const rawParts=[r.code,r.name,r.title,canCustomer?r.customer:undefined,safeSup(r.supplier)||undefined,r.description,...rawExtra].filter(Boolean).map(v=>String(v));
+   const rawLabel=label(r),rawHint=hint(r);
+   const rawKeywords=rawParts.map(v=>maskText(v)).join(' ');
+   const searchParts=[stripText(rawLabel),stripText(rawHint),...rawParts.map(v=>stripText(v))].filter(Boolean).join(' ');
    records.push({
     view,
     id:r.id,
     group,
-    label:maskText(label(r)),
-    hint:maskText(hint(r)),
+    label:maskText(rawLabel),
+    hint:maskText(rawHint),
     keywords:maskText(rawKeywords),
+    searchText:searchParts,
    });
   });
  };
@@ -47,13 +63,12 @@ export function moduleSearchRecords(s:MistState,canAccessView:(view:string)=>boo
  add('samples','样品',s.fulfillment?.samples||[],r=>r.name,r=>r.code,undefined,'products');
  add('qc-workbench','QC任务',s.fulfillment?.qcTasks||[],r=>r.code,r=>safeSup(r.factory),undefined,'qc');
  add('procurement','采购',s.fulfillment?.purchases||[],r=>r.code,r=>safeSup(r.supplier),r=>[r.groupCode,r.orderId?orderCodeById.get(r.orderId):undefined],'procurement');
- add('shipments','出运',s.fulfillment?.shipments||[],r=>r.code,r=>canCustomer?r.customer:'',r=>[r.booking,canCustomer?r.consignee:undefined,r.portOfLoading,r.portOfDischarge],'shipments');
+ add('shipments','出运',s.fulfillment?.shipments||[],r=>r.code,r=>canCustomer?r.customer:'',r=>[r.booking,canCustomer?safeShipmentPlace(r.consignee):undefined,safeShipmentPlace(r.portOfLoading),safeShipmentPlace(r.portOfDischarge)],'shipments');
  add('document-center','单据',s.fulfillment?.documents||[],r=>r.title,r=>r.number,undefined,'customs');
  add('invoices','发票',s.invoices,r=>r.code,r=>canCustomer?r.customer:'',r=>[r.externalRef],'receivables');
  add('bom','BOM',s.platform?.boms||[],r=>r.name||r.code,r=>r.code||'',undefined,'bom');
  const visibleRisks=(s.platform?.risks||[])
-  .filter(r=>!isRiskSourceHidden(s,r.source,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier},r.signalKey))
-  .map(r=>hiddenNames.length?{...r,title:replaceHiddenCounterpartyNames(r.title,hiddenNames,uiText('已隐藏'))}:r);
+  .filter(r=>!isRiskSourceHidden(s,r.source,{canReadCustomers:canCustomer,canReadSuppliers:canSupplier},r.signalKey));
  add('risks','风险',visibleRisks,r=>r.title,r=>r.state,undefined,'risks');
  add('claims','索赔',s.platform?.claims||[],r=>r.title||r.code,r=>r.code||'',undefined,'claims');
  return records;
@@ -70,6 +85,7 @@ export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>
   const str=typeof val==='string'?val:'';
   return str&&hiddenNames.length?replaceHiddenCounterpartyNames(str,hiddenNames,uiText('已隐藏')):str;
  };
+ const stripText=(val:unknown)=>stripHiddenCounterpartyNames(typeof val==='string'?val:'',hiddenNames,{stripPlaceholders:!canCustomer||!canSupplier});
  const can={
   dev:canAccessView('development')&&!isHidden('products'),
   devDraft:canAccessView('development')&&!isHidden('products')&&!!options?.canCreateDevelopment,
@@ -95,20 +111,31 @@ export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>
   }
  }
  return [
-  ...(can.dev?s.devs:[]).map(d=>({view:'development/detail',id:d.id,group:'开发案',label:maskText(d.name),hint:maskText(d.code),keywords:maskText([d.style,...(can.customer?[d.customer,customerNameById.get(d.customerId||''),customerNameById.get(d.values?.customer||''),customerCodeById.get(d.customerId||''),customerCodeById.get(d.values?.customer||'')]:[])].filter(Boolean).join(' ')),target:{versionId:d.currentVersionId||undefined}})),
-  ...(can.devDraft?s.drafts:[]).map(d=>({view:'development/new',id:d.id,group:'草稿',label:maskText(d.values.name||uiText('未命名开发案')),hint:'',keywords:maskText([d.values.style,...(can.customer?[customerNameById.get(d.values.customer||''),customerCodeById.get(d.values.customer||''),d.values.customer]:[])].filter(Boolean).join(' '))})),
+  ...(can.dev?s.devs:[]).map(d=>{
+   const kwParts=[d.style,...(can.customer?[d.customer,customerNameById.get(d.customerId||''),customerNameById.get(d.values?.customer||''),customerCodeById.get(d.customerId||''),customerCodeById.get(d.values?.customer||'')]:[])].filter(Boolean);
+   return {view:'development/detail',id:d.id,group:'开发案',label:maskText(d.name),hint:maskText(d.code),keywords:maskText(kwParts.join(' ')),searchText:[stripText(d.name),stripText(d.code),...kwParts.map(stripText)].filter(Boolean).join(' '),target:{versionId:d.currentVersionId||undefined}};
+  }),
+  ...(can.devDraft?s.drafts:[]).map(d=>{
+   const kwParts=[d.values.style,...(can.customer?[customerNameById.get(d.values.customer||''),customerCodeById.get(d.values.customer||''),d.values.customer]:[])].filter(Boolean);
+   return {view:'development/new',id:d.id,group:'草稿',label:maskText(d.values.name||uiText('未命名开发案')),hint:'',keywords:maskText(kwParts.join(' ')),searchText:[stripText(d.values.name||uiText('未命名开发案')),...kwParts.map(stripText)].filter(Boolean).join(' ')};
+  }),
   ...(can.orders?s.orders:[]).map(o=>{
    const lineTerms=(linesByOrderId.get(o.id)||[]).flatMap(line=>[line.style,line.name,line.nameEn]);
+   const kwParts=[o.season,o.owner,o.governance?.contract?.poNumber,customerCodeById.get(o.customerId),...lineTerms].filter(Boolean);
    return {
     view:'orders/detail',
     id:o.id,
     group:'订单',
     label:maskText(o.code),
     hint:can.customer?maskText(o.customer):'',
-    keywords:maskText([o.season,o.owner,o.governance?.contract?.poNumber,customerCodeById.get(o.customerId),...lineTerms].filter(Boolean).join(' ')),
+    keywords:maskText(kwParts.join(' ')),
+    searchText:[stripText(o.code),can.customer?stripText(o.customer):'',...kwParts.map(stripText)].filter(Boolean).join(' '),
    };
   }),
-  ...(can.crm?s.customers:[]).map(c=>({view:'crm',id:c.id,group:'客户',label:maskText(c.name),hint:maskText(c.code),keywords:maskText([c.country,c.city,c.owner].filter(Boolean).join(' ')),target:{customerId:c.id}})),
+  ...(can.crm?s.customers:[]).map(c=>{
+   const kwParts=[c.country,c.city,c.owner].filter(Boolean);
+   return {view:'crm',id:c.id,group:'客户',label:maskText(c.name),hint:maskText(c.code),keywords:maskText(kwParts.join(' ')),searchText:[stripText(c.name),stripText(c.code),...kwParts.map(stripText)].filter(Boolean).join(' '),target:{customerId:c.id}};
+  }),
   ...moduleSearchRecords(s,canAccessView,{canReadCustomers:options?.canReadCustomers,canReadSuppliers:options?.canReadSuppliers,hiddenSections:options?.hiddenSections}),
  ];
 }
@@ -130,7 +157,8 @@ export function rankSearchRecords(records:ReadonlyArray<MistSearchRecord>,query:
   return cached;
  };
  return records.flatMap(r=>{
-  const label=(r.label||'').toLowerCase(),hint=(r.hint||'').toLowerCase(),groupText=groupTextFor(r.group),base=`${label} ${hint} ${(r.keywords||'').toLowerCase()} ${r.group.toLowerCase()}`;
+  const label=(r.label||'').toLowerCase(),hint=(r.hint||'').toLowerCase(),groupText=groupTextFor(r.group);
+  const base=r.searchText!==undefined?`${r.searchText.toLowerCase()} ${r.group.toLowerCase()}`:`${label} ${hint} ${(r.keywords||'').toLowerCase()} ${r.group.toLowerCase()}`;
   if(!tokens.every(t=>base.includes(t)||matchesGroupToken(groupText,t)))return [];
   const score=label===q?100:label.startsWith(q)?80:label.includes(q)?60:tokens.every(t=>label.includes(t))?50:hint.includes(q)?40:20;
   return [{...r,score}];

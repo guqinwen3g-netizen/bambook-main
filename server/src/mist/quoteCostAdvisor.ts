@@ -18,7 +18,7 @@ import {
   type QuoteCostAdvisorResponse,
 } from "../shared/mistQuoteCostAdvisor";
 import { platformBusinessDate } from "../shared/mistPlatform";
-import { canReadQuotationCost, maskQuotationProfitText } from "./access";
+import { canReadQuotationCost, canReadSupplierBank, maskKnownBankHintsOnly, maskQuotationProfitText } from "./access";
 import { isAgentActor } from "./agentDelegation";
 import { runMistScopedCompletion, type MistAssistantDependencies } from "./assistant";
 import { MistApiError } from "./errors";
@@ -41,6 +41,7 @@ export async function runQuoteCostAdvisor(
     actor: TokenPayload;
     body: unknown;
     hiddenPartyHints?: { customerNames?: readonly string[]; supplierNames?: readonly string[] };
+    supplierBankHints?: { accountNos?: readonly string[]; swifts?: readonly string[] };
     signal?: AbortSignal;
   },
   deps: MistAssistantDependencies = {},
@@ -138,35 +139,53 @@ export async function runQuoteCostAdvisor(
   const canReadSuppliers = hasScope(actor, "suppliers:read");
   const canReadRelations = hasScope(actor, "relations:read");
   const canReadProfit = hasScope(actor, "sensitive:profit" as any);
+  const canReadBank = canReadSupplierBank(actor);
+  // 真实请求由 repository.getForAssistant 在原始未投影态下经 collectHiddenPartyNamesForActor + collectSupplierBankMaskHints 注入全实体 hints；
+  // 本地兜底只读市场/客户/仓库等轻量集合，绝不回扫 orders/invoices/devs/productions/payables/receipts 保持单行核价快路径性能红线。
+  const visibleCustomerKeysForAdvisor = canReadRelations && !canReadSuppliers
+    ? new Set(
+        [
+          ...(workspace.state.customers || []).map((c) => (typeof c?.name === "string" ? c.name.trim() : "")),
+          ...(workspace.state.market?.relations || [])
+            .filter((r) => Boolean(r?.customerId) || r?.category === "Customer")
+            .flatMap((r) => [
+              r.name,
+              (r as { englishName?: string }).englishName,
+              ...(r.supplierRelationSource ? (r.supplierRelationSource.customerAliases || []) : (r.aliases || [])),
+            ]),
+        ]
+          .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+          .filter(Boolean),
+      )
+    : null;
+  const visibleSupplierKeysForAdvisor = canReadSuppliers && !canReadRelations
+    ? new Set(
+        [
+          ...(workspace.state.market?.suppliers || []).map((s) => (typeof s?.name === "string" ? s.name.trim() : "")),
+          ...(workspace.state.market?.relations || [])
+            .filter((r) => Boolean(r?.supplierId) || r?.category === "Supplier" || Boolean(r?.supplierRelationSource))
+            .flatMap((r) => (
+              r.customerId && r.supplierRelationSource
+                ? [r.supplierRelationSource.supplierName, ...(r.supplierRelationSource.relation?.aliases || [])]
+                : [r.name, (r as { englishName?: string }).englishName, ...(r.aliases || [])]
+            )),
+        ]
+          .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
+          .filter(Boolean),
+      )
+    : null;
   const hiddenSupplierTerms = (() => {
     if (canReadSuppliers) return [] as string[];
-    const customerNames = canReadRelations
-      ? new Set(
-          [
-            ...(workspace.state.customers || []).map((c) => (typeof c?.name === "string" ? c.name.trim() : "")),
-            ...(workspace.state.market?.relations || [])
-              .filter((r) => Boolean(r?.customerId))
-              .flatMap((r) => [r.name, ...(r.supplierRelationSource ? (r.supplierRelationSource.customerAliases || []) : (r.aliases || []))]),
-          ]
-            .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
-            .filter(Boolean),
-        )
-      : new Set<string>();
     const terms = new Set<string>();
     const add = (raw: unknown) => {
       if (typeof raw !== "string") return;
       const t = raw.trim();
-      if (t.length >= 2 && !customerNames.has(t.toLowerCase())) terms.add(t);
+      if (t.length >= 2 && (!visibleCustomerKeysForAdvisor || !visibleCustomerKeysForAdvisor.has(t.toLowerCase()))) terms.add(t);
     };
+    for (const hint of args.hiddenPartyHints?.supplierNames || []) add(hint);
     for (const s of workspace.state.market?.suppliers || []) {
       add(s?.name);
       if (typeof s?.address === "string" && s.address.trim().length >= 6) add(s.address);
-    }
-    for (const w of workspace.state.fulfillment?.warehouses || []) {
-      if (w && (w.custodian === "supplier" || Boolean(w.supplierId))) {
-        add(w.name);
-        if (typeof w.address === "string" && w.address.trim().length >= 6) add(w.address);
-      }
     }
     for (const r of workspace.state.market?.relations || []) {
       if (r && (r.supplierId || r.category === "Supplier") && !r.customerId) {
@@ -175,6 +194,15 @@ export async function runQuoteCostAdvisor(
       } else if (r && r.customerId && r.supplierRelationSource) {
         add(r.supplierRelationSource.supplierName);
         for (const a of r.supplierRelationSource.relation?.aliases || []) add(a);
+      }
+    }
+    for (const qItem of workspace.state.market?.quotations || []) {
+      for (const snap of qItem?.costingSnapshots || []) add(snap?.supplier?.name);
+    }
+    for (const w of workspace.state.fulfillment?.warehouses || []) {
+      if (w && (w.custodian === "supplier" || Boolean(w.supplierId))) {
+        add(w.name);
+        if (typeof w.address === "string" && w.address.trim().length >= 6) add(w.address);
       }
     }
     for (const p of workspace.state.fulfillment?.purchases || []) {
@@ -186,7 +214,6 @@ export async function runQuoteCostAdvisor(
       add((t as any)?.factory);
       for (const d of (t as any)?.dispositions || []) add(d?.factory);
     }
-    for (const pr of workspace.state.productions || []) add((pr as any)?.factory);
     for (const r of workspace.state.rfqs || []) {
       for (const qItem of (r as any)?.quotes || []) {
         add(qItem?.supplier);
@@ -198,43 +225,54 @@ export async function runQuoteCostAdvisor(
       add((fs as any)?.supplier);
       for (const c of (fs as any)?.candidates || []) add(c?.supplier);
     }
-    for (const qItem of workspace.state.market?.quotations || []) {
-      for (const snap of qItem?.costingSnapshots || []) add(snap?.supplier?.name);
-    }
-    for (const hint of args.hiddenPartyHints?.supplierNames || []) add(hint);
     return [...terms].sort((a, b) => b.length - a.length);
   })();
   const hiddenCustomerTerms = (() => {
     if (canReadRelations) return [] as string[];
-    const activeSupplierNames = canReadSuppliers
-      ? new Set(
-          [
-            ...(workspace.state.market?.suppliers || []).map((s) => (typeof s?.name === "string" ? s.name.trim() : "")),
-            ...(workspace.state.market?.relations || [])
-              .filter((r) => Boolean(r?.supplierId) || r?.category === "Supplier")
-              .flatMap((r) => [r.name, ...(r.aliases || [])]),
-          ]
-            .map((v) => (typeof v === "string" ? v.trim().toLowerCase() : ""))
-            .filter(Boolean),
-        )
-      : new Set<string>();
     const terms = new Set<string>();
     const add = (raw: unknown) => {
       if (typeof raw !== "string") return;
       const t = raw.trim();
-      if (t.length >= 2 && !activeSupplierNames.has(t.toLowerCase())) terms.add(t);
+      if (t.length >= 2 && (!visibleSupplierKeysForAdvisor || !visibleSupplierKeysForAdvisor.has(t.toLowerCase()))) terms.add(t);
     };
+    for (const hint of args.hiddenPartyHints?.customerNames || []) add(hint);
     for (const c of workspace.state.customers || []) add(c?.name);
     for (const r of workspace.state.market?.relations || []) {
-      if (!r) continue;
-      if (r.customerId || r.category === "Customer") {
+      if (r && (r.customerId || r.category === "Customer")) {
         add(r.name);
         const aliases = r.supplierRelationSource ? (r.supplierRelationSource.customerAliases || []) : (r.aliases || []);
         for (const a of aliases) add(a);
       }
     }
-    for (const hint of args.hiddenPartyHints?.customerNames || []) add(hint);
+    for (const lead of workspace.state.market?.leads || []) {
+      add((lead as any)?.company);
+      add((lead as any)?.name);
+    }
     return [...terms].sort((a, b) => b.length - a.length);
+  })();
+  const advisorBankAccountNos = (() => {
+    if (canReadBank) return [] as string[];
+    const nos = new Set<string>();
+    for (const v of args.supplierBankHints?.accountNos || []) if (typeof v === "string" && v.trim()) nos.add(v.trim());
+    for (const s of workspace.state.market?.suppliers || []) {
+      for (const acc of s?.bankAccounts || []) {
+        if (typeof acc?.accountNo === "string" && acc.accountNo.trim()) nos.add(acc.accountNo.trim());
+        const iban = (acc as { iban?: string })?.iban;
+        if (typeof iban === "string" && iban.trim()) nos.add(iban.trim());
+      }
+    }
+    return [...nos];
+  })();
+  const advisorBankSwifts = (() => {
+    if (canReadBank) return [] as string[];
+    const swifts = new Set<string>();
+    for (const v of args.supplierBankHints?.swifts || []) if (typeof v === "string" && v.trim()) swifts.add(v.trim());
+    for (const s of workspace.state.market?.suppliers || []) {
+      for (const acc of s?.bankAccounts || []) {
+        if (typeof acc?.swift === "string" && acc.swift.trim()) swifts.add(acc.swift.trim());
+      }
+    }
+    return [...swifts];
   })();
   const buildTermRe = (terms: readonly string[]) => {
     if (!terms.length) return null;
@@ -254,6 +292,9 @@ export async function runQuoteCostAdvisor(
     let out = raw;
     if (advisorSupRe) out = out.replace(advisorSupRe, "已隐藏");
     if (advisorCustRe) out = out.replace(advisorCustRe, "已隐藏");
+    if (!canReadBank && (advisorBankAccountNos.length || advisorBankSwifts.length)) {
+      out = maskKnownBankHintsOnly(out, advisorBankAccountNos, advisorBankSwifts);
+    }
     if (!canReadProfit && opts?.maskProfit !== false) out = maskQuotationProfitText(out);
     return out;
   };

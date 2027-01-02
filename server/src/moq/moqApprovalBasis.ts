@@ -155,13 +155,26 @@ export async function lockMoqApprovalSource(tx: any, approval: any): Promise<voi
 }
 
 export async function lockMoqBasisRows(tx: any, lines: any[], customerRelationId?: string | null): Promise<void> {
+  const ids = [...new Set(lines.map(line => line.productAssetId).filter(Boolean))].sort() as string[];
+  if (ids.length > 2000) {
+    throw Object.assign(new Error('MOQ 商品条目数量超出单次安全锁定上限'), { code: 'MOQ_SOURCE_UNAVAILABLE', statusCode: 503 });
+  }
   try {
   const { Prisma } = await import('@prisma/client');
-  const ids = [...new Set(lines.map(line => line.productAssetId).filter(Boolean))].sort() as string[];
+  const CHUNK = 200;
   if (ids.length) {
-    await tx.$queryRaw(Prisma.sql`SELECT id FROM "ProductAsset" WHERE id IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);
-    await tx.$queryRaw(Prisma.sql`SELECT id FROM "FabricProfile" WHERE "productAssetId" IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);
-    await tx.$queryRaw(Prisma.sql`SELECT id FROM "GarmentProfile" WHERE "productAssetId" IN (${Prisma.join(ids)}) ORDER BY id FOR UPDATE`);
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM "ProductAsset" WHERE id IN (${Prisma.join(chunk)}) ORDER BY id FOR UPDATE`);
+    }
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM "FabricProfile" WHERE "productAssetId" IN (${Prisma.join(chunk)}) ORDER BY "productAssetId" ASC, id ASC FOR UPDATE`);
+    }
+    for (let i = 0; i < ids.length; i += CHUNK) {
+      const chunk = ids.slice(i, i + CHUNK);
+      await tx.$queryRaw(Prisma.sql`SELECT id FROM "GarmentProfile" WHERE "productAssetId" IN (${Prisma.join(chunk)}) ORDER BY "productAssetId" ASC, id ASC FOR UPDATE`);
+    }
   }
   if (customerRelationId) await tx.$queryRaw(Prisma.sql`SELECT id FROM "Relation" WHERE id = ${customerRelationId} FOR UPDATE`);
 

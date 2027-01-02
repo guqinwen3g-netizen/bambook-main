@@ -83,7 +83,7 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
         const trackFxLedger = pathKey === 'k:fxRecords';
         const trackFundingAssignments = pathKey === 'k:orderFunding/k:assignments';
         const trackPayableSubLedger = path.length === 2 && path[0] === 'k:payables' && (
-          path[1] === 'k:requests' || path[1] === 'k:plans' || path[1] === 'k:payments' || path[1] === 'k:deductions' || path[1] === 'k:prepaymentMoves'
+          path[1] === 'k:requests' || path[1] === 'k:plans' || path[1] === 'k:payments' || path[1] === 'k:deductions' || path[1] === 'k:prepaymentMoves' || path[1] === 'k:allocations' || path[1] === 'k:bills' || path[1] === 'k:settlements'
         );
         const trackInvoices = pathKey === 'k:invoices';
         const trackRebateClaims = pathKey === 'k:exportRebate/k:claims';
@@ -105,6 +105,7 @@ export function mistChangeKeys(before: unknown, after: unknown): string[][] | nu
             if (typeof record.billId === 'string' && record.billId) add(['k:payables', 'k:bills', 'i:' + record.billId]);
             if (typeof record.settlementId === 'string' && record.settlementId) add(['k:payables', 'k:settlements', 'i:' + record.settlementId]);
             if (typeof record.planId === 'string' && record.planId) add(['k:payables', 'k:plans', 'i:' + record.planId]);
+            if (typeof record.supplierPaymentId === 'string' && record.supplierPaymentId) add(['k:payables', 'k:payments', 'i:' + record.supplierPaymentId]);
             if (typeof record.purchaseId === 'string' && record.purchaseId) add(['k:fulfillment', 'k:purchases', 'i:' + record.purchaseId]);
             if (typeof record.targetPurchaseId === 'string' && record.targetPurchaseId) add(['k:fulfillment', 'k:purchases', 'i:' + record.targetPurchaseId]);
             if (Array.isArray(record.lines)) {

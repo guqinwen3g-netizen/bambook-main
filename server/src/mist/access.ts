@@ -7414,7 +7414,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
   const projectGeneratedDocRecord = <T extends Record<string, any>>(
     g: T,
     fallbackNumber?: string,
-    opts?: { maskFileNameForCustomer?: boolean; maskRowCustomerCode?: boolean },
+    opts?: { maskFileNameForCustomer?: boolean; maskRowCustomerCode?: boolean; clearFileId?: boolean },
   ): T => {
     const snap = g.snapshot as Record<string, any> | undefined;
     const redactBilingual = (b: any) => (
@@ -7496,20 +7496,37 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     const hideCustFileName = opts?.maskFileNameForCustomer ?? cq2HideCust;
     return {
       ...g,
+      ...(opts?.clearFileId && 'fileId' in g ? { fileId: '' } : {}),
       ...(typeof g.fileName === 'string'
         ? (hideCustFileName
           ? { fileName: `${g.number || fallbackNumber || g.kind || 'DOC'}.pdf` }
-          : cq2HideSup
+          : (cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank)
             ? { fileName: cq2RedactText(g.fileName, true) }
             : {})
         : {}),
       ...(nextSnap ? { snapshot: nextSnap } : {}),
     };
   };
+  const ct2InternalOrderIds = cq2HideCust
+    ? new Set((state.orders || []).filter(o => o?.governance?.contract?.kind === 'internal').map(o => o.id))
+    : null;
+  const ct2InternalShipmentIds = cq2HideCust && ct2InternalOrderIds
+    ? new Set(
+        (state.fulfillment?.shipments || [])
+          .filter(sh => sh?.lines?.length && sh.lines.every(l => l?.orderId && ct2InternalOrderIds.has(l.orderId)))
+          .map(sh => sh.id),
+      )
+    : null;
   if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.fulfillment?.documents?.length) {
     next.fulfillment = {
       ...next.fulfillment,
       documents: next.fulfillment.documents.map(doc => {
+        const isInternalDoc = Boolean(
+          ct2InternalOrderIds && (
+            (doc.orderId && ct2InternalOrderIds.has(doc.orderId) && (!doc.shipmentId || ct2InternalShipmentIds?.has(doc.shipmentId)))
+            || (!doc.orderId && doc.shipmentId && ct2InternalShipmentIds?.has(doc.shipmentId))
+          ),
+        );
         const rawBl = (doc as Record<string, any>).bl;
         const nextBl = rawBl && typeof rawBl === 'object' ? {
           ...rawBl,
@@ -7522,6 +7539,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         } : undefined;
         return {
           ...doc,
+          ...(cq2HideCust && !isInternalDoc && Array.isArray(doc.fileIds) ? { fileIds: [] } : {}),
           ...(typeof doc.title === 'string' && doc.title ? { title: cq2RedactText(doc.title, true) } : {}),
           ...(typeof doc.content === 'string' && doc.content ? { content: cq2RedactText(doc.content, true) } : {}),
           ...(typeof doc.externalRef === 'string' && doc.externalRef ? { externalRef: cq2RedactText(doc.externalRef, true) } : {}),
@@ -7539,7 +7557,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
             ? { financeRejection: { ...doc.financeRejection, reason: cq2RedactText(doc.financeRejection.reason, true) } }
             : {}),
           ...(Array.isArray(doc.generated) ? {
-            generated: doc.generated.map(g => projectGeneratedDocRecord(g, doc.number)),
+            generated: doc.generated.map(g => projectGeneratedDocRecord(g, doc.number, { clearFileId: cq2HideCust && !isInternalDoc, maskFileNameForCustomer: cq2HideCust && !isInternalDoc })),
           } : {}),
         };
       }),
@@ -7552,32 +7570,100 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       const isInternalOrder = o.governance?.contract?.kind === 'internal';
       return {
         ...o,
-        documents: docs.map((g: any) => projectGeneratedDocRecord(g, o.code, { maskFileNameForCustomer: cq2HideCust && !isInternalOrder })),
+        documents: docs.map((g: any) => projectGeneratedDocRecord(g, o.code, { maskFileNameForCustomer: cq2HideCust && !isInternalOrder, clearFileId: cq2HideCust && !isInternalOrder })),
       } as typeof o;
     });
+  }
+  if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.market?.quotations?.some(q => Array.isArray((q as any).documents) && (q as any).documents.length > 0)) {
+    next.market = {
+      ...next.market,
+      quotations: next.market.quotations.map(q => {
+        const docs = (q as any).documents;
+        if (!Array.isArray(docs) || !docs.length) return q;
+        return {
+          ...q,
+          documents: docs.map((d: any) => {
+            const snap = d?.snapshot && typeof d.snapshot === 'object' ? d.snapshot : undefined;
+            const nextSnap = snap
+              ? {
+                  ...snap,
+                  ...(snap.customer && typeof snap.customer === 'object'
+                    ? {
+                        customer: cq2HideCust
+                          ? { id: '', name: '已隐藏', country: '', city: '' }
+                          : {
+                              ...snap.customer,
+                              ...(typeof snap.customer.name === 'string' && snap.customer.name ? { name: cq2RedactText(snap.customer.name, true) } : {}),
+                              ...(typeof snap.customer.city === 'string' && snap.customer.city ? { city: cq2RedactText(snap.customer.city, true) } : {}),
+                            },
+                      }
+                    : {}),
+                  ...(typeof snap.note === 'string' && snap.note ? { note: cq2RedactText(snap.note, true) } : {}),
+                  ...(typeof snap.deliveryTerms === 'string' && snap.deliveryTerms ? { deliveryTerms: cq2RedactText(snap.deliveryTerms, true) } : {}),
+                  ...(typeof snap.paymentTerms === 'string' && snap.paymentTerms ? { paymentTerms: cq2RedactText(snap.paymentTerms, true) } : {}),
+                  ...(Array.isArray(snap.lines)
+                    ? {
+                        lines: snap.lines.map((line: any) => (
+                          line && typeof line === 'object'
+                            ? {
+                                ...line,
+                                ...(typeof line.name === 'string' && line.name ? { name: cq2RedactText(line.name, true) } : {}),
+                                ...(typeof line.style === 'string' && line.style ? { style: cq2RedactText(line.style, true) } : {}),
+                                ...(typeof line.specification === 'string' && line.specification ? { specification: cq2RedactText(line.specification, true) } : {}),
+                                ...(Array.isArray(line.specs)
+                                  ? {
+                                      specs: line.specs.map((sp: any) => (
+                                        sp && typeof sp === 'object' && typeof sp.value === 'string' && sp.value
+                                          ? { ...sp, value: cq2RedactText(sp.value, true) }
+                                          : sp
+                                      )),
+                                    }
+                                  : {}),
+                              }
+                            : line
+                        )),
+                      }
+                    : {}),
+                }
+              : undefined;
+            return {
+              ...d,
+              ...(cq2HideCust && 'fileId' in d ? { fileId: '' } : {}),
+              ...(typeof d?.fileName === 'string'
+                ? { fileName: cq2HideCust ? `${q.code || d.code || 'QUOT'}-v${d.revision ?? d.version ?? 1}.pdf` : cq2RedactText(d.fileName, true) }
+                : {}),
+              ...(nextSnap ? { snapshot: nextSnap } : {}),
+            };
+          }),
+        } as typeof q;
+      }),
+    };
   }
   if ((cq2HideCust || cq2HideSup || cq2HideCompanyBank || cq2HideSupplierBank) && next.market?.lookbooks?.length) {
     next.market = {
       ...next.market,
-      lookbooks: next.market.lookbooks.map(lb => ({
-        ...lb,
-        ...(cq2HideCust && lb.customerId ? { customerId: '' } : {}),
-        ...(typeof lb.name === 'string' && lb.name ? { name: cq2RedactText(lb.name, true) } : {}),
-        ...(typeof lb.note === 'string' && lb.note ? { note: cq2RedactText(lb.note, true) } : {}),
-        ...(Array.isArray(lb.snapshots) ? {
-          snapshots: lb.snapshots.map(sn => ({
-            ...sn,
-            ...(typeof sn.name === 'string' && sn.name ? { name: cq2RedactText(sn.name, true) } : {}),
-            ...(typeof sn.specification === 'string' && sn.specification ? { specification: cq2RedactText(sn.specification, true) } : {}),
-            ...(typeof sn.composition === 'string' && sn.composition ? { composition: cq2RedactText(sn.composition, true) } : {}),
-            ...(typeof sn.color === 'string' && sn.color ? { color: cq2RedactText(sn.color, true) } : {}),
-            ...(typeof sn.customerCode === 'string' && sn.customerCode ? { customerCode: cq2HideCust ? '已隐藏' : cq2RedactText(sn.customerCode, true) } : {}),
-          })),
-        } : {}),
-        ...(Array.isArray(lb.documents) ? {
-          documents: lb.documents.map(g => projectGeneratedDocRecord(g, lb.id, { maskRowCustomerCode: true })),
-        } : {}),
-      })),
+      lookbooks: next.market.lookbooks.map(lb => {
+        const hasTargetCustomer = Boolean(lb.customerId);
+        return {
+          ...lb,
+          ...(cq2HideCust && hasTargetCustomer ? { customerId: '', ...(Array.isArray(lb.fileIds) ? { fileIds: [] } : {}) } : {}),
+          ...(typeof lb.name === 'string' && lb.name ? { name: cq2RedactText(lb.name, true) } : {}),
+          ...(typeof lb.note === 'string' && lb.note ? { note: cq2RedactText(lb.note, true) } : {}),
+          ...(Array.isArray(lb.snapshots) ? {
+            snapshots: lb.snapshots.map(sn => ({
+              ...sn,
+              ...(typeof sn.name === 'string' && sn.name ? { name: cq2RedactText(sn.name, true) } : {}),
+              ...(typeof sn.specification === 'string' && sn.specification ? { specification: cq2RedactText(sn.specification, true) } : {}),
+              ...(typeof sn.composition === 'string' && sn.composition ? { composition: cq2RedactText(sn.composition, true) } : {}),
+              ...(typeof sn.color === 'string' && sn.color ? { color: cq2RedactText(sn.color, true) } : {}),
+              ...(typeof sn.customerCode === 'string' && sn.customerCode ? { customerCode: cq2HideCust ? '已隐藏' : cq2RedactText(sn.customerCode, true) } : {}),
+            })),
+          } : {}),
+          ...(Array.isArray(lb.documents) ? {
+            documents: lb.documents.map(g => projectGeneratedDocRecord(g, lb.id, { maskRowCustomerCode: true, maskFileNameForCustomer: cq2HideCust && hasTargetCustomer, clearFileId: cq2HideCust && hasTargetCustomer })),
+          } : {}),
+        };
+      }),
     };
   }
   if ((cq2HideCust || cq2HideSup) && next.devs?.some(d => d.trimTasks?.length)) {

@@ -85,10 +85,13 @@ function pickNewerAudit(a: any, b: any): any {
 }
 async function findNewestMatchingAudit(auditLog: any, where: any, predicate: (row: any) => boolean): Promise<any> {
   if (typeof auditLog?.findMany === 'function') {
-    const rows = await auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 50 });
+    const rows = await auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 51 });
     if (Array.isArray(rows)) {
       const matched = rows.find(predicate);
       if (matched) return matched;
+      if (rows.length > 50) {
+        throw Object.assign(new Error('开发 QC 审计取证记录超出安全上限，请稍后重试'), { code: 'AUDIT_EVIDENCE_OVERFLOW', statusCode: 503 });
+      }
       if (rows.length > 0) return null;
     }
   }

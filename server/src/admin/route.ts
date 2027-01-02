@@ -770,7 +770,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
       where: { id: actorId },
       select: { id: true, status: true, deletedAt: true, platformRole: true, metadata: true },
     });
-    if (!account || account.deletedAt !== null || account.status !== 'active') {
+    if (!account || account.deletedAt != null || account.status !== 'active') {
       throw new RoleWriteRejectedError('当前操作账号已停用或失效。', 403, 'FORBIDDEN');
     }
     if (
@@ -791,6 +791,15 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return;
     }
     if (companyId) {
+      if (typeof tx.company?.findUnique === 'function') {
+        const companyRow = await tx.company.findUnique({ where: { id: companyId }, select: { status: true } });
+        if (companyRow && companyRow.status !== undefined && companyRow.status !== 'active') {
+          throw new RoleWriteRejectedError('公司已停用或不存在，无法执行管理操作。', 409, 'COMPANY_INACTIVE');
+        }
+        if (companyRow === null && typeof tx.userRole?.findFirst === 'function') {
+          throw new RoleWriteRejectedError('公司已停用或不存在，无法执行管理操作。', 409, 'COMPANY_INACTIVE');
+        }
+      }
       if (typeof tx.companyMember?.findUnique === 'function') {
         const mem = await tx.companyMember.findUnique({
           where: { companyId_userId: { companyId, userId: actorId } },

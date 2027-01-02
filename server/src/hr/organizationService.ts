@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Department,Prisma,PrismaClient } from '@prisma/client';
 import { validateDepartmentBusinessAttributes } from './departmentBusinessAttributes';
-import { currentCompanyId } from '../auth/requestCompanyContext';
+import { currentCompanyId, currentPlatformCompanyContext } from '../auth/requestCompanyContext';
 import { parseOptionalExpectedUpdatedAt } from '../shared/expectedUpdatedAt';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
@@ -77,9 +77,33 @@ async function checkedHead(
   }
   const active=await tx.userAccount.count({where:{id,status:'active',deletedAt:null,companyMembers:{some:{companyId:company,status:'active'}}}});
   if(!active)throw new OrganizationError('请选择本公司在职且已启用的负责人。');
-  const profiles=await tx.employeeProfile.findMany({where:{companyId:company,userId:id,deletedAt:null},select:{employmentStatus:true}});
+  const profiles=await tx.employeeProfile.findMany({where:{companyId:company,userId:id,deletedAt:null},select:{employmentStatus:true},orderBy:{id:'asc'},take:51});
+  if(profiles.length>50)throw new OrganizationError('员工档案数量超出安全上限，请稍后重试。',503,'ORG_MEMBER_CAP_EXCEEDED');
   if(profiles.length&&!profiles.some(p=>p.employmentStatus==='Regular'||p.employmentStatus==='Probation'))throw new OrganizationError('请选择本公司在职且已启用的负责人。');
   return id;
+}
+
+async function lockAndAssertCompanyActiveInTx(tx: any, companyId: string | undefined): Promise<void> {
+  if (!companyId) return;
+  const isPlatformActor = Boolean(currentPlatformCompanyContext()?.companyId === companyId);
+  let lockedStatus: string | undefined;
+  if (typeof tx.$queryRaw === 'function') {
+    const rows = await tx.$queryRaw`SELECT "id", "status" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
+    if (Array.isArray(rows) && rows.length > 0 && typeof rows[0]?.status === 'string') {
+      lockedStatus = rows[0].status;
+    }
+  }
+  if (isPlatformActor) return;
+  if (lockedStatus !== undefined) {
+    if (lockedStatus !== 'active') throw new OrganizationError('公司已停用或不存在，无法执行组织架构变更。', 409, 'COMPANY_INACTIVE');
+    return;
+  }
+  if (typeof tx.company?.findUnique === 'function') {
+    const companyRow = await tx.company.findUnique({ where: { id: companyId }, select: { status: true } });
+    if (!companyRow || (companyRow.status !== undefined && companyRow.status !== 'active')) {
+      throw new OrganizationError('公司已停用或不存在，无法执行组织架构变更。', 409, 'COMPANY_INACTIVE');
+    }
+  }
 }
 function requireHeadAuthority(input:DepartmentInput,authority:DepartmentWriteOptions){
   if(hasHead(input)&&!authority.canAssignHead)throw new OrganizationError('设置部门负责人需要账号与岗位管理权限。',403);
@@ -105,10 +129,8 @@ export async function createOrganizationDepartment(prisma: PrismaClient, input: 
   const created = await prisma.$transaction(async tx => {
     const companyId = requireCompanyContext();
     // 固定全局锁序：Company -> Department -> Team -> JobPosition -> UserAccount -> EmployeeProfile
+    await lockAndAssertCompanyActiveInTx(tx, companyId);
     if (typeof (tx as any).$queryRaw === 'function') {
-      if (companyId) {
-        await (tx as any).$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
-      }
       await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${input.parentId} FOR NO KEY UPDATE`;
     }
     const company = await tx.department.findUnique({ where: { id: input.parentId } });
@@ -143,10 +165,8 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
   const updated = await prisma.$transaction(async tx => {
     const companyId = requireCompanyContext();
     // 固定全局锁序：Company -> Department -> Team -> JobPosition -> UserAccount -> EmployeeProfile
+    await lockAndAssertCompanyActiveInTx(tx, companyId);
     if (typeof (tx as any).$queryRaw === 'function') {
-      if (companyId) {
-        await (tx as any).$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
-      }
       await (tx as any).$queryRaw`SELECT "id" FROM "Department" WHERE "id" = ${id} FOR NO KEY UPDATE`;
     }
     const current = await tx.department.findUnique({ where: { id } });
@@ -203,7 +223,7 @@ export async function updateOrganizationDepartment(prisma: PrismaClient, id: str
       }
       if (typeof (tx as any).userRole?.findMany === 'function') {
         const deptRoles = await tx.userRole.findMany({
-          where: { departmentId: id },
+          where: { departmentId: id, ...(companyId ? { role: { companyId } } : {}) },
           select: { userId: true },
           orderBy: { id: 'asc' },
           take: ORG_MEMBER_REVOKE_CAP + 1,
@@ -299,10 +319,8 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
   const outcome = await prisma.$transaction(async tx => {
     const companyId = requireCompanyContext();
     // 固定全局锁序：Company -> Department (FOR UPDATE 阻断并发外键 FOR KEY SHARE 写入) -> Team -> JobPosition -> UserAccount
+    await lockAndAssertCompanyActiveInTx(tx, companyId);
     if (typeof (tx as any).$queryRaw === 'function') {
-      if (companyId) {
-        await (tx as any).$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR NO KEY UPDATE`;
-      }
       const targetLockId = typeof input.targetDepartmentId === 'string' && input.targetDepartmentId.trim() && input.targetDepartmentId !== id
         ? input.targetDepartmentId
         : null;

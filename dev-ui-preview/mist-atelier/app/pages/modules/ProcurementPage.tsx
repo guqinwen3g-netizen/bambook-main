@@ -1,5 +1,5 @@
 import { addToMap } from '../../../../../server/src/shared/numericMap';
-import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { isCalendarDay, parseStrictBusinessInstant } from '../../../../../server/src/shared/mistBusinessClock';
 import { businessInputInstant } from '../../runtime/businessClock';
 import { MaterialDeliveryPanel } from '../MaterialDeliveryPanel';
 import {isDomesticSupplier, procurementCurrencyProblem} from '../../../../../server/src/shared/mistProcurementCurrency';
@@ -48,7 +48,7 @@ import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTr
 import { isDirectFabricLine, isDirectFabricPurchase, isDirectIqcTaskPassed, isSupersededIncomingTask } from '../orderLineTrack';
 import { useRevisionLock, validRevision, type RevisionLockSnapshot as LockSnapshot } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
-import { maskSupplierLocation } from '../../runtime/riskPrivacy';
+import { collectHiddenCounterpartyNames, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 type ProcurementEditorSpec = ModuleEditorSpec & { approvalFor?: string };
 const AMENDMENT_STATE = { pending: '待审批', approved: '已生效', rejected: '已退回', withdrawn: '已撤回' } as const;
@@ -267,8 +267,21 @@ export function ProcurementPage() {
   }, [route.id]);
   const day = supplierBusinessDay(businessNow());
   const canReadSuppliers = typeof session?.hasPermission === 'function' ? session.hasPermission('suppliers:read') : true;
+  const canReadCustomers = typeof session?.hasPermission === 'function' ? session.hasPermission('relations:read') : true;
   const canReadSuppliersRef = React.useRef(canReadSuppliers);
   canReadSuppliersRef.current = canReadSuppliers;
+  const procHiddenNames = React.useMemo(
+    () => (state ? collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers }) : []),
+    [state, canReadCustomers, canReadSuppliers],
+  );
+  const maskProcText = React.useCallback(
+    (raw?: string | null) => (raw && procHiddenNames.length ? replaceHiddenCounterpartyNames(raw, procHiddenNames) : (raw || '')),
+    [procHiddenNames],
+  );
+  const stripProcSearch = React.useCallback(
+    (raw?: string | null) => stripHiddenCounterpartyNames(raw, procHiddenNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers }),
+    [procHiddenNames, canReadCustomers, canReadSuppliers],
+  );
   const liveStateRef = React.useRef(state);
   liveStateRef.current = state;
   const prevCanReadSuppliersRef = React.useRef(canReadSuppliers);
@@ -317,17 +330,19 @@ export function ProcurementPage() {
       const stage = purchaseStage(p);
       const flags = purchaseFlags(p, day);
       const orderCode = orderById.get(p.orderId)?.code || p.orderId;
-      const lineStyle = orderLineById.get(p.lineId)?.style || p.lineId;
-      const lineLabel = [orderCode, lineStyle].filter(Boolean).join(' · ');
-      let displayName = p.description;
+      const rawLineStyle = orderLineById.get(p.lineId)?.style || p.lineId;
+      const lineLabel = [orderCode, maskProcText(rawLineStyle)].filter(Boolean).join(' · ');
+      let rawDisplayName = p.description;
       if (p.kind === 'finished') {
         const line = orderLineByOrderAndId.get(`${p.orderId}\0${p.lineId}`);
-        if (line) displayName = (productBySku.get(line.style)?.name || line.name) || p.description;
+        if (line) rawDisplayName = (productBySku.get(line.style)?.name || line.name) || p.description;
       }
+      const displayName = maskProcText(rawDisplayName);
       const groupCount = p.groupId ? (groupCountByGroupId.get(p.groupId) || 1) : 1;
       const maskedDestForSearch = canReadSuppliers ? p.destination : maskSupplierLocation(p.destination, state, false, { factory: p.supplier });
-      const searchableDest = !maskedDestForSearch || maskedDestForSearch === uiText('已隐藏') || maskedDestForSearch === '已隐藏' ? '' : maskedDestForSearch;
-      const searchText = `${p.code} ${canReadSuppliers ? p.supplier : ''} ${p.description} ${searchableDest} ${p.terms} ${lineLabel}`.toLowerCase();
+      const searchableDest = !maskedDestForSearch || maskedDestForSearch === uiText('已隐藏') || maskedDestForSearch === '已隐藏' ? '' : stripProcSearch(maskedDestForSearch);
+      const searchLineLabel = [orderCode, stripProcSearch(rawLineStyle)].filter(Boolean).join(' ');
+      const searchText = `${p.code} ${canReadSuppliers ? p.supplier : ''} ${stripProcSearch(p.description)} ${stripProcSearch(rawDisplayName)} ${searchableDest} ${stripProcSearch(p.terms)} ${searchLineLabel}`.toLowerCase();
       purchaseDerivedById.set(p.id, {
         stage,
         flags,
@@ -341,7 +356,7 @@ export function ProcurementPage() {
       });
     }
     return { orderById, orderLineById, purchaseById, purchaseDerivedById, hasAvailableSupplier };
-  }, [state, day, canReadSuppliers]);
+  }, [state, day, canReadSuppliers, maskProcText, stripProcSearch]);
   const expectedOrderId = route.section?.startsWith('order:') ? route.section.slice(6) : undefined;
   const incomingLine = route.orderLineId ? procIndex.orderLineById.get(route.orderLineId) : undefined;
   const incomingOrder = incomingLine?.orderId ? procIndex.orderById.get(incomingLine.orderId) : undefined;
@@ -747,8 +762,10 @@ export function ProcurementPage() {
         const destArchived = supplierRelationArchivedReason(state, deliverTo, !canReadSuppliersRef.current);
         if (destArchived) throw new Error(destArchived);
       }
+      const dueVal = text(values, 'due');
+      if (!isCalendarDay(dueVal)) throw new Error('交期须为有效日期（YYYY-MM-DD）');
       const stageTerms = { ...(kgPerMetre !== undefined ? { kgPerMetre } : {}), ...(lossPercent !== undefined ? { lossPercent } : {}), ...(values.intermediate === true ? { intermediate: true } : {}), ...(deliverable && deliverTo ? { deliverToSupplierId: deliverTo } : {}) };
-      const command: MistCommand = { type: 'fulfillment.procurement.save', payload: { ...(p ? { id: p.id } : {}), orderId: source.orderId, lineId: source.lineId, kind, ...(kind === 'material' ? { materialKind } : {}), ...(Object.keys(stageTerms).length ? { stageTerms } : {}), ...(kind === 'material' && values.iqcRequired === true ? { iqcRequired: true } : {}), supplierId: supplier.id, supplier: supplier.name, description: text(values, 'description'), quantity: number(values, 'quantity'), unit: text(values, 'unit'), price: number(values, 'price'), currency: text(values, 'currency'), due: text(values, 'due'), terms: text(values, 'terms'), destination: text(values, 'destination'), note: text(values, 'note'), fileIds: p?.fileIds || [] } };
+      const command: MistCommand = { type: 'fulfillment.procurement.save', payload: { ...(p ? { id: p.id } : {}), orderId: source.orderId, lineId: source.lineId, kind, ...(kind === 'material' ? { materialKind } : {}), ...(Object.keys(stageTerms).length ? { stageTerms } : {}), ...(kind === 'material' && values.iqcRequired === true ? { iqcRequired: true } : {}), supplierId: supplier.id, supplier: supplier.name, description: text(values, 'description'), quantity: number(values, 'quantity'), unit: text(values, 'unit'), price: number(values, 'price'), currency: text(values, 'currency'), due: dueVal, terms: text(values, 'terms'), destination: text(values, 'destination'), note: text(values, 'note'), fileIds: p?.fileIds || [] } };
       const epoch = opEpochRef.current;
       const expectedScope = scopeRef.current;
       const saved = await (p ? runWithChecked(command, checked.revision, snap) : runWithLock(command, snap));
@@ -760,12 +777,30 @@ export function ProcurementPage() {
   const sendSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
     let selfUploaded = 0;
-    return { title: '登记批准合同线下发出', submitLabel: '登记发出', onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; }, fields: [field('at', '实际发出时间', 'datetime-local'), field('evidence', '发出方式与依据', 'textarea'), field('files', '发出的合同 / 回签件', 'files', false)], initialValues: { at: localNow(), evidence: '', files: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.send', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } }, advanceUploadLock(snap, selfUploaded)) };
+    return { title: '登记批准合同线下发出', submitLabel: '登记发出', onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; }, fields: [field('at', '实际发出时间', 'datetime-local'), field('evidence', '发出方式与依据', 'textarea'), field('files', '发出的合同 / 回签件', 'files', false)], initialValues: { at: localNow(), evidence: '', files: '' }, submit: values => {
+      const rawAt = text(values, 'at').trim();
+      if (parseStrictBusinessInstant(rawAt) === null) throw new Error('实际发出时间格式无效');
+      const atIso = businessInputInstant(rawAt);
+      const atMs = parseStrictBusinessInstant(atIso);
+      if (atMs === null) throw new Error('实际发出时间格式无效');
+      if (atMs > businessNow().getTime() + 5 * 60 * 1000) throw new Error('实际发出时间不能晚于当前时间');
+      return runWithLock({ type: 'fulfillment.procurement.send', payload: { id: p.id, at: atIso, evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } }, advanceUploadLock(snap, selfUploaded));
+    } };
   };
   const confirmSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const snap = revLock.capture();
     let selfUploaded = 0;
-    return { title: '登记供应商线下确认', submitLabel: '登记确认', onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; }, fields: [field('at', '实际确认时间', 'datetime-local'), field('confirmedDue', '确认交期', 'date'), field('evidence', '供应商确认依据', 'textarea'), { ...field('dueChangeReason', '交期变更原因', 'textarea', false), hint: '确认交期与合同不同时填写' }, field('files', '供应商回签 / 确认件', 'files', false)], initialValues: { at: localNow(), confirmedDue: p.due, evidence: '', dueChangeReason: '', files: '' }, submit: values => runWithLock({ type: 'fulfillment.procurement.confirm', payload: { id: p.id, at: businessInputInstant(text(values, 'at')), confirmedDue: text(values, 'confirmedDue'), evidence: text(values, 'evidence'), ...(text(values, 'confirmedDue') !== p.due ? { dueChangeReason: text(values, 'dueChangeReason') } : {}), fileIds: moduleFileIds(values.files) } }, advanceUploadLock(snap, selfUploaded)) };
+    return { title: '登记供应商线下确认', submitLabel: '登记确认', onFilesUploaded: count => { if (revLock.isCurrent(snap.scope, snap.epoch) && count > 0) selfUploaded += count; }, fields: [field('at', '实际确认时间', 'datetime-local'), field('confirmedDue', '确认交期', 'date'), field('evidence', '供应商确认依据', 'textarea'), { ...field('dueChangeReason', '交期变更原因', 'textarea', false), hint: '确认交期与合同不同时填写' }, field('files', '供应商回签 / 确认件', 'files', false)], initialValues: { at: localNow(), confirmedDue: p.due, evidence: '', dueChangeReason: '', files: '' }, submit: values => {
+      const rawAt = text(values, 'at').trim();
+      if (parseStrictBusinessInstant(rawAt) === null) throw new Error('实际确认时间格式无效');
+      const atIso = businessInputInstant(rawAt);
+      const atMs = parseStrictBusinessInstant(atIso);
+      if (atMs === null) throw new Error('实际确认时间格式无效');
+      if (atMs > businessNow().getTime() + 5 * 60 * 1000) throw new Error('实际确认时间不能晚于当前时间');
+      const confirmedDue = text(values, 'confirmedDue');
+      if (!isCalendarDay(confirmedDue)) throw new Error('确认交期须为有效日期（YYYY-MM-DD）');
+      return runWithLock({ type: 'fulfillment.procurement.confirm', payload: { id: p.id, at: atIso, confirmedDue, evidence: text(values, 'evidence'), ...(confirmedDue !== p.due ? { dueChangeReason: text(values, 'dueChangeReason') } : {}), fileIds: moduleFileIds(values.files) } }, advanceUploadLock(snap, selfUploaded));
+    } };
   };
   const isSupplierHostedWh = (w?: { supplierId?: string; custodian?: string } | null) => Boolean(w && (w.supplierId || w.custodian === 'supplier'));
   const maskProcWhName = (w?: { name: string; supplierId?: string; custodian?: string } | null) => !w ? '' : (isSupplierHostedWh(w) && !canReadSuppliers ? uiText('已隐藏') : w.name);
@@ -1010,7 +1045,7 @@ export function ProcurementPage() {
     const r = prepayRes?.data ?? null, prepaid = isDraft || prepayRes?.error ? 0 : (r?.available || 0), targets = state && prepaid > 0 ? prepaymentTransferTargets(state, p.id).filter(t => { const tp = state.fulfillment.purchases.find(x => x.id === t.id); return Boolean(tp && isPurchaseGroupWritable(tp)); }) : [];
     const amount = prepaid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + ' ' + p.currency;
     return { title: isDraft ? '作废草稿' : '取消合同', description: isDraft ? `${p.code} · ${maskSupplierName(p.supplier)}。作废后移出在手草稿并保留记录，不再采购。` : `${p.code} · ${maskSupplierName(p.supplier)}。只适用于还没收货、没有结算和票据的合同；取消后不恢复，需要时重新建单。${prepaid > 0 ? `已付预付 ${amount}，须选择让工厂退款（到账前算待退回），或转抵到这家工厂的其他合同。` : ''}`, submitLabel: isDraft ? '确认作废' : '确认取消',
-      fields: [field('reason', isDraft ? '作废原因' : '取消原因与工厂确认依据', 'textarea'), ...(prepaid > 0 ? [field('prepayment', '已付预付怎么处理', 'select', true, [{ value: 'refund', label: `让工厂退款 ${amount}` }, ...(targets.length ? [{ value: 'transfer', label: '转抵到这家工厂的其他合同' }] : [])]), ...(targets.length ? [{ ...field('target', '转抵合同（选转抵时填写）', 'select', false, [{ value: '', label: '不转抵' }, ...targets.map(t => ({ value: t.id, label: `${t.code} · ${t.description}` }))]) }] : [])] : [])],
+      fields: [field('reason', isDraft ? '作废原因' : '取消原因与工厂确认依据', 'textarea'), ...(prepaid > 0 ? [field('prepayment', '已付预付怎么处理', 'select', true, [{ value: 'refund', label: `让工厂退款 ${amount}` }, ...(targets.length ? [{ value: 'transfer', label: '转抵到这家工厂的其他合同' }] : [])]), ...(targets.length ? [{ ...field('target', '转抵合同（选转抵时填写）', 'select', false, [{ value: '', label: '不转抵' }, ...targets.map(t => ({ value: t.id, label: `${t.code} · ${maskProcText(t.description)}`, preserveLabel: true }))]) }] : [])] : [])],
       initialValues: { reason: '', prepayment: 'refund', target: '' },
       submit: values => {
         const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);
@@ -1054,7 +1089,9 @@ export function ProcurementPage() {
         if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawPrice) || !(Number(rawPrice) > 0)) throw new Error('新单价须为正数且最多四位小数');
         const parsedPrice = Number(rawPrice);
         purchaseLineAmountMinor(current.quantity, parsedPrice);
-        const command:MistCommand={type:'sourcing.purchase.transfer',payload:{purchaseId:p.id,supplierId:targetSupplier.id,price:parsedPrice,currency:text(values,'currency'),due:text(values,'due'),terms:text(values,'terms'),reason:text(values,'reason')}};
+        const transferDue = text(values, 'due');
+        if (!isCalendarDay(transferDue)) throw new Error('新供应商交期须为有效日期（YYYY-MM-DD）');
+        const command:MistCommand={type:'sourcing.purchase.transfer',payload:{purchaseId:p.id,supplierId:targetSupplier.id,price:parsedPrice,currency:text(values,'currency'),due:transferDue,terms:text(values,'terms'),reason:text(values,'reason')}};
         const epoch = opEpochRef.current;
         const expectedScope = scopeRef.current;
         const r=await runWithChecked(command,checked.revision,snap);const id=String((r.result as {id?:string}).id||'');if(id&&isCurrentOp(epoch,expectedScope))go('procurement',id);
@@ -1084,7 +1121,9 @@ export function ProcurementPage() {
       if (!/^(?:\d{1,9}(?:\.\d{1,4})?|0?\.\d{1,4})$/.test(rawPrice) || !(Number(rawPrice) > 0)) throw new Error('变更单价须为正数且最多四位小数');
       const parsedQty = Number(rawQty), parsedPrice = Number(rawPrice);
       purchaseLineAmountMinor(parsedQty, parsedPrice);
-      const command:MistCommand={ type: 'fulfillment.procurement.amend', payload: { id: p.id, quantity: parsedQty, price: parsedPrice, due: text(values, 'due'), reason: text(values, 'reason'), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } };
+      const amendDue = text(values, 'due');
+      if (!isCalendarDay(amendDue)) throw new Error('交期须为有效日期（YYYY-MM-DD）');
+      const command:MistCommand={ type: 'fulfillment.procurement.amend', payload: { id: p.id, quantity: parsedQty, price: parsedPrice, due: amendDue, reason: text(values, 'reason'), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) } };
       return runWithChecked(command,snap.expectedRevision ?? checked.revision,snap,undefined,()=>{ selfUploaded = 0; });
     } };
   };
@@ -1096,7 +1135,7 @@ export function ProcurementPage() {
   const stageCount = (value: StageFilter) => stageCounts[value];
   const lineLabel = (p: FulfillmentPurchase) => procIndex.purchaseDerivedById.get(p.id)?.lineLabel ?? (state ? fulfillmentSourceLabel(state, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }) : '');
   const columns: Column<FulfillmentPurchase>[] = [
-    { key: 'code', header: ENTRY_LABEL[entry], width: 'minmax(200px,2.2fr)', render: p => { const d = procIndex.purchaseDerivedById.get(p.id), grpLen = d ? d.groupCount : state && p.groupId ? purchaseGroupMembers(state.fulfillment.purchases, p).length : 0; return <div className="mist-col" style={{ gap: 2 }}><span><Mono preserve>{p.code}</Mono> · {d ? d.displayName : state ? purchaseName(state, p) : p.description}{grpLen > 1 && <> <Pill tone="accent">{ui`合单 ${p.groupCode || p.code} · ${grpLen} 项`}</Pill></>}</span><small className="mist-muted">{uiText(purchaseContent(p))} · {d ? d.lineLabel : lineLabel(p)}</small></div>; } },
+    { key: 'code', header: ENTRY_LABEL[entry], width: 'minmax(200px,2.2fr)', render: p => { const d = procIndex.purchaseDerivedById.get(p.id), grpLen = d ? d.groupCount : state && p.groupId ? purchaseGroupMembers(state.fulfillment.purchases, p).length : 0; return <div className="mist-col" style={{ gap: 2 }}><span><Mono preserve>{p.code}</Mono> · {d ? d.displayName : maskProcText(state ? purchaseName(state, p) : p.description)}{grpLen > 1 && <> <Pill tone="accent">{ui`合单 ${p.groupCode || p.code} · ${grpLen} 项`}</Pill></>}</span><small className="mist-muted">{uiText(purchaseContent(p))} · {d ? d.lineLabel : maskProcText(lineLabel(p))}</small></div>; } },
     { key: 'supplier', header: '供应商', width: 'minmax(120px,1fr)', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2 }}><span>{maskSupplierName(p.supplier)}</span></div> },
     { key: 'due', header: '要求 / 承诺交期', width: '128px', hideOnMobile: true, render: p => { const d = procIndex.purchaseDerivedById.get(p.id); return <div className="mist-col" style={{ gap: 2 }}><span className={(d ? d.isOverdue : purchaseFlags(p, day).some(flag => flag.key === 'overdue')) ? 'mist-tone-bad' : undefined}>{p.due || uiText('未填')}</span><small className="mist-muted">{p.supplierConfirmation ? ui`承诺 ${p.supplierConfirmation.confirmedDue}` : uiText('供应商未确认')}</small></div>; } },
     { key: 'received', header: entry === 'processing' ? '累计回交' : '累计交付', width: '136px', align: 'right', hideOnMobile: true, render: p => { const d = procIndex.purchaseDerivedById.get(p.id), vFlags = d ? d.varianceFlags : purchaseFlags(p, day).filter(flag => flag.key === 'variance'); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{p.received} / {p.quantity} {uiText(p.unit)}</span>{vFlags.map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div>; } },
@@ -1109,7 +1148,7 @@ export function ProcurementPage() {
     : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={sourceLine ? ui`本条目还没有${uiText(ENTRY_LABEL[entry])}` : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}${uiText(ENTRY_LABEL[entry])}`} preserveTitle action={can ? <Button icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => editor.open(purchaseSpec())}>{ui`新建${uiText(ENTRY_LABEL[entry])}`}</Button> : undefined} />;
   const selectedWritable = selected ? isPurchaseGroupWritable(selected) : false;
   const detail = selected && state
-    ? <PurchaseDetail purchase={selected} state={state} workspaceId={workspace?.id} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can && selectedWritable} canReadSuppliers={canReadSuppliers} canSeePrice={(can || session.hasPermission('reports:admin')) && !selected.priceMasked} canApprove={canApprove} inventory={session.hasPermission('inventory:read') && canInventory} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
+    ? <PurchaseDetail purchase={selected} state={state} workspaceId={workspace?.id} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can && selectedWritable} canReadSuppliers={canReadSuppliers} canReadCustomers={canReadCustomers} maskText={maskProcText} canSeePrice={(can || session.hasPermission('reports:admin')) && !selected.priceMasked} canApprove={canApprove} inventory={session.hasPermission('inventory:read') && canInventory} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onEdit={() => editor.open(purchaseSpec(selected))}
         onSubmit={() => { const snap = revLock.capture(); void act(() => runWithLock({ type: 'fulfillment.procurement.submit', payload: { id: selected.id } }, snap), '已提交审批'); }}
         onWithdraw={() => { const snap = revLock.capture(); void act(() => runWithLock({ type: 'fulfillment.procurement.withdraw', payload: { id: selected.id } }, snap), '已撤回申请，可修改后重新提交'); }}
@@ -1129,7 +1168,7 @@ export function ProcurementPage() {
           setDialog({
             title: members.length > 1 ? `生成合并${ENTRY_LABEL[entryOf(selected)]}` : `生成${ENTRY_LABEL[entryOf(selected)]}`,
             submitLabel: '生成并下载',
-            fields: [{ ...field('includeCustomerPo', '在合同中显示客户 PO 号（供工厂包装唛头）', 'checkbox', false), hint: `来源客户 PO：${customerPos.join(' / ')}` }],
+            fields: [{ ...field('includeCustomerPo', '在合同中显示客户 PO 号（供工厂包装唛头）', 'checkbox', false), hint: `来源客户 PO：${maskProcText(customerPos.join(' / '))}` }],
             initialValues: { includeCustomerPo: false },
             submit: async values => {
               if (locked || busyRef.current) throw new Error('正在处理其他操作，请稍后重试');
@@ -1165,7 +1204,7 @@ export function ProcurementPage() {
           const qcCount = branchIds.size ? state.fulfillment.qcTasks.filter(t => t.source.kind === 'orderLine' && t.source.productionId && branchIds.has(t.source.productionId)).length : 0;
           setDialog({
             title: `删除已取消单据 ${selected.code}`,
-            description: `${purchaseName(state, selected)} · ${qcCount ? `将一并清理关联的已关闭生产分支及 ${qcCount} 条 QC 记录，` : ''}删除后不可恢复。`,
+            description: `${maskProcText(purchaseName(state, selected))} · ${qcCount ? `将一并清理关联的已关闭生产分支及 ${qcCount} 条 QC 记录，` : ''}删除后不可恢复。`,
             submitLabel: '确认删除',
             submitVariant: 'danger',
             fields: [],
@@ -1197,11 +1236,11 @@ export function ProcurementPage() {
   const summary = selected && state ? (() => { const p = selected, d = procIndex.purchaseDerivedById.get(p.id), stage = d?.stage ?? purchaseStage(p), flags = (d?.flags ?? purchaseFlags(p, day)).filter(flag => flag.key !== 'returned');
     return <PreviewSummary openLabel={`打开${ENTRY_LABEL[entryOf(p)]}`} onOpen={() => full.open(p.id)} data={{
       code: p.code, status: <Pill tone={p.state === 'rejected' ? 'bad' : p.state === 'cancelled' ? 'neutral' : STAGE_TONE[stage]}>{uiText(p.state === 'rejected' ? '已退回' : p.state === 'cancelled' ? '已取消' : STAGE_LABEL[stage])}</Pill>,
-      title: d ? d.displayName : purchaseName(state, p), description: `${uiText(purchaseContent(p))} · ${d ? d.lineLabel : lineLabel(p)}`,
+      title: d ? d.displayName : maskProcText(purchaseName(state, p)), description: `${uiText(purchaseContent(p))} · ${d ? d.lineLabel : maskProcText(lineLabel(p))}`,
       facts: [
         { label: '供应商', value: maskSupplierName(p.supplier) }, { label: '数量', value: `${p.quantity} ${uiText(p.unit)}` },
         { label: '单价', value: canSeePrice && !p.priceMasked ? `${formatPurchaseUnitPrice(p.price)} ${p.currency}` : uiText('已隐藏') }, { label: '要求交期', value: p.due || uiText('未填') },
-        { label: entryOf(p) === 'processing' ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity} ${uiText(p.unit)}` }, { label: '付款条件', value: p.terms || uiText('未填') },
+        { label: entryOf(p) === 'processing' ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity} ${uiText(p.unit)}` }, { label: '付款条件', value: maskProcText(p.terms) || uiText('未填') },
       ],
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div> : undefined,
     }} />; })() : null;
@@ -1212,11 +1251,11 @@ export function ProcurementPage() {
   const noSupplierBanner = can && state && !procIndex.hasAvailableSupplier ? <div className="mist-section"><Banner variant="status" tone="warn" title={uiText('还没有可下采购单的供应商')} actions={session.hasPermission('suppliers:write') && canSuppliers ? <Button onClick={() => go('suppliers')}>{uiText('去建立供应商')}</Button> : undefined}>{session.hasPermission('suppliers:write') && canSuppliers ? undefined : uiText('请业务负责人先建立供应商档案')}</Banner></div> : null;
   if (full.active && selected && state) return <ListDetailPage backLabel="采购管理" onBack={full.back} before={readOnlyBanner} after={<><ModuleEditorDialog spec={canDialog || saving ? dialog : null} onClose={() => setDialog(null)} />{settleDialog}</>}>{detail}</ListDetailPage>;
   return <MistPage width="wide">
-    <PageHeader description={sourceHint ? uiText(sourceHint) : sourceLine && sourceOrder ? ui`${sourceOrder.code} · ${sourceLine.style}` : undefined} eyebrow={uiText("订单履约 · 采购与委外")} title={uiText("采购管理")}
+    <PageHeader description={sourceHint ? uiText(sourceHint) : sourceLine && sourceOrder ? ui`${sourceOrder.code} · ${maskProcText(sourceLine.style)}` : undefined} eyebrow={uiText("订单履约 · 采购与委外")} title={uiText("采购管理")}
       actions={<>
         {sourceOrder && sourceLine && canOrders && <Button onClick={() => go('orders/detail', sourceOrder.id, { orderLineId: sourceLine.id, customerId: sourceOrder.customerId, section: sourceOrder.type })}>{uiText("返回来源订单")}</Button>}
         {route.orderLineId && <Button onClick={() => go('procurement')}>{uiText("查看全部采购")}</Button>}
-        <Button icon={Download} disabled={!state || !exportCount} onClick={() => rfqTab?exportRfq():exportRecords('采购台账', ['编号', '入口', '供应商', '内容', '数量', '单位', '单价', '币种', '要求交期', '承诺交期', '审批', '阶段', '累计交付'], rows.map(p => [p.code, ENTRY_LABEL[entryOf(p)], canReadSuppliers ? p.supplier : '已隐藏', p.description, p.quantity, p.unit, canSeePrice && !p.priceMasked ? p.price : '已隐藏', p.currency, p.due, p.supplierConfirmation?.confirmedDue || '', status[p.state], STAGE_LABEL[purchaseStage(p)], p.received]))}>{uiText("导出")}</Button>
+        <Button icon={Download} disabled={!state || !exportCount} onClick={() => rfqTab?exportRfq():exportRecords('采购台账', ['编号', '入口', '供应商', '内容', '数量', '单位', '单价', '币种', '要求交期', '承诺交期', '审批', '阶段', '累计交付'], rows.map(p => [p.code, ENTRY_LABEL[entryOf(p)], canReadSuppliers ? p.supplier : '已隐藏', maskProcText(p.description), p.quantity, p.unit, canSeePrice && !p.priceMasked ? p.price : '已隐藏', p.currency, p.due, p.supplierConfirmation?.confirmedDue || '', status[p.state], STAGE_LABEL[purchaseStage(p)], p.received]))}>{uiText("导出")}</Button>
         {!rfqTab && batchButton}
         {!rfqTab && createButton}
       </>} />
@@ -1246,7 +1285,7 @@ export function ProcurementPage() {
       <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${inScopeDomainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${inScopeDomainCounts.fabric}` }]} />
       <Dropdown<FlagFilter> label={uiText("异常")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'overdue', label: '已过要求交期' }, { value: 'variance', label: '数量差异' }, { value: 'returned', label: '审批退回' }]} />
     </Toolbar>
-    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.description}` : '单据详情'} preserveDrawerTitle={!!selected} drawerSub={selected ? maskSupplierName(selected.supplier) : undefined} preserveDrawerSub={!!selected}
+    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${maskProcText(selected.description)}` : '单据详情'} preserveDrawerTitle={!!selected} drawerSub={selected ? maskSupplierName(selected.supplier) : undefined} preserveDrawerSub={!!selected}
       list={<Card><DataTable ariaLabel={ui`${uiText(ENTRY_LABEL[entry])}列表`} loading={loading} rows={pageRows} rowKey={p => p.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} summary={summary} />
     </>}
@@ -1282,13 +1321,21 @@ function FabricStageBalancePanel({ balance: b, canSeePrice, canReadSuppliers = t
     ]} />}
   </DetailBlock>;
 }
-function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, can, canReadSuppliers = true, canSeePrice, canApprove, inventory, finance, locked, canOpenPayables, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onSendWarehouse, onReceive, onReverseReceipt, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onProduction, onQc, onShipping, onCancel, onDelete, onTransfer, onOpenPurchase, onPayables, onOpenPayableTarget, onSettle }: {
-  purchase: FulfillmentPurchase; state: MistState; workspaceId?: string; incoming:import('../../../../../server/src/shared/mistInternalFabric').MaterialDeliveryRow[]; day: string; me: string; can: boolean; canReadSuppliers?: boolean; canSeePrice: boolean; canApprove: boolean; inventory: boolean; finance: boolean; locked: boolean; canOpenPayables: boolean;
+function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, can, canReadSuppliers = true, canReadCustomers = true, maskText: maskTextProp, canSeePrice, canApprove, inventory, finance, locked, canOpenPayables, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onSendWarehouse, onReceive, onReverseReceipt, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onProduction, onQc, onShipping, onCancel, onDelete, onTransfer, onOpenPurchase, onPayables, onOpenPayableTarget, onSettle }: {
+  purchase: FulfillmentPurchase; state: MistState; workspaceId?: string; incoming:import('../../../../../server/src/shared/mistInternalFabric').MaterialDeliveryRow[]; day: string; me: string; can: boolean; canReadSuppliers?: boolean; canReadCustomers?: boolean; maskText?: (raw?: string | null) => string; canSeePrice: boolean; canApprove: boolean; inventory: boolean; finance: boolean; locked: boolean; canOpenPayables: boolean;
   onEdit: () => void; onSubmit: () => void; onWithdraw: () => void; onDecide: (decision: 'approved' | 'rejected') => void; onAmend: () => void; onAmendWithdraw: (id: string) => void; onSend: () => void; onConfirm: () => void; onSendWarehouse: () => void; onReceive: () => void; onDownload: () => void;
   onReverseReceipt: (receipt: FulfillmentReceipt) => void; onRejectReceived: (receipt: FulfillmentReceipt) => void; onReturn: (receipt: FulfillmentReceipt) => void; onReturnReverse: (receipt: FulfillmentReceipt, row: FulfillmentReceiptReturn) => void;
   onAttach: (ids: string[]) => Promise<unknown>; onInventory?: () => void; onSupplier?: () => void; onProduction?: (productionId: string, lineId: string) => void; onQc?: (qcTaskId: string | undefined, lineId: string) => void; onShipping?: (orderId: string, customerId: string, lineId: string, domestic: boolean, productionId?: string) => void; onCancel: () => void; onDelete: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onOpenPayableTarget: (id?: string) => void; onSettle?: () => void;
 }) {
   const locale = useInterfaceLanguage();
+  const detailHiddenNames = React.useMemo(
+    () => (maskTextProp ? [] : collectHiddenCounterpartyNames(state, { canReadCustomers, canReadSuppliers })),
+    [maskTextProp, state, canReadCustomers, canReadSuppliers],
+  );
+  const maskText = React.useCallback(
+    (raw?: string | null) => (maskTextProp ? maskTextProp(raw) : (raw && detailHiddenNames.length ? replaceHiddenCounterpartyNames(raw, detailHiddenNames) : (raw || ''))),
+    [maskTextProp, detailHiddenNames],
+  );
   const showPrice = canSeePrice && !p.priceMasked;
   const stage = purchaseStage(p), flags = purchaseFlags(p, day), processing = p.kind === 'processing';
   const reviews = useOptionalMistReviews();
@@ -1407,7 +1454,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   ];
   return <DetailBody data-purchase-detail={p.id} heading={<div>
       <span className="mist-mono mist-muted">{p.code}</span>
-      <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{purchaseName(state, p)}</div>
+      <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{maskText(purchaseName(state, p))}</div>
     </div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={p.state === 'rejected' ? 'bad' : p.state === 'cancelled' ? 'neutral' : STAGE_TONE[stage]}>{uiText(p.state === 'rejected' ? '已退回' : p.state === 'cancelled' ? '已取消' : STAGE_LABEL[stage])}</Pill><Pill>{uiText(purchaseContent(p))}</Pill><Pill>{uiText(p.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>{flags.filter(flag => flag.key !== 'returned').map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div>
     <Banner variant="status" tone={next.tone} title={next.title} preserveTitle preserveText actions={p.transferredTo ? <Button variant="quiet" onClick={() => onOpenPurchase(p.transferredTo!.purchaseId)}>{uiText("查看 ")}{p.transferredTo.purchaseCode}</Button> : activeBranch && onProduction && (waitingRelease || (p.state === 'approved' && !!p.supplierConfirmation && stage === 'fulfilling')) ? <Button size="sm" icon={Factory} iconRight={ArrowRight} onClick={() => onProduction(activeBranch.id, p.lineId)}>{uiText('进入生产进度')}</Button> : pendingIqc && onQc ? <Button size="sm" icon={BadgeCheck} iconRight={ArrowRight} onClick={() => onQc(pendingIqc.id, p.lineId)}>{uiText('查看来料 QC')}</Button> : stage === 'done' && ((canGoShipping && srcOrder) || canOpenPayables) ? <>{canGoShipping && srcOrder && <Button size="sm" icon={CalendarClock} iconRight={ArrowRight} onClick={() => onShipping!(srcOrder.id, srcOrder.customerId, p.lineId, isDomesticOrder(srcOrder), activeBranch?.id)}>{uiText(isDomesticOrder(srcOrder) ? '去安排发货' : '排入出运计划')}</Button>}{canOpenPayables && <Button size="sm" variant={canGoShipping && srcOrder ? 'quiet' : undefined} icon={Wallet} iconRight={ArrowRight} onClick={() => onOpenPayableTarget(settled[0]?.id ?? billed[0]?.bill.id ?? prepay.plans[0]?.id)}>{uiText('前往应付结算')}</Button>}</> : undefined}>{next.text}</Banner>
@@ -1436,7 +1483,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     {isGroup && <DetailBlock title={groupShowPrice ? ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${formatSafeMinor(groupTotalMinor)} ${p.currency}）` : ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项）`}>
       <DataTable ariaLabel={uiText('同合同明细')} rows={groupMembers} rowKey={item => item.id} columns={[
         { key: 'code', header: '明细编号', render: item => item.id === p.id ? <b><Mono preserve>{item.code}</Mono>{locale === 'en-US' ? ' (' : '（'}{uiText('当前')}{locale === 'en-US' ? ')' : '）'}</b> : <TextLink onClick={() => onOpenPurchase(item.id)}><Mono preserve>{item.code}</Mono></TextLink> },
-        { key: 'desc', header: '品名 / 规格', preserveCell: true, render: item => purchaseName(state, item) },
+        { key: 'desc', header: '品名 / 规格', preserveCell: true, render: item => maskText(purchaseName(state, item)) },
         { key: 'qty', header: showPrice ? '数量 × 单价' : '数量', align: 'right', render: item => showPrice && !item.priceMasked ? `${item.quantity} ${item.unit} × ${formatPurchaseUnitPrice(item.price)}` : `${item.quantity} ${item.unit}` },
         ...(showPrice ? [{ key: 'amt', header: '小计', align: 'right' as const, render: (item: FulfillmentPurchase) => { if (item.priceMasked) return uiText('已隐藏'); const m = safePurchaseLineMinor(item.quantity, item.price); return `${formatSafeMinor(m === null ? null : BigInt(m))} ${item.currency}`; } }] : []),
       ]} />
@@ -1448,13 +1495,13 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       const specText = srcLine?.breakdown ? breakdownSummary(srcLine.breakdown, srcLine.unit) : '';
       return [
       { label: '来源条目', value: <SourceLink source={{ kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }} /> },
-      ...(srcLine?.style ? [{ label: '品号 / 款号', value: <Mono preserve>{srcLine.style}</Mono> }] : []),
-      ...(customerPo ? [{ label: '客户 PO 号', value: <Mono preserve>{customerPo}</Mono> }] : []),
-      ...(specText ? [{ label: '色号与规格', value: specText }] : []),
+      ...(srcLine?.style ? [{ label: '品号 / 款号', value: <Mono preserve>{maskText(srcLine.style)}</Mono> }] : []),
+      ...(customerPo ? [{ label: '客户 PO 号', value: <Mono preserve>{maskText(customerPo)}</Mono> }] : []),
+      ...(specText ? [{ label: '色号与规格', value: maskText(specText) }] : []),
       ...(p.kind !== 'material' && srcLine ? [{ label: '样品要求', value: orderLineSampleGateSummary(p.domain, srcLine.sampleGate) }] : []),
       { label: '供应商', value: maskSup(p.supplier) },
       { label: showPrice ? '数量 × 单价' : '数量', value: showPrice ? `${p.quantity} ${p.unit} × ${formatPurchaseUnitPrice(p.price)} ${p.currency}` : `${p.quantity} ${p.unit}` },
-      { label: '付款条件', value: p.terms || uiText('未填') },
+      { label: '付款条件', value: maskText(p.terms) || uiText('未填') },
       ...(fabricStageTermsText(p) ? [{ label: '工序约定', value: fabricStageTermsText(p) }] : []),
       ...(links.feeds.length ? [{ label: '交给加工单', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.feeds.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {maskSup(x.supplier)}</TextLink>)}</span> }] : []),
       ...(links.fedBy.length ? [{ label: '来料坯布 / 前道', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.fedBy.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {maskSup(x.supplier)}</TextLink>)}</span> }] : []),
@@ -1463,13 +1510,14 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       { label: '交付地点', value: (() => {
         const raw = (p.destination || '').trim();
         if (!raw) return uiText('未填');
-        return canReadSuppliers ? raw : maskSupplierLocation(raw, state, false, { factory: p.supplier });
+        const loc = canReadSuppliers ? raw : maskSupplierLocation(raw, state, false, { factory: p.supplier });
+        return loc === uiText('已隐藏') ? loc : maskText(loc);
       })() },
       { label: '要求交期', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || uiText('未填')}</span> },
       { label: '供应商承诺日', value: p.supplierConfirmation?.confirmedDue || uiText('未确认') },
       { label: processing ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity}${displayUnit ? ` ${displayUnit}` : ''}${p.received > p.quantity ? ` · ${uiText('超出待处理')}` : p.received < p.quantity && p.received > 0 ? ` · ${ui`尚差 ${round(p.quantity - p.received)}`}` : ''}` },
     ]; })()} />
-    {p.transferredFrom && <Banner variant="status" tone="accent" title={ui`由 ${p.transferredFrom.purchaseCode}（${maskSup(p.transferredFrom.supplier)}）转入`} preserveTitle preserveText actions={<Button variant="quiet" onClick={() => onOpenPurchase(p.transferredFrom!.purchaseId)}>{uiText("查看原合同")}</Button>}>{p.transferredFrom.reason}</Banner>}
+    {p.transferredFrom && <Banner variant="status" tone="accent" title={ui`由 ${p.transferredFrom.purchaseCode}（${maskSup(p.transferredFrom.supplier)}）转入`} preserveTitle preserveText actions={<Button variant="quiet" onClick={() => onOpenPurchase(p.transferredFrom!.purchaseId)}>{uiText("查看原合同")}</Button>}>{maskText(p.transferredFrom.reason)}</Banner>}
     {showPrice && p.state === 'approved' && (() => {
       const settledMinor = confirmedSt.reduce<bigint | null>((sum, x) => {
         if (sum === null) return null;
@@ -1526,13 +1574,13 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
         </div>
       </DetailBlock>;
     })()}
-    {(p.note || p.description !== purchaseName(state, p)) && <RecordDisclosure title="规格与约定">{p.description !== purchaseName(state, p) && <p>{p.description}</p>}{p.note && <p>{p.note}</p>}</RecordDisclosure>}
+    {(p.note || p.description !== purchaseName(state, p)) && <RecordDisclosure title="规格与约定">{p.description !== purchaseName(state, p) && <p>{maskText(p.description)}</p>}{p.note && <p>{maskText(p.note)}</p>}</RecordDisclosure>}
     <DetailBlock title={uiText("阶段轨迹")}><Checklist items={track} /></DetailBlock>
     {!!p.warehouseTransfers?.length && <DetailBlock title={uiText('发往仓库在途')}>
       <DataTable ariaLabel={ui`${p.code} 发往仓库在途`} rows={p.warehouseTransfers} rowKey={t => t.id} columns={[
         { key: 'wh', header: '目标仓库', preserveCell: true, render: t => { const wh = state.fulfillment.warehouses.find(w => w.id === t.warehouseId); return wh ? ((wh.supplierId || wh.custodian === 'supplier') && !canReadSuppliers ? uiText('已隐藏') : wh.name) : t.warehouseId; } },
         { key: 'qty', header: '发往 / 已收', align: 'right', render: t => { const got = activeReceipts.filter(r => r.factoryTransferId === t.id).reduce((n, r) => round(n + r.quantity + r.rejected), 0); return `${t.quantity} / ${got} ${uiUnit(p.unit)}`.trim(); } },
-        { key: 'evidence', header: '依据', hideOnMobile: true, preserveCell: true, render: t => t.evidence },
+        { key: 'evidence', header: '依据', hideOnMobile: true, preserveCell: true, render: t => maskText(t.evidence) },
       ]} />
     </DetailBlock>}
     <DetailBlock title={uiText(processing ? '回交记录' : '交付记录')}>
@@ -1545,7 +1593,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
           const loc = !rawLoc ? '' : (canReadSuppliers ? rawLoc : (receipt.destination === 'supplier' ? uiText('已隐藏') : maskSupplierLocation(rawLoc, state, false, { factory: p.supplier })));
           return <span>{loc ? `${prefix} · ${loc}` : prefix}</span>;
         } },
-        { key: 'evidence', header: '依据', hideOnMobile: true, render: receipt => <RecordDisclosure title="查看依据">{receipt.evidence}{receipt.reversed && <div className="mist-note">{uiText('已冲回')}：{receipt.reversed.actor} · {shortWhen(receipt.reversed.at)} · {receipt.reversed.reason}</div>}</RecordDisclosure> },
+        { key: 'evidence', header: '依据', hideOnMobile: true, render: receipt => <RecordDisclosure title="查看依据">{maskText(receipt.evidence)}{receipt.reversed && <div className="mist-note">{uiText('已冲回')}：{receipt.reversed.actor} · {shortWhen(receipt.reversed.at)} · {maskText(receipt.reversed.reason)}</div>}</RecordDisclosure> },
         { key: 'action', header: '操作', align: 'right', width: 'minmax(140px, 180px)', render: receipt => {
           if (receipt.reversed) return <span className="mist-note">{receipt.reversed.actor}</span>;
           if (!can) return null;
@@ -1558,11 +1606,11 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
         } },
       ]} /> : <span className="mist-note">{uiText("还没有")}{uiText(processing ? '回交' : '交付')}{uiText("记录")}</span>}
     </DetailBlock>
-    {disposed.length>0&&<DetailBlock title={uiText('隔离料处置')}><Timeline events={disposed.map(row=>({who:row.quarantineDisposition!.actor,when:shortWhen(row.quarantineDisposition!.at),text:`${row.quarantineDisposition!.decision==='scrap'?'报废':'退供应商'} ${row.quarantinedQuantity} ${p.unit} · ${row.quarantineDisposition!.evidence}${finance?` · ${uiText(row.quarantineDisposition!.financeReviews?.some(r=>!r.reversed)?'财务已核对':'采购结算待核对')}`:''}`}))}/></DetailBlock>}
+    {disposed.length>0&&<DetailBlock title={uiText('隔离料处置')}><Timeline events={disposed.map(row=>({who:row.quarantineDisposition!.actor,when:shortWhen(row.quarantineDisposition!.at),text:`${row.quarantineDisposition!.decision==='scrap'?'报废':'退供应商'} ${row.quarantinedQuantity} ${p.unit} · ${maskText(row.quarantineDisposition!.evidence)}${finance?` · ${uiText(row.quarantineDisposition!.financeReviews?.some(r=>!r.reversed)?'财务已核对':'采购结算待核对')}`:''}`}))}/></DetailBlock>}
     {receipts.some(r => r.postReceiptRejections?.length) && <DetailBlock title={uiText('收货后拒收记录')}><Timeline events={receipts.flatMap(r => (r.postReceiptRejections || []).map(row => {
       const rawLoc = (row.location || '').trim();
-      const maskedLoc = !rawLoc ? '' : (canReadSuppliers ? rawLoc : (r.destination === 'supplier' ? uiText('已隐藏') : maskSupplierLocation(rawLoc, state, false, { factory: p.supplier })));
-      return { who: row.actor, when: shortWhen(row.at), text: `${row.quantity} ${p.unit} · ${maskedLoc} · ${row.evidence}` };
+      const maskedLoc = !rawLoc ? '' : (canReadSuppliers ? maskText(rawLoc) : (r.destination === 'supplier' ? uiText('已隐藏') : maskText(maskSupplierLocation(rawLoc, state, false, { factory: p.supplier }))));
+      return { who: row.actor, when: shortWhen(row.at), text: `${row.quantity} ${p.unit} · ${maskedLoc} · ${maskText(row.evidence)}` };
     }))} /></DetailBlock>}
     {rejectedQty > 0 && <DetailBlock title={uiText("拒收退换")}>{activeReceipts.filter(r => r.rejected > 0).map(r => { const left = round(r.rejected - receiptReturnedQuantity(r)); return <div className="mist-col" key={r.id} data-receipt-returns={r.id} style={{ gap: 4 }}>
       <div className="mist-row mist-module-actions"><span>{r.date}{uiText(" 收货拒收 ")}{r.rejected} {uiText(p.unit)}</span><span className="mist-spacer" />{left > 0 ? <Pill tone="warn">{left} {uiText(p.unit)}{uiText(" 待登记退换")}</Pill> : <Pill tone="ok">{uiText("已登记退换")}</Pill>}{left > 0 && can && !locked && p.state === 'approved' && <Button size="sm" onClick={() => onReturn(r)}>{uiText("登记退货 / 换货")}</Button>}</div>
@@ -1577,9 +1625,9 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
               : undefined;
         const reversedColon = locale === 'en-US' ? ': ' : '：';
         const reversedMeta = row.reversed
-          ? [row.reversed.actor?.trim(), row.reversed.at ? shortWhen(row.reversed.at) : '', row.reversed.reason?.trim()].filter(Boolean).join(' · ')
+          ? [row.reversed.actor?.trim(), row.reversed.at ? shortWhen(row.reversed.at) : '', maskText(row.reversed.reason?.trim())].filter(Boolean).join(' · ')
           : '';
-        return <div className="mist-row mist-module-actions" key={row.id} data-receipt-return={row.id} style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}><div className="mist-col" style={{ flex: '1 1 0%', minWidth: 0, gap: 2 }}><div className="mist-note" style={{ display: 'block' }}>{row.date}{uiText(" 退回 ")}{row.quantity} {uiText(p.unit)} · {uiText(row.disposition === 'replace' ? '供应商补发' : '不再补发')}{row.returnNo ? ` · ${row.returnNo}` : ''}{row.freight ? ` · ${uiText('运费')} ${row.freight} ${p.currency}（${uiText(row.freightBy === 'supplier' ? '供应商承担' : '我方承担')}）` : ''}{row.deduction ? ` · ${uiText('扣款')} ${row.deduction} ${p.currency}` : ''} · {row.evidence}</div>{row.reversed && <div className="mist-note" style={{ display: 'block' }}>{uiText('已冲回')}{reversedMeta ? `${reversedColon}${reversedMeta}` : ''}</div>}</div>{row.reversed ? <span style={{ flex: '0 0 auto' }}><Pill>{uiText("已冲回")}</Pill></span> : can && <span style={{ flex: '0 0 auto' }}><Button size="sm" variant="quiet" disabled={!!returnReverseReason} title={returnReverseReason} onClick={() => { if (!returnReverseReason) onReturnReverse(r, row); }}>{uiText("冲回")}</Button></span>}</div>;
+        return <div className="mist-row mist-module-actions" key={row.id} data-receipt-return={row.id} style={{ alignItems: 'flex-start', flexWrap: 'nowrap' }}><div className="mist-col" style={{ flex: '1 1 0%', minWidth: 0, gap: 2 }}><div className="mist-note" style={{ display: 'block' }}>{row.date}{uiText(" 退回 ")}{row.quantity} {uiText(p.unit)} · {uiText(row.disposition === 'replace' ? '供应商补发' : '不再补发')}{row.returnNo ? ` · ${maskText(row.returnNo)}` : ''}{row.freight ? ` · ${uiText('运费')} ${row.freight} ${p.currency}（${uiText(row.freightBy === 'supplier' ? '供应商承担' : '我方承担')}）` : ''}{row.deduction ? ` · ${uiText('扣款')} ${row.deduction} ${p.currency}` : ''} · {maskText(row.evidence)}</div>{row.reversed && <div className="mist-note" style={{ display: 'block' }}>{uiText('已冲回')}{reversedMeta ? `${reversedColon}${reversedMeta}` : ''}</div>}</div>{row.reversed ? <span style={{ flex: '0 0 auto' }}><Pill>{uiText("已冲回")}</Pill></span> : can && <span style={{ flex: '0 0 auto' }}><Button size="sm" variant="quiet" disabled={!!returnReverseReason} title={returnReverseReason} onClick={() => { if (!returnReverseReason) onReturnReverse(r, row); }}>{uiText("冲回")}</Button></span>}</div>;
       })}
     </div>; })}</DetailBlock>}
     <div className="mist-row mist-module-actions" style={{ flexWrap: 'wrap' }}>
@@ -1599,13 +1647,13 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       <Timeline events={p.revisionHistory.slice().reverse().map(revision => {
         const rawDest = (revision.snapshot.destination || '').trim();
         const safeRevDest = !rawDest || canReadSuppliers
-          ? revision.snapshot.destination
-          : maskSupplierLocation(rawDest, state, false, { factory: revision.snapshot.supplier || p.supplier });
-        return { who: revision.decision?.actor || p.createdBy, when: businessWhen(revision.decision?.at || revision.submittedAt), text: <><div>{uiText("第 ")}{revision.revision}{uiText(" 版 · ")}{uiText(revision.decision ? status[revision.decision.decision] : '待审批')}</div><div>{maskSup(revision.snapshot.supplier)} · {revision.snapshot.description} · {showPrice ? `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)} × ${formatPurchaseUnitPrice(revision.snapshot.price)} ${revision.snapshot.currency}` : `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)}`}</div><div>{revision.snapshot.terms} · {safeRevDest} · {revision.snapshot.due}</div>{revision.decision && <div>{revision.decision.note}</div>}<RecordFiles ids={revision.snapshot.fileIds} /></> };
+          ? maskText(revision.snapshot.destination)
+          : maskText(maskSupplierLocation(rawDest, state, false, { factory: revision.snapshot.supplier || p.supplier }));
+        return { who: revision.decision?.actor || p.createdBy, when: businessWhen(revision.decision?.at || revision.submittedAt), text: <><div>{uiText("第 ")}{revision.revision}{uiText(" 版 · ")}{uiText(revision.decision ? status[revision.decision.decision] : '待审批')}</div><div>{maskSup(revision.snapshot.supplier)} · {maskText(revision.snapshot.description)} · {showPrice ? `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)} × ${formatPurchaseUnitPrice(revision.snapshot.price)} ${revision.snapshot.currency}` : `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)}`}</div><div>{maskText(revision.snapshot.terms)} · {safeRevDest} · {revision.snapshot.due}</div>{revision.decision && <div>{maskText(revision.decision.note)}</div>}<RecordFiles ids={revision.snapshot.fileIds} /></> };
       })} />
     </RecordDisclosure>}
     {!!p.amendments?.length && <RecordDisclosure title="合同变更">
-      <Timeline events={p.amendments.slice().reverse().map(a => ({ who: a.decision?.actor || a.requester, when: shortWhen(a.decision?.at || a.withdrawnAt || a.submittedAt), text: <><div>{uiText(AMENDMENT_STATE[a.state])} · {purchaseAmendmentText(p, a) || uiText('单价变更（已隐藏）')}</div><div>{a.reason}</div>{a.decision && <div>{a.decision.note}</div>}<RecordFiles ids={a.fileIds} /></> }))} />
+      <Timeline events={p.amendments.slice().reverse().map(a => ({ who: a.decision?.actor || a.requester, when: shortWhen(a.decision?.at || a.withdrawnAt || a.submittedAt), text: <><div>{uiText(AMENDMENT_STATE[a.state])} · {purchaseAmendmentText(p, a) || uiText('单价变更（已隐藏）')}</div><div>{maskText(a.reason)}</div>{a.decision && <div>{maskText(a.decision.note)}</div>}<RecordFiles ids={a.fileIds} /></> }))} />
     </RecordDisclosure>}
     {(() => {
       const sup = canReadSuppliers ? (state.market?.suppliers || []).find(s => s.id === p.supplierId || s.name === p.supplier) : undefined;

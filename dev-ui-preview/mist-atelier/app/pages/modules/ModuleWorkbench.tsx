@@ -17,6 +17,17 @@ import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeEx
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useUnsavedGuard } from './useUnsavedGuard';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
+import { isCalendarDay, parseStrictBusinessInstant } from '../../../../../server/src/shared/mistBusinessClock';
+const STRICT_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
+function temporalFieldError(f: ModuleField, value: ModuleValue | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  if (f.type === 'date' && !isCalendarDay(trimmed)) return ui`请填写有效的${uiText(f.label)}`;
+  if (f.type === 'month' && !STRICT_MONTH_RE.test(trimmed)) return ui`请填写有效的${uiText(f.label)}`;
+  if (f.type === 'datetime-local' && parseStrictBusinessInstant(trimmed) === null) return ui`请填写有效的${uiText(f.label)}`;
+  return undefined;
+}
 export type ModuleValue = string | number | boolean;
 export const moduleFileIds = (value: ModuleValue | undefined): string[] => typeof value === 'string' && value ? value.split(',').filter(Boolean) : [];
 export const moduleSignature = (value: ModuleValue | undefined): { svg: string } | undefined => typeof value === 'string' && value.startsWith('<svg') ? { svg: value } : undefined;
@@ -146,7 +157,7 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
   const disabled=busy||uploading||saving||!!pending||!!pendingCreate||recovery.completed;
   const submit=async()=>{
     if(!spec||disabled||lock.current)return;
-    for(const f of visible){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()==='')){reportValidationError(f.type==='signature'?'请先手写签字':ui`请填写${uiText(f.label)}`);return;}const invalid=selectError(f,values[f.key],values);if(invalid){reportValidationError(invalid);return;}const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue){reportValidationError(fieldIssue);return;}}
+    for(const f of visible){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()==='')){reportValidationError(f.type==='signature'?'请先手写签字':ui`请填写${uiText(f.label)}`);return;}const invalid=selectError(f,values[f.key],values);if(invalid){reportValidationError(invalid);return;}const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue){reportValidationError(fieldIssue);return;}const temporalIssue=temporalFieldError(f,values[f.key]);if(temporalIssue){reportValidationError(temporalIssue);return;}}
     {const issue=spec.issue?.(values);if(issue){reportValidationError(issue);return;}}
     const isBlank=(v:unknown)=>v===undefined||v===null||(typeof v==='string'&&v.trim()==='');
     const converted=applicableValues(spec,values);for(const f of visible)if(f.type==='number'){
@@ -375,7 +386,7 @@ export function ModuleEditorPage({spec,onClose}:{spec:ModuleEditorSpec;onClose:(
   const current=groups[shownStep],last=shownStep===groups.length-1,blocked=busy||uploading||workspace.saving||!!workspace.pending||!!workspace.pendingCreate||recovery.completed;
   const stepRef=useEditorStepFocus(shownStep);
   const isBlankNumber=(v:unknown)=>v===undefined||v===null||(typeof v==='string'&&v.trim()==='');
-  const validate=(fields:ModuleField[])=>{for(const f of fields){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()===''))return f.type==='signature'?'请先手写签字':ui`请填写${uiText(f.label)}`;const invalid=selectError(f,values[f.key],values);if(invalid)return invalid;if(f.type==='number'&&!isBlankNumber(values[f.key])){const raw=typeof values[f.key]==='string'?String(values[f.key]).trim():values[f.key];const n=Number(raw);if(!Number.isFinite(n)||(f.min!==undefined&&n<f.min)||(f.max!==undefined&&n>f.max))return ui`${uiText(f.label)}无效`;}const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue)return fieldIssue;}return spec.issue?.({...spec.initialValues,...values})||'';};
+  const validate=(fields:ModuleField[])=>{for(const f of fields){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()===''))return f.type==='signature'?'请先手写签字':ui`请填写${uiText(f.label)}`;const invalid=selectError(f,values[f.key],values);if(invalid)return invalid;if(f.type==='number'&&!isBlankNumber(values[f.key])){const raw=typeof values[f.key]==='string'?String(values[f.key]).trim():values[f.key];const n=Number(raw);if(!Number.isFinite(n)||(f.min!==undefined&&n<f.min)||(f.max!==undefined&&n>f.max))return ui`${uiText(f.label)}无效`;}const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue)return fieldIssue;const temporalIssue=temporalFieldError(f,values[f.key]);if(temporalIssue)return temporalIssue;}return spec.issue?.({...spec.initialValues,...values})||'';};
   const save=async()=>{if(blocked||lock.current)return;const problem=validate(visible);if(problem){reportValidationError(problem);return;}const run=++generation.current;lock.current=true;setBusy(true);clearError();const converted=applicableValues(spec,values);for(const f of visible)if(f.type==='number'&&!isBlankNumber(values[f.key]))converted[f.key]=Number(typeof values[f.key]==='string'?String(values[f.key]).trim():values[f.key]);unsaved.release();try{await spec.submit(converted);if(live.current&&run===generation.current){setDirty(false);onClose();toast('已保存');}}catch(e){if(live.current&&run===generation.current){unsaved.restore();recovery.failed(e);reportSaveError(e instanceof Error?e.message:'保存未完成');}}finally{if(live.current&&run===generation.current){lock.current=false;setBusy(false);}}};
   const set=(key:string,v:ModuleValue)=>{setDirty(true);setValues(old=>{const next={...old,[key]:v};return spec.derive?{...next,...spec.derive(key,v,next)} as ModuleValues:next;});clearError();};
   const review=last&&!recovery.completed?spec.review?.(values,workspace.state,set):undefined;

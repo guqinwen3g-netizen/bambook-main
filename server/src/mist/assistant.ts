@@ -18,7 +18,7 @@ import { getQcConcessionReviews } from '../shared/mistQcDisposition';
 import { getStockCountReviews } from '../shared/mistStockOperations';
 import type { MistReviewTask } from '../shared/mistReview';
 import { getMistReviewTasks } from '../shared/mistReviewTasks';
-import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadSupplierBank, canReadTarget, calendarVisibleTo, collectPureCustomerRelationIds, collectPureSupplierRelationIds, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskQuotationCostText, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskTaxBaseText, projectReviewTask, projectRiskRowForActor, replaceKnownPartyNames, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
+import { canReadBomCost, canReadFabricCost, canReadProcurementPrice, canReadProductCost, canReadSupplierBank, canReadTarget, calendarVisibleTo, collectPureCustomerRelationIds, collectPureSupplierRelationIds, collectSupplierBankMaskHints, isPureCustomerRisk, isPureSupplierRisk, maskExplicitFabricCostText, maskExplicitProcurementPriceText, maskExplicitQuotationCostText, maskExplicitTaxBaseText, maskInternalSupplyMarkupText, maskKnownBankHintsOnly, maskQuotationCostText, maskQuotationProfitText, maskSharedMailProseForActor, maskSupplierBankSummary, maskSupplierBankTextWithHints, maskTaxBaseText, projectReviewTask, projectRiskRowForActor, replaceKnownPartyNames, sanitizeApprovalFabricDetails, sanitizeQuotationFeedbackInputProfit, stripApprovalMarginDetails } from './access';
 import { emailAccountAccessible, emailVisibleScope } from '../shared/mistEmail';
 import { maskPayeeSnapshotValue } from './agentRead';
 import { MistApiError } from './errors';
@@ -4059,6 +4059,7 @@ export async function runMistAssistant(
     actor: TokenPayload;
     body: unknown;
     hiddenPartyHints?: { customerNames?: readonly string[]; supplierNames?: readonly string[] };
+    supplierBankHints?: { accountNos?: readonly string[]; swifts?: readonly string[] };
     signal?: AbortSignal;
     onDelta?: (chunk: string) => void;
     preAcquiredUserSlot?: () => void;
@@ -4175,8 +4176,96 @@ export async function runMistAssistant(
             ...(softwareGuide.length ? { softwareGuide: softwareGuide.map(g => ({ title: g.title, module: g.module, source: g.source, steps: g.content })) } : {}),
             ...(usePageTargets ? { currentPageTargets: body.pageTargets } : {}),
           };
-    const facts = redactCredentialsDeep(rawFacts);
-    const credFilter = input.onDelta ? createCredentialDeltaFilter(input.onDelta) : null;
+    const hideSupplierBankInAssistant = !canReadSupplierBank(actor);
+    const isLightAssistantPath = isFastContinuation || isPureUiAction || isSimpleGreeting || isUiFormAction || isPureSoftwareGuide;
+    const localBankHints = hideSupplierBankInAssistant && !isLightAssistantPath && !input.supplierBankHints
+      ? collectSupplierBankMaskHints(workspace.state)
+      : null;
+    const bankAccountNosForAssistant = hideSupplierBankInAssistant
+      ? [...new Set([...(localBankHints?.accountNos ?? []), ...(input.supplierBankHints?.accountNos ?? [])])]
+      : [];
+    const bankSwiftsForAssistant = hideSupplierBankInAssistant
+      ? [...new Set([...(localBankHints?.swifts ?? []), ...(input.supplierBankHints?.swifts ?? [])])]
+      : [];
+    const hasBankHintsForAssistant = bankAccountNosForAssistant.length > 0 || bankSwiftsForAssistant.length > 0;
+    const maskAssistantBankText = (text: string): string => (
+      hasBankHintsForAssistant
+        ? maskKnownBankHintsOnly(text, bankAccountNosForAssistant, bankSwiftsForAssistant)
+        : text
+    );
+    const hiddenNamesForReply = [
+      ...(!hasScope(actor, 'relations:read') ? (input.hiddenPartyHints?.customerNames ?? []) : []),
+      ...(!hasScope(actor, 'suppliers:read') ? (input.hiddenPartyHints?.supplierNames ?? []) : []),
+    ].filter((n): n is string => typeof n === 'string' && n.trim().length >= 2);
+    const maskReplyParty = (text: string): string => {
+      let out = hiddenNamesForReply.length ? replaceKnownPartyNames(text, hiddenNamesForReply) : text;
+      if (hasBankHintsForAssistant) out = maskAssistantBankText(out);
+      return out;
+    };
+    const maskBankDeep = (value: unknown): unknown => {
+      if (!hasBankHintsForAssistant) return value;
+      if (typeof value === 'string') return maskAssistantBankText(value);
+      if (Array.isArray(value)) return value.map(maskBankDeep);
+      if (value && typeof value === 'object') {
+        const out: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+          out[k] = (k === 'id' || k === 'sourceId' || k === 'key' || k === 'entityId') ? v : maskBankDeep(v);
+        }
+        return out;
+      }
+      return value;
+    };
+    const facts = maskBankDeep(redactCredentialsDeep(rawFacts));
+    const needsStreamPartyMask = hiddenNamesForReply.length > 0 || hasBankHintsForAssistant;
+    const partyStreamHold = needsStreamPartyMask
+      ? Math.min(
+          128,
+          Math.max(
+            ...hiddenNamesForReply.map(s => s.length),
+            ...bankAccountNosForAssistant.map(s => s.length * 2),
+            ...bankSwiftsForAssistant.map(s => s.length * 2),
+            8,
+          ) + 4,
+        )
+      : 0;
+    const partyDeltaFilter = input.onDelta && needsStreamPartyMask
+      ? (() => {
+          let pending = '';
+          let prevIsAlnum = false;
+          const emit = input.onDelta!;
+          return {
+            push(chunk: string) {
+              if (!chunk) return;
+              pending += chunk;
+              if (pending.length <= partyStreamHold) return;
+              const prefix = prevIsAlnum ? '0' : '';
+              const maskedWithGuards = maskReplyParty(prefix + pending + '0');
+              const maskedBody = maskedWithGuards.slice(prefix.length, maskedWithGuards.length - 1);
+              const cut = Math.max(0, maskedBody.length - partyStreamHold);
+              const ready = maskedBody.slice(0, cut);
+              pending = maskedBody.slice(cut);
+              if (ready) {
+                prevIsAlnum = /[A-Za-z0-9_-]/.test(ready[ready.length - 1]);
+                emit(ready);
+              }
+            },
+            flush() {
+              if (!pending) return;
+              const tail = pending;
+              pending = '';
+              const prefix = prevIsAlnum ? '0' : '';
+              const masked = maskReplyParty(prefix + tail).slice(prefix.length);
+              if (masked) {
+                prevIsAlnum = /[A-Za-z0-9_-]/.test(masked[masked.length - 1]);
+                emit(masked);
+              }
+            },
+          };
+        })()
+      : null;
+    const credFilter = input.onDelta
+      ? createCredentialDeltaFilter(partyDeltaFilter ? partyDeltaFilter.push : input.onDelta)
+      : null;
     const deltaFilter = credFilter && usePageTargets ? createGuideBlockDeltaFilter(credFilter.push) : null;
     const rolePrompt = serverRole
       ? `\n岗位协同口径：${ROLE_SYSTEM_GUIDANCE[serverRole]}严禁在回答中泄露任何内部英文权限码，也严禁编造或泄露非当前已授权资料中的真实客户名或工厂名。`
@@ -4216,6 +4305,7 @@ export async function runMistAssistant(
     });
     deltaFilter?.flush();
     credFilter?.flush();
+    partyDeltaFilter?.flush();
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     if (typeof answer !== 'string' || !answer.trim()) deny('MIST_ASSISTANT_EMPTY', '模型没有返回可用内容，请重试', 502);
     const rawIntentForExtract = isFastContinuation
@@ -4254,13 +4344,6 @@ export async function runMistAssistant(
       finalText = body.locale === 'en-US' ? `${finalText}\n\n(${gateNote})` : `${finalText}\n\n（${gateNote}）`;
     }
     if (!finalText) deny('MIST_ASSISTANT_EMPTY', '模型没有返回可用内容，请重试', 502);
-    const hiddenNamesForReply = [
-      ...(!hasScope(actor, 'relations:read') ? (input.hiddenPartyHints?.customerNames ?? []) : []),
-      ...(!hasScope(actor, 'suppliers:read') ? (input.hiddenPartyHints?.supplierNames ?? []) : []),
-    ].filter((n): n is string => typeof n === 'string' && n.trim().length >= 2);
-    const maskReplyParty = (text: string): string => (
-      hiddenNamesForReply.length ? replaceKnownPartyNames(text, hiddenNamesForReply) : text
-    );
     const safeText = maskReplyParty(redactCredentials(finalText));
     const safeGuideSteps = redactCredentialsDeep(extracted.guideSteps).map(step => ({
       ...step,

@@ -142,8 +142,8 @@ describe('Wave CH1 前端权限脱敏与交互边界回归 (CH1-01..CH1-10)', ()
 
   it('CH1-04: PricingPage 与 FabricCostSnapshotDetailCard 在无成本/利润权限时脱敏 basis、佣金率与含税出厂价', () => {
     const pricingSrc = fs.readFileSync(path.join(pagesDir, 'modules/PricingPage.tsx'), 'utf8');
-    expect(pricingSrc).toContain("rowSensitiveMasked(r)?'':r.basis");
-    expect(pricingSrc).toContain("masked?uiText('已隐藏'):r.basis");
+    expect(pricingSrc).toContain("rowSensitiveMasked(r)?'':stripPricingSearch(r.basis)");
+    expect(pricingSrc).toContain("masked?uiText('已隐藏'):maskPricingText(r.basis)");
     expect(pricingSrc).toContain("masked||r.params?.profitMasked?uiText('已隐藏'):(r.params?.commissionRate??'')");
     expect(pricingSrc).toContain("const linkedFabricMasked=Boolean(costDenied||linkedFabricSnapshot?.result?.costBreakdownMasked)");
 

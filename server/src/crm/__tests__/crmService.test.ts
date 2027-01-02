@@ -434,7 +434,7 @@ describe('CrmService', () => {
       expect(result).toHaveLength(1);
       expect(prisma.followUpRecord.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
-          orderBy: [{ nextFollowUpAt: 'asc' }, { followUpAt: 'desc' }],
+          orderBy: [{ nextFollowUpAt: 'asc' }, { followUpAt: 'desc' }, { id: 'desc' }],
         }),
       );
     });

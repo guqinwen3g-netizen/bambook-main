@@ -37,6 +37,7 @@ import { PLAN_STATE_LABEL } from './ShippingPlansPanel';
 import { PlatformErrorNotice, platformField, platformLabel, platformMoney, platformOrderOptions, PlatformSourceOrder, platformStr, usePlatform } from './platformShared';
 import { isRevisionConflictError } from './useRevisionLock';
 import { isOrderWritableInScope } from './PricingPage';
+import { collectHiddenCounterpartyNames, isRiskSourceHidden, maskSupplierLocation, replaceHiddenCounterpartyNames, stripHiddenCounterpartyNames } from '../../runtime/riskPrivacy';
 
 const ORDER_FINISHED_STATES = ['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款', '内部交付完成', '已交接'];
 const TASK_INTENT_KIND_SET = new Set<string>(AGENT_TASK_INTENT_KINDS);
@@ -780,28 +781,81 @@ export function AssistantPage() {
   }, [manageableCustomerIds, w.state?.crm?.opportunities, w.state?.orders, w.state?.market?.quotations]);
   const canReadSuppliers = typeof w.session?.hasPermission === 'function' ? w.session.hasPermission('suppliers:read') : true;
   const canReadCustomers = typeof w.session?.hasPermission === 'function' ? w.session.hasPermission('relations:read') : true;
+  const pickerHiddenNames = React.useMemo(
+    () => collectHiddenCounterpartyNames(w.state, { canReadCustomers, canReadSuppliers }),
+    [w.state, canReadCustomers, canReadSuppliers],
+  );
+  const maskPickerText = (raw?: string) => (raw && pickerHiddenNames.length ? replaceHiddenCounterpartyNames(raw, pickerHiddenNames, uiText('已隐藏')) : (raw || ''));
+  const stripPickerSearch = (raw?: string) =>
+    stripHiddenCounterpartyNames(raw, pickerHiddenNames, { stripPlaceholders: !canReadCustomers || !canReadSuppliers });
   const data = (
-    kind === 'customers' ? (w.state?.customers ?? []).filter(c => !allowedCustomerIds || allowedCustomerIds.has(c.id)).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), view: 'crm' }))
-      : kind === 'suppliers' ? (w.state?.market.suppliers ?? []).map(s => ({ id: 'suppliers:' + s.id, entityId: s.id, label: s.name, detail: [s.code, uiText(s.type), s.country].filter(Boolean).join(' · '), view: 'suppliers' }))
-      : kind === 'products' ? (w.state?.market.products ?? []).map(p => ({ id: 'products:' + p.id, entityId: p.id, label: `${p.sku} · ${p.name}`, detail: [p.composition, p.color].filter(Boolean).join(' · '), view: 'products' }))
+    kind === 'customers' ? (w.state?.customers ?? []).filter(c => !allowedCustomerIds || allowedCustomerIds.has(c.id)).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), searchText: [c.name, c.country, c.grade].filter(Boolean).join(' '), view: 'crm' }))
+      : kind === 'suppliers' ? (w.state?.market.suppliers ?? []).map(s => ({ id: 'suppliers:' + s.id, entityId: s.id, label: s.name, detail: [s.code, uiText(s.type), s.country].filter(Boolean).join(' · '), searchText: [s.name, s.code, uiText(s.type), s.country].filter(Boolean).join(' '), view: 'suppliers' }))
+      : kind === 'products' ? (w.state?.market.products ?? []).map(p => ({ id: 'products:' + p.id, entityId: p.id, label: `${p.sku} · ${maskPickerText(p.name)}`, detail: [maskPickerText(p.composition), maskPickerText(p.color)].filter(Boolean).join(' · '), searchText: [p.sku, stripPickerSearch(p.name), stripPickerSearch(p.composition), stripPickerSearch(p.color)].filter(Boolean).join(' '), view: 'products' }))
       : kind === 'quotations' ? (w.state?.market.quotations ?? []).map(q => {
           const hasTotal = q.total !== null && q.total !== undefined && q.total !== '';
           const amount = hasTotal ? Number(q.total) : NaN;
           const totalText = Number.isFinite(amount) ? `${platformMoney(amount)} ${q.currency}` : '—';
-          return { id: 'quotations:' + q.id, entityId: q.id, label: q.code, detail: `${uiText(quotationStageLabel(Array.isArray(q.lines) ? q : { ...q, lines: [] }))} · ${totalText}`, view: 'quotations' };
+          const stageLabel = uiText(quotationStageLabel(Array.isArray(q.lines) ? q : { ...q, lines: [] }));
+          return { id: 'quotations:' + q.id, entityId: q.id, label: q.code, detail: `${stageLabel} · ${totalText}`, searchText: [q.code, stageLabel, totalText].join(' '), view: 'quotations' };
         })
-      : kind === 'purchases' ? (w.state?.fulfillment.purchases ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'purchases:' + p.id, entityId: p.id, label: canReadSuppliers && p.supplier && p.supplier !== '已隐藏' ? p.code + ' · ' + p.supplier : p.code, detail: p.description, view: 'procurement' }))
-      : kind === 'productions' ? (w.state?.productions ?? []).filter(p => !p.closed).map(p => ({ id: 'productions:' + p.id, entityId: p.id, label: p.code + ' · ' + p.name, detail: canReadSuppliers && p.factory && p.factory !== '已隐藏' ? `${p.factory} · ${p.pct}%` : `${p.pct}%`, view: 'production-board' }))
-      : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => ({ id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [canReadSuppliers && t.factory && t.factory !== '已隐藏' ? t.factory : '', uiText(QC_STATE_LABEL[t.state] ?? t.state), t.due].filter(Boolean).join(' · '), view: 'qc-workbench' }))
-      : kind === 'stock' ? (w.state?.fulfillment.stock ?? []).map(st => ({ id: 'stock:' + st.id, entityId: st.id, label: st.batchNumber ? `${st.batchNumber} · ${st.name}` : st.name, detail: `${st.available}/${st.quantity} ${uiUnit(st.unit)} · ${st.location}`, view: 'inventory' }))
-      : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => ({ id: 'shipments:' + x.id, entityId: x.id, label: canReadCustomers && x.customer ? x.code + ' · ' + x.customer : x.code, detail: uiText(fulfillmentStatus[x.state] ?? x.state), view: 'shipments' }))
-      : kind === 'shippingPlans' ? (w.state?.fulfillment.shippingPlans ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'shippingPlans:' + p.id, entityId: p.id, label: canReadCustomers && p.customer ? p.code + ' · ' + p.customer : p.code, detail: [p.targetDate, uiText(PLAN_STATE_LABEL[p.state] ?? p.state)].filter(Boolean).join(' · '), view: 'shipments' }))
-      : kind === 'developments' ? (w.state?.devs ?? []).map(d => ({ id: 'developments:' + d.id, entityId: d.id, label: d.code + ' · ' + d.name, detail: uiText(d.state), view: 'development/detail' }))
-      : kind === 'fabricCostStandards' ? (w.state?.platform?.fabricCostStandards ?? []).map(std => ({ id: 'fabricCostStandards:' + std.id, entityId: std.id, label: `${canReadSuppliers && std.supplierName ? std.supplierName : uiText('已隐藏')} v${std.version}`, detail: [std.effectiveFrom, std.active ? uiText('已启用') : uiText('已停用')].filter(Boolean).join(' · '), view: 'pricing' }))
-      : kind === 'orders' ? (w.state?.orders ?? []).map(o => ({ id: 'orders:' + o.id, entityId: o.id, label: canReadCustomers && o.customer ? o.code + ' · ' + o.customer : o.code, detail: uiText(o.state) + ' · ' + platformMoney(o.amount) + ' ' + o.currency, view: 'orders/detail' }))
-      : kind === 'invoices' ? (w.state?.invoices ?? []).map(i => ({ id: 'invoices:' + i.id, entityId: i.id, label: canReadCustomers && i.customer ? i.code + ' · ' + i.customer : i.code, detail: uiText('未收') + ' ' + platformMoney(i.open) + ' ' + i.currency, view: 'invoices' }))
-      : (w.platform?.risks ?? []).map(r => ({ id: 'risks:' + r.id, entityId: r.id, label: r.title, detail: uiText(platformLabel[r.state] ?? r.state), view: 'risks' }))
-  ).filter(r => canReadSource && (!query || (r.label + ' ' + r.detail).toLowerCase().includes(query.toLowerCase())));
+      : kind === 'purchases' ? (w.state?.fulfillment.purchases ?? []).filter(p => p.state !== 'cancelled').map(p => {
+          const supPart = canReadSuppliers && p.supplier && p.supplier !== '已隐藏' ? p.supplier : '';
+          return { id: 'purchases:' + p.id, entityId: p.id, label: supPart ? p.code + ' · ' + supPart : p.code, detail: maskPickerText(p.description), searchText: [p.code, supPart, stripPickerSearch(p.description)].filter(Boolean).join(' '), view: 'procurement' };
+        })
+      : kind === 'productions' ? (w.state?.productions ?? []).filter(p => !p.closed).map(p => {
+          const facPart = canReadSuppliers && p.factory && p.factory !== '已隐藏' ? p.factory : '';
+          return { id: 'productions:' + p.id, entityId: p.id, label: p.code + ' · ' + maskPickerText(p.name), detail: facPart ? `${facPart} · ${p.pct}%` : `${p.pct}%`, searchText: [p.code, stripPickerSearch(p.name), facPart, `${p.pct}%`].filter(Boolean).join(' '), view: 'production-board' };
+        })
+      : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => {
+          const facPart = canReadSuppliers && t.factory && t.factory !== '已隐藏' ? t.factory : '';
+          const stText = uiText(QC_STATE_LABEL[t.state] ?? t.state);
+          return { id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [facPart, stText, t.due].filter(Boolean).join(' · '), searchText: [t.code, facPart, stText, t.due].filter(Boolean).join(' '), view: 'qc-workbench' };
+        })
+      : kind === 'stock' ? (w.state?.fulfillment.stock ?? []).map(st => {
+          const safeName = maskPickerText(st.name);
+          const wh = st.warehouseId ? (w.state?.fulfillment.warehouses ?? []).find(row => row.id === st.warehouseId) : undefined;
+          const whHidden = Boolean(wh && (wh.custodian === 'supplier' || Boolean(wh.supplierId)) && !canReadSuppliers);
+          const purchase = st.purchaseId ? (w.state?.fulfillment.purchases ?? []).find(row => row.id === st.purchaseId) : undefined;
+          const locMasked = whHidden ? uiText('已隐藏') : maskSupplierLocation(st.location, w.state, canReadSuppliers, { factory: purchase?.supplier });
+          const locIsHidden = whHidden || locMasked === uiText('已隐藏') || locMasked === '已隐藏';
+          const safeLoc = locIsHidden ? uiText('已隐藏') : maskPickerText(locMasked);
+          const searchLoc = locIsHidden ? '' : stripPickerSearch(locMasked);
+          return { id: 'stock:' + st.id, entityId: st.id, label: st.batchNumber ? `${st.batchNumber} · ${safeName}` : safeName, detail: `${st.available}/${st.quantity} ${uiUnit(st.unit)} · ${safeLoc}`, searchText: [st.batchNumber, stripPickerSearch(st.name), searchLoc].filter(Boolean).join(' '), view: 'inventory' };
+        })
+      : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => {
+          const custPart = canReadCustomers && x.customer ? x.customer : '';
+          const stText = uiText(fulfillmentStatus[x.state] ?? x.state);
+          return { id: 'shipments:' + x.id, entityId: x.id, label: custPart ? x.code + ' · ' + custPart : x.code, detail: stText, searchText: [x.code, custPart, stText].filter(Boolean).join(' '), view: 'shipments' };
+        })
+      : kind === 'shippingPlans' ? (w.state?.fulfillment.shippingPlans ?? []).filter(p => p.state !== 'cancelled').map(p => {
+          const custPart = canReadCustomers && p.customer ? p.customer : '';
+          const stText = uiText(PLAN_STATE_LABEL[p.state] ?? p.state);
+          return { id: 'shippingPlans:' + p.id, entityId: p.id, label: custPart ? p.code + ' · ' + custPart : p.code, detail: [p.targetDate, stText].filter(Boolean).join(' · '), searchText: [p.code, custPart, p.targetDate, stText].filter(Boolean).join(' '), view: 'shipments' };
+        })
+      : kind === 'developments' ? (w.state?.devs ?? []).map(d => ({ id: 'developments:' + d.id, entityId: d.id, label: d.code + ' · ' + maskPickerText(d.name), detail: uiText(d.state), searchText: [d.code, stripPickerSearch(d.name), uiText(d.state)].filter(Boolean).join(' '), view: 'development/detail' }))
+      : kind === 'fabricCostStandards' ? (w.state?.platform?.fabricCostStandards ?? []).map(std => {
+          const supName = canReadSuppliers && std.supplierName ? std.supplierName : '';
+          const statusLabel = std.active ? uiText('已启用') : uiText('已停用');
+          return { id: 'fabricCostStandards:' + std.id, entityId: std.id, label: `${supName || uiText('已隐藏')} v${std.version}`, detail: [std.effectiveFrom, statusLabel].filter(Boolean).join(' · '), searchText: [supName, `v${std.version}`, std.effectiveFrom, statusLabel].filter(Boolean).join(' '), view: 'pricing' };
+        })
+      : kind === 'orders' ? (w.state?.orders ?? []).map(o => {
+          const custPart = canReadCustomers && o.customer ? o.customer : '';
+          const detailText = uiText(o.state) + ' · ' + platformMoney(o.amount) + ' ' + o.currency;
+          return { id: 'orders:' + o.id, entityId: o.id, label: custPart ? o.code + ' · ' + custPart : o.code, detail: detailText, searchText: [o.code, custPart, detailText].filter(Boolean).join(' '), view: 'orders/detail' };
+        })
+      : kind === 'invoices' ? (w.state?.invoices ?? []).map(i => {
+          const custPart = canReadCustomers && i.customer ? i.customer : '';
+          const detailText = uiText('未收') + ' ' + platformMoney(i.open) + ' ' + i.currency;
+          return { id: 'invoices:' + i.id, entityId: i.id, label: custPart ? i.code + ' · ' + custPart : i.code, detail: detailText, searchText: [i.code, custPart, detailText].filter(Boolean).join(' '), view: 'invoices' };
+        })
+      : (w.platform?.risks ?? [])
+          .filter(r => !isRiskSourceHidden(w.state, r.source, { canReadCustomers, canReadSuppliers }, r.signalKey))
+          .map(r => {
+            const stText = uiText(platformLabel[r.state] ?? r.state);
+            return { id: 'risks:' + r.id, entityId: r.id, label: maskPickerText(r.title), detail: stText, searchText: [stripPickerSearch(r.title), stText].filter(Boolean).join(' '), view: 'risks' };
+          })
+  ).filter(r => canReadSource && (!query || r.searchText.toLowerCase().includes(query.toLowerCase())));
   const toggle = (r: { id: string; label: string }) => setSelected(list => list.some(s => s.id === r.id) ? list.filter(s => s.id !== r.id) : list.length >= 12 ? list : [...list, { id: r.id, label: r.label }]);
   // 早期无编号的对话继续提问时换一个新编号，避免新提问因时间间隔被归到别处而从眼前消失。
   const sendTarget = () => {

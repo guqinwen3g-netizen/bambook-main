@@ -148,6 +148,26 @@ export function replaceHiddenCounterpartyNames(
   return raw.replace(new RegExp(patterns.join('|'), 'gi'), placeholder);
 }
 
+const HIDDEN_PLACEHOLDER_RE = /(?:已隐藏|\bHidden\b)/gi;
+
+/** 仅用于构造搜索索引：将无权查看的往来方名称剥离为空，不注入「已隐藏」占位词（避免 Search Oracle）。 */
+export function stripHiddenCounterpartyNames(
+  raw: string | null | undefined,
+  hiddenNames: readonly string[],
+  opts?: { stripPlaceholders?: boolean },
+): string {
+  if (!raw) return '';
+  let out = hiddenNames.length ? replaceHiddenCounterpartyNames(raw, hiddenNames, '') : raw;
+  if (opts?.stripPlaceholders) {
+    out = out.replace(HIDDEN_PLACEHOLDER_RE, '');
+    const localized = uiText('已隐藏').trim();
+    if (localized && localized !== '已隐藏' && localized.toLowerCase() !== 'hidden') {
+      out = out.replace(new RegExp(localized.replace(REGEX_META_RE, '\\$&'), 'gi'), '');
+    }
+  }
+  return out;
+}
+
 export function isRiskSourceHidden(
   state: MistState | null | undefined,
   source: { kind?: string; id?: string; label?: string } | undefined,
