@@ -5,7 +5,7 @@ title: 开产、工序跟进与完工 SOP
 part: 采购、生产与质检
 order: 56
 status: verified
-verifiedCommit: 6f44a6d26
+verifiedCommit: 309ac5906
 verifiedAt: 2027-01-02
 sources:
   - dev-ui-preview/mist-atelier/app/pages/ProductionPage.tsx
